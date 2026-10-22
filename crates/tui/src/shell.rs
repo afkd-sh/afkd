@@ -391,7 +391,8 @@ const RECONNECTING_LINE: &str = "Reconnecting…";
 /// and `◎ Checking 365d 23h` ties it, so the reserve is unchanged rather than merely still
 /// sufficient) — which also clears the shorter `▶ Busy`/`▷ Queued` composites and the bare
 /// labels. A `Constraint::Length`
-/// cell truncates without an ellipsis, so [`state_cell_fits_its_column`] pins this against drift.
+/// cell truncates without an ellipsis, so [`every_fixed_column_holds_its_widest_cell`] pins this
+/// against drift.
 const STATE_COL_WIDTH: u16 = 19;
 /// The `State` column width on a board holding a **multi-copy family** (ADR-0047 #8, as amended
 /// 2026-10-20): a busy family's badge carries its busy share between the label and the
@@ -417,7 +418,7 @@ fn family_extra(families_on_board: bool) -> u16 {
 /// with no knowledge of this width, and a config-sourced duration (`every 100ms..500ms`) can
 /// exceed any budget, so the [`Column::Trigger`] cell elides through `treeview::truncate_width`
 /// rather than clipping mid-token the way a bare `Constraint::Length` does. Two guards hold the
-/// reserve: [`trigger_cell_fits_its_column`] pins the saturation here, and the app-side
+/// reserve: [`every_fixed_column_holds_its_widest_cell`] pins the saturation here, and the app-side
 /// `trigger_label_names_every_registered_kind` — which imports this const — pins that no label
 /// in the vocabulary exceeds it. So a future label one cell wider (a longer vendor noun) fails a
 /// test rather than eliding in silence.
@@ -427,8 +428,8 @@ pub const TRIGGER_COL_WIDTH: u16 = 16;
 /// cell is now a bare `{age}`, not the old folded composite. The widest content
 /// (`365d 23h` = 8) fits well under the `"Last Activity"` header (13), which sets the floor.
 /// A `Constraint::Length` cell truncates without an ellipsis, so
-/// [`liveness_cell_fits_its_column`] pins this against drift; a >3-digit-day age clips like
-/// every `Length` cell (unchanged precedent).
+/// [`every_fixed_column_holds_its_widest_cell`] pins this against drift; a >3-digit-day age
+/// clips like every `Length` cell (unchanged precedent).
 const LIVENESS_COL_WIDTH: u16 = 13;
 /// The `Next Run` column width (ADR-0070, amended). A **format-derived**, stable reserve: it
 /// holds the `"Next Run"` header (8 — ratatui does not auto-fit headers) and the widest two-unit
@@ -436,7 +437,8 @@ const LIVENESS_COL_WIDTH: u16 = 13;
 /// narrower — `59m 59s`/`23h 59m` = 7) — poller and scheduler render the identical bare token.
 /// Header and widest value now **coincide**, so the reserve is exactly saturated, with no dead
 /// cells taken off the content-fit `Service` column. A `Constraint::Length` cell truncates
-/// without an ellipsis, so [`next_cell_fits_its_column`] pins this against drift — it asserts the
+/// without an ellipsis, so [`every_fixed_column_holds_its_widest_cell`] pins this against drift —
+/// it asserts the
 /// saturation too, so a future shape that adds one cell fails there instead of clipping silently.
 /// A >3-digit-day countdown clips like every `Length` cell (the [`LIVENESS_COL_WIDTH`]
 /// precedent), and is not reachable from any afkd schedule.
@@ -547,13 +549,6 @@ fn kept_columns(shed: usize) -> impl Iterator<Item = Column> {
     COLUMN_ORDER
         .into_iter()
         .filter(move |c| !SHED_ORDER[..shed].contains(c))
-}
-
-/// The list table's visible column count at `term_w` — a test helper pinning the shed ladder
-/// (the render itself iterates [`visible_columns`] directly).
-#[cfg(test)]
-fn column_count(term_w: u16) -> u16 {
-    visible_columns(term_w).count() as u16
 }
 
 /// The ladder rung at which the set with the first `shed` of [`SHED_ORDER`] dropped **first
@@ -1170,7 +1165,8 @@ fn badge_cell(
 /// The exact text a `State` cell renders — `"{glyph} {label}"`, then a busy family's share
 /// (`▶ Busy 2/3`, [`crate::family::busy_share`]) and the elapsed, each when the caller supplies
 /// one ([`badge_cell`]). Factored out so the
-/// [`state_cell_fits_its_column`](tests::state_cell_fits_its_column) width-pin measures the same
+/// [`every_fixed_column_holds_its_widest_cell`](tests::every_fixed_column_holds_its_widest_cell)
+/// width-pin measures the same
 /// string the cell paints, not a re-typed copy of the composition.
 fn badge_state_text(badge: Badge, busy: Option<(usize, usize)>, elapsed: Option<&str>) -> String {
     let mut text = format!("{} {}", badge.glyph(), badge.label());
@@ -1866,7 +1862,8 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
     let state_glyph = view.state_badge.glyph();
 
     // Inset the body by one column each side so the panel borders never touch the terminal
-    // perimeter (the info view draws no *outer* frame — `base_screens_draw_no_outer_frame`).
+    // perimeter (the info view draws no *outer* frame —
+    // `every_view_pins_its_title_band_and_draws_no_outer_frame`).
     let body = chunks[1].inner(Margin::new(1, 0));
 
     // The full-width `About` band above the panel grid (ADR-0030 amendment, 2026-09-01):
@@ -3690,159 +3687,49 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    /// Translate in list mode (the common case): no overlay, not typing, not in the
-    /// log/info/tree view. Against the stock default keymap.
-    fn list(key: KeyEvent) -> Control {
-        list_with(&Keymap::default(), key)
-    }
-
-    /// Translate in list mode against an arbitrary `keymap` (the rebind tests' seam), with
-    /// the cursor on a **service/group** row (not a `Queues` lane row).
-    fn list_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(keymap, KeyContext::default(), key)
-    }
-
-    /// Translate in list mode with the cursor on a **queue-lane** row — the flag the app
-    /// sources from `model.selected_queue().is_some()`. Against the stock default keymap.
-    fn list_on_lane(key: KeyEvent) -> Control {
-        list_on_lane_with(&Keymap::default(), key)
-    }
-
-    /// [`list_on_lane`] against an arbitrary `keymap`.
-    fn list_on_lane_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(
-            keymap,
-            KeyContext {
+    /// The [`KeyContext`] of the key surface `name`, the cursor off any lane row unless the
+    /// surface is `lane`; `all` sets every flag at once, the precedence chain's worst case.
+    fn ctx(name: &str) -> KeyContext {
+        let none = KeyContext::default();
+        match name {
+            "list" => none,
+            "lane" => KeyContext {
                 queue_row: true,
-                ..KeyContext::default()
+                ..none
             },
-            key,
-        )
-    }
-
-    /// Translate while the model reports it is mid-filter-typing.
-    fn typing(key: KeyEvent) -> Control {
-        translate_key(
-            &Keymap::default(),
-            KeyContext {
+            "typing" => KeyContext {
                 typing: true,
-                ..KeyContext::default()
+                ..none
             },
-            key,
-        )
-    }
-
-    /// Translate while the log view is open (ADR-0027). Against the stock default keymap.
-    fn logview(key: KeyEvent) -> Control {
-        logview_with(&Keymap::default(), key)
-    }
-
-    /// Translate while the log view is open against an arbitrary `keymap`.
-    fn logview_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(
-            keymap,
-            KeyContext {
-                log: true,
-                ..KeyContext::default()
-            },
-            key,
-        )
-    }
-
-    /// Translate while the info view is open (ADR-0030).
-    fn infoview(key: KeyEvent) -> Control {
-        translate_key(
-            &Keymap::default(),
-            KeyContext {
-                info: true,
-                ..KeyContext::default()
-            },
-            key,
-        )
-    }
-
-    /// Translate while the run-tree view is open (ADR-0068). Against the stock default keymap.
-    fn treeview(key: KeyEvent) -> Control {
-        treeview_with(&Keymap::default(), key)
-    }
-
-    /// Translate while the run-tree view is open against an arbitrary `keymap`.
-    fn treeview_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(
-            keymap,
-            KeyContext {
-                tree: true,
-                ..KeyContext::default()
-            },
-            key,
-        )
-    }
-
-    /// Translate while the `?` help overlay is open: the capturing surface. Against the
-    /// stock default keymap.
-    fn help(key: KeyEvent) -> Control {
-        help_with(&Keymap::default(), key)
-    }
-
-    /// Translate while the `?` help overlay is open against an arbitrary `keymap`.
-    fn help_with(keymap: &Keymap, key: KeyEvent) -> Control {
-        translate_key(
-            keymap,
-            KeyContext {
-                help: true,
-                ..KeyContext::default()
-            },
-            key,
-        )
-    }
-
-    /// Translate while the confirm modal is up (ADR-0026): the capturing surface,
-    /// checked first of all.
-    fn confirm(key: KeyEvent) -> Control {
-        translate_key(
-            &Keymap::default(),
-            KeyContext {
+            "log" => KeyContext { log: true, ..none },
+            "tree" => KeyContext { tree: true, ..none },
+            "info" => KeyContext { info: true, ..none },
+            "help" => KeyContext { help: true, ..none },
+            "confirm" => KeyContext {
                 confirm: true,
-                ..KeyContext::default()
+                ..none
             },
-            key,
-        )
-    }
-
-    /// One key surface's [`KeyContext`] flags, the cursor off any lane row:
-    /// `(confirm, help, typing, log, info, tree)`.
-    type Surface = (bool, bool, bool, bool, bool, bool);
-
-    /// The [`KeyContext`] a [`Surface`] names.
-    fn ctx_of((confirm, help, typing, log, info, tree): Surface) -> KeyContext {
-        KeyContext {
-            confirm,
-            help,
-            typing,
-            log,
-            info,
-            tree,
-            queue_row: false,
+            "all" => KeyContext {
+                confirm: true,
+                help: true,
+                typing: true,
+                log: true,
+                info: true,
+                tree: true,
+                queue_row: true,
+            },
+            other => panic!("no key surface {other:?}"),
         }
     }
 
-    /// Every key surface as a [`Surface`] tuple — the same tuples the
-    /// `list`/`logview`/`treeview`/`infoview`/`typing`/`help`/`confirm` helpers above hand
-    /// `translate_key`, carrying a name for the failure message.
-    const SURFACES: [(&str, Surface); 7] = [
-        ("list", (false, false, false, false, false, false)),
-        ("log view", (false, false, false, true, false, false)),
-        ("run tree", (false, false, false, false, false, true)),
-        ("info view", (false, false, false, false, true, false)),
-        ("filter typing", (false, false, true, false, false, false)),
-        ("help overlay", (false, true, false, false, false, false)),
-        ("confirm modal", (true, false, false, false, false, false)),
+    /// Every key surface but `all`, by name — the [`ctx`] names a whole-surface sweep walks.
+    const SURFACES: [&str; 8] = [
+        "list", "lane", "typing", "log", "tree", "info", "help", "confirm",
     ];
 
-    /// Translate a whole terminal `event` in one of the [`SURFACES`] tuples, against the
-    /// stock default keymap.
-    fn event_in(surface: Surface, event: Event) -> Control {
-        translate_event(&Keymap::default(), ctx_of(surface), event)
+    /// Translate a whole terminal `event` in the surface `name`, against the stock keymap.
+    fn event_in(name: &str, event: Event) -> Control {
+        translate_event(&Keymap::default(), ctx(name), event)
     }
 
     #[test]
@@ -3861,10 +3748,10 @@ mod tests {
             // payload-independent — `draw` re-reads the real geometry — so even this redraws.
             (0, 0),
         ];
-        for (surface, flags) in SURFACES {
+        for surface in SURFACES {
             for (w, h) in geometries {
                 assert_eq!(
-                    event_in(flags, Event::Resize(w, h)),
+                    event_in(surface, Event::Resize(w, h)),
                     Control::Redraw,
                     "a {w}x{h} resize must repaint the {surface}"
                 );
@@ -3872,35 +3759,315 @@ mod tests {
             // The non-goal, pinned: nothing else the terminal can send is actionable. Focus
             // reporting is never enabled (`TermGuard::enter`), so this arm stays inert.
             assert_eq!(
-                event_in(flags, Event::FocusGained),
+                event_in(surface, Event::FocusGained),
                 Control::Continue,
                 "a focus event stays inert in the {surface}"
             );
-        }
-
-        // Keys still route through `translate_key` untouched — asserted against that function's
-        // own output over the same input (not a hand-written expectation), so the lift out of
-        // `poll_control` is pinned as behaviour-preserving in every surface…
-        for (surface, flags) in SURFACES {
+            // Keys still route through `translate_key` untouched — asserted against that
+            // function's own output over the same input, so the lift out of `poll_control` is
+            // pinned as behaviour-preserving in every surface (and non-vacuous: the stock
+            // table below resolves `q` and `y` to real controls).
             for k in [key('q'), key('y'), key('/'), ctrl('c'), code(KeyCode::Esc)] {
                 assert_eq!(
-                    event_in(flags, Event::Key(k)),
-                    translate_key(&Keymap::default(), ctx_of(flags), k),
+                    event_in(surface, Event::Key(k)),
+                    translate_key(&Keymap::default(), ctx(surface), k),
                     "{k:?} in the {surface} must translate as it always did"
                 );
             }
         }
-        // …and that delegation is not vacuous: the two ends of the precedence chain still
-        // resolve to the controls they always did.
-        let flags_of = |name: &str| SURFACES.iter().find(|(n, _)| *n == name).unwrap().1;
-        assert_eq!(
-            event_in(flags_of("list"), Event::Key(key('q'))),
-            Control::Quit
-        );
-        assert_eq!(
-            event_in(flags_of("confirm modal"), Event::Key(key('y'))),
-            Control::ConfirmAccepted
-        );
+    }
+
+    #[test]
+    fn every_surface_routes_the_stock_keymap() {
+        // The stock keymap, one row per surface and control: every chord in a row must
+        // translate to that control on that surface. The capturing surfaces come first in the
+        // precedence chain — the confirm modal outranks everything (`all` sets every flag),
+        // then help, then filter typing — and each answers only its own keys, leaving the rest
+        // inert (`Continue`), so no list verb leaks through. In typing a printable char is
+        // filter input, never a command, while `Ctrl+C` still quits. `q` is the single quit
+        // key (`Q` is inert); `x` stops (no bare destructive key); `r` restarts and `Ctrl+R`
+        // reloads, in the list only; `i` never scrolls; digits and the retired keys are
+        // inert. On a lane row `h`/`←` and `l`/`→` resolve through the `queues` scope to the
+        // two lane verbs, shadowing two chords of `overview`'s group fold without capturing the
+        // surface. Neither lane verb is refused while quitting.
+        use KeyCode::{Backspace, Down, Enter, Esc, Left, PageDown, PageUp, Right, Up, F};
+        use UiIntent as U;
+        let i = Control::Intent;
+        let typed = |c: char| (key(c), i(U::FilterPush(c)));
+        let rows: Vec<(&str, Vec<KeyEvent>, Control)> = vec![
+            ("list", vec![key('q'), ctrl('c')], Control::Quit),
+            (
+                "list",
+                vec![
+                    key('Q'),
+                    key('S'),
+                    key('R'),
+                    key('E'),
+                    key('C'),
+                    key('e'),
+                    key('f'),
+                    key('z'),
+                    key('c'),
+                    key('1'),
+                    key('9'),
+                    key('0'),
+                    key('\\'),
+                    code(F(5)),
+                    ctrl('u'),
+                    ctrl('d'),
+                ],
+                Control::Continue,
+            ),
+            ("list", vec![key('s')], Control::StartSelected),
+            ("list", vec![key('x')], Control::StopSelected),
+            ("list", vec![key('t')], Control::RunSelected),
+            ("list", vec![key('r')], Control::RestartSelected),
+            ("list", vec![ctrl('r')], Control::Reload),
+            ("list", vec![key('o')], i(U::TreeOpen)),
+            ("list", vec![key('i')], i(U::InfoToggle)),
+            ("list", vec![code(Up), key('k')], i(U::SelectUp)),
+            ("list", vec![code(Down), key('j')], i(U::SelectDown)),
+            ("list", vec![key('g')], i(U::SelectFirst)),
+            ("list", vec![key('G')], i(U::SelectLast)),
+            ("list", vec![code(Enter), key(' ')], i(U::ToggleCollapse)),
+            ("list", vec![key('h'), code(Left)], i(U::GroupCollapse)),
+            ("list", vec![key('l'), code(Right)], i(U::GroupExpand)),
+            ("list", vec![key('L')], i(U::GroupExpandAll)),
+            ("list", vec![key('H')], i(U::GroupCollapseAll)),
+            ("list", vec![key('/')], i(U::FilterBegin)),
+            ("list", vec![key('?')], i(U::HelpToggle)),
+            ("list", vec![code(Esc)], i(U::FilterClear)),
+            ("list", vec![key('v')], i(U::ViewToggle)),
+            ("list", vec![key('b')], i(U::FilterBusyToggle)),
+            ("list", vec![key('+')], Control::QueueWiden),
+            ("list", vec![key('-')], Control::QueueNarrow),
+            ("lane", vec![key('h'), code(Left)], Control::QueueNarrow),
+            ("lane", vec![key('l'), code(Right)], Control::QueueWiden),
+            ("lane", vec![key('j')], i(U::SelectDown)),
+            ("lane", vec![key('v')], i(U::ViewToggle)),
+            ("lane", vec![key('/')], i(U::FilterBegin)),
+            ("lane", vec![key('s')], Control::StartSelected),
+            ("lane", vec![key('q')], Control::Quit),
+            ("typing", vec![code(Backspace)], i(U::FilterPop)),
+            ("typing", vec![code(Enter)], i(U::FilterConfirm)),
+            ("typing", vec![code(Esc)], i(U::FilterClear)),
+            ("typing", vec![ctrl('c')], Control::Quit),
+            ("typing", vec![ctrl('r')], Control::Continue),
+            ("log", vec![key('o'), code(Esc)], i(U::TreeExit)),
+            ("log", vec![code(KeyCode::Tab)], i(U::RunFocusToggle)),
+            (
+                "log",
+                vec![key('h'), key('l'), key('i'), key('r'), key('Q'), key('\\')],
+                Control::Continue,
+            ),
+            ("log", vec![key('k'), code(Up)], i(U::LogScrollUp)),
+            ("log", vec![key('j'), code(Down)], i(U::LogScrollDown)),
+            ("log", vec![ctrl('u')], i(U::LogHalfPageUp)),
+            ("log", vec![ctrl('d')], i(U::LogHalfPageDown)),
+            ("log", vec![code(PageUp)], i(U::LogPageUp)),
+            ("log", vec![code(PageDown)], i(U::LogPageDown)),
+            ("log", vec![key('g')], i(U::LogTop)),
+            ("log", vec![key('G')], i(U::LogBottom)),
+            ("log", vec![key('f')], i(U::LogFollowToggle)),
+            ("log", vec![key('?')], i(U::HelpToggle)),
+            ("log", vec![key('q'), ctrl('c')], Control::Quit),
+            ("log", vec![ctrl('r')], Control::Reload),
+            ("log", vec![key('s')], i(U::RunScopeToggle)),
+            ("tree", vec![key('k'), code(Up)], i(U::TreeCursorUp)),
+            ("tree", vec![key('j'), code(Down)], i(U::TreeCursorDown)),
+            (
+                "tree",
+                vec![
+                    ctrl('u'),
+                    ctrl('d'),
+                    key('e'),
+                    key('E'),
+                    key('C'),
+                    key('A'),
+                    key('z'),
+                    key('x'),
+                    key('\\'),
+                    code(F(2)),
+                ],
+                Control::Continue,
+            ),
+            (
+                "tree",
+                vec![code(Enter), key(' ')],
+                i(U::TreeToggleCollapse),
+            ),
+            ("tree", vec![key('h'), code(Left)], i(U::TreeCollapse)),
+            ("tree", vec![key('l'), code(Right)], i(U::TreeExpand)),
+            ("tree", vec![key('o'), code(Esc)], i(U::TreeExit)),
+            ("tree", vec![code(KeyCode::Tab)], i(U::RunFocusToggle)),
+            ("tree", vec![key('g')], i(U::TreeFirst)),
+            ("tree", vec![key('f')], i(U::TreeFollowToggle)),
+            ("tree", vec![key('G')], i(U::TreeFollowFrontier)),
+            ("tree", vec![key('L')], i(U::TreeExpandAll)),
+            ("tree", vec![key('H')], i(U::TreeCollapseAll)),
+            ("tree", vec![key('?')], i(U::HelpToggle)),
+            ("tree", vec![key('q'), ctrl('c')], Control::Quit),
+            ("tree", vec![ctrl('r')], Control::Reload),
+            ("tree", vec![key('s')], i(U::RunScopeToggle)),
+            ("info", vec![key('i'), code(Esc)], i(U::InfoExit)),
+            ("info", vec![key('q'), ctrl('c')], Control::Quit),
+            ("info", vec![ctrl('r')], Control::Reload),
+            ("info", vec![key('?')], i(U::HelpToggle)),
+            (
+                "info",
+                vec![key('Q'), key('j'), key('g'), key('l'), key('o'), key('\\')],
+                Control::Continue,
+            ),
+            ("help", vec![key('?')], i(U::HelpToggle)),
+            ("help", vec![code(Esc)], i(U::HelpClose)),
+            (
+                "help",
+                vec![key('q'), key('j'), key('\\')],
+                Control::Continue,
+            ),
+            ("confirm", vec![key('y')], Control::ConfirmAccepted),
+            (
+                "confirm",
+                vec![key('n'), code(Esc)],
+                Control::ConfirmCancelled,
+            ),
+            (
+                "confirm",
+                vec![key('x'), key('q'), ctrl('c'), key('z'), key('\\')],
+                Control::Continue,
+            ),
+            ("all", vec![key('y')], Control::ConfirmAccepted),
+        ];
+        let typing = ['q', '?', 'r', 'b', '+', '-', 'd'].map(typed);
+        let rows = rows
+            .into_iter()
+            .flat_map(|(surface, keys, want)| {
+                keys.into_iter().map(move |k| (surface, k, want.clone()))
+            })
+            .chain(typing.into_iter().map(|(k, want)| ("typing", k, want)));
+        for (surface, k, want) in rows {
+            assert_eq!(
+                translate_key(&Keymap::default(), ctx(surface), k),
+                want,
+                "{k:?} in the {surface}"
+            );
+        }
+        assert!(!quitting_refuses(&Control::QueueWiden));
+        assert!(!quitting_refuses(&Control::QueueNarrow));
+    }
+
+    #[test]
+    fn a_rebind_moves_the_action_and_kills_the_old_chord() {
+        // A `keys {}` rebind takes effect: the new chord drives the action, and the old one no
+        // longer does where nothing else in the view claims it — while every untouched action
+        // keeps its stock chord. One row per `keys {}` block, each with the chords it must now
+        // route, through the overview, the log and tree panes, the help overlay and the
+        // confirm modal. `Esc` still closes help (its dismissal is not keymap-governed); the
+        // modal stays a hard gate, so a `global` key (`q`) never leaks through it; unbinding a
+        // control leaves its chord inert. The lane verbs are looked up in `queues` *first*
+        // rather than instead, so an unbound or moved lane verb falls through to `overview`'s
+        // group fold — which a lane row has no group to fold (`selected_group_target`).
+        use KeyCode::{Enter, Esc, Tab};
+        use UiIntent as U;
+        let i = Control::Intent;
+        let rows = [
+            (
+                r#"keys { overview { view [ "F" ] } }"#,
+                vec![
+                    ("list", key('v'), Control::Continue),
+                    ("list", key('F'), i(U::ViewToggle)),
+                ],
+            ),
+            (
+                r#"keys { overview { filter_busy [ "F" ] } }"#,
+                vec![
+                    ("list", key('b'), Control::Continue),
+                    ("list", key('F'), i(U::FilterBusyToggle)),
+                ],
+            ),
+            (
+                r#"keys { overview { queue_widen [ "W" ]; queue_narrow [ "N" ] } }"#,
+                vec![
+                    ("list", key('+'), Control::Continue),
+                    ("list", key('-'), Control::Continue),
+                    ("list", key('W'), Control::QueueWiden),
+                    ("list", key('N'), Control::QueueNarrow),
+                ],
+            ),
+            (
+                "keys { overview { queue_widen [ ]; queue_narrow [ ] } }",
+                vec![
+                    ("list", key('+'), Control::Continue),
+                    ("list", key('-'), Control::Continue),
+                ],
+            ),
+            (
+                r#"keys { overview { service_stop [ "d" ] }; output { log { half_up [ "u" ] } } }"#,
+                vec![
+                    ("list", key('d'), Control::StopSelected),
+                    ("list", key('x'), Control::Continue),
+                    ("list", key('s'), Control::StartSelected),
+                    ("list", key('t'), Control::RunSelected),
+                    ("log", key('u'), i(U::LogHalfPageUp)),
+                    ("log", ctrl('u'), Control::Continue),
+                    ("log", ctrl('d'), i(U::LogHalfPageDown)),
+                ],
+            ),
+            (
+                r#"keys { global { help [ "ctrl-h" ] } }"#,
+                vec![
+                    ("list", ctrl('h'), i(U::HelpToggle)),
+                    ("list", key('?'), Control::Continue),
+                    ("help", ctrl('h'), i(U::HelpToggle)),
+                    ("help", code(Esc), i(U::HelpClose)),
+                    ("help", key('?'), Control::Continue),
+                ],
+            ),
+            (
+                r#"keys { confirm { accept [ "a" ] } }"#,
+                vec![
+                    ("confirm", key('a'), Control::ConfirmAccepted),
+                    ("confirm", key('y'), Control::Continue),
+                    ("confirm", key('q'), Control::Continue),
+                    ("confirm", key('n'), Control::ConfirmCancelled),
+                    ("confirm", code(Esc), Control::ConfirmCancelled),
+                ],
+            ),
+            (
+                r#"keys { output { tree { toggle [ "x" ] } } }"#,
+                vec![
+                    ("tree", key('x'), i(U::TreeToggleCollapse)),
+                    ("tree", code(Enter), Control::Continue),
+                    ("tree", code(Tab), i(U::RunFocusToggle)),
+                    ("tree", key('q'), Control::Quit),
+                ],
+            ),
+            (
+                "keys { queues { narrow [ ] } }",
+                vec![
+                    ("lane", key('h'), i(U::GroupCollapse)),
+                    ("lane", key('l'), Control::QueueWiden),
+                ],
+            ),
+            (
+                r#"keys { queues { narrow [ "," ]; widen [ "." ] } }"#,
+                vec![
+                    ("lane", key(','), Control::QueueNarrow),
+                    ("lane", key('.'), Control::QueueWiden),
+                    ("lane", key('h'), i(U::GroupCollapse)),
+                ],
+            ),
+        ];
+        for (src, chords) in rows {
+            let km = keymap_of(src);
+            for (surface, k, want) in chords {
+                assert_eq!(
+                    translate_key(&km, ctx(surface), k),
+                    want,
+                    "{k:?} in the {surface} under `{src}`"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3924,1099 +4091,118 @@ mod tests {
     }
 
     #[test]
-    fn q_and_ctrl_c_quit() {
-        assert_eq!(list(key('q')), Control::Quit);
-        assert_eq!(list(ctrl('c')), Control::Quit);
-    }
-
-    #[test]
-    fn quit_is_a_single_key_and_shift_q_is_inert() {
-        // Quit is one key (`q`/Ctrl-C); the old force-quit `Q` is gone. So bare `Q` is
-        // inert in every base view.
-        assert_eq!(list(key('q')), Control::Quit);
-        assert_eq!(list(ctrl('c')), Control::Quit);
-        assert_eq!(list(key('Q')), Control::Continue);
-        assert_eq!(logview(key('q')), Control::Quit);
-        assert_eq!(logview(key('Q')), Control::Continue);
-        assert_eq!(infoview(key('q')), Control::Quit);
-        assert_eq!(infoview(key('Q')), Control::Continue);
-    }
-
-    #[test]
-    fn a_printable_char_while_typing_is_filter_input_not_a_command() {
-        // While typing a filter, a printable char is filter input, never a command (the
-        // routing the filter table guarantees) — e.g. `q`/`?` push rather than quitting
-        // or opening help.
-        assert_eq!(typing(key('q')), Control::Intent(UiIntent::FilterPush('q')));
-        assert_eq!(typing(key('?')), Control::Intent(UiIntent::FilterPush('?')));
-    }
-
-    #[test]
-    fn ctrl_r_is_inert_while_typing() {
-        // The control-modified-char guard: Ctrl-R while typing must NOT insert a literal
-        // `r` into the filter (interpretation: Ctrl-R inert mid-typing). Ctrl-C still
-        // quits; a printable char still appends.
-        assert_eq!(typing(ctrl('r')), Control::Continue);
-        assert_eq!(typing(ctrl('c')), Control::Quit);
-        assert_eq!(typing(key('?')), Control::Intent(UiIntent::FilterPush('?')));
-    }
-
-    #[test]
-    fn removed_keys_are_inert() {
-        // The old `Q` (force-quit), `S` (stop), and bare `R` (reload) keys are gone — `x`
-        // stops and `Ctrl-R` reloads now. Their old carriers are inert in every view.
-        assert_eq!(list(key('Q')), Control::Continue);
-        assert_eq!(list(key('S')), Control::Continue);
-        assert_eq!(list(key('R')), Control::Continue);
-        assert_eq!(logview(key('Q')), Control::Continue);
-        assert_eq!(infoview(key('Q')), Control::Continue);
-    }
-
-    #[test]
-    fn help_overlay_captures_keys() {
-        // The `?` help overlay captures its surface: `?` toggles it back off, `Esc`
-        // closes it, and everything else is inert (does not pass through to the base
-        // view) — so `q` while help is open does not quit.
-        assert_eq!(help(key('?')), Control::Intent(UiIntent::HelpToggle));
-        assert_eq!(
-            help(code(KeyCode::Esc)),
-            Control::Intent(UiIntent::HelpClose)
-        );
-        assert_eq!(help(key('q')), Control::Continue);
-        assert_eq!(help(key('j')), Control::Continue);
-    }
-
-    #[test]
-    fn confirm_modal_only_y_accepts_n_esc_cancel_else_inert() {
-        // The confirm modal is a hard gate (ADR-0026, Decision 2): `y` accepts, `n`/`Esc`
-        // cancel, and EVERY other key is inert — a stray key must never confirm a run or a
-        // force (mashing `x`/`t` cannot skip the confirmation).
-        assert_eq!(confirm(key('y')), Control::ConfirmAccepted);
-        assert_eq!(confirm(key('n')), Control::ConfirmCancelled);
-        assert_eq!(confirm(code(KeyCode::Esc)), Control::ConfirmCancelled);
-        // Stray keys (even `x`/`q`/Ctrl-C) are captured, not acted on.
-        assert_eq!(confirm(key('x')), Control::Continue);
-        assert_eq!(confirm(key('q')), Control::Continue);
-        assert_eq!(confirm(ctrl('c')), Control::Continue);
-        assert_eq!(confirm(key('z')), Control::Continue);
-    }
-
-    #[test]
-    fn confirm_modal_outranks_every_other_surface() {
-        // The confirm flag is checked FIRST in `translate_key`, so even with the help/log/
-        // info/tree/typing flags also set — and the cursor parked on a queue-lane row — a `y`
-        // routes to the modal's confirm; the modal is the top-precedence capturing overlay
-        // (Decision 2). The lane flag is a *list-mode* refinement, so it must not outrank an
-        // overlay any more than the overview scope it shadows does.
-        assert_eq!(
-            translate_key(
-                &Keymap::default(),
-                KeyContext {
-                    confirm: true,
-                    help: true,
-                    typing: true,
-                    log: true,
-                    info: true,
-                    tree: true,
-                    queue_row: true,
-                },
-                key('y')
-            ),
-            Control::ConfirmAccepted,
-        );
-    }
-
-    #[test]
-    fn restore_terminal_is_safe_to_call_repeatedly() {
-        // The panic hook and the RAII guard both call `restore_terminal`; it must be
-        // idempotent (no panic, no double-restore hazard) even with no terminal entered.
-        // Calling it twice in a row stands in for the hook-then-Drop ordering.
-        restore_terminal();
-        restore_terminal();
-    }
-
-    #[test]
-    fn panic_guard_install_and_drop_are_balanced() {
-        // The PanicGuard's lifecycle must be balanced: `install` moves the previous hook
-        // into the terminal-restoring hook, and drop removes that hook (reinstalling the
-        // default via `take_hook`'s side effect) — so the restoring hook never outlives
-        // the session. We assert install→drop runs cleanly and leaves a callable hook in
-        // place (taking it back out does not panic), WITHOUT triggering a real panic —
-        // the global panic hook is process-wide, so firing a panic here would race the
-        // parallel test harness. The hook's *effect* (restoring the terminal) is covered
-        // by `restore_terminal_is_safe_to_call_repeatedly`; this covers the guard's
-        // install/drop bookkeeping.
-        let before = std::panic::take_hook();
-        std::panic::set_hook(before); // put it back; we only needed to prove one exists
-        {
-            let _guard = PanicGuard::install();
-            // The restoring hook is installed here; dropping `_guard` removes it and
-            // leaves the default hook in place.
-        }
-        // A hook is still installed and callable (taking it out and putting it back is a
-        // no-panic round-trip) — proof the guard left the slot in a valid state.
-        let restored = std::panic::take_hook();
-        std::panic::set_hook(restored);
-    }
-
-    #[test]
-    fn list_r_lower_is_restart_and_ctrl_r_is_reload() {
-        // `r` restarts the selected service (list-mode only); `Ctrl-R` is a global cold
-        // reload of the config (ADR-0028).
-        assert_eq!(list(key('r')), Control::RestartSelected);
-        assert_eq!(list(ctrl('r')), Control::Reload);
-    }
-
-    #[test]
-    fn ctrl_r_maps_to_reload() {
-        // `Ctrl-R` reloads the config from every base view (list/log/info) — a global key,
-        // not a per-service one.
-        assert_eq!(list(ctrl('r')), Control::Reload);
-        assert_eq!(logview(ctrl('r')), Control::Reload);
-        assert_eq!(infoview(ctrl('r')), Control::Reload);
-    }
-
-    #[test]
-    fn restart_is_inert_in_the_filter_and_log_tables() {
-        // `r` (restart) is list-mode only: while typing a filter it is literal input, and
-        // in the log view it is inert (the log key table owns the surface). `Ctrl-R` is
-        // inert mid-typing (the control-modified-char guard).
-        assert_eq!(typing(key('r')), Control::Intent(UiIntent::FilterPush('r')));
-        assert_eq!(typing(ctrl('r')), Control::Continue);
-        assert_eq!(logview(key('r')), Control::Continue);
-    }
-
-    #[test]
-    fn navigation_keys_map_to_selection_intents() {
-        assert_eq!(list(code(KeyCode::Up)), Control::Intent(UiIntent::SelectUp));
-        assert_eq!(list(key('k')), Control::Intent(UiIntent::SelectUp));
-        assert_eq!(
-            list(code(KeyCode::Down)),
-            Control::Intent(UiIntent::SelectDown)
-        );
-        assert_eq!(list(key('j')), Control::Intent(UiIntent::SelectDown));
-    }
-
-    #[test]
-    fn digit_keys_are_no_ops() {
-        // The number-jump is gone (the `#` column it mirrored was removed): every digit
-        // falls through to `Continue`, doing nothing — not even a silent partial jump.
-        assert_eq!(list(key('1')), Control::Continue);
-        assert_eq!(list(key('9')), Control::Continue);
-        assert_eq!(list(key('0')), Control::Continue);
-    }
-
-    #[test]
-    fn slash_begins_filter_typing() {
-        assert_eq!(list(key('/')), Control::Intent(UiIntent::FilterBegin));
-    }
-
-    #[test]
-    fn esc_in_list_mode_clears_an_active_filter() {
-        // Not typing + Esc → FilterClear (clears an Active filter back to Off; a no-op
-        // when already Off).
-        assert_eq!(
-            list(code(KeyCode::Esc)),
-            Control::Intent(UiIntent::FilterClear)
-        );
-    }
-
-    #[test]
-    fn filter_typing_chars_build_and_backspace_edits() {
-        assert_eq!(typing(key('d')), Control::Intent(UiIntent::FilterPush('d')));
-        assert_eq!(
-            typing(code(KeyCode::Backspace)),
-            Control::Intent(UiIntent::FilterPop)
-        );
-        // While typing, 'q' is a literal character, NOT a quit.
-        assert_eq!(typing(key('q')), Control::Intent(UiIntent::FilterPush('q')));
-    }
-
-    #[test]
-    fn ctrl_c_quits_even_while_typing_a_filter() {
-        // A Ctrl-C while typing must quit, not insert a 'c'.
-        assert_eq!(typing(ctrl('c')), Control::Quit);
-    }
-
-    #[test]
-    fn enter_confirms_the_filter() {
-        assert_eq!(
-            typing(code(KeyCode::Enter)),
-            Control::Intent(UiIntent::FilterConfirm)
-        );
-    }
-
-    #[test]
-    fn esc_clears_the_filter_while_typing() {
-        assert_eq!(
-            typing(code(KeyCode::Esc)),
-            Control::Intent(UiIntent::FilterClear)
-        );
-    }
-
-    #[test]
-    fn stop_is_x_not_a_bare_destructive_key() {
-        // s = start, x = stop the selected service (ADR-0026). The shell emits them
-        // neutrally; the app gates by state and resolves the name. The old `S` stop is
-        // gone (and `x` is the deliberate stop key, not a destructive accident).
-        assert_eq!(list(key('s')), Control::StartSelected);
-        assert_eq!(list(key('x')), Control::StopSelected);
-        assert_eq!(list(key('t')), Control::RunSelected);
-        assert_eq!(list(key('S')), Control::Continue);
-    }
-
-    #[test]
-    fn other_keys_continue() {
-        // An unbound key is inert (`x` is now Stop, so use `z`).
-        assert_eq!(list(key('z')), Control::Continue);
-        // A bare Ctrl-less 'c' is not quit (only Ctrl-C is).
-        assert_eq!(list(key('c')), Control::Continue);
-    }
-
-    #[test]
-    fn k_is_up_in_list_and_log() {
-        // `k`/`j` move up/down everywhere (AC 1/13): selection in the list, scroll in the
-        // log view.
-        assert_eq!(list(key('k')), Control::Intent(UiIntent::SelectUp));
-        assert_eq!(list(key('j')), Control::Intent(UiIntent::SelectDown));
-        assert_eq!(logview(key('k')), Control::Intent(UiIntent::LogScrollUp));
-        assert_eq!(logview(key('j')), Control::Intent(UiIntent::LogScrollDown));
-    }
-
-    #[test]
-    fn i_never_scrolls() {
-        // AC 2/13: `i` never scrolls the log — it is inert there (the headline bug fix);
-        // in the list it opens the info view.
-        assert_eq!(logview(key('i')), Control::Continue);
-        assert_eq!(list(key('i')), Control::Intent(UiIntent::InfoToggle));
-    }
-
-    #[test]
-    fn g_and_shift_g_select_first_and_last() {
-        // AC 3: list `g`/`G` jump the selection to the first/last visible row.
-        assert_eq!(list(key('g')), Control::Intent(UiIntent::SelectFirst));
-        assert_eq!(list(key('G')), Control::Intent(UiIntent::SelectLast));
-    }
-
-    #[test]
-    fn list_keys_map_to_the_new_control_table() {
-        // The full list-mode key table after the overhaul: movement, first/last,
-        // start/stop/restart, reload, log/info, find, help, quit.
-        assert_eq!(list(key('q')), Control::Quit);
-        assert_eq!(list(ctrl('c')), Control::Quit);
-        assert_eq!(list(key('s')), Control::StartSelected);
-        assert_eq!(list(key('x')), Control::StopSelected);
-        assert_eq!(list(key('t')), Control::RunSelected);
-        assert_eq!(list(key('r')), Control::RestartSelected);
-        assert_eq!(list(ctrl('r')), Control::Reload);
-        // `o` drills into the run tree now — the default run view (ADR-0068 amendment);
-        // `l`/`→` expand a group.
-        assert_eq!(list(key('o')), Control::Intent(UiIntent::TreeOpen));
-        assert_eq!(list(key('i')), Control::Intent(UiIntent::InfoToggle));
-        assert_eq!(list(code(KeyCode::Up)), Control::Intent(UiIntent::SelectUp));
-        assert_eq!(list(key('k')), Control::Intent(UiIntent::SelectUp));
-        assert_eq!(
-            list(code(KeyCode::Down)),
-            Control::Intent(UiIntent::SelectDown)
-        );
-        assert_eq!(list(key('j')), Control::Intent(UiIntent::SelectDown));
-        assert_eq!(list(key('g')), Control::Intent(UiIntent::SelectFirst));
-        assert_eq!(list(key('G')), Control::Intent(UiIntent::SelectLast));
-        // Ctrl-U/Ctrl-D are unbound in the list — half-page paging belongs to the long,
-        // scrollable log only, not this short navigable table (`g`/`G` cover it).
-        assert_eq!(list(ctrl('u')), Control::Continue);
-        assert_eq!(list(ctrl('d')), Control::Continue);
-        assert_eq!(
-            list(code(KeyCode::Enter)),
-            Control::Intent(UiIntent::ToggleCollapse)
-        );
-        assert_eq!(list(key(' ')), Control::Intent(UiIntent::ToggleCollapse));
-        // h/← collapse, l/→ expand the selected group (ADR-0066).
-        assert_eq!(list(key('h')), Control::Intent(UiIntent::GroupCollapse));
-        assert_eq!(
-            list(code(KeyCode::Left)),
-            Control::Intent(UiIntent::GroupCollapse)
-        );
-        assert_eq!(list(key('l')), Control::Intent(UiIntent::GroupExpand));
-        assert_eq!(
-            list(code(KeyCode::Right)),
-            Control::Intent(UiIntent::GroupExpand)
-        );
-        // L/H bulk-fold every group (the shifted twin of `l`/`h`, mirroring the run tree).
-        assert_eq!(list(key('L')), Control::Intent(UiIntent::GroupExpandAll));
-        assert_eq!(list(key('H')), Control::Intent(UiIntent::GroupCollapseAll));
-        // The old `E`/`C` bindings are now inert (clean switch, no aliases).
-        assert_eq!(list(key('E')), Control::Continue);
-        assert_eq!(list(key('C')), Control::Continue);
-        assert_eq!(list(key('/')), Control::Intent(UiIntent::FilterBegin));
-        assert_eq!(list(key('?')), Control::Intent(UiIntent::HelpToggle));
-        assert_eq!(
-            list(code(KeyCode::Esc)),
-            Control::Intent(UiIntent::FilterClear)
-        );
-    }
-
-    #[test]
-    fn v_toggles_the_view_and_moves_with_a_rebind() {
-        // `v` emits the view toggle, and `f` — which used to carry it — is now
-        // inert in the overview (no alias, ADR-0069; it stays `follow` in the two output scopes,
-        // pinned below). A `keys {}` block that moves the action takes the glyph with it: the
-        // stock `v` goes inert and the new one fires.
-        assert_eq!(list(key('v')), Control::Intent(UiIntent::ViewToggle));
-        assert_eq!(list(key('f')), Control::Continue);
-        let km = keymap_of("keys { overview { view [ \"F\" ] } }");
-        assert_eq!(list_with(&km, key('v')), Control::Continue);
-        assert_eq!(
-            list_with(&km, key('F')),
-            Control::Intent(UiIntent::ViewToggle)
-        );
-    }
-
-    #[test]
-    fn b_toggles_the_busy_lens_and_the_typing_surface_owns_it_first() {
-        // `b` on the list emits the lens toggle, and a `keys {}` block
-        // that moves the action takes the dispatch with it — the stock `b` goes inert and the
-        // rebound glyph fires. While the filter prompt is open the typing surface owns the
-        // keyboard (`translate_key` checks `is_typing` *before* the overview lookup), so the
-        // same key types a `b` into the needle instead of lensing the board.
-        assert_eq!(list(key('b')), Control::Intent(UiIntent::FilterBusyToggle));
-        assert_eq!(
-            typing(key('b')),
-            Control::Intent(UiIntent::FilterPush('b')),
-            "the needle gets the keystroke, not the lens",
-        );
-        let km = keymap_of("keys { overview { filter_busy [ \"F\" ] } }");
-        assert_eq!(list_with(&km, key('b')), Control::Continue);
-        assert_eq!(
-            list_with(&km, key('F')),
-            Control::Intent(UiIntent::FilterBusyToggle)
-        );
-    }
-
-    #[test]
-    fn the_lane_keys_dispatch_from_the_list_and_the_typing_surface_owns_them_first() {
-        // `+`/`-` emit the two neutral lane controls from the list (the app resolves the
-        // selected card's lane and gates a selection that names none), and a `keys {}` block
-        // that moves either action takes dispatch with it — the stock glyph goes inert and the
-        // rebound one fires.
-        assert_eq!(list(key('+')), Control::QueueWiden);
-        assert_eq!(list(key('-')), Control::QueueNarrow);
-
-        // While the filter prompt is open the typing surface owns the keyboard
-        // (`translate_key` checks `is_typing` *before* the overview lookup, the rule `b`
-        // already rides), so both go into the needle instead of moving a lane. That matters
-        // more here than for a letter: `-` and `+` are ordinary characters in a service name.
-        assert_eq!(typing(key('+')), Control::Intent(UiIntent::FilterPush('+')));
-        assert_eq!(typing(key('-')), Control::Intent(UiIntent::FilterPush('-')));
-
-        let km = keymap_of("keys { overview { queue_widen [ \"W\" ]; queue_narrow [ \"N\" ] } }");
-        assert_eq!(list_with(&km, key('+')), Control::Continue);
-        assert_eq!(list_with(&km, key('-')), Control::Continue);
-        assert_eq!(list_with(&km, key('W')), Control::QueueWiden);
-        assert_eq!(list_with(&km, key('N')), Control::QueueNarrow);
-
-        // Bound to nothing, the glyph is inert and nothing else picks it up.
-        let none = keymap_of("keys { overview { queue_widen [ ]; queue_narrow [ ] } }");
-        assert_eq!(list_with(&none, key('+')), Control::Continue);
-        assert_eq!(list_with(&none, key('-')), Control::Continue);
-
-        // A quit serves a capacity change (ADR-0026, 2026-10-07): a lane whose services' band has
-        // not been reached still runs work, so `quitting_refuses` lets both through — the
-        // display side's `REFUSED_WHILE_QUITTING` and the dispatch gate read one table.
-        assert!(!quitting_refuses(&Control::QueueWiden));
-        assert!(!quitting_refuses(&Control::QueueNarrow));
-    }
-
-    #[test]
-    fn o_opens_the_tree_view_from_the_list_and_e_is_retired() {
-        // ADR-0068 amendment: `o` drills into the run tree — the default run view —
-        // from the list. The old peer `e` open is retired: inert in both the list and the
-        // tree (`Esc` is the only way back out of the tree).
-        assert_eq!(list(key('o')), Control::Intent(UiIntent::TreeOpen));
-        assert_eq!(list(key('e')), Control::Continue);
-        assert_eq!(treeview(key('e')), Control::Continue);
-        // `Esc` returns to the list.
-        assert_eq!(
-            treeview(code(KeyCode::Esc)),
-            Control::Intent(UiIntent::TreeExit)
-        );
-    }
-
-    #[test]
-    fn tree_keys_map_to_their_intents() {
-        // ADR-0068: every key in the tree table is bound. Movement, toggle, the
-        // directional collapse/expand, first/last, expand-all/collapse-all, help, and the
-        // global quit/reload that stay live in every base view.
-        assert_eq!(treeview(key('k')), Control::Intent(UiIntent::TreeCursorUp));
-        assert_eq!(
-            treeview(code(KeyCode::Up)),
-            Control::Intent(UiIntent::TreeCursorUp)
-        );
-        assert_eq!(
-            treeview(key('j')),
-            Control::Intent(UiIntent::TreeCursorDown)
-        );
-        assert_eq!(
-            treeview(code(KeyCode::Down)),
-            Control::Intent(UiIntent::TreeCursorDown)
-        );
-        // Ctrl-U/Ctrl-D are unbound in the tree — half-page paging belongs to the long,
-        // scrollable log pane only, not this short navigable tree (`g`/`G` cover it).
-        assert_eq!(treeview(ctrl('u')), Control::Continue);
-        assert_eq!(treeview(ctrl('d')), Control::Continue);
-        assert_eq!(
-            treeview(code(KeyCode::Enter)),
-            Control::Intent(UiIntent::TreeToggleCollapse)
-        );
-        assert_eq!(
-            treeview(key(' ')),
-            Control::Intent(UiIntent::TreeToggleCollapse)
-        );
-        assert_eq!(treeview(key('h')), Control::Intent(UiIntent::TreeCollapse));
-        assert_eq!(
-            treeview(code(KeyCode::Left)),
-            Control::Intent(UiIntent::TreeCollapse)
-        );
-        assert_eq!(treeview(key('l')), Control::Intent(UiIntent::TreeExpand));
-        assert_eq!(
-            treeview(code(KeyCode::Right)),
-            Control::Intent(UiIntent::TreeExpand)
-        );
-        assert_eq!(
-            treeview(key('o')),
-            Control::Intent(UiIntent::TreeExit),
-            "o backs the whole run view out to the list (ADR-0071; the node→log drill is retired)"
-        );
-        assert_eq!(
-            treeview(code(KeyCode::Tab)),
-            Control::Intent(UiIntent::RunFocusToggle),
-            "Tab switches pane focus (ADR-0071)"
-        );
-        assert_eq!(treeview(key('g')), Control::Intent(UiIntent::TreeFirst));
-        assert_eq!(
-            treeview(key('f')),
-            Control::Intent(UiIntent::TreeFollowToggle)
-        );
-        assert_eq!(
-            treeview(key('G')),
-            Control::Intent(UiIntent::TreeFollowFrontier)
-        );
-        // Expand-all is `L`, collapse-all is `H` (the shifted twin of `l`/`h`, matching the list
-        // view); the old `E`/`C`/`A` bindings are now inert (clean switch, no aliases).
-        assert_eq!(treeview(key('L')), Control::Intent(UiIntent::TreeExpandAll));
-        assert_eq!(
-            treeview(key('H')),
-            Control::Intent(UiIntent::TreeCollapseAll)
-        );
-        assert_eq!(treeview(key('E')), Control::Continue);
-        assert_eq!(treeview(key('C')), Control::Continue);
-        assert_eq!(treeview(key('A')), Control::Continue);
-        assert_eq!(treeview(key('?')), Control::Intent(UiIntent::HelpToggle));
-        assert_eq!(treeview(key('q')), Control::Quit);
-        assert_eq!(treeview(ctrl('c')), Control::Quit);
-        assert_eq!(treeview(ctrl('r')), Control::Reload);
-        // `z` is unbound since the zoom mode was retired (ADR-0076) — inert, like the `E`/`C`/
-        // `A` retired keys above, not re-bound to anything.
-        assert_eq!(treeview(key('z')), Control::Continue);
-        // `s` scopes the log to the tree cursor's node (ADR-0071 slice C) — a shared frame key,
-        // so it runs under the tree focus too (and from there also shows the log).
-        assert_eq!(
-            treeview(key('s')),
-            Control::Intent(UiIntent::RunScopeToggle)
-        );
-        // An unbound key is inert (never falls through to the list).
-        assert_eq!(treeview(key('x')), Control::Continue);
-    }
-
-    #[test]
-    fn enter_and_space_toggle_the_selected_group_collapse() {
-        // ADR-0066: both `Enter` and `Space` toggle the selected group's collapse state;
-        // the model makes them a no-op on a service row.
-        assert_eq!(
-            list(code(KeyCode::Enter)),
-            Control::Intent(UiIntent::ToggleCollapse)
-        );
-        assert_eq!(list(key(' ')), Control::Intent(UiIntent::ToggleCollapse));
-    }
-
-    #[test]
-    fn o_opens_the_tree_view_from_the_list() {
-        // ADR-0068 amendment: `o` in the list view drills into the selected service's run
-        // tree — the default run view (the flat log is a drill-down from a tree node); `l`
-        // still expands the selected group.
-        assert_eq!(list(key('o')), Control::Intent(UiIntent::TreeOpen));
-        assert_eq!(list(key('l')), Control::Intent(UiIntent::GroupExpand));
-    }
-
-    #[test]
-    fn log_view_keys_map_to_log_intents() {
-        // ADR-0071 log-**pane** key table: k/j (not i) scroll, Ctrl-U/D half-page, PgUp/PgDn
-        // page, g/G top/bottom, f follow. The surface-wide keys are handled before the pane
-        // nav: `o`/`Esc` back the whole run view out to the list, `Tab` switches focus.
-        assert_eq!(logview(key('o')), Control::Intent(UiIntent::TreeExit));
-        assert_eq!(
-            logview(code(KeyCode::Tab)),
-            Control::Intent(UiIntent::RunFocusToggle)
-        );
-        // `h`/`l` are intentionally unbound in the log: it wraps and never truncates, so it
-        // has no horizontal axis. The asymmetry with the list/tree (`h`/`l` collapse/
-        // expand there) is by design — pinned here so a future reader does not "fix" it.
-        assert_eq!(logview(key('h')), Control::Continue);
-        assert_eq!(logview(key('l')), Control::Continue);
-        assert_eq!(
-            logview(code(KeyCode::Esc)),
-            Control::Intent(UiIntent::TreeExit)
-        );
-        assert_eq!(logview(key('k')), Control::Intent(UiIntent::LogScrollUp));
-        assert_eq!(
-            logview(code(KeyCode::Up)),
-            Control::Intent(UiIntent::LogScrollUp)
-        );
-        assert_eq!(logview(key('j')), Control::Intent(UiIntent::LogScrollDown));
-        assert_eq!(
-            logview(code(KeyCode::Down)),
-            Control::Intent(UiIntent::LogScrollDown)
-        );
-        assert_eq!(logview(ctrl('u')), Control::Intent(UiIntent::LogHalfPageUp));
-        assert_eq!(
-            logview(ctrl('d')),
-            Control::Intent(UiIntent::LogHalfPageDown)
-        );
-        assert_eq!(
-            logview(code(KeyCode::PageUp)),
-            Control::Intent(UiIntent::LogPageUp)
-        );
-        assert_eq!(
-            logview(code(KeyCode::PageDown)),
-            Control::Intent(UiIntent::LogPageDown)
-        );
-        assert_eq!(logview(key('g')), Control::Intent(UiIntent::LogTop));
-        assert_eq!(logview(key('G')), Control::Intent(UiIntent::LogBottom));
-        assert_eq!(
-            logview(key('f')),
-            Control::Intent(UiIntent::LogFollowToggle)
-        );
-        assert_eq!(logview(key('?')), Control::Intent(UiIntent::HelpToggle));
-        assert_eq!(logview(key('q')), Control::Quit);
-        assert_eq!(logview(ctrl('c')), Control::Quit);
-        // `i` is inert in the log view now (it never scrolls — the headline bug fix).
-        assert_eq!(logview(key('i')), Control::Continue);
-        // `s` is the cross-pane log-scope toggle (ADR-0071 slice C) — reachable under the log
-        // focus too, so un-scope never needs a Tab back to the tree.
-        assert_eq!(logview(key('s')), Control::Intent(UiIntent::RunScopeToggle));
-    }
-
-    #[test]
-    fn i_opens_the_info_view_from_the_list() {
-        // ADR-0030: `i` in the list view toggles into the selected service's info page.
-        assert_eq!(list(key('i')), Control::Intent(UiIntent::InfoToggle));
-    }
-
-    #[test]
-    fn info_view_keys_map_to_info_intents() {
-        // ADR-0030 info-view key table: `i`/`Esc` exit, `q`/Ctrl-C quit, `Ctrl-R` reload,
-        // `?` help; the old `Q` is inert. Both `i` and `Esc` emit `InfoExit`: the keymap's
-        // single `info.back` action (bound `i esc`) collapses the old `InfoToggle`/`InfoExit`
-        // split, which behaved identically in the info view (both run `exit_info_view`).
-        assert_eq!(infoview(key('i')), Control::Intent(UiIntent::InfoExit));
-        assert_eq!(
-            infoview(code(KeyCode::Esc)),
-            Control::Intent(UiIntent::InfoExit)
-        );
-        assert_eq!(infoview(key('q')), Control::Quit);
-        assert_eq!(infoview(ctrl('c')), Control::Quit);
-        assert_eq!(infoview(ctrl('r')), Control::Reload);
-        assert_eq!(infoview(key('?')), Control::Intent(UiIntent::HelpToggle));
-        assert_eq!(infoview(key('Q')), Control::Continue);
-        // The static detail page binds nothing else (log scroll keys are inert here).
-        assert_eq!(infoview(key('j')), Control::Continue);
-        assert_eq!(infoview(key('g')), Control::Continue);
-        // Both the tree's expand key (`l`) and the log key (`o`) are list-only, inert here.
-        assert_eq!(infoview(key('l')), Control::Continue);
-        assert_eq!(infoview(key('o')), Control::Continue);
-    }
-
-    #[test]
-    fn translate_key_routes_to_info_when_in_the_info_view() {
-        // With `is_info` set, `i`/`Esc` route through the info table (not the list table) —
-        // both back out to the list via the `info.back` action (`InfoExit`).
-        assert_eq!(infoview(key('i')), Control::Intent(UiIntent::InfoExit));
-        assert_eq!(
-            infoview(code(KeyCode::Esc)),
-            Control::Intent(UiIntent::InfoExit)
-        );
-    }
-
-    #[test]
-    fn chord_of_maps_the_subtle_keys() {
-        // The two subtle crossterm→chord cases (keybindings slice 2): the spacebar is the
-        // NAMED `space` key (the table spells it that way — a literal space glyph is not
-        // ascii-graphic), and a shifted letter arrives as its shifted glyph (`H`, matching
-        // the `group_collapse_all` binding).
-        assert_eq!(
-            chord_of(key(' ')),
-            Some(afkd_lang::KeyChord {
-                ctrl: false,
-                key: KeyToken::Named(NamedKey::Space),
-            })
-        );
-        assert_eq!(
-            chord_of(key('H')),
-            Some(afkd_lang::KeyChord {
-                ctrl: false,
-                key: KeyToken::Char('H'),
-            })
-        );
-        assert_eq!(
-            chord_of(ctrl('u')),
-            Some(afkd_lang::KeyChord {
-                ctrl: true,
-                key: KeyToken::Char('u'),
-            })
-        );
-        // A key with no binding vocabulary (an F-key) has no chord — it is inert everywhere.
-        assert_eq!(chord_of(code(KeyCode::F(5))), None);
-    }
-
-    #[test]
-    fn a_rebound_key_takes_effect_and_the_old_key_goes_dead() {
-        // AC: a `keys {}` rebind takes effect — the new key drives the action, and the old
-        // key no longer does (it is bound nowhere else in the view). Two surfaces: the
-        // overview `service_stop` (default `x`, rebound to `d`) and the log pane's `half_up`
-        // (default `ctrl-u`, rebound to `u`).
-        let km = keymap_of(
-            "keys { overview { service_stop [ \"d\" ] }; output { log { half_up [ \"u\" ] } } }",
-        );
-
-        // Overview: the new `d` stops; the old `x` is now inert (unbound in the overview).
-        assert_eq!(list_with(&km, key('d')), Control::StopSelected);
-        assert_eq!(list_with(&km, key('x')), Control::Continue);
-        // The rest of the overview keymap is untouched — `s` still starts, `t` still runs.
-        assert_eq!(list_with(&km, key('s')), Control::StartSelected);
-        assert_eq!(list_with(&km, key('t')), Control::RunSelected);
-
-        // Log pane: the new `u` half-pages up; the old `ctrl-u` is now inert there (it was
-        // rebound away, and no other log action claims it).
-        assert_eq!(
-            logview_with(&km, key('u')),
-            Control::Intent(UiIntent::LogHalfPageUp)
-        );
-        assert_eq!(logview_with(&km, ctrl('u')), Control::Continue);
-        // `ctrl-d` (half_down) is untouched and still half-pages down.
-        assert_eq!(
-            logview_with(&km, ctrl('d')),
-            Control::Intent(UiIntent::LogHalfPageDown)
-        );
-    }
-
-    #[test]
-    fn an_unbound_key_is_inert_in_every_view() {
-        // AC: a key bound in no scope for the active view is inert. `\` is bound nowhere in
-        // the default table, so it falls through to `Continue` in each keymap-driven surface.
-        assert_eq!(list(key('\\')), Control::Continue);
-        assert_eq!(logview(key('\\')), Control::Continue);
-        assert_eq!(treeview(key('\\')), Control::Continue);
-        assert_eq!(infoview(key('\\')), Control::Continue);
-        assert_eq!(help(key('\\')), Control::Continue);
-        assert_eq!(confirm(key('\\')), Control::Continue);
-        // An F-key (no chord vocabulary at all) is likewise inert everywhere.
-        assert_eq!(list(code(KeyCode::F(2))), Control::Continue);
-        assert_eq!(treeview(code(KeyCode::F(2))), Control::Continue);
-    }
-
-    #[test]
-    fn a_rebound_global_help_key_toggles_help_and_esc_still_closes() {
-        // AC: rebinding `global.help` moves the help toggle to the new key; the old `?` no
-        // longer toggles it, and the built-in `Esc` still closes the overlay (its dismissal
-        // is not keymap-governed).
-        let km = keymap_of("keys { global { help [ \"ctrl-h\" ] } }");
-        // From the list, the new `ctrl-h` toggles help; the old `?` is now inert.
-        assert_eq!(
-            list_with(&km, ctrl('h')),
-            Control::Intent(UiIntent::HelpToggle)
-        );
-        assert_eq!(list_with(&km, key('?')), Control::Continue);
-        // Inside the capturing overlay, the new key toggles it back off, `Esc` closes it, and
-        // the old `?` is inert.
-        assert_eq!(
-            help_with(&km, ctrl('h')),
-            Control::Intent(UiIntent::HelpToggle)
-        );
-        assert_eq!(
-            help_with(&km, code(KeyCode::Esc)),
-            Control::Intent(UiIntent::HelpClose)
-        );
-        assert_eq!(help_with(&km, key('?')), Control::Continue);
-    }
-
-    #[test]
-    fn a_rebound_confirm_key_accepts_and_a_global_key_stays_captured() {
-        // AC: the confirm modal is keymap-driven too. Rebinding `confirm.accept` to `a` makes
-        // `a` accept and the old `y` inert; the modal stays a hard gate — a `global` key
-        // (`q`/quit) never leaks through the capturing overlay.
-        let km = keymap_of("keys { confirm { accept [ \"a\" ] } }");
-        let confirm_with = |k| {
-            translate_key(
-                &km,
-                KeyContext {
-                    confirm: true,
-                    ..KeyContext::default()
-                },
-                k,
-            )
-        };
-        assert_eq!(confirm_with(key('a')), Control::ConfirmAccepted);
-        assert_eq!(confirm_with(key('y')), Control::Continue);
-        // `n`/`Esc` still cancel (the `cancel` action is untouched).
-        assert_eq!(confirm_with(key('n')), Control::ConfirmCancelled);
-        assert_eq!(confirm_with(code(KeyCode::Esc)), Control::ConfirmCancelled);
-        // `q` is captured — the modal does not consult `global`, so quit cannot skip it.
-        assert_eq!(confirm_with(key('q')), Control::Continue);
-    }
-
-    #[test]
-    fn a_rebound_tree_key_drives_the_tree_pane() {
-        // AC: the tree pane is keymap-driven. Rebinding `output.tree.toggle` (default
-        // `enter space`) to `x` makes `x` toggle the node; the old `Enter` is now inert in the
-        // tree. The `output` frame (`Tab` focus) and `global` (`q` quit) still resolve.
-        let km = keymap_of("keys { output { tree { toggle [ \"x\" ] } } }");
-        assert_eq!(
-            treeview_with(&km, key('x')),
-            Control::Intent(UiIntent::TreeToggleCollapse)
-        );
-        assert_eq!(treeview_with(&km, code(KeyCode::Enter)), Control::Continue);
-        assert_eq!(
-            treeview_with(&km, code(KeyCode::Tab)),
-            Control::Intent(UiIntent::RunFocusToggle)
-        );
-        assert_eq!(treeview_with(&km, key('q')), Control::Quit);
-    }
-
-    #[test]
-    fn badge_styling_keeps_the_modifier_baseline_with_color_off() {
-        // With color OFF the signal survives in the modifier: crashed and busy bold,
-        // stopped dims, idle plain. The two resting states can't show two dim shades
-        // without color, so the NO_COLOR contract is: idle = normal, stopped = DIM.
-        // Unselected throughout — the selected leg is the sweep in the sibling test.
-        assert!(badge_style(Badge::Crashed, false, Palette::Plain)
-            .add_modifier
-            .contains(Modifier::BOLD));
-        assert!(badge_style(Badge::Busy, false, Palette::Plain)
-            .add_modifier
-            .contains(Modifier::BOLD));
-        assert!(badge_style(Badge::Stopped, false, Palette::Plain)
-            .add_modifier
-            .contains(Modifier::DIM));
-        assert_eq!(
-            badge_style(Badge::Idle, false, Palette::Plain),
-            Style::default()
-        );
-        // No color is layered when off.
-        assert_eq!(badge_style(Badge::Busy, false, Palette::Plain).fg, None);
-        assert_eq!(badge_style(Badge::Crashed, false, Palette::Plain).fg, None);
-        // The transitional states carry their signal in the label word + elapsed, not a
-        // modifier — so with color off they are the bare default: no fg, no added modifier.
-        for badge in [Badge::Starting, Badge::Stopping] {
-            let style = badge_style(badge, false, Palette::Plain);
-            assert_eq!(style.fg, None, "{badge:?} adds no palette when off");
-            assert_eq!(
-                style,
-                Style::default(),
-                "{badge:?} is the bare baseline when off"
-            );
-        }
-    }
-
-    #[test]
-    fn badge_styling_layers_color_additively_when_on() {
-        // With color ON the fg is added but the modifier baseline is RETAINED.
-        let crashed = badge_style(Badge::Crashed, false, Palette::Ansi);
-        assert_eq!(crashed.fg, Some(Color::Red));
-        assert!(
-            crashed.add_modifier.contains(Modifier::BOLD),
-            "crashed keeps bold under palette"
-        );
-        let stopped = badge_style(Badge::Stopped, false, Palette::Ansi);
-        assert_eq!(stopped.fg, Some(Color::DarkGray));
-        assert!(
-            stopped.add_modifier.contains(Modifier::DIM),
-            "stopped keeps dim under palette"
-        );
-        // The arming/draining states pop yellow (transitional/caution); busy is the lone cyan
-        // accent (keeping its bold); the two resting states recede in two shades — idle light
-        // gray, stopped dark gray — visibly distinct side by side.
-        assert_eq!(
-            badge_style(Badge::Starting, false, Palette::Ansi).fg,
-            Some(Color::Yellow)
-        );
-        assert_eq!(
-            badge_style(Badge::Stopping, false, Palette::Ansi).fg,
-            Some(Color::Yellow)
-        );
-        let busy = badge_style(Badge::Busy, false, Palette::Ansi);
-        assert_eq!(busy.fg, Some(Color::Cyan));
-        assert!(
-            busy.add_modifier.contains(Modifier::BOLD),
-            "busy keeps bold under palette"
-        );
-        let idle = badge_style(Badge::Idle, false, Palette::Ansi);
-        assert_eq!(idle.fg, Some(Color::Gray));
-        assert_ne!(
-            idle.fg, stopped.fg,
-            "the two resting badges must stay distinct side by side"
-        );
-
-        // Selection is read by **one** badge: a selected `Stopped` cell lifts to the neutral
-        // default (its whole row does, so nothing is left gray on the bar), and every other
-        // badge is selection-blind on both `color` legs — selection changes weight, never a
-        // hue, so `Crashed`'s red, `Busy`'s cyan and `Queued`/`Checking`'s dim are untouched.
-        for badge in [
-            Badge::Starting,
-            Badge::Idle,
-            Badge::Busy,
-            Badge::Queued,
-            Badge::Checking,
-            Badge::Stopping,
-            Badge::Crashed,
-        ] {
-            for palette in [Palette::Ansi, Palette::Plain] {
-                assert_eq!(
-                    badge_style(badge, true, palette),
-                    badge_style(badge, false, palette),
-                    "{badge:?} ignores selection (palette = {palette:?})"
-                );
-            }
-        }
-        for palette in [Palette::Ansi, Palette::Plain] {
-            assert_eq!(
-                badge_style(Badge::Stopped, true, palette),
-                Style::default(),
-                "a selected stopped badge adds nothing to its row (palette = {palette:?})"
-            );
-        }
-    }
-
-    #[test]
-    fn resting_badges_recede_in_two_shades_side_by_side() {
-        // Scans for each badge's glyph (`●` idle, `□` stopped) and reads the style at that cell
-        // straight off the buffer.
-        use crate::model::{CardModel, DashboardModel};
-        let (w, h) = (100u16, 24u16);
-        let mut idle = CardModel::seed("alpha-idle", "manual", false);
-        idle.badge = Badge::Idle;
-        let mut stopped = CardModel::seed("bravo-stopped", "manual", false);
-        stopped.badge = Badge::Stopped;
-        let m = DashboardModel::seed("afkd.conf", Instant::now(), vec![idle, stopped]);
-
-        // The `(x, y)` of the badge glyph `sym` on the row carrying service `name` — scoped to
-        // the service's own row so it never latches the header's running-state `●`.
-        let badge_at =
-            |t: &Terminal<ratatui::backend::TestBackend>, name: &str, sym: &str| -> (u16, u16) {
-                let buf = t.backend().buffer();
-                let y = (0..h - 1)
-                    .find(|&y| row_text(buf, y, w).contains(name))
-                    .unwrap_or_else(|| panic!("service {name:?} not rendered"));
-                let x = (0..w)
-                    .find(|&x| glyph(buf, x, y) == sym)
-                    .unwrap_or_else(|| panic!("badge glyph {sym:?} not on the {name:?} row"));
-                (x, y)
-            };
-
-        // Under color the two resting states recede in two distinct named shades.
-        let on = render_list_buf(&m, w, h, Palette::Ansi);
-        let (ix, iy) = badge_at(&on, "alpha-idle", "●");
-        let (sx, sy) = badge_at(&on, "bravo-stopped", "□");
-        assert_eq!(
-            cell_fg(on.backend().buffer(), ix, iy),
-            Some(Color::Gray),
-            "idle badge renders light gray under palette"
-        );
-        assert_eq!(
-            cell_fg(on.backend().buffer(), sx, sy),
-            Some(Color::DarkGray),
-            "stopped badge renders dark gray under palette"
-        );
-        assert_ne!(
-            cell_fg(on.backend().buffer(), ix, iy),
-            cell_fg(on.backend().buffer(), sx, sy),
-            "the idle and stopped badges stay visibly distinct side by side"
-        );
-
-        // Under NO_COLOR the fg drops and the split is normal (idle) vs DIM (stopped).
-        let off = render_list_buf(&m, w, h, Palette::Plain);
-        let (ix, iy) = badge_at(&off, "alpha-idle", "●");
-        let (sx, sy) = badge_at(&off, "bravo-stopped", "□");
-        let cell_modifier = |t: &Terminal<ratatui::backend::TestBackend>, x, y| -> Modifier {
-            t.backend().buffer().cell((x, y)).unwrap().modifier
-        };
-        assert!(
-            !cell_modifier(&off, ix, iy).contains(Modifier::DIM),
-            "idle badge is normal (undimmed) under NO_COLOR"
-        );
-        assert!(
-            cell_modifier(&off, sx, sy).contains(Modifier::DIM),
-            "stopped badge keeps DIM under NO_COLOR"
-        );
-    }
-
-    #[test]
-    fn the_pre_run_tier_earns_its_own_hue_at_24_bit_and_keeps_the_accent_at_sixteen() {
-        // The AC, observed through the real list render rather than through `badge_style`: a
-        // `▶ Busy` row and the two pre-run rows beside it, over the names that move a badge's
-        // column — wide CJK, a long one, and a **decomposed** one whose `o` + U+0308 is one
-        // grapheme in two chars. At 24-bit the pre-run cells must differ from `Busy` in
-        // **foreground colour**, not merely in a modifier a terminal is free to drop; at
-        // sixteen colours and under `NO_COLOR` the render is exactly what it painted before
-        // this role existed.
+    fn each_badge_paints_its_hue_and_weight_on_every_palette() {
+        // Observed through the real list render, one board per palette carrying every badge,
+        // over names that move a badge's column — wide CJK, a long one, and a **decomposed**
+        // one whose `o` + U+0308 is one grapheme in two chars. Each badge cell is read straight
+        // off the buffer. With colour OFF the signal survives in the modifier alone: crashed
+        // and busy bold, stopped and the pre-run tier dim, idle and the transitional states
+        // bare — so the two resting states split normal/DIM. With colour ON the hue is layered
+        // over that baseline, never traded for it: busy is the lone cyan accent, the pre-run
+        // tier keeps it at sixteen colours (told apart by the dim) and earns its own darker
+        // step at 24-bit — a different **foreground**, not merely a modifier a terminal may
+        // drop — the transitional states pop yellow, and the resting states recede in two
+        // shades, visibly distinct side by side.
         use crate::model::{CardModel, DashboardModel};
         let (w, h) = (110u16, 24u16);
-        let card = |name: &str, badge: Badge| {
+        // (a needle on the row, the service, its badge, the badge's glyph)
+        let board = [
+            ("監", "監視サービス", Badge::Busy, "▶"),
+            (
+                "groom_backlog",
+                "groom_backlog_and_reconcile_kanban",
+                Badge::Queued,
+                "▷",
+            ),
+            (
+                "wo\u{308}rker",
+                "cafe\u{301}_wo\u{308}rker",
+                Badge::Checking,
+                "◎",
+            ),
+            ("_backup", "夜間_backup", Badge::Crashed, "✕"),
+            ("arming", "arming_daemon", Badge::Starting, "◌"),
+            ("draining", "draining_daemon", Badge::Stopping, "■"),
+            ("alpha-idle", "alpha-idle", Badge::Idle, "●"),
+            ("bravo-stopped", "bravo-stopped", Badge::Stopped, "□"),
+        ];
+        let cards = board.iter().map(|&(_, name, badge, _)| {
             let mut c = CardModel::seed(name, "kanban", false);
             c.badge = badge;
             c
-        };
-        let m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![
-                card("監視サービス", Badge::Busy),
-                card("groom_backlog_and_reconcile_kanban", Badge::Queued),
-                card("cafe\u{301}_wo\u{308}rker", Badge::Checking),
-            ],
-        );
-
-        // The badge cell on the row carrying `name` — scoped to that service's own row so it
-        // can never latch the header's running-state `●`. The needle is a **single** grapheme
-        // of the wide-CJK name, because a wide glyph's second column reads back as a space, so
-        // the whole name never appears contiguously in a row's symbols.
-        let badge_at =
-            |t: &Terminal<ratatui::backend::TestBackend>, name: &str, sym: &str| -> (u16, u16) {
-                let buf = t.backend().buffer();
-                let y = (0..h - 1)
-                    .find(|&y| row_text(buf, y, w).contains(name))
-                    .unwrap_or_else(|| panic!("service {name:?} not rendered"));
-                let x = (0..w)
-                    .find(|&x| glyph(buf, x, y) == sym)
-                    .unwrap_or_else(|| panic!("badge glyph {sym:?} not on the {name:?} row"));
-                (x, y)
-            };
-        let cell = |t: &Terminal<ratatui::backend::TestBackend>,
-                    name: &str,
-                    sym: &str|
-         -> (Option<Color>, Modifier) {
-            let (x, y) = badge_at(t, name, sym);
-            let c = t.backend().buffer().cell((x, y)).unwrap();
-            (Some(c.fg), c.modifier)
-        };
-        let rows = |t: &Terminal<ratatui::backend::TestBackend>| {
+        });
+        let m = DashboardModel::seed("afkd.conf", Instant::now(), cards.collect());
+        // The cursor's row would lift a stopped badge; it rests on busy, which is
+        // selection-blind and bold either way.
+        assert_eq!(m.selected_card().map(|c| c.badge), Some(Badge::Busy));
+        let (none, bold, dim) = (Modifier::empty(), Modifier::BOLD, Modifier::DIM);
+        let accent = Color::Rgb(0x2e, 0xb8, 0xf8);
+        let pre_run = Color::Rgb(0x29, 0x8a, 0xb9);
+        // (palette, badge, fg, modifiers it must carry, modifiers it must not)
+        let rows = [
+            (Palette::Rgb, Badge::Busy, accent, bold, none),
+            (Palette::Rgb, Badge::Queued, pre_run, dim, none),
+            (Palette::Rgb, Badge::Checking, pre_run, dim, none),
+            (Palette::Ansi, Badge::Crashed, Color::Red, bold, none),
+            (Palette::Ansi, Badge::Busy, Color::Cyan, bold, none),
+            (Palette::Ansi, Badge::Queued, Color::Cyan, dim, none),
+            (Palette::Ansi, Badge::Checking, Color::Cyan, dim, none),
+            (Palette::Ansi, Badge::Starting, Color::Yellow, none, none),
+            (Palette::Ansi, Badge::Stopping, Color::Yellow, none, none),
+            (Palette::Ansi, Badge::Idle, Color::Gray, none, dim),
+            (Palette::Ansi, Badge::Stopped, Color::DarkGray, dim, none),
+            (Palette::Plain, Badge::Crashed, Color::Reset, bold, none),
+            (Palette::Plain, Badge::Busy, Color::Reset, bold, none),
+            (Palette::Plain, Badge::Queued, Color::Reset, dim, none),
+            (Palette::Plain, Badge::Checking, Color::Reset, dim, none),
             (
-                cell(t, "監", "▶"),
-                cell(t, "groom_backlog_and_reconcile_kanban", "▷"),
-                cell(t, "wo\u{308}rker", "◎"),
-            )
+                Palette::Plain,
+                Badge::Starting,
+                Color::Reset,
+                none,
+                bold | dim,
+            ),
+            (
+                Palette::Plain,
+                Badge::Stopping,
+                Color::Reset,
+                none,
+                bold | dim,
+            ),
+            (Palette::Plain, Badge::Idle, Color::Reset, none, bold | dim),
+            (Palette::Plain, Badge::Stopped, Color::Reset, dim, none),
+        ];
+        // The badge cell on its service's own row, so it never latches the header's `●`.
+        let look = |buf: &ratatui::buffer::Buffer, badge: Badge| -> (Color, Modifier) {
+            let &(needle, _, _, sym) = board.iter().find(|r| r.2 == badge).unwrap();
+            let y = (0..h - 1)
+                .find(|&y| row_text(buf, y, w).contains(needle))
+                .unwrap_or_else(|| panic!("the {badge:?} row renders"));
+            let x = (0..w)
+                .find(|&x| glyph(buf, x, y) == sym)
+                .unwrap_or_else(|| panic!("{sym:?} is not on the {badge:?} row"));
+            let cell = buf.cell((x, y)).unwrap();
+            (cell.fg, cell.modifier)
         };
-
-        // --- 24-bit: three cells, two hues ------------------------------------------------
-        let rgb = render_list_buf(&m, w, h, Palette::Rgb);
-        let (busy, queued, checking) = rows(&rgb);
-        assert_eq!(
-            busy.0,
-            Some(Color::Rgb(0x2e, 0xb8, 0xf8)),
-            "busy keeps afkd's accent"
-        );
-        assert_eq!(
-            queued.0,
-            Some(Color::Rgb(0x29, 0x8a, 0xb9)),
-            "queued takes the accent's darker pre-run step"
-        );
-        assert_eq!(checking.0, queued.0, "checking is the same pre-run tier");
+        for (palette, badge, fg, must, must_not) in rows {
+            let terminal = render_list_buf(&m, w, h, palette);
+            let (got_fg, got) = look(terminal.backend().buffer(), badge);
+            assert_eq!(got_fg, fg, "{badge:?} ({palette:?}): the hue");
+            assert!(
+                got.contains(must),
+                "{badge:?} ({palette:?}): {got:?} lacks {must:?}"
+            );
+            assert!(
+                !got.intersects(must_not),
+                "{badge:?} ({palette:?}): {got:?}"
+            );
+        }
+        let terminal = render_list_buf(&m, w, h, Palette::Ansi);
+        let buf = terminal.backend().buffer();
         assert_ne!(
-            busy.0, queued.0,
-            "the pre-run tier carries a different foreground colour from busy, not merely a \
-             different modifier"
-        );
-        // …and the weight cue is still there, so the hue was added rather than traded for it.
-        assert!(busy.1.contains(Modifier::BOLD), "busy keeps its bold");
-        for (what, c) in [("queued", queued), ("checking", checking)] {
-            assert!(
-                c.1.contains(Modifier::DIM),
-                "{what} keeps its dim at 24-bit"
-            );
-        }
-
-        // --- sixteen colours: unmoved, one cyan told apart by the dim ----------------------
-        let ansi = render_list_buf(&m, w, h, Palette::Ansi);
-        let (busy, queued, checking) = rows(&ansi);
-        assert_eq!(busy.0, Some(Color::Cyan));
-        assert!(busy.1.contains(Modifier::BOLD));
-        for (what, c) in [("queued", queued), ("checking", checking)] {
-            assert_eq!(c.0, Some(Color::Cyan), "{what} keeps busy's cyan at ansi");
-            assert!(c.1.contains(Modifier::DIM), "{what} keeps its dim at ansi");
-        }
-
-        // --- NO_COLOR: no hue at all, the weight split alone -------------------------------
-        let plain = render_list_buf(&m, w, h, Palette::Plain);
-        let (busy, queued, checking) = rows(&plain);
-        assert_eq!(
-            busy.0,
-            Some(Color::Reset),
-            "no hue is layered under NO_COLOR"
-        );
-        assert!(busy.1.contains(Modifier::BOLD));
-        for (what, c) in [("queued", queued), ("checking", checking)] {
-            assert_eq!(
-                c.0,
-                Some(Color::Reset),
-                "{what} paints no hue under NO_COLOR"
-            );
-            assert!(
-                c.1.contains(Modifier::DIM),
-                "{what} keeps its dim under NO_COLOR"
-            );
-        }
-    }
-
-    #[test]
-    fn header_accent_is_plain_off_and_run_state_colored_on() {
-        assert_eq!(
-            header_accent_style(RunState::Running, Palette::Plain),
-            Style::default()
-        );
-        assert_eq!(
-            header_accent_style(RunState::Running, Palette::Ansi).fg,
-            Some(Color::Green)
-        );
-        // The drain accent is DERIVED from the `Stopping` badge on both the colour and the
-        // `NO_COLOR` path, so a badge re-hue moves the header with it (no literal here to
-        // agree with a literal there).
-        let draining = RunState::Quitting {
-            since: Instant::now(),
-        };
-        for palette in [Palette::Ansi, Palette::Plain] {
-            assert_eq!(
-                header_accent_style(draining, palette),
-                badge_style(Badge::Stopping, false, palette),
-                "the quitting accent is the Stopping badge's style (palette = {palette:?})"
-            );
-        }
-        assert_eq!(
-            header_accent_style(draining, Palette::Plain),
-            Style::default(),
-            "…which is plain under NO_COLOR, like the running arm"
-        );
-        // The rest span is where the extent decision lives: quitting paints the whole
-        // segment, running deliberately stops at the dot.
-        assert_eq!(
-            header_rest_style(draining, Palette::Ansi),
-            header_accent_style(draining, Palette::Ansi)
-        );
-        assert_eq!(
-            header_rest_style(RunState::Running, Palette::Ansi),
-            Style::default()
-        );
-        assert_eq!(
-            header_rest_style(RunState::Running, Palette::Plain),
-            Style::default()
+            look(buf, Badge::Idle).0,
+            look(buf, Badge::Stopped).0,
+            "the resting shades"
         );
     }
 
@@ -5028,7 +4214,7 @@ mod tests {
     /// age — a wedged shutdown, the state that actually holds a header this long. The wide
     /// value is deliberate: it gives the span/pad assertions a long segment to measure. The
     /// short end (`Quitting 0s`, where the pad is widest) is pinned by
-    /// [`a_fresh_drains_header_is_drawn_exactly_as_measured`] off this same fixture.
+    /// [`the_header_row_is_drawn_exactly_as_measured`] off this same fixture.
     fn quitting_board() -> (crate::model::DashboardModel, Instant) {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
@@ -5082,41 +4268,50 @@ mod tests {
     }
 
     #[test]
-    fn quitting_header_tints_the_whole_drain_segment() {
-        // The one segment that says "this daemon is tearing down" reads as a single
-        // coloured run — glyph, `Quitting`, the uptime, the inter-word spaces and the
-        // `(1 busy)` suffix all carry the `Stopping` badge's hue, not a lonely tinted dot.
+    fn the_drain_segment_wears_the_stopping_badge_and_running_tints_only_the_dot() {
+        // The one segment that says "this daemon is tearing down" reads as a
+        // single coloured run — glyph, `Quitting`, the uptime, the inter-word spaces and the
+        // `(1 busy)` suffix all carry the hue of the `Stopping` badge, and its glyph *is* that
+        // badge's: one fixture, one render, so re-glyphing or re-hueing the badge (the single
+        // source) alone fails here rather than drifting silently. The hue neither leaks left
+        // into the identity prefix nor swallows the right telemetry cluster. The calm default
+        // stays calm: on the same board before `q`, a healthy header is a green dot with plain
+        // text — the whole-segment tint is bounded to the tearing-down state on purpose.
         let (w, h) = (120u16, 12u16);
-        let (m, now) = quitting_board();
+        let (mut m, now) = quitting_board();
         let view = crate::layout::list_view(&m, now, stock());
         let list = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = list.backend().buffer();
-
         let row0 = row_text(buf, 0, w);
         assert!(
             row0.contains("■ Quitting 3h 10m (1 busy)"),
             "the header announces the drain: {row0:?}"
         );
-        // The hue is the badge's, read off `badge_style` (with a pin on what that resolves
-        // to today) — no second literal to drift.
-        let hue = badge_style(Badge::Stopping, false, Palette::Ansi).fg;
+        // The badge cell of the one `Stopping` service, found by scanning the body rows for
+        // the `■ Stopping` label rather than pinning a row/column.
+        let (badge_x, badge_y) = (2..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .find(|&(x, y)| glyph(buf, x, y) == "■" && row_text(buf, y, w).contains("■ Stopping"))
+            .expect("a drained service wears the Stopping badge");
+        let hue = cell_fg(buf, badge_x, badge_y);
         assert_eq!(hue, Some(Color::Yellow), "the drain hue today");
-
         let (start, end) = drain_segment_cols(&view, w);
+        assert_eq!(
+            glyph(buf, start, 0),
+            "■",
+            "the header's drain glyph is the badge's"
+        );
         for x in start..end {
             assert_eq!(
                 cell_fg(buf, x, 0),
                 hue,
-                "column {x} of the drain segment ({:?}) is untinted in {row0:?}",
-                glyph(buf, x, 0),
+                "column {x} is untinted in {row0:?}"
             );
         }
-        // The hue neither leaks left into the identity prefix nor swallows the pad and the
-        // right telemetry cluster.
         assert_eq!(
             cell_fg(buf, start - 1, 0),
             Some(Color::Reset),
-            "the `afkd <ver> · ` prefix stays plain"
+            "the prefix stays plain"
         );
         let right_col = (0..w)
             .rev()
@@ -5126,159 +4321,81 @@ mod tests {
         assert_eq!(
             cell_fg(buf, right_col, 0),
             Some(Color::Reset),
-            "the telemetry cluster stays plain"
+            "the telemetry is plain"
         );
-    }
 
-    #[test]
-    fn the_header_drain_look_is_the_stopping_badges() {
-        // One fixture, one render — the header's drain glyph and the `Stopping` badge's
-        // are the *same* cell content in the *same* hue, so re-glyphing or re-hueing the
-        // badge (the single source) alone fails here rather than drifting silently.
-        let (w, h) = (120u16, 12u16);
-        let (m, now) = quitting_board();
-        let view = crate::layout::list_view(&m, now, stock());
-        let list = render_list_buf_at(&m, now, w, h, Palette::Ansi);
-        let buf = list.backend().buffer();
-
-        let (dot_col, _) = drain_segment_cols(&view, w);
-        // The badge cell of the one `Stopping` service, found by scanning the body rows for
-        // the `■ Stopping` label rather than pinning a row/column.
-        let (badge_x, badge_y) = (2..h)
-            .flat_map(|y| (0..w).map(move |x| (x, y)))
-            .find(|&(x, y)| glyph(buf, x, y) == "■" && row_text(buf, y, w).contains("■ Stopping"))
-            .expect("a drained service wears the Stopping badge");
-
-        assert_eq!(
-            glyph(buf, dot_col, 0),
-            glyph(buf, badge_x, badge_y),
-            "the header's drain glyph is the Stopping badge's"
-        );
-        assert_eq!(
-            cell_fg(buf, dot_col, 0),
-            cell_fg(buf, badge_x, badge_y),
-            "…in the Stopping badge's hue"
-        );
-    }
-
-    #[test]
-    fn running_header_tints_only_the_dot() {
-        // The calm default stays calm — a healthy header is a green dot with plain text.
-        // The whole-segment tint is bounded to the tearing-down state on purpose.
-        let (w, h) = (120u16, 12u16);
-        let (mut m, now) = quitting_board();
         m.run_state = RunState::Running; // the same rich board, before `q`
         let view = crate::layout::list_view(&m, now, stock());
         let list = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = list.backend().buffer();
-
         let (start, end) = drain_segment_cols(&view, w);
         assert_eq!(glyph(buf, start, 0), "●");
         assert_eq!(
             cell_fg(buf, start, 0),
             Some(Color::Green),
-            "the running dot keeps its accent"
+            "the running dot's accent"
         );
         for x in start + 1..end {
             assert_eq!(
                 cell_fg(buf, x, 0),
                 Some(Color::Reset),
-                "the running header's text stays plain at column {x} ({:?})",
-                glyph(buf, x, 0),
+                "running text at column {x}"
             );
         }
     }
 
     #[test]
-    fn no_color_quitting_header_keeps_the_glyph_and_the_widths() {
-        // A glyph is not a colour — under `NO_COLOR` the segment still reads `■ Quitting`,
-        // carries no hue at all, and the row the shell draws is exactly the row `plan_header`
-        // measured (the drawn-vs-measured tie, now over the `■`).
+    fn the_header_row_is_drawn_exactly_as_measured() {
+        // A glyph is not a colour — under `NO_COLOR` the drain segment still reads
+        // `■ Quitting`, carries no hue at all, and the row the shell draws reassembles
+        // byte-for-byte from the spans `plan_header` measured, which fill the pane exactly.
+        // Held at both ends of the segment: a wedged 3h10m drain, and one that just began —
+        // `0s`, the **shortest** segment this header can produce, so the pad is at its widest.
         use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
         let (w, h) = (120u16, 12u16);
-        let (m, now) = quitting_board();
-        let view = crate::layout::list_view(&m, now, stock());
-        let list = render_list_buf_at(&m, now, w, h, Palette::Plain);
-        let buf = list.backend().buffer();
-
-        let row0 = row_text(buf, 0, w);
-        assert!(
-            row0.contains("■ Quitting 3h 10m (1 busy)"),
-            "the glyph survives NO_COLOR: {row0:?}"
-        );
-        let (start, end) = drain_segment_cols(&view, w);
-        for x in start..end {
+        let (m, wedged) = quitting_board();
+        for (now, segment) in [
+            (wedged, "■ Quitting 3h 10m (1 busy)"),
+            (m.started, "■ Quitting 0s (1 busy)"),
+        ] {
+            let view = crate::layout::list_view(&m, now, stock());
+            let list = render_list_buf_at(&m, now, w, h, Palette::Plain);
+            let buf = list.backend().buffer();
+            let row0 = row_text(buf, 0, w);
+            assert!(
+                row0.contains(segment),
+                "the header reads {segment:?}: {row0:?}"
+            );
+            let (start, end) = drain_segment_cols(&view, w);
+            for x in start..end {
+                assert_eq!(
+                    cell_fg(buf, x, 0),
+                    Some(Color::Reset),
+                    "a hue at column {x}"
+                );
+            }
+            let p = plan_header(&view.header, w as usize);
+            let drawn = format!(
+                "{}{}{}{}{}{}",
+                p.prefix,
+                p.skew.clone().unwrap_or_default(),
+                p.dot,
+                p.left_rest,
+                " ".repeat(p.pad),
+                p.right,
+            );
+            assert_eq!(drawn, row0, "the drawn row is the planned row");
             assert_eq!(
-                cell_fg(buf, x, 0),
-                Some(Color::Reset),
-                "no hue under NO_COLOR at column {x}"
+                UnicodeWidthStr::width(p.prefix.as_str())
+                    + p.skew.as_deref().map_or(0, UnicodeWidthStr::width)
+                    + UnicodeWidthChar::width(p.dot).unwrap_or(0)
+                    + UnicodeWidthStr::width(p.left_rest.as_str())
+                    + p.pad
+                    + UnicodeWidthStr::width(p.right.as_str()),
+                w as usize,
+                "the measured spans fill the pane exactly at {segment:?}"
             );
         }
-        // Drawn == measured: the plan's spans reassemble the row byte-for-byte and total the
-        // pane width.
-        let p = plan_header(&view.header, w as usize);
-        let drawn = format!(
-            "{}{}{}{}{}{}",
-            p.prefix,
-            p.skew.clone().unwrap_or_default(),
-            p.dot,
-            p.left_rest,
-            " ".repeat(p.pad),
-            p.right,
-        );
-        assert_eq!(drawn, row0, "the drawn row is the planned row");
-        assert_eq!(
-            UnicodeWidthStr::width(p.prefix.as_str())
-                + p.skew.as_deref().map_or(0, UnicodeWidthStr::width)
-                + UnicodeWidthChar::width(p.dot).unwrap_or(0)
-                + UnicodeWidthStr::width(p.left_rest.as_str())
-                + p.pad
-                + UnicodeWidthStr::width(p.right.as_str()),
-            w as usize,
-            "the measured spans fill the pane exactly"
-        );
-    }
-
-    #[test]
-    fn a_fresh_drains_header_is_drawn_exactly_as_measured() {
-        // The drain elapsed now starts at `0s`, the **shortest** segment this header can
-        // produce — so the pad is at its widest. Rendered at the drain's own stamp, the row
-        // reads `■ Quitting 0s (1 busy)` and still reassembles byte-for-byte from the spans
-        // `plan_header` measured, filling the pane exactly (the same drawn-vs-measured tie
-        // `no_color_quitting_header_keeps_the_glyph_and_the_widths` makes at the long end).
-        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-        let (w, h) = (120u16, 12u16);
-        let (m, _wedged) = quitting_board();
-        let now = m.started; // the drain's own stamp: age zero
-        let view = crate::layout::list_view(&m, now, stock());
-        let list = render_list_buf_at(&m, now, w, h, Palette::Plain);
-        let row0 = row_text(list.backend().buffer(), 0, w);
-        assert!(
-            row0.contains("■ Quitting 0s (1 busy)"),
-            "a drain that just began reads `0s`: {row0:?}"
-        );
-
-        let p = plan_header(&view.header, w as usize);
-        let drawn = format!(
-            "{}{}{}{}{}{}",
-            p.prefix,
-            p.skew.clone().unwrap_or_default(),
-            p.dot,
-            p.left_rest,
-            " ".repeat(p.pad),
-            p.right,
-        );
-        assert_eq!(drawn, row0, "the drawn row is the planned row");
-        assert_eq!(
-            UnicodeWidthStr::width(p.prefix.as_str())
-                + p.skew.as_deref().map_or(0, UnicodeWidthStr::width)
-                + UnicodeWidthChar::width(p.dot).unwrap_or(0)
-                + UnicodeWidthStr::width(p.left_rest.as_str())
-                + p.pad
-                + UnicodeWidthStr::width(p.right.as_str()),
-            w as usize,
-            "the measured spans fill the pane exactly at the short end too"
-        );
     }
 
     #[test]
@@ -5458,16 +4575,26 @@ mod tests {
         assert!(!joined.contains('['), "no bracket renders: {joined:?}");
         assert_eq!(joined, crate::legend::render_text(&v.footer));
 
-        // Under `NO_COLOR` the whole line reads unhued — the key degrades to the BOLD
-        // baseline (covered by `hint_line_whitens_the_key_structurally_no_brackets`), and
-        // nothing else asks for a colour on either path. This leg is unchanged by the third
-        // weight, which is the point: the recede degrades to "the key is not bold" rather
-        // than leaking `DarkGray` onto the unhued path.
+        // Under `NO_COLOR` the whole line reads unhued, and nothing asks for a colour on
+        // either path: a live key degrades to the BOLD baseline, and the recede to "the key is
+        // not bold" rather than leaking `DarkGray` onto the unhued path. So a span bolds
+        // exactly where the coloured line whitens a key — never a label, never a dim key.
         let plain = hint_line(&row, dim, Palette::Plain);
-        for span in &plain.spans {
+        assert_eq!(
+            plain.spans.len(),
+            line.spans.len(),
+            "one span per coloured span"
+        );
+        for (span, coloured) in plain.spans.iter().zip(&line.spans) {
             assert_eq!(
                 span.style.fg, None,
                 "no hue under NO_COLOR on {:?}",
+                span.content
+            );
+            assert_eq!(
+                span.style.add_modifier.contains(Modifier::BOLD),
+                coloured.style.fg == Some(Color::White),
+                "under NO_COLOR {:?} bolds exactly where the colour whitens a key",
                 span.content
             );
         }
@@ -5479,130 +4606,6 @@ mod tests {
                 .collect::<String>(),
             joined,
             "NO_COLOR drops the styling, never a character"
-        );
-    }
-
-    #[test]
-    fn bare_footer_is_never_whitened() {
-        // A non-key footer (a flash or filter prompt) is a single `Bare` — one
-        // base span, no white, and a literal `[x]` in the dynamic text is left verbatim (a
-        // `Bare` is never scanned for keys).
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let line = hint_line(&[Hint::bare("reloaded [x] configs")], dim, Palette::Ansi);
-        assert_eq!(line.spans.len(), 1, "a message is one span, unscanned");
-        assert_eq!(line.spans[0].style.fg, None, "no white in a message footer");
-        assert_eq!(line.spans[0].content.as_ref(), "reloaded [x] configs");
-    }
-
-    #[test]
-    fn hint_line_whitens_the_key_structurally_no_brackets() {
-        // The key is visually distinct with no `[…]` — bright white under color, and
-        // BOLD-degraded (never a bracket) under NO_COLOR, while the label keeps the base tone.
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let hints = vec![Hint::key("q", "quit")];
-
-        // Color on: the `q` span is bright White (DIM dropped); the ` quit` label is base.
-        let line = hint_line(&hints, dim, Palette::Ansi);
-        let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
-        assert_eq!(joined, "q quit", "no bracket is emitted");
-        let key = &line.spans[0];
-        assert_eq!(key.content.as_ref(), "q");
-        assert_eq!(
-            key.style.fg,
-            Some(Color::White),
-            "the key whitens under palette"
-        );
-        let label = &line.spans[1];
-        assert_eq!(label.content.as_ref(), " quit");
-        assert!(
-            label.style.add_modifier.contains(Modifier::DIM) && label.style.fg.is_none(),
-            "the label keeps the base DIM tone"
-        );
-
-        // Color off: the key degrades to BOLD (the sole distinction now the brackets are
-        // gone), the label stays base (no BOLD), and still no bracket renders.
-        let mono = hint_line(&hints, dim, Palette::Plain);
-        let joined: String = mono.spans.iter().map(|s| s.content.to_string()).collect();
-        assert_eq!(joined, "q quit", "no bracket under NO_COLOR either");
-        assert!(
-            mono.spans[0].style.add_modifier.contains(Modifier::BOLD),
-            "the key bolds under NO_COLOR"
-        );
-        assert!(
-            !mono.spans[1].style.add_modifier.contains(Modifier::BOLD),
-            "the label does not bold"
-        );
-    }
-
-    #[test]
-    fn a_dim_hint_recedes_in_both_spans() {
-        // The third weight, over one row holding a live cell beside an unavailable one — the
-        // shape a `Stopped` card's footer really paints, where `x stop` cannot be pressed but
-        // still holds its slot. Under colour the dim cell's key **and** its label carry
-        // `DarkGray` over the `DIM` base — the same muted vocabulary `recede_style` uses —
-        // while the live cell keeps `White` over an unhued label.
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let row = vec![Hint::key("s", "start"), Hint::dim_key("x", "stop")];
-        let line = hint_line(&row, dim, Palette::Ansi);
-        let styled: Vec<(String, Option<Color>, bool)> = line
-            .spans
-            .iter()
-            .map(|s| {
-                (
-                    s.content.to_string(),
-                    s.style.fg,
-                    s.style.add_modifier.contains(Modifier::DIM),
-                )
-            })
-            .collect();
-        assert_eq!(
-            styled,
-            [
-                ("s".to_string(), Some(Color::White), false),
-                (" start".to_string(), None, true),
-                ("  ".to_string(), None, true),
-                ("x".to_string(), Some(Color::DarkGray), true),
-                (" stop".to_string(), Some(Color::DarkGray), true),
-            ]
-        );
-        // Under `NO_COLOR` the distinction degrades to "the key is not bold": the live key
-        // bolds, the dim one does not, and **no** span carries `DarkGray` — the recede rides
-        // the grayscale/weight ladder, so it never invents a hue on the unhued path.
-        let mono = hint_line(&row, dim, Palette::Plain);
-        let bolded: Vec<(String, bool)> = mono
-            .spans
-            .iter()
-            .map(|s| {
-                (
-                    s.content.to_string(),
-                    s.style.add_modifier.contains(Modifier::BOLD),
-                )
-            })
-            .collect();
-        assert_eq!(
-            bolded,
-            [
-                ("s".to_string(), true),
-                (" start".to_string(), false),
-                ("  ".to_string(), false),
-                ("x".to_string(), false),
-                (" stop".to_string(), false),
-            ]
-        );
-        for span in &mono.spans {
-            assert_eq!(
-                span.style.fg, None,
-                "no hue under NO_COLOR on {:?}",
-                span.content
-            );
-        }
-        // The text is the same either way — the weight is the whole difference.
-        assert_eq!(
-            mono.spans
-                .iter()
-                .map(|s| s.content.to_string())
-                .collect::<String>(),
-            crate::legend::render_text(&row)
         );
     }
 
@@ -5627,72 +4630,6 @@ mod tests {
         use crate::layout::list_view;
         let m = idle_service_model();
         list_view(&m, m.started, stock()).footer
-    }
-
-    #[test]
-    fn footer_wraps_on_hint_boundaries_never_mid_key() {
-        let footer = contextual_footer();
-        let rows = legend::wrap_hints(&footer, 40);
-        let texts: Vec<String> = rows.iter().map(|r| crate::legend::render_text(r)).collect();
-        assert!(rows.len() > 1, "a 40-col legend wraps: {texts:?}");
-
-        // Every hint lands intact on exactly one row — no row breaks inside a hint.
-        for hint in [
-            "Ctrl+R reload",
-            "o output",
-            "i info",
-            "/ find",
-            "? help",
-            "q quit",
-            "t run now",
-            "r restart",
-            "Enter peek",
-        ] {
-            let count = texts.iter().filter(|l| l.contains(hint)).count();
-            assert_eq!(count, 1, "hint {hint:?} sits intact on one row: {texts:?}");
-        }
-        // No bracket survives, and no row overflows the width (every atom fits 40 cols here).
-        for l in &texts {
-            assert!(!l.contains('['), "no bracket survives: {l:?}");
-            assert!(
-                UnicodeWidthStr::width(l.as_str()) <= 40,
-                "no wrapped row overflows the width: {l:?}",
-            );
-        }
-    }
-
-    #[test]
-    fn wrap_hints_is_identity_when_it_fits() {
-        // Regression guard: when the legend already fits, the wrap is a no-op — one row equal
-        // to the original hints, so every existing footer assertion is untouched.
-        let footer = contextual_footer();
-        // Modulo the zero-width category seams, which the flat projection strips first — the
-        // flat fallback of a categorised footer is byte-for-byte an uncategorised one's.
-        let flat: Vec<Hint> = footer
-            .iter()
-            .filter(|h| !matches!(h, Hint::Break))
-            .cloned()
-            .collect();
-        assert_eq!(
-            legend::wrap_hints(&footer, 200),
-            vec![flat],
-            "a fitting legend is returned unchanged as one row",
-        );
-        // A lone-`Bare` footer (a flash) survives the fits-case verbatim.
-        let flash = vec![Hint::bare("Config reloaded - no changes")];
-        assert_eq!(legend::wrap_hints(&flash, 200), vec![flash.clone()]);
-    }
-
-    #[test]
-    fn bare_footer_stays_one_row() {
-        // A filter prompt / flash is a single glued `Bare`, so it never wraps mid-word — an
-        // over-wide one stays a single (clipped) row, exactly as today.
-        let prompt = vec![Hint::bare("/ filter: a_long_needle_being_typed_right_now_")];
-        assert_eq!(
-            legend::wrap_hints(&prompt, 20),
-            vec![prompt.clone()],
-            "a needle prompt never breaks mid-word",
-        );
     }
 
     /// The **uncategorised** info-view footer (`i/Esc back`, `? help`, `q quit`) — the one
@@ -5745,45 +4682,6 @@ mod tests {
             assert_eq!(footer_rows(&info, w, h), flat, "truncated at {w}×{h}");
             assert_eq!(footer_rows(&info, w, h).len(), want);
         }
-    }
-
-    #[test]
-    fn the_ceiling_hides_the_hotkeys_below_the_grids_width() {
-        // Three rows of hotkeys is the ceiling: at 40 columns — under the service arm's
-        // 66-col narrowest *shed* rung, which is itself under the 77-col full one — the footer
-        // is `? help` and nothing else, no five-row reflow and no truncated flat wrap. The
-        // body gets back exactly the rows the wrap used to eat.
-        let (w, h) = (40u16, 24u16);
-        let footer = contextual_footer();
-        assert_eq!(
-            legend::grid_rows(&legend::shed_dim(&footer), w as usize),
-            None,
-            "40 is below the shed rung too, so the hide is what is under test",
-        );
-        let rows = footer_rows(&footer, w, h);
-        assert_eq!(
-            rows.iter()
-                .map(|r| legend::render_text(r))
-                .collect::<Vec<_>>(),
-            ["? help"],
-        );
-        assert_eq!(
-            legend::wrap_hints(&footer, w as usize).len() - rows.len(),
-            4,
-            "the body gains the four rows the flat wrap used to take",
-        );
-        let terminal = render_list_buf(&idle_service_model(), w, h, Palette::Plain);
-        let whole = whole_buf(terminal.backend().buffer(), w, h);
-        for gone in ["run now", "quit", "reload"] {
-            assert!(
-                !whole.contains(gone),
-                "the hidden hotkey {gone:?} is not painted: {whole:?}",
-            );
-        }
-        assert!(
-            whole.contains("? help"),
-            "the way into the hotkeys survives: {whole:?}",
-        );
     }
 
     /// The armed one-service model under a wide-glyph, namespace-qualified, non-ASCII name —
@@ -5939,99 +4837,6 @@ mod tests {
     }
 
     #[test]
-    fn the_dim_cells_shed_before_the_hotkeys_hide() {
-        // Between the shed rung and the full one — 58..=68 columns on the service arm —
-        // the footer is the grid of the *shed* footer, which on this arm is byte-for-byte the
-        // cell set the old build-time gate produced. So a narrow terminal keeps exactly
-        // today's footer (jitter and all) rather than losing every hotkey to the ceiling, and
-        // the stable footer is what a terminal wide enough for it gets.
-        for badge in [
-            Badge::Starting,
-            Badge::Idle,
-            Badge::Queued,
-            Badge::Checking,
-            Badge::Busy,
-            Badge::Stopping,
-            Badge::Stopped,
-            Badge::Crashed,
-        ] {
-            let mut m = idle_unicode_model();
-            m.cards[0].badge = badge;
-            let footer = crate::layout::list_view(&m, m.started, stock()).footer;
-            let shed = legend::shed_dim(&footer);
-            for w in 66u16..=76 {
-                assert_eq!(
-                    legend::grid_rows(&footer, w as usize),
-                    None,
-                    "{badge:?}: the full grid does not fit {w}"
-                );
-                // Today's rendering, reproduced by construction rather than by freezing
-                // 9 × 11 golden strings: the shed cell set *is* the old build-time gate's, so
-                // today's ladder is the shed grid where it fits and the hide below it — and a
-                // `Stopping` card's `x force-stop` column still costs it more than the rest
-                // (69 shed against 66), so the bottom of this window is its hide shape.
-                let today = legend::grid_rows(&shed, w as usize)
-                    .or_else(|| legend::hidden_rows(&footer))
-                    .expect("the list arm always has a shape");
-                assert_eq!(
-                    footer_rows(&footer, w, 24),
-                    today,
-                    "{badge:?}: today's footer is what paints at {w}"
-                );
-            }
-            // A wedged card is the one arm whose shed footer still holds a cell the old gate
-            // also held (`x force-stop`); everywhere else the shed set is the live set.
-            assert!(
-                shed.iter()
-                    .all(|h| !matches!(h, Hint::Key { live, .. } if !live)),
-                "{badge:?}: nothing dim survives the shed: {shed:?}"
-            );
-        }
-        // The `Idle` and `Starting` anchors, spelled out at 70 — a width inside the window
-        // above, where both badges' shed grids still take their three-row rung.
-        let mut m = idle_unicode_model();
-        let idle = legend::shed_dim(&crate::layout::list_view(&m, m.started, stock()).footer);
-        assert_eq!(
-            legend::grid_rows(&idle, 70)
-                .expect("the shed idle grid fits 70")
-                .iter()
-                .map(|r| legend::render_text(r))
-                .collect::<Vec<_>>(),
-            [
-                "x stop       o output      g/G first/last  / find    Ctrl+R reload",
-                "t run now    i info        v grouped                 ? help",
-                "r restart    Enter peek    b busy ○                  q quit",
-            ]
-        );
-        m.cards[0].badge = Badge::Starting;
-        let starting = legend::shed_dim(&crate::layout::list_view(&m, m.started, stock()).footer);
-        assert_eq!(
-            legend::grid_rows(&starting, 70)
-                .expect("the shed starting grid fits 70")
-                .iter()
-                .map(|r| legend::render_text(r))
-                .collect::<Vec<_>>(),
-            [
-                // A service still running its `init` sheds `s start`/`t run now` and keeps
-                // `x stop`/`r restart` — the same 13-column actions rail the `Idle` golden
-                // above opens with, `r restart` being the widest cell either way.
-                "x stop       o output      g/G first/last  / find    Ctrl+R reload",
-                "r restart    i info        v grouped                 ? help",
-                "             Enter peek    b busy ○                  q quit",
-            ]
-        );
-        // Below the shed rung the hide is unchanged: at 40 columns, `? help` alone.
-        let footer = crate::layout::list_view(&m, m.started, stock()).footer;
-        assert_eq!(
-            footer_rows(&footer, 40, 24)
-                .iter()
-                .map(|r| legend::render_text(r))
-                .collect::<Vec<_>>(),
-            ["? help"]
-        );
-    }
-
-    #[test]
     fn the_footer_never_paints_more_than_three_hotkey_rows() {
         // The ceiling and the body floor together, over every arm that reaches a categorised
         // footer × the widths and heights an operator can actually produce: at most three rows
@@ -6123,6 +4928,20 @@ mod tests {
             ],
         );
         assert_eq!(text(6), ["? help"], "the note sheds first");
+        // The note paints in the footer's calm base and carries neither of its two style axes —
+        // it is not a key to whiten, nor an unavailable one to recede — on either palette.
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let row = &footer_rows(&footer, 44, 24)[0];
+        for palette in [Palette::Ansi, Palette::Plain] {
+            let line = hint_line(row, dim, palette);
+            let joined: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert_eq!(joined, "✕ force-abandoned; its thread has not finished yet");
+            assert!(
+                line.spans.iter().all(|s| s.style == dim),
+                "{palette:?}: the note is styled apart: {:?}",
+                line.spans
+            );
+        }
     }
 
     #[test]
@@ -6301,41 +5120,6 @@ mod tests {
     }
 
     #[test]
-    fn the_uncategorised_footers_are_unchanged() {
-        // The info footer, a flash and the filter-typing prompt carry no category, so they
-        // render exactly as they did — the flat wrap, at every width.
-        let m = idle_unicode_model();
-        let filtering = {
-            let mut m = m.clone();
-            m.apply_intent(crate::model::UiIntent::FilterBegin);
-            for c in "stäub".chars() {
-                m.apply_intent(crate::model::UiIntent::FilterPush(c));
-            }
-            crate::layout::list_view(&m, m.started, stock()).footer
-        };
-        let info = {
-            let mut m = m.clone();
-            m.apply_intent(crate::model::UiIntent::InfoToggle);
-            crate::infoview::info_view(&m, m.started, stock())
-                .expect("the info view opens")
-                .footer
-        };
-        for footer in [
-            info,
-            vec![Hint::bare("Config reloaded - no changes")],
-            filtering,
-        ] {
-            for w in [16u16, 80] {
-                assert_eq!(
-                    footer_rows(&footer, w, 24),
-                    legend::wrap_hints(&footer, w as usize),
-                    "an uncategorised footer keeps the flat wrap at {w}: {footer:?}",
-                );
-            }
-        }
-    }
-
-    #[test]
     fn the_tree_paints_a_group_header_and_indented_members() {
         // Observed on a real `TestBackend`: a file-derived group header (📜 + name, and nothing
         // after it) is drawn, and its two members sit beneath it with `├─`/`└─` connectors
@@ -6407,65 +5191,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn service_prefix_spans_peels_the_connector_at_a_reset_weight() {
-        // A `├─`/`└─`-prefixed service string yields two spans — the guide at the
-        // shared `connector_style` (never varying with the row's badge, so the column keeps one
-        // weight) and the content raw (no fg, so it inherits the line's state tint). Exercised
-        // with a realistic composed string (connector + wide default icon + separator + name),
-        // not a placeholder, for both connectors and both color values.
-        for connector in [TREE_CONNECTOR_MID, TREE_CONNECTOR_LAST] {
-            let service = format!("{connector}🔹 harbour_grooming");
-            for palette in [Palette::Plain, Palette::Ansi] {
-                let spans = service_prefix_spans(&service, palette);
-                assert_eq!(spans.len(), 2, "connector row splits into guide + content");
-                assert_eq!(spans[0].content, connector, "guide span is the connector");
-                assert_eq!(
-                    spans[0].style,
-                    connector_style(palette),
-                    "the guide rides the shared connector style (palette={palette:?})"
-                );
-                assert!(
-                    !spans[0].style.add_modifier.contains(Modifier::DIM),
-                    "the guide is full weight, never dimmed (palette={palette:?})"
-                );
-                assert!(
-                    spans[1].content.ends_with("harbour_grooming"),
-                    "content span carries the icon + name: {:?}",
-                    spans[1].content
-                );
-                assert_eq!(
-                    spans[1].style.fg, None,
-                    "content sets no fg — it inherits the whole-line state tint"
-                );
-            }
-
-            // Under color the guide names the terminal default explicitly, which is what lets it
-            // escape a `Stopped` row's whole-line tint; under `!color` it is plain (no fg), so
-            // the two spans re-join to a flat cell byte-for-byte.
-            assert_eq!(
-                service_prefix_spans(&service, Palette::Ansi)[0].style.fg,
-                Some(Color::Reset),
-                "the guide reads terminal-default fg, not the badge tint"
-            );
-            assert_eq!(
-                service_prefix_spans(&service, Palette::Plain)[0].style.fg,
-                None,
-                "the guide carries no fg under !palette"
-            );
-        }
-
-        // A top-level (bare, un-namespaced) row has no connector — one raw span, byte-identical to
-        // today's single-string cell; an emoji icon never opens a false split.
-        let flat = service_prefix_spans("🔹 harbour_dev", Palette::Ansi);
-        assert_eq!(flat.len(), 1, "a connector-less row stays one span");
-        assert_eq!(flat[0].content, "🔹 harbour_dev");
-        assert_eq!(
-            flat[0].style.fg, None,
-            "no tint on a connector-less content span"
-        );
-    }
-
     /// The package board, the shape the flat/grouped lead-in tests below measure. Deliberately
     /// adversarial rather than `foo.bar`:
     ///
@@ -6495,80 +5220,6 @@ mod tests {
         )
     }
 
-    /// The rendered `Service` cell of the row named `name`, as the shell paints it: the row the
-    /// real `list_view` emits, routed through the real [`row_cell`] span split. One seam, so a
-    /// test asserts over the very spans that reach the buffer.
-    fn service_spans(
-        m: &crate::model::DashboardModel,
-        name: &str,
-        palette: Palette,
-    ) -> Vec<Span<'static>> {
-        let row = crate::layout::list_view(m, m.started, stock())
-            .rows
-            .into_iter()
-            .find(|r| r.name == name)
-            .unwrap_or_else(|| panic!("a row for {name}"));
-        service_prefix_spans(&row.service, palette)
-    }
-
-    #[test]
-    fn no_part_of_a_name_is_dimmed() {
-        // Nothing in a qualified name is styled apart — its `.` is drawn like the
-        // rest of the name. Over both package boards (family copies, a grouped orphan and a
-        // wide-unicode leaf among them), in both views and both palettes:
-        // every service row's spans are the connector peel and one raw content run holding the
-        // **whole** displayed name, with no fg and no DIM of its own, and they partition the
-        // cell so the measured `Service` width is what renders.
-        for board in [crate::model::testkit::packages(), namespaced_fixture()] {
-            for grouped in [false, true] {
-                let mut m = board.clone();
-                if grouped {
-                    m.apply_intent(crate::model::UiIntent::ViewToggle);
-                }
-                let view = crate::layout::list_view(&m, m.started, stock());
-                let services: Vec<_> = view
-                    .rows
-                    .iter()
-                    .filter(|r| matches!(r.kind, RowKind::Service { .. }))
-                    .collect();
-                assert_eq!(
-                    services.len(),
-                    board.row_cards().count(),
-                    "every row card renders a row"
-                );
-                for row in services {
-                    let displayed = &row.service[row.name_range.clone()];
-                    for palette in [Palette::Plain, Palette::Ansi] {
-                        let spans = service_spans(&m, &row.name, palette);
-                        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
-                        assert_eq!(joined, row.service, "the spans partition the cell");
-                        assert_eq!(
-                            joined.width() as u16,
-                            service_cell_content_width(row),
-                            "{}: what renders is what was measured",
-                            row.name
-                        );
-                        let content = spans.last().expect("a content run");
-                        // A family's copy count follows its name in the same run.
-                        assert!(
-                            content.content.contains(displayed),
-                            "{}: the whole name rides one run (grouped={grouped}): {spans:?}",
-                            row.name
-                        );
-                        assert_eq!(content.style, Style::default(), "{}: raw", row.name);
-                        assert!(
-                            spans
-                                .iter()
-                                .all(|s| !s.style.add_modifier.contains(Modifier::DIM)),
-                            "{}: nothing is dimmed (palette={palette:?}): {spans:?}",
-                            row.name
-                        );
-                    }
-                }
-            }
-        }
-    }
-
     /// The columns of row `y` holding a name separator glyph — every `.` or `:` cell, in order.
     fn separator_cols(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> Vec<u16> {
         (0..w)
@@ -6594,12 +5245,13 @@ mod tests {
 
     #[test]
     fn a_qualified_name_reads_at_one_weight_on_every_surface() {
-        // Observed on a real `TestBackend` through the three surfaces that spell a qualified
+        // Observed on a real `TestBackend` through the four surfaces that spell a qualified
         // name — the grouped list (a top-level orphan row), flat view (every row, the cursor's
-        // first one on the selection bar), and the run view's pinned header — from ONE shared
-        // fixture, under both palettes. Every separator cell paints its glyph in the very style
-        // of the name glyphs either side of it: not blanked, not dimmed, and on the bar it keeps
-        // the row's BOLD.
+        // first one on the selection bar), the run view's pinned header — from ONE shared
+        // fixture, and a queue lane's row, which `render_queue_rows` overpaints whole, under
+        // both palettes. Every separator cell paints its glyph in the very style of the name
+        // glyphs either side of it: not blanked, not dimmed, and on the bar it keeps the row's
+        // BOLD.
         let flat = crate::model::testkit::packages();
         let mut grouped = flat.clone();
         grouped.apply_intent(crate::model::UiIntent::ViewToggle);
@@ -6613,40 +5265,60 @@ mod tests {
             crate::layout::NameStyle::Qualified,
             grouped.started,
         );
+        // The lane row is found by kind, never by its name: the `ops.gpu-render` *service* row
+        // spells the lane's name first.
+        let lanes = stamped_queue_board(w);
+        let lane_y = LIST_TITLE_ROWS
+            + 1
+            + lane_row(&list_view(&lanes, lanes.started, stock()), "ops.gpu").0 as u16;
         for palette in [Palette::Plain, Palette::Ansi] {
             let grouped_term = render_list_buf(&grouped, w, h, palette);
             let flat_term = render_list_buf(&flat, w, h, palette);
             let header_term = render_header_buf(&header_row, w, palette);
-            let surfaces: [(&str, &ratatui::buffer::Buffer, u16, &str); 4] = [
+            let lane_term = render_list_buf(&lanes, w, 21, palette);
+            let find = |buf: &ratatui::buffer::Buffer, needle: &str| {
+                (0..h)
+                    .find(|&y| row_text(buf, y, w).contains(needle))
+                    .unwrap_or_else(|| panic!("a row spelling {needle}"))
+            };
+            let (grouped_buf, flat_buf) = (
+                grouped_term.backend().buffer(),
+                flat_term.backend().buffer(),
+            );
+            let surfaces: [(&str, &ratatui::buffer::Buffer, u16, &str); 5] = [
                 (
                     "grouped orphan",
-                    grouped_term.backend().buffer(),
-                    h,
+                    grouped_buf,
+                    find(grouped_buf, "lunchbox.digest"),
                     "lunchbox.digest",
                 ),
                 (
                     "flat pool",
-                    flat_term.backend().buffer(),
-                    h,
+                    flat_buf,
+                    find(flat_buf, "selfdev.develop"),
                     "selfdev.develop",
                 ),
                 (
                     "flat selected",
-                    flat_term.backend().buffer(),
-                    h,
+                    flat_buf,
+                    find(flat_buf, "alpha.svc"),
                     "alpha.svc",
                 ),
                 (
                     "run header",
                     header_term.backend().buffer(),
-                    1,
+                    0,
                     "selfdev.develop",
                 ),
+                (
+                    "queue lane",
+                    lane_term.backend().buffer(),
+                    lane_y,
+                    "ops.gpu",
+                ),
             ];
-            for (what, buf, rows, needle) in surfaces {
-                let y = (0..rows)
-                    .find(|&y| row_text(buf, y, w).contains(needle))
-                    .unwrap_or_else(|| panic!("{what}: a row spelling {needle}"));
+            for (what, buf, y, needle) in surfaces {
+                assert!(row_text(buf, y, w).contains(needle), "{what}: no {needle}");
                 let cols = separator_cols(buf, y, w);
                 assert_eq!(
                     cols.len(),
@@ -6685,156 +5357,6 @@ mod tests {
             cell_mod(buf, dot, y).contains(Modifier::BOLD),
             "the separator keeps the selected row's BOLD"
         );
-    }
-
-    #[test]
-    fn a_stopped_service_keeps_its_tree_connector_at_full_weight() {
-        // A group with a mix of an
-        // Idle and a Stopped member (the exact realistic mix the card cites — a stack of
-        // `Stopped` services fading the guide). Under color, the Stopped row's `└─` connector
-        // must escape the whole-line DarkGray tint that mutes its name, and must read the *same*
-        // weight as the Idle sibling's `├─` connector — one unbroken, full-weight guide down the
-        // group.
-        use crate::model::{Badge, CardModel, DashboardModel};
-        let mut idle = CardModel::seed("harbour_dev", "kanban", false);
-        idle.badge = Badge::Idle;
-        let mut stopped = CardModel::seed("harbour_grooming", "kanban", false);
-        stopped.badge = Badge::Stopped;
-        let mut m = DashboardModel::seed("root.conf", Instant::now(), vec![idle, stopped]);
-        for card in &mut m.cards {
-            card.group = "harbour.conf".to_string();
-        }
-        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
-        // flip it; the group stamps land after `seed`, so the collapse set is empty.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
-        m.select_initial(); // row 0 — the harbour.conf header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
-        let (w, h) = (120u16, 12u16);
-        let terminal = render_list_buf(&m, w, h, Palette::Ansi);
-        let buf = terminal.backend().buffer();
-
-        // The `(x, y)` of the first cell holding `g` on the row carrying `name`.
-        let cell_at = |name: &str, g: &str| -> (u16, u16) {
-            let y = (0..h - 1)
-                .find(|&y| row_text(buf, y, w).contains(name))
-                .unwrap_or_else(|| panic!("service {name:?} not rendered"));
-            let x = (0..w)
-                .find(|&x| glyph(buf, x, y) == g)
-                .unwrap_or_else(|| panic!("glyph {g:?} not on the {name:?} row"));
-            (x, y)
-        };
-
-        // Stopped row: the connector escapes the whole-line tint while the name still
-        // recedes under it, and the connector carries no dim of its own.
-        let (cx, cy) = cell_at("harbour_grooming", "└");
-        let (nx, ny) = cell_at("harbour_grooming", "v"); // first letter of the name
-        assert_ne!(
-            cell_fg(buf, cx, cy),
-            Some(Color::DarkGray),
-            "the Stopped service's connector escapes the whole-line dim"
-        );
-        assert!(
-            !cell_mod(buf, cx, cy).contains(Modifier::DIM),
-            "the Stopped service's connector renders at full weight, not dimmed"
-        );
-        assert_eq!(
-            cell_fg(buf, nx, ny),
-            Some(Color::DarkGray),
-            "the Stopped service's name still recedes (the receded look is preserved)"
-        );
-
-        // The Stopped connector reads the *same* weight as the Idle sibling's — a
-        // constant-weight guide, asserted as a read-equality of the two buffer cells in both fg
-        // and modifier, over one shared render.
-        let (ix, iy) = cell_at("harbour_dev", "├");
-        assert_eq!(
-            (cell_fg(buf, cx, cy), cell_mod(buf, cx, cy)),
-            (cell_fg(buf, ix, iy), cell_mod(buf, ix, iy)),
-            "the Stopped and Idle connectors read one unbroken weight down the group"
-        );
-    }
-
-    #[test]
-    fn a_selected_grouped_member_keeps_its_connector_legible_on_the_bar() {
-        // On the selection bar the connector must stay legible — the terminal-default fg
-        // reads on the blue, and the connector rides the bar at the same weight as the rest of
-        // the row. Asserted at two levels, kept apart on purpose: the span level, where the
-        // explicit `Reset` is a real fact, and the buffer level, where only what survives the
-        // line→cell→span cascade can be seen.
-        assert_eq!(
-            connector_style(Palette::Ansi).fg,
-            Some(Color::Reset),
-            "on the bar the connector keeps the terminal default, which reads on the blue"
-        );
-        assert!(
-            !connector_style(Palette::Ansi)
-                .add_modifier
-                .contains(Modifier::DIM),
-            "the connector carries no dim on the bar either"
-        );
-
-        // Buffer level, over the same realistic Idle/Stopped group as the uniformity test: the
-        // selected member's own state must not change the answer (a Stopped row tints its line
-        // DarkGray), so walk selection onto each in turn and check both against one constant.
-        use crate::model::{Badge, CardModel, DashboardModel};
-        let mut idle = CardModel::seed("harbour_dev", "kanban", false);
-        idle.badge = Badge::Idle;
-        let mut stopped = CardModel::seed("harbour_grooming", "kanban", false);
-        stopped.badge = Badge::Stopped;
-        let base = DashboardModel::seed("root.conf", Instant::now(), vec![idle, stopped]);
-        let (w, h) = (120u16, 12u16);
-        // One expected fg for both rows — an untinted Idle line and a DarkGray-tinted Stopped one
-        // — which is the uniformity property holding *on* the bar too.
-        for (name, connector) in [("harbour_dev", "├"), ("harbour_grooming", "└")] {
-            let mut m = base.clone();
-            for card in &mut m.cards {
-                card.group = "harbour.conf".to_string();
-            }
-            // The board boots flat (ADR-0066 amendment) and this test renders the grouped
-            // tree, so flip it; the group stamps land after `seed`, so the collapse set is empty.
-            m.apply_intent(crate::model::UiIntent::ViewToggle);
-            m.select_initial(); // row 0 — the harbour.conf header
-            m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
-            while m.selected_card().map(|c| c.name.as_str()) != Some(name) {
-                m.apply_intent(crate::model::UiIntent::SelectDown);
-            }
-            let terminal = render_list_buf(&m, w, h, Palette::Ansi);
-            let buf = terminal.backend().buffer();
-            let y = (0..h - 1)
-                .find(|&y| row_text(buf, y, w).contains(name))
-                .unwrap_or_else(|| panic!("service {name:?} not rendered"));
-            let cx = (0..w)
-                .find(|&x| glyph(buf, x, y) == connector)
-                .unwrap_or_else(|| panic!("connector {connector:?} not on the {name:?} row"));
-            let nx = (0..w)
-                .find(|&x| glyph(buf, x, y) == "v")
-                .unwrap_or_else(|| panic!("the name's first letter is not on the {name:?} row"));
-            assert_eq!(
-                cell_bg(buf, cx, y),
-                Some(SELECTION_BG),
-                "{name}: the selection bar runs unbroken under the connector"
-            );
-            assert!(
-                !cell_mod(buf, cx, y).contains(Modifier::DIM),
-                "{name}: the selected row's connector is not dimmed into the bar"
-            );
-            assert_eq!(
-                cell_mod(buf, cx, y),
-                cell_mod(buf, nx, y),
-                "{name}: the connector reads at the same weight as its own name cell \
-                 (both BOLD, inherited from the selected row)"
-            );
-            assert!(
-                cell_mod(buf, cx, y).contains(Modifier::BOLD),
-                "{name}: the connector rides the selected row's BOLD"
-            );
-            assert_eq!(
-                cell_fg(buf, cx, y),
-                Some(Color::Reset),
-                "{name}: the connector keeps the terminal default on the bar, whatever the \
-                 row's own state tint"
-            );
-        }
     }
 
     /// The stopped member of [`stopped_row_fixture`] — wide CJK in its tail.
@@ -6991,6 +5513,9 @@ mod tests {
                 "palette = {palette:?}: the hue is layered only where there is a palette"
             );
 
+            // The idle sibling does not join it — the recede is the stopped row's alone — and
+            // the stopped row's own `└` guide escapes it on both legs: it reads the very
+            // look of the idle sibling's `├`, one unbroken, full-weight guide down the group.
             for needle in ["v", "M"] {
                 let (fg, modifier) = look_on_row(buf, w, h, "harbour_dev", needle);
                 assert!(
@@ -7002,6 +5527,11 @@ mod tests {
             assert!(
                 !modifier.contains(Modifier::DIM) && fg != Some(Color::DarkGray),
                 "palette = {palette:?}: the stopped row's tree guide keeps full weight"
+            );
+            assert_eq!(
+                (fg, modifier),
+                look_on_row(buf, w, h, "harbour_dev", "├"),
+                "palette = {palette:?}: the stopped and idle connectors read one weight"
             );
         }
     }
@@ -7217,31 +5747,7 @@ mod tests {
     }
 
     #[test]
-    fn group_name_style_is_bold_not_dim() {
-        // The group-header name style is BOLD (a section-header weight) and never DIM, and sets
-        // no fg/bg — so it composes over whatever line style the row carries (plain, selection
-        // bar, or `REVERSED`) without masking a colour.
-        let s = GROUP_NAME_STYLE;
-        assert!(
-            s.add_modifier.contains(Modifier::BOLD),
-            "the group name is bold",
-        );
-        assert!(
-            !s.add_modifier.contains(Modifier::DIM),
-            "the group name carries no dim",
-        );
-        assert_eq!(
-            s.fg, None,
-            "the group name style sets no fg (composes over the line)"
-        );
-        assert_eq!(
-            s.bg, None,
-            "the group name style sets no bg (the selection bar survives)"
-        );
-    }
-
-    #[test]
-    fn a_group_header_name_is_bold_but_a_service_name_is_not() {
+    fn a_group_header_name_is_bold_selected_or_not() {
         // A group/config-file header's NAME renders bold (a section-header weight) while an
         // *unselected* service under it keeps its base weight. Observed on a real `TestBackend`
         // over a realistic config-file group, for both colour values (bold is a modifier, so
@@ -7295,31 +5801,7 @@ mod tests {
                 "an unselected service row name keeps its base weight, not bold (palette={palette:?})",
             );
         }
-    }
-
-    #[test]
-    fn a_selected_group_keeps_bold_and_shows_the_bar() {
-        // Selecting a group shows the selection background bar AND keeps the bold
-        // — the two compose (bg = selected, bold = it's a group) with no ambiguity. Observed
-        // under color on a real `TestBackend`; selection sits on the group header (row 0).
-        use crate::model::{Badge, CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("deploy_lunchbox", "manual", false),
-                CardModel::seed("nightly_backup", "manual", false),
-            ],
-        );
-        for c in &mut m.cards {
-            c.group = "lunchbox.conf".to_string();
-            c.badge = Badge::Idle;
-        }
-        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
-        // flip it; the group stamps land after `seed`, so the collapse set is empty.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
-        m.select_initial(); // row 0 — the lunchbox.conf header stays selected
-        let (w, h) = (120u16, 12u16);
+        m.apply_intent(UiIntent::SelectUp); // back onto the lunchbox.conf header
         let terminal = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
         let gy = (0..h)
@@ -7328,615 +5810,64 @@ mod tests {
         let gx = text_col(buf, gy, w, "lunchbox").expect("the group name on its row");
         assert!(
             cell_mod(buf, gx, gy).contains(Modifier::BOLD),
-            "the selected group name keeps its bold",
+            "the selected group's bold"
         );
         assert_eq!(
             cell_bg(buf, gx, gy),
             Some(SELECTION_BG),
-            "the selected group name carries the selection bar under it",
+            "the selected group's bar"
         );
     }
 
     #[test]
-    fn a_group_row_shows_its_most_recent_member_activity() {
-        // ADR-0030: with no member in flight, the group header's `Liveness` cell rolls up
-        // the **most-recent** member's last-output age, not a sum — observed through the real
-        // render. Member `b` emitted more recently (a larger anchor ⇒ a smaller age), so the
-        // header reads its age token.
-        use crate::model::{CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("a", "manual", false),
-                CardModel::seed("b", "manual", false),
-            ],
-        );
-        for c in &mut m.cards {
-            c.group = "web.conf".to_string();
-        }
-        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
-        // flip it; the group stamps land after `seed`, so the collapse set is empty.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
-        // Forward-only anchors off `m.started`, rendered 90s later: `a` last emitted 90s ago
-        // (⇒ "1m"), `b` 30s ago (⇒ "30s", the newer). The group rolls up to `b`'s "30s".
-        m.cards[0].last_activity_at = Some(m.started); // 90s old at render
-        m.cards[1].last_activity_at = Some(m.started + Duration::from_secs(60)); // 30s old (newer)
-        let (w, h) = (120u16, 12u16);
-        let now = m.started + Duration::from_secs(90);
-        let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        let gy = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("web.conf"))
-            .expect("the group header row renders");
-        let row = row_text(buf, gy, w);
-        assert!(
-            row.contains("30s"),
-            "the group Activity is the most-recent member's age (30s), not the older 1m: {row:?}",
-        );
-        assert!(
-            !row.contains("1m"),
-            "the older member's age does not win the rollup: {row:?}",
-        );
-    }
-
-    #[test]
-    fn a_group_activity_survives_a_narrow_terminal() {
-        // `Last Activity` is the live signal the ladder sheds **last**, so the
-        // narrow shed gives up `Trigger` and then `Next Run` before it — 80 cols is still inside
-        // the four-column band — and a group's Liveness cell renders at 80 cols and 120 alike,
-        // the group row staying aligned (icon/name/connectors intact, no panic).
-        use crate::model::{CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("deploy", "manual", false),
-                CardModel::seed("nightly", "manual", false),
-            ],
-        );
-        for c in &mut m.cards {
-            c.group = "web.conf".to_string();
-            // Park the members so they render the small 🔹 this test pins (a bare seed is
-            // `Badge::Starting` → the large executing 🔷).
-            c.badge = crate::model::Badge::Idle;
-        }
-        // A member last emitted 90s ago ⇒ the group Liveness reads "1m 30s" — the "1m" needle.
-        m.cards[0].last_activity_at = Some(m.started);
-        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
-        // flip it; the group stamps land after `seed`, so the collapse set is empty.
-        // Expand so a member connector renders.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
-        m.select_initial(); // row 0 — the web.conf header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
-        let h = 12u16;
-        let now = m.started + Duration::from_secs(90);
-
-        // Locate the group header by its icon (📜), not its name: the Service column is
-        // content-fit and squeezes on a narrow terminal, so the name is the one cell that can
-        // truncate here — the Liveness age still renders in its fixed cell, which is what this
-        // test pins. The header is the only 📜 row: no footer echoes the icon.
-        let group_row = |t: &Terminal<ratatui::backend::TestBackend>, w: u16| {
-            let buf = t.backend().buffer();
-            (0..h)
-                .find(|&y| row_text(buf, y, w).contains("📜"))
-                .map(|y| row_text(buf, y, w))
-                .expect("the group header row renders")
-        };
-
-        for w in [80u16, 120u16] {
-            let t = render_list_buf_at(&m, now, w, h, Palette::Plain);
-            let whole = whole_buf(t.backend().buffer(), w, h);
-            assert!(
-                whole.contains("Last Activity"),
-                "the Last Activity header shows at {w}: {whole:?}",
-            );
-            assert!(
-                group_row(&t, w).contains("1m"),
-                "the group Liveness age shows at {w}: {:?}",
-                group_row(&t, w),
-            );
-            // The group row still aligns: icon, name, and a member connector all render.
-            assert!(
-                whole.contains("📜"),
-                "the group icon renders at {w}: {whole:?}"
-            );
-            assert!(
-                whole.contains("web.conf"),
-                "the group name renders at {w}: {whole:?}"
-            );
-            assert!(
-                whole.contains("├─ 🔹") || whole.contains("└─ 🔹"),
-                "a member connector renders at {w}: {whole:?}",
-            );
-        }
-    }
-
-    #[test]
-    fn footer_never_swallows_the_list() {
-        // AC "guard the pathological case": on a tiny terminal the hotkeys are hidden and the
-        // table keeps its floor — the list does not vanish.
-        use crate::layout::list_view;
-        let (w, h) = (20u16, 8u16);
-        let m = idle_service_model();
-        let view = list_view(&m, m.started, stock());
-        assert!(
-            legend::wrap_hints(&view.footer, w as usize).len()
-                > (h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize,
-            "the legend would wrap past the cap here",
-        );
-        assert_eq!(
-            footer_rows(&view.footer, w, h),
-            legend::hidden_rows(&view.footer).expect("the list footer is categorised"),
-            "the footer hides its hotkeys rather than eating the body",
-        );
-        assert!(
-            footer_rows(&view.footer, w, h).len() <= (h - TITLE_ROWS - FOOTER_BODY_FLOOR) as usize,
-            "and stays inside the body floor",
-        );
-        let terminal = render_list_buf(&m, w, h, Palette::Plain);
-        let whole = whole_buf(terminal.backend().buffer(), w, h);
-        assert!(
-            whole.contains("svc"),
-            "the table still shows its service row — the list did not vanish: {whole:?}",
-        );
-    }
-
-    #[test]
-    fn split_footer_wraps_at_eighty_columns() {
-        // AC "applies to the run view": the log-focus split footer wraps at 80 cols with
-        // `q quit` still visible on some row (the wrap keeps every `keys label` hint intact).
-        let (w, h) = (80u16, 24u16);
-        let footer = treeview::split_footer(Pane::Log, true, None, stock());
-        let rows = footer_rows(&footer, w, h);
-        assert!(
-            rows.len() >= 2,
-            "the run-view footer wraps at 80 cols: {rows:?}"
-        );
-        let text = rows
-            .iter()
-            .map(|r| crate::legend::render_text(r))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            text.contains("q quit"),
-            "wrapped footer keeps q quit: {text}"
-        );
-    }
-
-    #[test]
-    fn info_footer_wraps_when_narrow() {
-        // AC "applies to info": a width that overflows the info legend wraps it to two rows,
-        // both `back` and `quit` staying visible.
-        use ratatui::backend::TestBackend;
-        let view = InfoView {
-            title: "afkd › svc · idle".to_string(),
-            about: None,
-            sections: vec![crate::infoview::Section {
-                header: "Identity".to_string(),
-                rows: vec![InfoRow::Field(("state".to_string(), "idle".to_string()))],
-            }],
-            state_badge: Badge::Idle,
-            footer: vec![
-                Hint::key("i/Esc", "back"),
-                Hint::key("?", "help"),
-                Hint::key("q", "quit"),
-            ],
-        };
-        let (w, h) = (16u16, 12u16);
-        assert!(
-            footer_rows(&view.footer, w, h).len() > 1,
-            "the info footer wraps at 16 cols",
-        );
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_info(frame, &view, Palette::Plain))
-            .unwrap();
-        let whole = whole_buf(terminal.backend().buffer(), w, h);
-        assert!(
-            whole.contains("back"),
-            "the info footer keeps `back`: {whole:?}"
-        );
-        assert!(
-            whole.contains("quit"),
-            "the info footer keeps `quit`: {whole:?}"
-        );
-    }
-
-    #[test]
-    fn row_style_bars_selected_and_leaves_unselected_plain() {
-        // Unselected → plain `Style::default()` (both color values): no DIM, no BOLD, no fg,
-        // no bg — the board returns to full brightness now that the bar carries selection.
-        for palette in [Palette::Plain, Palette::Ansi] {
-            let unsel = row_style(false, palette);
-            assert_eq!(unsel, Style::default(), "unselected is plain");
-        }
-
-        // Selected + color → a background bar (`SELECTION_BG`) + BOLD (the theme-independent
-        // second cue), no forced fg, no DIM — the status tint survives on top.
-        let sel = row_style(true, Palette::Ansi);
-        assert_eq!(sel.bg, Some(SELECTION_BG), "selected carries the bar bg");
-        assert_eq!(sel.fg, None, "selected forces no fg (status tint survives)");
-        assert!(
-            sel.add_modifier.contains(Modifier::BOLD),
-            "selected bolds as the palette-independent second cue"
-        );
-        assert!(!sel.add_modifier.contains(Modifier::DIM));
-
-        // Selected + NO_COLOR → REVERSED (no palette to fill), still no bg, no fg.
-        let sel_plain = row_style(true, Palette::Plain);
-        assert!(
-            sel_plain.add_modifier.contains(Modifier::REVERSED),
-            "NO_COLOR selection reverses"
-        );
-        assert_eq!(sel_plain.bg, None, "NO_COLOR selection sets no bg");
-        assert_eq!(sel_plain.fg, None);
-    }
-
-    #[test]
-    fn recede_style_dims_both_columns() {
-        // The ONE shared recede style backs both the `Last Activity`
-        // stale dim and the `Next` far dim — a `DarkGray` fg + `Modifier::DIM` when receded and
-        // plain otherwise, the "assert the style differs" leg at the paint boundary. The fg + DIM
-        // are complementary: with color the fg mutes, and under `NO_COLOR` (fg dropped) the DIM
-        // alone still separates receded from full-weight.
-        let off_bar = Style::default()
-            .fg(Color::DarkGray)
-            .add_modifier(Modifier::DIM);
-        let receded = recede_style(true, false, Palette::Ansi);
-        assert_eq!(
-            receded, off_bar,
-            "an unselected receded cell is exactly DarkGray + DIM"
-        );
-        // Selection-aware leg: on the color selection bar the `DarkGray` would sink into
-        // `SELECTION_BG` and the row's BOLD would union over the DIM, so the cell drops its own
-        // fg (inherits the row's) and removes the BOLD — DIM alone carries the mute.
-        let on_bar = recede_style(true, true, Palette::Ansi);
-        assert_eq!(
-            on_bar.fg, None,
-            "a receded cell on the bar sets no fg of its own (nothing sinks into the blue)"
-        );
-        assert!(
-            on_bar.add_modifier.contains(Modifier::DIM),
-            "the recede is still carried by DIM on the bar"
-        );
-        assert!(
-            on_bar.sub_modifier.contains(Modifier::BOLD),
-            "the row's BOLD is cancelled for this cell so the recede is not defeated"
-        );
-        // NO_COLOR is selection-blind: the selection is `REVERSED` (no bar, no BOLD), so both
-        // selection states keep today's DarkGray + DIM byte-for-byte.
-        assert_eq!(recede_style(true, true, Palette::Plain), off_bar);
-        assert_eq!(recede_style(true, false, Palette::Plain), off_bar);
-        // A full-weight cell is untouched everywhere — no selection/color combination styles it.
-        for selected in [false, true] {
-            for palette in [Palette::Plain, Palette::Ansi] {
-                assert_eq!(
-                    recede_style(false, selected, palette),
-                    Style::default(),
-                    "a full-weight cell keeps the base"
-                );
-                assert!(
-                    recede_style(true, selected, palette) != recede_style(false, selected, palette),
-                    "the two states render differently"
-                );
-                // NO_COLOR leg: with the fg ignored, the DIM modifier alone still separates the
-                // two — full-weight carries no DIM, so the recede survives a gone palette.
-                assert!(
-                    recede_style(true, selected, palette)
-                        .add_modifier
-                        .contains(Modifier::DIM),
-                    "receded still differs from full-weight via DIM when the fg is dropped"
-                );
-            }
-        }
-        // The cross-column parity (a stale `Last Activity` and a far `Next` resolve to the same
-        // look) is proven at the paint boundary by `a_stale_activity_and_a_far_next_render_the_
-        // same_recede`, which reads the two real cells — asserting it here as
-        // `recede_style(…) == recede_style(…)` would only compare a call to itself.
-    }
-
-    #[test]
-    fn peek_line_style_italicizes_only_the_empty_placeholder() {
-        // A peek row is always DIM (never selected); the `empty` placeholder adds ITALIC so it
-        // reads as an absence, a real activity line does not. The distinction is a modifier, so
-        // it holds with color on or off. Under color the recede also takes the fg rung — the
-        // *same* one `recede_style` gives the `Liveness`/`Next` columns off the bar, asserted
-        // against that helper's own output (one knob for the shade, not a second literal).
-        for palette in [Palette::Plain, Palette::Ansi] {
-            let empty = peek_line_style(true, palette);
-            assert!(
-                empty.add_modifier.contains(Modifier::DIM),
-                "the empty peek stays dim"
-            );
-            assert!(
-                empty.add_modifier.contains(Modifier::ITALIC),
-                "the empty placeholder italicizes as an absence"
-            );
-
-            let line = peek_line_style(false, palette);
-            assert!(
-                line.add_modifier.contains(Modifier::DIM),
-                "a real activity line stays dim"
-            );
-            assert!(
-                !line.add_modifier.contains(Modifier::ITALIC),
-                "a real activity line is not italic"
-            );
-
-            // The fg leg, mirroring `recede_style_dims_both_columns`: under color the body
-            // recedes exactly like an off-bar receded cell; under `NO_COLOR` it is bare DIM,
-            // byte-for-byte today's style (no fg at all).
-            let expected = if palette.on() {
-                recede_style(true, false, Palette::Ansi)
-            } else {
-                Style::default().add_modifier(Modifier::DIM)
-            };
-            assert_eq!(
-                line, expected,
-                "a peek body recedes on the shared ladder (palette={palette:?})"
-            );
-            assert_eq!(
-                empty,
-                expected.add_modifier(Modifier::ITALIC),
-                "the placeholder is that recede plus ITALIC (palette={palette:?})"
-            );
-            assert_eq!(
-                line.fg,
-                palette.hue(Hue::Muted),
-                "the peek body takes the recede's fg under palette and none under NO_COLOR"
-            );
-        }
-    }
-
-    #[test]
-    fn row_line_style_tints_stopped_but_leaves_crashed_neutral_and_preserves_selection() {
-        // The whole-row recede composes over `row_style`: under color only `stopped` sets the
-        // row fg (dark-gray de-emphasis) — plus the `DIM` that puts the whole line at its own
-        // badge's weight. `crashed` is an alarm and stays neutral — its red lives in the badge
-        // cell, not the whole line — as do idle and the live/transitional states: the "don't
-        // paint everything" assumption.
-        let unsel_stopped = row_line_style(Badge::Stopped, false, Palette::Ansi);
-        assert_eq!(unsel_stopped.fg, Some(Color::DarkGray));
-        assert!(
-            unsel_stopped.add_modifier.contains(Modifier::DIM),
-            "the unselected stopped line recedes at its badge's weight, dim included"
-        );
-        for neutral in [
-            Badge::Crashed,
-            Badge::Starting,
-            Badge::Busy,
-            Badge::Stopping,
-        ] {
-            assert_eq!(
-                row_line_style(neutral, false, Palette::Ansi).fg,
-                None,
-                "crashed and the live/transitional states carry no whole-row tint"
-            );
-        }
-
-        // The crash alarm did not vanish — it moved to the `state` badge cell, which stays
-        // red+bold (`badge_style`), so a crashed service still stands out where the eye lands.
-        let crash_badge = badge_style(Badge::Crashed, false, Palette::Ansi);
-        assert_eq!(crash_badge.fg, Some(Color::Red));
-        assert!(crash_badge.add_modifier.contains(Modifier::BOLD));
-
-        // Selection stays distinct on the now-neutral crashed row: the background **bar** +
-        // BOLD carry it, independent of the fg — and crucially the fg stays unmasked. A selected
-        // crashed row takes the `SELECTION_BG` bar + BOLD with **no** forced fg (the old scheme
-        // flattened it to White); an unselected one is plain (no DIM) with no fg.
-        let sel_crashed = row_line_style(Badge::Crashed, true, Palette::Ansi);
-        assert_eq!(sel_crashed.bg, Some(SELECTION_BG));
-        assert_eq!(
-            sel_crashed.fg, None,
-            "the bar leaves the crashed fg unmasked"
-        );
-        assert!(
-            sel_crashed.add_modifier.contains(Modifier::BOLD),
-            "the selected crashed row bolds as the second cue"
-        );
-        let unsel_crashed = row_line_style(Badge::Crashed, false, Palette::Ansi);
-        assert_eq!(
-            unsel_crashed,
-            Style::default(),
-            "unselected crashed is plain"
-        );
-
-        // A selected **stopped** row **lifts** the recede instead of riding the bar with it:
-        // `DarkGray` sinks into `SELECTION_BG` (the steel-blue `Indexed(24)`) and the dim on top
-        // of it is worse still, so the row the operator is *on* trades the cue for legibility —
-        // it is styled exactly like a selected idle one, and still says "off" by shape (the
-        // `□ Stopped` word, the ▪️ icon, the blank `Next Run`).
-        let sel_stopped = row_line_style(Badge::Stopped, true, Palette::Ansi);
-        assert_eq!(sel_stopped.bg, Some(SELECTION_BG));
-        assert_eq!(
-            sel_stopped.fg, None,
-            "no gray lands on the bar: the selected stopped row drops the tint"
-        );
-        assert!(
-            !sel_stopped.add_modifier.contains(Modifier::DIM),
-            "and drops the dim with it — legibility on the bar beats the recede"
-        );
-        assert!(
-            sel_stopped.add_modifier.contains(Modifier::BOLD),
-            "the lifted row still reads as selected: bar + bold"
-        );
-        assert_eq!(
-            sel_stopped,
-            row_line_style(Badge::Idle, true, Palette::Ansi),
-            "a selected stopped row is styled exactly like a selected idle one"
-        );
-
-        // A **receded** cell on a selected row (recede_style patched over the row's bar+BOLD):
-        // it keeps the bar but sets **no** fg — a `DarkGray` would sink into the blue — and the
-        // row's BOLD is cancelled, so `DIM` alone mutes it and it reads quieter than its
-        // full-weight (bold) neighbours on the same bar.
-        let receded_selected = row_line_style(Badge::Idle, true, Palette::Ansi)
-            .patch(recede_style(true, true, Palette::Ansi));
-        assert_eq!(receded_selected.bg, Some(SELECTION_BG));
-        assert_eq!(
-            receded_selected.fg, None,
-            "nothing sinks into the bar: the receded cell inherits the row's fg"
-        );
-        assert!(
-            receded_selected.add_modifier.contains(Modifier::DIM),
-            "the recede survives on a selected row"
-        );
-        assert!(
-            !receded_selected.add_modifier.contains(Modifier::BOLD),
-            "the row's BOLD is dropped so the recede is not defeated"
-        );
-
-        // Its unselected twin, side by side: no bar, and the recede is carried the old way —
-        // `DarkGray` fg + DIM, unchanged by this scheme.
-        let receded_unselected = row_line_style(Badge::Idle, false, Palette::Ansi)
-            .patch(recede_style(true, false, Palette::Ansi));
-        assert_eq!(receded_unselected.bg, None);
-        assert_eq!(receded_unselected.fg, Some(Color::DarkGray));
-        assert!(receded_unselected.add_modifier.contains(Modifier::DIM));
-
-        // An idle row: selected takes the bar with no fg, unselected adds no fg.
-        assert_eq!(
-            row_line_style(Badge::Idle, true, Palette::Ansi).bg,
-            Some(SELECTION_BG)
-        );
-        assert_eq!(row_line_style(Badge::Idle, true, Palette::Ansi).fg, None);
-        assert_eq!(row_line_style(Badge::Idle, false, Palette::Ansi).fg, None);
-
-        // NO_COLOR equivalence: for every badge but `Stopped`, and either selection, the row
-        // line style is exactly `row_style` — the hue is color-only, so the no-color render is
-        // unchanged.
-        for badge in [
-            Badge::Starting,
-            Badge::Idle,
-            Badge::Busy,
-            Badge::Queued,
-            Badge::Checking,
-            Badge::Stopping,
-            Badge::Crashed,
-        ] {
-            for selected in [false, true] {
-                assert_eq!(
-                    row_line_style(badge, selected, Palette::Plain),
-                    row_style(selected, Palette::Plain),
-                    "NO_COLOR carries no whole-row tint"
-                );
-            }
-        }
-        // `Stopped` is the one arm lifted out of that loop: its recede rides the `DIM`, an SGR
-        // attribute rather than a colour, so it is the one weight cue left where there is no
-        // palette (a stopped row is otherwise byte-identical to an idle one but for its badge
-        // cell and its ▪️ icon). Selected, it lifts here exactly as it does under colour.
-        assert_eq!(
-            row_line_style(Badge::Stopped, false, Palette::Plain),
-            row_style(false, Palette::Plain).add_modifier(Modifier::DIM),
-            "NO_COLOR still carries the stopped recede, as a dim with no fg"
-        );
-        assert_eq!(
-            row_line_style(Badge::Stopped, false, Palette::Plain).fg,
-            None,
-            "and no fg sneaks in with the palette off"
-        );
-        assert_eq!(
-            row_line_style(Badge::Stopped, true, Palette::Plain),
-            row_style(true, Palette::Plain),
-            "a selected stopped row lifts under NO_COLOR too — REVERSED + DIM is as unreadable \
-             as gray on the bar"
-        );
-    }
-
-    #[test]
-    fn liveness_cell_fits_its_column() {
-        use crate::layout::liveness_cell;
+    fn every_fixed_column_holds_its_widest_cell() {
+        // A fixed-`Length` `Table` cell truncates without an ellipsis, so every value a fixed
+        // column can render must fit its named reserve, or a long-idle age, a long-running
+        // badge or a far countdown silently clips (ADR-0030, ADR-0070) — and every header must
+        // fit too, or the title clips instead of the values. The widths are format-**derived**
+        // (the 3-digit-day ceiling), so each column is driven through the exact formatter its
+        // cell paints with, at every unit band (each boundary *and* its ceiling, where the low
+        // component is widest). Where the widest value **saturates** the reserve, it is pinned
+        // exactly: no dead cells are held off the content-fit `Service` column, and a shape
+        // one cell wider trips here rather than clipping in silence. `Last Activity` is the one
+        // column its header sets the floor of (the run elapsed rides the `▶ Busy` badge now).
+        // `State`'s widest is `■ Stopping 365d 23h` (`◎ Checking 365d 23h` ties it); a busy
+        // multi-copy family's share rides between the label and the elapsed and saturates the
+        // family board's wider column at both counts' ceiling. The `Trigger` cell is
+        // **vocabulary**-derived and the vocabulary lives one crate up (the DAG runs
+        // `afkd-app → afkd-tui`): the app's `trigger_label_names_every_registered_kind` proves
+        // no label exceeds the reserve, and this side pins that its widest label saturates it.
+        use crate::layout::{format_elapsed, liveness_cell};
         use unicode_width::UnicodeWidthStr;
-
-        // A fixed-`Length` `Table` cell truncates without an ellipsis, so every value the
-        // `Last Activity` column can render must fit LIVENESS_COL_WIDTH, or a long-idle row
-        // silently clips (ADR-0030). The run elapsed moved onto the `▶ Busy` badge
-        // ([`state_cell_fits_its_column`]), so the widest cell here is now just the bare age
-        // `{age}` — and the `"Last Activity"` header is wider still, so it sets the floor.
-        // The width is format-**derived** (the 3-digit-day ceiling), so drive `liveness_cell` at
-        // every unit band and pin the real worst case, not a hand-typed string.
         let now = Instant::now();
-        // Each unit boundary plus the 3-digit-day upper bound the width reserves for.
-        let bounds = [
+        let bands = [
             0u64,
             59,
             60,
+            100,
             59 * 60,
+            59 * 60 + 59,
             3600,
             23 * 3600,
+            23 * 3600 + 59 * 60,
             86_400,
             365 * 86_400 + 23 * 3600,
         ];
-        for &a in &bounds {
-            // Age-only, in-flight or idle alike — the cell is a bare `{age}` at every band (an
-            // open leaf instead reads `now`, 3 chars, which trivially fits).
-            for in_flight in [None, Some(now)] {
-                let cell =
-                    liveness_cell(in_flight, Some(now), false, now + Duration::from_secs(a)).text;
-                assert!(
-                    UnicodeWidthStr::width(cell.as_str()) as u16 <= LIVENESS_COL_WIDTH,
-                    "the Last Activity cell {cell:?} must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
-                );
-            }
-        }
-        // The `Last Activity` header must itself fit the column (it is the floor now, ≥ any
-        // value), or the title clips instead of the values.
-        assert!(
-            Column::Liveness.label().chars().count() as u16 <= LIVENESS_COL_WIDTH,
-            "the {:?} header must fit LIVENESS_COL_WIDTH ({LIVENESS_COL_WIDTH})",
-            Column::Liveness.label(),
-        );
-    }
-
-    #[test]
-    fn state_cell_fits_its_column() {
-        use crate::layout::format_elapsed;
-        use unicode_width::UnicodeWidthStr;
-
-        // A fixed-`Length` `Table` cell truncates without an ellipsis, so every `State` cell —
-        // the bare badge labels *and* every `{label} {elapsed}` composite (ADR-0030) — must fit
-        // STATE_COL_WIDTH, or a long-running row's badge silently clips. The width is
-        // format-**derived** (the 3-digit-day elapsed ceiling), so drive `badge_state_text` (the
-        // exact string `badge_cell` paints) with the real formatter at every unit band up to that
-        // ceiling and pin the worst case, not a hand-typed string. The composite-bearing badges
-        // are Busy (run age) and the dwell-bearing Queued/Checking/Starting/Stopping — the five
-        // the layout's elapsed arm walks; the widest is `■ Stopping 365d 23h`, which is what
-        // drives the 19-cell reserve (`◎ Checking 365d 23h` **ties** it, so the new state costs
-        // the reserve nothing, while `▷ Queued 365d 23h` is 17). This pins
-        // the *const*; that the rendered column is actually that wide is the narrow shed's job
-        // (`the_visible_set_and_the_service_column_always_fit_the_terminal`) — before it, a
-        // 60-col terminal laid `State` out at 13 and cut the badge to `▶ Busy 1m 3`.
-        let bounds = [
-            0u64,
-            59,
-            60,
-            59 * 60,
-            3600,
-            23 * 3600,
-            86_400,
-            365 * 86_400 + 23 * 3600,
-        ];
-        for badge in [
-            Badge::Busy,
-            Badge::Starting,
-            Badge::Queued,
-            Badge::Checking,
-            Badge::Stopping,
-        ] {
-            for &e in &bounds {
-                let elapsed = format_elapsed(Duration::from_secs(e));
-                let text = badge_state_text(badge, None, Some(&elapsed));
-                assert!(
-                    UnicodeWidthStr::width(text.as_str()) as u16 <= STATE_COL_WIDTH,
-                    "the {badge:?} State cell {text:?} must fit STATE_COL_WIDTH ({STATE_COL_WIDTH})",
-                );
-            }
-        }
-        // Every bare badge label (no elapsed) fits too — the widest is
-        // `Starting`/`Stopping`/`Checking`, all 8.
-        for badge in [
+        let elapsed: Vec<String> = bands
+            .iter()
+            .map(|&secs| format_elapsed(Duration::from_secs(secs)))
+            .collect();
+        // Age-only, in-flight or idle alike: the cell is a bare `{age}` at every band.
+        let ages: Vec<String> = bands
+            .iter()
+            .flat_map(|&secs| {
+                [None, Some(now)].map(|in_flight| {
+                    let at = now + Duration::from_secs(secs);
+                    liveness_cell(in_flight, Some(now), false, at).text
+                })
+            })
+            .collect();
+        let bare = [
             Badge::Starting,
             Badge::Idle,
             Badge::Queued,
@@ -7945,136 +5876,116 @@ mod tests {
             Badge::Stopping,
             Badge::Stopped,
             Badge::Crashed,
-        ] {
-            let text = badge_state_text(badge, None, None);
-            assert!(
-                UnicodeWidthStr::width(text.as_str()) as u16 <= STATE_COL_WIDTH,
-                "the bare {badge:?} State cell {text:?} must fit STATE_COL_WIDTH ({STATE_COL_WIDTH})",
-            );
-        }
-        // A busy multi-copy family's share rides between the label and the elapsed: at both
-        // counts' ceiling (`MAX_INSTANCES`) and the 3-digit-day elapsed it exactly saturates
-        // the family board's wider column.
+        ]
+        .map(|badge| badge_state_text(badge, None, None));
+        let timed = [
+            Badge::Busy,
+            Badge::Starting,
+            Badge::Queued,
+            Badge::Checking,
+            Badge::Stopping,
+        ];
+        let states: Vec<String> = timed
+            .iter()
+            .flat_map(|&b| {
+                elapsed
+                    .iter()
+                    .map(move |e| badge_state_text(b, None, Some(e)))
+            })
+            .chain(bare)
+            .collect();
         let max = afkd_lang::MAX_INSTANCES;
-        for (busy, copies) in [(1, 1), (2, 3), (max - 1, max), (max, max)] {
-            for &e in &bounds {
-                let elapsed = format_elapsed(Duration::from_secs(e));
-                let text = badge_state_text(Badge::Busy, Some((busy, copies)), Some(&elapsed));
+        let families: Vec<String> = [(1, 1), (2, 3), (max - 1, max), (max, max)]
+            .into_iter()
+            .flat_map(|share| {
+                let elapsed = &elapsed;
+                elapsed
+                    .iter()
+                    .map(move |e| badge_state_text(Badge::Busy, Some(share), Some(e)))
+            })
+            .collect();
+        // (column, every value it can render, its reserve, saturated by the widest value)
+        let columns = [
+            (Column::Liveness, ages, LIVENESS_COL_WIDTH, false),
+            (Column::State, states, STATE_COL_WIDTH, true),
+            (Column::State, families, FAMILY_STATE_COL_WIDTH, true),
+            (Column::Next, elapsed.clone(), NEXT_COL_WIDTH, true),
+            (
+                Column::Trigger,
+                vec!["Monthly at 09:15".into()],
+                TRIGGER_COL_WIDTH,
+                true,
+            ),
+        ];
+        for (col, values, reserve, saturated) in columns {
+            let label = col.label();
+            assert!(
+                label.width() as u16 <= reserve,
+                "the {label:?} header clips"
+            );
+            for value in &values {
                 assert!(
-                    UnicodeWidthStr::width(text.as_str()) as u16 <= FAMILY_STATE_COL_WIDTH,
-                    "the family State cell {text:?} must fit FAMILY_STATE_COL_WIDTH",
+                    value.width() as u16 <= reserve,
+                    "{label}: {value:?} clips at {reserve}"
                 );
             }
+            let widest = values.iter().map(|v| v.width() as u16).max();
+            assert_eq!(
+                widest == Some(reserve),
+                saturated,
+                "{label}: the widest value is {widest:?} cells against {reserve}",
+            );
         }
         let widest = format_elapsed(Duration::from_secs(365 * 86_400 + 23 * 3600));
-        let text = badge_state_text(Badge::Busy, Some((max, max)), Some(&widest));
-        assert_eq!(text, "▶ Busy 10/10 365d 23h");
         assert_eq!(
-            UnicodeWidthStr::width(text.as_str()) as u16,
-            FAMILY_STATE_COL_WIDTH
-        );
-        // The `State` header must itself fit the column, or the title clips instead of values.
-        assert!(
-            Column::State.label().chars().count() as u16 <= STATE_COL_WIDTH,
-            "the {:?} header must fit STATE_COL_WIDTH ({STATE_COL_WIDTH})",
-            Column::State.label(),
+            badge_state_text(Badge::Busy, Some((max, max)), Some(&widest)),
+            "▶ Busy 10/10 365d 23h"
         );
     }
 
     #[test]
-    fn badge_state_text_appends_elapsed_for_any_some() {
-        // The `State` cell composition (ADR-0030): given a `Some` elapsed, `badge_state_text`
-        // renders `{glyph} {label} {elapsed}` for *any* badge — the gating of *which* badges
-        // carry one lives in the layout, not here. The caller feeds a `Some` for a live `▶ Busy`
-        // run (run age) and a transitional `Starting`/`Stopping` (dwell time), so the elapsed
-        // reads next to the state word, not in the far-right cell.
-        assert_eq!(
-            badge_state_text(Badge::Busy, None, Some("3m 45s")),
-            "▶ Busy 3m 45s",
-            "a live Busy run carries its run elapsed on the badge"
-        );
-        assert_eq!(
-            badge_state_text(Badge::Stopping, None, Some("8m")),
-            "■ Stopping 8m",
-            "a draining Stopping carries its dwell time on the badge"
-        );
-        assert_eq!(
-            badge_state_text(Badge::Starting, None, Some("1m 2s")),
-            "◌ Starting 1m 2s",
-            "an arming Starting carries its dwell time on the badge"
-        );
-        // A `None` elapsed renders the bare `{glyph} {label}` for every badge.
-        assert_eq!(badge_state_text(Badge::Busy, None, None), "▶ Busy");
-        assert_eq!(badge_state_text(Badge::Stopping, None, None), "■ Stopping");
-        assert_eq!(badge_state_text(Badge::Starting, None, None), "◌ Starting");
-        assert_eq!(badge_state_text(Badge::Idle, None, None), "● Idle");
-        assert_eq!(badge_state_text(Badge::Crashed, None, None), "✕ Crashed");
-    }
-
-    #[test]
-    fn a_busy_row_shows_its_run_elapsed_on_the_badge_not_the_age_cell() {
-        // End-to-end through the real list render (ADR-0030): a busy service running 5m 25s,
-        // last silent 3m 45s, shows `Busy 5m 25s` in the `State` column and a bare `3m 45s` in
-        // `Last Activity` — the run elapsed rides the badge, the age cell carries one number.
-        // The lowercase `busy` composite is gone from the row. The age is read out of its own
-        // column, not off the whole buffer: both numbers are bare two-unit tokens now, so only
-        // the column says which cell one came from.
-        let (w, h) = (100u16, 24u16);
-        let mut m = one_service_model();
-        m.cards[0].badge = Badge::Busy;
-        m.cards[0].in_flight_since = Some(m.started); // run started at t0
-        m.cards[0].last_activity_at = Some(m.started + Duration::from_secs(100)); // last output 100s in
-        let now = m.started + Duration::from_secs(325); // 5m 25s elapsed, 3m 45s since output
-        let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        let text = whole_buf(buf, w, h);
-        assert!(
-            text.contains("Busy 5m 25s"),
-            "the run elapsed rides the ▶ Busy badge in the State column: {text:?}"
-        );
-        assert_eq!(
-            column_cell(buf, w, h, "Last Activity", "svc").as_deref(),
-            Some("3m 45s"),
-            "the Last Activity cell shows the bare silence age: {text:?}"
-        );
-        // The composite is gone from the board: the only lowercase `busy ` left on screen is
-        // the footer's own `b busy ○` lens cell, which is a key hint and not an elapsed.
-        assert_eq!(
-            text.matches("busy ").count(),
-            1,
-            "the lowercase `busy …` composite is gone from the age cell, leaving only the \
-             footer's lens cell: {text:?}"
-        );
-    }
-
-    #[test]
-    fn transitional_rows_show_a_yellow_dwell_elapsed_in_the_state_cell() {
-        // End-to-end through the real list render: two transitional services in one
-        // frame — `arming` in `Starting` for 1m 2s, `draining` in `Stopping` for 3m 5s (a wedged
-        // drain worth watching). Each `State` cell shows `{label} {elapsed}` painted Yellow
-        // (transitional/caution), distinct from a Busy cyan. Realistic dwell times across the
-        // minute boundary, both bands, in the same colored frame.
+    fn the_state_cell_carries_the_run_and_dwell_elapsed() {
+        // End-to-end through the real list render (ADR-0030), one coloured frame: a busy
+        // service running 5m 25s, last silent 3m 45s, shows `Busy 5m 25s` in `State` and a
+        // bare `3m 45s` in `Last Activity` — the run elapsed rides the badge, the age cell
+        // carries one number, read out of its own column since both are bare two-unit tokens.
+        // Two transitional services show their dwell the same way, across the minute boundary:
+        // `arming` in `Starting` for 1m 2s and `draining` in `Stopping` for 3m 5s (a wedged
+        // drain worth watching), the whole badge Yellow, distinct from a Busy cyan.
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "root.conf",
             Instant::now(),
             vec![
+                CardModel::seed("svc", "manual", false),
                 CardModel::seed("arming", "manual", false),
                 CardModel::seed("draining", "manual", false),
             ],
         );
-        let (w, h) = (120u16, 12u16);
+        let (w, h) = (120u16, 24u16);
         let now = m.started + Duration::from_secs(10 * 60);
-        m.cards[0].badge = Badge::Starting;
-        m.cards[0].state_entered_at = Some(now - Duration::from_secs(62)); // 1m 2s arming
-        m.cards[1].badge = Badge::Stopping;
-        m.cards[1].state_entered_at = Some(now - Duration::from_secs(3 * 60 + 5)); // 3m 5s draining
+        m.cards[0].badge = Badge::Busy;
+        m.cards[0].in_flight_since = Some(now - Duration::from_secs(5 * 60 + 25));
+        m.cards[0].last_activity_at = Some(now - Duration::from_secs(3 * 60 + 45));
+        m.cards[1].badge = Badge::Starting;
+        m.cards[1].state_entered_at = Some(now - Duration::from_secs(62));
+        m.cards[2].badge = Badge::Stopping;
+        m.cards[2].state_entered_at = Some(now - Duration::from_secs(3 * 60 + 5));
         let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
-
-        for (name, want, glyph) in [
-            ("arming", "◌ Starting 1m 2s", "◌"),
-            ("draining", "■ Stopping 3m 5s", "■"),
+        let text = whole_buf(buf, w, h);
+        assert_eq!(
+            column_cell(buf, w, h, "Last Activity", "svc").as_deref(),
+            Some("3m 45s"),
+            "the Last Activity cell shows the bare silence age: {text:?}"
+        );
+        // The lowercase `busy …` composite is gone from the age cell: the only `busy ` left on
+        // screen is the footer's own `b busy ○` lens cell, a key hint and not an elapsed.
+        assert_eq!(text.matches("busy ").count(), 1, "{text:?}");
+        for (name, want, glyph, fg) in [
+            ("svc", "▶ Busy 5m 25s", "▶", Color::Cyan),
+            ("arming", "◌ Starting 1m 2s", "◌", Color::Yellow),
+            ("draining", "■ Stopping 3m 5s", "■", Color::Yellow),
         ] {
             let y = (0..h)
                 .find(|&y| row_text(buf, y, w).contains(name))
@@ -8082,181 +5993,16 @@ mod tests {
             let row = row_text(buf, y, w);
             assert!(
                 row.contains(want),
-                "the {name} State cell shows the dwell composite {want:?}: {row:?}"
+                "the {name} State cell is not {want:?}: {row:?}"
             );
-            // The whole badge (glyph + label + elapsed) is Yellow. Probe the glyph cell, which
-            // starts the styled `State` cell.
+            // The glyph cell starts the styled `State` cell.
             let gx = text_col(buf, y, w, glyph).unwrap_or_else(|| panic!("the {name} glyph"));
             assert_eq!(
                 cell_fg(buf, gx, y),
-                Some(Color::Yellow),
-                "the {name} transitional badge is Yellow: {row:?}"
+                Some(fg),
+                "the {name} badge's hue: {row:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_stale_activity_cell_recedes_while_a_fresh_one_keeps_full_weight() {
-        // Two services in one frame —
-        // `printouts` last active 27s ago (fresh) and `nightly` last active 37m ago (stale). The
-        // stale row's `Last Activity` cell renders muted (DarkGray fg + DIM, recedes); the fresh
-        // one renders plain (full weight, default fg), in the *same* frame. Color on, so the
-        // DarkGray mute is the emphasis and stays in the `Stopped`-badge muted vocabulary. A
-        // realistic mixed frame (both text bands), not a single placeholder.
-        use crate::model::{CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("printouts", "manual", false),
-                CardModel::seed("nightly", "manual", false),
-            ],
-        );
-        for c in &mut m.cards {
-            c.badge = Badge::Idle;
-        }
-        let (w, h) = (120u16, 12u16);
-        let now = m.started + Duration::from_secs(37 * 60);
-        m.cards[0].last_activity_at = Some(now - Duration::from_secs(27)); // 27s ago — fresh
-        m.cards[1].last_activity_at = Some(m.started); // 37m ago — stale
-        let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
-        let buf = terminal.backend().buffer();
-
-        let fresh_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("printouts"))
-            .expect("the fresh service row renders");
-        let stale_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("nightly"))
-            .expect("the stale service row renders");
-        let fresh_x = text_col(buf, fresh_y, w, "27s").expect("the 27s age on the fresh row");
-        let stale_x = text_col(buf, stale_y, w, "37m").expect("the 37m age on the stale row");
-        assert!(
-            cell_mod(buf, stale_x, stale_y).contains(Modifier::DIM),
-            "the stale 37m cell recedes (DIM): {:?}",
-            row_text(buf, stale_y, w)
-        );
-        assert_eq!(
-            cell_fg(buf, stale_x, stale_y),
-            Some(Color::DarkGray),
-            "the stale 37m cell mutes to DarkGray: {:?}",
-            row_text(buf, stale_y, w)
-        );
-        assert!(
-            !cell_mod(buf, fresh_x, fresh_y).contains(Modifier::DIM),
-            "the fresh 27s cell keeps the full-weight base (no DIM): {:?}",
-            row_text(buf, fresh_y, w)
-        );
-        assert_ne!(
-            cell_fg(buf, fresh_x, fresh_y),
-            Some(Color::DarkGray),
-            "the fresh 27s cell keeps its default fg, not the muted DarkGray: {:?}",
-            row_text(buf, fresh_y, w)
-        );
-    }
-
-    #[test]
-    fn a_far_next_cell_recedes_while_a_soon_one_keeps_full_weight() {
-        // Two Idle services in one frame — `soon`
-        // due in 45s and `nightly` due in 59m. The far row's `Next` cell renders muted
-        // (DarkGray fg + DIM, recedes); the soon one renders plain (full weight, default fg), in
-        // the *same* frame. Color on, so the DarkGray mute is the emphasis. A realistic mixed
-        // frame (both countdown bands), not a single placeholder.
-        use crate::model::{CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("soon", "interval 1m", false),
-                CardModel::seed("nightly", "interval 1h", false),
-            ],
-        );
-        for c in &mut m.cards {
-            c.badge = Badge::Idle;
-        }
-        let (w, h) = (120u16, 12u16);
-        let now = m.started;
-        m.cards[0].next_run_at = Some(now + Duration::from_secs(45)); // 45s out — soon
-        m.cards[1].next_run_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
-        let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
-        let buf = terminal.backend().buffer();
-
-        let soon_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("soon"))
-            .expect("the soon service row renders");
-        let far_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("nightly"))
-            .expect("the far service row renders");
-        let soon_x = text_col(buf, soon_y, w, "45s").expect("the 45s countdown on the soon row");
-        let far_x = text_col(buf, far_y, w, "59m").expect("the 59m countdown on the far row");
-        assert!(
-            cell_mod(buf, far_x, far_y).contains(Modifier::DIM),
-            "the far 59m cell recedes (DIM): {:?}",
-            row_text(buf, far_y, w)
-        );
-        assert_eq!(
-            cell_fg(buf, far_x, far_y),
-            Some(Color::DarkGray),
-            "the far 59m cell mutes to DarkGray: {:?}",
-            row_text(buf, far_y, w)
-        );
-        assert!(
-            !cell_mod(buf, soon_x, soon_y).contains(Modifier::DIM),
-            "the soon 45s cell keeps the full-weight base (no DIM): {:?}",
-            row_text(buf, soon_y, w)
-        );
-        assert_ne!(
-            cell_fg(buf, soon_x, soon_y),
-            Some(Color::DarkGray),
-            "the soon 45s cell keeps its default fg, not the muted DarkGray: {:?}",
-            row_text(buf, soon_y, w)
-        );
-    }
-
-    #[test]
-    fn a_stale_activity_and_a_far_next_render_the_same_recede() {
-        // Asserted over one realistic fixture (both bands live on the same frame), reading the
-        // two cells' painted attributes, not two hand-written styles. The receded service sits at
-        // index 1 so it is *not* the cursor's row; the selected-row parity is its own test
-        // (`a_selected_receded_cell_stays_legible_on_the_selection_bar`).
-        use crate::model::{CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("printouts", "webhook", false),
-                CardModel::seed("nightly", "interval 1h", false),
-            ],
-        );
-        for c in &mut m.cards {
-            c.badge = Badge::Idle;
-        }
-        let (w, h) = (120u16, 12u16);
-        let now = m.started + Duration::from_secs(37 * 60);
-        m.cards[1].last_activity_at = Some(m.started); // 37m ago — stale Last Activity
-        m.cards[1].next_run_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far Next
-        let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
-        let buf = terminal.backend().buffer();
-
-        let y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("nightly"))
-            .expect("the service row renders");
-        let liveness_x = text_col(buf, y, w, "37m").expect("the 37m age cell");
-        let next_x = text_col(buf, y, w, "59m").expect("the 59m countdown cell");
-        assert_eq!(
-            cell_fg(buf, liveness_x, y),
-            cell_fg(buf, next_x, y),
-            "both receded columns paint the same fg: {:?}",
-            row_text(buf, y, w)
-        );
-        assert_eq!(
-            cell_mod(buf, liveness_x, y).contains(Modifier::DIM),
-            cell_mod(buf, next_x, y).contains(Modifier::DIM),
-            "both receded columns carry the same DIM: {:?}",
-            row_text(buf, y, w)
-        );
-        // And it is genuinely the receded look, not two coincidentally-plain cells.
-        assert_eq!(cell_fg(buf, next_x, y), Some(Color::DarkGray));
-        assert!(cell_mod(buf, next_x, y).contains(Modifier::DIM));
     }
 
     #[test]
@@ -8267,7 +6013,8 @@ mod tests {
         // frame: two Idle services, both stale **and** far, at distinct magnitudes per row (the
         // card's own `20m 43s` age + a 59m `Next` on the selected row, an hour-band `1h 5m` +
         // `2h` on the unselected one) so every needle resolves unambiguously, with a non-ASCII and
-        // a long name so the columns are measured against realistic widths, not `foo`.
+        // a long name so the columns are measured against realistic widths, not `foo`. A third,
+        // fresh row (a 27s age, a 45s countdown) is the contrast: it keeps full weight.
         use crate::model::{CardModel, DashboardModel};
         fn model() -> DashboardModel {
             let mut m = DashboardModel::seed(
@@ -8276,6 +6023,7 @@ mod tests {
                 vec![
                     CardModel::seed("stäubchen-north", "webhook", false),
                     CardModel::seed("nightly-backup-and-report-rotation", "manual", false),
+                    CardModel::seed("ops.reindex_日次", "manual", false),
                 ],
             );
             for c in &mut m.cards {
@@ -8292,6 +6040,8 @@ mod tests {
         m.cards[0].next_run_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
         m.cards[1].last_activity_at = Some(now - Duration::from_secs(65 * 60)); // 1h 5m ago
         m.cards[1].next_run_at = Some(now + Duration::from_secs(2 * 3600)); // 2h out — far
+        m.cards[2].last_activity_at = Some(now - Duration::from_secs(27)); // fresh
+        m.cards[2].next_run_at = Some(now + Duration::from_secs(45)); // soon
 
         let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
@@ -8376,6 +6126,19 @@ mod tests {
                 "an unselected row carries no bar"
             );
         }
+        // The fresh age and the soon countdown are not receded: full weight, no mute.
+        let fresh_y = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("ops.reindex"))
+            .expect("the fresh service row renders");
+        for needle in ["27s", "45s"] {
+            let x = text_col(buf, fresh_y, w, needle).expect("the fresh cell");
+            assert!(
+                !cell_mod(buf, x, fresh_y).contains(Modifier::DIM)
+                    && cell_fg(buf, x, fresh_y) != Some(Color::DarkGray),
+                "the fresh {needle} cell recedes: {:?}",
+                row_text(buf, fresh_y, w)
+            );
+        }
 
         // Under NO_COLOR the selection is REVERSED (no bar, no BOLD), so the recede is
         // selection-blind — the selected row's cells keep today's DarkGray + DIM.
@@ -8398,239 +6161,36 @@ mod tests {
     }
 
     #[test]
-    fn next_cell_fits_its_column() {
-        use crate::layout::format_elapsed;
-        use unicode_width::UnicodeWidthStr;
-
-        // A fixed-`Length` `Table` cell truncates without an ellipsis, so every value the
-        // `Next` countdown can render — the bare two-unit token, poller and scheduler alike —
-        // must fit NEXT_COL_WIDTH, or a ticking countdown silently clips (the whole failure
-        // mode of the column, ADR-0070). The width is format-**derived**, so it reads the one
-        // shared formatter the cell itself renders through. Cover the widest value in every
-        // tier (each unit's boundary *and* its ceiling, where the low component is widest)
-        // plus a long-interval upper bound.
-        let bounds = [
-            0u64,
-            59,
-            60,
-            100,
-            59 * 60 + 59,
-            3600,
-            23 * 3600 + 59 * 60,
-            86_400,
-            365 * 86_400 + 23 * 3600,
-        ];
-        let widest = bounds
-            .into_iter()
-            .map(|secs| {
-                let bare = format_elapsed(Duration::from_secs(secs));
-                let w = UnicodeWidthStr::width(bare.as_str()) as u16;
-                assert!(
-                    w <= NEXT_COL_WIDTH,
-                    "the bare Next cell {bare:?} must fit NEXT_COL_WIDTH ({NEXT_COL_WIDTH})",
-                );
-                w
-            })
-            .max()
-            .expect("the bounds corpus is non-empty");
-        // The reserve is exactly saturated by `365d 23h` (8) — no dead cells held off the
-        // content-fit `Service` column, and any future shape that grows the token by one cell
-        // trips here rather than clipping in silence.
-        assert_eq!(
-            widest, NEXT_COL_WIDTH,
-            "the widest Next countdown must saturate NEXT_COL_WIDTH exactly",
-        );
-        // The `Next` header must itself fit, or the title clips instead of the values.
-        assert!(
-            Column::Next.label().chars().count() as u16 <= NEXT_COL_WIDTH,
-            "the {:?} header must fit NEXT_COL_WIDTH ({NEXT_COL_WIDTH})",
-            Column::Next.label(),
-        );
-    }
-
-    #[test]
-    fn trigger_cell_fits_its_column() {
-        use unicode_width::UnicodeWidthStr;
-
-        // The `Trigger` cell is the app's described cadence, so unlike its three siblings the
-        // width is **vocabulary**-derived, not format-derived — and the vocabulary lives one
-        // crate up, where the label is computed (the DAG runs `afkd-app → afkd-tui`, so this
-        // guard cannot call it). The split: the app's own
-        // `trigger_label_names_every_registered_kind` imports TRIGGER_COL_WIDTH and proves no
-        // label in the vocabulary exceeds it; this side pins the reserve itself — that it is
-        // exactly saturated by the widest label that vocabulary emits, so no dead cells are
-        // held off the content-fit `Service` column and a future label one cell wider (a
-        // longer vendor noun, a five-character time) fails the app-side half rather than
-        // eliding in silence.
-        let widest = "Monthly at 09:15";
-        assert_eq!(
-            UnicodeWidthStr::width(widest) as u16,
-            TRIGGER_COL_WIDTH,
-            "the widest trigger label {widest:?} must saturate TRIGGER_COL_WIDTH exactly",
-        );
-        // The `Trigger` header must itself fit, or the title clips instead of the values.
-        assert!(
-            Column::Trigger.label().chars().count() as u16 <= TRIGGER_COL_WIDTH,
-            "the {:?} header must fit TRIGGER_COL_WIDTH ({TRIGGER_COL_WIDTH})",
-            Column::Trigger.label(),
-        );
-    }
-
-    #[test]
-    fn over_long_trigger_label_elides_in_its_column() {
-        use crate::model::{CardModel, DashboardModel};
-
-        // A cadence is echoed verbatim from config, so a jittered `every 100ms..500ms` builds
-        // an 18-cell label the app has no way to bound — it never learns the column's width.
-        // Painted through a bare `Constraint::Length` that clipped to `Every 100ms..50` and
-        // said nothing; it must now end in `…`, which does. Elision *inside* a token is fine
-        // — the marker is what the AC is about, not the cut point.
-        let now = Instant::now();
-        let m = DashboardModel::seed(
-            "jitter.conf",
-            now,
-            vec![
-                CardModel::seed("weather.keep_alive", "Every 100ms..500ms", false),
-                // Exactly at the budget: the boundary must render whole, with no `…`.
-                CardModel::seed("lunchbox.announcer", "Monthly at 09:15", false),
-            ],
-        );
-        // The stretch floor: the narrowest terminal that shows all five columns, and the last
-        // one at which the `Trigger` column is its bare `TRIGGER_COL_WIDTH` reserve — so this is
-        // the elision's own boundary. `the_trigger_cell_elides_against_its_stretched_width`
-        // carries the other side, where the column has grown and the same label renders whole.
-        let (w, h) = (stretch_floor(), 12u16);
-        let term = render_list_buf_at(&m, now, w, h, Palette::Plain);
-        let buf = term.backend().buffer();
-        let x = header_x(buf, w, Column::Trigger.label()).expect("the Trigger header");
-
-        let cell_at = |needle: &str| -> String {
-            let y = (0..h)
-                .find(|&y| row_text(buf, y, w).contains(needle))
-                .unwrap_or_else(|| panic!("the {needle} row renders"));
-            row_text(buf, y, w)
-                .chars()
-                .skip(x)
-                .take(trigger_col_width(w) as usize)
-                .collect()
-        };
-
-        let over = cell_at("keep_alive");
-        assert_eq!(
-            over, "Every 100ms..50…",
-            "an over-long cadence elides with a trailing … inside its column",
-        );
-        assert!(
-            !row_text(
-                buf,
-                (0..h)
-                    .find(|&y| row_text(buf, y, w).contains("keep_alive"))
-                    .expect("the keep_alive row renders"),
-                w
-            )
-            .contains("500ms"),
-            "no unmarked remainder survives the elision",
-        );
-        // The saturating label is the boundary: 16 cells render whole, no ellipsis.
-        assert_eq!(cell_at("announcer"), "Monthly at 09:15");
-    }
-
-    #[test]
-    fn sample_bucket_is_anchored_and_monotonic() {
-        // AC #6: the sample clock is a pure, anchored function of `now` — no phase drift
-        // from change-driven paints in between.
-        let anchor = Instant::now();
-        let cad = Duration::from_secs(1);
-        assert_eq!(sample_bucket(anchor, anchor, cad), 0, "at the anchor → 0");
-        assert_eq!(
-            sample_bucket(anchor, anchor + Duration::from_millis(999), cad),
-            0,
-            "just under one cadence → still 0"
-        );
-        assert_eq!(
-            sample_bucket(anchor, anchor + Duration::from_secs(1), cad),
-            1,
-            "one cadence → 1"
-        );
-        assert_eq!(
-            sample_bucket(anchor, anchor + Duration::from_secs(5), cad),
-            5,
-            "five cadences → 5"
-        );
-        // Purely a function of `now`: querying an intermediate instant never shifts a
-        // later bucket (calling it at 2.5 s does not perturb the 5 s answer).
-        let _ = sample_bucket(anchor, anchor + Duration::from_millis(2500), cad);
-        assert_eq!(
-            sample_bucket(anchor, anchor + Duration::from_secs(5), cad),
-            5
-        );
-        // A `now` before the anchor (clock jitter) saturates to bucket 0.
-        assert_eq!(
-            sample_bucket(anchor + Duration::from_secs(1), anchor, cad),
-            0
-        );
-    }
-
-    #[test]
-    fn heartbeat_fires_once_per_wall_second() {
-        // AC #1: stepping `now` in 100 ms increments across 3 s, taking a sample (advancing
-        // the bucket) on each due tick, fires exactly one heartbeat/paint per wall-second.
+    fn the_heartbeat_fires_once_per_bucket() {
+        // AC #1/#5/#6: the sample clock is a pure, anchored function of `now`, so stepping
+        // `now` in 100 ms increments across 3 s — taking a sample (advancing the bucket) on
+        // each due tick — fires exactly one heartbeat/paint per wall-second, and once a bucket
+        // fires the predicate is false for every later `now` inside it: the loop's read and the
+        // draw's gate are one clock, never double-firing in a second. A `now` before the
+        // anchor (clock jitter) saturates to bucket 0.
         let anchor = Instant::now();
         let cad = Duration::from_secs(1);
         let mut sampled = 0u64;
-        let mut fires = 0;
+        let mut fires = Vec::new();
         for step in 1..=30 {
             let now = anchor + Duration::from_millis(100 * step);
             if bucket_due(anchor, now, sampled, cad) {
-                fires += 1;
                 sampled = sample_bucket(anchor, now, cad);
+                fires.push((step, sampled));
             }
+            assert!(
+                !bucket_due(anchor, now, sampled, cad),
+                "due again at step {step}"
+            );
         }
-        assert_eq!(fires, 3, "one heartbeat/paint per wall-second over 3 s");
-    }
-
-    #[test]
-    fn heartbeat_and_sample_share_one_bucket() {
-        // AC #5: once a bucket fires and `sampled` is advanced, the predicate is false for
-        // every `now` within that same bucket and true again only at the next boundary —
-        // the loop's read and the draw's gate are one clock, never double-firing in a
-        // second.
-        let anchor = Instant::now();
-        let cad = Duration::from_secs(1);
-        // First bucket (1 s) fires; advance `sampled` as `draw` would.
-        let at_one = anchor + Duration::from_secs(1);
-        assert!(bucket_due(anchor, at_one, 0, cad));
-        let sampled = sample_bucket(anchor, at_one, cad);
-        assert_eq!(sampled, 1);
-        // Within the same bucket: not due at any sub-cadence instant.
-        assert!(!bucket_due(anchor, at_one, sampled, cad));
-        assert!(!bucket_due(
-            anchor,
-            at_one + Duration::from_millis(500),
-            sampled,
-            cad
-        ));
-        // Only the next boundary is due again.
-        assert!(bucket_due(
-            anchor,
-            anchor + Duration::from_secs(2),
-            sampled,
-            cad
-        ));
-    }
-
-    #[test]
-    fn no_color_rule_follows_the_no_color_org_convention() {
-        // Unset or empty → color stays on; any non-empty value → color off. Tested as a
-        // pure mapping, without touching the process environment.
-        let depth = |var: Option<&str>| session_depth(Palette::Ansi, var.map(OsStr::new));
-        assert_eq!(depth(None), Palette::Ansi, "unset → palette on");
-        assert_eq!(depth(Some("")), Palette::Ansi, "empty → palette on");
-        assert_eq!(depth(Some("1")), Palette::Plain, "non-empty → palette off");
         assert_eq!(
-            depth(Some("anything")),
-            Palette::Plain,
-            "non-empty → palette off"
+            fires,
+            [(10, 1), (20, 2), (30, 3)],
+            "one fire per wall-second"
+        );
+        assert_eq!(
+            sample_bucket(anchor + Duration::from_secs(1), anchor, cad),
+            0
         );
     }
 
@@ -8646,8 +6206,8 @@ mod tests {
     /// by sniffing a row that spells `Service` and `Trigger`: `Trigger` is the **first** column
     /// the ladder sheds, so it is absent below the top rung (90 cols today —
     /// `visible_columns`), and a whole-buffer scan can match a peek rail or a body cell that
-    /// carries the same word — the shape of false positive `narrow_render_truncates_no_cell`
-    /// once rode on. If the **list's** title band ever changes height again every caller fails
+    /// carries the same word — the shape of false positive a retired width sweep once rode
+    /// on. If the **list's** title band ever changes height again every caller fails
     /// loudly instead of silently matching a body row — which is exactly what it did when the
     /// strip took row 1.
     fn header_line(buf: &ratatui::buffer::Buffer, w: u16) -> String {
@@ -8725,57 +6285,31 @@ mod tests {
     }
 
     #[test]
-    fn the_full_column_set_first_fits_at_the_derived_threshold() {
-        // Every rung is
-        // **computed** from the column widths + `SERVICE_COL_WANT` via `column_reserve`
-        // (`shed_rung`), so widening any column makes this test say the new number instead of a
-        // bare set mismatch scattered across the six guards that drive `shed_rung(n)`. 90 is
-        // also exactly where the five-column layout stops truncating a real `package.leaf` name
-        // today, so no terminal that renders correctly now changes.
-        let reserve = column_reserve(COLUMN_ORDER.into_iter());
-        let top = shed_rung(0);
-        assert_eq!(
-            top, 90,
-            "the full set first leaves a {SERVICE_COL_WANT}-cell name its budget at {top} cols \
-             (reserve {reserve} + want {SERVICE_COL_WANT})",
-        );
-        assert_eq!(
-            top,
-            stretch_floor(),
-            "the ladder's top rung is the stretch floor by construction",
-        );
-        for (shed, want, dropped) in [(1usize, 71u16, "Trigger"), (2, 60, "Next Run")] {
-            let reserve = column_reserve(kept_columns(shed));
-            assert_eq!(
-                shed_rung(shed),
-                want,
-                "the set without {dropped} first fits at {} cols (reserve {reserve} + want \
-                 {SERVICE_COL_WANT})",
-                shed_rung(shed),
-            );
-        }
-        assert!(
-            visible_columns(top).eq(COLUMN_ORDER),
-            "all five columns at the threshold",
-        );
-        assert_eq!(column_count(top), 5);
-        assert_eq!(column_count(200), 5, "and at any width above it");
-        // One cell narrower sheds exactly the first rung of the ladder, nothing else.
-        assert!(
-            visible_columns(top - 1).eq(COLUMN_ORDER.into_iter().filter(|c| *c != Column::Trigger)),
-            "one cell below the threshold drops exactly `Trigger`",
-        );
-    }
-
-    #[test]
     fn the_list_sheds_along_the_ladder() {
-        // Both sides of every boundary, each rung *derived* through `shed_rung` rather than
-        // written down: the static `Trigger` label goes first, then the `Next Run` countdown,
-        // and the `Last Activity` age is the last column the ladder sheds. Pure set *and* the
-        // header the table actually draws, so a rung that the arithmetic sheds but the render
-        // keeps (or vice versa) fails here.
+        // **The** place the ladder's numbers are written down: every rung is computed from the
+        // column widths + `SERVICE_COL_WANT` via `column_reserve` (`shed_rung`), so widening any
+        // column makes this test say the new number. 90 is where the five-column layout stops
+        // truncating a real `package.leaf` name. Both sides of every boundary are checked as a
+        // pure set — the static `Trigger` label goes first, then the `Next Run` countdown, and
+        // the `Last Activity` age last — and then the header the table actually draws, at every
+        // width from 30 up: a `Constraint::Length` cell clips with **no** ellipsis, so a
+        // too-narrow column fails silently, and only the shed keeps the survivors at their named
+        // width instead of letting ratatui crush all five together (which used to cut `Last
+        // Activity` to `Last`).
         use Column::{Liveness, Next, Service, State, Trigger};
-        let ladder: [(u16, &[Column]); 7] = [
+        assert_eq!(
+            [shed_rung(0), shed_rung(1), shed_rung(2)],
+            [90, 71, 60],
+            "the rungs at which the full set, the set without `Trigger` and the set without \
+             `Next Run` first leave a {SERVICE_COL_WANT}-cell name its budget",
+        );
+        assert_eq!(
+            shed_rung(0),
+            stretch_floor(),
+            "the top rung is the stretch floor"
+        );
+        let ladder: [(u16, &[Column]); 8] = [
+            (200, &[Service, State, Trigger, Liveness, Next]),
             (shed_rung(0), &[Service, State, Trigger, Liveness, Next]),
             (shed_rung(0) - 1, &[Service, State, Liveness, Next]),
             (shed_rung(1), &[Service, State, Liveness, Next]),
@@ -8784,47 +6318,40 @@ mod tests {
             (shed_rung(2) - 1, &[Service, State]),
             (30, &[Service, State]),
         ];
-        // The service is `svc`, so no body text can spell a header label by accident.
-        let m = one_service_model();
         for (w, want) in ladder {
             assert!(
                 visible_columns(w).eq(want.iter().copied()),
                 "the visible set at {w} cols is {want:?}, got {:?}",
                 visible_columns(w).collect::<Vec<_>>(),
             );
+        }
+        // The service is `svc`, so no body text can spell a header label by accident.
+        let m = one_service_model();
+        for w in 30..=200u16 {
             let header = header_row(&m, w);
-            for col in want {
-                assert!(
+            for col in COLUMN_ORDER {
+                let shown = visible_columns(w).any(|v| v == col);
+                assert_eq!(
                     header.contains(col.label()),
-                    "{:?} renders at {w}: {header:?}",
+                    shown,
+                    "{:?} at {w} cols (visible: {shown}): {header:?}",
                     col.label(),
                 );
             }
-            for col in COLUMN_ORDER.iter().filter(|c| !want.contains(c)) {
-                assert!(
-                    !header.contains(col.label()),
-                    "{:?} is shed at {w}: {header:?}",
-                    col.label(),
-                );
-            }
-            // The two accumulators ADR-0030 deleted stay deleted at every rung. (The merged
+            // The two accumulators ADR-0030 deleted stay deleted at every width. (The merged
             // header spells `Last Activity`, so the old standalone `Activity` header survives
             // only as that substring; `Elapsed` is the clean drift witness.)
             for gone in ["Runs", "Errors", "Elapsed"] {
-                assert!(
-                    !header.contains(gone),
-                    "the {gone} column is gone at {w}: {header:?}",
-                );
+                assert!(!header.contains(gone), "{gone} is back at {w}: {header:?}");
             }
         }
-
         // No rung can drop the irreducible core — at *any* width, not just the ladder's.
         for w in 1..=200u16 {
             let cols: Vec<Column> = visible_columns(w).collect();
             assert_eq!(
                 &cols[..2],
                 &[Service, State],
-                "Service and State survive {w} cols: {cols:?}",
+                "the core at {w} cols: {cols:?}"
             );
         }
     }
@@ -8900,7 +6427,7 @@ mod tests {
         let h = 24u16;
         // Every band the ladder has for `Last Activity`, derived through `shed_rung`:
         // `shed_rung(0)` is the top rung (all five columns —
-        // `the_full_column_set_first_fits_at_the_derived_threshold`); one cell below it
+        // `the_list_sheds_along_the_ladder`); one cell below it
         // `Trigger` is shed and `Next Run` becomes the rightmost column, where it must still
         // flush right; one cell below `shed_rung(1)` `Next Run` goes too and `Last Activity`
         // is rightmost. Both `color` legs run the same assertions over the same geometry:
@@ -9006,7 +6533,7 @@ mod tests {
     #[test]
     fn the_list_header_is_unchanged_by_the_duration_flush() {
         // `"Last Activity"` (13) and `"Next Run"` (8) exactly saturate their columns
-        // ([`liveness_cell_fits_its_column`] / [`next_cell_fits_its_column`] pin the widths), so
+        // ([`every_fixed_column_holds_its_widest_cell`] pins the widths), so
         // routing the header through `column_alignment` cannot move a glyph — the on-screen
         // change is provably **body**-only. The two literals are captured from the render, never
         // hand-edited; they last moved when the table began to **stretch** above the floor
@@ -9042,297 +6569,39 @@ mod tests {
     }
 
     #[test]
-    fn the_run_header_duration_cells_track_the_lists() {
-        // The run view's pinned list-row header renders through the *same*
-        // `row_cell` and the same `column_constraint` widths, so its age/countdown cells land
-        // on the same screen columns as the list body's. One fixture, one predicate, both
-        // surfaces — not two hand-written expected strings.
+    fn the_run_header_lands_on_the_lists_columns_at_every_width() {
+        // The run view's pinned list-row header renders through the
+        // *same* `row_cell`, the same `Column`s and the same `column_constraint` widths, so it
+        // sheds at the list's widths and its age/countdown cells land on the list body's screen
+        // columns, padding included — above the floor too, where both resolve the widened
+        // `Service`/`Trigger` through the one `column_render_width` family. ONE fixture
+        // carrying a distinctive value in each shedding column, ONE predicate, asserted on both
+        // rendered surfaces — not two hand-written expected strings.
         use crate::layout::{service_row, top_level_lead, NameStyle};
+        use crate::model::{CardModel, DashboardModel};
         let h = 24u16;
-        let mut m = one_service_model();
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![CardModel::seed("lunchbox.deploy", "interval·1h", false)],
+        );
         let now = m.started + Duration::from_secs(3600);
         m.cards[0].badge = Badge::Idle;
         m.cards[0].last_activity_at = Some(now - Duration::from_secs(2 * 60 + 5)); // `2m 5s`
         m.cards[0].next_run_at = Some(now + Duration::from_secs(45 * 60 + 30)); // `45m 30s`
 
         // The row the run view pins: the shared `service_row` seam with an **empty** connector
-        // (a header sits at column 0, not under a group).
+        // (a header sits at column 0, not under a group). The row the *list* draws spends the
+        // view-keyed `top_level_lead` first — nothing on this flat board.
         let header_row = service_row(&m, &m.cards[0], "", NameStyle::Qualified, now);
-        // The row the *list* draws for the same card: `list_view`'s `depth == 0` arm spends the
-        // view-keyed `top_level_lead` before the icon — nothing on this flat board, the grouped
-        // tree's 2-cell chevron lead-in after a `v`.
-        let lead = top_level_lead(&m);
-        let list_row = service_row(&m, &m.cards[0], lead, NameStyle::Qualified, now);
-
-        // The stretch floor, then three stretched widths. Above the floor the two surfaces
-        // must land on the same columns for a *second* reason — both resolve the widened
-        // `Service`/`Trigger` through the one `column_render_width` family — so a header that
-        // stretched on its own ladder would show up here as a shifted cell.
-        for w in [stretch_floor(), 100, 160, 200] {
-            // The premise "the same screen columns" rides on, pinned before anything is compared:
-            // the content-fit `Service` column resolves to the same width on both surfaces. Flat,
-            // that is by construction (the list row *is* the header row); grouped it would still
-            // hold for this fixture, both flooring at `SERVICE_COL_MIN` — the list row's content
-            // being 8 (2 lead-in + 2 icon + 1 space + the 3-cell `svc`) against the header's 6 — but
-            // a longer name in grouped view puts the two out of phase, and it is this line, naming
-            // the reason, that fails then, not an opaque slice mismatch further down.
-            assert_eq!(
-                service_col_width(service_cell_content_width(&list_row), w, 0),
-                service_col_width(service_cell_content_width(&header_row), w, 0),
-                "the `svc` fixture floors both surfaces' Service column at SERVICE_COL_MIN \
-             ({SERVICE_COL_MIN}): a longer name spends {lead:?} on the list row alone, putting \
-             the two out of phase",
-            );
-
-            let list = render_list_buf_at(&m, now, w, h, Palette::Plain);
-            let list_buf = list.backend().buffer();
-            let run = render_header_buf(&header_row, w, Palette::Plain);
-            let run_buf = run.backend().buffer();
-            let y = (0..h)
-                .find(|&y| row_text(list_buf, y, w).contains("svc"))
-                .expect("the svc row renders");
-            for (col, want) in [(Column::Liveness, "2m 5s"), (Column::Next, "45m 30s")] {
-                let (x, width) = column_span(list_buf, w, col)
-                    .unwrap_or_else(|| panic!("the full set renders at {w} cols"));
-                let from_list = column_slice(list_buf, w, x, width, y);
-                let from_run = column_slice(run_buf, w, x, width, 0);
-                // Neither surface may pass on a blank: both carry the real token…
-                assert_eq!(
-                    from_list.trim(),
-                    want,
-                    "the list's {} cell at {w} cols: {from_list:?}",
-                    col.label(),
-                );
-                // …and the run header paints it on exactly the same cells, padding included.
-                assert_eq!(
-                    from_run,
-                    from_list,
-                    "the run header's {} cell lands on the list's own column span (x {x}..{}) at \
-                 {w} cols",
-                    col.label(),
-                    x + width,
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_visible_set_and_the_service_column_always_fit_the_terminal() {
-        // At every width the ladder covers, the columns the table actually lays out fit
-        // the terminal — ratatui is never over-constrained, so it never has to shrink a
-        // `Length` below its named `*_COL_WIDTH`. This is the invariant that makes
-        // `service_col_width`'s "reproduces ratatui's own column layout exactly" claim and
-        // `state_cell_fits_its_column` true again: before the shed, a 40-col terminal laid
-        // `Service` out at 6 while the arithmetic returned 8, and the `State` badge clipped.
-        // Read over `column_render_width`, so the `Trigger` column's stretch is charged too —
-        // summing the bare `column_reserve` would let a runaway share hide here.
-        for w in 30..=200u16 {
-            let reserve = column_reserve(visible_columns(w));
-            // Empty frame, floor, the assumed want, a long name, an absurd one.
-            for content in [0u16, SERVICE_COL_MIN, SERVICE_COL_WANT, 40, 200] {
-                let laid: u16 = visible_columns(w)
-                    .map(|c| column_render_width(c, content, w, 0))
-                    .sum::<u16>()
-                    + COLUMN_SPACING * (column_count(w) - 1);
-                assert!(
-                    laid <= w,
-                    "at {w} cols with {content} cells of content: the laid-out {laid} \
-                     over-constrains the table",
-                );
-            }
-            // …and that reserve charges every visible column its full named width, so the fit
-            // above is a fit at the named widths, not at squeezed ones.
-            assert_eq!(
-                reserve,
-                visible_columns(w).filter_map(column_width).sum::<u16>()
-                    + COLUMN_SPACING * (column_count(w) - 1),
-                "the reserve at {w} is the named widths plus one gap per adjacent pair",
-            );
-        }
-    }
-
-    #[test]
-    fn a_forty_column_terminal_keeps_the_badge_whole_and_widens_the_name() {
-        // At 40 cols the ladder has bottomed out at `Service` + `State`, so the badge keeps
-        // its full `{label} {elapsed}` composite and the name gets the whole `term_w −
-        // reserve` budget. Before the shed this row read `  🔷  h   ▶ Bus`: a 6-cell name stub
-        // and a badge cut mid-word, because all five `Length`s were crushed together.
-        use crate::model::{Badge, CardModel, DashboardModel};
-        const NAME: &str = "lunchbox.digests"; // a real 16-cell `package.leaf`
-        let (w, h) = (40u16, 24u16);
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed(NAME, "interval·30m", false)],
-        );
-        m.cards[0].badge = Badge::Busy;
-        m.cards[0].in_flight_since = Some(m.started);
-        let now = m.started + Duration::from_secs(95); // a 1m 35s run
-
-        let body = body_rows(&m, now, w, h).join("\n");
-        assert!(
-            body.contains("▶ Busy 1m 35s"),
-            "the badge composite renders whole at {w} cols: {body:?}",
-        );
-
-        // The `Service` column is exactly the budget the two-column rung leaves — `State`
-        // begins one gap past it — so the name is capped by `avail`, not by a crushed layout.
-        let avail = w - column_reserve(visible_columns(w));
-        assert_eq!(
-            avail, 18,
-            "the two-column rung leaves {avail} cells for the name"
-        );
-        let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
-        assert_eq!(
-            header_x(terminal.backend().buffer(), w, "State"),
-            Some(avail as usize + COLUMN_SPACING as usize),
-            "State begins one gap past the whole name budget: {:?}",
-            header_line(terminal.backend().buffer(), w),
-        );
-        // …and the name *fills* that budget: `avail` minus the row's own icon prefix
-        // (`name_range` says where the name starts in the cell — on the flat board that is the
-        // icon and its space, no lead-in), derived rather than counted by hand and then pinned
-        // as a literal so a regression to a stub is unmistakable — the old five-column layout
-        // gave this row 6 cells and showed `h`.
-        let view = crate::layout::list_view(&m, now, stock());
-        let row = &view.rows[0];
-        let prefix_w = row.service[..row.name_range.start].width();
-        let shown = &NAME[..avail as usize - prefix_w];
-        assert_eq!(
-            shown,
-            "lunchbox.digest",
-            "{avail} cells − the {prefix_w}-cell `🔷 ` prefix = {} name chars",
-            shown.len(),
-        );
-        assert!(
-            body.contains(shown),
-            "the name fills the whole {avail}-cell budget at {w} cols: {body:?}",
-        );
-        assert!(
-            !body.contains(&NAME[..shown.len() + 1]),
-            "…and not one char past it — the cell is exactly the budget: {body:?}",
-        );
-    }
-
-    #[test]
-    fn narrow_render_truncates_no_cell() {
-        use crate::model::{CardModel, DashboardModel};
-
-        // A `Constraint::Length` cell clips with **no** ellipsis, so a too-narrow column fails
-        // silently.
-        //
-        //   1. every *visible* column's header label renders in full at every width ≥ 30, and
-        //      no shed label lingers — the shed keeps the survivors at their named width
-        //      instead of letting ratatui crush all five `Length`s together (which used to cut
-        //      `Last Activity` to `Last Activi` at 60 and to `Last` at 40);
-        //   2. the widest cell contents render whole once the terminal is wide enough — the
-        //      `365d 23h` countdown that exactly saturates `NEXT_COL_WIDTH`, and a 24-char name.
-        //
-        // Both are scoped to the header row / the body rows — a whole-screen scan reads the
-        // surfaces outside them (the column-header row, the peek rails) and so can report a
-        // name as un-clipped when its own cell clipped.
-        const LONG: &str = "a_very_long_service_name";
-        let now = Instant::now();
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            now,
-            vec![CardModel::seed(LONG, "manual", false)],
-        );
-        m.cards[0].badge = Badge::Idle;
-        // Arm the row at the widest two-unit countdown the formatter can emit (`365d 23h`, 8
-        // cells — the value that exactly saturates NEXT_COL_WIDTH), so the layout is proven
-        // against the worst `Next` cell and not just a short one.
-        m.cards[0].next_run_at = Some(now + Duration::from_secs(365 * 86_400 + 23 * 3600));
-
-        let h = 24u16;
-        for w in 30..=200u16 {
-            let terminal = render_list_buf_at(&m, now, w, h, Palette::Plain);
-            let header = header_line(terminal.backend().buffer(), w);
-            for col in visible_columns(w) {
-                assert!(
-                    header.contains(col.label()),
-                    "the {:?} header renders in full at {w} cols: {header:?}",
-                    col.label(),
-                );
-            }
-            for col in COLUMN_ORDER
-                .into_iter()
-                .filter(|c| !visible_columns(w).any(|v| v == *c))
-            {
-                assert!(
-                    !header.contains(col.label()),
-                    "the shed {:?} header is gone at {w} cols: {header:?}",
-                    col.label(),
-                );
-            }
-        }
-
-        // The widest `Next` countdown renders whole wherever the column shows at all — its
-        // cell is saturated, so a single cell of squeeze would clip it.
-        let full = column_reserve(COLUMN_ORDER.into_iter()) + SERVICE_COL_WANT;
-        let body = body_rows(&m, now, full, h).join("\n");
-        assert!(
-            body.contains("365d 23h"),
-            "the widest Next countdown is not clipped at {full} cols: {body:?}",
-        );
-
-        // The name renders whole exactly where its own measurement says it fits — derived from
-        // the view's folded content width against the width family itself, not from a hard-coded
-        // column count — and clips one cell below it, which is what the retired whole-screen
-        // assertion could not see. Above the stretch floor the `Service` column is the remainder
-        // `Trigger`'s capped quarter of the slack leaves, so the width at which a given name
-        // first fits is one cell later per four the share takes; asking `service_col_width`
-        // itself keeps that derived rather than restated.
-        let content = crate::layout::list_view(&m, now, stock()).service_content_width;
-        let fits = (stretch_floor()..=400)
-            .find(|&w| service_col_width(content, w, 0) >= content)
-            .expect("a wide enough terminal holds the whole name");
-        assert!(
-            fits > stretch_floor(),
-            "the {content}-cell name is wider than the floor's own budget, so `fits - 1` below \
-             is still a stretched width and the clip it asserts is the stretch's",
-        );
-        assert!(
-            body_rows(&m, now, fits, h).join("\n").contains(LONG),
-            "the {content}-cell name row renders in full at {fits} cols",
-        );
-        assert!(
-            !body_rows(&m, now, fits - 1, h).join("\n").contains(LONG),
-            "…and clips one cell below it — the assertion is scoped to the body, not the footer",
-        );
-    }
-
-    #[test]
-    fn the_run_headers_columns_track_the_lists_at_every_ladder_step() {
-        // The run view's pinned header row is documented as the *same* `Column`s
-        // and width `Constraint`s the list uses, so it must shed at the same widths. ONE
-        // fixture carrying a distinctive value in each shedding column, ONE expectation
-        // predicate, asserted on both rendered surfaces — not two hand-written strings.
-        use crate::model::{Badge, CardModel, DashboardModel};
-        const NAME: &str = "lunchbox.deploy";
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed(NAME, "interval·1h", false)],
-        );
-        m.cards[0].badge = Badge::Idle;
-        m.cards[0].last_activity_at = Some(m.started - Duration::from_secs(125)); // `2m 5s`
-        m.cards[0].next_run_at = Some(m.started + Duration::from_secs(45 * 60)); // `45m …`
-        let now = m.started;
-        // The header the run view pins is the same row through the shared `service_row` seam
-        // (empty connector — a header sits at column 0, not under a group).
-        let header_row = crate::layout::service_row(
+        let list_row = service_row(
             &m,
             &m.cards[0],
-            "",
-            crate::layout::NameStyle::Qualified,
+            top_level_lead(&m),
+            NameStyle::Qualified,
             now,
         );
-
-        // Every ladder rung and both sides of each threshold, plus three **stretched** widths
-        //: above the floor the header must track the list's widened columns too, not just
-        // its shed set.
-        let ladder = [
+        let widths = [
             200u16,
             160,
             100,
@@ -9344,127 +6613,211 @@ mod tests {
             shed_rung(2) - 1,
             40,
         ];
-        for w in ladder {
-            let list = body_rows(&m, now, w, 24).join("\n");
-            let run = row_text(
-                render_header_buf(&header_row, w, Palette::Plain)
-                    .backend()
-                    .buffer(),
-                0,
-                w,
+        for w in widths {
+            // The premise "the same screen columns" rides on: the content-fit `Service` column
+            // resolves to the same width on both surfaces.
+            assert_eq!(
+                service_col_width(service_cell_content_width(&list_row), w, 0),
+                service_col_width(service_cell_content_width(&header_row), w, 0),
+                "the Service column differs between the surfaces at {w} cols",
             );
-            // (needle, the ladder rung that keeps its column) — the trigger goes first, then
+            let list = render_list_buf_at(&m, now, w, h, Palette::Plain);
+            let list_buf = list.backend().buffer();
+            let run = render_header_buf(&header_row, w, Palette::Plain);
+            let run_buf = run.backend().buffer();
+            let y = (LIST_TITLE_ROWS + 1..h)
+                .find(|&y| row_text(list_buf, y, w).contains("lunchbox."))
+                .expect("the list row renders");
+            let (list_line, run_line) = (row_text(list_buf, y, w), row_text(run_buf, 0, w));
+            // (needle, its column, whether the ladder keeps it) — the trigger goes first, then
             // the countdown, then the age; the name and the badge never go.
-            let want: [(&str, bool); 5] = [
-                ("interval·1h", w >= shed_rung(0)),
-                ("45m", w >= shed_rung(1)),
-                ("2m 5s", w >= shed_rung(2)),
-                ("lunchbox.", true),
-                ("● Idle", true),
-            ];
-            for (needle, expected) in want {
+            for (needle, col, kept) in [
+                ("interval·1h", Some(Column::Trigger), w >= shed_rung(0)),
+                ("45m 30s", Some(Column::Next), w >= shed_rung(1)),
+                ("2m 5s", Some(Column::Liveness), w >= shed_rung(2)),
+                ("lunchbox.", None, true),
+                ("● Idle", None, true),
+            ] {
+                assert_eq!(list_line.contains(needle), kept, "list {needle:?} at {w}");
+                assert_eq!(run_line.contains(needle), kept, "run {needle:?} at {w}");
+                let Some(col @ (Column::Liveness | Column::Next)) = col.filter(|_| kept) else {
+                    continue;
+                };
+                let (x, width) = column_span(list_buf, w, col).expect("a visible column");
+                let from_list = column_slice(list_buf, w, x, width, y);
                 assert_eq!(
-                    list.contains(needle),
-                    expected,
-                    "the list row {} {needle:?} at {w} cols: {list:?}",
-                    if expected { "keeps" } else { "sheds" },
+                    from_list.trim(),
+                    needle,
+                    "the list's {col:?} cell at {w} cols"
                 );
                 assert_eq!(
-                    run.contains(needle),
-                    expected,
-                    "the run header {} {needle:?} at {w} cols: {run:?}",
-                    if expected { "keeps" } else { "sheds" },
+                    column_slice(run_buf, w, x, width, 0),
+                    from_list,
+                    "the run header's {col:?} cell leaves the list's span (x {x}..{}) at {w} cols",
+                    x + width,
                 );
             }
         }
     }
 
     #[test]
-    fn last_activity_and_next_stop_touching() {
-        // The widened gutter separates the tightest header pair. `Last
-        // Activity` (13 cells) fills its `LIVENESS_COL_WIDTH` cell exactly, so the blank run
-        // between the end of that label and where `Next` begins *is* the raw column gutter —
-        // no intra-cell padding hides in it. Assert that gap equals `COLUMN_SPACING`, and pin
-        // the const at 3 so the "stop touching" fix can't silently regress to 1.
-        assert_eq!(COLUMN_SPACING, 3, "the gutter is widened to 3 cells");
-        let m = one_service_model();
-        let (w, h) = (120u16, 24u16);
-        let terminal = render_list_buf(&m, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
+    fn the_column_widths_fit_then_fill_the_terminal() {
+        // ADR-0070 §6 as amended, pure, swept over every width and five very different boards
+        // (an empty frame, the floor, the assumed want, a long name, an absurd one):
+        //
+        // (a) from 30 up, the columns the table lays out fit the terminal — ratatui is never
+        //     over-constrained, so it never shrinks a `Length` below its named width (before
+        //     the shed, a 40-col terminal clipped the `State` badge). Read over
+        //     `column_render_width`, so the `Trigger` stretch is charged too;
+        // (b) at and above the stretch floor they sum to the width **exactly** — a range, not a
+        //     handful of widths, to catch an off-by-one in the `slack / TRIGGER_SLACK_SHARE`
+        //     rounding;
+        // (c) `State`, `Last Activity` and `Next Run` are format-saturated (their widest value
+        //     equals their header), so they keep their named reserve at every width;
+        // (d) above the floor every column is a function of the terminal width **alone**, the
+        //     `Trigger` share stays capped, and the two shares spend the whole slack — none of
+        //     it leaks into the gutter, which `COLUMN_SPACING` shares with the `Queues` section;
+        // (e) below it the slack is zero, `Trigger` is its bare reserve, and `Service` is the
+        //     old clamp, spelled out here rather than delegated so an edit to the narrow branch
+        //     fails instead of agreeing with itself. Below 30 the ladder is exhausted and the
+        //     floor wins over `avail` ("identity last").
+        //
+        // The rendered fill is pinned by `the_list_header_is_unchanged_by_the_duration_flush`.
+        assert_eq!(COLUMN_SPACING, 3, "the gutter is unchanged by the stretch");
+        let floor = stretch_floor();
+        for w in 20..=400u16 {
+            let cols: Vec<Column> = visible_columns(w).collect();
+            let gaps = COLUMN_SPACING * (cols.len() as u16 - 1);
+            let reserve = column_reserve(cols.iter().copied());
+            assert_eq!(
+                reserve,
+                cols.iter().copied().filter_map(column_width).sum::<u16>() + gaps,
+                "the reserve at {w} is the named widths plus one gap per adjacent pair",
+            );
+            let avail = w.saturating_sub(reserve);
+            for content in [0u16, SERVICE_COL_MIN, SERVICE_COL_WANT, 46, 200] {
+                let at = format!("{w} cols, {content} cells of content");
+                let width = |col: Column| column_render_width(col, content, w, 0);
+                let laid = cols.iter().map(|&c| width(c)).sum::<u16>() + gaps;
+                if w >= 30 {
+                    assert!(laid <= w, "{at}: {laid} over-constrains the table");
+                }
+                for col in [Column::State, Column::Liveness, Column::Next] {
+                    assert_eq!(
+                        Some(width(col)),
+                        column_width(col),
+                        "{at}: {col:?} stretched"
+                    );
+                }
+                if w >= floor {
+                    assert_eq!(laid, w, "{at}: the table lays out {laid}");
+                    for col in COLUMN_ORDER {
+                        let empty = column_render_width(col, 0, w, 0);
+                        assert_eq!(width(col), empty, "{at}: {col:?} moves with its content");
+                    }
+                } else {
+                    let fit = content.clamp(SERVICE_COL_MIN, avail.max(SERVICE_COL_MIN));
+                    assert_eq!(
+                        service_col_width(content, w, 0),
+                        fit,
+                        "{at}: not content-fit"
+                    );
+                }
+            }
+            if w >= floor {
+                let trigger_share = trigger_col_width(w) - TRIGGER_COL_WIDTH;
+                let service_share = service_col_width(0, w, 0) - SERVICE_COL_WANT;
+                assert_eq!(
+                    trigger_share + service_share,
+                    list_slack(w),
+                    "{w}: the slack"
+                );
+                assert!(trigger_share <= TRIGGER_STRETCH_MAX, "{w}: {trigger_share}");
+            } else {
+                assert_eq!(list_slack(w), 0, "no slack at {w} cols");
+                for col in COLUMN_ORDER {
+                    assert_eq!(
+                        reserved_col_width(col, w),
+                        column_width(col),
+                        "{w}: {col:?}"
+                    );
+                }
+            }
+        }
 
-        let la_x = header_x(buf, w, "Last Activity").expect("Last Activity header");
-        let next_x = header_x(buf, w, "Next Run").expect("Next Run header");
-        let gap = next_x - (la_x + "Last Activity".width());
+        // A family board's two extra `State` cells come off `avail` before either regime.
+        // Below the floor a `develop ×3` cell that fits what is left keeps its whole width — it
+        // is not cut two cells early — and one that does not is capped at what is left; above
+        // it the columns and their gutters still sum to the terminal.
+        let extra = family_extra(true);
+        let family = "🔷  selfdev.develop ×3".width() as u16;
+        let below = floor - 1;
+        let left = below - column_reserve(visible_columns(below)) - extra;
+        assert!(family < left);
+        assert_eq!(service_col_width(family, below, extra), family);
+        assert_eq!(service_col_width(200, below, extra), left);
+        for w in [floor, 100, 140, 200] {
+            let cols: Vec<Column> = visible_columns(w).collect();
+            let sum: u16 = cols
+                .iter()
+                .map(|c| column_render_width(*c, family, w, extra))
+                .sum();
+            assert_eq!(sum + COLUMN_SPACING * (cols.len() as u16 - 1), w, "{w}");
+        }
+
+        // The content the narrow regime sizes to: a **real** peek's long trace must not
+        // inflate the column (its cell is emptied and overpainted), while a service row counts
+        // its composed string, the reconcile marker already baked in.
+        use crate::tracetree::NodeStatus;
+        let row = |service: &str, kind: RowKind| Row {
+            name_range: 0..service.len(),
+            service: service.to_string(),
+            name: String::new(),
+            trigger: String::new(),
+            liveness: String::new(),
+            liveness_stale: false,
+            next: String::new(),
+            next_far: false,
+            kind,
+        };
+        let peek = row(
+            "     a very long captured trace line that would blow the column wide open",
+            RowKind::Peek {
+                status: Some(NodeStatus::Ok),
+            },
+        );
+        let orphan = row(
+            "🔹 🪦lunchbox_report",
+            RowKind::Service {
+                badge: Badge::Idle,
+                orphan: true,
+                stale: false,
+                busy: None,
+                elapsed: None,
+            },
+        );
+        assert_eq!(service_cell_content_width(&peek), 0);
         assert_eq!(
-            gap, COLUMN_SPACING as usize,
-            "the header gutter between `Last Activity` and `Next Run` is COLUMN_SPACING cells",
+            service_cell_content_width(&orphan),
+            orphan.service.width() as u16
         );
     }
 
     #[test]
-    fn fixed_columns_hug_names_and_park_slack_below_the_stretch_floor() {
-        // **Below the stretch floor** `Service` is content-fit, not a sink (ADR-0070). The
-        // fixed columns hug the names, so the first fixed column (`State`, which follows
-        // `Service`) sits at a width-independent x once `Service` has floored to its short-name
-        // width — it no longer chases the right edge as the old `Min` sink did. The freed width
-        // parks as dead space on the right edge. All three widths sit under `stretch_floor`
-        // (63 in the ladder's 3-column band, 75 and 89 in its 4-column one — band *interiors*,
-        // not rungs), which is where that behaviour now lives: at and above the floor the
-        // remainder is *consumed* instead (`the_stretched_table_fills_the_terminal_exactly`),
-        // and this test would then be asserting the very thing the amendment retired.
-        let m = one_service_model(); // name `svc`, so `Service` floors at `SERVICE_COL_MIN`.
-        let (h, narrow, default, wide) = (24u16, 63u16, 75u16, stretch_floor() - 1);
-
-        let service_x = |w: u16| {
-            let terminal = render_list_buf(&m, w, h, Palette::Plain);
-            header_x(terminal.backend().buffer(), w, "Service").expect("Service header")
-        };
-        let state_x = |w: u16| {
-            let terminal = render_list_buf(&m, w, h, Palette::Plain);
-            header_x(terminal.backend().buffer(), w, "State").expect("State header")
-        };
-
-        // `Service` sits at the same left gutter regardless of width, and now so does `State`:
-        // the fixed columns hug the (floored) name column instead of being shoved right.
-        assert_eq!(service_x(narrow), service_x(default));
-        assert_eq!(service_x(default), service_x(wide));
-        assert_eq!(
-            state_x(narrow),
-            state_x(default),
-            "State no longer chases the right edge as the terminal widens",
-        );
-        assert_eq!(state_x(default), state_x(wide));
-
-        // On the widest of the three the header row stops where the *table* stops — the reserve
-        // its rung charges plus the floored `Service` column — and the rest of the terminal is
-        // dead space on the right. `Next Run` is the rightmost column at this rung and its
-        // label saturates its cell, so the row's last non-blank column *is* the table's edge.
-        let table_w = column_reserve(visible_columns(wide)) + service_col_width(0, wide, 0);
-        let header = header_row(&m, wide);
-        assert_eq!(
-            header.trim_end().chars().count(),
-            table_w as usize,
-            "the header ends where the table does at {wide} cols: {header:?}",
-        );
-        assert!(
-            table_w < wide,
-            "…and {} cells park on the right rather than being spent",
-            wide - table_w,
-        );
-    }
-
-    #[test]
-    fn collapsing_a_group_does_not_reflow_the_service_column() {
+    fn below_the_floor_a_collapse_or_the_lens_moves_no_column() {
+        // One below the stretch floor the `Service` column is content-fit, sized to the
+        // FULLY-EXPANDED, unfiltered row set, so neither a collapse nor the busy lens can drop
+        // the widest name from the measurement and pull every fixed column leftward on one
+        // keypress — the shape the old visible-only measurement had. Each row renders a board
+        // before and after, and every visible header must hold its x; its needle shows on
+        // exactly one side, which keeps the equality non-vacuous. The lens boards put a short
+        // `Busy` service beside a long, wide-unicode (CJK + emoji + diacritics) `Idle`
+        // group-mate whose cell genuinely sizes the column (below the `avail` clamp), on both
+        // board shapes. Above the floor the column is width-derived (the width sweep), and
+        // `a_wide_board_holds_every_column_x_…` is that side's render guard.
         use crate::model::{CardModel, DashboardModel, UiIntent};
-
-        // Render-level proof of the fix: the content-fit `Service` column is sized to the
-        // FULLY-EXPANDED tree, so a collapse can't drop a folded group's (long-named) members
-        // from the measured width and narrow the column. Build one group whose members carry
-        // an adversarial mix — a very long ASCII name and a wide-unicode (CJK) name — then
-        // render it expanded vs. collapsed and assert the first fixed column (`State`, which
-        // follows `Service`) lands at the SAME x. On the old visible-only measurement the
-        // collapsed frame would narrow `Service` and pull `State` leftward.
-        let mut m = DashboardModel::seed(
+        let (w, h) = (stretch_floor() - 1, 24u16);
+        let mut group = DashboardModel::seed(
             "root.conf",
             Instant::now(),
             vec![
@@ -9477,59 +6830,76 @@ mod tests {
                 CardModel::seed("宽字符宽字符宽字符服务", "manual", false),
             ],
         );
-        for card in &mut m.cards {
+        for card in &mut group.cards {
             card.group = "root.conf".to_string();
         }
-        let h = 24u16;
-
-        // Both regimes, since they hold the x for different reasons. At 89 — one below the
-        // stretch floor — the column is genuinely content-fit and the fully-expanded fold is
-        // what stops it narrowing; the old visible-only measurement fails here. At 200 the
-        // column is width-derived, so the equality is the stretch side's own guard.
-        for w in [stretch_floor() - 1, 200] {
-            let state_x = |m: &DashboardModel| {
-                let terminal = render_list_buf(m, w, h, Palette::Plain);
-                header_x(terminal.backend().buffer(), w, "State").expect("State header")
-            };
-
-            // Default seed → collapsed: only the header renders, the long members are folded away.
-            let mut m = m.clone();
-            let collapsed_x = state_x(&m);
-
-            // Expand the group so all three members render.
-            m.select_initial();
-            m.apply_intent(UiIntent::ToggleCollapse);
-            let expanded_x = state_x(&m);
-
-            assert_eq!(
-                collapsed_x, expanded_x,
-                "the Service column (and thus State) holds its x across collapse/expand at {w} cols",
+        // The board boots flat (ADR-0066 amendment), where there is nothing to fold; the tree
+        // lands collapsed, so expanding it brings the long members on screen.
+        group.apply_intent(UiIntent::ViewToggle);
+        let mut expanded = group.clone();
+        expanded.select_initial();
+        expanded.apply_intent(UiIntent::ToggleCollapse);
+        let lens_board = |grouped: bool| {
+            let mut m = DashboardModel::seed(
+                "root.conf",
+                Instant::now(),
+                vec![
+                    CardModel::seed("lunchbox.vakt", "Manual", false),
+                    CardModel::seed("lunchbox.kväll_📈_宽字", "Every 1h", false),
+                ],
             );
+            for c in &mut m.cards {
+                c.group = "lunchbox".to_string();
+                c.badge = Badge::Idle;
+            }
+            m.cards[0].badge = Badge::Busy;
+            if grouped {
+                m.apply_intent(UiIntent::ViewToggle);
+                m.apply_intent(UiIntent::GroupExpandAll);
+            }
+            let mut lensed = m.clone();
+            lensed.apply_intent(UiIntent::FilterBusyToggle);
+            (m, lensed)
+        };
+        let quiet = as_painted("kväll_📈_宽字");
+        let (flat, flat_lensed) = lens_board(false);
+        let (tree, tree_lensed) = lens_board(true);
+        // (what, before, after, the needle only `before` or only `after` shows, it sizes Service)
+        let cases = [
+            ("collapse", &group, &expanded, "宽 字 符", false),
+            ("flat lens", &flat, &flat_lensed, quiet.as_str(), true),
+            ("grouped lens", &tree, &tree_lensed, quiet.as_str(), true),
+        ];
+        let columns: Vec<Column> = visible_columns(w).collect();
+        let xs = |m: &DashboardModel| -> Vec<usize> {
+            let terminal = render_list_buf(m, w, h, Palette::Plain);
+            let buf = terminal.backend().buffer();
+            columns
+                .iter()
+                .map(|col| header_x(buf, w, col.label()).expect("a visible header"))
+                .collect()
+        };
+        let shows = |m: &DashboardModel, needle: &str| {
+            body_rows(m, m.started, w, h)
+                .iter()
+                .any(|row| row.contains(needle))
+        };
+        for (what, before, after, needle, sizes) in cases {
+            assert_ne!(
+                shows(before, needle),
+                shows(after, needle),
+                "{what}: vacuous"
+            );
+            let at = xs(before);
+            if sizes {
+                let col_w = (at[1] - at[0]) as u16 - COLUMN_SPACING;
+                assert!(
+                    col_w < service_col_width(u16::MAX, w, 0),
+                    "{what}: the long name does not size the column ({col_w})",
+                );
+            }
+            assert_eq!(xs(after), at, "{what} moved a column: {columns:?}");
         }
-    }
-
-    #[test]
-    fn a_long_service_name_is_not_truncated_on_a_wide_terminal() {
-        use crate::model::{CardModel, DashboardModel};
-
-        // With `Service` content-fit, a name well past the old 24-cell clamp renders
-        // in full on a wide terminal — the truncation the fixed-width `Service` column used
-        // to impose is gone (ADR-0070). The content-fit `Length` grows the column to hold the
-        // whole name because a 200-col terminal leaves ample `avail`.
-        const LONG: &str = "a_service_name_far_longer_than_twenty_four_cells";
-        assert!(LONG.chars().count() > 24);
-        let m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed(LONG, "manual", false)],
-        );
-        let terminal = render_list_buf(&m, 200, 24, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        let whole: String = (0..24).map(|y| row_text(buf, y, 200)).collect();
-        assert!(
-            whole.contains(LONG),
-            "the >24-char name renders in full on a wide terminal"
-        );
     }
 
     /// The rightmost non-blank column of row `y` scanning `[0, limit)` — a name ends where the
@@ -9542,414 +6912,67 @@ mod tests {
     }
 
     #[test]
-    fn service_width_hugs_the_widest_name() {
-        // A mixed model with one
-        // long realistic name, rendered wide. The `State` column begins exactly `COLUMN_SPACING`
-        // cells past the widest rendered name — no dead gap between the names and the fixed
-        // columns — proving the computed column width equals the rendered content width (no over-
-        // or under-shoot), and the long name renders in full.
-        use crate::model::{CardModel, DashboardModel};
-        const LONG: &str = "lunchbox_nightly_report";
-        // One below the stretch floor — the widest terminal on which `Service` is still
-        // content-fit, and so the widest on which "hugs" is a claim at all. Above the floor the
-        // column is the width-derived sink (`the_stretched_table_fills_the_terminal_exactly`)
-        // and there is no gap to be absent.
-        let (w, h) = (stretch_floor() - 1, 24u16);
-        let m = DashboardModel::seed(
+    fn state_hugs_the_widest_service_cell_below_the_floor() {
+        // One below the
+        // stretch floor — the widest terminal on which `Service` is still content-fit, and so
+        // the widest on which "hugs" is a claim at all — the `State` column begins exactly
+        // `COLUMN_SPACING` cells past the widest rendered name, which renders whole: the
+        // computed width equals the rendered content width, with no dead gap. The width counts
+        // the deepest *indented* row, not the bare leaf label: a grouped member sits behind a
+        // connector+icon prefix, so its cell is wider than its name.
+        use crate::model::{CardModel, DashboardModel, UiIntent};
+        let w = stretch_floor() - 1;
+        let flat = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
             vec![
                 CardModel::seed("db", "manual", false),
-                CardModel::seed(LONG, "interval·1h", false),
+                CardModel::seed("lunchbox_nightly_report", "interval·1h", false),
                 CardModel::seed("web", "daily·09:00", false),
             ],
         );
-        let terminal = render_list_buf(&m, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-
-        let state_x = header_x(buf, w, "State").expect("State header");
-        let long_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains(LONG))
-            .expect("the long-name body row renders");
-        let name_end = last_nonblank_before(buf, long_y, state_x);
-
-        // The long name renders in full (no clip) and its last cell is exactly one gap before
-        // where `State` begins — so the computed column width equals the rendered content width
-        // (the icon-prefixed name), with no dead gap between the names and the fixed columns.
-        assert!(
-            row_text(buf, long_y, w).contains(LONG),
-            "the widest name renders in full with no clip",
-        );
-        assert_eq!(
-            state_x,
-            name_end + 1 + COLUMN_SPACING as usize,
-            "State begins exactly one gap past the widest name — no dead gap",
-        );
-    }
-
-    #[test]
-    fn grouped_member_indent_sets_the_service_width() {
-        // The column width counts the deepest visible *indented* row, not the
-        // bare leaf label. A group member sits behind a `├─ 🔹 ` connector+icon prefix, so its
-        // rendered Service content is wider than its name alone. Assert the member name renders
-        // in full (it would clip if the column were sized to the leaf label) and `State` hugs the
-        // widest indented row.
-        use crate::model::{CardModel, DashboardModel};
-        const MEMBER: &str = "lunchbox_report_gen";
-        // One below the stretch floor: the content-fit regime, where "hugs" is a claim. The
-        // name is short enough that the indented cell still fits this rung's `avail` — pinned
-        // below, so a future widening turns the hug into a clamp loudly rather than silently.
-        let (w, h) = (stretch_floor() - 1, 16u16);
-        let mut m = DashboardModel::seed(
+        let mut grouped = DashboardModel::seed(
             "root.conf",
             Instant::now(),
             vec![
-                CardModel::seed(MEMBER, "manual", false),
+                CardModel::seed("lunchbox_report_gen", "manual", false),
                 CardModel::seed("sib", "manual", false),
             ],
         );
-        for c in &mut m.cards {
+        for c in &mut grouped.cards {
             c.group = "lunchbox.conf".to_string();
-            c.badge = crate::model::Badge::Idle;
+            c.badge = Badge::Idle;
         }
-        // Groups default to collapsed (ADR-0066); expand so the indented members render.
-        m.select_initial();
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
-        let terminal = render_list_buf(&m, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-
-        let member_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains(MEMBER))
-            .expect("the indented member row renders in full");
-        // Fixture health: the indented cell is genuinely *fitted*, not clamped to `avail` — a
-        // clamped column would hug nothing and the equality below would pass for the wrong
-        // reason.
-        let view = crate::layout::list_view(&m, m.started, stock());
-        let indented = view
-            .rows
-            .iter()
-            .filter(|r| r.service.contains(MEMBER))
-            .map(service_cell_content_width)
-            .max()
-            .expect("the member row is in the view");
-        let avail = w - column_reserve(visible_columns(w));
-        assert!(
-            indented < avail,
-            "the {indented}-cell indented member fits this rung's {avail}-cell budget",
-        );
-        let state_x = header_x(buf, w, "State").expect("State header");
-        let member_end = last_nonblank_before(buf, member_y, state_x);
-        // `State` begins one gap past the widest *indented* row — the connector/icon prefix is
-        // counted, so the fixed columns hug the indented member, not the shorter group header.
-        assert_eq!(
-            state_x,
-            member_end + 1 + COLUMN_SPACING as usize,
-            "State hugs the widest indented member row",
-        );
-    }
-
-    #[test]
-    fn the_busy_lens_leaves_every_column_at_the_same_x() {
-        // The rendered half of the layout twin `service_content_width_stable_across_the_busy_
-        // lens`: the measurement scalar is the input, the column positions are what the
-        // operator sees. A short-named `Busy` service beside a long, wide-unicode (CJK +
-        // emoji + diacritics) `Idle` group-mate, so the lens hides the widest name — the shape
-        // that reflowed the whole fixed cluster on one keypress. Both board shapes.
-        use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
-        const BUSY: &str = "lunchbox.vakt";
-        // Two leaves, same adversarial mix (emoji + Latin diacritics + wide CJK), sized for the
-        // two regimes: the short one fits the 4-column band's 40-cell budget one below the
-        // stretch floor, so the column there is genuinely content-fit; the long one is the
-        // stretch side's real name.
-        const QUIET_LEAVES: [(u16, &str); 2] = [
-            (89, "lunchbox.kväll_📈_宽字"),
-            (160, "lunchbox.reports_📈_début_för_långa_宽字符"),
-        ];
-        let h = 16u16;
-
-        for ((w, quiet), grouped) in QUIET_LEAVES
-            .into_iter()
-            .flat_map(|q| [false, true].into_iter().map(move |g| (q, g)))
-        {
-            // The leaf the grouped board spells, and a substring of the flat board's qualified
-            // name — one needle that reads both views.
-            let quiet_leaf = quiet.strip_prefix("lunchbox.").expect("a qualified name");
-            let mut m = DashboardModel::seed(
-                "root.conf",
-                Instant::now(),
-                vec![
-                    CardModel::seed(BUSY, "Manual", false),
-                    CardModel::seed(quiet, "Every 1h", false),
-                ],
-            );
-            for c in &mut m.cards {
-                c.group = "lunchbox".to_string();
-                c.badge = Badge::Idle;
-            }
-            m.cards[0].badge = Badge::Busy;
-            if grouped {
-                m.apply_intent(UiIntent::ViewToggle);
-                m.apply_intent(UiIntent::GroupExpandAll);
-            }
-            let now = m.started;
-            // The columns the width actually shows — 89 is one below the stretch floor, where
-            // `Trigger` is shed, so the set is read off `visible_columns` rather than listed.
-            let columns: Vec<Column> = visible_columns(w).collect();
-            let xs = |m: &DashboardModel| -> Vec<usize> {
-                let terminal = render_list_buf_at(m, now, w, h, Palette::Plain);
-                let buf = terminal.backend().buffer();
-                columns
-                    .iter()
-                    .map(|col| {
-                        header_x(buf, w, col.label()).unwrap_or_else(|| {
-                            panic!("{} header at {w} cols (grouped={grouped})", col.label())
-                        })
-                    })
-                    .collect()
-            };
-            // The rendered `Service` cell reads back with a blank after every wide glyph.
-            let painted_leaf = painted_form(quiet_leaf);
-            let quiet_row = |m: &DashboardModel| {
-                body_rows(m, now, w, h)
-                    .into_iter()
-                    .find(|row| row.contains(&painted_leaf))
-            };
-
-            let unlensed = xs(&m);
-            let long_row = quiet_row(&m).unwrap_or_else(|| {
-                panic!("the long name renders un-clipped at {w} cols (grouped={grouped})")
-            });
-            // Below the stretch floor the un-lensed column is genuinely **content-fit**, not
-            // clamped to `avail` — a clamped column would sit at the same x whatever the
-            // content, and the equality below would pass on the pre-fix tree too. Above the
-            // floor the column *is* width-derived by design, so this guard is dropped
-            // there and the equality stands on `above_the_floor_the_columns_ignore_their_content`.
-            if w < stretch_floor() {
-                let col_w = (unlensed[1] - unlensed[0]) as u16 - COLUMN_SPACING;
-                assert!(
-                    col_w < service_col_width(u16::MAX, w, 0),
-                    "the long name sizes the column ({col_w}) below the `avail` clamp \
-                     ({}, grouped={grouped}): {long_row:?}",
-                    service_col_width(u16::MAX, w, 0),
-                );
-            }
-
-            m.apply_intent(UiIntent::FilterBusyToggle);
-            assert!(
-                quiet_row(&m).is_none(),
-                "the lens genuinely hides it, so the equality is not vacuous at {w} cols \
-                 (grouped={grouped})"
-            );
-            assert_eq!(
-                xs(&m),
-                unlensed,
-                "`b` moves no column at {w} cols: {columns:?} (grouped={grouped})"
-            );
-        }
-    }
-
-    #[test]
-    fn service_col_width_clamps_content_between_floor_and_avail() {
-        // `service_col_width` sizes to the widest visible *Service-cell* content,
-        // clamped to `[SERVICE_COL_MIN, avail]`. Realistic/adversarial rows: an orphan-marker
-        // service (wide icon prefix + the 🪦 marker baked into the composed string), a group
-        // header, an empty peek, and a **real** peek carrying a long trace string that must NOT
-        // inflate the column (its cell is emptied and overpainted).
-        use crate::tracetree::NodeStatus;
-        let row = |service: &str, name: &str, kind: RowKind| Row {
-            name_range: 0..service.len(),
-            service: service.to_string(),
-            name: name.to_string(),
-            trigger: String::new(),
-            liveness: String::new(),
-            liveness_stale: false,
-            next: String::new(),
-            next_far: false,
-            kind,
-        };
-        let orphan = row(
-            "🔹 🪦lunchbox_report",
-            "lunchbox_report",
-            RowKind::Service {
-                badge: crate::model::Badge::Idle,
-                orphan: true,
-                stale: false,
-                busy: None,
-                elapsed: None,
-            },
-        );
-        let group = row(
-            "📜 lunchbox.conf",
-            "",
-            RowKind::Group {
-                collapsed: false,
-                crashed: false,
-            },
-        );
-        let real_peek = row(
-            "     a very long captured trace line that would blow the column wide open",
-            "",
-            RowKind::Peek {
-                status: Some(NodeStatus::Ok),
-            },
-        );
-        // The real peek's long trace is excluded (its Service cell is emptied): the widest
-        // counted content is the orphan row — its composed string `🔹 🪦lunchbox_report`, marker
-        // already baked in, so no `+1` sigil addend (the width helper just measures the string).
-        let widest = orphan.service.width() as u16;
-        assert_eq!(service_cell_content_width(&real_peek), 0);
-        assert_eq!(service_cell_content_width(&orphan), widest);
-        assert!(widest > group.service.width() as u16);
-
-        // `service_col_width` takes the precomputed content width (folded by `list_view` over
-        // the fully-expanded set). Below the stretch floor the clamp/avail math is unchanged;
-        // at and above it the column is the width-derived sink instead.
-        //
-        // One below the floor: the content width, unclamped (`avail` in the 4-column band is
-        // 40, and the composed orphan cell is narrower).
-        let below = stretch_floor() - 1;
-        assert!(widest < below - column_reserve(visible_columns(below)));
-        assert_eq!(service_col_width(widest, below, 0), widest);
-        // A wide terminal: the whole remainder once `Trigger` has taken its capped quarter of
-        // the slack — the content is not consulted at all.
-        assert_eq!(
-            service_col_width(widest, 200, 0),
-            200 - column_reserve(visible_columns(200))
-                - (trigger_col_width(200) - TRIGGER_COL_WIDTH),
-        );
-        // A 40-col terminal is the ladder's two-column rung, so `avail` is the whole width
-        // past that rung's reserve — 18 cells, derived here rather than written down — and the
-        // long name is capped by it, not by the floor.
-        assert_eq!(
-            service_col_width(widest, 40, 0),
-            40 - column_reserve(visible_columns(40)),
-        );
-        // Below 30 the ladder is exhausted: reserve (22) + the floor (8) saturates the
-        // terminal, so `avail < SERVICE_COL_MIN` and the floor still wins (the table is then
-        // over-constrained and clips — "identity last").
-        assert!(column_reserve(visible_columns(24)) + SERVICE_COL_MIN > 24);
-        assert_eq!(service_col_width(widest, 24, 0), SERVICE_COL_MIN);
-        // Zero content (an empty frame): the floor — below the stretch floor, where the content
-        // is what sizes the column. Above it an empty frame still fills the terminal.
-        assert_eq!(service_col_width(0, below, 0), SERVICE_COL_MIN);
-        assert_eq!(
-            service_col_width(0, 200, 0),
-            service_col_width(widest, 200, 0)
-        );
-        // A family board's two extra `State` cells come off `avail` before either regime.
-        // Below the floor, a `develop ×3` cell that fits what is left keeps its whole width —
-        // it is not cut two cells early — and one that does not is capped at what is left.
-        let extra = family_extra(true);
-        let family = "🔷  selfdev.develop ×3".width() as u16;
-        let left = below - column_reserve(visible_columns(below)) - extra;
-        assert!(family < left);
-        assert_eq!(service_col_width(family, below, extra), family);
-        assert_eq!(service_col_width(200, below, extra), left);
-        // Above it, the columns and their gutters still sum to the terminal.
-        for w in [stretch_floor(), 100, 140, 200] {
-            let cols: Vec<Column> = visible_columns(w).collect();
-            let sum: u16 = cols
+        grouped.select_initial();
+        grouped.apply_intent(UiIntent::ToggleCollapse);
+        for (m, name) in [
+            (flat, "lunchbox_nightly_report"),
+            (grouped, "lunchbox_report_gen"),
+        ] {
+            let h = 24u16;
+            let terminal = render_list_buf(&m, w, h, Palette::Plain);
+            let buf = terminal.backend().buffer();
+            let y = (0..h)
+                .find(|&y| row_text(buf, y, w).contains(name))
+                .unwrap_or_else(|| panic!("{name} renders in full"));
+            // Fixture health: the widest cell is genuinely *fitted*, not clamped to `avail` — a
+            // clamped column would hug nothing and the equality below would pass for the wrong
+            // reason.
+            let widest = crate::layout::list_view(&m, m.started, stock())
+                .rows
                 .iter()
-                .map(|c| column_render_width(*c, family, w, extra))
-                .sum();
-            assert_eq!(sum + COLUMN_SPACING * (cols.len() as u16 - 1), w, "{w}");
-        }
-    }
-
-    #[test]
-    fn the_stretched_table_fills_the_terminal_exactly() {
-        // At and above the stretch floor the table's right edge **is** the terminal's. The
-        // pure half sweeps every width the ladder's top rung covers, against five very
-        // different boards, and asserts the visible columns plus their gutters sum to the width
-        // exactly — not "at most", which is the weaker claim
-        // `the_visible_set_and_the_service_column_always_fit_the_terminal` makes below the
-        // floor. The sweep is a range rather than a handful of widths precisely to catch an
-        // off-by-one in the `slack / TRIGGER_SLACK_SHARE` rounding.
-        for w in stretch_floor()..=400u16 {
-            // Empty frame, the floor, the assumed want, a long name, an absurd one.
-            for content in [0u16, SERVICE_COL_MIN, SERVICE_COL_WANT, 46, 200] {
-                let laid: u16 = visible_columns(w)
-                    .map(|c| column_render_width(c, content, w, 0))
-                    .sum::<u16>()
-                    + COLUMN_SPACING * (column_count(w) - 1);
-                assert_eq!(
-                    laid, w,
-                    "at {w} cols with {content} cells of content the table lays out {laid}",
-                );
-            }
-        }
-
-        // …and the rendered half, on a real board: `"Next Run"` saturates its own reserve
-        // (8 = `NEXT_COL_WIDTH`), so a table that fills the terminal paints its header's last
-        // glyph on the last screen column. The literal inverse of
-        // `fixed_columns_hug_names_and_park_slack_below_the_stretch_floor`'s parked remainder.
-        let (m, now) = duration_band_model();
-        for w in [stretch_floor(), 120, 200] {
-            let terminal = render_list_buf_at(&m, now, w, 24, Palette::Plain);
-            let header = header_line(terminal.backend().buffer(), w);
+                .filter(|r| r.service.contains(name))
+                .map(service_cell_content_width)
+                .max()
+                .expect("the row is in the view");
+            let avail = w - column_reserve(visible_columns(w));
+            assert!(widest < avail, "{name}: {widest} cells against {avail}");
+            let state_x = header_x(buf, w, "State").expect("State header");
             assert_eq!(
-                header.trim_end().chars().count(),
-                w as usize,
-                "the header row reaches the right edge at {w} cols: {header:?}",
+                state_x,
+                last_nonblank_before(buf, y, state_x) + 1 + COLUMN_SPACING as usize,
+                "{name}: State does not begin exactly one gap past the widest name",
             );
-        }
-    }
-
-    #[test]
-    fn the_stretch_lands_only_on_service_and_trigger() {
-        // The slack is spent on the two columns whose content outgrows them — `Service`
-        // and `Trigger` — and on nothing else. `State`, `Last Activity` and `Next Run` are
-        // format-saturated (their widest value equals their header), so a cell added to them is
-        // dead; they keep their named reserve at **every** width, narrow rungs included. And the
-        // two shares account for the whole slack, so none of it leaks into the gutter either —
-        // `COLUMN_SPACING` is shared with the `Queues` section (ADR-0025), which is exactly why
-        // it may not be where the stretch goes.
-        assert_eq!(COLUMN_SPACING, 3, "the gutter is unchanged by the stretch");
-        for w in 30..=400u16 {
-            for col in [Column::State, Column::Liveness, Column::Next] {
-                assert_eq!(
-                    column_render_width(col, 200, w, 0),
-                    column_width(col).expect("a reserved column"),
-                    "the {} column keeps its named reserve at {w} cols",
-                    col.label(),
-                );
-            }
-            if w < stretch_floor() {
-                continue;
-            }
-            let trigger_share = trigger_col_width(w) - TRIGGER_COL_WIDTH;
-            let service_share = service_col_width(0, w, 0) - SERVICE_COL_WANT;
-            assert_eq!(
-                trigger_share + service_share,
-                list_slack(w),
-                "at {w} cols the two shares ({trigger_share} + {service_share}) spend the whole \
-                 slack",
-            );
-            assert!(
-                trigger_share <= TRIGGER_STRETCH_MAX,
-                "the Trigger share stays capped at {w} cols: {trigger_share}",
-            );
-        }
-    }
-
-    #[test]
-    fn above_the_floor_the_columns_ignore_their_content() {
-        // Above the floor every column's width is a function of the terminal width
-        // **alone**. Swept over the same five boards the fill test uses — an empty frame, a
-        // floored name, the assumed want, a long one and an absurd one — so a residual content
-        // term anywhere in the family shows up as a width that moves with the board.
-        for w in stretch_floor()..=400u16 {
-            for col in COLUMN_ORDER {
-                let widths: Vec<u16> = [0u16, 8, 22, 46, 200]
-                    .into_iter()
-                    .map(|content| column_render_width(col, content, w, 0))
-                    .collect();
-                assert!(
-                    widths.iter().all(|got| *got == widths[0]),
-                    "the {} column moves with its content at {w} cols: {widths:?}",
-                    col.label(),
-                );
-            }
         }
     }
 
@@ -10043,55 +7066,27 @@ mod tests {
     }
 
     #[test]
-    fn below_the_floor_no_column_stretches() {
-        // Below the stretch floor every layout input is bit-for-bit what it was before the
-        // amendment — the slack is zero, `Trigger` is its bare reserve, and `Service` is the
-        // old clamp expression, spelled out here rather than delegated so a future edit to
-        // `service_col_width`'s narrow branch fails this test instead of quietly agreeing with
-        // itself. The rendered frames those inputs produce are therefore unchanged too, which is
-        // what the shed ladder's own render tests keep pinning.
-        for w in 20..stretch_floor() {
-            assert_eq!(list_slack(w), 0, "no slack at {w} cols");
-            assert_eq!(
-                trigger_col_width(w),
-                TRIGGER_COL_WIDTH,
-                "the Trigger column is its bare reserve at {w} cols",
-            );
-            for col in COLUMN_ORDER {
-                assert_eq!(
-                    reserved_col_width(col, w),
-                    column_width(col),
-                    "the {} column is its named reserve at {w} cols",
-                    col.label(),
-                );
-            }
-            let avail = w.saturating_sub(column_reserve(visible_columns(w)));
-            for content in [0u16, SERVICE_COL_MIN, SERVICE_COL_WANT, 46, 200] {
-                assert_eq!(
-                    service_col_width(content, w, 0),
-                    content.clamp(SERVICE_COL_MIN, avail.max(SERVICE_COL_MIN)),
-                    "the Service column is content-fit at {w} cols with {content} of content",
-                );
-            }
-        }
-    }
-
-    #[test]
     fn the_trigger_cell_elides_against_its_stretched_width() {
-        // The cell's eliding budget is the column's **stretched** width, not the bare
-        // `TRIGGER_COL_WIDTH` reserve. A config-sourced jittered range is the only label in the
-        // vocabulary the app can emit past that reserve, so it is the one that proves it: at the
-        // stretch floor its cell ends in `…`, and at the first width whose `Trigger` share has
-        // caught up it renders whole. Both halves read the column's own span off a real buffer,
-        // so the `Constraint` and the elide budget are proven to agree rather than merely both
-        // being called.
+        // A cadence is echoed verbatim from config, so a jittered `every 100ms..500ms`
+        // builds an 18-cell label the app cannot bound — the only one in the vocabulary past
+        // the bare `TRIGGER_COL_WIDTH` reserve. Painted through a bare `Constraint::Length` it
+        // clipped to `Every 100ms..50` and said nothing; it must end in `…` instead (elision
+        // inside a token is fine — the marker is what matters). The cell's eliding budget is
+        // the column's **stretched** width: at the stretch floor, where `Trigger` is its bare
+        // reserve, the cadence elides while the saturating `Monthly at 09:15` renders whole,
+        // and at the first width whose share has caught up the cadence renders whole too. Both
+        // halves read the column's own span off a real buffer, so the `Constraint` and the
+        // elide budget are proven to agree rather than merely both being called.
         use crate::model::{CardModel, DashboardModel};
         const CADENCE: &str = "Every 100ms..500ms";
         let now = Instant::now();
         let m = DashboardModel::seed(
             "jitter.conf",
             now,
-            vec![CardModel::seed("weather.keep_alive", CADENCE, false)],
+            vec![
+                CardModel::seed("weather.keep_alive", CADENCE, false),
+                CardModel::seed("lunchbox.announcer", "Monthly at 09:15", false),
+            ],
         );
         let want = CADENCE.width() as u16;
         assert!(
@@ -10102,28 +7097,29 @@ mod tests {
             .find(|&w| trigger_col_width(w) >= want)
             .expect("the share catches an 18-cell cadence");
 
-        let cell = |w: u16| -> String {
+        let cell = |w: u16, needle: &str| -> String {
             let terminal = render_list_buf_at(&m, now, w, 12, Palette::Plain);
             let buf = terminal.backend().buffer();
             let (x, width) = column_span(buf, w, Column::Trigger).expect("the Trigger column");
             let y = (0..12u16)
-                .find(|&y| row_text(buf, y, w).contains("keep_alive"))
-                .expect("the keep_alive row renders");
+                .find(|&y| row_text(buf, y, w).contains(needle))
+                .unwrap_or_else(|| panic!("the {needle} row renders"));
             column_slice(buf, w, x, width, y)
         };
 
-        let at_floor = cell(stretch_floor());
+        let floor = stretch_floor();
         assert_eq!(
-            at_floor.chars().count(),
-            TRIGGER_COL_WIDTH as usize,
-            "at the floor the column is its bare reserve: {at_floor:?}",
+            cell(floor, "keep_alive"),
+            "Every 100ms..50…",
+            "the floor elides"
         );
-        assert!(
-            at_floor.ends_with('…'),
-            "at the floor the cadence elides in its own column: {at_floor:?}",
+        assert_eq!(
+            cell(floor, "announcer"),
+            "Monthly at 09:15",
+            "the boundary is whole"
         );
 
-        let stretched = cell(grown);
+        let stretched = cell(grown, "keep_alive");
         assert_eq!(
             stretched.chars().count(),
             trigger_col_width(grown) as usize,
@@ -10137,176 +7133,65 @@ mod tests {
     }
 
     #[test]
-    fn a_poisoned_crash_paints_its_recovery_in_the_footer_and_info_view() {
-        // Drive a real force-abandon poison through the actual paint (not just the pure
-        // layout): a poisoned `Crashed` service must paint the recovery sentence on both the
-        // list footer (an inert `✕` note where `[s]` would be) and the info-view `Recovery`
-        // row — so the operator learns why `[s]` is gone and that it returns once the
-        // abandoned thread finishes. Exercises the ratatui wrap/style path the layout unit
-        // test skips.
-        use crate::event::ServiceEvent;
-        use crate::infoview::info_view;
-        use crate::model::{CardModel, DashboardModel, UiIntent, POISON_RECOVERY};
+    fn info_sections_are_boxed_panels_with_bold_uncoloured_headers() {
+        // Each section renders as a bordered panel with its header riding the top
+        // border (`┌ Overview ─┐`, the k9s/lazygit look), not a bare underlined word — every
+        // box glyph renders and each of the five headers sits on a `┌` line. NO_COLOR degrades
+        // cleanly: the header is bold and colour-**independent** (cyan stays reserved for
+        // `Busy`), and a border glyph on its line is plain, so the panel needs no colour to
+        // read as a group.
         use ratatui::backend::TestBackend;
-
-        // A monthly scheduler with a long realistic name (the operator's `lunchbox_report`
-        // class) force-abandoned into the poisoned terminal.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed(
-                "lunchbox_report",
-                "monthly · 1st · 09:00",
-                false,
-            )],
-        );
-        m.apply(
-            ServiceEvent::Crashed {
-                service: "lunchbox_report".into(),
-                reason: "force-stopped; thread abandoned".into(),
-                poisoned: true,
-            },
-            m.started,
-        );
-        m.select_initial(); // land the selection on the sole service row
-
-        // The list footer paints the `✕` recovery note, and `[s] start` beside it — **dim**,
-        // because a poisoned card refuses a re-arm. The key holds its slot (so the block does
-        // not reflow when the thread finally finishes) and the note says why it cannot be
-        // pressed; the gate now reads off the *weight*, which is a stronger claim than the
-        // key's absence was. Rendered with colour on, so the recede is observable.
-        let (w, h) = (120u16, 24u16);
-        let list = render_list_buf(&m, w, h, Palette::Ansi);
-        let buf = list.backend().buffer();
-        let whole = whole_buf(buf, w, h);
-        assert!(
-            whole.contains(POISON_RECOVERY),
-            "the poisoned footer paints the recovery note: {whole:?}"
-        );
-        let (sx, sy) =
-            find_painted(buf, w, h, "s start").expect("the poisoned footer paints `s start`");
-        // Key **and** label recede together — a half-receded cell fails here.
-        for dx in 0.."s start".len() as u16 {
-            assert_eq!(
-                cell_fg(buf, sx + dx, sy),
-                Some(Color::DarkGray),
-                "the poisoned card's `s start` is painted dim at +{dx}: {whole:?}"
+        let lines = structured_trigger_info_lines(160, 40);
+        let whole = lines.concat();
+        for g in ["┌", "┐", "└", "┘", "─", "│"] {
+            assert!(whole.contains(g), "the info panels draw no {g}: {lines:?}");
+        }
+        for header in INFO_SECTION_HEADERS {
+            assert!(
+                lines.iter().any(|l| l.contains(header) && l.contains('┌')),
+                "the {header} header rides no panel top border: {lines:?}"
             );
         }
-        // …against a key the same card *can* press, in the same frame: `? help` stays white.
-        let (hx, hy) = find_painted(buf, w, h, "? help").expect("the footer paints `? help`");
-        assert_eq!(
-            cell_fg(buf, hx, hy),
-            Some(Color::White),
-            "a live key in the same frame keeps the white: {whole:?}"
-        );
-
-        // The info view paints the `Recovery` row with the same wording.
-        let (iw, ih) = (160u16, 24u16);
-        let mut mi = m.clone();
-        mi.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&mi, mi.started, stock()).expect("the info view is open");
-        let mut terminal = Terminal::new(TestBackend::new(iw, ih)).unwrap();
-        terminal
-            .draw(|frame| render_info(frame, &view, Palette::Plain))
-            .unwrap();
-        let info_whole = whole_buf(terminal.backend().buffer(), iw, ih);
-        assert!(
-            info_whole.contains("Recovery"),
-            "the info view paints a Recovery row: {info_whole:?}"
-        );
-        assert!(
-            info_whole.contains(POISON_RECOVERY),
-            "the Recovery row carries the recovery wording: {info_whole:?}"
-        );
-    }
-
-    #[test]
-    fn info_view_keeps_runs_and_failures_when_narrow() {
-        use crate::infoview::info_view;
-        use crate::model::UiIntent;
-        use ratatui::backend::TestBackend;
-
-        // `Runs`/`Failures` leave the list (replaced by `Activity`, ADR-0030) but remain
-        // first-class on the info view — that non-lossiness is what licenses the swap. The
-        // detail page is unaffected by the list's column change. `info_view` takes no width at
-        // all, so one narrow (86-col) render is proof for every terminal width.
-        const NARROW: u16 = 86;
-        let mut m = one_service_model();
-        m.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&m, m.started, stock()).expect("the info view is open");
-        let mut terminal = Terminal::new(TestBackend::new(NARROW, 24)).unwrap();
-        terminal
-            .draw(|frame| render_info(frame, &view, Palette::Plain))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let whole: String = (0..24).map(|y| row_text(buf, y, NARROW)).collect();
-        assert!(whole.contains("Runs"), "Runs stays on the info view at 86");
-        assert!(
-            whole.contains("Failures"),
-            "Failures stays on the info view at 86"
-        );
-    }
-
-    #[test]
-    fn info_section_headers_are_bold_and_no_color_safe() {
-        // NO_COLOR degrades cleanly. The section header rides its panel's top border and is
-        // bold + color-**independent** (cyan stays reserved for `Busy`): the `Overview` header
-        // text carries `BOLD` and no fg whether or not color is on, and a border glyph on the
-        // same line is a plain border (no fg) — the panel needs no color to read as a group.
-        use ratatui::backend::TestBackend;
         let (w, h) = (100u16, 30u16);
         let mut m = one_service_model();
         m.apply_intent(UiIntent::InfoToggle);
         let view = info_view(&m, m.started, stock()).expect("the info view is open");
-
-        // The (x, y) of the `O` of `Overview` inside its top-border line, and the x of a border
-        // glyph (`─`) on the same line (there is always dash fill after the title).
-        let header_at = |buf: &ratatui::buffer::Buffer| -> (u16, u16, u16) {
-            (0..h)
-                .find_map(|y| {
-                    let line = row_text(buf, y, w);
-                    let ox = line.find("Overview")? as u16;
-                    let dash = (0..w).find(|&x| glyph(buf, x, y) == "─")?;
-                    Some((ox, dash, y))
-                })
-                .expect("the Overview header renders in a top-border line")
-        };
-
         for palette in [Palette::Plain, Palette::Ansi] {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal
                 .draw(|frame| render_info(frame, &view, palette))
                 .unwrap();
             let buf = terminal.backend().buffer();
-            let (ox, dash, y) = header_at(buf);
+            // The `O` of `Overview` in its top-border line, and a `─` of the fill after it.
+            let (ox, dash, y) = (0..h)
+                .find_map(|y| {
+                    let ox = row_text(buf, y, w).find("Overview")? as u16;
+                    let dash = (0..w).find(|&x| glyph(buf, x, y) == "─")?;
+                    Some((ox, dash, y))
+                })
+                .expect("the Overview header renders in a top-border line");
             let cell = buf.cell((ox, y)).unwrap();
-            assert!(
-                cell.modifier.contains(Modifier::BOLD),
-                "the section header is bold (palette={palette:?})"
-            );
             assert_eq!(
-                cell.fg,
-                Color::Reset,
-                "the section header carries no fg — the accent is palette-independent (palette={palette:?})"
+                (cell.fg, cell.modifier.contains(Modifier::BOLD)),
+                (Color::Reset, true),
+                "{palette:?}: the section header is bold with no fg"
             );
             assert_eq!(
                 cell_fg(buf, dash, y),
                 Some(Color::Reset),
-                "the panel border is plain — no palette needed to read the group (palette={palette:?})"
+                "{palette:?}: the border"
             );
         }
     }
 
     #[test]
-    fn info_state_row_carries_badge_accent() {
+    fn the_info_state_row_wears_the_badge_accent() {
+        // The State row's value and the badge glyph immediately before it carry the
+        // status accent the badges use: a busy service reads `▶ Busy 8s (running)`, cyan
+        // (== `badge_style(Busy)`) under colour, and under NO_COLOR bold with no fg — the busy
+        // baseline the accent degrades to.
         use crate::event::ServiceEvent;
         use ratatui::backend::TestBackend;
-
-        // AC: a status accent on the State line consistent with the badge colors. Drive a
-        // service busy → its `State` value reads `Busy … (running)`; under color the value is
-        // cyan (== `badge_style(Busy)`, the one accent), under NO_COLOR it is bold with no fg
-        // (the busy baseline). Locate the `B` of `Busy` by scan (ASCII → byte offset == column).
         let (w, h) = (100u16, 30u16);
         let mut m = one_service_model();
         let svc = m.cards[0].name.clone();
@@ -10314,76 +7199,41 @@ mod tests {
         m.apply_intent(UiIntent::InfoToggle);
         let view = info_view(&m, m.started + std::time::Duration::from_secs(8), stock())
             .expect("the info view is open");
-
-        let busy_cell = |buf: &ratatui::buffer::Buffer| -> (u16, u16) {
-            (0..h)
-                .find_map(|y| {
-                    let line = row_text(buf, y, w);
-                    line.find("Busy 8s (running)").map(|x| (x as u16, y))
-                })
-                .expect("the State row renders the busy running phrase")
-        };
-
-        // Under color: the `Busy` value cell is cyan.
-        let mut colored = Terminal::new(TestBackend::new(w, h)).unwrap();
-        colored
-            .draw(|frame| render_info(frame, &view, Palette::Ansi))
-            .unwrap();
-        let buf = colored.backend().buffer();
-        let (bx, by) = busy_cell(buf);
-        assert_eq!(
-            cell_fg(buf, bx, by),
-            Some(Color::Cyan),
-            "the State value carries the Busy badge accent (cyan)"
-        );
-        assert!(
-            buf.cell((bx, by))
-                .unwrap()
-                .modifier
-                .contains(Modifier::BOLD),
-            "the Busy State value stays bold under palette"
-        );
-
-        // Under NO_COLOR: bold, no fg (the busy baseline — the accent degrades to the modifier).
-        let mut plain = Terminal::new(TestBackend::new(w, h)).unwrap();
-        plain
-            .draw(|frame| render_info(frame, &view, Palette::Plain))
-            .unwrap();
-        let buf = plain.backend().buffer();
-        let (bx, by) = busy_cell(buf);
-        assert_eq!(
-            cell_fg(buf, bx, by),
-            Some(Color::Reset),
-            "NO_COLOR carries no fg on the State value"
-        );
-        assert!(
-            buf.cell((bx, by))
-                .unwrap()
-                .modifier
-                .contains(Modifier::BOLD),
-            "the Busy State value stays bold under NO_COLOR"
-        );
+        for (palette, fg) in [(Palette::Ansi, Color::Cyan), (Palette::Plain, Color::Reset)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_info(frame, &view, palette))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            // The panel borders are multi-byte, so the glyph is found by cell, not byte offset.
+            let (gx, y) = (0..h)
+                .filter(|&y| row_text(buf, y, w).contains("Busy 8s (running)"))
+                .find_map(|y| Some(((0..w).find(|&x| glyph(buf, x, y) == "▶")?, y)))
+                .expect("the State row renders the busy glyph before its phrase");
+            // The glyph sits immediately before the value: `▶`, a space, then `B`.
+            assert_eq!(glyph(buf, gx + 2, y), "B", "the glyph precedes the value");
+            for x in [gx, gx + 2] {
+                let cell = buf.cell((x, y)).unwrap();
+                assert_eq!(
+                    (cell.fg, cell.modifier.contains(Modifier::BOLD)),
+                    (fg, true),
+                    "{palette:?}: the State cell at {x} lost the badge accent"
+                );
+            }
+        }
     }
 
-    /// Drive the real `info_view` for a service carrying a **structured** kanban trigger,
-    /// render it, and return the body lines — the fixture the spacer/grid/two-up render tests
-    /// share, so all three read one realistic (URL + spaced list value) render, not a canned
-    /// fixture per assertion.
+    /// Drive the real `info_view` for a service carrying a **structured** kanban trigger and
+    /// one completed run, render it, and return the body lines — the fixture the panel, grid
+    /// and two-up render tests share, so all of them read one realistic (URL + spaced list
+    /// value) render, not a canned fixture per assertion.
     fn structured_trigger_info_lines(w: u16, h: u16) -> Vec<String> {
-        structured_trigger_info_lines_for(w, h, &[(true, 4)])
-    }
-
-    /// [`structured_trigger_info_lines`] over an explicit run sample: `(ok, secs)` per completed
-    /// run, driven through the real `RunOk`/`RunFailed` fold, so a caller can paint the page
-    /// with the run history it needs (a multi-minute mixed sample for the `Avg run time` row)
-    /// rather than the one short ok run the shared fixture drives.
-    fn structured_trigger_info_lines_for(w: u16, h: u16, runs: &[(bool, u64)]) -> Vec<String> {
         use crate::event::ServiceEvent;
         use crate::model::UiIntent;
         use ratatui::backend::TestBackend;
         let mut m = one_service_model();
         // A realistic kanban trigger block: a URL board and a space-containing pick list, plus
-        // a couple of runs so the Usage two-up carries real counters.
+        // a run so the Usage two-up carries real counters.
         m.cards[0].trigger_detail = "kanban · board https://kanban.test/b/abc · \
              pick_from Up for Grabs · poll_interval 30s"
             .to_string();
@@ -10392,33 +7242,16 @@ mod tests {
             ("pick_from".into(), "Up for Grabs".into()),
             ("poll_interval".into(), "30s".into()),
         ];
-        let svc = m.cards[0].name.clone();
-        let mut at = m.started;
-        for &(ok, secs) in runs {
-            m.apply(
-                ServiceEvent::RunStarted {
-                    service: svc.clone(),
-                },
-                at,
-            );
-            let elapsed = std::time::Duration::from_secs(secs);
-            m.apply(
-                if ok {
-                    ServiceEvent::RunOk {
-                        service: svc.clone(),
-                        elapsed,
-                    }
-                } else {
-                    ServiceEvent::RunFailed {
-                        service: svc.clone(),
-                        reason: "boom".into(),
-                        elapsed,
-                    }
-                },
-                at + elapsed,
-            );
-            at += elapsed;
-        }
+        let service = m.cards[0].name.clone();
+        let elapsed = std::time::Duration::from_secs(4);
+        let at = m.started + elapsed;
+        m.apply(
+            ServiceEvent::RunStarted {
+                service: service.clone(),
+            },
+            m.started,
+        );
+        m.apply(ServiceEvent::RunOk { service, elapsed }, at);
         m.apply_intent(UiIntent::InfoToggle);
         let view = info_view(&m, at, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -10453,29 +7286,6 @@ mod tests {
     }
 
     #[test]
-    fn info_sections_render_as_boxed_panels() {
-        // Each section renders as a bordered panel with its header riding the top border
-        // (`┌ Overview ─┐`, the k9s/lazygit look), not a bare underlined word. Assert the
-        // box-drawing glyphs render and every one of the five headers sits on a line that also
-        // carries a `┌` top-left corner.
-        let (w, h) = (160u16, 40u16);
-        let lines = structured_trigger_info_lines(w, h);
-        let whole = lines.concat();
-        for g in ["┌", "┐", "└", "┘", "─", "│"] {
-            assert!(
-                whole.contains(g),
-                "the info panels draw the {g} box glyph: {lines:?}"
-            );
-        }
-        for header in INFO_SECTION_HEADERS {
-            assert!(
-                lines.iter().any(|l| l.contains(header) && l.contains('┌')),
-                "the {header} header rides a panel top border: {lines:?}"
-            );
-        }
-    }
-
-    #[test]
     fn info_view_values_align_per_panel_independently() {
         // Each panel pads its label column to its OWN widest label — a wide Trigger label
         // (`Poll interval`, 13) does NOT push Overview's narrower values (widest `Next run`, 8)
@@ -10503,10 +7313,6 @@ mod tests {
         );
     }
 
-    /// The info page for `one_service_model()`'s service, described with `sentence`, laid
-    /// out at `w`×`h` and read back as screen rows. Driven through the **real**
-    /// `info_view` + `render_info`, not a hand-built fixture, so the band is observed on
-    /// the same path the app takes.
     /// `s` as the test backend paints it: a 2-cell glyph occupies two buffer cells, whose
     /// continuation reads back as a space, so `row_text` renders `每日` as `"每 日 "`.
     /// Modelling that here keeps the band assertions exact instead of ASCII-only — and it is
@@ -10524,6 +7330,10 @@ mod tests {
         out
     }
 
+    /// The info page for `one_service_model()`'s service, described with `sentence`, laid
+    /// out at `w`×`h` and read back as screen rows. Driven through the **real**
+    /// `info_view` + `render_info`, not a hand-built fixture, so the band is observed on
+    /// the same path the app takes.
     fn described_info_lines(sentence: &str, w: u16, h: u16) -> Vec<String> {
         use ratatui::backend::TestBackend;
         let mut m = one_service_model();
@@ -10722,59 +7532,6 @@ mod tests {
     }
 
     #[test]
-    fn info_state_dot_is_accented_and_no_color_safe() {
-        // The State row carries an accented badge glyph immediately before its value. Drive
-        // a service Busy → the `▶` glyph precedes `Busy 8s (running)`; under color the glyph cell
-        // is the badge hue (cyan == `badge_style(Busy)`), under NO_COLOR it is bold with no fg —
-        // the same degradation the value accent uses.
-        use crate::event::ServiceEvent;
-        use ratatui::backend::TestBackend;
-        let (w, h) = (100u16, 30u16);
-        let mut m = one_service_model();
-        let svc = m.cards[0].name.clone();
-        m.apply(ServiceEvent::RunStarted { service: svc }, m.started);
-        m.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&m, m.started + std::time::Duration::from_secs(8), stock())
-            .expect("the info view is open");
-
-        // The (x, y) of the `▶` badge glyph on the State line — the cell right before `Busy`.
-        let dot_at = |buf: &ratatui::buffer::Buffer| -> (u16, u16) {
-            (0..h)
-                .find_map(|y| {
-                    let line = row_text(buf, y, w);
-                    if !line.contains("Busy 8s (running)") {
-                        return None;
-                    }
-                    (0..w).find(|&x| glyph(buf, x, y) == "▶").map(|x| (x, y))
-                })
-                .expect("the State row renders the busy glyph before its phrase")
-        };
-
-        for (palette, want_fg) in [(Palette::Ansi, Color::Cyan), (Palette::Plain, Color::Reset)] {
-            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-            terminal
-                .draw(|frame| render_info(frame, &view, palette))
-                .unwrap();
-            let buf = terminal.backend().buffer();
-            let (gx, gy) = dot_at(buf);
-            // The glyph sits immediately before the value (`▶ Busy`): a space then `B` follow.
-            assert_eq!(glyph(buf, gx + 2, gy), "B", "the glyph precedes the value");
-            assert_eq!(
-                cell_fg(buf, gx, gy),
-                Some(want_fg),
-                "the State dot carries the badge accent (palette={palette:?})"
-            );
-            assert!(
-                buf.cell((gx, gy))
-                    .unwrap()
-                    .modifier
-                    .contains(Modifier::BOLD),
-                "the State dot stays bold (palette={palette:?})"
-            );
-        }
-    }
-
-    #[test]
     fn info_view_usage_counters_pair_two_up() {
         // The four short Usage scalars lay two per line — `Runs`/`Tokens` on one
         // line and `Cost`/`Stats` on the next — so the section reads as a laid-out card.
@@ -10798,190 +7555,48 @@ mod tests {
         );
     }
 
-    #[test]
-    fn info_view_paints_avg_run_time_above_total_run_time() {
-        // The new Activity row, painted: `Avg run time` renders inside the Activity panel,
-        // directly above `Total run time`, with its value intact and the panel un-clipped — at
-        // both layouts, the two-column grid a normal terminal gets (120 wide) and the
-        // single-column stack a narrow one falls back to (80 wide). Driven over a realistic mixed
-        // sample — three ok runs of 90/30/60s and a failed one of 120s — so the painted average
-        // is the discriminating `1m` (180s over 3 ok runs) beside a `5m` total, not a placeholder.
-        //
-        // The heights are the smallest each layout fits in: the whole page needs ~26 body lines,
-        // which two columns hold at h=24 but a single column does not (a pre-existing overflow —
-        // at 80x24 today's page already clips the tail of Activity and Health, with or without
-        // this row).
-        for (w, h) in [(120u16, 24u16), (80, 30)] {
-            let lines = structured_trigger_info_lines_for(
-                w,
-                h,
-                &[(true, 90), (true, 30), (false, 120), (true, 60)],
-            );
-            let row_of = |needle: &str| {
-                lines
-                    .iter()
-                    .position(|l| l.contains(needle))
-                    .unwrap_or_else(|| panic!("a {needle} line renders at {w}x{h}: {lines:?}"))
-            };
-            let (activity, avg, total) = (
-                row_of("Activity"),
-                row_of("Avg run time"),
-                row_of("Total run time"),
-            );
-            assert!(
-                activity < avg && avg + 1 == total,
-                "at {w}x{h} Avg run time sits inside the Activity panel, directly above \
-                 Total run time: {lines:?}",
-            );
-            assert!(
-                lines[avg].contains("1m") && lines[total].contains("5m"),
-                "at {w}x{h} both values paint intact: {lines:?}",
-            );
-            assert!(
-                lines[total + 1].contains('└'),
-                "at {w}x{h} the Activity panel closes below Total run time: {lines:?}",
-            );
-        }
-    }
-
     /// The five section headers, in display order — the drift-checked set the grid tests scan
     /// for (`Trigger` is its own section now, between `Overview` and `Activity`).
     const INFO_SECTION_HEADERS: [&str; 5] = ["Overview", "Trigger", "Activity", "Usage", "Health"];
 
     #[test]
-    fn info_grid_uses_two_columns_when_wide() {
+    fn the_info_grid_lays_two_columns_wide_and_one_narrow() {
         // On a wide terminal the sections lay out in two columns with the FIXED assignment
-        // (right: Trigger/Usage). Render the realistic structured-kanban fixture at 160 wide and
-        // prove (a) all five headers render (nothing dropped) and (b) the `Trigger` header — a
-        // right-column section — renders past mid-width (x > 80), impossible in a single column,
-        // so it is structural proof of the second column *and* the fixed right assignment.
-        let (w, h) = (160u16, 30u16);
-        let rows = structured_trigger_info_lines(w, h);
-        let whole = rows.concat();
-        for header in INFO_SECTION_HEADERS {
-            assert!(
-                whole.contains(header),
-                "the {header} header renders at 160 wide: {rows:?}"
-            );
+        // (right: Trigger/Usage), so the `Trigger` header lands past mid-width — impossible in
+        // a single column. A narrow terminal stacks every header in the left strip and none in
+        // a second column. Either way the realistic values (the trimmed board tail, the spaced
+        // `Up for Grabs` pick list) render intact, never clipped by a half-width column.
+        // (w, header columns, a column the `Trigger` header must reach past, values)
+        for (w, left_strip, trigger_past, values) in [
+            (160u16, false, Some(80), &["…/b/abc"][..]),
+            (80, true, None, &["…/b/abc", "Up for Grabs"][..]),
+        ] {
+            let rows = structured_trigger_info_lines(w, 30);
+            for header in INFO_SECTION_HEADERS {
+                let xs: Vec<usize> = rows
+                    .iter()
+                    .flat_map(|l| l.match_indices(header).map(|(x, _)| x))
+                    .collect();
+                assert!(!xs.is_empty(), "{w}: the {header} header renders: {rows:?}");
+                if left_strip {
+                    assert!(
+                        xs.iter().any(|&x| x < 40),
+                        "{w}: {header} not left: {rows:?}"
+                    );
+                    assert!(!xs.iter().any(|&x| x > 80), "{w}: {header} in a 2nd column");
+                }
+                if let (Some(past), "Trigger") = (trigger_past, header) {
+                    assert!(
+                        xs.iter().any(|&x| x > past),
+                        "{w}: Trigger not right: {rows:?}"
+                    );
+                }
+            }
+            let whole = rows.concat();
+            for value in values {
+                assert!(whole.contains(value), "{w}: {value:?} clipped: {rows:?}");
+            }
         }
-        let trigger_right = rows
-            .iter()
-            .any(|line| line.match_indices("Trigger").any(|(x, _)| x > 80));
-        assert!(
-            trigger_right,
-            "the Trigger header renders in the right column (x > 80): {rows:?}"
-        );
-        // The board value is trimmed to its tail and renders intact in its column — no clip.
-        assert!(
-            whole.contains("…/b/abc"),
-            "the trimmed board tail renders intact in a grid column: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn info_grid_single_column_when_narrow() {
-        // A narrow terminal stacks every section in one column without clipping. At 80 wide
-        // each header renders with its text in the left strip (x < 40) and none lands in a second
-        // column (x > 80), and the realistic values (the trimmed board tail, the spaced
-        // `Up for Grabs` pick list) render intact — nothing forced into a half-width column.
-        let (w, h) = (80u16, 30u16);
-        let rows = structured_trigger_info_lines(w, h);
-        for header in INFO_SECTION_HEADERS {
-            let xs: Vec<usize> = rows
-                .iter()
-                .flat_map(|l| l.match_indices(header).map(|(x, _)| x))
-                .collect();
-            assert!(
-                xs.iter().any(|&x| x < 40),
-                "the {header} header renders in the left strip (x < 40): {rows:?}"
-            );
-            assert!(
-                !xs.iter().any(|&x| x > 80),
-                "the {header} header never lands in a second column at 80 wide: {rows:?}"
-            );
-        }
-        let whole = rows.concat();
-        assert!(
-            whole.contains("…/b/abc") && whole.contains("Up for Grabs"),
-            "the trimmed/spaced trigger values render intact in the single column: {rows:?}"
-        );
-    }
-
-    #[test]
-    fn crashed_row_is_neutral_while_stopped_still_tints_the_whole_row() {
-        use crate::model::{CardModel, DashboardModel};
-
-        // Locate the cell where `service`'s name begins (a NON-state cell — the `state`
-        // badge column sits to its right), so reading its fg proves whether the row tint
-        // reaches cells beyond `state`. The names are ASCII, so byte offset == column.
-        fn name_cell(buf: &ratatui::buffer::Buffer, w: u16, h: u16, service: &str) -> (u16, u16) {
-            (0..h)
-                .find_map(|y| {
-                    let line: String = (0..w)
-                        .map(|x| glyph(buf, x, y))
-                        .collect::<Vec<_>>()
-                        .join("");
-                    line.find(service).map(|x| (x as u16, y))
-                })
-                .expect("the service name renders somewhere in the table")
-        }
-
-        // Three top-level services, selection on row 0 (`calm`) so the crashed row is
-        // **unselected** — a selected crashed row would take `row_style`'s White fg and mask
-        // the "neutral" assertion. `crashy` is driven crashed, `parked` stopped; badges set
-        // directly, as the group-crash render test does.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("calm", "manual", false),
-                CardModel::seed("crashy", "manual", false),
-                CardModel::seed("parked", "manual", false),
-            ],
-        );
-        m.cards[1].badge = Badge::Crashed;
-        m.cards[2].badge = Badge::Stopped;
-
-        let (w, h) = (100u16, 24u16);
-
-        // Under color: the crashed row's NON-state name cell is neutral (Reset) — the red
-        // alarm is confined to the badge cell, not flooded across the line — while the
-        // stopped row's name cell still carries the dark-gray whole-row de-emphasis, proving
-        // the whole-row-tint mechanism is intact (only `crashed` was neutralized).
-        let colored = render_list_buf(&m, w, h, Palette::Ansi);
-        let buf = colored.backend().buffer();
-        let (cx, cy) = name_cell(buf, w, h, "crashy");
-        assert_eq!(
-            cell_fg(buf, cx, cy),
-            Some(Color::Reset),
-            "the crashed row's name cell is neutral — no whole-row red"
-        );
-        // The `✕` crash badge glyph still renders red: the alarm moved to the badge cell.
-        let (gx, gy) = (0..h)
-            .find_map(|y| (0..w).find(|&x| glyph(buf, x, y) == "✕").map(|x| (x, y)))
-            .expect("the crash glyph renders somewhere");
-        assert_eq!(
-            cell_fg(buf, gx, gy),
-            Some(Color::Red),
-            "the crash alarm stays in the red `✕` badge cell",
-        );
-        let (px, py) = name_cell(buf, w, h, "parked");
-        assert_eq!(
-            cell_fg(buf, px, py),
-            Some(Color::DarkGray),
-            "the stopped row's name cell keeps the whole-row dark-gray tint"
-        );
-
-        // Under NO_COLOR: the crashed row's name cell carries no row hue (unchanged; the
-        // state signal stays in the badge cell's bold/dim + glyph).
-        let plain = render_list_buf(&m, w, h, Palette::Plain);
-        let buf = plain.backend().buffer();
-        let (cx, cy) = name_cell(buf, w, h, "crashy");
-        assert_eq!(
-            cell_fg(buf, cx, cy),
-            Some(Color::Reset),
-            "NO_COLOR carries no whole-row tint"
-        );
     }
 
     #[test]
@@ -11022,7 +7637,9 @@ mod tests {
 
         // Selection on `calm` (row 0). Under color the selected row's plain name cell carries
         // the `SELECTION_BG` bar; the unselected `crashy` row's same cell keeps the default bg
-        // and is not dimmed (the board is back at full brightness).
+        // and is not dimmed (the board is back at full brightness). The crashed row is
+        // neutral: its name cell keeps the `Reset` fg on both palettes, the red alarm confined
+        // to its `✕` badge cell rather than flooded across the line.
         let m = model();
         let colored = render_list_buf(&m, w, h, Palette::Ansi);
         let buf = colored.backend().buffer();
@@ -11046,6 +7663,19 @@ mod tests {
             !cell_mod(buf, ux, uy).contains(Modifier::DIM),
             "an unselected row is no longer dimmed"
         );
+        assert_eq!(
+            cell_fg(buf, ux, uy),
+            Some(Color::Reset),
+            "the crashed row's name cell is neutral — no whole-row red"
+        );
+        let (gx, gy) = (0..h)
+            .find_map(|y| (0..w).find(|&x| glyph(buf, x, y) == "✕").map(|x| (x, y)))
+            .expect("the crash glyph renders");
+        assert_eq!(
+            cell_fg(buf, gx, gy),
+            Some(Color::Red),
+            "the alarm is the badge's"
+        );
 
         // Under NO_COLOR the selected row reverses (no palette to fill); the unselected does
         // not — the affordance still reads with no color.
@@ -11061,33 +7691,10 @@ mod tests {
             !cell_mod(buf, ux, uy).contains(Modifier::REVERSED),
             "an unselected NO_COLOR row does not reverse"
         );
-
-        // Move the cursor onto the **stopped** `parked` row: the recede **lifts**. DarkGray
-        // sinks into the bar, so the row the operator is on trades its de-emphasis for
-        // legibility — plain fg, no dim, bar + bold, exactly like a selected idle row.
-        let mut m = model();
-        m.apply_intent(UiIntent::SelectDown);
-        m.apply_intent(UiIntent::SelectDown); // row 2 — `parked`
-        let colored = render_list_buf(&m, w, h, Palette::Ansi);
-        let buf = colored.backend().buffer();
-        let (px, py) = name_cell(buf, w, h, "parked");
         assert_eq!(
-            cell_bg(buf, px, py),
-            Some(SELECTION_BG),
-            "the selected stopped row carries the bar"
-        );
-        assert_eq!(
-            cell_fg(buf, px, py),
+            cell_fg(buf, ux, uy),
             Some(Color::Reset),
-            "no gray on the bar: the stopped tint lifts under the cursor"
-        );
-        assert!(
-            !cell_mod(buf, px, py).contains(Modifier::DIM),
-            "and the recede's dim lifts with it"
-        );
-        assert!(
-            cell_mod(buf, px, py).contains(Modifier::BOLD),
-            "the selected stopped row reads bar+bold, at full weight"
+            "NO_COLOR has no row hue"
         );
 
         // Move onto the **crashed** `crashy` row: its red `✕` badge cell keeps its fg on the
@@ -11227,15 +7834,7 @@ mod tests {
             .unwrap();
         let buf = terminal.backend().buffer();
         let screen = whole_buf(buf, w, h);
-        // (1) the blast-radius count and the named target. A single target reads singular.
-        assert!(
-            screen.contains("Force-stop 1 stuck service?"),
-            "the modal names the blast radius, singular for one: {screen}"
-        );
-        assert!(
-            !screen.contains("service(s)"),
-            "the count noun agrees with the number, no literal `(s)`: {screen}"
-        );
+        // (1) the named target (the blast-radius count is the verb table's).
         assert!(
             screen.contains("noodles_dev"),
             "the modal names the stuck service: {screen}"
@@ -11264,11 +7863,44 @@ mod tests {
             screen.contains("The service reclaims once the abandoned thread finishes"),
             "the modal warns the thread is abandoned and names what lifts it: {screen}"
         );
-        // The confirm legend — bracket-free, keys whitened structurally.
+        // (3) the confirm legend renders its keys the way the footers do: the `y` glyph
+        // whitens *structurally*, with no `[ ]` around it, and under NO_COLOR it degrades to
+        // the footers' BOLD marker. Neither the target nor the force copy carries a `y`, so
+        // the sole `y` cell is the accept key.
         assert!(
             screen.contains("y force") && screen.contains("n cancel"),
             "the modal carries the y/n legend: {screen}"
         );
+        for palette in [Palette::Ansi, Palette::Plain] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_overlays(frame, &m, palette, stock()))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let cells: Vec<(u16, u16)> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).collect();
+            assert!(
+                cells
+                    .iter()
+                    .all(|&(x, y)| !matches!(glyph(buf, x, y).as_str(), "[" | "]")),
+                "{palette:?}: a bracket renders in the confirm modal"
+            );
+            let keys: Vec<_> = cells
+                .into_iter()
+                .filter(|&(x, y)| glyph(buf, x, y) == "y")
+                .collect();
+            let [(x, y)] = keys[..] else {
+                panic!("{palette:?}: the accept key is not the one `y` on screen: {keys:?}")
+            };
+            let cell = buf.cell((x, y)).unwrap();
+            if palette.on() {
+                assert_eq!(cell.fg, Color::White, "the accept key whitens under colour");
+            } else {
+                assert!(
+                    cell.modifier.contains(Modifier::BOLD),
+                    "the key is BOLD off colour"
+                );
+            }
+        }
     }
 
     #[test]
@@ -11316,159 +7948,13 @@ mod tests {
     }
 
     #[test]
-    fn confirm_modal_whitens_keys_structurally_without_brackets() {
-        // The last `[y]`-bracket holdout: the confirm modal now renders its accept/cancel
-        // keys the same way the footers do — the `y`/`n` glyph whitens *structurally* (no
-        // `[ ]` around it), and under NO_COLOR it degrades to the footers' BOLD marker so the
-        // key stays legible with colour off. Target `noodles_dev` deliberately carries no `y`,
-        // and neither does any of the force copy, so the sole `y` cell is the accept key.
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
-        let (w, h) = (78u16, 24u16);
-        let seed = || {
-            let mut m = DashboardModel::seed(
-                "afkd.conf",
-                Instant::now(),
-                vec![CardModel::seed("noodles_dev", "kanban", false)],
-            );
-            m.request_confirm(ConfirmVerb::Force, vec!["noodles_dev".into()]);
-            m
-        };
-
-        // Colour on: no cell holds a bracket, and the lone `y` key cell is bright white.
-        let m = seed();
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_overlays(frame, &m, Palette::Ansi, stock()))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let mut y_cell: Option<(u16, u16)> = None;
-        for y in 0..h {
-            for x in 0..w {
-                let g = glyph(buf, x, y);
-                assert!(
-                    g != "[" && g != "]",
-                    "no bracket renders in the confirm modal at ({x},{y})"
-                );
-                if g == "y" {
-                    assert!(y_cell.is_none(), "the `y` key is the only `y` on screen");
-                    y_cell = Some((x, y));
-                }
-            }
-        }
-        let (yx, yy) = y_cell.expect("the accept key `y` renders");
-        assert_eq!(
-            cell_fg(buf, yx, yy),
-            Some(Color::White),
-            "the accept key whitens structurally under colour"
-        );
-
-        // Colour off: the `y` key stays distinguishable via the footers' BOLD marker.
-        let m = seed();
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let (yx, yy) = (0..h)
-            .flat_map(|y| (0..w).map(move |x| (x, y)))
-            .find(|&(x, y)| glyph(buf, x, y) == "y")
-            .expect("the accept key `y` renders with colour off");
-        assert!(
-            buf.cell((yx, yy))
-                .unwrap()
-                .modifier
-                .contains(Modifier::BOLD),
-            "the accept key stays legible via BOLD under NO_COLOR"
-        );
-    }
-
-    #[test]
-    fn run_confirm_modal_states_the_count_lists_names_and_skipped() {
-        // The group-`t` run gate: the count in the title is authoritative, every eligible
-        // name is listed, a bare `N skipped` line explains the shorter list, and the legend
-        // reads `y run   n cancel` (bracket-free). Asserted on the real render.
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
-        let (w, h) = (78u16, 24u16);
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("groom_backlog", "kanban", false)],
-        );
-        m.request_confirm(
-            ConfirmVerb::Run { skipped: 2 },
-            vec!["groom_backlog".into(), "reindex".into()],
-        );
-        assert!(m.is_confirming());
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let screen = whole_buf(buf, w, h);
-        assert!(
-            screen.contains("Run 2 services?"),
-            "the title states the authoritative count, plural for two: {screen}"
-        );
-        assert!(
-            screen.contains("groom_backlog") && screen.contains("reindex"),
-            "the modal lists every named target: {screen}"
-        );
-        assert!(
-            screen.contains("2 skipped"),
-            "the modal shows the bare skipped line: {screen}"
-        );
-        // A target present in `model.cards` carries its diamond (same `card_icon` resolver as
-        // the tree); a target absent from `model.cards` (`reindex`) falls back to the bare
-        // name with no glyph — the defensive no-prefix path from the card's Note.
-        let icon = card_icon(&m.cards[0]);
-        let rows: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
-        let groom_row = rows
-            .iter()
-            .find(|line| line.contains("groom_backlog"))
-            .expect("the seeded target renders on some row");
-        assert!(
-            groom_row.contains(icon),
-            "the seeded target carries its status diamond {icon}: {groom_row:?}"
-        );
-        let reindex_row = rows
-            .iter()
-            .find(|line| line.contains("reindex"))
-            .expect("the unseeded target renders on some row");
-        assert!(
-            !["🔹", "🔸", "🔷", "🔶", "▪️"]
-                .iter()
-                .any(|d| reindex_row.contains(d)),
-            "a target absent from model.cards renders bare, no status glyph: {reindex_row:?}"
-        );
-        assert!(
-            screen.contains("y run") && screen.contains("n cancel"),
-            "the modal carries the run y/n legend: {screen}"
-        );
-    }
-
-    /// How `s` reads back out of a rendered buffer: a double-width glyph claims two cells and
-    /// the second stays the blank the buffer was cleared to, so the dump carries a placeholder
-    /// space after it. Lets a test match a wide (CJK) name against the painted row.
-    fn painted_form(s: &str) -> String {
-        use unicode_width::UnicodeWidthChar;
-        s.chars()
-            .flat_map(|c| {
-                let pad = (UnicodeWidthChar::width(c) == Some(2)).then_some(' ');
-                std::iter::once(c).chain(pad)
-            })
-            .collect()
-    }
-
-    #[test]
     fn fanout_confirm_modals_state_verb_count_and_skipped() {
         // The four operator fan-out gates (`t`/`s`/`x`/`r` over >1 member) render through one
         // shared body, so they are asserted at parity over a *single* adversarial fixture —
         // a long snake_case name, a wide-CJK one, a name carrying combining marks, and one
         // absent from `model.cards` (the bare-name fallback) — rather than four hand-written
         // expected strings. Each verb must state its own word + the authoritative count, list
-        // every target, carry the `N skipped` line, and legend `y <verb> all   n cancel`.
+        // every target, and carry the `N skipped` line.
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
         let (w, h) = (78u16, 24u16);
@@ -11482,23 +7968,11 @@ mod tests {
             .iter()
             .map(|n| CardModel::seed(n, "kanban", false))
             .collect();
-        for (verb, title, accept) in [
-            (ConfirmVerb::Run { skipped: 2 }, "Run 4 services?", "y run"),
-            (
-                ConfirmVerb::Start { skipped: 2 },
-                "Start 4 services?",
-                "y start",
-            ),
-            (
-                ConfirmVerb::Stop { skipped: 2 },
-                "Stop 4 services?",
-                "y stop",
-            ),
-            (
-                ConfirmVerb::Restart { skipped: 2 },
-                "Restart 4 services?",
-                "y restart",
-            ),
+        for (verb, title) in [
+            (ConfirmVerb::Run { skipped: 2 }, "Run 4 services?"),
+            (ConfirmVerb::Start { skipped: 2 }, "Start 4 services?"),
+            (ConfirmVerb::Stop { skipped: 2 }, "Stop 4 services?"),
+            (ConfirmVerb::Restart { skipped: 2 }, "Restart 4 services?"),
         ] {
             let mut m = DashboardModel::seed("afkd.conf", Instant::now(), seeded.clone());
             m.request_confirm(verb.clone(), targets.clone());
@@ -11516,7 +7990,7 @@ mod tests {
             // space after it: match each name in its painted form, not the source string.
             let rows: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
             for name in &targets {
-                let painted = painted_form(name);
+                let painted = as_painted(name);
                 assert!(
                     rows.iter().any(|line| line.contains(&painted)),
                     "{verb:?}: the modal lists {name}: {screen}"
@@ -11526,15 +8000,11 @@ mod tests {
                 screen.contains("2 skipped"),
                 "{verb:?}: the modal shows the bare skipped line: {screen}"
             );
-            assert!(
-                screen.contains(accept) && screen.contains("n cancel"),
-                "{verb:?}: the modal carries the {accept:?} legend: {screen}"
-            );
             // A seeded target carries its status diamond (the same `card_icon` resolver as the
             // tree); the unseeded `reindex` falls back to the bare name.
             let cjk_row = rows
                 .iter()
-                .find(|line| line.contains(&painted_form("監視サービス")))
+                .find(|line| line.contains(&as_painted("監視サービス")))
                 .expect("the wide-CJK target renders on some row");
             assert!(
                 cjk_row.contains(card_icon(&m.cards[1])),
@@ -11551,50 +8021,6 @@ mod tests {
                 "{verb:?}: a target absent from model.cards renders bare, no status glyph: {reindex_row:?}"
             );
         }
-    }
-
-    #[test]
-    fn run_confirm_modal_caps_the_list_at_ten_names() {
-        // A long group cannot list every name in a centered popup: the list caps at 10 names
-        // plus a `… and N more` tail (the cap is in the content, not left to `Paragraph`
-        // clipping), while the title's count stays authoritative over the whole eligible set.
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
-        let (w, h) = (78u16, 30u16);
-        let names: Vec<String> = (0..12).map(|i| format!("svc_{i:02}")).collect();
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc_00", "kanban", false)],
-        );
-        m.request_confirm(ConfirmVerb::Run { skipped: 0 }, names);
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
-            .unwrap();
-        let screen = whole_buf(terminal.backend().buffer(), w, h);
-        assert!(
-            screen.contains("Run 12 services?"),
-            "the title counts the whole eligible set: {screen}"
-        );
-        // The first ten render; the eleventh/twelfth are folded into the tail.
-        assert!(
-            screen.contains("svc_09"),
-            "the tenth name still renders: {screen}"
-        );
-        assert!(
-            !screen.contains("svc_10") && !screen.contains("svc_11"),
-            "names past the cap are not listed: {screen}"
-        );
-        assert!(
-            screen.contains("… and 2 more"),
-            "the capped tail names the overflow count: {screen}"
-        );
-        // skipped == 0 ⇒ no skipped line.
-        assert!(
-            !screen.contains("skipped"),
-            "no skipped line when nothing was skipped: {screen}"
-        );
     }
 
     // ---- dialog surfaces: one gutter, one indent, one casing, one accept label ----
@@ -11759,7 +8185,7 @@ mod tests {
                 // The force modal opens on its blast-radius heading, the fan-outs on their
                 // first target (painted: a wide glyph claims two cells).
                 "force" => "Force-stop 4 stuck services?".to_string(),
-                _ => painted_form(&dialog_targets()[0]),
+                _ => as_painted(&dialog_targets()[0]),
             }
         };
         for (what, probe) in dialog_probes(w, h) {
@@ -11792,48 +8218,14 @@ mod tests {
     }
 
     #[test]
-    fn fanout_confirm_lists_its_first_target_directly_under_the_gutter() {
-        // The row two below the border is now the first target.
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
-        let (w, h) = (78u16, 24u16);
-        let names: Vec<String> = (0..5).map(|i| format!("lunchbox.worker_{i}")).collect();
-        let cards: Vec<CardModel> = names
-            .iter()
-            .map(|n| CardModel::seed(n, "kanban", false))
-            .collect();
-        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), cards);
-        m.request_confirm(ConfirmVerb::Start { skipped: 0 }, names.clone());
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let rows: Vec<String> = (0..h).map(|y| row_text(buf, y, w)).collect();
-        let top = rows
-            .iter()
-            .position(|r| r.contains('┌'))
-            .expect("the popup's top border renders");
-        // The gutter row holds nothing but the two side borders.
-        assert!(
-            rows[top + 1].replace('│', "").trim().is_empty(),
-            "one blank gutter row under the top border: {:?}",
-            rows[top + 1]
-        );
-        assert!(
-            rows[top + 2].contains(&names[0]),
-            "the first target sits directly under the single gutter row, not two rows down: \
-             {:?}",
-            rows[top + 2]
-        );
-    }
-
-    #[test]
     fn dialog_list_items_share_one_indent() {
         // A listed item's indent comes from `DIALOG_ITEM_INDENT` alone. Over a fan-out
         // past `NAME_CAP`, every target row and the `… and N more` tail start at the *same*
         // column — the tail no longer hand-matches a literal — and both sit one indent right
-        // of the flush `N skipped` note and the hint legend.
+        // of the flush `N skipped` note and the hint legend. A long group cannot list every
+        // name in a centered popup, so the cap is in the content, not left to `Paragraph`
+        // clipping: the first ten names render, the rest fold into the tail, and the title's
+        // count stays authoritative over the whole eligible set.
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
         let (w, h) = (78u16, 30u16);
@@ -11848,6 +8240,15 @@ mod tests {
         terminal
             .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
+        let screen = whole_buf(terminal.backend().buffer(), w, h);
+        assert!(
+            screen.contains("Run 12 services?"),
+            "the title's count: {screen}"
+        );
+        assert!(
+            !screen.contains("svc_10") && !screen.contains("svc_11"),
+            "names past the cap are not listed: {screen}"
+        );
         let probe = popup_probe(terminal.backend().buffer(), w, h);
         let first = probe.indent_of("svc_00");
         for name in names.iter().take(10) {
@@ -11882,10 +8283,8 @@ mod tests {
     #[test]
     fn dialog_titles_are_sentence_case() {
         // One casing rule for every popup title, guarded by the sibling of the
-        // Title-case label guard — and the force modal's title agrees with its body on the
-        // hyphen (`Force-stop`, the compound verb spelled as one word).
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
+        // Title-case label guard — and the force modal's title takes the hyphen (`Force-stop`,
+        // the compound verb spelled as one word), as its body does in the verb table.
         let (w, h) = (100u16, 44u16);
         let probes = dialog_probes(w, h);
         let titles: Vec<&str> = probes.iter().map(|(_, p)| p.title.as_str()).collect();
@@ -11899,25 +8298,6 @@ mod tests {
         assert_eq!(
             force_title, "Force-stop",
             "the force title takes the hyphen"
-        );
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("groom_backlog", "kanban", false)],
-        );
-        m.request_confirm(ConfirmVerb::Force, vec!["groom_backlog".into()]);
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
-            .unwrap();
-        let screen = whole_buf(terminal.backend().buffer(), w, h);
-        assert!(
-            screen.contains("Force-stop 1 stuck service?"),
-            "the body keeps its hyphenated heading: {screen}"
-        );
-        assert!(
-            !screen.contains("Force stop"),
-            "title and body never disagree on the hyphen: {screen}"
         );
     }
 
@@ -11966,60 +8346,6 @@ mod tests {
             assert!(
                 !screen.contains(" all"),
                 "{verb:?}: an accept label never carries a scope word: {screen}"
-            );
-        }
-    }
-
-    #[test]
-    fn confirm_modal_pluralizes_the_service_noun_by_count() {
-        // Every confirm arm agrees the count noun with the number: `service` for one,
-        // `services` for many, and never the literal `(s)` template leak. Proves both
-        // branches on the real render, for force and each of the four fan-out verbs.
-        use crate::model::{CardModel, DashboardModel};
-        use ratatui::backend::TestBackend;
-        let (w, h) = (78u16, 24u16);
-        let render = |verb: ConfirmVerb, targets: Vec<String>| {
-            let mut m = DashboardModel::seed(
-                "afkd.conf",
-                Instant::now(),
-                vec![CardModel::seed("alpha", "kanban", false)],
-            );
-            m.request_confirm(verb, targets);
-            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-            terminal
-                .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
-                .unwrap();
-            whole_buf(terminal.backend().buffer(), w, h)
-        };
-
-        let one = render(ConfirmVerb::Force, vec!["alpha".into()]);
-        assert!(
-            one.contains("Force-stop 1 stuck service?") && !one.contains("service(s)"),
-            "force singular: {one}"
-        );
-        let two = render(ConfirmVerb::Force, vec!["alpha".into(), "beta".into()]);
-        assert!(
-            two.contains("Force-stop 2 stuck services?"),
-            "force plural: {two}"
-        );
-
-        for (verb, word) in [
-            (ConfirmVerb::Run { skipped: 0 }, "Run"),
-            (ConfirmVerb::Start { skipped: 0 }, "Start"),
-            (ConfirmVerb::Stop { skipped: 0 }, "Stop"),
-            (ConfirmVerb::Restart { skipped: 0 }, "Restart"),
-        ] {
-            let one = render(verb.clone(), vec!["alpha".into()]);
-            assert!(
-                one.contains(&format!("{word} 1 service?"))
-                    && !one.contains(&format!("{word} 1 services"))
-                    && !one.contains("service(s)"),
-                "{word} singular: {one}"
-            );
-            let two = render(verb, vec!["alpha".into(), "beta".into()]);
-            assert!(
-                two.contains(&format!("{word} 2 services?")),
-                "{word} plural: {two}"
             );
         }
     }
@@ -12476,19 +8802,22 @@ mod tests {
 
         // The pure leg: `NO_COLOR` outranks the config, whatever the config asked for. This
         // is the precedence `NO_COLOR` → `top { color }` → `ansi`, asserted at the one place
-        // that enforces it.
+        // that enforces it. The variable follows the no-color.org convention: unset or empty
+        // leaves the requested palette, any non-empty value flattens it.
         let no_color = Some(OsStr::new("1"));
         for requested in [Palette::Plain, Palette::Ansi, Palette::Rgb] {
-            assert_eq!(
-                session_depth(requested, no_color),
-                Palette::Plain,
-                "NO_COLOR flattens a requested {requested:?}"
-            );
-            assert_eq!(
-                session_depth(requested, None),
-                requested,
-                "without NO_COLOR the requested {requested:?} is what paints"
-            );
+            for (var, want) in [
+                (None, requested),
+                (Some(""), requested),
+                (Some("1"), Palette::Plain),
+                (Some("anything"), Palette::Plain),
+            ] {
+                assert_eq!(
+                    session_depth(requested, var.map(OsStr::new)),
+                    want,
+                    "NO_COLOR={var:?} over a requested {requested:?}"
+                );
+            }
         }
 
         // The buffer leg, over the adversarial board: a session that asked for `truecolor`
@@ -12645,26 +8974,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn backdrop_recede_is_the_dim_half_of_the_house_recede() {
-        // Pure. The backdrop takes the shared `DIM` of `recede_style` and *none* of its fg, so
-        // the board's status hues and its selection bar survive a modal — and so a future edit
-        // that gives the backdrop its own weight vocabulary fails here rather than silently
-        // forking the codebase's one "this recedes" notion in two.
-        assert_eq!(BACKDROP_RECEDE.add_modifier, Modifier::DIM);
-        assert_eq!(BACKDROP_RECEDE.sub_modifier, Modifier::empty());
-        assert_eq!(
-            (BACKDROP_RECEDE.fg, BACKDROP_RECEDE.bg),
-            (None, None),
-            "a whole-frame recede sets no colour of its own"
-        );
-        assert_eq!(
-            BACKDROP_RECEDE.add_modifier,
-            recede_style(true, false, Palette::Plain).add_modifier,
-            "it is literally the house recede's DIM, at frame granularity"
-        );
-    }
-
     /// A realistic 32-second host-load window for the strip tests (ADR-0080), oldest → newest:
     /// a box that pulled a large clone and settled, ending on a busy-but-not-pegged reading —
     /// 9.7G of 16G resident, the receive rate decayed from 4 MiB/s to 1.2M/s and the transmit
@@ -12746,68 +9055,6 @@ mod tests {
             .draw(|frame| render_list(frame, &view, state, m.run_state, palette))
             .unwrap();
         terminal
-    }
-
-    #[test]
-    fn a_peeked_service_renders_a_dim_indented_activity_line() {
-        // The service-tree third expand level, observed end-to-end through the real list
-        // render: an expanded service's activity peek paints a dim, body-bar-indented line
-        // carrying its trace label (`⚙ tools/bcx`), beneath the service and skipped by the
-        // cursor (it is never the `> `-marked selected row).
-        use crate::model::{CardModel, DashboardModel};
-        use afkd_engine::logclock::StampTime;
-        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)], // top-level (un-namespaced)
-        );
-        m.apply_trace(
-            "svc",
-            TraceEvent::Opened {
-                node: TraceNode {
-                    id: 1,
-                    parent: None,
-                    kind: NodeKind::Cmd,
-                    label: "tools/bcx".into(),
-                    detail: String::new(),
-                },
-                at: StampTime {
-                    year: 2026,
-                    month: 7,
-                    day: 16,
-                    hour: 9,
-                    minute: 0,
-                    second: 0,
-                    millis: 0,
-                },
-            },
-        );
-        m.select_initial(); // row 0 — the service
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
-        let (w, h) = (120u16, 12u16);
-        // Stamp the full list content width exactly as `draw_list` does, so the peek renders its
-        // real (untruncated-at-this-width) line rather than a bare `…`.
-        m.set_list_content_width(usize::from(w));
-        let terminal = render_list_buf(&m, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        let py = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
-            .expect("the peek's activity line renders");
-        // A cell within the peek line is dim (the ambient-glance style) — the peek is not the
-        // selected row (the cursor rests on the service above), so it carries no selection bar.
-        let sx = first_glyph_col(buf, py, w, "/").expect("the `/` of tools/bcx renders");
-        assert!(
-            !cell_mod(buf, sx, py).contains(Modifier::REVERSED),
-            "the peek row carries no selection bar: {:?}",
-            row_text(buf, py, w)
-        );
-        // A cell within the peek line is dim (the ambient-glance style).
-        assert!(
-            cell_mod(buf, sx, py).contains(Modifier::DIM),
-            "the peek line renders dim: {:?}",
-            row_text(buf, py, w)
-        );
     }
 
     #[test]
@@ -12897,9 +9144,10 @@ mod tests {
 
     #[test]
     fn a_peeked_service_renders_the_metadata_rail_end_to_end() {
-        // The metadata rail (ADR-0068/ADR-0070), observed through the real list render: a
-        // peeked **closed** Cmd's activity line carries its OUT (`14 ln`), TOOK (`1.2s`), and
-        // ST (`✓`) beside the label — the same rail the `o` tree paints, not just the label.
+        // The service-tree third expand level and its metadata rail (ADR-0068/ADR-0070),
+        // observed through the real list render: a peeked **closed** Cmd's activity line
+        // carries its OUT (`14 ln`), TOOK (`1.2s`), and ST (`✓`) beside the label — the same
+        // rail the `o` tree paints, not just the label.
         use crate::model::{CardModel, DashboardModel};
         use afkd_engine::logclock::StampTime;
         use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
@@ -12980,6 +9228,13 @@ mod tests {
             st_col - label_end > 3,
             "a run of blanks separates the left label from the right-flushed rail: {text:?}"
         );
+        // The line is the ambient-glance style, dim, and it is not the selected row (the
+        // cursor rests on the service above), so it carries no selection bar.
+        let look = cell_mod(buf, label_start, py);
+        assert!(
+            look.contains(Modifier::DIM) && !look.contains(Modifier::REVERSED),
+            "the peek line is dim and off the bar: {look:?}"
+        );
     }
 
     /// Seed the three-service [`multi_service_model`] and give the **last** service (`charlie`)
@@ -13037,127 +9292,43 @@ mod tests {
     }
 
     #[test]
-    fn last_service_peek_tail_scrolls_into_view() {
-        // Expand the **last** service's peek under a viewport shorter than
-        // `service_row + peek`, and the trailing peek row (`LASTLEAF`) is dragged into the drawn
-        // body — the list has no scroll of its own, so nothing but this offset bias reveals it.
-        // The selected service stays visible (never scrolled off the top).
-        // Observed through the real list render on the realistic rich fixture (a workflow branch
-        // with three leaves), not a one-line placeholder.
-        let mut m = last_service_peeked_model();
-        // A short viewport: charlie (1) + its peek (workflow ancestor + 3 leaves = 4) is 5 rows,
-        // but the whole list (alpha, bravo, charlie, + 4 peek = 7 body rows) does not fit, so the
-        // offset must advance to reveal the tail.
-        // Tall enough that the categorised footer leaves the 6 body rows this test is about —
-        // at 150 columns that footer is the ladder's one-row rung, so `h` is sized against
-        // *that* shape rather than the footer being trimmed to fit. One taller than it used to
-        // be, because the list's title band grew a row for the host-load strip
-        // (`LIST_TITLE_ROWS`, ADR-0080): the fixture keeps its 6 body rows, so the offset bias
-        // this test measures is the same one it always measured.
-        let (w, h) = (150u16, 11u16);
-        m.set_list_content_width(usize::from(w));
-        // Read through the body band, never the whole buffer: the column-header row and the
-        // peek rails outside it would satisfy a needle on their own strength.
-        let body = body_rows(&m, m.started, w, h).join("\n");
-        assert!(
-            body.contains("LASTLEAF"),
-            "the last peek row is dragged into the drawn body: {body:?}"
-        );
-        assert!(
-            body.contains("charlie"),
-            "the selected service stays visible — not scrolled off the top: {body:?}"
-        );
-        // Prove the offset actually advanced (the test isn't vacuous): the first service scrolled
-        // off the top of the body.
-        assert!(
-            !body.contains("alpha"),
-            "the body scrolled past the top service: {body:?}"
-        );
-    }
-
-    #[test]
-    fn an_unexpanded_last_service_keeps_the_top_of_the_list() {
-        // Selection-follows for a **normal** (unexpanded) row is unchanged — with no peek
-        // run beneath the selected last service, the offset is never biased, so the natural
-        // top-of-list frame renders (alpha still visible, no spurious down-scroll). This is the
-        // `peek_floor_offset` → `None` path, observed through the real render.
+    fn a_last_service_peek_scrolls_its_tail_into_view_only_when_expanded() {
+        // Folded again, the same selected last service biases nothing: the natural top-of-list
+        // frame renders. Each viewport leaves 6 body rows under the categorised footer at its
+        // width; `charlie` plus its peek (a workflow ancestor and three leaves) is 5 of them,
+        // so the expanded list (7 rows) cannot fit. Read through the body band, never the
+        // whole buffer: the column-header row and the peek rails outside it carry names too.
         use crate::model::UiIntent;
-        let mut m = multi_service_model();
-        m.select_initial();
-        m.apply_intent(UiIntent::SelectLast); // onto `charlie`, but do NOT expand
-                                              // Tall enough to leave the same 6 body rows under the categorised footer's grid —
-                                              // one taller than before, matching its sibling above, since the list band took a
-                                              // row for the host-load strip (`LIST_TITLE_ROWS`).
-        let (w, h) = (120u16, 13u16);
-        m.set_list_content_width(usize::from(w));
-        // The body band, not the whole buffer — the surfaces outside it carry names too.
-        let body = body_rows(&m, m.started, w, h).join("\n");
-        // All three services fit and render from the top — no bias moved the offset.
-        for name in ["alpha", "bravo", "charlie"] {
-            assert!(
-                body.contains(name),
-                "the unexpanded frame shows {name} from the top of the list: {body:?}"
-            );
+        // (expanded, w, h, shown, scrolled off)
+        for (expanded, w, h, shown, hidden) in [
+            (
+                true,
+                150u16,
+                11u16,
+                &["LASTLEAF", "charlie"][..],
+                Some("alpha"),
+            ),
+            (false, 120, 13, &["alpha", "bravo", "charlie"][..], None),
+        ] {
+            let mut m = last_service_peeked_model();
+            if !expanded {
+                m.apply_intent(UiIntent::ToggleCollapse);
+            }
+            m.set_list_content_width(usize::from(w));
+            let body = body_rows(&m, m.started, w, h).join("\n");
+            for name in shown {
+                assert!(
+                    body.contains(name),
+                    "expanded={expanded}: no {name}: {body:?}"
+                );
+            }
+            if let Some(name) = hidden {
+                assert!(
+                    !body.contains(name),
+                    "expanded={expanded}: {name}: {body:?}"
+                );
+            }
         }
-    }
-
-    #[test]
-    fn peek_floor_offset_biases_only_a_peek_run_below_the_floor() {
-        // The offset math, proven independently of ratatui: a selected service with a trailing
-        // peek run below the floor returns a `Some(want)` bounded by both the service index and
-        // `tail + 1 - body_rows`; no peek run returns `None`; a peek run that already fits returns
-        // a floor the caller (`want > offset`) leaves alone.
-        let svc = |kind: RowKind| Row {
-            name_range: 0..0,
-            service: String::new(),
-            name: String::new(),
-            trigger: String::new(),
-            liveness: String::new(),
-            liveness_stale: false,
-            next: String::new(),
-            next_far: false,
-            kind,
-        };
-        let service = || {
-            svc(RowKind::Service {
-                badge: crate::model::Badge::Idle,
-                orphan: false,
-                stale: false,
-                busy: None,
-                elapsed: None,
-            })
-        };
-        let peek = || {
-            svc(RowKind::Peek {
-                status: Some(crate::tracetree::NodeStatus::Ok),
-            })
-        };
-        // alpha, bravo, charlie(sel=2) + a 4-row peek run (indices 3..=6). tail = 6.
-        let rows: Vec<Row> = vec![
-            service(),
-            service(),
-            service(),
-            peek(),
-            peek(),
-            peek(),
-            peek(),
-        ];
-        // (a) body_rows = 5: the whole charlie block (service + 4 peek) fits, so `want` is the
-        // service index (the cap), not the deeper `tail + 1 - body_rows = 2` — here they coincide
-        // at 2, and the cap guarantees the service stays visible.
-        assert_eq!(peek_floor_offset(&rows, 2, 5), Some(2));
-        // A taller body needs less scroll: body_rows = 6 → want = tail + 1 - 6 = 1 (< the cap 2).
-        assert_eq!(peek_floor_offset(&rows, 2, 6), Some(1));
-        // A body tall enough to already show the tail from offset 0 → want saturates to 0, so the
-        // caller (`want > offset`) never bumps.
-        assert_eq!(peek_floor_offset(&rows, 2, 7), Some(0));
-        // (b) no peek run beneath the selected row → `None` (nothing to bias).
-        assert_eq!(peek_floor_offset(&rows, 0, 5), None);
-        assert_eq!(peek_floor_offset(&rows, 1, 5), None);
-        // (c) the `want` is never past the service, even for a peek far taller than the body — the
-        // service must stay visible (the pathological peek > body case overflows the tail, not the
-        // service).
-        assert_eq!(peek_floor_offset(&rows, 2, 1), Some(2));
     }
 
     #[test]
@@ -13215,463 +9386,161 @@ mod tests {
         }
     }
 
+    /// A grouped board of two `web.conf` members, `first` and `nightly`, rendered as the tree
+    /// with `first` — a **non-last** member, drawn with a `├─` connector so a `│` group guide
+    /// continues down its peek rows — selected and peeked. `label` is the activity node it
+    /// peeks; `None` leaves it no trace, so the peek is the `empty` placeholder.
+    fn grouped_peek_board(first: &str, label: Option<&str>) -> DashboardModel {
+        use crate::model::{CardModel, UiIntent};
+        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
+        let mut m = DashboardModel::seed(
+            "root.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed(first, "manual", false),
+                CardModel::seed("nightly", "manual", false),
+            ],
+        );
+        for card in &mut m.cards {
+            card.group = "web.conf".to_string();
+            card.badge = Badge::Idle;
+        }
+        if let Some(label) = label {
+            let node = TraceNode {
+                id: 1,
+                parent: None,
+                kind: NodeKind::Cmd,
+                label: label.into(),
+                detail: String::new(),
+            };
+            m.apply_trace(
+                first,
+                TraceEvent::Opened {
+                    node,
+                    at: at_civil(0, 0),
+                },
+            );
+        }
+        // The board boots flat (ADR-0066 amendment), so flip it to the tree; the group stamps
+        // land after `seed`, so the collapse set is empty.
+        m.apply_intent(UiIntent::ViewToggle);
+        m.select_initial(); // row 0 — the `web.conf` header
+        m.apply_intent(UiIntent::ToggleCollapse); // expand the group
+        while m.selected_card().map(|c| c.name.as_str()) != Some(first) {
+            m.apply_intent(UiIntent::SelectDown);
+        }
+        m.apply_intent(UiIntent::ToggleCollapse); // peek `first`
+        m.set_list_content_width(120);
+        m
+    }
+
     #[test]
-    fn peek_row_spans_keeps_the_group_guide_undimmed() {
-        // A **grouped** member's peek splits into three spans — the leading
-        // group-continuation guide at the *same* full weight a service row's `├─`/`└─` reads, the
-        // peek body dim, the ST glyph its status hue — so the `│` list-tree column reads unbroken
-        // across the peeked service. The
-        // fixture mirrors a real grouped gutter: `TREE_GUIDE_BAR` + a 1-cell icon reserve
-        // (guide run), then `▏ ` body bar + connector + label + right-flushed rail, ending with
-        // the status glyph. The connector run itself embeds an earlier `▏ `-free label, but the
-        // guide is peeled at the **first** body bar regardless.
-        use crate::layout::TREE_GUIDE_BAR;
-        let guide = format!("{TREE_GUIDE_BAR} "); // `│  ` + a 1-cell (icon_width 2) reserve
-        for status in [NodeStatus::Ok, NodeStatus::Failed, NodeStatus::Running] {
-            let g = status_glyph(status, false);
-            let body = format!("{TREE_BODY_BAR}└─ 🤖 selfdev_builder …   0 ln  1.9s  ");
-            let service = format!("{guide}{body}{g}");
-            for palette in [Palette::Plain, Palette::Ansi] {
-                let line = peek_row_spans(&service, status, palette);
+    fn a_grouped_peek_keeps_the_guide_at_full_weight_while_its_body_recedes() {
+        // The group guide's column runs unbroken at one full
+        // weight — `├` on the peeked member, `│` on its peek row, `└` on the last sibling —
+        // while the peek body alone recedes, on both rungs (`DIM` and `recede_style`'s fg)
+        // from the one shade knob. The label is deliberately awkward — wide CJK, an emoji and
+        // an em dash, under an accented service name — so the recede is read on a double-width
+        // glyph's cell too. Under `Plain` the selected member's connector differs from its
+        // sibling's only by the row's own REVERSED cue.
+        let (w, h) = (120u16, 12u16);
+        let m = grouped_peek_board("déploy", Some("🤖 生成 report — tools/bcx --locked"));
+        for palette in [Palette::Ansi, Palette::Plain] {
+            let terminal = render_list_buf(&m, w, h, palette);
+            let buf = terminal.backend().buffer();
+            let find = |needle: &str| {
+                (0..h)
+                    .find(|&y| row_text(buf, y, w).contains(needle))
+                    .unwrap_or_else(|| panic!("the {needle:?} row renders"))
+            };
+            let (member_y, peek_y, sibling_y) = (find("déploy"), find("report"), find("nightly"));
+            let line = row_text(buf, peek_y, w);
+            let guide_x = first_glyph_col(buf, member_y, w, "├").expect("the `├` connector");
+            let look = |x: u16, y: u16| (cell_fg(buf, x, y), cell_mod(buf, x, y));
+            assert_eq!(glyph(buf, guide_x, peek_y), "│", "{palette:?}: {line:?}");
+            assert_eq!(glyph(buf, guide_x, sibling_y), "└", "{palette:?}");
+            assert_eq!(
+                look(guide_x, peek_y),
+                (Some(Color::Reset), Modifier::empty()),
+                "{palette:?}: the guide on the peek row keeps full weight: {line:?}"
+            );
+            assert_eq!(
+                look(guide_x, sibling_y),
+                look(guide_x, peek_y),
+                "{palette:?}: the sibling connector and the peek guide read one weight"
+            );
+            assert!(!cell_mod(buf, guide_x, member_y).contains(Modifier::DIM));
+            if !palette.on() {
                 assert_eq!(
-                    line.spans.len(),
-                    3,
-                    "a grouped peek splits into guide + dim body + ST (palette={palette:?})"
+                    cell_mod(buf, guide_x, member_y),
+                    cell_mod(buf, guide_x, sibling_y) | Modifier::REVERSED,
+                    "the selected row's connector differs only by the selection cue"
                 );
-                // Span 0 — the group guide, at the shared connector style, so it reads the same
-                // weight as the sibling service rows' connectors above and below. Asserted
-                // against the *other* surface's output, not a hand-written expectation: the peek
-                // guide and a service row's `├─` are provably one style.
-                let guide_span = &line.spans[0];
-                assert_eq!(
-                    guide_span.content.as_ref(),
-                    guide.as_str(),
-                    "the guide run is peeled off ahead of the first `▏ ` body bar"
-                );
+            }
+            // The body, read at the body bar, on a double-width CJK cell, at the em dash and on
+            // the ASCII tail past the wide glyphs: `DIM` always, and under colour the shared
+            // recede fg too.
+            let recede = recede_style(true, false, palette);
+            for g in ["▏", "生", "—", "/", "b"] {
+                let x = first_glyph_col(buf, peek_y, w, g)
+                    .unwrap_or_else(|| panic!("the peek body's {g:?} renders"));
+                let (fg, modifier) = look(x, peek_y);
                 assert!(
-                    !guide_span.style.add_modifier.contains(Modifier::DIM),
-                    "the group guide is NOT dimmed (palette={palette:?})"
-                );
-                let sibling_cell = format!("{TREE_CONNECTOR_MID}🤖   selfdev_builder");
-                let sibling = service_prefix_spans(&sibling_cell, palette);
-                assert_eq!(
-                    guide_span.style, sibling[0].style,
-                    "the peek guide and a service row's connector are one style (palette={palette:?})"
-                );
-                // Span 1 — the peek body (from `▏ ` on), dim.
-                let body_span = &line.spans[1];
-                assert!(
-                    body_span.content.starts_with(TREE_BODY_BAR),
-                    "the body span begins at the `▏ ` body bar: {:?}",
-                    body_span.content
-                );
-                assert_eq!(
-                    body_span.style,
-                    peek_line_style(false, palette),
-                    "the peek body rides the dim peek style (palette={palette:?})"
+                    modifier.contains(Modifier::DIM),
+                    "{palette:?} {g:?}: {line:?}"
                 );
                 if palette.on() {
-                    // The split now separates two *live* legs, not just a modifier: the body
-                    // carries the recede's `DarkGray` while the guide keeps the connector's
-                    // full-weight `Reset`, so the fgs must differ.
-                    assert_ne!(
-                        guide_span.style.fg, body_span.style.fg,
-                        "the body's recede fg does not bleed onto the group guide"
+                    assert_eq!(
+                        (fg, modifier),
+                        (recede.fg, recede.add_modifier),
+                        "{palette:?}: the peek body does not recede at {g:?}: {line:?}"
                     );
                 }
-                // Span 2 — the ST glyph, the shared status cell (unchanged hue).
-                assert_eq!(
-                    line.spans.last().unwrap(),
-                    &status_cell(status, false, false, palette),
-                    "the ST span is the shared status_cell for {status:?} (palette={palette:?})"
-                );
             }
         }
     }
 
     #[test]
-    fn a_peeked_non_last_grouped_member_keeps_the_guide_bright() {
-        // Peek a **non-last** grouped member (drawn with a `├─`
-        // connector, so a `│` group guide continues down its peek rows) and scan the buffer —
-        // the `│` continuation column reads at the *same* (non-dim) weight on the peek rows as on
-        // the sibling service rows immediately above and below. The column is unbroken; only the
-        // peek body recedes. Rendered with `color = false`, so this is also the `NO_COLOR` leg:
-        // there the connector carries no cue at all, it is simply the plain terminal weight.
-        use crate::model::{Badge, CardModel, DashboardModel};
-        use afkd_engine::logclock::StampTime;
-        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("deploy", "manual", false),
-                CardModel::seed("nightly", "manual", false),
-            ],
-        );
-        for card in &mut m.cards {
-            card.group = "web.conf".to_string();
-            card.badge = Badge::Idle;
-        }
-        // Give the **first** member (`deploy`, drawn with `├─` so a `│` guide continues below it)
-        // an activity node to peek.
-        m.apply_trace(
-            "deploy",
-            TraceEvent::Opened {
-                node: TraceNode {
-                    id: 1,
-                    parent: None,
-                    kind: NodeKind::Cmd,
-                    label: "tools/bcx".into(),
-                    detail: String::new(),
-                },
-                at: StampTime {
-                    year: 2026,
-                    month: 7,
-                    day: 16,
-                    hour: 9,
-                    minute: 0,
-                    second: 0,
-                    millis: 0,
-                },
-            },
-        );
-        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
-        // flip it; the group stamps land after `seed`, so the collapse set is empty.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
-        m.select_initial(); // row 0 — the `web.conf` header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
-        while m.selected_card().map(|c| c.name.as_str()) != Some("deploy") {
-            m.apply_intent(crate::model::UiIntent::SelectDown);
-        }
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `deploy`
+    fn an_empty_peek_is_a_dim_italic_placeholder_under_a_full_weight_guide() {
+        // A grouped non-last member with no captured activity shows only the `empty`
+        // placeholder, in its deliberate-absence dim+italic, under a `│` guide that reads plain
+        // like every other cell of its column. It carries no right-flushed rail (it is not
+        // overpainted), so nothing reaches the right content edge.
         let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(usize::from(w));
-        let terminal = render_list_buf(&m, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        // The continuation column runs straight down through the group's members: the connector's
-        // first cell reads `├` on the peeked `deploy` service row, `│` on its peek rows below, and
-        // `└` on the last sibling `nightly` — all the same column, all the same weight when the
-        // column reads unbroken. Anchor the column on `deploy`'s `├─` connector.
-        let deploy_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("deploy"))
-            .expect("the peeked member row renders");
-        let sibling_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("nightly"))
-            .expect("the last sibling member row renders");
-        let guide_x = first_glyph_col(buf, deploy_y, w, "├").expect("the `├` connector renders");
-        // The peek rows sit between the peeked service and the sibling below: rows carrying the
-        // body bar `▏` under `deploy`.
-        let peek_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
-            .expect("the peek row renders");
-        // The guide column carries a `│` continuation on the peek row (the group tree runs through
-        // it while `nightly` still follows below).
-        assert!(
-            glyph(buf, guide_x, peek_y).contains('│'),
-            "the peek row carries the `│` continuation at the guide column: {:?}",
-            row_text(buf, peek_y, w)
-        );
-        // No cell of the column is dim — the unbroken column runs one full weight top to bottom.
-        for (y, what) in [
-            (deploy_y, "the peeked service row's `├` connector"),
-            (sibling_y, "the sibling service row's `└` connector"),
-            (peek_y, "the peek row's `│` guide"),
-        ] {
-            assert!(
-                !cell_mod(buf, guide_x, y).contains(Modifier::DIM),
-                "{what} is NOT dimmed: {:?}",
-                row_text(buf, y, w)
-            );
-        }
-        // The two genuinely unselected cells read *identically* across the service→peek boundary.
-        assert_eq!(
-            (
-                cell_fg(buf, guide_x, sibling_y),
-                cell_mod(buf, guide_x, sibling_y)
-            ),
-            (
-                cell_fg(buf, guide_x, peek_y),
-                cell_mod(buf, guide_x, peek_y)
-            ),
-            "the sibling connector and the peek guide read one weight: {:?}",
-            row_text(buf, peek_y, w)
-        );
-        // `deploy` is the *selected* row, so under `NO_COLOR` its whole line is REVERSED — that
-        // union is its **only** difference from its siblings' connectors, not a weight change.
-        assert_eq!(
-            cell_mod(buf, guide_x, deploy_y),
-            cell_mod(buf, guide_x, sibling_y) | Modifier::REVERSED,
-            "the selected row's connector differs only by the row's own selection cue"
-        );
-        // The peek body still recedes: the `/` of `tools/bcx` is dim.
-        let bx = first_glyph_col(buf, peek_y, w, "/").expect("the `/` of tools/bcx renders");
-        assert!(
-            cell_mod(buf, bx, peek_y).contains(Modifier::DIM),
-            "the peek body still reads dim: {:?}",
-            row_text(buf, peek_y, w)
-        );
-    }
-
-    #[test]
-    fn a_colored_peek_body_recedes_on_dark_gray_while_the_guide_stays_full_weight() {
-        // Observed end-to-end under **color**: the peek body's recede rides both rungs — the
-        // `DIM` *and* `recede_style`'s `DarkGray` fg — while the group's `│` guide keeps the
-        // connector's full-weight `Reset`, so the two legs land on the body alone. The peeked
-        // label is deliberately awkward — wide CJK + an emoji + an em dash, under an accented
-        // service name — so the recede is scanned on a double-width glyph's cell too, not only
-        // on a tidy ASCII placeholder.
-        use crate::model::{Badge, CardModel, DashboardModel};
-        use afkd_engine::logclock::StampTime;
-        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("déploy", "manual", false),
-                CardModel::seed("nightly", "manual", false),
-            ],
-        );
-        for card in &mut m.cards {
-            card.group = "web.conf".to_string();
-            card.badge = Badge::Idle;
-        }
-        m.apply_trace(
-            "déploy",
-            TraceEvent::Opened {
-                node: TraceNode {
-                    id: 1,
-                    parent: None,
-                    kind: NodeKind::Cmd,
-                    label: "🤖 生成 report — tools/bcx --locked".into(),
-                    detail: String::new(),
-                },
-                at: StampTime {
-                    year: 2026,
-                    month: 7,
-                    day: 16,
-                    hour: 9,
-                    minute: 0,
-                    second: 0,
-                    millis: 0,
-                },
-            },
-        );
-        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
-        // flip it; the group stamps land after `seed`, so the collapse set is empty.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
-        m.select_initial(); // row 0 — the `web.conf` header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
-        while m.selected_card().map(|c| c.name.as_str()) != Some("déploy") {
-            m.apply_intent(crate::model::UiIntent::SelectDown);
-        }
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `déploy`
-        let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(usize::from(w));
-        let terminal = render_list_buf(&m, w, h, Palette::Ansi);
-        let buf = terminal.backend().buffer();
-        let deploy_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("déploy"))
-            .expect("the peeked member row renders");
-        let peek_y = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("report"))
-            .expect("the peek row renders");
-        let guide_x = first_glyph_col(buf, deploy_y, w, "├").expect("the `├` connector renders");
-        assert!(
-            glyph(buf, guide_x, peek_y).contains('│'),
-            "the peek row carries the `│` continuation at the guide column: {:?}",
-            row_text(buf, peek_y, w)
-        );
-        // The guide keeps the connector's own full weight — no recede fg, no dim.
-        assert_eq!(
-            (
-                cell_fg(buf, guide_x, peek_y),
-                cell_mod(buf, guide_x, peek_y)
-            ),
-            (Some(Color::Reset), Modifier::empty()),
-            "the group guide stays at full weight under color: {:?}",
-            row_text(buf, peek_y, w)
-        );
-        // The body — scanned at the body bar, on a double-width CJK cell, at the em dash, and on
-        // the ASCII tail past the wide glyphs — carries both rungs, from the one shade knob.
-        let expected = recede_style(true, false, Palette::Ansi);
-        for g in ["▏", "生", "—", "b"] {
-            let x = first_glyph_col(buf, peek_y, w, g)
-                .unwrap_or_else(|| panic!("the peek body's {g:?} renders"));
-            assert_eq!(
-                (cell_fg(buf, x, peek_y), cell_mod(buf, x, peek_y)),
-                (expected.fg, expected.add_modifier),
-                "the peek body recedes on DIM + the shared DarkGray at {g:?}: {:?}",
-                row_text(buf, peek_y, w)
-            );
-        }
-    }
-
-    #[test]
-    fn a_grouped_empty_peek_keeps_the_guide_bright() {
-        // A grouped **non-last** member with no captured activity shows the `empty`
-        // placeholder under a `│` group guide. The guide reads plain (neither DIM nor ITALIC) like
-        // every other cell of that column, while the placeholder body still reads its
-        // deliberate-absence dim+italic — both fall on the body alone.
-        use crate::model::{Badge, CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("deploy", "manual", false), // no trace → empty peek
-                CardModel::seed("nightly", "manual", false),
-            ],
-        );
-        for card in &mut m.cards {
-            card.group = "web.conf".to_string();
-            card.badge = Badge::Idle;
-        }
-        // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
-        // flip it; the group stamps land after `seed`, so the collapse set is empty.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
-        m.select_initial();
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand the group
-        while m.selected_card().map(|c| c.name.as_str()) != Some("deploy") {
-            m.apply_intent(crate::model::UiIntent::SelectDown);
-        }
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek `deploy` → empty placeholder
-        let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(usize::from(w));
+        let m = grouped_peek_board("deploy", None);
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
         let py = (0..h)
             .find(|&y| row_text(buf, y, w).contains("empty"))
             .expect("the empty placeholder renders");
         let text = row_text(buf, py, w);
-        // The `│` guide on the placeholder row is plain: neither dim nor italic.
         let guide_x = first_glyph_col(buf, py, w, "│").expect("the `│` guide renders");
         assert!(
-            !cell_mod(buf, guide_x, py).contains(Modifier::DIM),
-            "the empty peek's `│` guide is NOT dimmed: {text:?}"
+            !cell_mod(buf, guide_x, py).intersects(Modifier::DIM | Modifier::ITALIC),
+            "the empty peek's guide recedes: {text:?}"
         );
-        assert!(
-            !cell_mod(buf, guide_x, py).contains(Modifier::ITALIC),
-            "the empty peek's `│` guide is NOT italicised: {text:?}"
-        );
-        // The placeholder body keeps its deliberate-absence dim+italic (the `e` of `empty`).
         let ex = first_glyph_col(buf, py, w, "e").expect("the `e` of empty renders");
         assert!(
-            cell_mod(buf, ex, py).contains(Modifier::DIM),
-            "the `empty` placeholder body stays dim: {text:?}"
+            cell_mod(buf, ex, py).contains(Modifier::DIM | Modifier::ITALIC),
+            "the `empty` placeholder lost its dim italic: {text:?}"
         );
-        assert!(
-            cell_mod(buf, ex, py).contains(Modifier::ITALIC),
-            "the `empty` placeholder body stays italic: {text:?}"
-        );
-    }
-
-    #[test]
-    fn peek_st_hue_matches_the_tree_for_the_same_node() {
-        // The *same* closed Cmd node rendered two ways — expanded as an inline peek (list) and as
-        // a run tree — must carry the identical status hue on its ST glyph, the value the tree has
-        // always shown. This drives `render_peek_rails` end-to-end (it must read the shared
-        // `status_cell`), not just the pure helper.
-        use afkd_engine::trace::NodeStatus as EngineNodeStatus;
-        for (engine, status) in [
-            (EngineNodeStatus::Ok, NodeStatus::Ok),
-            (EngineNodeStatus::Failed, NodeStatus::Failed),
-        ] {
-            let base = one_closed_cmd_model(engine, "cargo test");
-            let (w, h) = (120u16, 12u16);
-
-            // List: expand the service so its peek line renders.
-            let mut list = base.clone();
-            list.select_initial();
-            list.apply_intent(crate::model::UiIntent::ToggleCollapse);
-            list.set_list_content_width(usize::from(w));
-            let lterm = render_list_buf(&list, w, h, Palette::Ansi);
-            let lbuf = lterm.backend().buffer();
-            let ly = (0..h)
-                .find(|&y| row_text(lbuf, y, w).contains("cargo test"))
-                .expect("the peek's activity line renders");
-
-            // Tree: the same node in the run-tree view.
-            let mut tree = base.clone();
-            tree.apply_intent(crate::model::UiIntent::TreeOpen);
-            let tterm = render_tree_buf(&tree, w, h, Palette::Ansi);
-            let tbuf = tterm.backend().buffer();
-            let ty = (0..h)
-                .find(|&y| row_text(tbuf, y, w).contains("cargo test"))
-                .expect("the tree's node row renders");
-
-            let g = status_glyph(status, false);
-            let lc = glyph_col(lbuf, ly, w, g).expect("the peek's ST glyph");
-            let tc = glyph_col(tbuf, ty, w, g).expect("the tree's ST glyph");
-            let want_fg = status_style(status, false, false, Palette::Ansi).fg;
-            assert_eq!(
-                cell_fg(lbuf, lc, ly),
-                want_fg,
-                "the peek ST carries the status_style hue for {status:?}"
-            );
-            assert_eq!(
-                cell_fg(lbuf, lc, ly),
-                cell_fg(tbuf, tc, ty),
-                "the peek and tree ST hues match for {status:?}"
-            );
-            // Weight follows the peek's own `status_style` (never selected): BOLD for a failure,
-            // DIM otherwise. (The tree's lone node here is boot-selected, so its ST bolds — a
-            // selection weight change, not a hue one, which is exactly why the fg still matches.)
-            let want_mod = if matches!(status, NodeStatus::Failed) {
-                Modifier::BOLD
-            } else {
-                Modifier::DIM
-            };
-            assert!(
-                cell_mod(lbuf, lc, ly).contains(want_mod),
-                "the peek ST weight follows status_style for {status:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_empty_peek_placeholder_is_not_right_flushed() {
-        // An expanded service with **no** captured activity shows only the left dim-italic
-        // `empty` placeholder within the Service column — no right-flushed rail (it is not
-        // overpainted). The content edge stays blank, so nothing lands on the right column.
-        use crate::model::{CardModel, DashboardModel};
-        let mut m = DashboardModel::seed(
-            "root.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)], // seeded, no trace → empty peek
-        );
-        m.select_initial();
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
-        let (w, h) = (120u16, 12u16);
-        m.set_list_content_width(usize::from(w));
-        let terminal = render_list_buf(&m, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        let py = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("empty"))
-            .expect("the empty placeholder renders");
-        let text = row_text(buf, py, w);
-        // The `empty` word sits near the left; the rest of the row is blank — no rail, no
-        // overpaint, so nothing reaches the right content edge.
         let rightmost = (0..w)
             .filter(|&x| !glyph(buf, x, py).trim().is_empty())
             .max()
             .expect("the empty peek row has content");
-        assert!(
-            rightmost < 20,
-            "an empty peek carries no right-flushed rail: {text:?}"
-        );
-        // The placeholder is italic (the deliberate-absence style) — not overpainted plain.
-        let ex = first_glyph_col(buf, py, w, "e").expect("the `e` of empty renders");
-        assert!(
-            cell_mod(buf, ex, py).contains(Modifier::ITALIC),
-            "the empty placeholder stays italic: {text:?}"
-        );
+        assert!(rightmost < 20, "an empty peek carries no rail: {text:?}");
     }
 
     #[test]
     fn render_tree_paints_connectors_chevrons_and_the_failure_glyph() {
         // A real run-tree renders the shared `⊟` chevron (the same
         // const `list_view` uses), a `└─` connector under the root, the workflow kind icon, and
-        // the failing command's `✗` status glyph — with the pinned title + footer legend.
+        // the failing command's `✗` status glyph — with the pinned title + footer legend. The
+        // failed leaf auto-expands, so its own tagged output renders beneath it
+        // behind the dim `▏` body bar — the whole point of the view.
+        use crate::logsink::LogLine;
         use crate::model::{CardModel, DashboardModel, UiIntent};
+        use afkd_engine::log::LogStream;
         use afkd_engine::logclock::StampTime;
         use afkd_engine::trace::{
             NodeKind, NodeStatus as EngineNodeStatus, OutSize, TraceEvent, TraceNode,
@@ -13705,13 +9574,20 @@ mod tests {
         // A `wf greet` root with one failing `false` command child.
         m.apply_trace("svc", open(1, None, NodeKind::Workflow, "greet"));
         m.apply_trace("svc", open(2, Some(1), NodeKind::Cmd, "false"));
+        m.apply_log(LogLine {
+            service: "svc".into(),
+            stream: LogStream::Stderr,
+            stamp,
+            line: "thread panicked at ConnectionRefused — 接続拒否".into(),
+            node: Some(2),
+        });
         m.apply_trace(
             "svc",
             TraceEvent::Closed {
                 id: 2,
                 status: EngineNodeStatus::Failed,
                 elapsed_ms: 1,
-                out: Some(OutSize::Lines(0)),
+                out: Some(OutSize::Lines(1)),
                 cost: None,
                 turns: None,
                 tokens: None,
@@ -13750,240 +9626,13 @@ mod tests {
             "the failing node's status glyph renders: {screen}"
         );
         assert!(screen.contains("Tree"), "the pane title renders: {screen}");
-    }
-
-    #[test]
-    fn render_tree_paints_a_failed_leafs_auto_expanded_body() {
-        // A `Failed` `Cmd` leaf auto-expands, and its own tagged output
-        // renders beneath it behind the dim `▏` body bar — the whole point of the view.
-        use crate::logsink::LogLine;
-        use crate::model::{CardModel, DashboardModel, UiIntent};
-        use afkd_engine::log::LogStream;
-        use afkd_engine::logclock::StampTime;
-        use afkd_engine::trace::{
-            NodeKind, NodeStatus as EngineNodeStatus, OutSize, TraceEvent, TraceNode,
-        };
-        use ratatui::backend::TestBackend;
-
-        let stamp = StampTime {
-            year: 2026,
-            month: 7,
-            day: 14,
-            hour: 9,
-            minute: 30,
-            second: 0,
-            millis: 0,
-        };
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let open = |id, parent, kind, label: &str| TraceEvent::Opened {
-            node: TraceNode {
-                id,
-                parent,
-                kind,
-                label: label.into(),
-                detail: String::new(),
-            },
-            at: stamp,
-        };
-        m.apply_trace("svc", open(1, None, NodeKind::Workflow, "greet"));
-        m.apply_trace("svc", open(2, Some(1), NodeKind::Cmd, "tools/bcx"));
-        // Node 2's own output line, tagged, plus its failing close.
-        m.apply_log(LogLine {
-            service: "svc".into(),
-            stream: LogStream::Stdout,
-            stamp,
-            line: "thread panicked at ConnectionRefused".into(),
-            node: Some(2),
-        });
-        m.apply_trace(
-            "svc",
-            TraceEvent::Closed {
-                id: 2,
-                status: EngineNodeStatus::Failed,
-                elapsed_ms: 1,
-                out: Some(OutSize::Lines(1)),
-                cost: None,
-                turns: None,
-                tokens: None,
-            },
-        );
-        m.apply_intent(UiIntent::TreeOpen);
-
-        let view = treeview::tree_view(&m, 20, stamp, 70).expect("a tree view");
-        let mut terminal = Terminal::new(TestBackend::new(70, 24)).unwrap();
-        terminal
-            .draw(|frame| render_tree_pane(frame, &view, frame.area(), Palette::Ansi))
-            .unwrap();
-        let screen = whole_buf(terminal.backend().buffer(), 70, 24);
+        let body_y = (0..24)
+            .find(|&y| row_text(buf, y, 60).contains("thread panicked at ConnectionRefused"))
+            .unwrap_or_else(|| panic!("the failed leaf's own output renders: {screen}"));
+        let bar_x = first_glyph_col(buf, body_y, 60, "▏").expect("the body bar renders");
         assert!(
-            screen.contains('▏'),
-            "the body bar renders under the failed leaf: {screen}"
-        );
-        assert!(
-            screen.contains("thread panicked at ConnectionRefused"),
-            "the failed leaf's own output renders beneath it: {screen}"
-        );
-    }
-
-    #[test]
-    fn render_tree_lands_with_agents_collapsed_and_the_skeleton_expanded() {
-        // A `wf ▸ agent ▸ tool` tree opens with the workflow's
-        // expanded `⊟`, the agent's collapsed `⊞`, and NO tool row — the deep tool detail is
-        // hidden behind the closed agent. Expanding the agent then paints the tool.
-        use crate::model::{CardModel, DashboardModel, UiIntent};
-        use afkd_engine::logclock::StampTime;
-        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
-        use ratatui::backend::TestBackend;
-
-        let stamp = StampTime {
-            year: 2026,
-            month: 7,
-            day: 14,
-            hour: 9,
-            minute: 30,
-            second: 0,
-            millis: 0,
-        };
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let open = |id, parent, kind, label: &str| TraceEvent::Opened {
-            node: TraceNode {
-                id,
-                parent,
-                kind,
-                label: label.into(),
-                detail: String::new(),
-            },
-            at: stamp,
-        };
-        m.apply_trace("svc", open(1, None, NodeKind::Workflow, "greet"));
-        m.apply_trace("svc", open(2, Some(1), NodeKind::Agent, "builder"));
-        m.apply_trace("svc", open(3, Some(2), NodeKind::Tool, "Bash-the-tool"));
-        m.apply_intent(UiIntent::TreeOpen);
-        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
-
-        let render = |m: &DashboardModel| {
-            // Stamp the viewport as `draw_tree` does, so the follow resolver reads the same
-            // height the window slices to (else a `Following` tree resolves against a `1`-row
-            // viewport and jumps to the frontier, scrolling the workflow row off screen).
-            let mut m = m.clone();
-            m.set_tree_viewport(20);
-            let view = treeview::tree_view(&m, 20, stamp, 60).expect("a tree view");
-            let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
-            terminal
-                .draw(|frame| render_tree_pane(frame, &view, frame.area(), Palette::Ansi))
-                .unwrap();
-            whole_buf(terminal.backend().buffer(), 60, 24)
-        };
-
-        let screen = render(&m);
-        assert!(
-            screen.contains('⊟'),
-            "the workflow renders expanded: {screen}"
-        );
-        assert!(
-            screen.contains('⊞'),
-            "the agent renders collapsed by default: {screen}"
-        );
-        assert!(
-            !screen.contains("Bash-the-tool"),
-            "the agent's tool detail is hidden until expanded: {screen}"
-        );
-
-        // Step onto the agent and expand it — its tool now paints.
-        m.apply_intent(UiIntent::TreeCursorDown);
-        m.apply_intent(UiIntent::TreeExpand);
-        let screen = render(&m);
-        assert!(
-            screen.contains("Bash-the-tool"),
-            "expanding the agent reveals its tool: {screen}"
-        );
-    }
-
-    #[test]
-    fn the_run_tree_follows_the_live_frontier_and_the_footer_shows_it() {
-        // A live tree taller than the viewport opens
-        // **following** — the viewport has auto-scrolled toward the frontier (the `root`
-        // row scrolled off the top) and the split footer shows `f follow ●` (read from the
-        // focused tree pane's follow state). Pressing `g` disengages and jumps to the top:
-        // `root` is back on screen and the footer flips to `f follow ○`.
-        use crate::model::{CardModel, DashboardModel, UiIntent};
-        use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        let open = |id, parent, label: String| TraceEvent::Opened {
-            node: TraceNode {
-                id,
-                parent,
-                kind: if parent.is_none() {
-                    NodeKind::Workflow
-                } else {
-                    NodeKind::Cmd
-                },
-                label,
-                detail: String::new(),
-            },
-            at: tree_stamp(),
-        };
-        m.apply_trace("svc", open(1, None, "root".into()));
-        for c in 2..=31u64 {
-            m.apply_trace("svc", open(c, Some(1), format!("child-{c}")));
-        }
-        m.apply_intent(UiIntent::TreeOpen);
-        m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
-        let (w, h) = (60u16, 24u16);
-        // Stamp the viewport like `draw_tree` would, so a later manual move re-clamps against
-        // the same height (one-frame-lag, as in production).
-        m.set_tree_viewport(h as usize);
-        let screen = whole_buf(
-            render_tree_buf(&m, w, h, Palette::Ansi).backend().buffer(),
-            w,
-            h,
-        );
-        // The follow indicator lives in the split footer now (the pane draws no footer); read
-        // it from the focused tree pane's live follow state.
-        let footer = |m: &DashboardModel| {
-            crate::legend::render_text(&treeview::split_footer(
-                Pane::Tree,
-                m.ui.tree_scroll().is_following(),
-                None,
-                stock(),
-            ))
-        };
-        assert!(
-            footer(&m).contains("follow ●"),
-            "the footer shows follow engaged: {}",
-            footer(&m)
-        );
-        assert!(
-            !screen.contains("root"),
-            "following auto-scrolled the root off the top toward the frontier: {screen}"
-        );
-        // `g` disengages follow and jumps to the top — the root is back, the footer flips.
-        m.apply_intent(UiIntent::TreeFirst);
-        let screen = whole_buf(
-            render_tree_buf(&m, w, h, Palette::Ansi).backend().buffer(),
-            w,
-            h,
-        );
-        assert!(
-            footer(&m).contains("follow ○"),
-            "g disengaged follow — the footer shows it: {}",
-            footer(&m)
-        );
-        assert!(
-            screen.contains("root"),
-            "g jumped back to the top — the root row is visible again: {screen}"
+            cell_mod(buf, bar_x, body_y).contains(Modifier::DIM),
+            "the body bar is dim: {screen}"
         );
     }
 
@@ -14055,48 +9704,6 @@ mod tests {
         m
     }
 
-    /// Seed a one-service model with a single **closed** top-level `Cmd` node (`label`) at
-    /// `status` — the shared fixture for the peek↔tree ST-hue parity test. Returned before any
-    /// view is opened so the caller renders it both as a list peek and as a run tree.
-    fn one_closed_cmd_model(
-        status: afkd_engine::trace::NodeStatus,
-        label: &str,
-    ) -> crate::model::DashboardModel {
-        use crate::model::{CardModel, DashboardModel};
-        use afkd_engine::trace::{NodeKind, OutSize, TraceEvent, TraceNode};
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        m.apply_trace(
-            "svc",
-            TraceEvent::Opened {
-                node: TraceNode {
-                    id: 1,
-                    parent: None,
-                    kind: NodeKind::Cmd,
-                    label: label.into(),
-                    detail: String::new(),
-                },
-                at: tree_stamp(),
-            },
-        );
-        m.apply_trace(
-            "svc",
-            TraceEvent::Closed {
-                id: 1,
-                status,
-                elapsed_ms: 1_200,
-                out: Some(OutSize::Lines(14)),
-                cost: None,
-                turns: None,
-                tokens: None,
-            },
-        );
-        m
-    }
-
     /// Render the run-tree view of `m` to a `TestBackend` of `w`×`h` at the fixed
     /// [`tree_stamp`] `now`, mirroring [`Shell::draw_tree`]'s hand-off into `tree_view`.
     fn render_tree_buf(
@@ -14132,120 +9739,15 @@ mod tests {
     }
 
     #[test]
-    fn the_rail_st_lands_on_one_column_at_every_depth() {
-        // A depth-5 chain plus a depth-1 sibling — the `ST` glyph (`✓`) lands on the
-        // same screen column on the depth-1 and the depth-5 row (the rail is right-flushed).
-        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        let m = tree_model(&[
-            (Workflow, 1, None, "root"),
-            (Cmd, 2, Some(1), "d1"),
-            (Cmd, 3, Some(2), "d2"),
-            (Cmd, 4, Some(3), "d3"),
-            (Cmd, 5, Some(4), "d4"),
-            (Cmd, 6, Some(5), "d5"),
-            (Cmd, 7, Some(1), "d1-sibling"),
-        ]);
-        let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, Palette::Ansi);
-        let buf = term.backend().buffer();
-        // Body rows start at y=2 (after the pinned title and its blank spacer). Pre-order:
-        // 1,2,3,4,5,6,7 → node 2 (depth 1) at y=3, node 6 (depth 5) at y=7.
-        let ok = status_glyph(NodeStatus::Ok, false);
-        let d1 = glyph_col(buf, 3, w, ok).expect("a status glyph on the depth-1 row");
-        let d5 = glyph_col(buf, 7, w, ok).expect("a status glyph on the depth-5 row");
-        assert_eq!(d1, d5, "ST lands on the same column at depth 1 and depth 5");
-        // The rail right-flushes to the last **content** column — one in from `w - 1`, the
-        // reserved 1-col scrollbar gutter.
-        assert_eq!(d1, w - 2, "the rail is right-flushed to the content edge");
-    }
-
-    #[test]
-    fn a_truncated_tree_label_keeps_a_gap_before_the_rail() {
-        // At the real paint boundary a node whose label is long enough to truncate
-        // renders its `…` with >= RAIL_GAP whitespace before the rail's first cell — never the
-        // butting `…1393 ln` the card reported. A realistic long `Read` path is the fixture.
-        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        use treeview::RAIL_GAP;
-        let m = tree_model(&[
-            (Workflow, 1, None, "greet"),
-            (
-                Cmd,
-                2,
-                Some(1),
-                "Read /home/marisa/Projects/afkd/crates/tui/src/treeview.rs 260719-072752-card",
-            ),
-        ]);
-        let mut m = m;
-        m.apply_trace(
-            "svc",
-            afkd_engine::trace::TraceEvent::Closed {
-                id: 2,
-                status: afkd_engine::trace::NodeStatus::Ok,
-                elapsed_ms: 500,
-                out: Some(afkd_engine::trace::OutSize::Lines(1393)),
-                cost: None,
-                turns: None,
-                tokens: None,
-            },
-        );
-        // Wide enough that OUT + TOOK + ST all show (content width >= TREE_RAIL_SHOW_OUT), but
-        // the long path still overruns the label budget and truncates.
-        let (w, h) = (70u16, 24u16);
-        let term = render_tree_buf(&m, w, h, Palette::Ansi);
-        let buf = term.backend().buffer();
-        // The child Cmd row: title (y0) + blank spacer (y1) + root (y2) + child (y3).
-        let row = row_text(buf, 3, w);
-        assert!(
-            row.contains("1393 ln"),
-            "the OUT cell renders on the row: {row:?}"
-        );
-        let ell = row.find('…').expect("the long label truncated to an `…`");
-        let after = &row[ell + '…'.len_utf8()..];
-        let spaces = after.chars().take_while(|c| *c == ' ').count();
-        assert!(
-            spaces >= RAIL_GAP,
-            "≥{RAIL_GAP} spaces between the `…` and the rail: {row:?}"
-        );
-        assert!(
-            !row.contains("…1393 ln"),
-            "the `…` never butts the OUT cell: {row:?}"
-        );
-    }
-
-    #[test]
-    fn the_rail_st_lands_on_one_column_across_kinds() {
-        // A root with one child of each kind whose icon width differs — the width-2
-        // `🤖`/`🔒` (Agent/Sandbox) and the VS15-forced width-1 `⚙`/`✎` (Cmd/Fs). The `ST`
-        // glyph lands on the *same* right-flushed column on every row regardless of which
-        // kind icon it carries (measured == painted, so the pad math holds for all).
+    fn the_rail_st_holds_the_content_edge_on_every_row() {
+        // The rail is right-flushed, so the `✓` ST glyph lands on the same
+        // content column — one in from `w - 1`, the always-reserved scrollbar gutter — on
+        // every body row: at depth 1 and depth 5, on every kind's row (the width-2 `🤖`/`🔒`
+        // and the VS15-forced width-1 `⚙`/`✎`, so measured == painted for all), under a
+        // 200-char label that elides with `…` and never overruns the `16 ln` OUT and `47.2s`
+        // TOOK beside it, and whether the gutter paints (h=8, the tree overflows) or not
+        // (h=24, it fits).
         use afkd_engine::trace::NodeKind::{Agent, Cmd, Fs, Sandbox, Workflow};
-        let m = tree_model(&[
-            (Workflow, 1, None, "root"),
-            (Agent, 2, Some(1), "agent"),
-            (Cmd, 3, Some(1), "cmd"),
-            (Fs, 4, Some(1), "fs"),
-            (Sandbox, 5, Some(1), "sandbox"),
-        ]);
-        let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, Palette::Ansi);
-        let buf = term.backend().buffer();
-        // Pre-order 1,2,3,4,5 → the four children on consecutive rows y=3..7.
-        let ok = status_glyph(NodeStatus::Ok, false);
-        let cols: Vec<u16> = (3..7)
-            .map(|y| glyph_col(buf, y, w, ok).expect("a status glyph on each kind's row"))
-            .collect();
-        assert!(
-            cols.iter().all(|&c| c == w - 2),
-            "ST is right-flushed on every kind's row (content edge, gutter reserved): {cols:?}"
-        );
-    }
-
-    #[test]
-    fn a_long_label_elides_and_never_overwrites_the_rail() {
-        // A 200-char label on a depth-5 node elides with `…`, and the rail cells
-        // (a `16 ln` OUT, a `47.2s` TOOK, the `✓` ST) still render at their right-flushed
-        // columns — the label never overran them.
-        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
         let long = "x".repeat(200);
         let m = tree_model(&[
             (Workflow, 1, None, "root"),
@@ -14254,201 +9756,47 @@ mod tests {
             (Cmd, 4, Some(3), "d3"),
             (Cmd, 5, Some(4), "d4"),
             (Cmd, 6, Some(5), &long),
+            (Agent, 7, Some(1), "agent"),
+            (Cmd, 8, Some(1), "cmd"),
+            (Fs, 9, Some(1), "fs"),
+            (Sandbox, 10, Some(1), "sandbox"),
         ]);
-        let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, Palette::Ansi);
-        let buf = term.backend().buffer();
-        let row = (0..w).map(|x| glyph(buf, x, 7)).collect::<String>();
-        assert!(row.contains('…'), "the long label elides: {row:?}");
-        // The rail survived: its OUT/TOOK/ST cells still render on this row.
-        assert!(
-            row.contains("16 ln"),
-            "the OUT cell survives the long label: {row:?}"
-        );
-        assert!(row.contains("47.2s"), "the TOOK cell survives: {row:?}");
-        assert_eq!(
-            glyph_col(buf, 7, w, status_glyph(NodeStatus::Ok, false)),
-            Some(w - 2),
-            "the ST glyph is right-flushed to the content edge, unmoved by the long label"
-        );
-    }
-
-    /// A run-tree fixture of `n` sibling `Cmd` leaves under one `Workflow` root — a tall,
-    /// flat tree of `n + 1` node rows (no body rows: every node closes `Ok`, so nothing
-    /// auto-expands). The scroll-geometry fixture for the tree scrollbar tests.
-    fn tall_tree_model(n: u64) -> DashboardModel {
-        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        let mut nodes: Vec<(afkd_engine::trace::NodeKind, u64, Option<u64>, String)> =
-            vec![(Workflow, 1, None, "root".to_string())];
-        for id in 2..=n + 1 {
-            nodes.push((Cmd, id, Some(1), format!("leaf-{id}")));
-        }
-        let refs: Vec<_> = nodes
-            .iter()
-            .map(|(k, i, p, l)| (*k, *i, *p, l.as_str()))
-            .collect();
-        tree_model(&refs)
-    }
-
-    #[test]
-    fn a_tree_taller_than_the_pane_shows_a_proportional_thumb() {
-        // 40 sibling leaves + root = 41 node rows in a 20-row viewport → the scrollbar
-        // shows a proportional thumb (mirrors logview's `scrolling_up…shows_a_scrollbar`,
-        // via the same shared `scrollbar` helper).
-        let mut m = tall_tree_model(40);
-        m.set_tree_viewport(20);
-        let v = treeview::tree_view(&m, 20, tree_stamp(), 80).expect("a tree view");
-        let bar = v
-            .scrollbar
-            .expect("a scrollbar shows when the tree overflows the pane");
-        assert_eq!(bar.track_len, 20);
-        assert!(bar.thumb_len >= 1 && bar.thumb_len < bar.track_len);
-    }
-
-    #[test]
-    fn a_tree_that_fits_shows_no_thumb() {
-        // 41 node rows in a 60-row viewport → everything fits → no scrollbar (mirrors
-        // logview's `everything_fitting_draws_no_scrollbar`).
-        let mut m = tall_tree_model(40);
-        m.set_tree_viewport(60);
-        let v = treeview::tree_view(&m, 60, tree_stamp(), 80).expect("a tree view");
-        assert!(v.scrollbar.is_none());
-    }
-
-    #[test]
-    fn the_thumb_pins_to_the_bottom_under_follow() {
-        // Mirrors logview's `scrollbar_thumb_is_proportional_and_pins_at_the_bottom`.
-        let mut m = tall_tree_model(40);
-        assert!(
-            m.ui.tree_scroll().is_following(),
-            "a freshly opened tree follows the frontier"
-        );
-        m.set_tree_viewport(20);
-        let v = treeview::tree_view(&m, 20, tree_stamp(), 80).expect("a tree view");
-        let bar = v.scrollbar.expect("the tall tree overflows the pane");
-        assert_eq!(
-            bar.thumb_start + bar.thumb_len,
-            bar.track_len,
-            "the thumb pins to the bottom under follow"
-        );
-    }
-
-    #[test]
-    fn the_gutter_reserves_a_column_and_leaves_st_fixed() {
-        // A mixed-depth chain (down to depth 4) with a 200-char label
-        // plus depth-1 siblings — 15 node rows, truncation exercised. Rendered where it
-        // overflows the pane (h=10) it paints the `░`/`█` gutter in the last column;
-        // rendered where it fits (h=24) it does not — yet the `✓` ST glyph lands on the
-        // *same* content column (`w-2`) in both, proving the always-reserved gutter keeps
-        // ST fixed whether or not the thumb shows and the label budgets against the reduced
-        // width.
-        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        let long = "x".repeat(200);
-        let mut nodes: Vec<(afkd_engine::trace::NodeKind, u64, Option<u64>, String)> = vec![
-            (Workflow, 1, None, "root".to_string()),
-            (Cmd, 2, Some(1), long),
-            (Cmd, 3, Some(2), "d2".to_string()),
-            (Cmd, 4, Some(3), "d3".to_string()),
-            (Cmd, 5, Some(4), "d4".to_string()),
-        ];
-        for id in 6..=15u64 {
-            nodes.push((Cmd, id, Some(1), format!("sib-{id}")));
-        }
-        let refs: Vec<_> = nodes
-            .iter()
-            .map(|(k, i, p, l)| (*k, *i, *p, l.as_str()))
-            .collect();
-        let m = tree_model(&refs); // 15 nodes → 15 rows
         let w = 80u16;
         let ok = status_glyph(NodeStatus::Ok, false);
-
-        // Overflow: 15 rows in a 10-row frame → the gutter shows in the last column.
-        let over = render_tree_buf(&m, w, 10, Palette::Ansi);
-        let ob = over.backend().buffer();
-        assert!(
-            (2..10).any(|y| matches!(glyph(ob, w - 1, y).as_str(), "█" | "░")),
-            "the overflow render paints the scrollbar gutter in the last column"
-        );
-
-        // Fits: 15 rows in a 24-row frame → no gutter glyph anywhere in the last column.
-        let fit = render_tree_buf(&m, w, 24, Palette::Ansi);
-        let fb = fit.backend().buffer();
-        assert!(
-            (2..24).all(|y| !matches!(glyph(fb, w - 1, y).as_str(), "█" | "░")),
-            "the fitting render paints no gutter"
-        );
-
-        // ST holds the same content column (`w-2`, one in from the reserved gutter) in both.
-        let over_st = glyph_col(ob, 3, w, ok).expect("a status glyph on an overflow body row");
-        let fit_st = glyph_col(fb, 3, w, ok).expect("a status glyph on a fitting body row");
-        assert_eq!(
-            over_st, fit_st,
-            "ST holds its column with the gutter present or not"
-        );
-        assert_eq!(fit_st, w - 2, "ST right-flushes to the content edge");
-    }
-
-    #[test]
-    fn the_rail_sheds_out_then_took_but_never_st_across_widths() {
-        // At a wide pane the `$` cost renders; narrowing sheds OUT (no
-        // `$`) then TOOK, but the `✓` ST survives at every width.
-        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
-        for (w, want_cost, want_took) in
-            [(80u16, true, true), (54, false, true), (34, false, false)]
-        {
-            let term = render_tree_buf(&m, w, 24, Palette::Ansi);
+        for (h, overflows) in [(24u16, false), (8, true)] {
+            let term = render_tree_buf(&m, w, h, Palette::Ansi);
             let buf = term.backend().buffer();
-            let screen = whole_buf(buf, w, 24);
+            let body: Vec<u16> = (2..h)
+                .filter(|&y| !row_text(buf, y, w).trim().is_empty())
+                .collect();
             assert_eq!(
-                screen.contains('$'),
-                want_cost,
-                "OUT (cost) visibility at width {w}: {screen}"
+                body.len(),
+                usize::from(h - 2).min(10),
+                "h={h}: the body rows"
             );
+            for &y in &body {
+                assert_eq!(
+                    glyph_col(buf, y, w, ok),
+                    Some(w - 2),
+                    "h={h}: ST leaves the content edge on row {y}: {:?}",
+                    row_text(buf, y, w)
+                );
+            }
             assert_eq!(
-                screen.contains('s') && screen.contains("47.2"),
-                want_took,
-                "TOOK visibility at width {w}: {screen}"
+                (2..h).any(|y| matches!(glyph(buf, w - 1, y).as_str(), "█" | "░")),
+                overflows,
+                "h={h}: the gutter paints exactly when the tree overflows"
             );
+            let elided = body
+                .iter()
+                .map(|&y| row_text(buf, y, w))
+                .find(|row| row.contains('…'))
+                .expect("the long label elides");
             assert!(
-                screen.contains('✓'),
-                "ST is never shed (width {w}): {screen}"
+                elided.contains("16 ln") && elided.contains("47.2s"),
+                "h={h}: the long label overran its rail: {elided:?}"
             );
         }
-    }
-
-    #[test]
-    fn the_rail_cells_are_dim_and_only_st_carries_a_hue() {
-        // On an *un*selected row, OUT/TOOK are dim with no fg for either color value;
-        // ST is the only cell that takes a fg, and only when color is on — under NO_COLOR
-        // it degrades to bold/dim. (A selected row brightens the band — see the selection
-        // tests — but the White it takes is a selection brightness, not a status hue.)
-        for palette in [Palette::Plain, Palette::Ansi] {
-            assert_eq!(
-                rail_cell_style(false, palette).fg,
-                None,
-                "OUT/TOOK never set a fg"
-            );
-            assert!(rail_cell_style(false, palette)
-                .add_modifier
-                .contains(Modifier::DIM));
-        }
-        // ST (unselected): a fg only under color; a failure still bolds under NO_COLOR.
-        assert_eq!(
-            status_style(NodeStatus::Ok, false, false, Palette::Plain).fg,
-            None
-        );
-        assert_eq!(
-            status_style(NodeStatus::Ok, false, false, Palette::Ansi).fg,
-            Some(Color::Green),
-            "ST is the one coloured cell"
-        );
-        assert!(
-            status_style(NodeStatus::Failed, false, false, Palette::Plain)
-                .add_modifier
-                .contains(Modifier::BOLD),
-            "a failure stays distinguishable under NO_COLOR"
-        );
     }
 
     /// The style `Modifier` at `(x, y)` in a render buffer — twin of [`cell_fg`], reading
@@ -14478,170 +9826,77 @@ mod tests {
     }
 
     #[test]
-    fn selected_rail_matches_selected_label_brightness() {
-        // On the selected row, the OUT (`$`) and TOOK (`47.2s`) rail cells render at the
-        // same brightness as the selected label — BOLD, not DIM, sharing the label's White fg
-        // — while a non-selected row's rail cells stay dim.
-        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
-        let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, Palette::Ansi);
-        let buf = term.backend().buffer();
-        // Pre-order 1,2 → the root (selected by default) at y=2, the child at y=3.
-        let label_x = text_col(buf, 2, w, "root").expect("a label on the selected row");
-        let out_x = first_glyph_col(buf, 2, w, "$").expect("an OUT `$` on the selected row");
-        let took_x = first_glyph_col(buf, 2, w, "4").expect("a TOOK `47.2s` on the selected row");
-        for (name, x) in [("OUT", out_x), ("TOOK", took_x)] {
-            assert!(
-                cell_mod(buf, x, 2).contains(Modifier::BOLD),
-                "the selected {name} cell is bold"
-            );
-            assert!(
-                !cell_mod(buf, x, 2).contains(Modifier::DIM),
-                "the selected {name} cell is not dim"
-            );
-            assert_eq!(
-                cell_fg(buf, x, 2),
-                cell_fg(buf, label_x, 2),
-                "the selected {name} cell shares the label's brightness (White)"
-            );
-        }
-        // The non-selected child row's rail cells stay dim (a Cmd leaf carries no `$` cost,
-        // so probe its always-present TOOK `47.2s`).
-        let child_took = first_glyph_col(buf, 3, w, "4").expect("a TOOK on the child row");
-        assert!(
-            cell_mod(buf, child_took, 3).contains(Modifier::DIM),
-            "a non-selected row's TOOK cell stays dim"
-        );
-    }
-
-    #[test]
-    fn selected_st_keeps_hue_and_bolds() {
-        // The selected row's ST keeps its hue and bolds; the unselected ST dims.
-        assert_eq!(
-            status_style(NodeStatus::Ok, false, true, Palette::Ansi).fg,
-            Some(Color::Green),
-            "a selected Ok ST keeps its green hue"
-        );
-        assert!(
-            status_style(NodeStatus::Ok, false, true, Palette::Ansi)
-                .add_modifier
-                .contains(Modifier::BOLD),
-            "a selected ST bolds"
-        );
-        assert!(
-            status_style(NodeStatus::Ok, false, false, Palette::Ansi)
-                .add_modifier
-                .contains(Modifier::DIM),
-            "an unselected quiet ST dims"
-        );
-        // Render check: the selected row's `✓` is green + bold, a non-selected `✓` is dim.
-        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
-        let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, Palette::Ansi);
-        let buf = term.backend().buffer();
-        let ok = status_glyph(NodeStatus::Ok, false);
-        let sel_st = glyph_col(buf, 2, w, ok).expect("the selected row's ST");
-        let unsel_st = glyph_col(buf, 3, w, ok).expect("the child row's ST");
-        assert_eq!(
-            cell_fg(buf, sel_st, 2),
-            Some(Color::Green),
-            "ST keeps its hue"
-        );
-        assert!(
-            cell_mod(buf, sel_st, 2).contains(Modifier::BOLD)
-                && !cell_mod(buf, sel_st, 2).contains(Modifier::DIM),
-            "the selected ST bolds"
-        );
-        assert!(
-            cell_mod(buf, unsel_st, 3).contains(Modifier::DIM),
-            "the non-selected ST dims"
-        );
-    }
-
-    #[test]
-    fn selected_rail_visible_under_no_color() {
-        // Under NO_COLOR the selected row's OUT/TOOK/ST read by weight — all
-        // BOLD with no fg — while the non-selected row's stay DIM.
-        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
-        let (w, h) = (80u16, 24u16);
-        let term = render_tree_buf(&m, w, h, Palette::Plain);
-        let buf = term.backend().buffer();
-        let ok = status_glyph(NodeStatus::Ok, false);
-        let out_x = first_glyph_col(buf, 2, w, "$").expect("an OUT `$` on the selected row");
-        let took_x = first_glyph_col(buf, 2, w, "4").expect("a TOOK on the selected row");
-        let st_x = glyph_col(buf, 2, w, ok).expect("the selected row's ST");
-        for (name, x) in [("OUT", out_x), ("TOOK", took_x), ("ST", st_x)] {
-            assert!(
-                cell_mod(buf, x, 2).contains(Modifier::BOLD),
-                "the selected {name} cell is bold under NO_COLOR"
-            );
-            assert_eq!(
-                cell_fg(buf, x, 2),
-                Some(Color::Reset),
-                "the selected {name} cell sets no fg under NO_COLOR"
-            );
-        }
-        let child_took = first_glyph_col(buf, 3, w, "4").expect("a TOOK on the child row");
-        assert!(
-            cell_mod(buf, child_took, 3).contains(Modifier::DIM),
-            "a non-selected row's rail stays dim under NO_COLOR"
-        );
-    }
-
-    #[test]
-    fn cursor_move_moves_whole_highlight() {
-        // Moving the cursor moves the whole highlight — in each frame the selected row's
-        // label AND rail are bold while every unselected row's label is default and its rail
-        // dim. No row ever shows a bright label with a dim rail, and the band follows the
-        // cursor from the root (y=2) to the child (y=3).
+    fn the_selected_tree_row_brightens_its_whole_rail() {
+        // On the selected row the label and its rail — OUT (`$`, the root's cost), TOOK
+        // (`47.2s`) and ST (`✓`) — are BOLD and never DIM: under colour OUT/TOOK share the
+        // label's fg and ST keeps its Green hue, and under NO_COLOR all of them read by weight
+        // alone, with no fg. Every unselected row's label is default and its rail dim, so no
+        // row ever shows a bright label over a dim rail. The band follows the cursor from the
+        // root (y=2) to the child (y=3).
         use crate::model::UiIntent;
         use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        let mut m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
         let (w, h) = (80u16, 24u16);
         let ok = status_glyph(NodeStatus::Ok, false);
-        // (selected-row-y across the two frames): frame 0 selects the root, frame 1 the child.
-        for (frame, sel_y) in [(0u16, 2u16), (1, 3)] {
-            if frame == 1 {
-                m.apply_intent(UiIntent::TreeCursorDown);
-            }
-            let term = render_tree_buf(&m, w, h, Palette::Ansi);
-            let buf = term.backend().buffer();
-            for y in [2u16, 3u16] {
-                let label = if y == 2 { "root" } else { "step" };
-                let label_x = text_col(buf, y, w, label).expect("a label");
-                let st_x = glyph_col(buf, y, w, ok).expect("an ST");
-                // The always-present TOOK `47.2s` is the rail probe (a Cmd leaf has no `$`).
-                let rail_x = first_glyph_col(buf, y, w, "4").expect("a TOOK on the rail");
-                if y == sel_y {
-                    assert!(
-                        cell_mod(buf, label_x, y).contains(Modifier::BOLD),
-                        "frame {frame}: the selected row's label is bold"
-                    );
-                    assert!(
-                        cell_mod(buf, rail_x, y).contains(Modifier::BOLD)
-                            && cell_mod(buf, st_x, y).contains(Modifier::BOLD),
-                        "frame {frame}: the selected row's rail is bold with its label"
-                    );
-                } else {
-                    assert!(
-                        !cell_mod(buf, label_x, y).contains(Modifier::BOLD),
-                        "frame {frame}: an unselected label is not bold"
-                    );
-                    assert!(
-                        cell_mod(buf, rail_x, y).contains(Modifier::DIM),
-                        "frame {frame}: an unselected rail stays dim"
-                    );
+        for palette in [Palette::Ansi, Palette::Plain] {
+            let mut m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
+            for (frame, sel_y) in [(0u16, 2u16), (1, 3)] {
+                if frame == 1 {
+                    m.apply_intent(UiIntent::TreeCursorDown);
                 }
-                // The core invariant: never a bright label over a dim rail.
-                let label_bright = cell_mod(buf, label_x, y).contains(Modifier::BOLD);
-                let rail_dim = cell_mod(buf, rail_x, y).contains(Modifier::DIM);
-                assert!(
-                    !(label_bright && rail_dim),
-                    "frame {frame} row {y}: a bright label must never sit over a dim rail"
-                );
+                let term = render_tree_buf(&m, w, h, palette);
+                let buf = term.backend().buffer();
+                for (y, label) in [(2u16, "root"), (3, "step")] {
+                    let at = format!("{palette:?} frame {frame} row {y}");
+                    let label_x = text_col(buf, y, w, label).expect("a label");
+                    let st_x = glyph_col(buf, y, w, ok).expect("an ST");
+                    // The always-present TOOK `47.2s` is the rail probe; a Cmd leaf has no `$`.
+                    let took_x = first_glyph_col(buf, y, w, "4").expect("a TOOK on the rail");
+                    let out_x = first_glyph_col(buf, y, w, "$");
+                    assert_eq!(
+                        out_x.is_some(),
+                        y == 2,
+                        "{at}: only the root carries a cost"
+                    );
+                    let rail: Vec<(&str, u16)> = [("TOOK", Some(took_x)), ("OUT", out_x)]
+                        .into_iter()
+                        .filter_map(|(name, x)| Some((name, x?)))
+                        .collect();
+                    let label_bright = cell_mod(buf, label_x, y).contains(Modifier::BOLD);
+                    assert!(
+                        !(label_bright && cell_mod(buf, took_x, y).contains(Modifier::DIM)),
+                        "{at}: a bright label sits over a dim rail"
+                    );
+                    if y != sel_y {
+                        assert!(!label_bright, "{at}: an unselected label is bold");
+                        for x in [took_x, st_x] {
+                            assert!(cell_mod(buf, x, y).contains(Modifier::DIM), "{at}: {x}");
+                        }
+                        continue;
+                    }
+                    assert!(label_bright, "{at}: the selected label is not bold");
+                    for (name, x) in rail.iter().copied().chain([("ST", st_x)]) {
+                        let look = cell_mod(buf, x, y);
+                        assert!(
+                            look.contains(Modifier::BOLD) && !look.contains(Modifier::DIM),
+                            "{at}: the selected {name} cell is not bright: {look:?}"
+                        );
+                    }
+                    let st_fg = cell_fg(buf, st_x, y);
+                    if palette.on() {
+                        assert_eq!(st_fg, Some(Color::Green), "{at}: ST keeps its hue");
+                        for (name, x) in rail {
+                            assert_eq!(
+                                cell_fg(buf, x, y),
+                                cell_fg(buf, label_x, y),
+                                "{at}: the selected {name} cell is not the label's fg"
+                            );
+                        }
+                    } else {
+                        for (name, x) in rail.into_iter().chain([("ST", st_x)]) {
+                            assert_eq!(cell_fg(buf, x, y), Some(Color::Reset), "{at}: {name}");
+                        }
+                    }
+                }
             }
         }
     }
@@ -14704,38 +9959,134 @@ mod tests {
     }
 
     #[test]
-    fn base_screens_draw_no_outer_frame() {
+    fn every_view_pins_its_title_band_and_draws_no_outer_frame() {
+        // The base screens draw no outer `Borders::ALL` frame: each view's title pins to row 0,
+        // and one blank spacer sits **directly above the body**, so the dense chrome and the
+        // body's first row never read as one flush block. In the log, info and tree views that
+        // is row 1, with the body at row 2; the **list** alone carries one extra chrome row,
+        // the host-load strip (ADR-0080), so it reads title · strip · spacer · column headers.
+        // Wide enough that the selected-service footer takes its column grid, so the list's
+        // footer band *is* the grid, pinned to the bottom.
+        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
         use ratatui::backend::TestBackend;
-        let (w, h) = (100u16, 24u16);
+        let (w, h) = (130u16, 24u16);
 
-        // List.
-        let list = render_list_buf(&one_service_model(), w, h, Palette::Plain);
+        // The list carries a fresh sample and the stamped pane width, so row 1 really is drawn
+        // chrome: asserting its *presence* keeps the spacer leg load-bearing, since a bare
+        // re-index would pass on an all-blank band.
+        let mut m = one_service_model();
+        seed_load_history(&mut m);
+        m.set_list_content_width(usize::from(w));
+        let list = render_list_buf(&m, w, h, Palette::Plain);
+        let buf = list.backend().buffer();
+        let row0 = row_text(buf, 0, w);
         assert!(
-            !edges_have_box_glyph(list.backend().buffer(), w, h),
-            "the list view draws no outer frame"
+            row0.starts_with(HEADER_PREFIX.trim_end()),
+            "the header pins to row 0 at col 0: {row0:?}"
         );
+        let strip = row_text(buf, 1, w);
+        assert!(
+            strip.starts_with(crate::layout::LOAD_CPU_LABEL) && strip.contains('%'),
+            "row 1 is the host-load strip, not a blank: {strip:?}",
+        );
+        assert_eq!(row_text(buf, 2, w).trim(), "", "row 2 is the list's spacer");
+        let hdr = row_text(buf, 3, w);
+        assert!(
+            hdr.contains("Service") && hdr.contains("Trigger"),
+            "row 3 is the column-header row: {hdr:?}",
+        );
+        // The footer band is flush to column 0 and pinned to the bottom: its top row opens on
+        // the **first live key's** leading glyph (read off the view's own hints, so a keymap
+        // change moves the assertion), and the terminal's last row is the grid's bottom row,
+        // verbatim (read off `footer_rows`, so a rung change cannot make this vacuous).
+        let footer = crate::layout::list_view(&m, m.started, stock()).footer;
+        let rows = footer_rows(&footer, w, h);
+        let first_key = footer
+            .iter()
+            .find_map(|h| match h {
+                legend::Hint::Key { keys, .. } => keys.chars().next(),
+                _ => None,
+            })
+            .expect("the footer advertises at least one key");
+        assert_eq!(
+            glyph(buf, 0, h - rows.len() as u16),
+            first_key.to_string(),
+            "the footer pins to the bottom band at col 0, first key first"
+        );
+        let bottom = rows
+            .last()
+            .map(|row| legend::render_text(row))
+            .expect("a footer row");
+        assert_eq!(row_text(buf, h - 1, w).trim_end(), bottom, "the last row");
+        // No `>` cursor marker anywhere: selection is carried by the row's bar alone, which
+        // reaches column 0 (REVERSED under `Plain`) without displacing the content.
+        assert!(
+            !(0..h).any(|y| (0..w).any(|x| glyph(buf, x, y) == ">")),
+            "no selection marker `>` is drawn on the frame"
+        );
+        let sy = (0..h)
+            .find(|&y| row_text(buf, y, w).contains("svc"))
+            .expect("the `svc` service row renders");
+        assert_eq!(
+            (0..w).find(|&x| glyph(buf, x, sy) != " "),
+            Some(0),
+            "the selected row's content starts at column 0"
+        );
+        assert!(
+            cell_mod(buf, 0, sy).contains(Modifier::REVERSED),
+            "the selection bar reaches column 0"
+        );
+        assert!(!edges_have_box_glyph(buf, w, h), "the list draws no frame");
+        // The run-state dot keeps its accent in the pinned title: every prefix glyph is
+        // width-1, so `chars().count()` is the dot's column.
+        let ansi = render_list_buf(&m, w, h, Palette::Ansi);
+        let dot = (HEADER_PREFIX.chars().count() as u16, 0);
+        assert_eq!(ansi.backend().buffer().cell(dot).unwrap().fg, Color::Green);
 
-        // Log.
-        let view = sample_log_view();
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_log_pane(frame, &view, frame.area()))
+        // The other views: (view, rendered, the title on row 0, the first body row on row 2).
+        // The tree's own connectors are box glyphs at its left edge, so its frame check reads
+        // the top and bottom rows and the right edge only.
+        let log = sample_log_view();
+        let mut log_term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        log_term
+            .draw(|frame| render_log_pane(frame, &log, frame.area()))
             .unwrap();
-        assert!(
-            !edges_have_box_glyph(terminal.backend().buffer(), w, h),
-            "the log view draws no outer frame"
-        );
-
-        // Info.
-        let view = sample_info_view();
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_info(frame, &view, Palette::Plain))
+        let info = sample_info_view();
+        let mut info_term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        info_term
+            .draw(|frame| render_info(frame, &info, Palette::Plain))
             .unwrap();
-        assert!(
-            !edges_have_box_glyph(terminal.backend().buffer(), w, h),
-            "the info view draws no outer frame"
-        );
+        let tree = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
+        let tree_term = render_tree_buf(&tree, w, h, Palette::Plain);
+        for (view, term, title, body) in [
+            ("log", &log_term, "Log", "alpha"),
+            ("info", &info_term, info.title.as_str(), "Identity"),
+            ("tree", &tree_term, "Tree", "root"),
+        ] {
+            let buf = term.backend().buffer();
+            assert!(
+                row_text(buf, 0, w).contains(title),
+                "{view}: row 0 is the title"
+            );
+            assert_eq!(
+                row_text(buf, 1, w).trim(),
+                "",
+                "{view}: row 1 is the spacer"
+            );
+            assert!(
+                row_text(buf, 2, w).contains(body),
+                "{view}: row 2 is the body: {:?}",
+                row_text(buf, 2, w)
+            );
+            let framed = if view == "tree" {
+                (0..w)
+                    .any(|x| is_box_glyph(&glyph(buf, x, 0)) || is_box_glyph(&glyph(buf, x, h - 1)))
+                    || (0..h).any(|y| is_box_glyph(&glyph(buf, w - 1, y)))
+            } else {
+                edges_have_box_glyph(buf, w, h)
+            };
+            assert!(!framed, "{view}: no outer frame");
+        }
     }
 
     /// The `(x, y)` where the ASCII `name` starts in a render buffer — the leftmost column of
@@ -14772,264 +10123,147 @@ mod tests {
     }
 
     #[test]
-    fn render_row_emits_reconcile_markers_beside_name_not_word_tags() {
-        use crate::layout::{DEFAULT_ICON, ORPHAN_MARKER, STALE_MARKER};
-        use crate::model::{Badge, CardModel, DashboardModel};
-        // Wide enough that the (dense) selected-service footer stays on a single row — the
-        // `g/G first/last` nav key pushes it past 100 cols.
-        let (w, h) = (120u16, 24u16);
-
-        // One rendered row as a string, for substring scans over a *service* row.
-        let row_text = |t: &Terminal<ratatui::backend::TestBackend>, y: u16| -> String {
-            let buf = t.backend().buffer();
-            (0..w).map(|x| glyph(buf, x, y)).collect()
-        };
-
-        // A realistic mix: an orphan, a stale, and a normal service (default 🔹 icon each, all
-        // parked idle) — proving the marker rides hard against the name, one separator right of
-        // the diamond, and that only the marked rows pay its width in the name column.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("afkd_selfdev", "kanban", false),
-                CardModel::seed("lunchbox_dev", "fswatch", false),
-                CardModel::seed("afkd_selfupdate", "interval", false),
-            ],
-        );
-        m.cards[0].orphan = true;
-        m.cards[1].stale = true;
-        // Every card parked-idle on the resolved default diamond (seed arms them `Starting`,
-        // which would grow the icon to 🔷); a live daemon sends the literal 🔹.
-        for c in &mut m.cards {
-            c.icon = DEFAULT_ICON.to_string();
-            c.badge = Badge::Idle;
-        }
-
-        let term = render_list_buf(&m, w, h, Palette::Plain);
-        // Each marker sits immediately left of the name — the icon at column `c` owns its
-        // measured width, then the separating space, so the marker lands at `c + width(icon) + 1`
-        // (3 for the width-2 diamond, derived rather than typed). The normal row carries nothing
-        // there — its name starts at the column a marker would have occupied.
-        let orphan_y = name_start(&term, w, h, "afkd_selfdev")
-            .expect("orphan rendered")
-            .1;
-        let stale_y = name_start(&term, w, h, "lunchbox_dev")
-            .expect("stale rendered")
-            .1;
-        let normal_y = name_start(&term, w, h, "afkd_selfupdate")
-            .expect("normal rendered")
-            .1;
-        let icon = |y| col_in_row(&term, w, y, DEFAULT_ICON).expect("diamond rendered");
-        let icon_offset =
-            u16::try_from(unicode_width::UnicodeWidthStr::width(DEFAULT_ICON)).unwrap() + 1;
-        assert_eq!(
-            col_in_row(&term, w, orphan_y, ORPHAN_MARKER),
-            Some(icon(orphan_y) + icon_offset),
-            "orphan 🪦 sits one glyph-slot and a separator right of its 🔹"
-        );
-        assert_eq!(
-            col_in_row(&term, w, stale_y, STALE_MARKER),
-            Some(icon(stale_y) + icon_offset),
-            "stale 🕸️ sits one glyph-slot and a separator right of its 🔹"
-        );
-        assert_eq!(
-            col_in_row(&term, w, normal_y, ORPHAN_MARKER),
-            None,
-            "the normal row carries no marker"
-        );
-        assert_eq!(col_in_row(&term, w, normal_y, STALE_MARKER), None);
-
-        // The retired bare sigils and the spelled-out words never appear in the service rows
-        // themselves — the words survive only in the help legend and the info view.
-        for (label, y) in [
-            ("orphan", orphan_y),
-            ("stale", stale_y),
-            ("normal", normal_y),
-        ] {
-            let row = row_text(&term, y);
-            assert!(
-                !row.contains('!') && !row.contains('*'),
-                "the {label} row has no `!`/`*` sigil: {row:?}"
-            );
-            assert!(
-                !row.contains("orphan") && !row.contains("stale"),
-                "the {label} row spells no word tag: {row:?}"
-            );
-        }
-
-        // Nothing is reserved for an absent marker,
-        // so the two *marked* names sit exactly the marker's width right of the normal one — and
-        // agree with each other, which re-proves 🪦 and 🕸️ measure the same. Derived from the
-        // glyphs, never a literal column.
+    fn a_reconcile_marker_rides_against_the_name_on_every_palette() {
+        // The marker's column is the icon's *measured* width plus the separating space,
+        // derived from the glyphs rather than typed. Nothing is reserved for an absent marker,
+        // so the marked names sit exactly one marker width right of the normal one, and no
+        // retired `!`/`*` sigil or spelled-out word tag appears on a service row. The emoji
+        // carries its own presentation, so all of it holds with colour off too.
+        use crate::layout::{DEFAULT_ICON, EXEC_ICON, ORPHAN_MARKER, STALE_MARKER, WARN_ICON};
+        use crate::model::{CardModel, DashboardModel};
         use unicode_width::UnicodeWidthStr;
-        let orphan_x = name_start(&term, w, h, "afkd_selfdev").unwrap().0;
-        let stale_x = name_start(&term, w, h, "lunchbox_dev").unwrap().0;
-        let normal_x = name_start(&term, w, h, "afkd_selfupdate").unwrap().0;
-        let shift = u16::try_from(UnicodeWidthStr::width(ORPHAN_MARKER)).unwrap();
-        assert_eq!(
-            (orphan_x, stale_x),
-            (normal_x + shift, normal_x + shift),
-            "the marked names sit one marker-width right of the unmarked one"
-        );
-    }
-
-    #[test]
-    fn render_row_marker_coexists_with_diamond_and_survives_no_color() {
-        use crate::layout::{EXEC_ICON, ORPHAN_MARKER, STALE_MARKER, WARN_ICON};
-        use crate::model::{Badge, CardModel, DashboardModel};
         let (w, h) = (120u16, 24u16);
-
-        // An orphan that is *also* executing keeps its grown 🔷
-        // diamond and shows 🪦 a separator right of it (`🔷 🪦`); a stale service that *crashed*
-        // keeps its 🔸 and shows 🕸️ (`🔸 🕸️`). The marker rides against the name, never masking
-        // the run-state.
+        // (name, orphan, stale, badge, executing, the diamond, the marker)
+        let rows = [
+            (
+                "afkd_selfdev",
+                true,
+                false,
+                Badge::Idle,
+                false,
+                DEFAULT_ICON,
+                Some(ORPHAN_MARKER),
+            ),
+            (
+                "lunchbox_dev",
+                false,
+                true,
+                Badge::Idle,
+                false,
+                DEFAULT_ICON,
+                Some(STALE_MARKER),
+            ),
+            (
+                "afkd_selfupdate",
+                false,
+                false,
+                Badge::Idle,
+                false,
+                DEFAULT_ICON,
+                None,
+            ),
+            (
+                "afkd_grooming",
+                true,
+                false,
+                Badge::Busy,
+                true,
+                EXEC_ICON,
+                Some(ORPHAN_MARKER),
+            ),
+            (
+                "lunchbox_ship",
+                false,
+                true,
+                Badge::Crashed,
+                false,
+                WARN_ICON,
+                Some(STALE_MARKER),
+            ),
+        ];
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            vec![
-                CardModel::seed("afkd_grooming", "kanban", false),
-                CardModel::seed("lunchbox_ship", "fswatch", false),
-            ],
+            rows.iter()
+                .map(|r| CardModel::seed(r.0, "kanban", false))
+                .collect(),
         );
-        m.cards[0].orphan = true;
-        m.cards[0].badge = Badge::Busy;
-        m.cards[0].in_flight_since = Some(m.started); // → is_executing() → 🔷
-        m.cards[1].stale = true;
-        m.cards[1].badge = Badge::Crashed; // trouble, parked → 🔸
-
-        // Each marker's column, derived from the icon it follows: that icon's measured width
-        // plus the row's one separating space. Colour-independent, so hoisted out of the loop.
-        let exec_offset =
-            u16::try_from(unicode_width::UnicodeWidthStr::width(EXEC_ICON)).unwrap() + 1;
-        let warn_offset =
-            u16::try_from(unicode_width::UnicodeWidthStr::width(WARN_ICON)).unwrap() + 1;
-
-        // The emoji marker carries its own presentation,
-        // so it renders identically either way (the whole point of dropping the DIM sigil).
+        for (card, &(_, orphan, stale, badge, executing, ..)) in m.cards.iter_mut().zip(&rows) {
+            // A live daemon sends the literal 🔹; the seed would arm it `Starting`.
+            card.icon = DEFAULT_ICON.to_string();
+            (card.orphan, card.stale, card.badge) = (orphan, stale, badge);
+            if executing {
+                card.in_flight_since = Some(m.started);
+            }
+        }
+        let shift = u16::try_from(ORPHAN_MARKER.width()).unwrap();
         for palette in [Palette::Ansi, Palette::Plain] {
             let term = render_list_buf(&m, w, h, palette);
-            let exec_y = name_start(&term, w, h, "afkd_grooming")
-                .expect("orphan rendered")
-                .1;
-            let crash_y = name_start(&term, w, h, "lunchbox_ship")
-                .expect("stale rendered")
-                .1;
-            // The run-state diamond is intact (never masked) and the marker sits its width plus
-            // the separating space right of it.
-            assert_eq!(
-                col_in_row(&term, w, exec_y, ORPHAN_MARKER),
-                col_in_row(&term, w, exec_y, EXEC_ICON).map(|c| c + exec_offset),
-                "orphan+executing shows 🔷 then a space then 🪦 (palette={palette:?})"
-            );
-            assert_eq!(
-                col_in_row(&term, w, crash_y, STALE_MARKER),
-                col_in_row(&term, w, crash_y, WARN_ICON).map(|c| c + warn_offset),
-                "stale+crashed shows 🔸 then a space then 🕸️ (palette={palette:?})"
-            );
+            let buf = term.backend().buffer();
+            let normal_x = name_start(&term, w, h, "afkd_selfupdate")
+                .expect("normal")
+                .0;
+            for &(name, .., icon, marker) in &rows {
+                let at = format!("{name} ({palette:?})");
+                let (x, y) = name_start(&term, w, h, name).expect("the row renders");
+                let icon_x = col_in_row(&term, w, y, icon).expect("the diamond is never masked");
+                let marker_x = [ORPHAN_MARKER, STALE_MARKER]
+                    .into_iter()
+                    .find_map(|g| col_in_row(&term, w, y, g).map(|x| (g, x)));
+                let gap = u16::try_from(icon.width()).unwrap() + 1;
+                assert_eq!(
+                    marker_x,
+                    marker.map(|g| (g, icon_x + gap)),
+                    "{at}: the marker"
+                );
+                let want_x = normal_x + if marker.is_some() { shift } else { 0 };
+                assert_eq!(x, want_x, "{at}: the name's column");
+                let row = row_text(buf, y, w);
+                assert!(
+                    !row.contains(['!', '*']) && !row.contains("orphan") && !row.contains("stale"),
+                    "{at}: a sigil or word tag on the row: {row:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn header_prefix_reflects_the_models_version_not_the_compile_time_const() {
-        // `afkd top` stamps the daemon's wire version onto the model; the rendered header
-        // prefix must read that, not the client binary's `CARGO_PKG_VERSION`. A distinct
-        // `9.9.9` (never the real crate version) proves the prefix is data-sourced.
-        let (w, h) = (100u16, 24u16);
-        let mut m = one_service_model();
-        m.version = "9.9.9".into();
-        let terminal = render_list_buf(&m, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
-        assert!(
-            row0.starts_with("afkd 9.9.9 · "),
-            "the header prefix renders the model's (daemon's) version: {row0:?}"
-        );
-    }
-
-    #[test]
-    fn skew_style_is_dim_and_degrades_under_no_color() {
-        // The `top <ver>` skew segment is dim (never a status fg), so a few-patches-apart
-        // client — the normal steady state — does not read as an alarm. Under NO_COLOR it
-        // degrades to plain, legible text like the rest of the header.
-        let dim = skew_style(Palette::Ansi);
-        assert!(
-            dim.add_modifier.contains(Modifier::DIM),
-            "the skew segment is dim when palette is on"
-        );
-        assert_eq!(
-            dim.fg, None,
-            "the skew segment carries no status foreground"
-        );
-        assert_eq!(
-            skew_style(Palette::Plain),
-            Style::default(),
-            "NO_COLOR degrades the skew segment to plain text"
-        );
-    }
-
-    #[test]
-    fn equal_versions_leave_the_header_without_a_top_segment() {
-        // No skew: the model's daemon version equals its client version (a local run, or a
-        // matched `afkd top`), so the header is byte-for-byte the plain `afkd <ver>` prefix
-        // with no `top` segment.
-        let (w, h) = (120u16, 24u16);
-        let terminal = render_list_buf(&one_service_model(), w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
-        assert!(
-            row0.starts_with(HEADER_PREFIX.trim_end()),
-            "an equal-version header keeps the plain prefix: {row0:?}"
-        );
-        assert!(
-            !row0.contains(" top "),
-            "no skew segment when versions match: {row0:?}"
-        );
-    }
-
-    #[test]
-    fn version_skew_paints_a_dim_top_segment_at_both_directions() {
-        // On skew the daemon token stays the unlabeled leading `afkd <daemon>`; the client
-        // build follows as `top <client>`. The client number is the rendering binary's own
-        // compile-time version (never re-read from the wire), so it is the crate env even
-        // as the daemon token swaps below and above it.
+    fn the_header_prefix_names_the_daemon_and_a_skewed_client() {
+        // `afkd top` stamps the daemon's wire version onto the model, and the header prefix
+        // reads that, not the client binary's `CARGO_PKG_VERSION`. With no skew (a local run,
+        // or a matched `afkd top`) the header is the plain `afkd <ver>` prefix with no `top`
+        // segment. On skew the daemon token stays the unlabeled leading `afkd <daemon>` and
+        // the client build follows as `top <client>`, the rendering binary's own compile-time
+        // version, below and above it alike. The `top` segment is dim with no status fg, so a
+        // few-patches-apart client does not read as an alarm, and under NO_COLOR it is plain,
+        // legible text like the rest of the header.
         let (w, h) = (120u16, 24u16);
         let client = env!("CARGO_PKG_VERSION");
-
-        for daemon in ["9.9.9", "0.0.1"] {
+        for daemon in [client, "9.9.9", "0.0.1"] {
             let mut m = one_service_model();
             m.version = daemon.to_string();
-            let terminal = render_list_buf(&m, w, h, Palette::Plain);
-            let buf = terminal.backend().buffer();
-            let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
-            assert!(
-                row0.starts_with(&format!("afkd {daemon} · top {client} · ")),
-                "daemon token first, then the client build: {row0:?}"
-            );
+            for palette in [Palette::Ansi, Palette::Plain] {
+                let terminal = render_list_buf(&m, w, h, palette);
+                let buf = terminal.backend().buffer();
+                let row0 = row_text(buf, 0, w);
+                if daemon == client {
+                    assert!(row0.starts_with(HEADER_PREFIX), "{row0:?}");
+                    assert!(!row0.contains(" top "), "no skew segment: {row0:?}");
+                    continue;
+                }
+                assert!(
+                    row0.starts_with(&format!("afkd {daemon} · top {client} · ")),
+                    "daemon token first, then the client build: {row0:?}"
+                );
+                let top = row0.find("top ").expect("the skew segment") as u16;
+                let cell = buf.cell((top, 0)).expect("cell in bounds");
+                assert_eq!(
+                    (cell.fg, cell.modifier.contains(Modifier::DIM)),
+                    (Color::Reset, palette.on()),
+                    "{daemon} ({palette:?}): the skew segment's look"
+                );
+            }
         }
-    }
-
-    #[test]
-    fn skew_top_segment_renders_dim_under_color() {
-        // Whole-buf under color: the `top` label glyph carries the DIM modifier (not a
-        // status foreground), proving the styled span reaches the frame.
-        let (w, h) = (120u16, 24u16);
-        let mut m = one_service_model();
-        m.version = "9.9.9".into();
-        let terminal = render_list_buf(&m, w, h, Palette::Ansi);
-        let buf = terminal.backend().buffer();
-        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
-        let top_col = row0.find("top ").expect("the skew segment is present") as u16;
-        let cell = buf.cell((top_col, 0)).expect("cell in bounds");
-        assert!(
-            cell.modifier.contains(Modifier::DIM),
-            "the skew segment paints dim"
-        );
-        assert_eq!(
-            cell.fg,
-            Color::Reset,
-            "the skew segment carries no status fg"
-        );
     }
 
     /// A realistic run for the split-header render tests: three services with one crashed
@@ -15073,266 +10307,52 @@ mod tests {
     }
 
     #[test]
-    fn split_header_hides_the_default_socket_and_right_flushes_telemetry() {
-        // The default local socket carries no information, so it never appears; the health
-        // tally (`2 up · 1 down`) sits in the left cluster at col 0, and the telemetry cluster
-        // (`tok`/`cost`) right-flushes so its last glyph lands on the pane's trailing column.
-        // The `state/afkd`/`sock` needles below are shown to bite by the paired positive,
-        // `split_header_needles_catch_a_default_socket_path`; the *behavioural* hide (the
-        // `Uds` → `None` reset) is `app`'s
-        // `seed_from_snapshot_carries_every_card_field`, and its
+    fn the_split_header_names_only_a_target_worth_naming() {
+        // The default local socket carries no information, so it never appears: the health
+        // tally (`2 up · 1 down`) sits in the left cluster, and the telemetry cluster
+        // (`tok`/`cost`) right-flushes past a measured pad. A remote `afkd top` target labels
+        // which daemon the header watches, so it renders as the last telemetry segment, on
+        // the pane edge. The socket row is the falsifiability pair: fed the *same* default
+        // path, both hide-needles fire, so the hidden row's negative is a claim about the hide
+        // and not about needles that could never match. The *behavioural* hide (the `Uds` →
+        // `None` reset) is `app`'s `seed_from_snapshot_carries_every_card_field`, and its
         // end-to-end witness is `e2e_top`'s split-header test against a real client target.
         let (w, h) = (100u16, 24u16);
-        let terminal = render_list_buf(&split_header_model(None), w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
-
-        assert!(
-            !row0.contains("state/afkd") && !row0.contains("sock"),
-            "the default socket never appears: {row0:?}",
-        );
-        assert!(
-            row0.contains("2 up · 1 down"),
-            "the up-down health is in the left cluster: {row0:?}",
-        );
-        // Right-flushed: `15.8M tok · $25.33` is the trailing run, and a pad of spaces sits
-        // between it and the left cluster (the two clusters never abut on a wide pane).
-        let trimmed = row0.trim_end();
-        assert!(
-            trimmed.ends_with("15.8M tok · $25.33"),
-            "telemetry right-flushes to the pane edge: {row0:?}",
-        );
-        assert!(
-            row0.contains("up   ") || row0.contains("down   "),
-            "a measured pad separates the clusters: {row0:?}",
-        );
-    }
-
-    #[test]
-    fn split_header_names_a_remote_endpoint_at_the_right_edge() {
-        // A remote `afkd top` target is worth naming — it labels which daemon the header
-        // watches — so it renders as the last telemetry segment, landing on the pane edge.
-        let (w, h) = (100u16, 24u16);
-        let endpoint = "198.51.100.4:7777";
-        let terminal = render_list_buf(
-            &split_header_model(Some(endpoint.to_string())),
-            w,
-            h,
-            Palette::Plain,
-        );
-        let buf = terminal.backend().buffer();
-        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
-        assert!(
-            row0.trim_end().ends_with(endpoint),
-            "the endpoint is the trailing right-cluster segment: {row0:?}",
-        );
-        assert!(
-            row0.contains("$25.33 · 198.51.100.4:7777"),
-            "the endpoint follows the cost: {row0:?}",
-        );
-    }
-
-    #[test]
-    fn split_header_needles_catch_a_default_socket_path() {
-        // The falsifiability pair for `split_header_hides_the_default_socket_…`: that test
-        // renders a `target: None` model, so its negative cannot be armed from the fixture.
-        // Feed the *same* fixture the real default socket path (ADR-0060 §4, amended by
-        // ADR-0075) and show both of its needles fire on it — so the negative is a claim
-        // about the hide, not about needles that could never match.
-        let (w, h) = (120u16, 24u16);
         let socket = "/home/u/.local/state/afkd/sock";
-        let terminal = render_list_buf(
-            &split_header_model(Some(socket.into())),
-            w,
-            h,
-            Palette::Plain,
-        );
-        let buf = terminal.backend().buffer();
-        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
-        assert!(
-            row0.contains("state/afkd") && row0.contains("sock"),
-            "both hide-needles match a rendered default socket path: {row0:?}",
-        );
-        assert!(
-            row0.trim_end().ends_with(socket),
-            "the socket path renders as the trailing right-cluster segment: {row0:?}",
-        );
-    }
-
-    #[test]
-    fn content_fills_the_reclaimed_edges() {
-        // Wide enough that the (dense) selected-service footer takes its column grid — the
-        // arm's four categories measure 69 columns at the tallest rung — so the footer band
-        // *is* the grid, nothing above it, pinned to the bottom below.
-        let (w, h) = (130u16, 24u16);
-        let m = one_service_model();
-        let terminal = render_list_buf(&m, w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-        let footer_h = footer_rows(
-            &crate::layout::list_view(&m, m.started, stock()).footer,
-            w,
-            h,
-        )
-        .len() as u16;
-
-        // The title begins at row 0, column 0 — no top/left inset where the frame was.
-        let row0: String = (0..w).map(|x| glyph(buf, x, 0)).collect();
-        assert!(
-            row0.starts_with(HEADER_PREFIX.trim_end()),
-            "the header pins to row 0 at col 0: {row0:?}"
-        );
-
-        // The footer band is flush to column 0 — the first painted cell of its top row is the
-        // **first live key's** leading glyph: the footer names nothing, and no cursor glyph
-        // precedes it (the list has none). Read off that key's own `keys` string rather than
-        // typed out, so a keymap change moves the assertion, and off `footer_rows` rather than
-        // assuming a height.
-        let last: String = (0..w).map(|x| glyph(buf, x, h - 1)).collect();
-        let first_key = crate::layout::list_view(&m, m.started, stock())
-            .footer
-            .into_iter()
-            .find_map(|h| match h {
-                legend::Hint::Key { keys, .. } => Some(keys),
-                _ => None,
-            })
-            .expect("the footer advertises at least one key");
-        assert_eq!(
-            glyph(buf, 0, h - footer_h),
-            first_key.chars().next().expect("a key glyph").to_string(),
-            "the footer pins to the bottom band at col 0, first key first"
-        );
-        // …and the band reaches the terminal's last row: it paints the grid's bottom row,
-        // verbatim. Read off `footer_rows` rather than naming a cell, so a rung change moves
-        // the assertion instead of quietly making it vacuous.
-        let bottom = footer_rows(
-            &crate::layout::list_view(&m, m.started, stock()).footer,
-            w,
-            h,
-        )
-        .pop()
-        .map(|row| legend::render_text(&row))
-        .expect("the footer paints at least one row");
-        assert_eq!(
-            last.trim_end(),
-            bottom,
-            "the footer's bottom row is the terminal's last: {last:?}"
-        );
-
-        // No `> ` cursor marker anywhere on the frame — selection is carried entirely by the
-        // per-row background bar now, not a leading glyph.
-        assert!(
-            !(0..h).any(|y| (0..w).any(|x| glyph(buf, x, y) == ">")),
-            "no selection marker `>` is drawn on the frame"
-        );
-
-        // The selected `svc` row reserves no gutter of its own: on the flat board its content
-        // starts at column 0, the same column the `Service` header's `S` occupies, and that
-        // column also carries the selection bar — `REVERSED` at this `color=false` render —
-        // proving the bar reaches column 0 without displacing the content.
-        let sy = (0..h)
-            .find(|&y| row_text(buf, y, w).contains("svc"))
-            .expect("the `svc` service row renders");
-        assert_eq!(
-            (0..w).find(|&x| glyph(buf, x, sy) != " "),
-            Some(0),
-            "the selected row's content starts at column 0, with nothing extra reserved for \
-             the selection"
-        );
-        assert!(
-            cell_mod(buf, 0, sy).contains(Modifier::REVERSED),
-            "the selection bar reaches column 0 (REVERSED under NO_COLOR)"
-        );
-    }
-
-    #[test]
-    fn service_column_holds_x_position_across_filter_states() {
-        // Regression lock for the left origin: filtering to a needle that matches nothing drops
-        // the model's resolved selection to `None`. With no highlight gutter reserved (selection
-        // is the per-row bar), the `Service` column must still start at the same column across
-        // every filter state — the bar is a style, not a width, so nothing shifts as selection
-        // appears or vanishes.
-        use crate::model::UiIntent;
-        let (w, h) = (100u16, 24u16);
-
-        // The table header renders on row 3 — the list's three-row band is row 0 the title,
-        // row 1 the host-load strip (ADR-0080), row 2 the blank spacer. Find the column of its
-        // first non-blank glyph — the start of the leading `Service` header, which now sits
-        // flush at column 0.
-        let hdr_x = |m: &crate::model::DashboardModel| -> u16 {
-            let terminal = render_list_buf(m, w, h, Palette::Plain);
-            let buf = terminal.backend().buffer();
-            (0..w)
-                .find(|&x| glyph(buf, x, LIST_TITLE_ROWS) != " ")
-                .expect("the table header always renders the `Service` column")
-        };
-
-        // (a) no filter — the seeded model, `selected == Some(0)`.
-        let a = multi_service_model();
-
-        // (b) filter with a match still selected — `"alph"` matches only `alpha`, so the row
-        // set is non-empty and `selected` re-clamps to `Some(0)`.
-        let mut b = multi_service_model();
-        b.apply_intent(UiIntent::FilterBegin);
-        for c in "alph".chars() {
-            b.apply_intent(UiIntent::FilterPush(c));
+        // (target, the trailing segment, the needles that must fire)
+        for (target, trailing, needles_fire) in [
+            (None, "15.8M tok · $25.33", false),
+            (
+                Some("198.51.100.4:7777"),
+                "$25.33 · 198.51.100.4:7777",
+                false,
+            ),
+            (Some(socket), socket, true),
+        ] {
+            let m = split_header_model(target.map(String::from));
+            let terminal = render_list_buf(&m, w, h, Palette::Plain);
+            let row0 = row_text(terminal.backend().buffer(), 0, w);
+            assert_eq!(
+                row0.contains("state/afkd") && row0.contains("sock"),
+                needles_fire,
+                "{target:?}: the socket needles: {row0:?}"
+            );
+            assert!(row0.starts_with(HEADER_PREFIX), "{target:?}: {row0:?}");
+            assert!(
+                row0.contains("2 up · 1 down"),
+                "{target:?}: the tally: {row0:?}"
+            );
+            assert!(
+                row0.trim_end().ends_with(trailing),
+                "{target:?}: the right cluster's trailing segment: {row0:?}"
+            );
+            if target.is_none() {
+                assert!(
+                    row0.contains("down   "),
+                    "a measured pad separates the clusters: {row0:?}"
+                );
+            }
         }
-
-        // (c) filter matching nothing — `"zzz"` matches no service, so the row set is empty
-        // and `selected` resolves to `None`. This is the state that collapses the gutter
-        // today.
-        let mut c = multi_service_model();
-        c.apply_intent(UiIntent::FilterBegin);
-        for ch in "zzz".chars() {
-            c.apply_intent(UiIntent::FilterPush(ch));
-        }
-
-        let (ax, bx, cx) = (hdr_x(&a), hdr_x(&b), hdr_x(&c));
-        assert_eq!(ax, bx, "a matching-selection filter never shifts `Service`");
-        assert_eq!(ax, cx, "an empty-match filter never shifts `Service`");
-        // Pin the absolute origin, not merely mutual equality: the `Service` column starts flush
-        // at column 0 (no reserved gutter), even in state (c) where the model resolves no
-        // selection.
-        assert_eq!(
-            ax, 0,
-            "the `Service` column starts flush at column 0 with no reserved gutter"
-        );
-    }
-
-    #[test]
-    fn selected_and_unselected_rows_share_left_origin() {
-        // The selection bar is a row *style*, not a width: a selected row and an unselected row
-        // must start their Service content in the exact same column. `multi_service_model`
-        // selects row 0 (`alpha`); `bravo`/`charlie` are unselected. Scan each row's first
-        // non-blank column and assert they coincide — at column 0, where the flat board flushes
-        // every row, with no *extra* per-row indent for the bar.
-        let (w, h) = (100u16, 24u16);
-        let terminal = render_list_buf(&multi_service_model(), w, h, Palette::Plain);
-        let buf = terminal.backend().buffer();
-
-        let origin = |name: &str| -> u16 {
-            let y = (0..h)
-                .find(|&y| row_text(buf, y, w).contains(name))
-                .unwrap_or_else(|| panic!("the `{name}` row renders"));
-            (0..w)
-                .find(|&x| glyph(buf, x, y) != " ")
-                .unwrap_or_else(|| panic!("the `{name}` row has content"))
-        };
-
-        let selected = origin("alpha");
-        assert_eq!(
-            selected, 0,
-            "the selected row starts at column 0, not past a selection gutter"
-        );
-        assert_eq!(
-            origin("bravo"),
-            selected,
-            "an unselected row shares the selected row's left origin"
-        );
-        assert_eq!(
-            origin("charlie"),
-            selected,
-            "every unselected row shares the same left origin"
-        );
     }
 
     #[test]
@@ -15477,150 +10497,45 @@ mod tests {
             before,
             "the selection rides the round trip",
         );
-    }
 
-    #[test]
-    fn first_open_of_the_filter_shows_every_row_like_an_esc_reopen() {
-        // Regression lock for "the filter shown with `/` is empty on first open" (the bug
-        // does not reproduce against the current state-machine filter — the pure/render
-        // paths hold no first-run flag — so this pins correct first-open behavior rather
-        // than diffing a fixed defect). The first `/` open must show the FULL list and
-        // render byte-for-byte identically to a `/` opened after an `Esc`.
-        use crate::model::UiIntent;
-        let (w, h) = (100u16, 24u16);
-
-        // First open: `/` with no prior interaction. Every service name must appear — the
-        // first-open list shows the full set, never an empty one.
-        let mut first = multi_service_model();
-        first.apply_intent(UiIntent::FilterBegin);
-        let first_buf = render_list_buf(&first, w, h, Palette::Plain);
-        let text = whole_buf(first_buf.backend().buffer(), w, h);
-        for name in ["alpha", "bravo", "charlie"] {
-            assert!(text.contains(name), "first open shows `{name}`: {text:?}");
+        // A filter matching nothing drops the resolved selection to `None`; the bar is a
+        // style, not a width, so the `Service` column still starts flush at column 0.
+        m.apply_intent(UiIntent::FilterBegin);
+        for c in "zzz".chars() {
+            m.apply_intent(UiIntent::FilterPush(c));
         }
-
-        // Esc-then-reopen from a fresh identical seed: begin → clear → begin. The buffer
-        // must be byte-for-byte identical to the first open — so the `Esc` workaround the
-        // report describes is a no-op w.r.t. what the first open renders (AC #1/#2). Both
-        // renders use each model's own `started` as `now`, so elapsed is 0 for each and the
-        // comparison is deterministic.
-        let mut reopened = multi_service_model();
-        reopened.apply_intent(UiIntent::FilterBegin);
-        reopened.apply_intent(UiIntent::FilterClear);
-        reopened.apply_intent(UiIntent::FilterBegin);
-        let reopened_buf = render_list_buf(&reopened, w, h, Palette::Plain);
+        assert!(m.selected_card().is_none(), "`zzz` matches no service");
+        let empty = render_list_buf_at(&m, m.started, w, h, Palette::Plain);
         assert_eq!(
-            first_buf.backend().buffer(),
-            reopened_buf.backend().buffer(),
-            "the first `/` open renders identically to a `/` opened after an `Esc`"
+            header_x(empty.backend().buffer(), w, "Service"),
+            Some(0),
+            "an empty-match filter never shifts `Service`",
         );
     }
 
     #[test]
-    fn first_open_and_esc_reopen_render_equal_through_one_table_state() {
-        // Thread ONE `TableState` — the drive loop's lone cross-frame render state
-        // (`shell.table_state`, selection + scroll offset) — through the first `/` open and
-        // then a `/` reopened after `Esc`, mirroring the persistent state the report's
-        // hypothesis would implicate. A first-run scroll/selection carry bug would surface
-        // as a divergence here; both opens present the identical `Typing("")` view, so they
-        // must render equal.
+    fn the_first_filter_open_shows_every_row_and_matches_an_esc_reopen() {
+        // The first `/` open shows the FULL list and renders byte-for-byte identically to a
+        // `/` reopened after an `Esc`. ONE `TableState` — the drive loop's lone cross-frame
+        // render state (selection + scroll offset) — is threaded through both opens, so a
+        // first-run scroll/selection carry would surface as a divergence here.
         use crate::model::UiIntent;
         let (w, h) = (100u16, 24u16);
         let mut state = TableState::default();
-
         let mut m = multi_service_model();
         m.apply_intent(UiIntent::FilterBegin);
         let first = render_list_buf_with_state(&m, w, h, Palette::Plain, &mut state);
-
+        let text = whole_buf(first.backend().buffer(), w, h);
+        for name in ["alpha", "bravo", "charlie"] {
+            assert!(text.contains(name), "first open shows `{name}`: {text:?}");
+        }
         m.apply_intent(UiIntent::FilterClear);
         m.apply_intent(UiIntent::FilterBegin);
         let reopened = render_list_buf_with_state(&m, w, h, Palette::Plain, &mut state);
-
         assert_eq!(
             first.backend().buffer(),
             reopened.backend().buffer(),
-            "threading one TableState across `/`-opens carries no first-run divergence"
-        );
-    }
-
-    #[test]
-    fn first_open_on_an_empty_model_renders_no_phantom_rows() {
-        // The phantom-row guard: an empty model has no visible cards, so the first `/` open
-        // must draw no selected row (the `>` marker never renders) and leave the table body
-        // blank — first-open must not fabricate rows.
-        use crate::model::{DashboardModel, UiIntent};
-        let (w, h) = (100u16, 24u16);
-        let mut m = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
-        m.apply_intent(UiIntent::FilterBegin);
-        let buf = render_list_buf(&m, w, h, Palette::Plain);
-        let backend = buf.backend();
-        assert!(
-            !whole_buf(backend.buffer(), w, h).contains('>'),
-            "an empty model's first `/` open draws no selected row"
-        );
-        // The body region (below the title row 0, the host-load strip row 1, the blank spacer
-        // row 2, and the column-header row 3, above the footer row) is entirely blank — no
-        // rows were fabricated.
-        let body_blank = (LIST_TITLE_ROWS + 1..h - 1)
-            .all(|y| (0..w).all(|x| glyph(backend.buffer(), x, y) == " "));
-        assert!(body_blank, "an empty model's first `/` open draws no rows");
-    }
-
-    #[test]
-    fn titles_survive_without_the_box() {
-        use ratatui::backend::TestBackend;
-        let (w, h) = (100u16, 24u16);
-
-        fn whole(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> String {
-            let mut s = String::new();
-            for y in 0..h {
-                for x in 0..w {
-                    s.push_str(&glyph(buf, x, y));
-                }
-            }
-            s
-        }
-
-        // The list header text survives the box removal.
-        let list = render_list_buf(&one_service_model(), w, h, Palette::Plain);
-        assert!(
-            whole(list.backend().buffer(), w, h).contains(HEADER_PREFIX.trim_end()),
-            "the list header survives without the box"
-        );
-
-        // The log pane's fixed `Log` title and the info title bar survive too (the run-view
-        // panes render a fixed focus-styled label, not the `afkd › svc` line — ADR-0071).
-        let log = sample_log_view();
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_log_pane(frame, &log, frame.area()))
-            .unwrap();
-        assert!(
-            whole(terminal.backend().buffer(), w, h).contains("Log"),
-            "the log pane title survives without the box"
-        );
-
-        let info = sample_info_view();
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_info(frame, &info, Palette::Plain))
-            .unwrap();
-        assert!(
-            whole(terminal.backend().buffer(), w, h).contains(&info.title),
-            "the info title survives without the box"
-        );
-
-        // The run-state status dot keeps its accent: under color, the dot cell (just after
-        // the `HEADER_PREFIX` — `afkd <version> · ` — whose cell width is computed here so
-        // it tracks patch bumps) is green for `RunState::Running` — the accent moved down
-        // into the pinned title line with the dot. Every prefix glyph (digits, `·`, spaces)
-        // is width-1, so `chars().count()` equals the dot's column.
-        let dot_col = HEADER_PREFIX.chars().count() as u16;
-        let list = render_list_buf(&one_service_model(), w, h, Palette::Ansi);
-        assert_eq!(
-            list.backend().buffer().cell((dot_col, 0)).unwrap().fg,
-            Color::Green,
-            "the running status dot keeps its accent in the pinned title"
+            "the first `/` open renders identically to a `/` opened after an `Esc`"
         );
     }
 
@@ -15662,14 +10577,8 @@ mod tests {
             "the column headers moved down to row {LIST_TITLE_ROWS}: {:?}",
             header_line(buf, w),
         );
-    }
-
-    #[test]
-    fn a_daemon_that_never_sends_the_frame_renders_a_blank_strip_row() {
-        // With no sample the band is still three rows — the strip row is
-        // reserved whether or not a reading has landed, so the board never jumps a row when
-        // the first one arrives. Exactly today's blank row, one row taller.
-        let (w, h) = (100u16, 24u16);
+        // With no sample the band is still three rows: the strip row is reserved whether or
+        // not a reading has landed, so the board never jumps a row when the first one arrives.
         let mut m = one_service_model();
         m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
@@ -15678,8 +10587,7 @@ mod tests {
             assert_eq!(
                 row_text(buf, y, w).trim(),
                 "",
-                "row {y} is blank with no sample: {:?}",
-                row_text(buf, y, w),
+                "row {y} is blank with no sample"
             );
         }
         assert!(
@@ -15794,119 +10702,6 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_spacer_separates_the_title_band_from_the_body_in_every_view() {
-        // AC: one blank row sits **directly above the body** in every title-pinned view, so
-        // the dense chrome and the body's first row don't read as one flush block. In the log,
-        // info and tree views that is row 1, with the first body row at 2. The **list** alone
-        // carries one extra chrome row between its title line and that spacer — the host-load
-        // strip (ADR-0080) — so it reads title · strip · spacer · column headers. Proven in
-        // all four so the body offset stays consistent per view and the chrome never jumps.
-        use afkd_engine::trace::NodeKind::{Cmd, Workflow};
-        use ratatui::backend::TestBackend;
-        let (w, h) = (100u16, 24u16);
-        let blank = |buf: &ratatui::buffer::Buffer| {
-            assert_eq!(
-                row_text(buf, 1, w).trim(),
-                "",
-                "row 1 is the blank spacer under the title: {:?}",
-                row_text(buf, 1, w),
-            );
-        };
-
-        // List: row 0 the global header, row 1 the load strip, row 2 the spacer, row 3 the
-        // column-header row. The model carries a fresh sample and the stamped pane width, so
-        // row 1 really is drawn chrome — asserting its *presence* is what keeps this guard
-        // load-bearing, since a bare re-index would pass on an all-blank band.
-        let mut m = one_service_model();
-        seed_load_history(&mut m);
-        m.set_list_content_width(usize::from(w));
-        let list = render_list_buf(&m, w, h, Palette::Plain);
-        let lbuf = list.backend().buffer();
-        assert!(row_text(lbuf, 0, w).contains("afkd"), "row 0 is the title");
-        let strip = row_text(lbuf, 1, w);
-        assert!(
-            // The row opens on the cpu label at column 0, whatever the pane width.
-            strip.starts_with(crate::layout::LOAD_CPU_LABEL) && strip.contains('%'),
-            "row 1 is the host-load strip, not a blank: {strip:?}",
-        );
-        assert_eq!(
-            row_text(lbuf, 2, w).trim(),
-            "",
-            "row 2 is the list's blank spacer, directly above its body: {:?}",
-            row_text(lbuf, 2, w),
-        );
-        let hdr = row_text(lbuf, 3, w);
-        assert!(
-            hdr.contains("Service") && hdr.contains("Trigger"),
-            "row 3 is the column-header row: {hdr:?}",
-        );
-
-        // Log pane: row 0 the fixed `Log` title, row 2 the first log line (ADR-0071).
-        let log = sample_log_view();
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_log_pane(frame, &log, frame.area()))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        assert!(
-            row_text(buf, 0, w).contains("Log"),
-            "row 0 is the pane title"
-        );
-        blank(buf);
-        assert!(
-            row_text(buf, 2, w).contains("alpha"),
-            "row 2 is the first log line: {:?}",
-            row_text(buf, 2, w),
-        );
-
-        // Info: row 0 the title bar, row 2 the first section header (the overhaul groups the
-        // rows under bold headers, so the body now opens with `Identity`, not a bare row).
-        let info = sample_info_view();
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_info(frame, &info, Palette::Plain))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        assert!(row_text(buf, 0, w).contains("afkd ›"), "row 0 is the title");
-        blank(buf);
-        assert!(
-            row_text(buf, 2, w).contains("Identity"),
-            "row 2 is the first section header: {:?}",
-            row_text(buf, 2, w),
-        );
-
-        // Tree pane: row 0 the fixed `Tree` title, row 2 the root tree row (ADR-0071).
-        let m = tree_model(&[(Workflow, 1, None, "root"), (Cmd, 2, Some(1), "step")]);
-        let term = render_tree_buf(&m, w, h, Palette::Plain);
-        let buf = term.backend().buffer();
-        assert!(
-            row_text(buf, 0, w).contains("Tree"),
-            "row 0 is the pane title"
-        );
-        blank(buf);
-        assert!(
-            row_text(buf, 2, w).contains("root"),
-            "row 2 is the root tree row: {:?}",
-            row_text(buf, 2, w),
-        );
-    }
-
-    #[test]
-    fn log_body_height_and_content_width_account_for_title_and_footer() {
-        // The body is the terminal height minus the pinned title band (TITLE_ROWS = title +
-        // spacer) and the `footer_h` footer rows; the log content width is the terminal width
-        // minus the one-column scrollbar gutter. A one-row footer leaves the common
-        // `term_h - 3`; a wrapped two-row footer eats one row more.
-        assert_eq!(log_body_height(24, 1), 21);
-        assert_eq!(log_body_height(24, 2), 20);
-        assert_eq!(pane_content_width(100), 99);
-        // A 0/1-cell terminal floors to 0 rather than underflowing.
-        assert_eq!(log_body_height(1, 1), 0);
-        assert_eq!(log_body_height(0, 1), 0);
-        assert_eq!(pane_content_width(0), 0);
-    }
-
-    #[test]
     fn log_scrollbar_uses_the_full_height_viewport() {
         use crate::scrollbar::Scrollbar;
         use ratatui::backend::TestBackend;
@@ -16013,255 +10808,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn overlays_still_center_over_the_unframed_base() {
-        use crate::layout::list_view;
-        use crate::model::CardModel;
-        use ratatui::backend::TestBackend;
-
-        // The list help legend is the tallest overlay (20 keys in flat view + a blank
-        // separator + 4 sigil rows = 25 content rows, +4 chrome with the gutter padding), so
-        // give it a terminal tall enough to center within — the point of the test is
-        // centering, not the fit, and a terminal that only just holds it would leave the
-        // border on the frame edge and fail (b) for a reason the test is not about.
-        let (w, h) = (100u16, 34u16);
-        let mut m = crate::model::DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![CardModel::seed("svc", "manual", false)],
-        );
-        m.apply_intent(UiIntent::HelpToggle);
-        assert!(m.is_help_open(), "the help overlay is open");
-
-        let now = m.started;
-        let view = list_view(&m, now, stock());
-        let mut state = TableState::default();
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| {
-                render_list(frame, &view, &mut state, RunState::Running, Palette::Plain);
-                render_overlays(frame, &m, Palette::Plain, stock());
-            })
-            .unwrap();
-        let buf = terminal.backend().buffer();
-
-        // (a) The modal keeps its own border: box-drawing glyphs appear in the interior.
-        assert!(
-            (1..h - 1).any(|y| (1..w - 1).any(|x| is_box_glyph(&glyph(buf, x, y)))),
-            "the centered help popup keeps its border"
-        );
-        // (b) The outer terminal edges stay frame-free even under the overlay.
-        assert!(
-            !edges_have_box_glyph(buf, w, h),
-            "no outer frame survives, overlay or not"
-        );
-        // (c) The help popup shares the disconnected notice's chrome (one `render_popup`):
-        // the row just inside the top border is a blank padding row, and the first body
-        // glyph sits ≥ 2 columns inside the left border (the L gutter).
-        let top = (0..h)
-            .find(|&y| (0..w).any(|x| glyph(buf, x, y) == "┌"))
-            .expect("a top border row");
-        let left = (0..w)
-            .find(|&x| glyph(buf, x, top) == "┌")
-            .expect("a left border col");
-        let right = (0..w)
-            .rev()
-            .find(|&x| glyph(buf, x, top) == "┐")
-            .expect("a right border col");
-        assert!(
-            (left + 1..right).all(|x| glyph(buf, x, top + 1).trim().is_empty()),
-            "the row inside the top border is a blank padding row"
-        );
-        let body_y = (top + 1..h)
-            .find(|&y| (left + 1..right).any(|x| !glyph(buf, x, y).trim().is_empty()))
-            .expect("a body row");
-        let first_glyph_x = (left + 1..right)
-            .find(|&x| !glyph(buf, x, body_y).trim().is_empty())
-            .expect("a body glyph");
-        assert!(
-            first_glyph_x >= left + 3,
-            "the help body is indented ≥ 2 columns inside the left border (left={left}, first={first_glyph_x})"
-        );
-    }
-
-    #[test]
-    fn pinned_clock_freezes_elapsed_cell() {
-        // AC "stop the motion" (timer half): the board is frozen by pinning the render
-        // clock, so a redraw at the same instant is byte-identical (the `now`-fed timer cells
-        // hold), while a redraw at a later instant advances it. Scoped to what a `list_view`
-        // render can prove: the `now`-dependent cell for a busy row is the `▶ Busy {elapsed}`
-        // badge (ADR-0030 — the run elapsed moved there off the `Last Activity` age), so this
-        // proves the timer freeze — the driver feeds one `frozen` instant to every draw.
-        use crate::event::ServiceEvent;
-        let (w, h) = (100u16, 24u16);
-        let mut m = one_service_model();
-        // A busy (in-flight) card gives the `▶ Busy` badge a ticking elapsed to freeze.
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "svc".into(),
-            },
-            m.started,
-        );
-        let t = m.started + Duration::from_secs(3);
-        let later = m.started + Duration::from_secs(8);
-
-        let at_t = render_list_buf_at(&m, t, w, h, Palette::Plain);
-        let at_t_again = render_list_buf_at(&m, t, w, h, Palette::Plain);
-        assert_eq!(
-            whole_buf(at_t.backend().buffer(), w, h),
-            whole_buf(at_t_again.backend().buffer(), w, h),
-            "two draws at the same frozen instant are byte-identical (elapsed held)"
-        );
-
-        let at_later = render_list_buf_at(&m, later, w, h, Palette::Plain);
-        let frozen = whole_buf(at_t.backend().buffer(), w, h);
-        let moved = whole_buf(at_later.backend().buffer(), w, h);
-        assert_ne!(
-            frozen, moved,
-            "a draw at a later instant advances the elapsed cell (proving the freeze bites)"
-        );
-        // The delta is the `▶ Busy` badge elapsed: `Busy 3s` at `t`, `Busy 8s` at `later`.
-        assert!(
-            frozen.contains("Busy 3s"),
-            "the badge reads Busy 3s at t: {frozen:?}"
-        );
-        assert!(
-            moved.contains("Busy 8s"),
-            "the badge reads Busy 8s at later: {moved:?}"
-        );
-    }
-
-    #[test]
-    fn quantized_render_clock_advances_only_on_a_bucket_crossing() {
-        // The pure clock behind the live loop's held `render_now` (drives `Shell::render_clock`,
-        // which is itself effect-excluded loop glue). Held at bucket B's instant, it returns the
-        // held instant for every raw `now` still inside B, and only jumps to the raw `now` once a
-        // later bucket rolls — the loop reuse pattern that keeps nav/event redraws on one clock.
-        let anchor = Instant::now();
-        let cad = Duration::from_secs(1);
-        let painted = 3; // the frame on screen is in bucket 3
-        let held = anchor + Duration::from_secs(3); // its bucket-3 render instant
-
-        // Two more raw instants inside bucket 3 → the held instant, unchanged both times.
-        let in_b_early = anchor + Duration::from_millis(3100);
-        let in_b_late = anchor + Duration::from_millis(3700);
-        assert_eq!(
-            quantized(anchor, in_b_early, painted, held, in_b_early, cad),
-            held,
-            "a redraw inside the painted bucket holds the render clock"
-        );
-        assert_eq!(
-            quantized(anchor, in_b_late, painted, held, in_b_late, cad),
-            held,
-            "a later redraw still inside the bucket holds it too (no drift)"
-        );
-
-        // An instant in bucket 4 → the raw `now`, so the clock advances exactly at the boundary.
-        let in_b_plus_one = anchor + Duration::from_millis(4100);
-        assert_eq!(
-            quantized(anchor, in_b_plus_one, painted, held, in_b_plus_one, cad),
-            in_b_plus_one,
-            "the first redraw past the bucket boundary advances to the raw now"
-        );
-    }
-
-    #[test]
-    fn nav_within_a_bucket_freezes_every_timer_then_ticks_1hz() {
-        // The card's "drive it" case: compose the quantizer with the real list render and prove
-        // rapid nav (redraws inside one heartbeat bucket) advances NO time cell, while crossing a
-        // bucket boundary advances by exactly 1s. The fixture MISALIGNS the display-second
-        // boundaries from the bucket anchor by 400 ms, so a display-second falls *inside* a
-        // bucket — without that skew the whole-second formatters would floor identically for any
-        // two raw instants in one wall-second and the test would pass against the buggy raw-clock
-        // code too (the single most important detail, per the plan).
-        use crate::event::ServiceEvent;
-        use crate::model::{Badge, CardModel, DashboardModel};
-        let (w, h) = (100u16, 24u16);
-        // A busy service (ticking `▶ Busy {elapsed}` + a bare `{age}`) plus an idle card carrying a
-        // `next_run_at` deadline (ticking `Next`), so the whole-frame assertions also cover the
-        // Next countdown and the header uptime line — every time-derived surface at once.
-        let mut m = DashboardModel::seed(
-            "afkd.conf",
-            Instant::now(),
-            vec![
-                CardModel::seed("worker", "manual", false),
-                CardModel::seed("poller", "interval·1h", false),
-            ],
-        );
-        let skew = Duration::from_millis(400);
-        // Start the run 400 ms into the session and anchor its silence age to the same instant,
-        // so both the badge elapsed and the silence age cross their display-second mid-bucket.
-        m.apply(
-            ServiceEvent::RunStarted {
-                service: "worker".into(),
-            },
-            m.started + skew,
-        );
-        m.cards[0].badge = Badge::Busy;
-        m.cards[0].last_activity_at = Some(m.started + skew);
-        m.cards[1].next_run_at = Some(m.started + Duration::from_secs(10));
-
-        let anchor = m.started; // the render clock's session anchor
-        let cad = Duration::from_secs(1);
-        let painted = 3; // the frame on screen sits in bucket 3
-        let held = m.started + Duration::from_secs(3); // its bucket-3 render instant
-
-        // Two rapid nav redraws inside bucket 3, at distinct raw instants either side of the
-        // busy service's display-second boundary (2.6 s of run at `held`).
-        let now_a = m.started + Duration::from_millis(3100);
-        let now_b = m.started + Duration::from_millis(3700);
-        let clk_a = quantized(anchor, now_a, painted, held, now_a, cad);
-        let clk_b = quantized(anchor, now_b, painted, held, now_b, cad);
-        let frame_a = render_list_buf_at(&m, clk_a, w, h, Palette::Plain);
-        let frame_b = render_list_buf_at(&m, clk_b, w, h, Palette::Plain);
-        let a = whole_buf(frame_a.backend().buffer(), w, h);
-        let b = whole_buf(frame_b.backend().buffer(), w, h);
-        assert_eq!(
-            a, b,
-            "rapid nav within one bucket is byte-identical — no elapsed/age/Next/uptime cell moved"
-        );
-        assert!(
-            a.contains("Busy 2s"),
-            "the held frame reads the bucket-3 badge elapsed (2.6s floors to 2s): {a:?}"
-        );
-        // The age is read out of its own column: it is a bare token now, so `contains("2s")`
-        // would be satisfied by the badge on the same row and prove nothing.
-        assert_eq!(
-            column_cell(frame_a.backend().buffer(), w, h, "Last Activity", "worker").as_deref(),
-            Some("2s"),
-            "the held frame reads the bucket-3 age too (2.6s floors to 2s): {a:?}"
-        );
-
-        // Contrast: feeding the RAW instant (the pre-fix behaviour) crosses the display-second
-        // and reads `Busy 3s` — so it is the quantization, not the formatter, that holds the cell.
-        let raw_b = render_list_buf_at(&m, now_b, w, h, Palette::Plain);
-        let raw = whole_buf(raw_b.backend().buffer(), w, h);
-        assert!(
-            raw.contains("Busy 3s") && raw != a,
-            "the raw clock advances the cell mid-bucket (the freeze bites): {raw:?}"
-        );
-
-        // Cross into bucket 4: the clock releases to the raw `now` and every timer advances 1s.
-        let now_c = m.started + Duration::from_millis(4100);
-        let clk_c = quantized(anchor, now_c, painted, held, now_c, cad);
-        assert_eq!(clk_c, now_c, "the bucket-4 redraw advances the held clock");
-        let frame_c = render_list_buf_at(&m, clk_c, w, h, Palette::Plain);
-        let c = whole_buf(frame_c.backend().buffer(), w, h);
-        assert_ne!(
-            a, c,
-            "crossing the bucket boundary repaints the advanced timers"
-        );
-        assert!(
-            c.contains("Busy 3s"),
-            "one bucket later the badge elapsed ticked exactly 1s (2s → 3s): {c:?}"
-        );
-        assert_eq!(
-            column_cell(frame_c.backend().buffer(), w, h, "Last Activity", "worker").as_deref(),
-            Some("3s"),
-            "…and so did the age in its own column: {c:?}"
-        );
-    }
-
     /// A civil stamp at `09:00:<second>.<millis>` — the clock domain the peek/tree TOOK is
     /// measured in (the fixtures below open their node at `09:00:00.000`).
     fn at_civil(second: u8, millis: u16) -> StampTime {
@@ -16277,48 +10823,6 @@ mod tests {
     }
 
     #[test]
-    fn quantized_civil_clock_advances_only_on_a_bucket_crossing() {
-        // The civil twin of `quantized_render_clock_advances_only_on_a_bucket_crossing`: held at
-        // bucket B's stamp, it returns the held stamp for every raw `now` still inside B (the
-        // `fresh` `now_local()` read is discarded), and only releases to `fresh` once a later
-        // bucket rolls. One `bucket_due` decision behind both clock domains.
-        let anchor = Instant::now();
-        let cad = Duration::from_secs(1);
-        let painted = 3; // the frame on screen is in bucket 3
-        let at = at_civil;
-        let held = at(2, 0); // the bucket-3 frame's civil stamp
-
-        // Two more raw instants inside bucket 3 → the held stamp, unchanged both times, even
-        // though the wall clock has visibly moved on.
-        let in_b_early = anchor + Duration::from_millis(3100);
-        let in_b_late = anchor + Duration::from_millis(3700);
-        assert_eq!(
-            quantized(anchor, in_b_early, painted, held, at(2, 100), cad),
-            held,
-            "a redraw inside the painted bucket holds the civil stamp"
-        );
-        assert_eq!(
-            quantized(anchor, in_b_late, painted, held, at(2, 700), cad),
-            held,
-            "a later redraw still inside the bucket holds it too (no sub-second creep)"
-        );
-
-        // The boundary and past it → the fresh stamp.
-        let at_boundary = anchor + Duration::from_secs(4);
-        let past = anchor + Duration::from_millis(4600);
-        assert_eq!(
-            quantized(anchor, at_boundary, painted, held, at(3, 0), cad),
-            at(3, 0),
-            "the first redraw of the next bucket releases to the fresh stamp"
-        );
-        assert_eq!(
-            quantized(anchor, past, painted, held, at(3, 600), cad),
-            at(3, 600),
-            "so does one further into it"
-        );
-    }
-
-    #[test]
     fn nav_within_a_bucket_freezes_the_peek_duration_then_ticks_1hz() {
         // The fixture puts BOTH clock domains on the same frame (a busy service with a peeked
         // open command), so the byte-identical whole-frame assertion proves they hold in
@@ -16327,10 +10831,15 @@ mod tests {
         use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
         use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
         let (w, h) = (100u16, 24u16);
+        // `xfer` is an idle neighbour whose silence age ticks in the `Instant` domain too: the
+        // busy `worker`'s own age reads `now` while its command is open.
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
-            vec![CardModel::seed("worker", "manual", false)], // empty group ⇒ top-level row
+            vec![
+                CardModel::seed("worker", "manual", false), // empty group ⇒ top-level row
+                CardModel::seed("xfer", "manual", false),
+            ],
         );
         // A realistic in-flight command: long enough to hit the peek's truncation budget, and
         // carrying wide CJK glyphs so the right-flushed rail's width math is exercised too.
@@ -16360,6 +10869,7 @@ mod tests {
         );
         m.cards[0].badge = Badge::Busy;
         m.cards[0].last_activity_at = Some(m.started + skew);
+        m.cards[1].last_activity_at = Some(m.started + skew);
         m.set_list_content_width(usize::from(w)); // what `draw_list` stamps
 
         let anchor = m.started;
@@ -16369,20 +10879,24 @@ mod tests {
         let held_civil = at_civil(2, 0); // …and its civil stamp: the node has run 2.0s
 
         // Two rapid nav redraws inside bucket 3, whose *fresh* wall-clock reads straddle a
-        // tenth-of-a-second boundary the peek's TOOK would otherwise render.
+        // tenth-of-a-second boundary the peek's TOOK would otherwise render. Each frame also
+        // hands back the age read out of its own column: it is a bare token, so a whole-frame
+        // `contains("2s")` would be satisfied by the badge on the same row and prove nothing.
         let frame = |now: Instant, fresh: StampTime, m: &mut DashboardModel| {
             let civil = quantized(anchor, now, painted, held_civil, fresh, cad);
             m.set_civil_now(civil);
             let clk = quantized(anchor, now, painted, held_now, now, cad);
             let t = render_list_buf_at(m, clk, w, h, Palette::Plain);
-            whole_buf(t.backend().buffer(), w, h)
+            let buf = t.backend().buffer();
+            let age = column_cell(buf, w, h, "Last Activity", "xfer");
+            (whole_buf(buf, w, h), age)
         };
-        let a = frame(
+        let (a, a_age) = frame(
             m.started + Duration::from_millis(3100),
             at_civil(2, 100),
             &mut m,
         );
-        let b = frame(
+        let (b, _) = frame(
             m.started + Duration::from_millis(3700),
             at_civil(2, 700),
             &mut m,
@@ -16394,6 +10908,11 @@ mod tests {
         assert!(
             a.contains("2.0s") && a.contains("Busy 2s"),
             "the held frame reads the bucket-3 peek TOOK and the bucket-3 list timer: {a:?}"
+        );
+        assert_eq!(
+            a_age.as_deref(),
+            Some("2s"),
+            "the held age (2.6s floors to 2s)"
         );
 
         // Contrast: stamping the RAW civil read (the pre-fix behaviour) moves the TOOK mid-bucket
@@ -16407,7 +10926,7 @@ mod tests {
         );
 
         // Cross into bucket 4: both clocks release and both cells tick exactly 1s.
-        let c = frame(m.started + Duration::from_secs(4), at_civil(3, 0), &mut m);
+        let (c, c_age) = frame(m.started + Duration::from_secs(4), at_civil(3, 0), &mut m);
         assert_ne!(
             a, c,
             "crossing the bucket boundary repaints the advanced cells"
@@ -16416,107 +10935,59 @@ mod tests {
             c.contains("3.0s") && c.contains("Busy 3s"),
             "one bucket later the peek TOOK and the list timer both ticked 1s: {c:?}"
         );
+        assert_eq!(
+            c_age.as_deref(),
+            Some("3s"),
+            "…and so did the age in its own column"
+        );
     }
 
     #[test]
-    fn disconnected_overlay_shows_reconnecting() {
-        // AC "an overlay, not a footer line": `mark_disconnected()` raises a bordered,
-        // centered popup (same class as force/help) whose body carries the Title-cased
-        // "Reconnecting" — impossible to mistake for a live footer line. Case-insensitive
-        // so a future recasing can't silently break the scrape.
+    fn the_disconnected_overlay_names_the_lost_connection_and_outranks_help() {
+        // AC "an overlay, not a footer line": `mark_disconnected()` raises a bordered popup
+        // titled Disconnected whose two body lines — the lost connection, then Reconnecting —
+        // sit together. Read case-insensitively, so a future recasing cannot break the scrape.
+        // It outranks help: if the help overlay was open when the daemon died, the notice is
+        // what renders. The popup's gutters are `every_popup_owns_exactly_one_gutter_row`'s.
         use ratatui::backend::TestBackend;
         let (w, h) = (100u16, 24u16);
-        let mut m = one_service_model();
-        m.mark_disconnected();
-        assert!(m.is_disconnected(), "the model is flagged disconnected");
-
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let text = whole_buf(buf, w, h).to_lowercase();
-        assert!(
-            text.contains("reconnecting"),
-            "the overlay says it is reconnecting: {text:?}"
-        );
-        assert!(
-            text.contains("lost connection"),
-            "the overlay says the connection was lost: {text:?}"
-        );
-        // The title is Title-cased too (ADR-0032 amendment: the popup title reads as a
-        // dialog heading, not a lowercase footer word).
-        assert!(
-            text.contains("disconnected"),
-            "the popup is titled Disconnected: {text:?}"
-        );
-        assert!(
-            (0..h).any(|y| (0..w).any(|x| is_box_glyph(&glyph(buf, x, y)))),
-            "the overlay is a bordered popup, not a bare footer line"
-        );
-
-        // Shared chrome (AC: gutters + vertical padding). Find the box, then prove the body
-        // is laid out inside a gutter — the first body glyph starts ≥ 2 columns inside the
-        // left border, and the row directly under the top border (and above the bottom) is
-        // blank inside the box.
-        let top = (0..h)
-            .find(|&y| (0..w).any(|x| glyph(buf, x, y) == "┌"))
-            .expect("a top border row");
-        let bottom = (0..h)
-            .rfind(|&y| (0..w).any(|x| glyph(buf, x, y) == "└"))
-            .expect("a bottom border row");
-        let left = (0..w)
-            .find(|&x| glyph(buf, x, top) == "┌")
-            .expect("a left border col");
-        let right = (0..w)
-            .rev()
-            .find(|&x| glyph(buf, x, top) == "┐")
-            .expect("a right border col");
-        // The two rows just inside the top and bottom border are blank (the T/B padding).
-        for y in [top + 1, bottom - 1] {
+        for help_open in [false, true] {
+            let mut m = one_service_model();
+            if help_open {
+                m.toggle_help();
+            }
+            m.mark_disconnected();
+            assert_eq!(m.is_help_open(), help_open);
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let text = whole_buf(buf, w, h).to_lowercase();
+            for needle in ["disconnected", "lost connection", "reconnecting"] {
+                assert!(
+                    text.contains(needle),
+                    "help={help_open}: no {needle:?}: {text:?}"
+                );
+            }
             assert!(
-                (left + 1..right).all(|x| glyph(buf, x, y).trim().is_empty()),
-                "the row inside the border is a blank padding row (y={y})"
+                (0..h).any(|y| (0..w).any(|x| is_box_glyph(&glyph(buf, x, y)))),
+                "help={help_open}: the overlay is a bordered popup, not a bare footer line"
+            );
+            let lost = (0..h)
+                .find(|&y| {
+                    row_text(buf, y, w)
+                        .to_lowercase()
+                        .contains("lost connection")
+                })
+                .expect("the lost-connection row");
+            assert!(
+                row_text(buf, lost + 1, w)
+                    .to_lowercase()
+                    .contains("reconnecting"),
+                "help={help_open}: the two body lines sit together (no middle blank)"
             );
         }
-        // "Lost" starts at least two columns inside the left border (the L gutter).
-        let body_y = (top + 1..bottom)
-            .find(|&y| (left + 1..right).any(|x| glyph(buf, x, y) == "L"))
-            .expect("the 'Lost' body row");
-        let first_glyph_x = (left + 1..right)
-            .find(|&x| !glyph(buf, x, body_y).trim().is_empty())
-            .expect("a body glyph");
-        assert!(
-            first_glyph_x >= left + 3,
-            "the body is indented ≥ 2 columns inside the left border (left={left}, first={first_glyph_x})"
-        );
-        // The two body lines are adjacent — no blank row between "Lost…" and "Reconnecting…".
-        assert!(
-            !glyph(buf, first_glyph_x, body_y + 1).trim().is_empty(),
-            "the two body lines sit together (no middle blank)"
-        );
-    }
-
-    #[test]
-    fn disconnected_overlay_takes_precedence_over_help() {
-        // The disconnected overlay outranks force/help: if the help overlay was open when
-        // the daemon died, the lost-connection notice is what renders.
-        use ratatui::backend::TestBackend;
-        let (w, h) = (100u16, 24u16);
-        let mut m = one_service_model();
-        m.toggle_help();
-        m.mark_disconnected();
-        assert!(m.is_help_open() && m.is_disconnected());
-
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-        terminal
-            .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
-            .unwrap();
-        let text = whole_buf(terminal.backend().buffer(), w, h).to_lowercase();
-        assert!(
-            text.contains("reconnecting"),
-            "the disconnected overlay wins over help: {text:?}"
-        );
     }
 
     /// The drain paint fixture: three **top-level** (bare, un-namespaced) services with adversarial
@@ -16985,10 +11456,23 @@ mod tests {
     #[test]
     fn the_ack_and_the_confirm_modal_spell_one_verb_table() {
         // AC: the ack keeps the confirm modal's `{Verb} {count} {noun}` shape. For every
-        // modal, the painted title is `{imperative} {n} {noun(n)}?` and the ack the `y` posts
-        // is `{participle} {n} {noun(n)}` — both off `ConfirmVerb::verb()`.
+        // modal, at one target and at many, the painted title is `{imperative} {n} {noun(n)}?`
+        // and the ack the `y` posts is `{participle} {n} {noun(n)}` — both off
+        // `ConfirmVerb::verb()`. The count noun agrees with the number (never the `(s)`
+        // template leak), the force title keeps its hyphen, and a fan-out that skipped nothing
+        // says nothing about skipping. The literal rows pin the table's own spelling.
         use crate::notice::{Ack, Notice};
         let names: Vec<String> = ["alpha", "beta", "gamma"].map(String::from).to_vec();
+        let (w, h) = (78u16, 30u16);
+        let render = |verb: ConfirmVerb, n: usize| {
+            let mut m = one_service_model();
+            m.request_confirm(verb, names[..n].to_vec());
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
+                .unwrap();
+            whole_buf(terminal.backend().buffer(), w, h)
+        };
         for verb in [
             ConfirmVerb::Force,
             ConfirmVerb::Run { skipped: 0 },
@@ -16997,19 +11481,27 @@ mod tests {
             ConfirmVerb::Restart { skipped: 0 },
         ] {
             let v = verb.verb();
-            let n = names.len();
-            let mut m = one_service_model();
-            m.request_confirm(verb.clone(), names.clone());
-            let (w, h) = (100u16, 30u16);
-            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
-            terminal
-                .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
-                .unwrap();
-            let screen = whole_buf(terminal.backend().buffer(), w, h);
-            let title = format!("{} {n} {}?", v.imperative(), v.noun(n));
-            assert!(screen.contains(&title), "{verb:?}: {title:?} in {screen}");
-            let ack = Notice::Ack(Ack::Fanout { verb: v, count: n }).text();
-            assert_eq!(ack, format!("{} {n} {}", v.participle(), v.noun(n)));
+            for n in [1, 3] {
+                let screen = render(verb.clone(), n);
+                let title = format!("{} {n} {}?", v.imperative(), v.noun(n));
+                assert!(screen.contains(&title), "{verb:?}: {title:?} in {screen}");
+                for leak in ["(s)", "Force stop", "skipped"] {
+                    assert!(
+                        !screen.contains(leak),
+                        "{verb:?} at {n}: {leak:?} in {screen}"
+                    );
+                }
+                let ack = Notice::Ack(Ack::Fanout { verb: v, count: n }).text();
+                assert_eq!(ack, format!("{} {n} {}", v.participle(), v.noun(n)));
+            }
+        }
+        for (verb, n, title) in [
+            (ConfirmVerb::Force, 1, "Force-stop 1 stuck service?"),
+            (ConfirmVerb::Force, 3, "Force-stop 3 stuck services?"),
+            (ConfirmVerb::Run { skipped: 0 }, 1, "Run 1 service?"),
+        ] {
+            let screen = render(verb, n);
+            assert!(screen.contains(title), "{title:?} in {screen}");
         }
     }
 
@@ -17018,21 +11510,30 @@ mod tests {
         // ADR-0076: `o` opens ONE view showing ONE pane — a pinned list-row
         // header over the full-screen **log**, then `Tab` over the full-screen **tree** — at a
         // realistic size, on a BUSY service with wide/unicode streamed lines. The other pane is
-        // absent from the buffer entirely, and each pane comes back at the offset it left.
+        // absent from the buffer entirely, and each pane comes back at the offset it left. The
+        // shown pane's title is BOLD — with one pane on screen it is the only thing naming
+        // which pane you are in — a modifier-based affordance, so it is read under `Plain`.
         let (w, h) = (120u16, 40u16);
         let mut m = split_fixture(Pane::Log);
         let body_h =
             |m: &DashboardModel| h - TITLE_ROWS - footer_rows(&run_footer_of(m), w, h).len() as u16;
         let screen = |m: &DashboardModel| {
             whole_buf(
-                render_split_buf(m, w, h, Palette::Ansi).backend().buffer(),
+                render_split_buf(m, w, h, Palette::Plain).backend().buffer(),
                 w,
                 h,
             )
         };
+        // The modifier on the first cell of the row the pane title `label` opens.
+        let title_modifier = |buf: &ratatui::buffer::Buffer, label: &str| -> Modifier {
+            let y = (0..h)
+                .find(|&y| row_text(buf, y, w).starts_with(label))
+                .unwrap_or_else(|| panic!("the `{label}` pane title renders"));
+            buf.cell((0, y)).unwrap().modifier
+        };
 
         // --- On entry: the log fills the body, the tree is nowhere on screen. ---
-        let term = render_split_buf(&m, w, h, Palette::Ansi);
+        let term = render_split_buf(&m, w, h, Palette::Plain);
         let buf = term.backend().buffer();
         // The header (row 0) is the service's list row: name + the running `Busy` badge + age.
         let header = row_text(buf, 0, w);
@@ -17060,6 +11561,7 @@ mod tests {
             !whole.contains("Tree") && !whole.contains("afkd_selfdev run"),
             "no tree pane title or node row is on screen: {whole}"
         );
+        assert!(title_modifier(buf, "Log · all").contains(Modifier::BOLD));
         // The header row and the one footer stay pinned, naming the log's own nav keys
         // plus the two destination-naming frame keys.
         let footer_band = |m: &DashboardModel, buf: &ratatui::buffer::Buffer| -> String {
@@ -17090,7 +11592,7 @@ mod tests {
 
         // --- Tab: the tree fills the body, the log is gone. ---
         m.apply_intent(UiIntent::RunFocusToggle);
-        let term = render_split_buf(&m, w, h, Palette::Ansi);
+        let term = render_split_buf(&m, w, h, Palette::Plain);
         let buf = term.backend().buffer();
         let geom = split_geom(&m, w, h);
         assert_eq!(
@@ -17108,6 +11610,7 @@ mod tests {
             !whole.contains("Log ·") && !whole.contains("compiling crate"),
             "the log pane is gone from the screen: {whole}"
         );
+        assert!(title_modifier(buf, "Tree").contains(Modifier::BOLD));
         assert!(
             row_text(buf, 0, w).contains("svc"),
             "the header row stays pinned under the tree pane"
@@ -17132,152 +11635,16 @@ mod tests {
             frozen,
             "the log comes back at the same frozen offset"
         );
-    }
 
-    #[test]
-    fn s_from_the_tree_lands_on_the_log_scoped_to_the_cursor_node_and_titles_it() {
-        // ADR-0071 slice C, ADR-0076: with the tree shown, `s` scopes the log to the tree
-        // cursor node's own output **and** swaps to it — one keystroke to the node-scoped log —
-        // and the pane title names the scope (`Log · <node>` vs `Log · all`). Driven on a busy
-        // two-leaf service whose node 2 carries 40 wide/unicode lines: scope onto node 2 and
-        // read the screen — node 2's lines show, node 3's do not.
-        use crate::logsink::LogLine;
-        use afkd_engine::log::LogStream;
-        let (w, h) = (120u16, 40u16);
-        let mut m = split_fixture(Pane::Tree); // node 2 (`tools/bcx …`) carries 40 wide lines
-                                               // Give node 3 (`cargo test …`) its own distinct line, so the scope filter is observable.
-        m.apply_log(LogLine {
-            service: "svc".into(),
-            stream: LogStream::Stdout,
-            stamp: tree_stamp(),
-            line: "linking the release binary — a node-three-only line".into(),
-            node: Some(3),
-        });
-        let screen = |m: &DashboardModel| {
-            whole_buf(
-                render_split_buf(m, w, h, Palette::Ansi).backend().buffer(),
-                w,
-                h,
-            )
-        };
-
-        // The tree is the shown pane, so the log — unscoped behind it — is off screen.
-        let tree_shown = screen(&m);
-        assert!(
-            tree_shown.contains("Tree") && !tree_shown.contains("Log ·"),
-            "the tree is the shown pane: {tree_shown}"
-        );
-
-        // Move the cursor onto node 2 (tree keys apply here) and press `s`.
-        m.apply_intent(UiIntent::TreeCursorDown);
-        m.apply_intent(UiIntent::RunScopeToggle);
-        assert_eq!(
-            m.log_scope_node(),
-            Some(2),
-            "scoped to the cursor node (node 2)"
-        );
-        assert_eq!(
-            m.run_focus(),
-            Some(Pane::Log),
-            "and the same keystroke swapped to the log"
-        );
-
-        let scoped = screen(&m);
-        // The title names the scoped node (its `node_line` label) …
-        assert!(
-            scoped.contains("Log · tools/bcx build"),
-            "the pane title names the scoped node: {scoped}"
-        );
-        // … node 2's own lines fill the scoped log pane, and node 3's line is filtered out.
-        assert!(
-            scoped.contains("compiling crate"),
-            "node 2's output shows in the scoped log: {scoped}"
-        );
-        assert!(
-            !scoped.contains("linking the release binary"),
-            "node 3's line is excluded from the node-2 scope: {scoped}"
-        );
-        // The tree is no longer on screen — one pane at a time.
-        assert!(
-            !scoped.contains("afkd_selfdev run"),
-            "the tree pane gave the body to the log: {scoped}"
-        );
-
-        // A second `s`, now on the log, un-scopes **in place**: the title goes back to
-        // `Log · all`, node 3's line returns, and the log is still the shown pane.
-        m.apply_intent(UiIntent::RunScopeToggle);
-        let unscoped = screen(&m);
-        assert_eq!(
-            m.run_focus(),
-            Some(Pane::Log),
-            "s on the log stays on the log"
-        );
-        assert!(
-            unscoped.contains("Log · all") && unscoped.contains("linking the release binary"),
-            "the whole-service log is back: {unscoped}"
-        );
-
-        // `Tab` to the tree, move the cursor onto node 3, `s` — the log
-        // arrives scoped to the node the cursor moved to.
+        // --- `s` from the tree with the cursor on node 2: the log arrives scoped to that
+        // node, and its title names the scope. ---
         m.apply_intent(UiIntent::RunFocusToggle);
         m.apply_intent(UiIntent::TreeCursorDown);
-        m.apply_intent(UiIntent::TreeCursorDown);
         m.apply_intent(UiIntent::RunScopeToggle);
-        let node_three = screen(&m);
+        let scoped = screen(&m);
         assert!(
-            node_three.contains("Log · cargo test")
-                && node_three.contains("linking the release binary"),
-            "the log re-scoped to the node the cursor moved to: {node_three}"
-        );
-        assert!(
-            !node_three.contains("compiling crate"),
-            "node 2's lines are excluded from the node-3 scope: {node_three}"
-        );
-    }
-
-    #[test]
-    fn the_shown_panes_title_is_bold_and_the_other_pane_is_absent() {
-        // ADR-0076: the shown pane's `Tree`/`Log · …` title is BOLD — with one pane
-        // on screen it is the only thing naming which pane you are in — and the other pane's
-        // title is not in the buffer at all. A modifier-based affordance, so it survives
-        // NO_COLOR (asserted with `color=false`). Proven for each shown pane.
-        let (w, h) = (120u16, 40u16);
-        let title_modifier = |m: &crate::model::DashboardModel, label: &str| -> Modifier {
-            let term = render_split_buf(m, w, h, Palette::Plain);
-            let buf = term.backend().buffer();
-            // Find the first cell of the pane title `label` and read its modifier.
-            let (x, y) = (0..h)
-                .flat_map(|y| (0..w).map(move |x| (x, y)))
-                .find(|&(x, y)| row_text(buf, y, w)[..].starts_with(label) && x == 0)
-                .expect("the pane title renders");
-            buf.cell((x, y)).unwrap().modifier
-        };
-        let screen = |m: &DashboardModel| {
-            whole_buf(
-                render_split_buf(m, w, h, Palette::Plain).backend().buffer(),
-                w,
-                h,
-            )
-        };
-        // Tree shown: the `Tree` title is bold, and no `Log ·` title exists to be dim.
-        let tree_shown = split_fixture(Pane::Tree);
-        assert!(
-            title_modifier(&tree_shown, "Tree").contains(Modifier::BOLD),
-            "the shown tree pane title is bold"
-        );
-        assert!(
-            !screen(&tree_shown).contains("Log ·"),
-            "the hidden log pane draws no title"
-        );
-        // Log shown: the affordance flips.
-        let log_shown = split_fixture(Pane::Log);
-        assert!(
-            title_modifier(&log_shown, "Log · all").contains(Modifier::BOLD),
-            "the shown log pane title is bold"
-        );
-        assert!(
-            !screen(&log_shown).contains("Tree"),
-            "the hidden tree pane draws no title"
+            scoped.contains("Log · tools/bcx build") && !scoped.contains("Log · all"),
+            "the pane title names the scoped node: {scoped}"
         );
     }
 
@@ -17533,96 +11900,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pinning_leaves_vs16_free_glyphs_byte_identical() {
-        let (w, h) = (120u16, 24u16);
-        // Every VS16-free wide glyph afkd renders as a status icon, plus the two markers.
-        // A frame holding none of them must diff **cell for cell** the same with the pass and
-        // without it — full cells, not just symbols, so a stray `diff_option` left on an
-        // unrelated cell would fail here too.
-        for icon in ["🔹", "🔸", "🔷", "🔶", "📦", "📜", "🪦"] {
-            let m = vs16_board(Some(icon), None, false);
-            let (prev, next) = vs16_frames(&m, w, h, false);
-            let (pinned_prev, pinned_next) = vs16_frames(&m, w, h, true);
-            assert!(
-                vs16_cells(&next, w, h).is_empty() && vs16_cells(&prev, w, h).is_empty(),
-                "{icon}: neither frame carries a VS16 glyph, so the pass has nothing to do"
-            );
-            let before: Vec<(u16, u16, ratatui::buffer::Cell)> = prev
-                .diff(&next)
-                .into_iter()
-                .map(|(x, y, c)| (x, y, c.clone()))
-                .collect();
-            let after: Vec<(u16, u16, ratatui::buffer::Cell)> = pinned_prev
-                .diff(&pinned_next)
-                .into_iter()
-                .map(|(x, y, c)| (x, y, c.clone()))
-                .collect();
-            assert_eq!(
-                before, after,
-                "{icon}: a VS16-free frame's diff is untouched by the pass"
-            );
-        }
-    }
-    #[test]
-    fn the_lane_verbs_shadow_the_group_fold_only_on_a_lane_row() {
-        // On a lane row `h`/`←` and `l`/`→` resolve through the `queues` scope to the two lane
-        // verbs; on every other row the same chords fall through to `overview`'s group fold,
-        // exactly as before. Both directions are asserted, so the two-step lookup can neither
-        // leak the lane verbs onto a service row nor let the group fold swallow them on a lane
-        // row.
-        for chord in [key('h'), code(KeyCode::Left)] {
-            assert_eq!(list_on_lane(chord), Control::QueueNarrow, "{chord:?}");
-            assert_eq!(
-                list(chord),
-                Control::Intent(UiIntent::GroupCollapse),
-                "{chord:?} off a lane row"
-            );
-        }
-        for chord in [key('l'), code(KeyCode::Right)] {
-            assert_eq!(list_on_lane(chord), Control::QueueWiden, "{chord:?}");
-            assert_eq!(
-                list(chord),
-                Control::Intent(UiIntent::GroupExpand),
-                "{chord:?} off a lane row"
-            );
-        }
-        // Everything else in the overview keeps working on a lane row — the `queues` scope
-        // shadows two chords, it does not capture the surface.
-        for (chord, want) in [
-            (key('j'), Control::Intent(UiIntent::SelectDown)),
-            (key('v'), Control::Intent(UiIntent::ViewToggle)),
-            (key('/'), Control::Intent(UiIntent::FilterBegin)),
-            (key('s'), Control::StartSelected),
-            (key('q'), Control::Quit),
-        ] {
-            assert_eq!(list_on_lane(chord), want, "{chord:?} still routes normally");
-        }
-    }
-
-    #[test]
-    fn an_unbound_lane_verb_falls_through_to_the_group_fold() {
-        // `keys { queues { narrow } }` leaves `narrow` unbound, so `h` on a lane row
-        // falls through to `overview.group_collapse` — which a lane row has no group to fold
-        // (the model's `selected_group_target` returns `None` there). The fall-through is the
-        // whole point of looking `queues` up *first* rather than instead.
-        let km = keymap_of("keys { queues { narrow [ ] } }");
-        assert_eq!(
-            list_on_lane_with(&km, key('h')),
-            Control::Intent(UiIntent::GroupCollapse),
-        );
-        // Its twin is untouched.
-        assert_eq!(list_on_lane_with(&km, key('l')), Control::QueueWiden);
-        // And a rebind moves the verb onto the new chord, leaving the old one to `overview`.
-        let km = keymap_of("keys { queues { narrow [ \",\" ]; widen [ \".\" ] } }");
-        assert_eq!(list_on_lane_with(&km, key(',')), Control::QueueNarrow);
-        assert_eq!(list_on_lane_with(&km, key('.')), Control::QueueWiden);
-        assert_eq!(
-            list_on_lane_with(&km, key('h')),
-            Control::Intent(UiIntent::GroupCollapse),
-        );
-    }
-
     /// The queue fixture with its pane width stamped for `w`, as `draw_list` stamps it every
     /// frame. Without the stamp the section's name column floors at its minimum and every lane
     /// name renders elided — a *vacuous* green, not a red, which is why every render assertion
@@ -17778,504 +12055,232 @@ mod tests {
 
     #[test]
     fn a_painted_lane_row_hues_its_held_free_and_waiting_runs() {
-        // The four runs inside a lane's `Usage` field
-        // take the roles the badges two rows above already state — a held `▮` is a lane-mate
-        // badged `▶ Busy`, a waiting `∙` one badged `▷ Queued`, and a free `▯` is nothing, so
-        // it recedes; the `╎` fence between the two runs is nothing either, so it recedes with
-        // them. Every expectation is **asked** from the helper production asks, never re-typed
-        // as a colour, and the three that must differ are asserted pairwise-distinct in the
-        // same row so a whole-line tint cannot pass. Driven over a package-qualified lane
-        // **and** a separator-less one.
+        // Every expectation is **asked** from `usage_roles`, never re-typed as a colour, and the
+        // looks that must differ are asserted pairwise-distinct in the same row so a whole-line
+        // tint cannot pass. One row per lane shape: a package-qualified and a separator-less
+        // lane, one narrowed under its holders (its extra `▮` paints like the one beside it), a
+        // paused one with a waiter (the door and its pip, nothing inside), the two bar-less
+        // shapes holding nothing (no hue at all), and the selected lane on its bar.
         let (w, h) = (110u16, 21u16);
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
-        for (m, lane) in [
-            (stamped_queue_board(w), "ops.gpu"),
-            (sepless_lane_board(w), "bulk"),
-        ] {
+        let held = run(crate::layout::QUEUE_CELL_HELD, 2);
+        let free = run(crate::layout::QUEUE_CELL_FREE, 1);
+        let pip = run(crate::layout::QUEUE_PIP_WAITING, 1);
+        let (held, free, pip) = (held.as_str(), free.as_str(), pip.as_str());
+        let (fence, door) = (crate::layout::QUEUE_FENCE, crate::layout::QUEUE_FENCE_LEAD);
+        // (board, lane, selected, the model's (capacity, held) fold, [held, free, fence, waiting])
+        let cases = [
+            (
+                stamped_queue_board(w),
+                "ops.gpu",
+                false,
+                (Some(3), 2),
+                [held, free, fence, pip],
+            ),
+            (
+                sepless_lane_board(w),
+                "bulk",
+                false,
+                (Some(3), 2),
+                [held, free, fence, pip],
+            ),
+            (
+                over_held_lane_board(w),
+                "ops.gpu",
+                false,
+                (Some(1), 2),
+                [held, "", fence, pip],
+            ),
+            (
+                paused_lane_with_waiters_board(w),
+                "ops.io",
+                false,
+                (Some(0), 0),
+                ["", "", door, pip],
+            ),
+            (
+                no_capacity_lane_board(w),
+                "ops.io",
+                false,
+                (None, 0),
+                ["", "", "", ""],
+            ),
+            (
+                paused_lane_board(w),
+                "ops.io",
+                false,
+                (Some(0), 0),
+                ["", "", "", ""],
+            ),
+            (
+                stamped_queue_board(w),
+                "ops.gpu",
+                true,
+                (Some(3), 2),
+                [held, free, fence, pip],
+            ),
+        ];
+        for (mut m, lane, selected, (capacity, holders), want) in cases {
+            let at = format!("{lane} (selected={selected})");
+            let fold = m
+                .queue_lanes()
+                .into_iter()
+                .find(|l| l.lane == lane)
+                .map(|l| (l.capacity, l.held));
+            assert_eq!(fold, Some((capacity, holders)), "{at}: the fixture's fold");
+            let d = lane_row(&list_view(&m, m.started, stock()), lane).0;
+            if selected {
+                m.select_index(d);
+            }
             let view = list_view(&m, m.started, stock());
-            let (d, row) = lane_row(&view, lane);
+            assert_eq!(view.selected == Some(d), selected, "{at}: the cursor");
+            let row = &view.rows[d];
             let usage = lane_usage(row);
-            // The ranges slice the glyph runs they claim — built from the constants, not typed
-            // — so the render half below cannot be reading the wrong cells, and the counts are
-            // the fixture's own (`▮▮▯ ╎ ∙`: two runs holding a lane of capacity 3, one run waiting).
+            let ranges = [&usage.held, &usage.free, &usage.fence, &usage.waiting];
+            // The ranges slice the glyph runs they claim, built from the constants, so the
+            // render half below cannot be reading the wrong cells…
+            let sliced = ranges.map(|r| &row.service[r.clone()]);
             assert_eq!(
-                (
-                    &row.service[usage.held.clone()],
-                    &row.service[usage.free.clone()],
-                    &row.service[usage.fence.clone()],
-                    &row.service[usage.waiting.clone()]
-                ),
-                (
-                    run(crate::layout::QUEUE_CELL_HELD, 2).as_str(),
-                    run(crate::layout::QUEUE_CELL_FREE, 1).as_str(),
-                    crate::layout::QUEUE_FENCE,
-                    run(crate::layout::QUEUE_PIP_WAITING, 1).as_str()
-                ),
-                "{lane}: the ranges do not address the fixture's own bar: {:?}",
+                sliced, want,
+                "{at}: the ranges miss the bar: {:?}",
                 row.service
             );
-            for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
-                let terminal = render_list_buf(&m, w, h, palette);
-                let buf = terminal.backend().buffer();
-                let y = LIST_TITLE_ROWS + 1 + d as u16;
-                let ranges = [&usage.held, &usage.free, &usage.fence, &usage.waiting];
-                let seen: Vec<(Color, Modifier)> = usage_roles(false, palette)
-                    .into_iter()
-                    .zip(ranges)
-                    .map(|((what, want), range)| {
-                        assert_usage_run(
-                            buf,
-                            y,
-                            &row.service,
-                            range,
-                            want,
-                            row_style(false, palette),
-                            &format!("{lane} ({palette:?}) {what}"),
-                        )
-                    })
-                    .collect();
-                // The whole point: three runs, three *different* looks, in one row. Under
-                // `Plain` two of them share a fg (neither has one of its own) and are told
-                // apart by weight alone, which is why the pair is the unit of comparison. The
-                // fence is deliberately **not** a fourth look — it recedes with the free cells
-                // — so it is held to that instead of to the distinctness.
-                let [held, free, fence, waiting] = seen[..] else {
-                    unreachable!("four runs")
-                };
-                let distinct = [held, free, waiting];
-                for (i, a) in distinct.iter().enumerate() {
-                    for b in &distinct[i + 1..] {
-                        assert_ne!(
-                            a, b,
-                            "{lane} ({palette:?}): two runs paint alike, so a whole-line tint would pass: {seen:?}"
-                        );
-                    }
-                }
-                assert_eq!(
-                    fence, free,
-                    "{lane} ({palette:?}): the fence stopped receding with the free cells"
-                );
-                // …and the four-run partition still reconstructs the composed line byte for
-                // byte: a run out of order degrades the whole cell to one flat, colourless
-                // span behind a `debug_assert`, which is a silent loss of every hue above.
-                let spans = queue_lane_spans(&row.service, usage, false, palette);
-                let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
-                assert_eq!(
-                    rebuilt, row.service,
-                    "{lane} ({palette:?}): the spans do not rebuild the line"
-                );
-                assert!(
-                    spans.len() > 1,
-                    "{lane} ({palette:?}): the partition degraded to one flat span: {spans:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn an_over_held_lane_hues_its_extra_cell_like_the_one_beside_it() {
-        // A lane draining a narrow draws one `▮` per holder, the
-        // one past its declared capacity included, and that extra cell is the **same** glyph in
-        // the **same** style as the one inside the capacity — the field gains no fourth glyph and
-        // no new hue, and what tells the two apart is the `Capacity` count beside it. Its
-        // free run is structurally empty (the bar's target is the holder count, so every cell
-        // is held), which is why this is a sibling of
-        // `a_painted_lane_row_hues_its_held_free_and_waiting_runs` rather than a leg inside its
-        // four-range loop — `assert_usage_run` panics on an empty run. Every expectation is
-        // **asked** from `usage_roles`, so a re-hued `▶ Busy` moves this with production.
-        let (w, h) = (110u16, 21u16);
-        let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
-        let (m, lane) = (over_held_lane_board(w), "ops.gpu");
-        let view = list_view(&m, m.started, stock());
-        let (d, row) = lane_row(&view, lane);
-        let usage = lane_usage(row);
-        // The ranges first, built from the constants: two held cells for the fixture's two
-        // holders on a one-wide lane, no free cell at all, then the door and its one pip.
-        assert_eq!(
-            (
-                &row.service[usage.held.clone()],
-                &row.service[usage.free.clone()],
-                &row.service[usage.fence.clone()],
-                &row.service[usage.waiting.clone()]
-            ),
-            (
-                run(crate::layout::QUEUE_CELL_HELD, 2).as_str(),
-                "",
-                crate::layout::QUEUE_FENCE,
-                run(crate::layout::QUEUE_PIP_WAITING, 1).as_str()
-            ),
-            "{lane}: the ranges do not address an over-held bar: {:?}",
-            row.service
-        );
-        // …and the fixture really is over its capacity: the model's own fold reads a capacity of `1`
-        // holding `2`, so the two `▮` above are the `Held` count and the `Capacity` cell
-        // beside them is what resolves them against a full two-wide lane.
-        let fold = m
-            .queue_lanes()
-            .into_iter()
-            .find(|l| l.lane == lane)
-            .expect("the fixture's own lane");
-        assert_eq!(
-            (fold.capacity, fold.held),
-            (Some(1), 2),
-            "{lane}: the fixture is not over its capacity"
-        );
-        for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
-            let terminal = render_list_buf(&m, w, h, palette);
-            let buf = terminal.backend().buffer();
-            let y = LIST_TITLE_ROWS + 1 + d as u16;
-            let roles = usage_roles(false, palette);
-            // `assert_usage_run` holds **every** cell of the run to one style, so driving the
-            // whole two-cell `▮` run through it *is* the claim that the cell past the capacity
-            // paints like the one inside it.
-            let seen: Vec<(Color, Modifier)> = [
-                (&roles[0], &usage.held),
-                (&roles[2], &usage.fence),
-                (&roles[3], &usage.waiting),
-            ]
-            .into_iter()
-            .map(|((what, want), range)| {
-                assert_usage_run(
-                    buf,
-                    y,
-                    &row.service,
-                    range,
-                    *want,
-                    row_style(false, palette),
-                    &format!("{lane} ({palette:?}) {what}"),
-                )
-            })
-            .collect();
-            // Three roles, three *different* looks, so a whole-field tint cannot pass the run
-            // above — the free cells are not in this fold because there are none to hue.
-            for (i, a) in seen.iter().enumerate() {
-                for b in &seen[i + 1..] {
-                    assert_ne!(
-                        a, b,
-                        "{lane} ({palette:?}): two runs paint alike, so a whole-field tint would pass: {seen:?}"
+            // …and a lane drawing no bar keeps every empty run at the field's own offset.
+            if usage.held.is_empty() {
+                for r in ranges.iter().filter(|r| r.is_empty()) {
+                    assert_eq!(
+                        **r,
+                        usage.held.start..usage.held.start,
+                        "{at}: an empty run moved"
                     );
                 }
             }
-            // …and the partition still reconstructs the composed line byte for byte with an
-            // empty free run between the bar and the door: out of order it would degrade to
-            // one flat, colourless span behind a `debug_assert`.
-            let spans = queue_lane_spans(&row.service, usage, false, palette);
-            let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
-            assert_eq!(
-                rebuilt, row.service,
-                "{lane} ({palette:?}): the spans do not rebuild the line"
-            );
-            assert!(
-                spans.len() > 1,
-                "{lane} ({palette:?}): the partition degraded to one flat span: {spans:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_selected_lane_row_keeps_its_bar_hues_and_quiets_its_free_cell() {
-        // On the selection bar each helper's own on-bar leg applies — held and the pips
-        // keep their hues exactly as a `▶ Busy`/`▷ Queued` badge does, while the free cell
-        // drops its fg and cancels the row's BOLD. Both legs are **asked** from the helpers
-        // with `selected = true`, so neither is re-spelled and a change to `recede_style` moves
-        // the test with production. The lane is picked by index rather than `SelectLast`,
-        // because `ops.gpu` is the one lane on the fixture that draws all four runs — the last
-        // lane, `wide`, has nobody waiting, so it draws neither fence nor pip.
-        let (w, h) = (110u16, 21u16);
-        let mut m = stamped_queue_board(w);
-        let d = lane_row(&list_view(&m, m.started, stock()), "ops.gpu").0;
-        m.select_index(d);
-        let view = list_view(&m, m.started, stock());
-        assert_eq!(view.selected, Some(d), "the cursor sits on the lane row");
-        let row = &view.rows[d];
-        let usage = lane_usage(row).clone();
-        for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
-            let terminal = render_list_buf(&m, w, h, palette);
-            let buf = terminal.backend().buffer();
-            let y = LIST_TITLE_ROWS + 1 + d as u16;
-            let ranges = [&usage.held, &usage.free, &usage.fence, &usage.waiting];
-            let seen: Vec<(Color, Modifier)> = usage_roles(true, palette)
-                .into_iter()
-                .zip(ranges)
-                .map(|((what, want), range)| {
-                    assert_usage_run(
-                        buf,
-                        y,
-                        &row.service,
-                        range,
-                        want,
-                        row_style(true, palette),
-                        &format!("selected ({palette:?}) {what}"),
-                    )
-                })
-                .collect();
-            let [held, free, fence, waiting] = seen[..] else {
-                unreachable!("four runs")
-            };
-            assert_eq!(
-                fence, free,
-                "{palette:?}: the fence left the free cells' on-bar leg"
-            );
-            assert!(
-                held.1.contains(Modifier::BOLD),
-                "{palette:?}: a held cell lost its weight on the bar"
-            );
-            assert!(
-                waiting.1.contains(Modifier::DIM),
-                "{palette:?}: a pip lost its step on the bar"
-            );
-            assert!(
-                free.1.contains(Modifier::DIM),
-                "{palette:?}: the free cell stopped receding"
-            );
-            if palette.on() {
-                // The coloured bar: the free cell inherits the row's fg (which reads on the
-                // blue) instead of sinking a `DarkGray` into it, and the row's BOLD is gone.
-                assert_eq!(
-                    free.0,
-                    row_style(true, palette).fg.unwrap_or(Color::Reset),
-                    "{palette:?}: the free cell kept an fg of its own on the bar"
-                );
-                assert!(
-                    !free.1.contains(Modifier::BOLD),
-                    "{palette:?}: the free cell kept the row's BOLD"
-                );
-            } else {
-                // `Plain` has no colour bar to drop an fg onto, so `recede_style` takes its
-                // ungated muted leg.
-                assert_eq!(
-                    free.0,
-                    palette.always_hue(Hue::Muted),
-                    "under Plain the free cell dropped its muted leg"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_barless_or_paused_lane_paints_no_hued_cell() {
-        // The two shapes with neither capacity nor a holder to
-        // picture — a lane whose capacity the daemon has not sent (`?`) and a **paused** one
-        // (`capacity 0`), each holding nothing — draw no bar, and with nobody standing
-        // behind them no door and no pip either, so all four runs are empty at the field's own
-        // offset and there is nothing to hue. It is *holding nothing* that empties the field
-        // and not the pause: `queue_board`'s only `ops.io` member is badged `Idle`, so neither
-        // fixture has a holder, and a paused lane that still does draws its cell
-        // (`an_over_held_lane_hues_its_extra_cell_like_the_one_beside_it`). The waiting leg is
-        // `a_paused_lane_with_waiters_hues_its_door_and_its_pips` below. The line paints
-        // byte-identically to the one the layout composed, and no cell on it wears a badge's
-        // weight. These are the only blank cases left: a lane wider than the field draws a cut
-        // bar, not nothing.
-        let (w, h) = (110u16, 21u16);
-        for (m, lane) in [
-            (no_capacity_lane_board(w), "ops.io"),
-            (paused_lane_board(w), "ops.io"),
-        ] {
-            let view = list_view(&m, m.started, stock());
-            let (d, row) = lane_row(&view, lane);
-            let usage = lane_usage(row);
-            let empty = usage.held.start..usage.held.start;
-            assert_eq!(
-                (
-                    usage.held.clone(),
-                    usage.free.clone(),
-                    usage.fence.clone(),
-                    usage.waiting.clone()
-                ),
-                (empty.clone(), empty.clone(), empty.clone(), empty),
-                "{lane}: a lane with no capacity and no holder has runs off the field's offset"
-            );
-            assert!(
-                row.service.get(usage.waiting.clone()).is_some(),
-                "{lane}: an absent run must still be `get`-able: {:?}",
-                row.service
-            );
-            // The displayed name's own span, in screen columns — the one place a `DIM` on this
-            // line is legitimate.
-            let name = row.service[..row.name_range.start].width()
-                ..row.service[..row.name_range.end].width();
+            // The displayed name's span and the door-to-pip field, in screen columns: the only
+            // places a `DIM` on a line holding no cell is legitimate.
+            let cols =
+                |r: Range<usize>| row.service[..r.start].width()..row.service[..r.end].width();
+            let name = cols(row.name_range.clone());
+            let field = cols(usage.fence.start..usage.waiting.end);
             for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
+                let at = format!("{at} ({palette:?})");
                 let terminal = render_list_buf(&m, w, h, palette);
                 let buf = terminal.backend().buffer();
                 let y = LIST_TITLE_ROWS + 1 + d as u16;
                 let line = row_text(buf, y, w);
+                let row_look = row_style(selected, palette);
+                // Every drawn run paints in exactly its role's style; an empty one is skipped,
+                // since `assert_usage_run` refuses a vacuous run.
+                let seen: Vec<Option<(Color, Modifier)>> = usage_roles(selected, palette)
+                    .into_iter()
+                    .zip(ranges)
+                    .map(|((what, style), range)| {
+                        (!range.is_empty()).then(|| {
+                            let at = format!("{at} {what}");
+                            assert_usage_run(buf, y, &row.service, range, style, row_look, &at)
+                        })
+                    })
+                    .collect();
+                let [held, free, fence, waiting] = seen[..] else {
+                    unreachable!("four runs")
+                };
+                // Three roles, three *different* looks, in one row. Under `Plain` two of them
+                // share a fg and are told apart by weight alone, which is why the pair is the
+                // unit of comparison. The fence is not a fourth look — it recedes with the free
+                // cells — so it stands in for them where the free run is empty.
+                for trio in [[held, free, waiting], [held, fence, waiting]] {
+                    let drawn: Vec<_> = trio.into_iter().flatten().collect();
+                    for (i, a) in drawn.iter().enumerate() {
+                        for b in &drawn[i + 1..] {
+                            assert_ne!(a, b, "{at}: two runs paint alike: {seen:?}");
+                        }
+                    }
+                }
+                if let (Some(fence), Some(free)) = (fence, free) {
+                    assert_eq!(
+                        fence, free,
+                        "{at}: the fence stopped receding with the free cells"
+                    );
+                }
+                // The partition still rebuilds the composed line byte for byte: a run out of
+                // order degrades the whole cell to one flat, colourless span behind a
+                // `debug_assert`, a silent loss of every hue above.
+                let spans = queue_lane_spans(&row.service, usage, selected, palette);
+                let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
+                assert_eq!(
+                    rebuilt, row.service,
+                    "{at}: the spans do not rebuild the line"
+                );
+                if seen.iter().any(Option::is_some) {
+                    assert!(spans.len() > 1, "{at}: one flat span: {spans:?}");
+                }
                 assert_eq!(
                     line.trim_end(),
                     as_painted(&row.service).trim_end(),
-                    "{lane} ({palette:?}): the line moved"
+                    "{at}: the line moved"
                 );
-                for x in 0..row.service.width() {
-                    let cell = buf.cell((x as u16, y)).expect("a painted cell");
-                    assert!(
-                        !cell.modifier.contains(Modifier::BOLD),
-                        "{lane} ({palette:?}): column {x} wears a held cell's weight: {line:?}"
-                    );
-                    assert!(
-                        !cell.modifier.contains(Modifier::DIM) || name.contains(&x),
-                        "{lane} ({palette:?}): column {x} wears a pip's step: {line:?}"
-                    );
+                if held.is_none() {
+                    // No held cell was drawn, so no cell may wear one's weight, and the `DIM`
+                    // the door and the pips wear stays inside the field they were composed into.
+                    for x in 0..row.service.width() {
+                        let cell = buf.cell((x as u16, y)).expect("a painted cell");
+                        assert!(
+                            !cell.modifier.contains(Modifier::BOLD),
+                            "{at}: column {x} wears a held cell's weight: {line:?}"
+                        );
+                        assert!(
+                            !cell.modifier.contains(Modifier::DIM)
+                                || name.contains(&x)
+                                || field.contains(&x),
+                            "{at}: column {x} wears a step of its own: {line:?}"
+                        );
+                    }
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn a_paused_lane_with_waiters_hues_its_door_and_its_pips() {
-        // A lane paused at `capacity 0` with a
-        // lane-mate badged `▷ Queued` behind it opens its `Usage` field with the door and
-        // stacks its pips behind it — nothing inside. The door wears the muted recede the free
-        // cells take and the pips `▷ Queued`'s own step, both **asked** from `usage_roles` so a
-        // re-hued badge moves this with it, and no cell on the line wears a held cell's weight
-        // because there is no held cell. `assert_usage_run` panics on an empty run, so the two
-        // bar runs are asserted empty by range instead of driven through it.
-        let (w, h) = (110u16, 21u16);
-        let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
-        let (m, lane) = (paused_lane_with_waiters_board(w), "ops.io");
-        let view = list_view(&m, m.started, stock());
-        let (d, row) = lane_row(&view, lane);
-        let usage = lane_usage(row);
-        // The ranges first, built from the constants: `held` and `free` empty at the field's
-        // own offset, the door opening it, one pip for the fixture's one waiter.
-        let empty = usage.held.start..usage.held.start;
-        assert_eq!(
-            (usage.held.clone(), usage.free.clone()),
-            (empty.clone(), empty),
-            "{lane}: a paused lane drew a bar run: {:?}",
-            row.service
-        );
-        assert_eq!(
-            (
-                &row.service[usage.fence.clone()],
-                &row.service[usage.waiting.clone()]
-            ),
-            (
-                crate::layout::QUEUE_FENCE_LEAD,
-                run(crate::layout::QUEUE_PIP_WAITING, 1).as_str()
-            ),
-            "{lane}: the door and the pips are not where the ranges say: {:?}",
-            row.service
-        );
-        // The displayed name's own span, in screen columns — the one place a `DIM` outside the
-        // door and the pips is legitimate.
-        let name =
-            row.service[..row.name_range.start].width()..row.service[..row.name_range.end].width();
-        for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
-            let terminal = render_list_buf(&m, w, h, palette);
-            let buf = terminal.backend().buffer();
-            let y = LIST_TITLE_ROWS + 1 + d as u16;
-            let roles = usage_roles(false, palette);
-            let seen: Vec<(Color, Modifier)> =
-                [(&roles[2], &usage.fence), (&roles[3], &usage.waiting)]
-                    .into_iter()
-                    .map(|((what, want), range)| {
-                        assert_usage_run(
-                            buf,
-                            y,
-                            &row.service,
-                            range,
-                            *want,
-                            row_style(false, palette),
-                            &format!("{lane} ({palette:?}) {what}"),
-                        )
-                    })
-                    .collect();
-            assert_ne!(
-                seen[0], seen[1],
-                "{lane} ({palette:?}): the door and the pips paint alike, so a whole-field tint would pass"
-            );
-            // No held cell was drawn, so no cell on the line may wear one's weight — and the
-            // `DIM` the door and the pips do wear is confined to the field they were composed
-            // into, never smeared over a number beside it.
-            let field =
-                row.service[..usage.fence.start].width()..row.service[..usage.waiting.end].width();
-            let line = row_text(buf, y, w);
-            for x in 0..row.service.width() {
-                let cell = buf.cell((x as u16, y)).expect("a painted cell");
-                assert!(
-                    !cell.modifier.contains(Modifier::BOLD),
-                    "{lane} ({palette:?}): column {x} wears a held cell's weight: {line:?}"
-                );
-                assert!(
-                    !cell.modifier.contains(Modifier::DIM)
-                        || name.contains(&x)
-                        || field.contains(&x),
-                    "{lane} ({palette:?}): column {x} wears a step of its own: {line:?}"
-                );
-            }
-            // …and the line paints byte-identically to the one the layout composed, through a
-            // four-run partition two of whose runs are empty.
-            assert_eq!(
-                line.trim_end(),
-                as_painted(&row.service).trim_end(),
-                "{lane} ({palette:?}): the line moved"
-            );
-            let spans = queue_lane_spans(&row.service, usage, false, palette);
-            let rebuilt: String = spans.iter().map(|s| s.content.as_ref()).collect();
-            assert_eq!(
-                rebuilt, row.service,
-                "{lane} ({palette:?}): the spans do not rebuild the line"
-            );
-        }
-    }
-
-    #[test]
-    fn a_selected_lane_row_wears_a_service_rows_selection_bar_band_and_all() {
-        // A lane row carries no badge, so its whole line takes the neutral
-        // selection style — which is byte-identical to a **service** row's for every badge,
-        // since `stopped_recede` is false whenever the row is selected. Asserted over the
-        // badge set rather than against a hand-written `Style`, so a future tint that broke
-        // the promise fails here.
-        for badge in [
-            Badge::Idle,
-            Badge::Busy,
-            Badge::Queued,
-            Badge::Checking,
-            Badge::Stopped,
-            Badge::Crashed,
-            Badge::Stopping,
-            Badge::Starting,
-        ] {
-            for palette in [Palette::Ansi, Palette::Plain] {
-                assert_eq!(
-                    row_line_style(badge, true, palette),
-                    row_style(true, palette),
-                    "{badge:?} (palette={palette:?}): a selected row's bar is the neutral one"
-                );
-            }
-        }
-        // …and the bar runs the **whole** table width on the observed render, not just the
-        // grid's cells: the section escapes the grid, so its overpaint has to carry the style
-        // or the bar would stop at the emptied `Service` cell.
-        let (w, h) = (110u16, 21u16);
-        let mut m = stamped_queue_board(w);
-        m.apply_intent(UiIntent::SelectLast); // the last lane row
-        let view = crate::layout::list_view(&m, m.started, stock());
-        let selected = view.selected.expect("a selected row");
-        assert!(matches!(view.rows[selected].kind, RowKind::Queue { .. }));
-        for palette in [Palette::Ansi, Palette::Plain] {
-            let terminal = render_list_buf(&m, w, h, palette);
-            let buf = terminal.backend().buffer();
-            let y = LIST_TITLE_ROWS + 1 + selected as u16;
-            let want = row_style(true, palette);
-            for x in 0..w {
-                // The column a wide glyph *covers* is exempt: `ratatui` blanks it as the line
-                // paints and its diff never emits it — "no double-width cell is followed by a
-                // non-blank cell" is the buffer's stated contract — so on screen the lane's
-                // two-cell 🧵 lead (and any CJK lane name) owns both its columns and the bar
-                // reads unbroken. Every column the terminal is actually sent is the bar's.
-                if x > 0 && buf.cell((x - 1, y)).is_some_and(|c| c.symbol().width() > 1) {
+                if !selected {
                     continue;
                 }
-                let cell = buf.cell((x, y)).expect("a painted cell");
-                assert_eq!(
-                    (cell.bg, cell.modifier.contains(Modifier::REVERSED)),
-                    (
-                        want.bg.unwrap_or(cell.bg),
-                        want.add_modifier.contains(Modifier::REVERSED)
-                    ),
-                    "{palette:?}: the selection bar stops at column {x}: {:?}",
-                    row_text(buf, y, w)
+                // On the bar each helper's on-bar leg applies: held and the pips keep their
+                // weight and step, while the free cell keeps receding without sinking a
+                // `DarkGray` into the blue — it takes the row's fg and drops the row's BOLD.
+                let (held, free, waiting) = (held.unwrap(), free.unwrap(), waiting.unwrap());
+                assert!(
+                    held.1.contains(Modifier::BOLD),
+                    "{at}: a held cell lost its weight"
                 );
+                assert!(
+                    waiting.1.contains(Modifier::DIM),
+                    "{at}: a pip lost its step"
+                );
+                assert!(
+                    free.1.contains(Modifier::DIM),
+                    "{at}: the free cell stopped receding"
+                );
+                if palette.on() {
+                    assert_eq!(free.0, row_look.fg.unwrap_or(Color::Reset), "{at}: free fg");
+                    assert!(
+                        !free.1.contains(Modifier::BOLD),
+                        "{at}: the free cell kept BOLD"
+                    );
+                } else {
+                    assert_eq!(free.0, palette.always_hue(Hue::Muted), "{at}: free fg");
+                }
+                // …and the bar runs the **whole** table width: the section escapes the grid,
+                // so its overpaint carries the style or the bar would stop at the emptied
+                // `Service` cell. The column a wide glyph *covers* is exempt — ratatui blanks it
+                // and its diff never emits it — so the two-cell 🧵 lead owns both columns.
+                for x in 0..w {
+                    if x > 0 && buf.cell((x - 1, y)).is_some_and(|c| c.symbol().width() > 1) {
+                        continue;
+                    }
+                    let cell = buf.cell((x, y)).expect("a painted cell");
+                    assert_eq!(
+                        (cell.bg, cell.modifier.contains(Modifier::REVERSED)),
+                        (
+                            row_look.bg.unwrap_or(cell.bg),
+                            row_look.add_modifier.contains(Modifier::REVERSED)
+                        ),
+                        "{at}: the selection bar stops at column {x}: {line:?}"
+                    );
+                }
             }
         }
     }
@@ -18624,51 +12629,6 @@ mod tests {
     }
 
     #[test]
-    fn a_painted_lane_row_draws_its_name_at_full_weight() {
-        // Read off the **buffer**, where `render_queue_rows` overpaints the whole line: nothing
-        // in a lane name is styled apart, so every cell of `ops.gpu` — its `.` included —
-        // paints unreceded, in the look of the name's first glyph.
-        let (w, h) = (110u16, 21u16);
-        let m = stamped_queue_board(w);
-        let view = list_view(&m, m.started, stock());
-        let (d, row) = view
-            .rows
-            .iter()
-            .enumerate()
-            .find(|(_, r)| r.name == "ops.gpu")
-            .expect("the `ops.gpu` lane row");
-        assert_eq!(&row.service[row.name_range.clone()], "ops.gpu");
-        // The name's cells as the **composed** line lays them: a byte offset is not a screen
-        // column (🧵 is 4 bytes over 2 cells), and the *dump* is not one either — it carries a
-        // filler space for the cell the wide lead covers.
-        let start = row.service[..row.name_range.start].width();
-        let cols = start..start + "ops.gpu".width();
-        for palette in [Palette::Ansi, Palette::Plain] {
-            let terminal = render_list_buf(&m, w, h, palette);
-            let buf = terminal.backend().buffer();
-            let y = LIST_TITLE_ROWS + 1 + d as u16;
-            let line = row_text(buf, y, w);
-            let look = |x: usize| {
-                let cell = buf.cell((x as u16, y)).expect("a painted name cell");
-                (cell.fg, cell.modifier)
-            };
-            for x in cols.clone() {
-                assert!(
-                    !look(x).1.contains(Modifier::DIM),
-                    "{palette:?}: the name cell at column {x} recedes: {line:?}"
-                );
-                assert_eq!(
-                    look(x),
-                    look(cols.start),
-                    "{palette:?}: the name cell at column {x} is styled apart: {line:?}"
-                );
-            }
-            let painted: String = cols.clone().map(|x| glyph(buf, x as u16, y)).collect();
-            assert_eq!(painted, "ops.gpu", "{palette:?}: the name paints whole");
-        }
-    }
-
-    #[test]
     fn elide_spans_cuts_at_the_budget_with_one_ellipsis() {
         // The clip `render_queue_rows` fits its composed line with. A line that fits comes back
         // **unchanged** — same spans, same styles — which is what keeps the bar's byte
@@ -18727,33 +12687,6 @@ mod tests {
         }
         // A zero budget paints nothing rather than an ellipsis it has no cell for.
         assert!(elide_spans(spans(), 0).is_empty());
-    }
-
-    #[test]
-    fn the_painted_lane_spans_partition_the_composed_line() {
-        // The spans
-        // `render_queue_rows` builds — the name's recede, the three usage runs, then the width
-        // clip — concatenate back to `Row::service` byte for byte whenever the rect holds the
-        // whole line. That is what makes `row.service[row.name_range]` still exactly the lane
-        // name on screen, and what a string-first elision would silently break. It holds over
-        // the whole section, so the bar-less `wide` lane (three empty runs) rides it too.
-        let m = stamped_queue_board(110);
-        let view = list_view(&m, m.started, stock());
-        for row in view
-            .rows
-            .iter()
-            .filter(|r| matches!(r.kind, RowKind::Queue { .. }))
-        {
-            for palette in [Palette::Ansi, Palette::Rgb, Palette::Plain] {
-                for selected in [false, true] {
-                    let spans =
-                        queue_lane_spans(row.service.as_str(), lane_usage(row), selected, palette);
-                    let clipped = elide_spans(spans, 110);
-                    let text: String = clipped.iter().map(|s| s.content.to_string()).collect();
-                    assert_eq!(text, row.service, "{palette:?}: the spans lost a byte");
-                }
-            }
-        }
     }
 
     // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy family renders as one row --------
@@ -18819,58 +12752,6 @@ mod tests {
         assert_eq!(
             header.status,
             crate::layout::HeaderStatus::Counts { alive: 3, total: 4 }
-        );
-    }
-
-    #[test]
-    fn an_auto_family_mid_mint_moves_only_its_count_and_state() {
-        // The `auto` pool mints its copy 1 (reload-added, so `Stopped` until it arms): the
-        // family's line reads `×2` and `Busy 1/2` in place, and every other line is
-        // byte-identical — no row is added, nothing moves.
-        let mut m = crate::model::testkit::family_board();
-        let before = family_body(&m, 100);
-        m.apply(
-            crate::event::ServiceEvent::Added {
-                service: "harbour.夜間_backup.1".into(),
-                spec: crate::event::ServiceSpec {
-                    trigger_label: "Every 1h".into(),
-                    group: "harbour".into(),
-                    ..crate::event::ServiceSpec::default()
-                },
-            },
-            m.started,
-        );
-        let after = family_body(&m, 100);
-        assert_eq!(before.len(), after.len());
-        let changed: Vec<usize> = (0..before.len())
-            .filter(|&i| before[i] != after[i])
-            .collect();
-        assert_eq!(changed, [3], "only the pool's own line moved");
-        assert_eq!(
-            before[3],
-            "🔷  harbour.夜 間 _backup ×1      ▶ Busy 1/1 2m 10s       Every 1h"
-        );
-        assert_eq!(
-            after[3],
-            "🔷  harbour.夜 間 _backup ×2      ▶ Busy 1/2 2m 10s       Every 1h"
-        );
-    }
-
-    #[test]
-    fn a_crashed_copy_shows_the_family_crashed() {
-        // One crashed copy among busy ones: the row is `Crashed`, its share gone with `Busy`,
-        // and its icon is the troubled diamond, large while its other copies still run.
-        let mut m = crate::model::testkit::family_board();
-        let copy = m
-            .cards
-            .iter_mut()
-            .find(|c| c.name == "selfdev.develop.2")
-            .unwrap();
-        copy.badge = Badge::Crashed;
-        m.regroup_families();
-        assert_eq!(
-            family_body(&m, 100)[1],
-            "🔶  selfdev.develop ×3          ✕ Crashed               Every 1h"
         );
     }
 

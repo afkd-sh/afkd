@@ -2465,7 +2465,8 @@ pub(crate) fn format_two_units(hi: u64, hi_unit: char, lo: u64, lo_unit: char) -
 /// clock the operator sits and watches, and `Quitting 0s` is the truth about a drain that
 /// just began.
 ///
-/// Shared (`pub(crate)`) with the shell's `next_cell_fits_its_column` width-pin test too, so the
+/// Shared (`pub(crate)`) with the shell's `every_fixed_column_holds_its_widest_cell` width-pin
+/// test too, so the
 /// reserved `NEXT_COL_WIDTH` and the values that must fit it read the one formatter.
 pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
     let secs = d.as_secs();
@@ -5357,7 +5358,7 @@ mod tests {
     }
 
     /// One footer arm the list can land on: a name for the failure message, plus the keys
-    /// that seat the model on it. Mirrors `shell::tests::Surface`'s shape — one definition,
+    /// that seat the model on it. One definition,
     /// so the lens's two arm-walking tests can never disagree about which arms exist.
     type FooterArm = (&'static str, fn(&mut DashboardModel));
 

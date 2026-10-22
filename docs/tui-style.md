@@ -135,8 +135,8 @@ outside a run, such as the boot lifecycle's narration or `init`/`cleanup`, does
 not count; the run elapsed rides the `▶ Busy` badge, not this column, ADR-0030).
 One concept is never spelled two ways across surfaces.
 
-*Enforced by* the info-view `!header.contains("Errors")` guard (`shell.rs`) plus
-the shared render fixtures; the info view says `Failures` (`infoview.rs`) and
+*Enforced by* the list header's `Runs`/`Errors`/`Elapsed` drift guard
+(`shell::tests::the_list_sheds_along_the_ladder`) plus the shared render fixtures; the info view says `Failures` (`infoview.rs`) and
 `Last run` consistently.
 
 ## 4. Duration / number formatting
@@ -457,12 +457,9 @@ and `Next Run` go),
 `shell::tests::flat_rows_flush_to_column_zero_while_grouped_keeps_the_lead_in`
 (both halves of the `Service` left edge, over one fixture at every ladder rung),
 and — for the stretch —
-`shell::tests::the_stretched_table_fills_the_terminal_exactly`,
-`shell::tests::the_stretch_lands_only_on_service_and_trigger`,
-`shell::tests::above_the_floor_the_columns_ignore_their_content`,
-`shell::tests::a_wide_board_holds_every_column_x_through_add_rename_filter_collapse_and_view`,
-`shell::tests::below_the_floor_no_column_stretches` and
-`shell::tests::the_trigger_cell_elides_against_its_stretched_width`.
+`shell::tests::the_column_widths_fit_then_fill_the_terminal`,
+`shell::tests::a_wide_board_holds_every_column_x_through_add_rename_filter_collapse_and_view`
+and `shell::tests::the_trigger_cell_elides_against_its_stretched_width`.
 
 ## 7. Cross-view footer / legend parity
 
@@ -572,9 +569,9 @@ row that has a subtree to toggle; the group footer arm words that state in the
 `shell::tests::the_list_footer_paints_its_columns_on_a_real_grid`; the one-ladder-per-badge
 rule by `legend::tests::every_badge_shares_one_service_band` and
 `shell::tests::a_badge_change_moves_no_footer_string`, the shed rung by
-`shell::tests::the_dim_cells_shed_before_the_hotkeys_hide` and the two style axes by
-`shell::tests::hint_line_never_whitens_the_affordance` +
-`a_dim_hint_recedes_in_both_spans`; the hotkeys-only rule by
+`shell::tests::footer_rows_walks_the_ladder_then_hides` and
+`legend::tests::a_part_gated_category_still_contributes_its_column`, and the two style axes by
+`shell::tests::hint_line_never_whitens_the_affordance`; the hotkeys-only rule by
 `layout::tests::contextual_footer_opens_at_a_key_and_names_nothing` (the service arm, over
 every badge and config state) and
 `layout::tests::group_selected_footer_opens_at_a_key_and_names_nothing` (the group arm, which
@@ -641,8 +638,7 @@ Sentence-case sibling of the Title-case label guard),
 `a_popup_recedes_the_backdrop_and_stays_bright_itself` (all three popups × both
 `color` legs, differential at the buffer: the backdrop gains `DIM` and *nothing
 else*, the popup renders cell-for-cell as it does on a bare frame),
-`dismissing_a_popup_restores_the_backdrop_next_paint`, and
-`backdrop_recede_is_the_dim_half_of_the_house_recede`.
+and `dismissing_a_popup_restores_the_backdrop_next_paint`.
 
 ---
 

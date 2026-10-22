@@ -8138,7 +8138,8 @@ mod tests {
     #[test]
     fn service_rows_are_every_visible_card_once_in_config_order_at_every_depth() {
         // The `#` column the criterion names was removed with the
-        // number-jump (see `shell::digit_keys_are_no_ops`), but the ordering invariant it
+        // number-jump (see `shell::every_surface_routes_the_stock_keymap`), but the ordering
+        // invariant it
         // projected is real — the service rows of the fully-open tree are exactly
         // `visible_cards()`, once each, in config order, with every group row at every depth
         // skipped.
