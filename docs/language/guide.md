@@ -3093,6 +3093,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
 - It declares constants, structs, enums, procs, agents and sandboxes. A service, a queue or a `daemon` block belongs in a daemon config.
 - `daemon.reload()` asks your running daemon to reload its config, and returns an error when none is running.
+- It drives the daemon's services and lanes by name: `daemon.stop("selfdev.develop")` waits until that service has drained, `daemon.set_capacity("heavy", 2)` widens a lane, and `daemon.start`, `daemon.restart`, `daemon.run` and `daemon.reset_capacity` work the same way. A name the daemon does not know comes back as the call's error. `daemon.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
 
 Full rules: [Scripts](reference.md#18-scripts) in the language reference.
 

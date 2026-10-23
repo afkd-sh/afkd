@@ -4291,6 +4291,7 @@ sync :: service(interval) {
 - **Actions on the running service are deferred.** `daemon.stop(self)`, `daemon.restart(self)` and `daemon.run(self)`, and the same through the service's identity, return `nil` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `daemon.start(self)` is an error: the service is running.
 - **Each returns** `nil` when it completed or was deferred, and a `daemon.Error` whose `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start work: `the daemon is shutting down`.
 - A wait returns early when the calling service is stopped or the daemon drains (§17.6).
+- A script names the service by its identity, as a string (§18.4).
 
 <!-- validate: steps -->
 ```afkd
@@ -4326,6 +4327,7 @@ for i in 0..<2 {
 - **`daemon.reload`** asks for a reload and returns. The run that asked finishes on the config it started with, and the reload applies between runs, as `afkd reload` does (§16.1). While the daemon quits, nothing is queued and the call returns an error.
 - **`daemon.quit`** asks afkd to drain and exit, and returns at once. The run that asked goes on to its end, as every run in flight does (§17.6).
 - **`daemon.set_capacity`** with a capacity known at load outside 0 to 32 is a load error. One computed at run time is the call's error, `capacity must be 0 to 32, not 40`. A capacity set this way lasts until a restart or a reload.
+- A script names the lane by its identity, as a string, and its `daemon.quit()` quits the local daemon (§18.4).
 
 <!-- validate: steps -->
 ```afkd
@@ -4948,9 +4950,15 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 ### 18.4 Daemon calls
 
-- `daemon.reload()` asks the local daemon to reload its own config, over the control socket the CLI's verbs use. It returns `nil` once the daemon applied the reload. With no daemon running, or one that refused or did not answer, it returns a `daemon.Error` that says so.
-- `daemon.quit()` returns a `daemon.Error`: the control socket has no quit command.
-- The service calls (§14.6) and the capacity calls (§14.7) take a declared service or queue, and a script declares neither.
+- Every `daemon` call asks the local daemon, over the control socket the CLI's verbs use.
+- **A service or lane is named by its identity.** A script declares no service or queue, so the service calls (§14.6) and the capacity calls (§14.7) take the name as a `string`: `daemon.stop("selfdev.develop")`, `daemon.set_capacity("heavy", 2)`. The daemon judges the name when the call runs, not the load, and a base name reaches every live copy, as `afkd stop` does.
+- **`wait`** left out or `nil` waits, as on another service, and the wait is read off what the daemon reports. `timeout` bounds it as in §14.6. A `run` the daemon takes while the service is busy is delivered, so it returns at once.
+- `daemon.reload()` returns `nil` once the daemon applied the reload. `daemon.quit()` returns `nil` once the daemon began to quit, and the daemon drains and exits as a SIGTERM makes it (§17.6).
+- **Each returns** what the same call returns in a daemon config (§14.6, §14.7), and a `daemon.Error` for what only a script meets. Its `message` starts with the call, and its `service` is the name a service call was given, empty for the others:
+  - ``daemon.stop: no afkd daemon reachable at <socket> - start one with `afkd` (or its systemd unit)``, with no daemon running;
+  - `daemon.stop: no service named <s> at <socket>`, for a name the daemon does not know;
+  - `daemon.set_capacity: Queue <q> does not exist` and `daemon.reset_capacity: no queue <q> is declared`, for a lane it does not know;
+  - `daemon.stop: <s>: the daemon did not answer`, `daemon.stop: the daemon closed the connection` and `daemon.quit: the daemon at <socket> did not answer`, for a daemon that went quiet.
 - As everywhere, no `daemon` call fails the run by itself: the script decides (§4.13).
 
 ```afkd
@@ -4960,6 +4968,9 @@ import "core:daemon"
 main :: proc(args: list[string]) {
   err := daemon.reload()
   if err != nil { fail("the daemon did not reload: #{err.message}") }
+  stopped := daemon.stop("selfdev.develop", timeout=30m)
+  if stopped != nil { fail("#{stopped.service}: #{stopped.message}") }
+  _ = daemon.set_capacity("heavy", 2)
 }
 ```
 
@@ -4969,3 +4980,4 @@ main :: proc(args: list[string]) {
 - `a file with a main proc and a service is neither a script nor a daemon config`, at `main`, with a note naming the first service. Fix: `pick one: delete main to keep a daemon config, or the services to make a script`.
 - `a script cannot declare a queue` and `a script cannot declare a daemon block`, at the queue's name or at `daemon`.
 - `a script's main takes (run: core.Run, args: list[string]) or (args: list[string])`, at `main`, for any other signature.
+- `expected string, found int`, with the note `parameter s of daemon.stop takes a string`, for a service or lane given as anything but its name.

@@ -1330,7 +1330,7 @@ families:
 | `event` | out | one supervisor event — a service armed, a run started, an agent finished |
 | `log` | out | one already-prefixed child output line, tagged with its service and stream |
 | `trace` | out | one run-tree node opening or closing |
-| `command` | **in** | an operator intent: `start`, `stop`, `restart`, `run`, `abandon`, `reload`, and the read-only queries |
+| `command` | **in** | an operator intent: `start`, `stop`, `restart`, `run`, `abandon`, `reload`, `quit` (drain and exit, as SIGTERM does), the lane verbs `queue_parallelism` (set a capacity) and `queue_reset` (back to the declared one), and the read-only queries |
 
 The first frame after the welcome is always `meta.snapshot`: every service the daemon
 knows, with the state a dashboard seeds from. Render that, then fold the live frames onto

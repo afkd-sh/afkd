@@ -4331,7 +4331,11 @@ impl<'a> Checker<'a> {
                     Some(_) => Words::Std,
                     None => Words::Resolver,
                 };
-                (Rc::new(f.signature()), Some(f), words)
+                let sig = match self.program.script {
+                    true => f.script_signature(),
+                    false => f.signature(),
+                };
+                (Rc::new(sig), Some(f), words)
             }
             Callee::Action(sig, schema) => {
                 self.defaulted_reads(sc, schema, args);

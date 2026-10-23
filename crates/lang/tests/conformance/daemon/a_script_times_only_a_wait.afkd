@@ -1,0 +1,10 @@
+// case: fail
+// spec: 3.7, 14.3
+// A script's call on a named service waits unless it says otherwise, and a timeout
+// bounds only a wait.
+import "core"; import "core:daemon"
+
+main :: proc(args: list[string]) {
+  _ = daemon.stop("web", timeout=1m)
+  _ = daemon.stop("web", wait=false, timeout=1m) // error: timeout bounds a wait, and this call does not wait // hint: drop the timeout, or wait=true
+}

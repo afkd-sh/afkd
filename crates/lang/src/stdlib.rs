@@ -136,6 +136,17 @@ pub(crate) struct ErrorValue {
 }
 
 impl StdFn {
+    /// The signature a call in a script binds against (§3.7): a script declares no service
+    /// or queue, so the daemon calls that take one take its identity as a `string`, which
+    /// the daemon judges at run time. Every other function's is [`StdFn::signature`].
+    pub(crate) fn script_signature(&self) -> Signature {
+        let mut sig = self.signature();
+        if self.ns == Some("daemon") && SCRIPT_NAMED.contains(&self.name) {
+            sig.params[0].ty = ParamTy::Is(Type::String);
+        }
+        sig
+    }
+
     /// The signature a call binds against.
     pub(crate) fn signature(&self) -> Signature {
         let params = self
@@ -192,6 +203,17 @@ const SERVICE_ACTION: &[StdParam] = &[
     pos("s", StdTy::Service),
     named("wait", StdTy::OptBool, Presence::Default),
     named("timeout", StdTy::Duration, Presence::Default),
+];
+
+/// The `daemon` functions whose first parameter, a declared service or queue, a script
+/// names by its identity instead (§3.7).
+const SCRIPT_NAMED: &[&str] = &[
+    "start",
+    "stop",
+    "restart",
+    "run",
+    "set_capacity",
+    "reset_capacity",
 ];
 
 const fn fun(
@@ -629,6 +651,39 @@ mod tests {
                 "{kind}.session_open"
             );
         }
+    }
+
+    #[test]
+    fn script_signature_takes_a_string_only_for_the_named_calls() {
+        let mut named = Vec::new();
+        for f in FUNCTIONS {
+            let (sig, script) = (f.signature(), f.script_signature());
+            let label = format!("{}.{}", f.ns.unwrap_or("prelude"), f.name);
+            let (first, rest) = match (sig.params.split_first(), script.params.split_first()) {
+                (Some((d, d_rest)), Some((s, s_rest))) => ((d, s), (d_rest, s_rest)),
+                _ => {
+                    assert!(script.params.is_empty(), "{label}");
+                    continue;
+                }
+            };
+            if shape(first.0) != shape(first.1) {
+                assert!(
+                    matches!(shape(first.0).1, Some(Type::Service | Type::Queue)),
+                    "{label} takes a declared value outside a script"
+                );
+                assert_eq!(shape(first.1).1, Some(&Type::String), "{label}");
+                named.push(f.name);
+            }
+            assert!(
+                rest.0.iter().map(shape).eq(rest.1.iter().map(shape)),
+                "{label}: only s or q changes"
+            );
+            assert_eq!(script.rets, sig.rets, "{label}");
+        }
+        assert_eq!(
+            named, SCRIPT_NAMED,
+            "the six, and nothing else, take a string"
+        );
     }
 
     #[test]

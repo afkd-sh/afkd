@@ -272,33 +272,97 @@ impl Interpreter<'_> {
             Some(waiter) => waiter.wait(self.clock, &ctx.stop, timeout),
             None => LifecycleOutcome::Undelivered,
         };
+        self.narrate_outcome(keyword, &name, outcome, timeout, ctx);
+        Some(outcome)
+    }
+
+    /// Sends the lifecycle `action` on the service a script named `name` to the daemon
+    /// through the run's reporter, waiting at most `wait`: `Ok(None)` when it was sent
+    /// without waiting, `Err` why no daemon took it. Narrated as [`Self::lifecycle`].
+    pub(super) fn named_lifecycle(
+        &self,
+        action: LifecycleAction,
+        name: &str,
+        wait: Option<Duration>,
+        ctx: &RunContext,
+    ) -> Result<Option<LifecycleOutcome>, String> {
+        let keyword = action.keyword();
+        let answer = ctx
+            .report
+            .named_service_action(action, name, wait, &ctx.stop);
+        match &answer {
+            Ok(None) => self.narrate(ctx, "OK", &format!("{keyword} {name} (queued)")),
+            Ok(Some(outcome)) => self.narrate_outcome(keyword, name, *outcome, wait, ctx),
+            Err(reason) => {
+                self.narrate(ctx, "ERR", &format!("{keyword} {name} (refused: {reason})"));
+            }
+        }
+        answer
+    }
+
+    /// Sets the lane a script named `queue` to `capacity`, or its declared capacity for
+    /// `None`, through the run's reporter, as its own node. The fault, or `None`.
+    pub(super) fn named_queue_capacity(
+        &self,
+        queue: &str,
+        capacity: Option<usize>,
+        ctx: &RunContext,
+    ) -> Option<String> {
+        let target = capacity.map_or_else(
+            || "declared capacity".to_string(),
+            |capacity| format!("capacity {capacity}"),
+        );
+        let node = Some((
+            NodeKind::Lifecycle,
+            format!("afkd_queue {queue}"),
+            target.clone(),
+        ));
+        let (flow, _) = self.traced(node, ctx, |ctx| {
+            match ctx.report.named_queue_capacity(queue, capacity) {
+                Ok(()) => {
+                    self.narrate(ctx, "OK", &format!("afkd_queue {queue} ({target})"));
+                    Flow::proceed()
+                }
+                Err(reason) => {
+                    self.narrate(
+                        ctx,
+                        "ERR",
+                        &format!("afkd_queue {queue} (refused: {reason})"),
+                    );
+                    Flow::of(Signal::Fault(reason))
+                }
+            }
+        });
+        flow.fault()
+    }
+
+    /// The one line a waited lifecycle send narrates once it resolves: `ERR` for the two
+    /// outcomes that fail the action, `OK` with the verdict for the rest.
+    fn narrate_outcome(
+        &self,
+        keyword: &str,
+        name: &str,
+        outcome: LifecycleOutcome,
+        timeout: Option<Duration>,
+        ctx: &RunContext,
+    ) {
         let verdict = match outcome {
             LifecycleOutcome::Completed => "completed",
             LifecycleOutcome::NoOp => "no-op",
             LifecycleOutcome::Superseded => "superseded",
             LifecycleOutcome::Interrupted => "stopping",
             LifecycleOutcome::Undelivered => "not delivered",
-            // The one outcome that fails the action, with `Refused` below.
             LifecycleOutcome::TimedOut => {
                 let bound = timeout.map_or_else(String::new, narrate::format_duration);
-                self.narrate(
-                    ctx,
-                    "ERR",
-                    &format!("{keyword} {name} (timed out after {bound})"),
-                );
-                return Some(outcome);
+                let line = format!("{keyword} {name} (timed out after {bound})");
+                return self.narrate(ctx, "ERR", &line);
             }
             LifecycleOutcome::Refused => {
-                self.narrate(
-                    ctx,
-                    "ERR",
-                    &format!("{keyword} {name} (refused: {QUIT_REFUSAL})"),
-                );
-                return Some(outcome);
+                let line = format!("{keyword} {name} (refused: {QUIT_REFUSAL})");
+                return self.narrate(ctx, "ERR", &line);
             }
         };
         self.narrate(ctx, "OK", &format!("{keyword} {name} ({verdict})"));
-        Some(outcome)
     }
 }
 
@@ -506,6 +570,95 @@ mod tests {
                 "afkd_queue ops.媒体-lane".to_string(),
                 "capacity 12".to_string(),
             )],
+        );
+    }
+
+    #[test]
+    fn a_named_control_narrates_as_a_declared_one() {
+        // A script's call on a service or lane it names goes through the reporter, and
+        // narrates in the same words, its refusal included; a daemon's own reporter
+        // refuses one, since its code names a declared value.
+        use crate::testutil::RecordingReporter;
+        use LifecycleAction::{Restart, Stop, Trigger};
+        use LifecycleOutcome::{Completed, TimedOut};
+        let name = "ウェブ.サービス-a-very-long-name";
+        let five = Some(Duration::from_secs(5));
+        let rows: [(RecordingReporter, LifecycleAction, Option<Duration>, &str); 5] = [
+            (
+                RecordingReporter::new(),
+                Restart,
+                None,
+                "[OK] afkd_restart ウェブ.サービス-a-very-long-name (queued)",
+            ),
+            (
+                RecordingReporter::new(),
+                Stop,
+                five,
+                "[OK] afkd_stop ウェブ.サービス-a-very-long-name (completed)",
+            ),
+            (
+                RecordingReporter::new().answering_named(TimedOut),
+                Stop,
+                five,
+                "[ERR] afkd_stop ウェブ.サービス-a-very-long-name (timed out after 5.00s)",
+            ),
+            (
+                RecordingReporter::new().refusing_named("no afkd daemon reachable at /s"),
+                Trigger,
+                five,
+                "[ERR] afkd_trigger ウェブ.サービス-a-very-long-name (refused: no afkd daemon reachable at /s)",
+            ),
+            (
+                RecordingReporter::new().answering_named(Completed),
+                Trigger,
+                five,
+                "[OK] afkd_trigger ウェブ.サービス-a-very-long-name (completed)",
+            ),
+        ];
+        let p = Parts::new();
+        for (reporter, action, wait, line) in rows {
+            let reporter = Arc::new(reporter);
+            let lines = p.narrated(|interp, c| {
+                let c = c.clone().with_report(reporter.handle("me"));
+                let _ = interp.named_lifecycle(action, name, wait, &c);
+            });
+            assert_eq!(lines, [format!("[svc] {line}")]);
+        }
+
+        let lines = p.narrated(|interp, c| {
+            let answer = interp.named_lifecycle(Stop, "db", five, c);
+            assert_eq!(
+                answer,
+                Err("only a script names a service or queue by its identity".into())
+            );
+            let fault = interp.named_queue_capacity("ops.媒体-lane", None, c);
+            assert_eq!(
+                fault.as_deref(),
+                Some("only a script names a service or queue by its identity")
+            );
+        });
+        assert_eq!(
+            lines,
+            [
+                "[svc] [ERR] afkd_stop db (refused: only a script names a service or queue by its identity)",
+                "[svc] [ERR] afkd_queue ops.媒体-lane (refused: only a script names a service or queue by its identity)",
+            ]
+        );
+        let reporter = RecordingReporter::shared();
+        let lines = p.narrated(|interp, c| {
+            let c = c.clone().with_report(reporter.handle("me"));
+            assert_eq!(interp.named_queue_capacity("ops.媒体-lane", None, &c), None);
+            assert_eq!(
+                interp.named_queue_capacity("ops.媒体-lane", Some(12), &c),
+                None
+            );
+        });
+        assert_eq!(
+            lines,
+            [
+                "[svc] [OK] afkd_queue ops.媒体-lane (declared capacity)",
+                "[svc] [OK] afkd_queue ops.媒体-lane (capacity 12)",
+            ]
         );
     }
 

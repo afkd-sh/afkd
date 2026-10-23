@@ -153,10 +153,14 @@ pub fn run_headless(
     // Shared by the config of record a reload reconciles into and the broadcasting reporter,
     // which releases a stopped orphan's entry and drops its card.
     let orphans = Arc::new(crate::reconcile::OrphanStash::default());
-    // A wire reload feeds the same coalescing channel a SIGHUP does.
-    let reload_trigger: crate::host::ReloadTrigger = {
-        let listener = Arc::clone(&listener);
-        Arc::new(move || listener.request_reload())
+    // A wire reload feeds the same coalescing channel a SIGHUP does, and a wire quit raises
+    // the request a body's `daemon.quit()` does, which drains as a SIGTERM.
+    let triggers = {
+        let (listener, inbox) = (Arc::clone(&listener), Arc::clone(&inbox));
+        crate::host::Triggers {
+            reload: Arc::new(move || listener.request_reload()),
+            quit: Arc::new(move || inbox.raise(Interrupt::Request)),
+        }
     };
     // A bad `bind` block degrades to UDS-only with a warning; the fail-closed parse never
     // exposes an unauthenticated TCP endpoint.
@@ -183,7 +187,7 @@ pub fn run_headless(
                 SocketHost::start(
                     &path,
                     control_sender.clone(),
-                    reload_trigger,
+                    triggers,
                     &seed,
                     tcp,
                     runs_base.clone(),
@@ -2735,7 +2739,7 @@ mod tests {
         let host = SocketHost::start(
             &sock,
             control.clone(),
-            Arc::new(|| {}),
+            crate::host::Triggers::inert(),
             &[],
             None,
             None,
@@ -2849,7 +2853,7 @@ mod tests {
         let host = SocketHost::start(
             &sock,
             control,
-            Arc::new(|| {}),
+            crate::host::Triggers::inert(),
             &[],
             None,
             None,
@@ -2909,7 +2913,7 @@ mod tests {
         let host = SocketHost::start(
             &dir.path().join("sock"),
             control.clone(),
-            Arc::new(|| {}),
+            crate::host::Triggers::inert(),
             &seed,
             None,
             None,
@@ -3039,7 +3043,7 @@ mod tests {
         let host = SocketHost::start(
             &dir.path().join("sock"),
             control.clone(),
-            Arc::new(|| {}),
+            crate::host::Triggers::inert(),
             &seed,
             None,
             None,

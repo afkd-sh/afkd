@@ -65,9 +65,25 @@ const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// synchronously long before this; the bound only caps a thread parked on a wedged stop.
 const CONTROL_ACK_WAIT: Duration = Duration::from_secs(30);
 
-/// The daemon's config-reload trigger a client's `reload` command calls, the SIGHUP
-/// counterpart. A bare `Fn()`, since reload carries no service and no ack.
-pub(crate) type ReloadTrigger = Arc<dyn Fn() + Send + Sync>;
+/// The daemon-wide triggers a client's global commands call: `reload`, the SIGHUP
+/// counterpart, and `quit`, the SIGTERM one. Bare `Fn()`s, since neither carries a service
+/// or an ack.
+#[derive(Clone)]
+pub(crate) struct Triggers {
+    pub(crate) reload: Arc<dyn Fn() + Send + Sync>,
+    pub(crate) quit: Arc<dyn Fn() + Send + Sync>,
+}
+
+#[cfg(test)]
+impl Triggers {
+    /// Triggers that do nothing, for a host whose test sends neither command.
+    pub(crate) fn inert() -> Self {
+        Triggers {
+            reload: Arc::new(|| {}),
+            quit: Arc::new(|| {}),
+        }
+    }
+}
 
 /// How many runs the lane named `lane` admits at once, or `None` when nothing has minted
 /// that lane.
@@ -382,15 +398,15 @@ pub(crate) struct SocketHost {
 
 impl SocketHost {
     /// Bind the control socket at `socket_path`, `0600`, and start accepting clients, the
-    /// registry seeded from `seed`. Commands funnel into `control`; a `reload` runs
-    /// `reload`. Unlinking a stale socket is safe because `run_headless` already holds the
+    /// registry seeded from `seed`. Commands funnel into `control`; a `reload` or `quit`
+    /// runs its trigger in `triggers`. Unlinking a stale socket is safe because `run_headless` already holds the
     /// run-lock. A `tcp` bind failure degrades to socket-only with a warning, never failing
     /// the run. `runs_base` serves TCP backfills and run queries, and is read once here to
     /// boot-seed the activity and run-history columns.
     pub(crate) fn start(
         socket_path: &Path,
         control: ControlSender,
-        reload: ReloadTrigger,
+        triggers: Triggers,
         seed: &[ServiceState],
         tcp: Option<TcpEndpoint>,
         runs_base: Option<PathBuf>,
@@ -453,7 +469,7 @@ impl SocketHost {
             let shared = Arc::clone(&shared);
             let stop = Arc::clone(&stop);
             let control = control.clone();
-            let reload = Arc::clone(&reload);
+            let triggers = triggers.clone();
             if let Ok(handle) =
                 std::thread::Builder::new()
                     .name("afkd-host".into())
@@ -463,7 +479,7 @@ impl SocketHost {
                             AuthPolicy::LocalTrust,
                             &shared,
                             &control,
-                            &reload,
+                            &triggers,
                             &stop,
                             ENDPOINT_UDS,
                         )
@@ -490,7 +506,7 @@ impl SocketHost {
                     let shared = Arc::clone(&shared);
                     let stop = Arc::clone(&stop);
                     let control = control.clone();
-                    let reload = Arc::clone(&reload);
+                    let triggers = triggers.clone();
                     // For an open endpoint, say anyone who can reach the address can attach.
                     // Here, where the parsed `SocketAddr` is, so the config warning stays
                     // address-blind.
@@ -519,7 +535,7 @@ impl SocketHost {
                                 ep.auth,
                                 &shared,
                                 &control,
-                                &reload,
+                                &triggers,
                                 &stop,
                                 ENDPOINT_TCP,
                             )
@@ -1436,7 +1452,7 @@ fn accept_loop<L: AcceptStream>(
     auth: AuthPolicy,
     shared: &Shared,
     control: &ControlSender,
-    reload: &ReloadTrigger,
+    triggers: &Triggers,
     stop: &AtomicBool,
     endpoint: &'static str,
 ) {
@@ -1467,14 +1483,14 @@ fn accept_loop<L: AcceptStream>(
                 }
                 let shared = Arc::clone(shared);
                 let control = control.clone();
-                let reload = Arc::clone(reload);
+                let triggers = triggers.clone();
                 let auth = auth.clone();
                 if std::thread::Builder::new()
                     .name("afkd-host-conn".into())
                     // It may answer `validate` by loading a config, which needs more than
                     // a debug build's default stack at the nesting bound.
                     .stack_size(afkd_lang::parser::LOAD_STACK)
-                    .spawn(move || handle_connection(stream, auth, shared, control, reload))
+                    .spawn(move || handle_connection(stream, auth, shared, control, triggers))
                     .is_err()
                 {
                     if let Some(daemon) = &daemon {
@@ -1512,7 +1528,7 @@ fn handle_connection(
     auth: AuthPolicy,
     shared: Shared,
     control: ControlSender,
-    reload: ReloadTrigger,
+    triggers: Triggers,
 ) {
     let Ok(mut write_half) = stream.try_clone() else {
         return;
@@ -1724,7 +1740,7 @@ fn handle_connection(
     // An idle attached client is legitimately silent; the `MAX_LINE` cap stays.
     let _ = reader.get_ref().set_read_timeout(None);
 
-    // 4. Mux loop: `reload` and lane capacity are handled here; every other command maps
+    // 4. Mux loop: `reload`, `quit` and lane capacity are handled here; every other command maps
     //    to a `ServiceControl` funnelled into the shared receiver; anything else is
     //    ignored. Each operator verb's ack waits hang off this connection's stop token.
     let conn_stop = StopToken::new();
@@ -1760,13 +1776,16 @@ fn handle_connection(
                         Command::Validate => {
                             let _ = reply_tx.try_send(validate_answer(&shared));
                         }
+                        // Served during a quit too, where it changes nothing: the drain
+                        // is already under way, and the answer is its `Quitting`.
+                        Command::Quit => (triggers.quit)(),
                         // A draining daemon refuses `reload` (the restart reads the config
                         // anyway), with a reason. The operator verbs and lane capacity are
                         // served per service by the quit.
                         Command::Reload if lock(&shared).quitting_since.is_some() => {
                             let _ = reply_tx.try_send(error_answer(DRAINING_REFUSAL));
                         }
-                        Command::Reload => reload(),
+                        Command::Reload => (triggers.reload)(),
                         // Applied straight to the live registry, like `reload` not a
                         // `ServiceControl`, and served during a quit. The effective capacity
                         // is broadcast; an unknown lane is refused to the asker alone.
@@ -1781,6 +1800,19 @@ fn handle_connection(
                                 None => {
                                     let _ = reply_tx.try_send(error_answer(format!(
                                         "Queue {queue} does not exist"
+                                    )));
+                                }
+                            }
+                        }
+                        // The set's twin to the capacity only the daemon holds, worded as
+                        // a daemon body's `reset_capacity` refuses.
+                        Command::QueueReset { queue } => {
+                            let lanes = lock(&shared).lanes.clone();
+                            match lanes.and_then(|l| reset_lane_capacity(&l, &queue)) {
+                                Some(effective) => broadcast_lane(&shared, &queue, effective),
+                                None => {
+                                    let _ = reply_tx.try_send(error_answer(format!(
+                                        "no queue {queue} is declared"
                                     )));
                                 }
                             }
@@ -2072,9 +2104,11 @@ fn command_label(command: &Command) -> Option<String> {
         Command::Run { service } => format!("run {service}"),
         Command::Abandon { service } => format!("abandon {service}"),
         Command::Reload => "reload".to_string(),
+        Command::Quit => "quit".to_string(),
         // On the transcript, since the change lives only in memory: the line that widened a
         // lane is its only explanation the next morning.
         Command::QueueCapacity { queue, capacity } => queue_capacity_label(queue, *capacity),
+        Command::QueueReset { queue } => format!("queue {queue} capacity reset"),
         Command::Status
         | Command::Runs { .. }
         | Command::Doctor
@@ -2087,6 +2121,17 @@ fn command_label(command: &Command) -> Option<String> {
 /// `afkd_queue` step, so the change reads the same whoever made it.
 pub(crate) fn queue_capacity_label(queue: &str, capacity: u32) -> String {
     format!("queue {queue} capacity {capacity}")
+}
+
+/// Put the lane named `lane` back to the capacity its config declares, returning the
+/// effective one, or `None` when no queue of that name is declared.
+fn reset_lane_capacity(lanes: &QueueRegistry, lane: &str) -> Option<u32> {
+    let declared = lanes.declared().into_iter().find(|q| q.name == lane)?;
+    set_lane_capacity(
+        lanes,
+        lane,
+        u32::try_from(declared.capacity).unwrap_or(u32::MAX),
+    )
 }
 
 /// Map an inbound wire [`Command`] to the engine's [`ServiceControl`] and the service it
@@ -2111,11 +2156,13 @@ fn to_service_control(command: Command) -> Option<(String, ServiceControl)> {
         Command::Abandon { service } => (service.clone(), ServiceControl::Force(service)),
         // Intercepted by the mux before this maps; the arms keep the match total.
         Command::Reload
+        | Command::Quit
         | Command::Status
         | Command::Runs { .. }
         | Command::Doctor
         | Command::Validate
         | Command::QueueCapacity { .. }
+        | Command::QueueReset { .. }
         | Command::Unknown => return None,
     })
 }
@@ -2290,7 +2337,7 @@ mod tests {
         let host = SocketHost::start(
             &path,
             sender,
-            Arc::new(|| {}),
+            Triggers::inert(),
             &states,
             None,
             runs_base,
@@ -2357,7 +2404,7 @@ mod tests {
         let host = SocketHost::start(
             &path,
             sender,
-            Arc::new(|| {}),
+            Triggers::inert(),
             &states,
             Some(tcp),
             runs_base,
@@ -2510,7 +2557,7 @@ mod tests {
         fs::write(&path, b"stale").unwrap();
         let (sender, _rx) = control_channel();
         let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+            SocketHost::start(&path, sender, Triggers::inert(), &[], None, None, None).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(
             mode & 0o777,
@@ -2632,7 +2679,7 @@ mod tests {
             service_state_seed("worker"),
         ];
         let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
+            SocketHost::start(&path, sender, Triggers::inert(), &seed, None, None, None).unwrap();
         let snapshot = |path: &Path| {
             let mut client = TestClient::connect(path);
             client.hello(PROTO_VERSION);
@@ -3427,7 +3474,7 @@ mod tests {
         let (sender, rx) = control_channel();
         let seed = crate::parity::orphan_group_snapshot();
         let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
+            SocketHost::start(&path, sender, Triggers::inert(), &seed, None, None, None).unwrap();
         let orphans = Arc::new(OrphanStash::new(defs));
         let observer = host.reporter(Arc::new(NoopReporter), Arc::clone(&orphans));
         StopEdge {
@@ -4155,7 +4202,7 @@ mod tests {
             service_state_seed("web"),
         ];
         let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
+            SocketHost::start(&path, sender, Triggers::inert(), &seed, None, None, None).unwrap();
         let rewind = |name: &str, ms: u64| {
             let mut inner = lock(&host.shared);
             let at = inner.state_entered_at.get_mut(name).expect("stamped");
@@ -4751,6 +4798,14 @@ mod tests {
                 verb.word()
             );
         }
+        // The daemon-wide controls a script sends are audited like the verbs.
+        assert_eq!(command_label(&Command::Quit), Some("quit".to_string()));
+        assert_eq!(
+            command_label(&Command::QueueReset {
+                queue: "ops.媒体-gpu".into()
+            }),
+            Some("queue ops.媒体-gpu capacity reset".to_string())
+        );
         // A read-only query is not a control, so it stays out of the audit.
         for query in [
             Command::Status,
@@ -4886,9 +4941,12 @@ mod tests {
         let reloads = Arc::new(AtomicUsize::new(0));
         let trigger = {
             let reloads = Arc::clone(&reloads);
-            Arc::new(move || {
-                reloads.fetch_add(1, Ordering::SeqCst);
-            }) as ReloadTrigger
+            Triggers {
+                reload: Arc::new(move || {
+                    reloads.fetch_add(1, Ordering::SeqCst);
+                }),
+                ..Triggers::inert()
+            }
         };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
@@ -5166,7 +5224,7 @@ mod tests {
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
         let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+            SocketHost::start(&path, sender, Triggers::inert(), &[], None, None, None).unwrap();
         host.set_config_path(&config_path);
         let running = Arc::clone(&lock(&host.shared).doctor_running);
 
@@ -5307,7 +5365,7 @@ mod tests {
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
         let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &[], None, None, None).unwrap();
+            SocketHost::start(&path, sender, Triggers::inert(), &[], None, None, None).unwrap();
         let queues = afkd_engine::queue::QueueRegistry::new();
         for (name, capacity) in lanes {
             queues.slot(name).set_capacity(*capacity);
@@ -5505,7 +5563,7 @@ mod tests {
         })
         .collect();
         let host =
-            SocketHost::start(&path, sender, Arc::new(|| {}), &seed, None, None, None).unwrap();
+            SocketHost::start(&path, sender, Triggers::inert(), &seed, None, None, None).unwrap();
         let queues = afkd_engine::queue::QueueRegistry::new();
         queues.slot(lane).set_capacity(3);
         host.set_lanes(Arc::clone(&queues));
@@ -5608,7 +5666,7 @@ mod tests {
         let host = SocketHost::start(
             &path,
             sender,
-            Arc::new(|| {}),
+            Triggers::inert(),
             &[],
             None,
             None,
@@ -5648,6 +5706,163 @@ mod tests {
         drop(host);
     }
 
+    /// A host over a tempdir home with a `DaemonLog`, its quit trigger counting into the
+    /// returned counter, and the home (kept for `daemon.log`), socket dir and socket path.
+    fn audited_host(
+        lanes: Option<Arc<afkd_engine::queue::QueueRegistry>>,
+    ) -> (
+        SocketHost,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tempfile::TempDir,
+        tempfile::TempDir,
+        PathBuf,
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let daemon = Arc::new(DaemonLog::start(
+            home.path(),
+            crate::LogFormat::Console,
+            Arc::new(afkd_system::SystemLogClock::new()),
+        ));
+        let quits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let triggers = Triggers {
+            quit: {
+                let quits = Arc::clone(&quits);
+                Arc::new(move || {
+                    quits.fetch_add(1, Ordering::SeqCst);
+                })
+            },
+            ..Triggers::inert()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sock");
+        let (sender, _rx) = control_channel();
+        let host =
+            SocketHost::start(&path, sender, triggers, &[], None, None, Some(daemon)).unwrap();
+        if let Some(lanes) = lanes {
+            host.set_lanes(lanes);
+        }
+        (host, quits, home, dir, path)
+    }
+
+    /// The `control from client` lines of `home`'s `daemon.log`, once `want` of them landed.
+    fn audited(home: &Path, want: usize) -> Vec<String> {
+        let lines = || -> Vec<String> {
+            std::fs::read_to_string(home.join("daemon.log"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| {
+                    l.split_once("control from client ")
+                        .map(|(_, c)| c.to_string())
+                })
+                .collect()
+        };
+        wait_until(|| lines().len() >= want);
+        lines()
+    }
+
+    #[test]
+    fn a_quit_command_runs_the_quit_trigger_and_is_audited() {
+        // A script's `daemon.quit()` reaches the daemon as a wire `quit`, which raises the
+        // same request a SIGTERM's drain answers. It is a control, so the transcript records
+        // it as it does a reload, and a quit already under way serves a second one too,
+        // with no refusal: it changes nothing, and the drain's own `Quitting` answers it.
+        let (host, quits, home, _dir, path) = audited_host(None);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        client.send(&Frame::Command(Command::Quit));
+        wait_until(|| quits.load(Ordering::SeqCst) == 1);
+
+        observer.draining();
+        assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
+        client.send(&Frame::Command(Command::Quit));
+        wait_until(|| quits.load(Ordering::SeqCst) == 2);
+        // A status query behind it answers next: the quit wrote nothing back.
+        client.send(&Frame::Command(Command::Status));
+        assert!(
+            matches!(client.read::<Frame>(), Frame::Meta(Meta::Error { message }) if message == "this daemon has no status snapshot")
+        );
+
+        assert_eq!(audited(home.path(), 2), ["#0: quit", "#0: quit"]);
+        drop(host);
+    }
+
+    #[test]
+    fn a_queue_reset_restores_the_declared_capacity() {
+        // A script's `daemon.reset_capacity("lane")` asks for the capacity only the daemon's
+        // config holds: the lane goes back to it and every client sees the broadcast, as
+        // after a set. A lane no queue declares is refused to the asker alone, in a daemon
+        // body's own words, even one a service's mint made live.
+        let lane = "ops.媒体-gpu";
+        let queues = afkd_engine::queue::QueueRegistry::new();
+        queues.apply_capacity(&[afkd_lang::Queue {
+            name: lane.to_string(),
+            namespace: String::new(),
+            capacity: 2,
+            line: 1,
+            file: PathBuf::new(),
+            order: 0,
+        }]);
+        queues.slot("undeclared").set_capacity(4);
+        let (host, _quits, home, _dir, path) = audited_host(Some(Arc::clone(&queues)));
+        let mut asker = TestClient::connect(&path);
+        asker.attach();
+        let mut watcher = TestClient::connect(&path);
+        watcher.attach();
+
+        asker.send(&Frame::Command(Command::QueueCapacity {
+            queue: lane.into(),
+            capacity: 7,
+        }));
+        let set = Frame::Meta(Meta::QueueCapacity {
+            queue: lane.into(),
+            capacity: 7,
+        });
+        assert_eq!(asker.read::<Frame>(), set);
+        assert_eq!(watcher.read::<Frame>(), set);
+
+        asker.send(&Frame::Command(Command::QueueReset { queue: lane.into() }));
+        let reset = Frame::Meta(Meta::QueueCapacity {
+            queue: lane.into(),
+            capacity: 2,
+        });
+        assert_eq!(asker.read::<Frame>(), reset);
+        assert_eq!(watcher.read::<Frame>(), reset);
+        assert_eq!(
+            queues.slot(lane).capacity(),
+            2,
+            "the lane is back at its declared 2"
+        );
+
+        for queue in ["undeclared", "heavy"] {
+            asker.send(&Frame::Command(Command::QueueReset {
+                queue: queue.into(),
+            }));
+            assert_eq!(
+                asker.read::<Frame>(),
+                Frame::Meta(Meta::Error {
+                    message: format!("no queue {queue} is declared"),
+                })
+            );
+        }
+        assert_eq!(queues.slot("undeclared").capacity(), 4, "nothing reset it");
+        // The watcher saw no refusal: the next frame it reads is a later broadcast.
+        asker.send(&Frame::Command(Command::QueueReset { queue: lane.into() }));
+        assert_eq!(watcher.read::<Frame>(), reset);
+
+        assert_eq!(
+            audited(home.path(), 5),
+            [
+                "#0: queue ops.媒体-gpu capacity 7",
+                "#0: queue ops.媒体-gpu capacity reset",
+                "#0: queue undeclared capacity reset",
+                "#0: queue heavy capacity reset",
+                "#0: queue ops.媒体-gpu capacity reset",
+            ]
+        );
+        drop(host);
+    }
+
     #[test]
     fn a_handshake_refusal_is_logged() {
         // ADR-0065: a client whose first line is not a valid `Hello` is refused, and the
@@ -5667,7 +5882,7 @@ mod tests {
         let host = SocketHost::start(
             &path,
             sender,
-            Arc::new(|| {}),
+            Triggers::inert(),
             &[],
             None,
             None,
@@ -6437,7 +6652,7 @@ mod tests {
         tempfile::TempDir,
         ControlSender,
         Receiver<ControlRequest>,
-        ReloadTrigger,
+        Triggers,
     ) {
         let home = tempfile::tempdir().unwrap();
         let daemon = Arc::new(DaemonLog::start(
@@ -6447,7 +6662,7 @@ mod tests {
         ));
         let (sender, rx) = control_channel();
         let shared = registry(Vec::new(), Some(daemon));
-        (shared, home, sender, rx, Arc::new(|| {}))
+        (shared, home, sender, rx, Triggers::inert())
     }
 
     /// `daemon.log`'s lines that this loop wrote, in order.
@@ -6509,7 +6724,7 @@ mod tests {
         // it is genuinely served. The `Ok` peer is kept (write-shutdown so the handler sees
         // EOF at once) and read back — `Ok(0)` means the handler thread ran the connection
         // and closed the server side, which only the loop's `Ok` arm can produce.
-        let (shared, home, control, _rx, reload) = accept_loop_fixture();
+        let (shared, home, control, _rx, triggers) = accept_loop_fixture();
         let (server, mut peer) = UnixStream::pair().unwrap();
         peer.shutdown(std::net::Shutdown::Write).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -6526,7 +6741,7 @@ mod tests {
             AuthPolicy::LocalTrust,
             &shared,
             &control,
-            &reload,
+            &triggers,
             &stop,
             ENDPOINT_UDS,
         );
@@ -6557,7 +6772,7 @@ mod tests {
 
     #[test]
     fn transient_accept_errors_are_edge_logged_once_per_run() {
-        let (shared, home, control, _rx, reload) = accept_loop_fixture();
+        let (shared, home, control, _rx, triggers) = accept_loop_fixture();
         let listener = ScriptedListener::new(vec![
             accept_err(libc::EMFILE),
             accept_err(libc::EMFILE),
@@ -6571,7 +6786,7 @@ mod tests {
             AuthPolicy::LocalTrust,
             &shared,
             &control,
-            &reload,
+            &triggers,
             &stop,
             ENDPOINT_UDS,
         );
@@ -6612,7 +6827,7 @@ mod tests {
         // counter alone therefore reads that as a run of length 1 over and over, and the
         // edge trigger writes a `deferred`/`recovered` pair per slice (measured: 40 lines
         // in one second). `ACCEPT_RECOVERY_QUIET` is what makes the run one run.
-        let (shared, home, control, _rx, reload) = accept_loop_fixture();
+        let (shared, home, control, _rx, triggers) = accept_loop_fixture();
         let mut script = Vec::new();
         for _ in 0..6 {
             script.push(accept_err(libc::EMFILE));
@@ -6626,7 +6841,7 @@ mod tests {
             AuthPolicy::LocalTrust,
             &shared,
             &control,
-            &reload,
+            &triggers,
             &stop,
             ENDPOINT_TCP,
         );
@@ -6652,7 +6867,7 @@ mod tests {
         // No hot spin: each deferral backs off the same `STOP_POLL` every stop-flag loop in
         // the daemon parks for, so N retries cost at least N × STOP_POLL rather than
         // burning a core on `accept` syscalls.
-        let (shared, _home, control, _rx, reload) = accept_loop_fixture();
+        let (shared, _home, control, _rx, triggers) = accept_loop_fixture();
         let listener = ScriptedListener::new(vec![
             accept_err(libc::EMFILE),
             accept_err(libc::ENFILE),
@@ -6666,7 +6881,7 @@ mod tests {
             AuthPolicy::LocalTrust,
             &shared,
             &control,
-            &reload,
+            &triggers,
             &stop,
             ENDPOINT_UDS,
         );
@@ -6683,7 +6898,7 @@ mod tests {
         // Shutdown still wins: the stop check stays first in the loop body, so a flipped
         // flag returns before a single accept is attempted — daemon shutdown and the thread
         // joins are as fast as they were before the back-off existed.
-        let (shared, home, control, _rx, reload) = accept_loop_fixture();
+        let (shared, home, control, _rx, triggers) = accept_loop_fixture();
         let listener = ScriptedListener::new(vec![
             accept_err(libc::EMFILE),
             accept_err(libc::EMFILE),
@@ -6698,7 +6913,7 @@ mod tests {
             AuthPolicy::LocalTrust,
             &shared,
             &control,
-            &reload,
+            &triggers,
             &stop,
             ENDPOINT_UDS,
         );

@@ -39,34 +39,24 @@ pub fn run_queue(
         Some(target) => target,
         None => Target::Uds(socket_path()?),
     };
-    let Attached {
-        reader,
-        mut write_half,
-        services,
-        ..
-    } = match client::dial(&mut target) {
-        Ok(attached) => attached,
-        Err(message) => return Ok(refuse(&message)),
-    };
-    let endpoint = target.label();
-
-    // Canonicalize once, before anything reads or writes it.
-    let queue = queue.map(|written| canonical_lane(&services, written));
-
     let report = match (queue, capacity) {
-        // The read forms answer off the snapshot in hand: no frame, no wait.
-        (None, _) => list_report(&services, &endpoint),
-        (Some(queue), None) => read_report(&services, &queue, &endpoint),
         (Some(queue), Some(capacity)) => {
-            let command = Command::QueueCapacity {
-                queue: queue.clone(),
-                capacity,
-            };
-            if let Err(err) = write_frame(&mut write_half, &Frame::Command(command)) {
-                return Ok(refuse(&format!("cannot send the command: {err}")));
+            match request_capacity(&mut target, queue, Some(capacity)) {
+                Ok(report) => report,
+                Err(message) => return Ok(refuse(&message)),
             }
-            let frames = client::listen(reader, "afkd-queue-read");
-            drive(&frames, ANSWER_WAIT, &queue, &endpoint)
+        }
+        // The read forms answer off the snapshot in hand: no frame, no wait.
+        (queue, _) => {
+            let services = match client::dial(&mut target) {
+                Ok(attached) => attached.services,
+                Err(message) => return Ok(refuse(&message)),
+            };
+            let endpoint = target.label();
+            match queue.map(|written| canonical_lane(&services, written)) {
+                None => list_report(&services, &endpoint),
+                Some(queue) => read_report(&services, &queue, &endpoint),
+            }
         }
     };
     if report.ok {
@@ -76,6 +66,38 @@ pub fn run_queue(
         eprintln!("{}", report.line);
         Ok(Outcome::Failure)
     }
+}
+
+/// Dial `target` and set the lane `written` names to `capacity`, or back to its declared
+/// capacity for `None`, reading the daemon's broadcast: the round trip `afkd queue NAME N`
+/// and a script's `daemon.set_capacity`/`daemon.reset_capacity` share. `Err` is why the
+/// command never reached the daemon.
+pub(crate) fn request_capacity(
+    target: &mut Target,
+    written: String,
+    capacity: Option<u32>,
+) -> Result<Report, String> {
+    let Attached {
+        reader,
+        mut write_half,
+        services,
+        ..
+    } = client::dial(target)?;
+    // Canonicalized before the frame, so the answer matches on the daemon's spelling.
+    let queue = canonical_lane(&services, written);
+    let command = match capacity {
+        Some(capacity) => Command::QueueCapacity {
+            queue: queue.clone(),
+            capacity,
+        },
+        None => Command::QueueReset {
+            queue: queue.clone(),
+        },
+    };
+    write_frame(&mut write_half, &Frame::Command(command))
+        .map_err(|err| format!("cannot send the command: {err}"))?;
+    let frames = client::listen(reader, "afkd-queue-read");
+    Ok(drive(&frames, ANSWER_WAIT, &queue, &target.label()))
 }
 
 /// The operand as the daemon spells it: the snapshot lane whose name folds equal to

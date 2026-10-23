@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::control::LifecycleOutcome;
 use afkd_engine::interrupt::SignalSource;
 use afkd_engine::log::{stdio_sink, CapturedOutput, LogSink, LogStream, StampingSink};
 use afkd_engine::logclock::LogClock;
@@ -22,17 +23,21 @@ use afkd_engine::run_id::{run_id, RunKind};
 use afkd_engine::signal::Signal;
 use afkd_engine::step::{Body, StepsRunner};
 use afkd_engine::sync::StopToken;
-use afkd_lang::{Config, ConfigError};
+use afkd_lang::{Config, ConfigError, LifecycleAction};
 use afkd_system::fs::dispose_run_dir;
 use afkd_system::service::ScratchPolicy;
 use afkd_system::{
     ChildProcessGroups, LinePrefix, ServiceDef, ServiceRunner, SignalListener, SystemLogClock,
 };
 
+use crate::client;
+use crate::control::{request_control, ControlVerb};
 use crate::factories::{self, build_worker_router, ProviderRegistry};
 use crate::plugincall::{PluginCallAdapter, ProviderSettings};
+use crate::proto::{Command, Frame, Meta};
+use crate::queueclient::request_capacity;
 use crate::reloadclient::request_reload;
-use crate::top::Target;
+use crate::top::{write_frame, Attached, Target};
 use crate::{
     bwrap_available, checked_sandbox_registry, resolved_agents, skill_prep_at, socket_path,
 };
@@ -244,10 +249,21 @@ impl LogSink for ToStderr {
     }
 }
 
-/// The observer of a script's run: there is no daemon in the process, so `daemon.reload()`
-/// asks the local one over its control socket, and `daemon.quit()`, which the socket has
-/// no command for, reaches none.
+/// How long a daemon has to announce the drain a script's `daemon.quit()` asked for: the
+/// request is raised at once, so this bounds only its liveness.
+const QUIT_ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// The observer of a script's run: there is no daemon in the process, so the `daemon.*`
+/// calls ask the local one over its control socket, the service or lane named by its
+/// identity, through the clients the CLI's own verbs use.
 struct ScriptReporter;
+
+impl ScriptReporter {
+    /// The local daemon's control socket.
+    fn target() -> Result<Target, String> {
+        Ok(Target::Uds(socket_path().map_err(|err| err.to_string())?))
+    }
+}
 
 impl Reporter for ScriptReporter {
     fn service_armed(&self, _: &str) {}
@@ -262,12 +278,11 @@ impl Reporter for ScriptReporter {
     fn service_crashed(&self, _: &str, _: &str) {}
 
     fn quit_requested(&self, _: &str) -> Result<(), String> {
-        Err("the daemon's control socket has no quit command for a script to send".into())
+        request_quit(&mut Self::target()?)
     }
 
     fn reload_requested(&self, _: &str) -> Result<(), String> {
-        let mut target = Target::Uds(socket_path().map_err(|err| err.to_string())?);
-        let (report, warnings) = request_reload(&mut target)?;
+        let (report, warnings) = request_reload(&mut Self::target()?)?;
         // The daemon's warnings about its own config, as `afkd reload` prints them.
         for warning in &warnings {
             eprintln!("{warning}");
@@ -282,6 +297,61 @@ impl Reporter for ScriptReporter {
                 .to_string()),
         }
     }
+
+    fn named_service_action(
+        &self,
+        _: &str,
+        action: LifecycleAction,
+        name: &str,
+        wait: Option<Duration>,
+        stop: &StopToken,
+    ) -> Result<Option<LifecycleOutcome>, String> {
+        let verb = ControlVerb::of(action);
+        request_control(verb, name, &mut Self::target()?, wait, stop)
+    }
+
+    fn named_queue_capacity(
+        &self,
+        _: &str,
+        queue: &str,
+        capacity: Option<usize>,
+    ) -> Result<(), String> {
+        // The checker and the interpreter bound it to 0 to 32.
+        let capacity = capacity.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+        let report = request_capacity(&mut Self::target()?, queue.to_string(), capacity)?;
+        match report.ok {
+            true => Ok(()),
+            false => Err(report
+                .line
+                .strip_prefix("afkd queue: ")
+                .unwrap_or(&report.line)
+                .to_string()),
+        }
+    }
+}
+
+/// Dial `target` and ask it to drain and exit as a SIGTERM does, reading back the drain's
+/// `Quitting` broadcast; a daemon already quitting changes nothing, so it is not waited on.
+/// `Err` is why no daemon took it.
+fn request_quit(target: &mut Target) -> Result<(), String> {
+    let Attached {
+        reader,
+        mut write_half,
+        quitting_ms,
+        ..
+    } = client::dial(target)?;
+    write_frame(&mut write_half, &Frame::Command(Command::Quit))
+        .map_err(|err| format!("cannot send the command: {err}"))?;
+    if quitting_ms.is_some() {
+        return Ok(());
+    }
+    let frames = client::listen(reader, "afkd-quit-read");
+    client::await_frame(&frames, QUIT_ANSWER_WAIT, |frame| match frame {
+        Frame::Meta(Meta::Quitting) => Some(Ok(())),
+        Frame::Meta(Meta::Error { message }) => Some(Err(message)),
+        _ => None,
+    })
+    .unwrap_or_else(|| Err(client::silent(&target.label())))
 }
 
 #[cfg(test)]

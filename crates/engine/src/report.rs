@@ -6,6 +6,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use afkd_lang::LifecycleAction;
+
+use crate::control::LifecycleOutcome;
+use crate::sync::StopToken;
+
+/// Why a reporter that is not a script's refuses a service or lane named by its identity.
+const NAMED_BY_A_SCRIPT: &str = "only a script names a service or queue by its identity";
+
 /// A fire-and-forget observer of a service's lifecycle and per-run boundaries. Every
 /// method must not block or fault: the engine emits these on its hot path and never
 /// inspects a result.
@@ -80,6 +88,37 @@ pub trait Reporter: Send + Sync {
     /// back within one run; the interpreter holds no registry handle.
     fn queue_capacity_requested(&self, service: &str, queue: &str, capacity: usize) {
         let _ = (service, queue, capacity);
+    }
+
+    /// A script asked the daemon to apply the lifecycle `action` to the service it named
+    /// `name`, waiting at most `wait` for it to settle, or not at all for `None`; `stop`
+    /// ends the wait early. `Ok(None)` is sent without a wait, `Ok(Some(outcome))` how the
+    /// wait ended, and `Err(reason)` that no daemon took it. Only a script's reporter
+    /// answers: a daemon's body names a declared service, which its own control reaches.
+    fn named_service_action(
+        &self,
+        service: &str,
+        action: LifecycleAction,
+        name: &str,
+        wait: Option<Duration>,
+        stop: &StopToken,
+    ) -> Result<Option<LifecycleOutcome>, String> {
+        let _ = (service, action, name, wait, stop);
+        Err(NAMED_BY_A_SCRIPT.to_string())
+    }
+
+    /// A script asked the daemon to set the lane it named `queue` to admit `capacity` runs,
+    /// or, for `None`, its declared capacity. `Err(reason)` means the daemon did not apply
+    /// it. Only a script's reporter answers, as for
+    /// [`named_service_action`](Reporter::named_service_action).
+    fn named_queue_capacity(
+        &self,
+        service: &str,
+        queue: &str,
+        capacity: Option<usize>,
+    ) -> Result<(), String> {
+        let _ = (service, queue, capacity);
+        Err(NAMED_BY_A_SCRIPT.to_string())
     }
 
     /// The run crossed the drain edge: an interrupt arrived. Fired once, daemon-wide, at the
@@ -260,6 +299,24 @@ impl ReportHandle {
     pub fn queue_capacity_requested(&self, queue: &str, capacity: usize) {
         self.reporter
             .queue_capacity_requested(&self.service, queue, capacity);
+    }
+
+    /// Forward [`Reporter::named_service_action`] for the bound service, and its answer.
+    pub fn named_service_action(
+        &self,
+        action: LifecycleAction,
+        name: &str,
+        wait: Option<Duration>,
+        stop: &StopToken,
+    ) -> Result<Option<LifecycleOutcome>, String> {
+        self.reporter
+            .named_service_action(&self.service, action, name, wait, stop)
+    }
+
+    /// Forward [`Reporter::named_queue_capacity`] for the bound service, and its answer.
+    pub fn named_queue_capacity(&self, queue: &str, capacity: Option<usize>) -> Result<(), String> {
+        self.reporter
+            .named_queue_capacity(&self.service, queue, capacity)
     }
 
     /// Forward [`Reporter::service_next_run`] for the bound service.

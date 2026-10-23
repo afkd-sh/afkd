@@ -1,0 +1,31 @@
+// case: fail
+// spec: 3.7, 14.3, 14.4
+// Only a script names a service or lane by a string: a daemon config passes the declared
+// value, as it always has.
+import "core"; import "core:daemon"; import "core:manual"
+
+daemon {
+  runs_dir "/srv/afkd/runs"
+}
+
+heavy :: queue {
+  capacity 2
+}
+
+web :: service(manual) {
+  queue heavy
+  on_run(run: core.Run) {
+    $ echo 起動
+  }
+}
+
+upkeep :: service(manual) {
+  on_run(run: core.Run) {
+    _ = daemon.start("web") // error: expected core.Service, found string // note: parameter s of daemon.start takes a core.Service
+    _ = daemon.stop("web") // error: expected core.Service, found string // note: parameter s of daemon.stop takes a core.Service
+    _ = daemon.restart("web") // error: expected core.Service, found string // note: parameter s of daemon.restart takes a core.Service
+    _ = daemon.run("web") // error: expected core.Service, found string // note: parameter s of daemon.run takes a core.Service
+    _ = daemon.set_capacity("heavy", 1) // error: expected core.Queue, found string // note: parameter q of daemon.set_capacity takes a core.Queue
+    _ = daemon.reset_capacity("heavy") // error: expected core.Queue, found string // note: parameter q of daemon.reset_capacity takes a core.Queue
+  }
+}

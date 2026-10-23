@@ -8,7 +8,7 @@
 import "core"
 import "core:git"
 import "vendor:claude"
-import "@afkd/trello"
+import "@test/kanban"
 
 reviewer :: agent(claude) {
   model "opus"

@@ -317,6 +317,16 @@ pub enum Command {
         #[serde(rename = "parallelism")]
         capacity: u32,
     },
+    /// Put a queue lane back to the capacity its config declares, which only the daemon
+    /// holds; broadcast as [`Meta::QueueCapacity`] like a set. A script's
+    /// `daemon.reset_capacity("lane")`.
+    QueueReset {
+        /// The lane's name, as the queue declaration spells it.
+        queue: String,
+    },
+    /// Drain and exit as a SIGTERM does, a script's `daemon.quit()`. Announced with
+    /// [`Meta::Quitting`]; during a quit it changes nothing.
+    Quit,
     /// An unrecognised command tag, ignored.
     #[serde(other)]
     Unknown,
@@ -1088,6 +1098,11 @@ mod tests {
                 Frame::Command(Command::Reload),
                 r#"{"type":"command","command":"reload"}"#.into(),
             ),
+            (
+                "the quit verb",
+                Frame::Command(Command::Quit),
+                r#"{"type":"command","command":"quit"}"#.into(),
+            ),
             // It names no service because it asks about the whole daemon.
             (
                 "the status query",
@@ -1115,6 +1130,11 @@ mod tests {
                     capacity: 3,
                 }),
                 format!(r#"{{"type":"command","command":"queue_parallelism","queue":"{lane}","parallelism":3}}"#),
+            ),
+            (
+                "the lane reset",
+                Frame::Command(Command::QueueReset { queue: lane.into() }),
+                format!(r#"{{"type":"command","command":"queue_reset","queue":"{lane}"}}"#),
             ),
             (
                 "the lane answer",
@@ -1242,6 +1262,10 @@ mod tests {
                 queue: "ops.媒体-gpu".into(),
                 capacity: 3,
             },
+            Command::QueueReset {
+                queue: "ops.媒体-gpu".into(),
+            },
+            Command::Quit,
         ] {
             let frame = Frame::Command(cmd.clone());
             let back: Frame = from_line(&to_line(&frame)).unwrap();

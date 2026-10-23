@@ -157,7 +157,7 @@ pub(crate) struct Attached {
     pub(crate) services: Vec<ServiceState>,
     /// How long the daemon had been draining at attach, so a re-attach mid-drain reads it
     /// with its true age.
-    quitting_ms: Option<u64>,
+    pub(crate) quitting_ms: Option<u64>,
     /// The daemon's version from `Welcome`, so the header names the daemon, not the client.
     daemon: String,
     /// The daemon's uptime at attach, on its own clock, so `up` survives a re-attach. `0`
@@ -1245,11 +1245,13 @@ fn command_service(command: &proto::Command) -> Option<&str> {
         | Command::Restart { service }
         | Command::Abandon { service } => Some(service.as_str()),
         Command::Reload
+        | Command::Quit
         | Command::Status
         | Command::Runs { .. }
         | Command::Doctor
         | Command::Validate
         | Command::QueueCapacity { .. }
+        | Command::QueueReset { .. }
         | Command::Unknown => None,
     }
 }
@@ -5408,7 +5410,7 @@ mod tests {
         let host = crate::host::SocketHost::start(
             &dir.path().join("sock"),
             sender,
-            Arc::new(|| {}),
+            crate::host::Triggers::inert(),
             &[seed_service()],
             Some(tcp),
             None,

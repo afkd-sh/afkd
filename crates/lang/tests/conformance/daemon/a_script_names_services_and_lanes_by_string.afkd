@@ -1,0 +1,21 @@
+// case: check
+// spec: 3.7, 14.3, 14.4
+// A script declares no service or queue, so it names a daemon's by its identity: the
+// daemon judges the name at run time, not the load.
+import "core"; import "core:daemon"
+
+LANE :: "heavy"
+
+main :: proc(run: core.Run, args: list[string]) {
+  err := daemon.stop("selfdev.develop")
+  _ = daemon.start(args[0], wait=false)
+  _ = daemon.restart("ウェブ.サービス", wait=true, timeout=5m)
+  _ = daemon.run(args[0], wait=nil)
+  _ = daemon.set_capacity(LANE, 2)
+  _ = daemon.reset_capacity("重い")
+  q := daemon.quit()
+  if err != nil {
+    $ echo "#{err.message} #{err.service}"
+  }
+  $ echo "#{q == nil}"
+}

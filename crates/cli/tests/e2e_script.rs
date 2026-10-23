@@ -451,6 +451,246 @@ fn daemon_reload_from_a_script_reaches_the_local_daemon() {
     );
 }
 
+/// The service the daemon cases drive, qualified as the daemon knows it: `develop` in the
+/// `lunchbox` package.
+const SVC: &str = "lunchbox.develop";
+
+/// The lane [`SVC`] queues on, qualified: `heavy` in the `ops` package, declared at 1.
+const LANE: &str = "ops.heavy";
+
+impl Place {
+    /// A daemon under this place's `HOME` running [`SVC`] on [`LANE`]: a manual service whose
+    /// run touches `ran` and whose stop touches `stopped`, both in the home. Waits for its
+    /// control socket.
+    fn daemon(&self) -> Daemon {
+        let home = self.home.path();
+        std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
+        let develop = format!(
+            "import \"ops\"; import \"core\"; import \"core:manual\"\n\ndevelop :: service(manual) {{\n  queue ops.heavy\n\n  on_run(run: core.Run) {{\n    $ touch {ran}\n  }}\n\n  on_stop() {{\n    $ touch {stopped}\n  }}\n}}\n",
+            ran = home.join("ran").display(),
+            stopped = home.join("stopped").display(),
+        );
+        write_tree(
+            home,
+            "",
+            &[
+                ("lunchbox", &develop),
+                ("ops", "heavy :: queue {\n  capacity 1\n}\n"),
+            ],
+        );
+        let daemon = spawn_headless(home, &[]);
+        assert!(
+            wait_for(&socket_path(home), BUDGET),
+            "the daemon never bound its control socket"
+        );
+        daemon
+    }
+
+    /// `afkd args…` against this place's daemon, its trimmed stdout and whether it exited 0.
+    fn ask(&self, args: &[&str]) -> (bool, String) {
+        let out = run_subcommand_args(self.home.path(), args);
+        (
+            out.status.success(),
+            text(&out.stdout).trim_end().to_string(),
+        )
+    }
+
+    /// The daemon's transcript so far.
+    fn daemon_log(&self) -> String {
+        std::fs::read_to_string(daemon_log(self.home.path())).unwrap_or_default()
+    }
+}
+
+/// [`SVC`]'s row in `afkd status`.
+fn status_row(place: &Place) -> String {
+    let (ok, status) = place.ask(&["status"]);
+    assert!(ok, "afkd status failed:\n{status}");
+    status
+        .lines()
+        .find(|line| line.trim_start().starts_with(&format!("{SVC} ")))
+        .unwrap_or_else(|| panic!("no {SVC} row:\n{status}"))
+        .to_string()
+}
+
+/// A script printing each `daemon.*` call's error on its own line, `nil` for none, then the
+/// service the first one names; every call is written in `calls`, one per line.
+fn calls_script(calls: &[&str]) -> String {
+    let body: String = calls
+        .iter()
+        .map(|call| format!("  say({call})\n"))
+        .collect();
+    format!(
+        "import \"core:daemon\"\n\nsay :: proc(err: daemon.Error?) {{\n  if err != nil {{\n    $ echo [#{{err.service}}] #{{err.message}}\n  }} else {{\n    $ echo nil\n  }}\n}}\n\nmain :: proc(args: list[string]) {{\n{body}}}\n"
+    )
+}
+
+/// What the card's script does: stop a service, then widen its lane.
+const STOP_AND_WIDEN: [&str; 2] = [
+    "daemon.stop(\"lunchbox.develop\")",
+    "daemon.set_capacity(\"ops.heavy\", 2)",
+];
+
+#[test]
+fn a_script_stops_a_service_and_sets_a_lane() {
+    let place = Place::new();
+    let script = place.write("stop_and_widen.afkd", &calls_script(&STOP_AND_WIDEN));
+    let daemon = place.daemon();
+    assert!(
+        status_row(&place).contains(" idle "),
+        "{}",
+        status_row(&place)
+    );
+    assert_eq!(place.ask(&["queue", LANE]), (true, "1".to_string()));
+
+    let out = place.run(&[script.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "nil\nnil\n");
+    // The stop waited for the drain, so both have taken effect by the time it exits.
+    assert!(
+        status_row(&place).contains(" stopped "),
+        "{}",
+        status_row(&place)
+    );
+    assert_eq!(place.ask(&["queue", LANE]), (true, "2".to_string()));
+    let log = place.daemon_log();
+    for control in [
+        format!(": stop {SVC}"),
+        format!(": queue {LANE} capacity 2"),
+    ] {
+        assert!(
+            log.contains(&control),
+            "no {control:?} in the transcript:\n{log}"
+        );
+    }
+    signal_child(&daemon, libc::SIGINT);
+    assert_eq!(wait_or_kill(daemon, BUDGET).status.code(), Some(0));
+}
+
+#[test]
+fn a_script_starts_runs_restarts_and_resets_through_the_daemon() {
+    // The other four calls, each seen taking effect, and the names the daemon does not
+    // know, which only it can judge.
+    let place = Place::new();
+    let script = place.write(
+        "drive.afkd",
+        &calls_script(&[
+            "daemon.start(\"lunchbox.develop\")",
+            "daemon.run(\"lunchbox.develop\", timeout=30s)",
+            "daemon.restart(\"lunchbox.develop\")",
+            "daemon.reset_capacity(\"ops.heavy\")",
+            "daemon.stop(\"lunchbox.ウェブ\")",
+            "daemon.set_capacity(\"ops.重い\", 1)",
+            "daemon.reset_capacity(\"ops.重い\")",
+        ]),
+    );
+    let daemon = place.daemon();
+    let (ok, _) = place.ask(&["stop", SVC]);
+    assert!(ok && status_row(&place).contains(" stopped "));
+    assert_eq!(
+        place.ask(&["queue", LANE, "3"]),
+        (true, format!("{LANE}: capacity 3"))
+    );
+
+    let out = place.run(&[script.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    let socket = socket_path(place.home.path());
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "nil\nnil\nnil\nnil\n\
+             [lunchbox.ウェブ] daemon.stop: no service named lunchbox.ウェブ at {socket}\n\
+             [] daemon.set_capacity: Queue ops.重い does not exist\n\
+             [] daemon.reset_capacity: no queue ops.重い is declared\n",
+            socket = socket.display()
+        )
+    );
+    assert!(
+        place.home.path().join("ran").is_file(),
+        "the run was delivered and ran"
+    );
+    let row = status_row(&place);
+    assert!(row.contains(" idle ") && row.contains("runs 1"), "{row}");
+    assert_eq!(place.ask(&["queue", LANE]), (true, "1".to_string()));
+    let log = place.daemon_log();
+    for control in [
+        format!(": start {SVC}"),
+        format!(": run {SVC}"),
+        format!(": restart {SVC}"),
+        format!(": queue {LANE} capacity reset"),
+    ] {
+        assert!(
+            log.contains(&control),
+            "no {control:?} in the transcript:\n{log}"
+        );
+    }
+    signal_child(&daemon, libc::SIGINT);
+    assert_eq!(wait_or_kill(daemon, BUDGET).status.code(), Some(0));
+}
+
+#[test]
+fn with_no_daemon_every_daemon_call_says_so() {
+    // No call fails the script: each returns the error saying no daemon is reachable, the
+    // service it named on it, and the script exits 0 having printed them all.
+    let place = Place::new();
+    for (name, calls) in [
+        ("stop_and_widen.afkd", STOP_AND_WIDEN.to_vec()),
+        (
+            "the_rest.afkd",
+            vec![
+                "daemon.start(\"lunchbox.develop\")",
+                "daemon.restart(\"lunchbox.develop\", wait=false)",
+                "daemon.run(\"lunchbox.develop\")",
+                "daemon.reset_capacity(\"ops.heavy\")",
+                "daemon.quit()",
+            ],
+        ),
+    ] {
+        let script = place.write(name, &calls_script(&calls));
+        let out = place.run(&[script.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+        let stdout = text(&out.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(lines.len(), calls.len(), "{stdout}");
+        for (call, line) in calls.iter().zip(lines) {
+            let verb = &call["daemon.".len()..call.find('(').unwrap()];
+            let service = match verb {
+                "start" | "stop" | "restart" | "run" => SVC,
+                _ => "",
+            };
+            let want = format!("[{service}] daemon.{verb}: no afkd daemon reachable at ");
+            assert!(line.starts_with(&want), "{call}: {line}");
+        }
+    }
+}
+
+#[test]
+fn daemon_quit_from_a_script_drains_the_daemon() {
+    // The daemon drains and exits as a SIGTERM makes it: its service's `on_stop` runs and it
+    // exits 0, gracefully, and the transcript records the quit as a control.
+    let place = Place::new();
+    let script = place.write(
+        "quit.afkd",
+        "import \"core:daemon\"\n\nmain :: proc(args: list[string]) {\n  q := daemon.quit()\n  $ echo #{q == nil}\n}\n",
+    );
+    let daemon = place.daemon();
+    let out = place.run(&[script.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "true\n");
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert!(
+        place.home.path().join("stopped").is_file(),
+        "the drain ran on_stop"
+    );
+    let log = place.daemon_log();
+    assert!(log.contains("control from client #"), "{log}");
+    assert!(log.contains(": quit\n"), "the quit is audited:\n{log}");
+    assert!(
+        log.contains("exited: reason=graceful code=0"),
+        "it exited as a SIGTERM drain does:\n{log}"
+    );
+}
+
 #[test]
 fn a_script_after_a_flag_is_refused_with_a_hint() {
     // A flag before the path is the daemon route, which runs no script: it refuses
