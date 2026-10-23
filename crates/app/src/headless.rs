@@ -1333,9 +1333,10 @@ impl Reporter for HeadlessReporter {
         }
     }
 
-    fn quit_requested(&self, _service: &str) {
+    fn quit_requested(&self, _service: &str) -> Result<(), String> {
         // A request, not a signal: a second during the quit changes nothing.
         self.inbox.raise(Interrupt::Request);
+        Ok(())
     }
 
     fn reload_requested(&self, _service: &str) -> Result<(), String> {
@@ -1481,7 +1482,7 @@ mod tests {
             Arc::new(DaemonLog::disabled()),
         );
         inbox.raise(Interrupt::Signal);
-        reporter.quit_requested("selfdev.update");
+        assert_eq!(reporter.quit_requested("selfdev.update"), Ok(()));
         assert_eq!(inbox.next_interrupt(), Interrupt::Signal);
         assert_eq!(inbox.next_interrupt(), Interrupt::Request);
     }

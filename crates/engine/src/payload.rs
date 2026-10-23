@@ -1,6 +1,7 @@
 //! What a trigger passes its run slots after the run (lang-v2 §12.6): an `fswatch` run's
-//! changed paths, a `webhook` run's request, or a tracker run's claimed item. The trigger
-//! stamps it on the base context; the evaluator is its only reader.
+//! changed paths, a `webhook` run's request, or a tracker run's claimed item; and what a
+//! script's `main` is passed after the run, its arguments (§3.7). The trigger, or the
+//! script's runner, stamps it on the base context; the evaluator is its only reader.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +20,8 @@ pub enum Payload {
     Request(WebhookRequest),
     /// A tracker's `item`: the handle of the unit the run claimed.
     Item(Item),
+    /// A script's `args` (lang-v2 §3.7): every argument after its path, verbatim.
+    Args(Vec<String>),
 }
 
 /// The handle of a claimed unit (lang-v2 §13.8), as the plugin named it and with the

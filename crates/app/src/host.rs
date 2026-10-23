@@ -1151,9 +1151,9 @@ impl Reporter for BroadcastReporter {
         );
     }
 
-    fn quit_requested(&self, service: &str) {
+    fn quit_requested(&self, service: &str) -> Result<(), String> {
         // Forward only: the drain announces itself once via `draining`.
-        self.inner.quit_requested(service);
+        self.inner.quit_requested(service)
     }
 
     fn reload_requested(&self, service: &str) -> Result<(), String> {

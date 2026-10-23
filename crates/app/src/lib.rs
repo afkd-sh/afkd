@@ -150,6 +150,10 @@ pub use statusclient::{query_status, StatusAnswer};
 mod reloadclient;
 pub use reloadclient::run_reload;
 
+mod script;
+pub use afkd_lang::{declares_main, is_script};
+pub use script::{run_script, ScriptEnd};
+
 mod runs;
 pub use runs::{render_runs, RunRow, RunsError, RunsReport, RUNS_LIMIT};
 
@@ -1441,16 +1445,22 @@ pub(crate) fn ephemeral_runs_base(temp: &Path) -> std::path::PathBuf {
     temp.join(TEMP_RUNS_SUBDIR)
 }
 
-/// Assemble the skill-preparation config the engine resolves and stages skills with, in
-/// precedence order: `<service root>/.afkd/skills`, `<config dir>/skills`, each installed
-/// plugin's `skills` (as `<plugin>/<skill>`), then the compiled-in embed. An earlier root
-/// shadows a later; an absent one is skipped. The staging-subdir map reads each worker
-/// provider's declaration, so a kind with no skills concept stages nothing.
+/// The skill-preparation config `service`'s runs stage skills with: [`skill_prep_at`] its
+/// root.
 fn skill_prep_for(
     service: &Service,
     providers: &ProviderRegistry,
 ) -> afkd_engine::skills::SkillPrep {
-    let mut roots: Vec<PathBuf> = vec![service.root.join(PROJECT_SKILLS_SUBDIR)];
+    skill_prep_at(&service.root, providers)
+}
+
+/// Assemble the skill-preparation config the engine resolves and stages skills with, in
+/// precedence order: `<root>/.afkd/skills`, `<config dir>/skills`, each installed plugin's
+/// `skills` (as `<plugin>/<skill>`), then the compiled-in embed. An earlier root shadows a
+/// later; an absent one is skipped. The staging-subdir map reads each worker provider's
+/// declaration, so a kind with no skills concept stages nothing.
+fn skill_prep_at(root: &Path, providers: &ProviderRegistry) -> afkd_engine::skills::SkillPrep {
+    let mut roots: Vec<PathBuf> = vec![root.join(PROJECT_SKILLS_SUBDIR)];
     if let Some(config_dir) = paths::config_dir() {
         // Anchor-derived, so omitted with no anchor.
         roots.push(config_dir.join(SKILLS_SUBDIR_LEAF));

@@ -37,6 +37,9 @@ pub struct ShellCommandRunner {
     /// The grace a timed-out `sh(...)` call's group gets between SIGTERM and SIGKILL:
     /// [`SH_KILL_GRACE`], shortened only by tests.
     kill_grace: Duration,
+    /// Whether the child's lines go out bare, with no service or source tag: a script's
+    /// commands write to its terminal as they would from a shell.
+    untagged: bool,
 }
 
 impl ShellCommandRunner {
@@ -49,6 +52,7 @@ impl ShellCommandRunner {
             sink: stdio_sink(),
             output_sink: None,
             kill_grace: SH_KILL_GRACE,
+            untagged: false,
         }
     }
 
@@ -63,6 +67,13 @@ impl ShellCommandRunner {
     /// own sink.
     pub fn with_output_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.output_sink = Some(sink);
+        self
+    }
+
+    /// Write the child's output lines bare, as a script's terminal shows them; the
+    /// narration keeps its prefix.
+    pub fn with_untagged_output(mut self) -> Self {
+        self.untagged = true;
         self
     }
 
@@ -268,8 +279,11 @@ impl ShellCommandRunner {
         let stderr = child.stderr.take();
         // Each streamed line names the command that produced it: `[svc] [rm] …`.
         let source = first_word(cmd);
-        let out_prefix = source_prefix(self.prefix.as_bytes(), source, LogStream::Stdout);
-        let err_prefix = source_prefix(self.prefix.as_bytes(), source, LogStream::Stderr);
+        let tag = |stream| match self.untagged {
+            true => Vec::new(),
+            false => source_prefix(self.prefix.as_bytes(), source, stream),
+        };
+        let (out_prefix, err_prefix) = (tag(LogStream::Stdout), tag(LogStream::Stderr));
         // The daemon may have diverted child output away from the narration sink.
         let child_sink = self.output_sink.as_ref().unwrap_or(&self.sink);
         let out_sink = Arc::clone(child_sink);

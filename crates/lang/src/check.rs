@@ -22,7 +22,9 @@ use crate::diag::{Diagnostic, Severity, Span};
 use crate::frames::{Frames, Named};
 use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
-use crate::package::{settle, FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
+use crate::package::{
+    is_main, settle, FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program, MAIN,
+};
 use crate::parser::MAX_DEPTH;
 use crate::resolve::{
     and_list, flatten, identity, member_key, member_span, reads, slot_identity, type_not_value,
@@ -84,6 +86,7 @@ impl std::fmt::Debug for CheckOptions<'_> {
 pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOptions) -> Checked {
     let mut checker = Checker::new(program, resolved, opts);
     checker.walk_all();
+    checker.script_rules();
     checker.recursion();
     checker.reach();
     checker.plugin_configs();
@@ -93,6 +96,29 @@ pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOpti
 mod settings;
 
 pub(crate) use settings::{find_kind, FoundKind};
+
+/// Whether `sig` is one of a script's two `main` signatures (§3.7): `(core.Run,
+/// list[string])` or `(list[string])`, each parameter positional and required, returning
+/// nothing. A parameter type already reported fits.
+fn is_script_main(sig: &Signature) -> bool {
+    let takes = |param: &SigParam, want: &Type| {
+        matches!(&param.ty, ParamTy::Is(ty) if ty == want || *ty == Type::Unknown)
+            && !param.named_only
+            && param.presence == Presence::Required
+    };
+    let args = Type::List(Box::new(Type::String));
+    sig.rets.is_empty()
+        && match sig.params.as_slice() {
+            [list] => takes(list, &args),
+            [run, list] => takes(run, &Type::Run) && takes(list, &args),
+            _ => false,
+        }
+}
+
+/// Whether `decl` is a definition of `kind`.
+fn defines(decl: &ast::Decl, kind: DefKind) -> bool {
+    matches!(&decl.value, DeclValue::Def(def) if def.kind == kind)
+}
 
 /// A declaration, by address: every declaration of the program lives as long as it.
 type DeclKey = *const ast::Decl;
@@ -745,6 +771,76 @@ impl<'a> Checker<'a> {
                     self.walk_item(&mut sc, item);
                 }
             }
+        }
+    }
+
+    /// The entry file's rules as a script (§3.7): it declares no queue and no `daemon`
+    /// block, and its `main` takes one of two signatures. A daemon config's entry file
+    /// declares no `main`.
+    fn script_rules(&mut self) {
+        let Some(entry) = self
+            .program
+            .packages
+            .get(MAIN)
+            .and_then(|p| p.files.first())
+        else {
+            return;
+        };
+        let decls = || {
+            entry.ast.items.iter().filter_map(|item| match item {
+                Item::Decl(decl) => Some(decl),
+                Item::Daemon(_) => None,
+            })
+        };
+        let Some(main) = decls().find(|decl| is_main(decl)) else {
+            return;
+        };
+        if !self.program.script {
+            let Some(service) = decls().find(|decl| defines(decl, DefKind::Service)) else {
+                return;
+            };
+            let note = format!(
+                "{} is a service {}",
+                service.name.name,
+                self.at(entry.id, service.name.span)
+            );
+            self.push(
+                entry.id,
+                Diagnostic::error(
+                    main.name.span,
+                    "a file with a main proc and a service is neither a script nor a daemon config",
+                )
+                .note(note)
+                .hint("pick one: delete main to keep a daemon config, or the services to make a script"),
+            );
+            return;
+        }
+        for item in &entry.ast.items {
+            let (span, what) = match item {
+                Item::Daemon(daemon) => (
+                    Span::new(daemon.span.start, daemon.span.start + "daemon".len()),
+                    "a daemon block",
+                ),
+                Item::Decl(decl) if defines(decl, DefKind::Queue) => (decl.name.span, "a queue"),
+                Item::Decl(_) => continue,
+            };
+            self.push(
+                entry.id,
+                Diagnostic::error(span, format!("a script cannot declare {what}")).hint(
+                    "a script runs once, outside the daemon: delete it, or give this file a service to make it a daemon config",
+                ),
+            );
+        }
+        let sig = self.proc_sig(main);
+        if !is_script_main(&sig) {
+            self.push(
+                entry.id,
+                Diagnostic::error(
+                    main.name.span,
+                    "a script's main takes (run: core.Run, args: list[string]) or (args: list[string])",
+                )
+                .hint("write main :: proc(run: core.Run, args: list[string]) or main :: proc(args: list[string])"),
+            );
         }
     }
 

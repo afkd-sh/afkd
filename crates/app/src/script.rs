@@ -1,0 +1,329 @@
+//! A script run (lang-v2 §3.7): a `.afkd` file with a `main` proc, run once in the
+//! foreground with no daemon. Its `main` runs through the daemon's own runner as one
+//! caller-prepared run, its arguments the run's payload, under a fresh scratch dir in the
+//! temp dir. Its commands write to the terminal as they would from a shell; afkd's
+//! narration goes to stderr in the daemon console's format.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::interrupt::SignalSource;
+use afkd_engine::log::{stdio_sink, CapturedOutput, LogSink, LogStream, StampingSink};
+use afkd_engine::logclock::LogClock;
+use afkd_engine::payload::Payload;
+use afkd_engine::process::ProcessGroups;
+use afkd_engine::report::{ReportHandle, Reporter};
+use afkd_engine::run_id::{run_id, RunKind};
+use afkd_engine::signal::Signal;
+use afkd_engine::step::{Body, StepsRunner};
+use afkd_engine::sync::StopToken;
+use afkd_lang::{Config, ConfigError};
+use afkd_system::fs::dispose_run_dir;
+use afkd_system::service::ScratchPolicy;
+use afkd_system::{
+    ChildProcessGroups, LinePrefix, ServiceDef, ServiceRunner, SignalListener, SystemLogClock,
+};
+
+use crate::factories::{self, build_worker_router, ProviderRegistry};
+use crate::plugincall::{PluginCallAdapter, ProviderSettings};
+use crate::reloadclient::request_reload;
+use crate::top::Target;
+use crate::{
+    bwrap_available, checked_sandbox_registry, resolved_agents, skill_prep_at, socket_path,
+};
+
+/// The temp-dir leaf a script's scratch dirs live under, one dir per script by its stem.
+const TEMP_SCRIPTS_SUBDIR: &str = "afkd/scripts";
+
+/// How long an interrupted script's children have between SIGTERM and SIGKILL, as a
+/// cancelled `parallel` branch's.
+const SCRIPT_STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// How a script run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptEnd {
+    /// `main` returned; its scratch dir is gone.
+    Succeeded,
+    /// The run failed with `reason`; its scratch dir is kept at `kept`.
+    Failed {
+        /// The located reason, as the run's fault reads.
+        reason: String,
+        /// The scratch dir, kept for a look.
+        kept: PathBuf,
+    },
+    /// An interrupt stopped the run; its scratch dir is kept at `kept`.
+    Interrupted {
+        /// The scratch dir, kept for a look.
+        kept: PathBuf,
+    },
+}
+
+/// Run the script `config`, loaded from `path`, once with `args`, in the process's current
+/// directory. An interrupt stops it as a service stop does: the running step's groups are
+/// signalled and its `with` scopes tear down. `Err` is a wiring fault found before the run
+/// began, which leaves nothing behind.
+pub fn run_script(
+    config: &Config,
+    path: &Path,
+    args: Vec<String>,
+    providers: &ProviderRegistry,
+) -> Result<ScriptEnd, ConfigError> {
+    let groups = match bwrap_available() {
+        true => ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner)),
+        // A sandboxed spawn then fails closed at the chokepoint.
+        false => ChildProcessGroups::new(),
+    };
+    let agents = resolved_agents(config);
+    // Its warnings were printed with the validation.
+    let (router, _requirements, _warnings) = build_worker_router(providers, &agents, &groups)?;
+    let sandboxes = checked_sandbox_registry(config)?;
+    // `.` still names it for every spawn when it cannot be read back.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let clock = Arc::new(SystemLogClock::new());
+    let scratch = mint_scratch(&std::env::temp_dir(), &stem, clock.as_ref());
+    let token = RunToken::new(
+        scratch
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    );
+
+    let prefix = LinePrefix::plain(&stem);
+    let narration: Arc<dyn LogSink> = Arc::new(StampingSink::new(clock, stdio_sink()));
+    let channel = |sink: Arc<dyn LogSink>| CapturedOutput {
+        sink,
+        prefix: Arc::from(prefix.as_bytes()),
+        // The interpreter stamps each send's own node onto the clone it hands over.
+        node: None,
+    };
+    let provider_settings = ProviderSettings::new(factories::provider_settings(providers, config));
+    let runner = ServiceRunner::new(
+        router,
+        Arc::clone(&groups),
+        &cwd,
+        ServiceDef {
+            on_trigger: Body::new(config.main.clone()),
+            workflows: config.workflows.clone(),
+            agents,
+            env: Vec::new(),
+        },
+        ScratchPolicy::CallerPrepared,
+        prefix.clone(),
+    )
+    .with_sandboxes(sandboxes)
+    .with_skill_prep(skill_prep_at(&cwd, providers))
+    .with_plugin_calls(Arc::new(PluginCallAdapter::new(
+        providers,
+        provider_settings,
+        Arc::clone(&groups),
+    )))
+    .with_sink(Arc::clone(&narration))
+    .with_output_sink(Arc::new(TerminalSink))
+    .with_untagged_output()
+    // The workers stream an agent's text on stdout, which is the script's own.
+    .with_worker_capture(Some(channel(Arc::new(ToStderr(Arc::clone(&narration))))))
+    .with_narration(Some(channel(narration)))
+    .with_worktree_namespace(&stem);
+
+    let stop = StopToken::new();
+    let interrupted = Arc::new(AtomicBool::new(false));
+    watch_interrupts(&groups, token.as_str(), &stop, &interrupted);
+    let base = RunContext::new(&cwd, &scratch, token)
+        .with_payload(Payload::Args(args))
+        .with_report(ReportHandle::new(Arc::new(ScriptReporter), &stem))
+        .with_stop(stop);
+    let outcome = runner.run_once_facts(&base).outcome;
+
+    let interrupted = interrupted.load(Ordering::SeqCst);
+    let end = match outcome {
+        _ if interrupted => ScriptEnd::Interrupted { kept: scratch },
+        Signal::Proceed | Signal::Break => ScriptEnd::Succeeded,
+        Signal::Fault(reason) => ScriptEnd::Failed {
+            reason,
+            kept: scratch,
+        },
+    };
+    if end == ScriptEnd::Succeeded {
+        dispose_run_dir(&base.scratch_dir, None, true);
+    }
+    Ok(end)
+}
+
+/// Create a fresh scratch dir for a run of the script `stem`,
+/// `<temp>/afkd/scripts/<stem>/<run id>`, the id minted as a keyless run's. Claimed with
+/// `create_dir`, so two runs in one second never share one. A dir that cannot be made
+/// surfaces later as a missing-file fault in a step, as a service's does.
+fn mint_scratch(temp: &Path, stem: &str, clock: &dyn LogClock) -> PathBuf {
+    let base = temp.join(TEMP_SCRIPTS_SUBDIR).join(stem);
+    let _ = std::fs::create_dir_all(&base);
+    loop {
+        let id = run_id(clock.now_local(), &RunKind::Interval, |candidate| {
+            base.join(candidate).exists()
+        });
+        let dir = base.join(id);
+        match std::fs::create_dir(&dir) {
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            _ => return dir,
+        }
+    }
+}
+
+/// Stop the run under `token` on SIGINT or SIGTERM: the first cancels `stop`, so the
+/// evaluator ends the run at its next statement and its `with` scopes tear down, and
+/// signals the run's groups with a grace; a second kills them at once. SIGHUP keeps its
+/// default.
+fn watch_interrupts(
+    groups: &Arc<ChildProcessGroups>,
+    token: &str,
+    stop: &StopToken,
+    interrupted: &Arc<AtomicBool>,
+) {
+    let Ok(listener) = SignalListener::install_interrupts() else {
+        return;
+    };
+    let (groups, token, stop, interrupted) = (
+        Arc::clone(groups),
+        token.to_string(),
+        stop.clone(),
+        Arc::clone(interrupted),
+    );
+    let _ = thread::Builder::new()
+        .name("afkd-script-signals".into())
+        .spawn(move || {
+            listener.next_interrupt();
+            interrupted.store(true, Ordering::SeqCst);
+            stop.stop();
+            let terminating = {
+                let (groups, token) = (Arc::clone(&groups), token.clone());
+                thread::spawn(move || groups.terminate_group(&token, SCRIPT_STOP_GRACE))
+            };
+            listener.next_interrupt();
+            groups.kill_group_now(&token);
+            let _ = terminating.join();
+        });
+}
+
+/// The terminal a script runs in: each line verbatim to the real stdout or stderr by its
+/// stream, as the command wrote it, and flushed, so a prompt without a newline shows.
+struct TerminalSink;
+
+impl LogSink for TerminalSink {
+    fn write_line(&self, stream: LogStream, line: &[u8]) {
+        // A write error is ignored: a closed terminal must never fault a run.
+        match stream {
+            LogStream::Stdout => {
+                let mut out = io::stdout().lock();
+                let _ = out.write_all(line).and_then(|()| out.flush());
+            }
+            LogStream::Stderr => {
+                let _ = io::stderr().lock().write_all(line);
+            }
+        }
+    }
+}
+
+/// A sink that writes every record to its inner sink on stderr, bytes and node unchanged.
+struct ToStderr(Arc<dyn LogSink>);
+
+impl LogSink for ToStderr {
+    fn write_line(&self, _stream: LogStream, line: &[u8]) {
+        self.0.write_line(LogStream::Stderr, line);
+    }
+
+    fn write_line_tagged(&self, _stream: LogStream, line: &[u8], node: Option<u64>) {
+        self.0.write_line_tagged(LogStream::Stderr, line, node);
+    }
+}
+
+/// The observer of a script's run: there is no daemon in the process, so `daemon.reload()`
+/// asks the local one over its control socket, and `daemon.quit()`, which the socket has
+/// no command for, reaches none.
+struct ScriptReporter;
+
+impl Reporter for ScriptReporter {
+    fn service_armed(&self, _: &str) {}
+    fn service_paused(&self, _: &str, _: bool) {}
+    fn service_stopping(&self, _: &str) {}
+    fn run_started(&self, _: &str) {}
+    fn step_entered(&self, _: &str, _: &str) {}
+    fn run_ok(&self, _: &str, _: Duration) {}
+    fn run_failed(&self, _: &str, _: &str, _: Duration) {}
+    fn agent_finished(&self, _: &str, _: Option<u32>, _: Option<u64>, _: Option<f64>) {}
+    fn service_error(&self, _: &str, _: &str) {}
+    fn service_crashed(&self, _: &str, _: &str) {}
+
+    fn quit_requested(&self, _: &str) -> Result<(), String> {
+        Err("the daemon's control socket has no quit command for a script to send".into())
+    }
+
+    fn reload_requested(&self, _: &str) -> Result<(), String> {
+        let mut target = Target::Uds(socket_path().map_err(|err| err.to_string())?);
+        let (report, warnings) = request_reload(&mut target)?;
+        // The daemon's warnings about its own config, as `afkd reload` prints them.
+        for warning in &warnings {
+            eprintln!("{warning}");
+        }
+        match report.ok {
+            true => Ok(()),
+            // The verdict line speaks for `afkd reload`; the body names its own call.
+            false => Err(report
+                .line
+                .strip_prefix("afkd reload: ")
+                .unwrap_or(&report.line)
+                .to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afkd_engine::testutil::RecordingSink;
+
+    #[test]
+    fn to_stderr_rewrites_only_the_stream() {
+        // An agent's live text arrives on stdout, wide and tagged with its send's node;
+        // it must reach the narration on stderr with its bytes and node unchanged.
+        let inner = RecordingSink::shared();
+        let sink = ToStderr(Arc::clone(&inner) as Arc<dyn LogSink>);
+        sink.write_line(LogStream::Stdout, "[s] ✓ 日本\n".as_bytes());
+        sink.write_line_tagged(LogStream::Stdout, b"[s] a\n", Some(7));
+        sink.write_line(LogStream::Stderr, b"[s] [RUN] $: true\n");
+        assert_eq!(
+            inner.lines(),
+            [
+                (LogStream::Stderr, "[s] ✓ 日本\n".as_bytes().to_vec()),
+                (LogStream::Stderr, b"[s] a\n".to_vec()),
+                (LogStream::Stderr, b"[s] [RUN] $: true\n".to_vec()),
+            ]
+        );
+        let nodes: Vec<Option<u64>> = inner.tagged().into_iter().map(|(node, _)| node).collect();
+        assert_eq!(nodes, [None, Some(7), None]);
+    }
+
+    #[test]
+    fn a_scratch_dir_is_claimed_fresh_under_the_scripts_stem() {
+        // Two runs of one script in the same second get two dirs, both under its stem.
+        let temp = tempfile::tempdir().unwrap();
+        let clock = SystemLogClock::new();
+        let first = mint_scratch(temp.path(), "do_something", &clock);
+        let second = mint_scratch(temp.path(), "do_something", &clock);
+        assert_ne!(first, second);
+        for dir in [&first, &second] {
+            assert!(dir.is_dir(), "{dir:?}");
+            assert_eq!(
+                dir.parent(),
+                Some(temp.path().join("afkd/scripts/do_something").as_path())
+            );
+        }
+    }
+}

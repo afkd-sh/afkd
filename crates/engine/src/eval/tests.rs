@@ -2559,6 +2559,45 @@ watch :: service(fswatch) {
 }
 
 #[test]
+fn a_scripts_arguments_reach_its_main() {
+    // §3.7: a script's `main` runs as a slot whose payload is its arguments, verbatim: an
+    // empty one, a flag and CJK with spaces among them. It is passed the run first only
+    // when it names two parameters.
+    let args = Payload::Args(
+        ["", "--log-format=json", "日本 語 ✓"]
+            .map(String::from)
+            .to_vec(),
+    );
+    let forms = [
+        (
+            "import \"core\"\n\nmain :: proc(run: core.Run, args: list[string]) {\n  $ echo #{run.id} #{len(args)}\n  for a in args {\n    $ echo #{a}\n  }\n}\n",
+            "echo 'run1' '3'",
+        ),
+        (
+            "main :: proc(words: list[string]) {\n  $ echo #{len(words)}\n  for w in words {\n    $ echo #{w}\n  }\n}\n",
+            "echo '3'",
+        ),
+    ];
+    for (script, first) in forms {
+        let h = Harness::case(script);
+        let ctx = h.ctx().with_payload(args.clone());
+        assert_eq!(
+            h.run_body(&h.commands, &h.slot(&h.config.main), &ctx),
+            Signal::Proceed
+        );
+        assert_eq!(
+            h.commands.seen(),
+            [
+                first,
+                "echo ''",
+                "echo '--log-format=json'",
+                "echo '日本 語 ✓'"
+            ]
+        );
+    }
+}
+
+#[test]
 fn the_request_reaches_a_webhook_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",
@@ -4203,6 +4242,23 @@ fn daemon_reload_and_quit_ask_without_a_node() {
     assert_eq!(h.commands.seen(), ["echo 'true' 'true'"]);
     // Neither reload nor quit is a node.
     assert_eq!(h.opened().len(), 1);
+}
+
+#[test]
+fn daemon_quit_that_reaches_no_daemon_is_a_daemon_error() {
+    // A script has no daemon in its process: its reporter says the quit reached none,
+    // and the body decides; the run carries on.
+    let mut h = Harness::new(
+        "q := daemon.quit()\nif q != nil {\n    $ echo #{q.message}\n}\n$ echo after",
+        "",
+    );
+    h.reporter = Arc::new(RecordingReporter::new().refusing_quit("no afkd daemon reachable"));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert!(h.reporter.saw("quit_requested:site"));
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'daemon.quit: no afkd daemon reachable'", "echo after"]
+    );
 }
 
 /// A lane declared at capacity 3.

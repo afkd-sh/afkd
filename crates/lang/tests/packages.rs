@@ -812,3 +812,60 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
         assert_eq!(loaded, usize::from(bytes == limit));
     }
 }
+
+#[test]
+fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
+    // §3.7: the entry file's own top-level declarations decide, read from the file alone.
+    let script = "import \"core\"\n\nmain :: proc(run: core.Run, args: list[string]) {\n}\n";
+    let service = "import \"core\"; import \"core:manual\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
+    let both = format!("{script}\n{}", service.replace("import \"core\"; ", ""));
+    let dir = tree(&[
+        ("s.afkd", script),
+        ("daemon.afkd", service),
+        ("both.afkd", &both),
+        ("const.afkd", "main :: \"not a proc\"\n"),
+        ("s.txt", script),
+        ("dir.afkd/x.afkd", script),
+    ]);
+    fs::write(
+        dir.path().join("latin1.afkd"),
+        b"main :: proc(a: list[string]) {\n}\n\xff\n",
+    )
+    .unwrap();
+    let at = |name: &str| dir.path().join(name);
+    // (file, is a script, declares main)
+    let rows = [
+        ("s.afkd", true, true),
+        ("daemon.afkd", false, false),
+        ("both.afkd", false, true),
+        ("const.afkd", false, false),
+        ("s.txt", false, false),
+        ("dir.afkd", false, false),
+        ("missing.afkd", false, false),
+        ("latin1.afkd", false, false),
+    ];
+    for (name, script, main) in rows {
+        assert_eq!(afkd_lang::is_script(&at(name)), script, "{name}");
+        assert_eq!(afkd_lang::declares_main(&at(name)), main, "{name}");
+    }
+
+    // A script's load reads it alone, sibling `.afkd` files, the stray `plugins/` file
+    // and the package beside it unread; a daemon config's beside the same reads its root.
+    let tree = tree(&[
+        ("s.afkd", "main :: proc(args: list[string]) {\n}\n"),
+        ("broken.afkd", BROKEN),
+        ("plugins/@x/y.afkd", "token \"t\"\n"),
+        ("shared/shared.afkd", BROKEN),
+        ("daemon.afkd", "X :: 1\n"),
+    ]);
+    let opts = LoadOptions { installed: &[] };
+    let program = load(&tree.path().join("s.afkd"), &opts);
+    assert!(program.script);
+    assert_eq!(rendered(&program, &program.diagnostics), "");
+    let read: Vec<&str> = program.sources.iter().map(|s| s.path()).collect();
+    assert_eq!(read, ["s.afkd"]);
+    let config = load(&tree.path().join("daemon.afkd"), &opts);
+    assert!(!config.script);
+    let report = rendered(&config, &config.diagnostics);
+    assert!(report.contains("broken.afkd"), "{report}");
+}

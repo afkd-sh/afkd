@@ -16,6 +16,9 @@ use crate::settings::SettingsTree;
 pub struct Config {
     /// The procs, as workflows.
     pub workflows: Vec<Workflow>,
+    /// A script's `main` (lang-v2 §3.7), shaped as a run slot so a run passes it the run
+    /// and the arguments as a trigger's payload; `None` for a daemon config.
+    pub main: Option<Arc<crate::ir::Code>>,
     /// Services the run mode supervises, one trigger each.
     pub services: Vec<Service>,
     /// Named agents, which sends name.

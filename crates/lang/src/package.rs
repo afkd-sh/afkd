@@ -113,6 +113,8 @@ pub(crate) fn settle(diags: &mut Vec<FileDiagnostic>) {
 pub struct Program {
     /// The config root, the entry file's directory.
     pub root: PathBuf,
+    /// The entry file is a script (§3.7), loaded alone: its directory was never read.
+    pub script: bool,
     /// Every file read, loaded or not, in the order it was read; the entry file first.
     pub sources: Vec<SourceFile>,
     /// The packages reachable from `main`, conf packs under their leaf, keyed by package
@@ -340,7 +342,8 @@ pub fn load(entry: &Path, opts: &LoadOptions) -> Program {
 }
 
 /// Loads the packages the entry file `entry` reaches (§3), reading every file and
-/// directory from `files`.
+/// directory from `files`. A script (§3.7) is loaded alone: nothing else in its
+/// directory is read.
 pub fn load_from(files: Tree, entry: &Path, opts: &LoadOptions) -> Program {
     let root = match entry.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
@@ -348,10 +351,60 @@ pub fn load_from(files: Tree, entry: &Path, opts: &LoadOptions) -> Program {
     };
     let mut loader = Loader::new(files, root, opts);
     if loader.entry(entry) {
-        loader.root_files(entry.file_name());
+        loader.script = is_script_file(&loader.tree[MAIN].files[0].parsed.file);
+        if !loader.script {
+            loader.root_files(entry.file_name());
+        }
         loader.visit(Node::Tree(MAIN.into()));
     }
     loader.finish()
+}
+
+/// Whether `file`, read as an entry file, is a script (§3.7): its own top-level
+/// declarations hold a `main` proc and no service.
+fn is_script_file(file: &ast::File) -> bool {
+    let decls = || {
+        file.items.iter().filter_map(|item| match item {
+            Item::Decl(decl) => Some(decl),
+            Item::Daemon(_) => None,
+        })
+    };
+    decls().any(is_main)
+        && !decls().any(|decl| {
+            matches!(&decl.value, ast::DeclValue::Def(def) if def.kind == ast::DefKind::Service)
+        })
+}
+
+/// Whether `decl` is a `main` proc, which makes its file a script (§3.7).
+pub(crate) fn is_main(decl: &ast::Decl) -> bool {
+    decl.name.name == MAIN && matches!(decl.value, ast::DeclValue::Proc(_))
+}
+
+/// Whether `path` is a script (§3.7): a readable `.afkd` file that declares a `main` proc
+/// and no service. It reads `path` alone.
+pub fn is_script(path: &Path) -> bool {
+    read_entry(path).is_some_and(|file| is_script_file(&file))
+}
+
+/// Whether `path` is a readable `.afkd` file that declares a `main` proc at its top level:
+/// a script, or a file that also declares a service and must pick one (§3.7). It reads
+/// `path` alone.
+pub fn declares_main(path: &Path) -> bool {
+    read_entry(path).is_some_and(|file| {
+        file.items
+            .iter()
+            .any(|item| matches!(item, Item::Decl(decl) if is_main(decl)))
+    })
+}
+
+/// The syntax tree of the regular `.afkd` file at `path`, read within [`MAX_FILE_BYTES`]
+/// as UTF-8, or `None`.
+fn read_entry(path: &Path) -> Option<ast::File> {
+    if !has_ext(path, EXT) || !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let text = Tree::Disk.read(path).ok()?;
+    Some(parse(&text).file)
 }
 
 /// The largest config file afkd reads, in bytes: 4 MiB (§2.1).
@@ -465,6 +518,8 @@ struct Loader<'a> {
     stack: Vec<Node>,
     /// The nodes fully visited.
     done: HashSet<Node>,
+    /// The entry file is a script, so no other file of its directory is read.
+    script: bool,
 }
 
 impl<'a> Loader<'a> {
@@ -483,6 +538,7 @@ impl<'a> Loader<'a> {
             refused: HashSet::new(),
             stack: Vec::new(),
             done: HashSet::new(),
+            script: false,
         }
     }
 
@@ -647,6 +703,12 @@ impl<'a> Loader<'a> {
         let path = import.path.as_str();
         if path.is_empty() {
             // An empty or interpolated path, which the parser reported.
+            return;
+        }
+        // First, so a script's directory is never listed, not even for a suggestion.
+        if self.script {
+            let what = format!("the package \"{path}\"");
+            self.refuse(id, import, single_file(import.path_span, &what));
             return;
         }
         if let Some(diagnostic) = check_path(path, import.path_span) {
@@ -847,6 +909,11 @@ impl<'a> Loader<'a> {
                     "a companion runs whenever it is installed; its settings live in plugins/{name}.{EXT}"
                 )),
             ),
+            // A conf pack is a package of config files, which a script does not load.
+            PluginShape::ConfPack if self.script => {
+                let what = format!("the conf pack \"{name}\"");
+                self.refuse(id, import, single_file(import.path_span, &what));
+            }
             PluginShape::ConfPack => match self.pack_names.get(&index) {
                 Some(None) => {}
                 Some(Some(_)) => self.follow(Node::Pack(index), id, import.path_span),
@@ -987,6 +1054,7 @@ impl<'a> Loader<'a> {
             .sort_by_key(|d| (d.file, d.diagnostic.span.start));
         Program {
             root: self.root,
+            script: self.script,
             sources: self.sources,
             packages,
             plugin_configs,
@@ -1028,7 +1096,8 @@ impl<'a> Loader<'a> {
 
     /// Reads each installed companion's and provider's config file (§16.4), and warns about
     /// every other `plugins/@scope/name.afkd`: nothing reads one for a plugin that is not
-    /// installed or a conf pack (§16.4, §16.6).
+    /// installed or a conf pack (§16.4, §16.6). A script's directory is not the config
+    /// root, so it is not searched for them (§3.7).
     fn plugin_configs(&mut self) -> BTreeMap<String, SettingsFile> {
         let mut configs = BTreeMap::new();
         let installed = self.opts.installed;
@@ -1050,7 +1119,12 @@ impl<'a> Loader<'a> {
             settings.file = Some(id);
             configs.insert(plugin.name.clone(), settings);
         }
-        for (name, path) in self.plugin_files() {
+        let strays = if self.script {
+            Vec::new()
+        } else {
+            self.plugin_files()
+        };
+        for (name, path) in strays {
             let (why, hint) = match installed.iter().find(|p| p.name == name).map(|p| p.shape) {
                 Some(PluginShape::Companion | PluginShape::Provider) => continue,
                 Some(PluginShape::ConfPack) => (
@@ -1185,6 +1259,16 @@ fn directory_name_error(path: &str, name: &str, span: Span) -> Diagnostic {
         format!("directory \"{path}/\" cannot be a package: \"{name}\" {why}"),
     )
     .hint(hint)
+}
+
+/// The error for an import at `span` of `what`, a package or a conf pack, in a script,
+/// which loads no file but itself (§3.7).
+fn single_file(span: Span, what: &str) -> Diagnostic {
+    Diagnostic::error(
+        span,
+        format!("a script is a single file: it cannot import {what}"),
+    )
+    .hint("a script imports std packages and installed plugins; copy what it needs into this file")
 }
 
 /// The note listing `importable`, the directories an import could name.

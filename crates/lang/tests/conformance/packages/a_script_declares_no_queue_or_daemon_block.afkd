@@ -1,0 +1,11 @@
+// case: fail
+// spec: 3.7
+// A script runs once, outside the daemon: a queue lane or a `daemon` block has
+// nothing to configure.
+heavy :: queue { capacity 1 } // error: a script cannot declare a queue
+
+daemon { // error: a script cannot declare a daemon block
+}
+
+main :: proc(args: list[string]) {
+}

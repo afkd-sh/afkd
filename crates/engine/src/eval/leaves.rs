@@ -196,9 +196,15 @@ impl Interpreter<'_> {
     }
 
     /// `daemon.quit()` (§14.3): raise daemon-wide quit intent and return. Draining inline
-    /// would deadlock, since this service is itself in the drain set.
-    pub(super) fn quit(&self, ctx: &RunContext) {
-        ctx.report.quit_requested();
+    /// would deadlock, since this service is itself in the drain set. The fault, or `None`.
+    pub(super) fn quit(&self, ctx: &RunContext) -> Option<String> {
+        match ctx.report.quit_requested() {
+            Ok(()) => None,
+            Err(reason) => {
+                self.narrate(ctx, "ERR", &format!("afkd_quit (refused: {reason})"));
+                Some(format!("daemon.quit: {reason}"))
+            }
+        }
     }
 
     /// `daemon.reload()` (§14.3): queue a reload and return. Reconciling inline would swap

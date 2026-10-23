@@ -1,0 +1,24 @@
+// case: check
+// spec: 3.7
+// A file with a `main` proc and no service is a script, loaded alone: nothing beside it
+// is read, so neither the unparsable `broken.afkd`, nor `clash.afkd` with a second
+// `main` and a service, nor a stray `plugins/@x/y.afkd` for a plugin that is not
+// installed, nor the `shared/` package, touches it. It imports std packages, a vendor
+// kind and an installed plugin as usual.
+import "core"
+import "core:git"
+import "vendor:claude"
+import "@afkd/trello"
+
+reviewer :: agent(claude) {
+  model "opus"
+}
+
+main :: proc(run: core.Run, args: list[string]) {
+  if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
+  with git.worktree(args[0]) {
+    r := reviewer <- "Review this branch and summarise the risks."
+    if !r.ok { fail("reviewer: #{r.error}") }
+    $ echo #{r.text} > #{run.scratch_dir}/review.md
+  }
+}

@@ -58,6 +58,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
+18. [Scripts](#18-scripts): [what a script is](#181-what-a-script-is), [`main`](#182-main), [the run](#183-the-run), [daemon calls](#184-daemon-calls)
 
 ## 1. Lexical structure
 
@@ -3564,6 +3565,7 @@ The directory-name errors are §1.5's and §1.6's.
 ### 12.2 The entry file and package main
 
 - `afkd`, `afkd validate` and `afkd doctor` load the entry file the command line names. Without one they load `daemon.afkd` in afkd's config directory: `$AFKD_HOME`, else `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`.
+- An entry file that declares a `main` proc and no service is a script: it is loaded alone and run once (chapter 18).
 - The entry file's name ends in `.afkd`. One that does not, a v1 `afkd.conf` among them, is refused before it is read, and afkd never reads an `afkd.conf` in place of `daemon.afkd`.
 - The entry file's directory is the **config root**. It is package `main`, whatever the directory is called, and every other `.afkd` file directly in it is a file of main too, except `top.afkd`, the client file (§15.2).
 - `main` cannot be imported, and no other directory is package main.
@@ -4881,3 +4883,89 @@ Each run records a tree of what it did, one node per:
 ```
 
 The `delete_file` node failed, and the run went on: `fs.remove_file`'s error is a value (§4.13). The `sleep 5` node is an `sh` call that timed out.
+
+## 18. Scripts
+
+A script is a `.afkd` file run once in the terminal, with no daemon and no config tree. It is written in the same language, with the same agents and std library, and can be kept anywhere and run with arguments.
+
+```afkd
+#!/usr/bin/env afkd
+import "core"
+import "core:git"
+import "vendor:claude"
+import "@afkd/trello"
+
+reviewer :: agent(claude) {
+  model "opus"
+}
+
+main :: proc(run: core.Run, args: list[string]) {
+  if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
+  with git.worktree(args[0]) {
+    r := reviewer <- "Review this branch and summarise the risks."
+    if !r.ok { fail("reviewer: #{r.error}") }
+    $ echo #{r.text} > #{run.scratch_dir}/review.md
+  }
+}
+```
+
+```sh
+afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
+```
+
+### 18.1 What a script is
+
+- An entry file is a script when its own top-level declarations hold a `main` proc and no service. `afkd FILE [ARGS...]` runs it once in the foreground. So does executing the file through a `#!/usr/bin/env afkd` first line (§1.1), since that runs `afkd FILE ARGS...`.
+- A file with services is a daemon config (§12.2). A file with both a `main` proc and a service is an error at `main`. It loads as a daemon config, so `afkd FILE`, `afkd validate` and the daemon all report it.
+- A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afkd` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
+- It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
+- It declares constants, structs, enums, schemas, procs, agents and sandboxes. A queue or a `daemon` block is an error.
+- `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
+
+### 18.2 `main`
+
+- `main` takes the run first and then the arguments, or only the arguments when it needs no run. The parameter names are free.
+- `args` holds every word after the file's path on the command line, verbatim: flags, `@` words and empty words included.
+- `main` returns nothing. Its parameters take no default and no `~`.
+
+### 18.3 The run
+
+- **One run.** Each invocation is one run, with a fresh run id in the same form as an `interval` run's (§17.2). Its scratch directory is `<temp>/afkd/scripts/<file stem>/<run id>`, under the system's temp directory. `run.scratch_dir` names it, and `$AFKD_SCRATCH_DIR` holds it for every command and agent, as in a service run (§17.4).
+- **The current directory** is the one afkd was started in. Relative paths, `git.worktree`'s repository and the project's `.afkd/skills` all start there (§17.3).
+- **Output.** `$` lines and `sh` calls write to the terminal untagged, their stdout to stdout and their stderr to stderr, as from a shell. afkd's step narration and an agent's live output go to stderr, in the daemon console's format.
+- **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, and exits 1.
+- **Interrupting.** Ctrl-C (SIGINT), or SIGTERM, stops the script. The running step's commands and agents get SIGTERM, then SIGKILL 10 seconds later, or at once on a second interrupt. The run then stops: the signalled step fails, or the next statement fails with `stopped`. Every open `with` scope tears down innermost first (§17.6). The exit code is 130, and the scratch directory is kept. SIGHUP is not caught, so closing the terminal ends the script.
+- **Confinement.** None, unless the script opens `with sandbox(…)` (§8.2). The sandbox binds the scratch directory, as everywhere.
+
+A script run with no argument fails at its first statement:
+
+```text
+$ afkd do_something.afkd
+261023 11:33:40.555 [do_something] [fail] do_something.afkd:12: usage: do_something.afkd <branch>
+afkd: do_something.afkd:12: usage: do_something.afkd <branch>
+afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
+```
+
+### 18.4 Daemon calls
+
+- `daemon.reload()` asks the local daemon to reload its own config, over the control socket the CLI's verbs use. It returns `nil` once the daemon applied the reload. With no daemon running, or one that refused or did not answer, it returns a `daemon.Error` that says so.
+- `daemon.quit()` returns a `daemon.Error`: the control socket has no quit command.
+- The service calls (§14.6) and the capacity calls (§14.7) take a declared service or queue, and a script declares neither.
+- As everywhere, no `daemon` call fails the run by itself: the script decides (§4.13).
+
+```afkd
+#!/usr/bin/env afkd
+import "core:daemon"
+
+main :: proc(args: list[string]) {
+  err := daemon.reload()
+  if err != nil { fail("the daemon did not reload: #{err.message}") }
+}
+```
+
+**Errors**
+
+- `` a script is a single file: it cannot import the package "<path>" ``, at an `import` of a package in a script, and `` a script is a single file: it cannot import the conf pack "<name>" `` at an import of a conf pack. Its directory is never listed, so neither error suggests one.
+- `a file with a main proc and a service is neither a script nor a daemon config`, at `main`, with a note naming the first service. Fix: `pick one: delete main to keep a daemon config, or the services to make a script`.
+- `a script cannot declare a queue` and `a script cannot declare a daemon block`, at the queue's name or at `daemon`.
+- `a script's main takes (run: core.Run, args: list[string]) or (args: list[string])`, at `main`, for any other signature.

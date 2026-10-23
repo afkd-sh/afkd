@@ -571,6 +571,16 @@ daemon {
 ^^^^^^
   note: the first is here (daemon.afkd:1)
   hint: merge their settings into one block
+== package/a_script_imports_no_local_package ==
+daemon.afkd:1:8: error: a script is a single file: it cannot import the package "shared"
+import "shared"
+       ^^^^^^^^
+  hint: a script imports std packages and installed plugins; copy what it needs into this file
+== package/a_script_imports_no_conf_pack ==
+daemon.afkd:1:8: error: a script is a single file: it cannot import the conf pack "@local/tools"
+import "@local/tools"
+       ^^^^^^^^^^^^^^
+  hint: a script imports std packages and installed plugins; copy what it needs into this file
 == package/ignored_plugin_config ==
 plugins/@test/notes.afkd:1:1: warning: @test/notes is a conf pack, which reads no config file, so this file is ignored
 
@@ -1640,6 +1650,27 @@ daemon.afkd:3:18: error: plugin kanban has no handle type "Crad"
 go :: proc(card: kanban.Crad) {
                  ^^^^^^^^^^^
   hint: did you mean "kanban.Card"?
+== check/main_and_a_service_is_neither ==
+daemon.afkd:3:1: error: a file with a main proc and a service is neither a script nor a daemon config
+main :: proc(args: list[string]) {
+^^^^
+  note: hello is a service (daemon.afkd:6)
+  hint: pick one: delete main to keep a daemon config, or the services to make a script
+== check/a_script_declares_no_queue ==
+daemon.afkd:1:1: error: a script cannot declare a queue
+heavy :: queue { capacity 1 }
+^^^^^
+  hint: a script runs once, outside the daemon: delete it, or give this file a service to make it a daemon config
+== check/a_script_declares_no_daemon_block ==
+daemon.afkd:1:1: error: a script cannot declare a daemon block
+daemon {
+^^^^^^
+  hint: a script runs once, outside the daemon: delete it, or give this file a service to make it a daemon config
+== check/a_scripts_main_has_one_of_two_signatures ==
+daemon.afkd:1:1: error: a script's main takes (run: core.Run, args: list[string]) or (args: list[string])
+main :: proc(args: list[int]) {
+^^^^
+  hint: write main :: proc(run: core.Run, args: list[string]) or main :: proc(args: list[string])
 == settings/set_twice ==
 daemon.afkd:3:3: error: setting "capacity" is set twice
   capacity 2

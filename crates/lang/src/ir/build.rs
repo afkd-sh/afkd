@@ -61,7 +61,10 @@ pub fn build<'p>(
         opts,
         value_calls: &checked.value_calls,
         diags: Vec::new(),
-        out: Program::default(),
+        out: Program {
+            script: program.script,
+            ..Program::default()
+        },
         taken,
         hoisted: Hoisted::default(),
     };

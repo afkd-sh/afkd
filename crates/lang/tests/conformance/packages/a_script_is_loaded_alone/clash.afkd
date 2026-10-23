@@ -1,0 +1,10 @@
+import "core"; import "core:manual"
+
+main :: proc(args: list[string]) {
+}
+
+hello :: service(manual) {
+  on_run(run: core.Run) {
+    $ echo hi
+  }
+}

@@ -27,6 +27,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 11. [Packages](#11-packages): [more files, one package](#111-more-files-one-package), [a package of your own](#112-a-package-of-your-own), [what a package shares](#113-what-a-package-shares), [sharing between packages](#114-sharing-between-packages), [the whole config](#115-the-whole-config)
 12. [Plugins and a tracker pipeline](#12-plugins-and-a-tracker-pipeline): [installing a plugin](#121-installing-a-plugin), [importing it](#122-importing-it), [a tracker service](#123-a-tracker-service), [hooks and actions](#124-hooks-and-actions), [the pipeline](#125-the-pipeline), [the whole config](#126-the-whole-config)
 13. [Conventions and style](#13-conventions-and-style): [naming rules](#131-naming-rules-enforced), [naming procs and actions](#132-naming-procs-and-actions-style), [naming slots' parameters](#133-naming-slots-parameters), [laying out a package](#134-laying-out-a-package), [a struct, a map or a schema](#135-a-struct-a-map-or-a-schema), [`afkd fmt`](#136-afkd-fmt), [the whole config](#137-the-whole-config)
+14. [Scripts](#14-scripts): [writing a script](#141-writing-a-script), [running it](#142-running-it), [what a script holds](#143-what-a-script-holds)
 
 ## 1. A first service
 
@@ -3029,6 +3030,71 @@ With every site unreachable, a run logs `blog is down, best effort only` and `do
 ```
 
 Then `fail(…)` ends the run as a failure, with the count as its reason.
+
+## 14. Scripts
+
+Not every job needs a daemon. A script is one `.afkd` file run once in the terminal, with arguments: the same language, agents and std library, in a file you can keep anywhere.
+
+### 14.1 Writing a script
+
+A file with a `main` proc and no service is a script. Save this as `do_something.afkd`:
+
+```afkd
+#!/usr/bin/env afkd
+import "core"
+import "core:git"
+import "vendor:claude"
+import "@afkd/trello"
+
+reviewer :: agent(claude) {
+  model "opus"
+}
+
+main :: proc(run: core.Run, args: list[string]) {
+  if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
+  with git.worktree(args[0]) {
+    r := reviewer <- "Review this branch and summarise the risks."
+    if !r.ok { fail("reviewer: #{r.error}") }
+    $ echo #{r.text} > #{run.scratch_dir}/review.md
+  }
+}
+```
+
+- `main` takes the run and the arguments, or only the arguments: `main :: proc(args: list[string])`.
+- `args` is every word after the file's path, as typed, flags included.
+- `run.scratch_dir` is a fresh directory for this run, as in a service. It is removed when `main` returns, and kept when the script fails.
+
+### 14.2 Running it
+
+Run it from the repository it reviews:
+
+```sh
+afkd do_something.afkd feature/x
+```
+
+Or make it executable, `chmod +x do_something.afkd`, and run `./do_something.afkd feature/x`: the `#!` line does the same.
+
+- The commands' output goes to the terminal as from a shell. afkd's own lines, and the agent's live output, go to stderr.
+- The current directory is where you ran it, so `git.worktree` checks the branch out of that repository.
+- Ctrl-C stops it: the running command is stopped, the worktree is removed, and it exits with 130.
+
+Run without a branch, it fails at its first line, exits 1, and says where its scratch directory is:
+
+```text
+$ afkd do_something.afkd
+261023 11:33:40.555 [do_something] [fail] do_something.afkd:12: usage: do_something.afkd <branch>
+afkd: do_something.afkd:12: usage: do_something.afkd <branch>
+afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-113340
+```
+
+### 14.3 What a script holds
+
+- A script is loaded alone. Other `.afkd` files beside it are never read, so scripts kept in one folder never collide.
+- It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
+- It declares constants, structs, enums, procs, agents and sandboxes. A service, a queue or a `daemon` block belongs in a daemon config.
+- `daemon.reload()` asks your running daemon to reload its config, and returns an error when none is running.
+
+Full rules: [Scripts](reference.md#18-scripts) in the language reference.
 
 ## Where next
 

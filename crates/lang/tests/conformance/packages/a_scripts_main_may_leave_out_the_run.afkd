@@ -1,0 +1,27 @@
+// case: check
+// spec: 3.7
+// A script's `main` takes the run first, or only its arguments when it needs no run;
+// the parameter names are free. Constants, structs, enums, procs and sandboxes are
+// declared as in any file.
+GREETING :: "hello"
+
+Mode :: enum { quick, full }
+
+Job :: struct {
+  name: string,
+  mode: Mode,
+}
+
+quiet :: sandbox {
+  network none
+}
+
+greet :: proc(job: Job) {
+  $ echo #{GREETING} #{job.name}
+}
+
+main :: proc(words: list[string]) {
+  for w in words {
+    greet(Job { name: w, mode: .quick })
+  }
+}

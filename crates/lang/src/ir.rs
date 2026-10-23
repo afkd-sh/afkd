@@ -34,6 +34,8 @@ pub struct Program {
     /// Every installed provider whose manifest declares a config schema, by install name
     /// (§16.4).
     pub provider_configs: Vec<PluginConfig>,
+    /// The entry file is a script (§3.7), whose `main` is one of `procs`.
+    pub script: bool,
 }
 
 /// An installed companion or provider plugin and what its `plugins/@scope/name.afkd` sets

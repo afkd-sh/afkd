@@ -225,6 +225,12 @@ impl ServiceRunner {
         self
     }
 
+    /// Write the commands' output lines bare, untagged, as a script's terminal shows them.
+    pub fn with_untagged_output(mut self) -> Self {
+        self.commands = self.commands.with_untagged_output();
+        self
+    }
+
     /// Set the captured-output payload a send's worker streams its child output through; the
     /// same sink as [`Self::with_sink`], so both share one ring.
     pub fn with_worker_capture(

@@ -4,6 +4,8 @@
 //! `./srvices` and faults on load. An `@host[:port]` word is the invocation's target, decided
 //! before that rule so it is position-free; one holding a `/` is a scoped plugin name instead.
 
+use std::ffi::OsString;
+
 use afkd_app::ControlVerb;
 use anyhow::Result;
 use lexopt::prelude::*;
@@ -160,9 +162,54 @@ enum Command {
     Fmt,
 }
 
-/// Parse the process arguments into a [`Route`].
-pub(crate) fn parse() -> Result<Route> {
-    parse_from(lexopt::Parser::from_env())
+/// The command a bare word names. Every command word is reserved: a config file named
+/// `stop` or `plugins` is spelled `./stop`, `./plugins`.
+fn command_word(word: &str) -> Option<Command> {
+    Some(match word {
+        "validate" => Command::Validate,
+        "doctor" => Command::Doctor,
+        "status" => Command::Status,
+        "top" => Command::Top,
+        "unpack-skills" => Command::UnpackSkills,
+        "plugins" => Command::Plugins,
+        "install" => Command::Install,
+        "update" => Command::Update,
+        "uninstall" => Command::Uninstall,
+        "trace" => Command::Trace,
+        "start" => Command::Control(ControlVerb::Start),
+        "stop" => Command::Control(ControlVerb::Stop),
+        "restart" => Command::Control(ControlVerb::Restart),
+        "run" => Command::Control(ControlVerb::Run),
+        "reload" => Command::Reload,
+        "runs" => Command::Runs,
+        "queue" => Command::Queue,
+        "fmt" => Command::Fmt,
+        // Not the plain `uninstall`, which is the plugin verb's.
+        "self-uninstall" => Command::SelfUninstall,
+        _ => return None,
+    })
+}
+
+/// Parse the process arguments `words`, the program name left off, into a [`Route`].
+pub(crate) fn parse(words: Vec<OsString>) -> Result<Route> {
+    parse_from(lexopt::Parser::from_args(words))
+}
+
+/// The script run `words` would be, when the first names a file (ADR-0029, amended
+/// 2026-10-23): it is not a flag, an `@` word or a command word, which is the shape a `#!`
+/// line gives. Its path, and every later word verbatim, flags included, as its arguments.
+/// Whether the file is a script is the caller's to ask.
+pub(crate) fn script_candidate(words: &[OsString]) -> Option<(String, Vec<String>)> {
+    let (first, rest) = words.split_first()?;
+    let path = first.to_string_lossy().into_owned();
+    if path.starts_with(['-', '@']) || command_word(&path).is_some() {
+        return None;
+    }
+    let args = rest
+        .iter()
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    Some((path, args))
 }
 
 fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
@@ -241,32 +288,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 } else if command.is_none() && positional.is_none() {
                     // The first bare value is a reserved command word, or else the implicit
                     // run's config `PATH`.
-                    match word.as_str() {
-                        "validate" => command = Some(Command::Validate),
-                        "doctor" => command = Some(Command::Doctor),
-                        "status" => command = Some(Command::Status),
-                        "top" => command = Some(Command::Top),
-                        "unpack-skills" => command = Some(Command::UnpackSkills),
-                        // Reserved like its neighbours: a config file named `plugins` is
-                        // spelled `./plugins`.
-                        "plugins" => command = Some(Command::Plugins),
-                        "install" => command = Some(Command::Install),
-                        "update" => command = Some(Command::Update),
-                        "uninstall" => command = Some(Command::Uninstall),
-                        "trace" => command = Some(Command::Trace),
-                        // Every command word is reserved: a config file named `stop` is
-                        // spelled `./stop`.
-                        "start" => command = Some(Command::Control(ControlVerb::Start)),
-                        "stop" => command = Some(Command::Control(ControlVerb::Stop)),
-                        "restart" => command = Some(Command::Control(ControlVerb::Restart)),
-                        "run" => command = Some(Command::Control(ControlVerb::Run)),
-                        "reload" => command = Some(Command::Reload),
-                        "runs" => command = Some(Command::Runs),
-                        "queue" => command = Some(Command::Queue),
-                        "fmt" => command = Some(Command::Fmt),
-                        // Not the plain `uninstall`, which is the plugin verb's.
-                        "self-uninstall" => command = Some(Command::SelfUninstall),
-                        _ => positional = Some(word),
+                    match command_word(&word) {
+                        Some(word) => command = Some(word),
+                        None => positional = Some(word),
                     }
                 } else if matches!(command, Some(Command::Fmt)) {
                     // `fmt` takes every later value as a path, so its surplus never arises.
@@ -514,6 +538,64 @@ fn host_local_hint(command: Option<Command>) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn script_candidate_takes_only_a_leading_path() {
+        // The first word names the file, the shape a `#!` line gives; every later word is
+        // the script's own, verbatim, flags, targets and an empty word included.
+        let tail = ["a", "--b", "-c", "@x", "", "日本 語"];
+        let mut typed = vec!["s.afkd"];
+        typed.extend(tail);
+        assert_eq!(
+            script_candidate(&words(&typed)),
+            Some(("s.afkd".into(), tail.map(String::from).to_vec()))
+        );
+        assert_eq!(
+            script_candidate(&words(&["./validate", "x"])),
+            Some(("./validate".into(), vec!["x".into()]))
+        );
+        // Anything before the path, or no path, is the routes these words take as typed.
+        for typed in [
+            &[][..],
+            &["--managed", "s.afkd", "x"],
+            &["--log-format=json", "s.afkd"],
+            &["@orion", "s.afkd"],
+            &["-", "s.afkd"],
+            &["--", "s.afkd"],
+            &["-h"],
+        ] {
+            assert_eq!(script_candidate(&words(typed)), None, "{typed:?}");
+        }
+        // A command word is never a file, so `afkd validate s.afkd` validates it.
+        for word in [
+            "validate",
+            "doctor",
+            "status",
+            "top",
+            "unpack-skills",
+            "plugins",
+            "install",
+            "update",
+            "uninstall",
+            "trace",
+            "start",
+            "stop",
+            "restart",
+            "run",
+            "reload",
+            "runs",
+            "queue",
+            "fmt",
+            "self-uninstall",
+        ] {
+            assert!(command_word(word).is_some(), "{word}");
+            assert_eq!(script_candidate(&words(&[word, "s.afkd"])), None, "{word}");
+        }
+    }
 
     fn route(args: &[&str]) -> Route {
         let parser = lexopt::Parser::from_iter(std::iter::once("afkd").chain(args.iter().copied()));

@@ -78,6 +78,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     writeln!(
         out,
+        "  afkd FILE [ARGS...]      Run a script once, in the foreground (a file with a main proc)."
+    )?;
+    writeln!(
+        out,
         "  afkd <command> [PATH]    Run one of the COMMANDS below (not all take a PATH)."
     )?;
     writeln!(
@@ -312,6 +316,29 @@ pub(crate) fn refusal_lines(words: &[String], hint: Option<&str>) -> Vec<String>
         lines.push(format!("  → {hint}"));
     }
     lines
+}
+
+/// A failed script's reason, then where its scratch dir is kept, on stderr.
+pub(crate) fn script_failed(reason: &str, kept: &Path) {
+    eprintln!("afkd: {reason}");
+    script_kept(kept);
+}
+
+/// An interrupted script's line, then where its scratch dir is kept, on stderr.
+pub(crate) fn script_interrupted(kept: &Path) {
+    eprintln!("afkd: interrupted");
+    script_kept(kept);
+}
+
+/// Where a script that did not succeed left its scratch dir.
+fn script_kept(kept: &Path) {
+    eprintln!("afkd: the run's scratch dir is kept: {}", kept.display());
+}
+
+/// The run-mode refusal for a script, which runs only as `afkd PATH [ARGS...]`.
+pub(crate) fn script_needs_bare(path: &str) {
+    eprintln!("afkd: {path} is a script");
+    eprintln!("  → run it as afkd {path} [ARGS...], with nothing before the path");
 }
 
 /// The run-mode refusal when no runnable service is configured.

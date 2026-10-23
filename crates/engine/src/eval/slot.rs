@@ -46,10 +46,12 @@ fn run(scratch_dir: &Path) -> Val {
 
 /// The value a payload reads as: `changes` a list of paths, `request` an
 /// `webhook.Request`, `item` the claimed unit's handle with the fields its plugin
-/// sent.
+/// sent, a script's `args` a list of strings.
 fn payload(payload: &Payload) -> Val {
     match payload {
-        Payload::Changes(paths) => Val::List(paths.iter().cloned().map(Val::Str).collect()),
+        Payload::Changes(paths) | Payload::Args(paths) => {
+            Val::List(paths.iter().cloned().map(Val::Str).collect())
+        }
         Payload::Request(WebhookRequest {
             method,
             path,

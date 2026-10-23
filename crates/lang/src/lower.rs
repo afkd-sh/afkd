@@ -18,6 +18,7 @@ use crate::model::{
     QueuePriority, QueueRef, RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook,
     Workflow, DEFAULT_ICON, ENV_INSTANCE, HOOK_SLOTS,
 };
+use crate::package::MAIN;
 use crate::report::Finding;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 use crate::Value;
@@ -128,6 +129,11 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
     };
     let config = Config {
         workflows: program.procs.iter().map(lower_proc).collect(),
+        main: program
+            .procs
+            .iter()
+            .find(|proc| program.script && proc.origin.identity == MAIN)
+            .map(lower_main),
         services: expand_instances(services, &instances),
         agents: program
             .agents
@@ -316,6 +322,22 @@ fn lower_proc(proc: &ir::Proc) -> Workflow {
         line: proc.origin.line,
         code: Arc::new(proc.code.clone()),
     }
+}
+
+/// A script's `main` as a run slot (§3.7): its parameters become the slot's, so the run
+/// passes the run first when it takes two, then the arguments.
+fn lower_main(proc: &ir::Proc) -> Arc<ir::Code> {
+    let code = &proc.code;
+    Arc::new(ir::Code {
+        slot_params: code
+            .params
+            .iter()
+            .map(|param| Some(param.name.clone()))
+            .collect(),
+        passed_run: code.params.len() == 2,
+        params: Vec::new(),
+        ..code.clone()
+    })
 }
 
 /// v1's shape for a value of `atoms`: one is a scalar, any other number a list.

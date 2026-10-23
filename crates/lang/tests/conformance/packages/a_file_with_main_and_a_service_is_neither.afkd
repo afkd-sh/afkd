@@ -1,0 +1,14 @@
+// case: fail
+// spec: 3.7
+// A `main` proc beside a service: the file loads as a daemon config, and `main` is
+// the error that says to pick one.
+import "core"; import "core:manual"
+
+main :: proc(args: list[string]) { // error: a file with a main proc and a service is neither a script nor a daemon config // note: hello is a service // hint: pick one
+}
+
+hello :: service(manual) {
+  on_run(run: core.Run) {
+    $ echo hi
+  }
+}

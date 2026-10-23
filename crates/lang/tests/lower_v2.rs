@@ -921,3 +921,31 @@ fn every_installed_companion_lowers_with_its_file_by_value() {
     let edited = with_companions(&file.replace("8771", "8772"));
     assert!(!semantically_eq(&config, &edited));
 }
+
+#[test]
+fn a_scripts_main_lowers_as_a_run_slot() {
+    // §3.7: `main` stays a workflow like any proc, and is also the run's slot, whose
+    // parameters the run fills: the run first when it takes two, then the arguments.
+    let with_run = v2(
+        "import \"core\"\n\nmain :: proc(run: core.Run, words: list[string]) {\n  $ echo #{run.id} #{len(words)}\n}\n",
+        &[],
+    );
+    let main = code(&with_run.main);
+    assert_eq!(main.slot_params, [Some("run".into()), Some("words".into())]);
+    assert!(main.passed_run);
+    assert!(main.params.is_empty(), "a slot takes no proc parameters");
+    assert_eq!(main.body.stmts.len(), 1);
+    assert_eq!(with_run.workflows[0].name, "main");
+
+    let args_only = v2("main :: proc(args: list[string]) {\n}\n", &[]);
+    let main = code(&args_only.main);
+    assert_eq!(main.slot_params, [Some("args".into())]);
+    assert!(!main.passed_run);
+
+    // A daemon config has no `main` slot, even beside a proc of another name.
+    let config = v2(
+        "import \"core\"; import \"core:manual\"\n\nhelper :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    helper([\"a\"])\n  }\n}\n",
+        &[],
+    );
+    assert_eq!(config.main, None);
+}

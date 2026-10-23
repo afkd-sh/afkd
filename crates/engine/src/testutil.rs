@@ -1774,6 +1774,8 @@ pub struct RecordingReporter {
     record_next_run: bool,
     /// The reason `reload_requested` refuses with, set by [`Self::refusing_reload`].
     refuse_reload: Option<String>,
+    /// The reason `quit_requested` refuses with, set by [`Self::refusing_quit`].
+    refuse_quit: Option<String>,
 }
 
 impl RecordingReporter {
@@ -1810,6 +1812,13 @@ impl RecordingReporter {
     /// request is still recorded.
     pub fn refusing_reload(mut self, reason: &str) -> Self {
         self.refuse_reload = Some(reason.to_string());
+        self
+    }
+
+    /// Refuse every `quit_requested` with `reason`, as a script's reporter does with no
+    /// daemon to ask; the request is still recorded.
+    pub fn refusing_quit(mut self, reason: &str) -> Self {
+        self.refuse_quit = Some(reason.to_string());
         self
     }
 
@@ -1940,10 +1949,11 @@ impl Reporter for RecordingReporter {
         // perturb the drain-spanning exact-match vectors.
         self.push(format!("abandoned:{service}:{reason}"));
     }
-    fn quit_requested(&self, service: &str) {
+    fn quit_requested(&self, service: &str) -> Result<(), String> {
         // Fires only on the `afkd_quit` step, never on a drain, so recording
         // it does not perturb the drain-spanning exact-match vectors.
         self.push(format!("quit_requested:{service}"));
+        self.refuse_quit.clone().map_or(Ok(()), Err)
     }
     fn reload_requested(&self, service: &str) -> Result<(), String> {
         // Fires only on the `afkd_reload` step, never on a drain, so recording

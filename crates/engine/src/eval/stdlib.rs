@@ -248,8 +248,8 @@ impl Evaluator<'_, '_> {
             }
             (Some("daemon"), "quit") => {
                 self.bind(frame, args, [], ctx)?;
-                self.seams.quit(ctx);
-                Ok(Val::Nil)
+                let fault = self.seams.quit(ctx);
+                Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
             }
             (Some("daemon"), "set_capacity") => {
                 let [queue, capacity] = self.bind(frame, args, ["q", "capacity"], ctx)?;

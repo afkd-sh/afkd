@@ -770,6 +770,23 @@ fn cases() -> Vec<Case> {
             "daemon {\n}\ndaemon {\n}\n",
         ),
         case(
+            "package/a_script_imports_no_local_package",
+            "a script is a single file: it cannot import the package \"shared\"",
+            &[
+                (D, "import \"shared\"\n\nmain :: proc(args: list[string]) {\n}\n"),
+                ("shared/x.afkd", "\n"),
+            ],
+        ),
+        case(
+            "package/a_script_imports_no_conf_pack",
+            "a script is a single file: it cannot import the conf pack \"@local/tools\"",
+            &[
+                (D, "import \"@local/tools\"\n\nmain :: proc(args: list[string]) {\n}\n"),
+                ("plugins/@local/tools/x.afkd", "\n"),
+            ],
+        )
+        .installed(&[("@local/tools", ConfPack)]),
+        case(
             "package/ignored_plugin_config",
             "is a conf pack",
             &[(D, "\n"), ("plugins/@test/notes.afkd", "board \"b\"\n")],
@@ -1858,6 +1875,26 @@ fn cases() -> Vec<Case> {
             "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Crad) {\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "check/main_and_a_service_is_neither",
+            "a file with a main proc and a service is neither a script nor a daemon config",
+            "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo hi\n  }\n}\n",
+        ),
+        main_case(
+            "check/a_script_declares_no_queue",
+            "a script cannot declare a queue",
+            "heavy :: queue { capacity 1 }\n\nmain :: proc(args: list[string]) {\n}\n",
+        ),
+        main_case(
+            "check/a_script_declares_no_daemon_block",
+            "a script cannot declare a daemon block",
+            "daemon {\n}\n\nmain :: proc(args: list[string]) {\n}\n",
+        ),
+        main_case(
+            "check/a_scripts_main_has_one_of_two_signatures",
+            "a script's main takes (run: core.Run, args: list[string]) or (args: list[string])",
+            "main :: proc(args: list[int]) {\n}\n",
+        ),
         // --- Settings -----------------------------------------------------------------
         main_case(
             "settings/set_twice",
@@ -2384,7 +2421,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 317;
+const SITES: usize = 321;
 
 #[test]
 fn the_catalogue_covers_every_site() {

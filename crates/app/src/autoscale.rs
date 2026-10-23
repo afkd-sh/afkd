@@ -863,8 +863,8 @@ impl Reporter for Autoscale {
         }
     }
 
-    fn quit_requested(&self, service: &str) {
-        self.inner.quit_requested(service);
+    fn quit_requested(&self, service: &str) -> Result<(), String> {
+        self.inner.quit_requested(service)
     }
 
     fn reload_requested(&self, service: &str) -> Result<(), String> {

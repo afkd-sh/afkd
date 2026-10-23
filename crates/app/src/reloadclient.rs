@@ -25,21 +25,10 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
         Some(target) => target,
         None => Target::Uds(socket_path()?),
     };
-    let Attached {
-        reader,
-        mut write_half,
-        ..
-    } = match client::dial(&mut target) {
-        Ok(attached) => attached,
+    let (report, warnings) = match request_reload(&mut target) {
+        Ok(answer) => answer,
         Err(message) => return Ok(refuse(&message)),
     };
-    if let Err(err) = write_frame(&mut write_half, &Frame::Command(Command::Reload)) {
-        return Ok(refuse(&format!("cannot send the command: {err}")));
-    }
-    let frames = client::listen(reader, "afkd-reload-read");
-
-    let endpoint = target.label();
-    let (report, warnings) = drive(&frames, ANSWER_WAIT, &endpoint);
     for warning in &warnings {
         eprintln!("{warning}");
     }
@@ -50,6 +39,21 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
         eprintln!("{}", report.line);
         Ok(Outcome::Failure)
     }
+}
+
+/// Dial `target`, send it one reload, and read back its verdict and the daemon's warnings:
+/// the round trip `afkd reload` and a script's `daemon.reload()` share. `Err` is why the
+/// command never reached the daemon.
+pub(crate) fn request_reload(target: &mut Target) -> Result<(Report, Vec<String>), String> {
+    let Attached {
+        reader,
+        mut write_half,
+        ..
+    } = client::dial(target)?;
+    write_frame(&mut write_half, &Frame::Command(Command::Reload))
+        .map_err(|err| format!("cannot send the command: {err}"))?;
+    let frames = client::listen(reader, "afkd-reload-read");
+    Ok(drive(&frames, ANSWER_WAIT, &target.label()))
 }
 
 /// What one inbound frame means for the reload in flight, `None` for everything else. A line

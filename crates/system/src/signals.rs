@@ -2,6 +2,7 @@
 //! one [`Interrupt::Signal`], so `systemctl stop` drains as `Ctrl-C` does, and SIGHUP a
 //! [`Reload`] on a separate depth-one channel, so an unread flood coalesces to one.
 
+use std::ffi::c_int;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -38,7 +39,18 @@ impl SignalListener {
 
     /// [`install`](Self::install), naming each delivered signal to `observer` first.
     pub fn install_with_observer(observer: SignalObserver) -> std::io::Result<Self> {
-        let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
+        Self::listen(&[SIGINT, SIGTERM, SIGHUP], observer)
+    }
+
+    /// Install the shutdown handlers alone, for a script run in the foreground (lang-v2
+    /// §3.7): SIGHUP keeps its default, so closing the terminal still ends the process.
+    pub fn install_interrupts() -> std::io::Result<Self> {
+        Self::listen(&[SIGINT, SIGTERM], Arc::new(|_| {}))
+    }
+
+    /// Take over `handled`, a subset of SIGINT, SIGTERM and SIGHUP, and forward each.
+    fn listen(handled: &[c_int], observer: SignalObserver) -> std::io::Result<Self> {
+        let mut signals = Signals::new(handled)?;
         let (tx, rx) = mpsc::channel();
         // A depth-one channel with a dropping `try_send` coalesces SIGHUPs and caps memory
         // when nothing reads it.

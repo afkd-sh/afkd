@@ -9,8 +9,9 @@ mod args;
 mod progress;
 mod render;
 
+use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use afkd_app::{default_config_path, plan_run, Item, ItemKind, Outcome, RunPlan};
@@ -58,10 +59,18 @@ fn main() -> ExitCode {
     ExitCode::from(outcome.exit_code())
 }
 
-/// Parse arguments and dispatch. No `ConfigError` escapes: every config fault is rendered by
-/// the mode that raised it, so only the pre-config faults reach `main`'s banner.
+/// Parse arguments and dispatch: a file named first that declares a `main` proc runs once
+/// as a script, or reports why it cannot, and anything else routes as typed. No
+/// `ConfigError` escapes: every config fault is rendered by the mode that raised it, so only
+/// the pre-config faults reach `main`'s banner.
 fn run() -> Result<Outcome> {
-    match args::parse()? {
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some((path, args)) = args::script_candidate(&words) {
+        if afkd_app::declares_main(Path::new(&path)) {
+            return Ok(script_mode(&path, args));
+        }
+    }
+    match args::parse(words)? {
         Route::Help => {
             render::help(VERSION);
             Ok(Outcome::Success)
@@ -542,8 +551,61 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
     Ok(readiness_outcome(&readiness))
 }
 
+/// The script mode, `afkd FILE [ARGS...]`: load the script alone, as `afkd validate` would,
+/// and run its `main` once in the foreground. No lock and no home: it is not the daemon.
+/// Exit 0 when it returns, 1 when it fails or does not load (a file that also declares a
+/// service included), 130 when interrupted.
+fn script_mode(path: &str, args: Vec<String>) -> Outcome {
+    let path = Path::new(path);
+    let (report, providers) = afkd_app::validate_report_installed(path);
+    if !report.errors.is_empty() {
+        render::validate_report(&path.display().to_string(), &report, false);
+        return Outcome::Failure;
+    }
+    // `load()` below emits the config-layer warnings.
+    for line in render::worker_warning_lines(&report.warnings) {
+        eprintln!("{line}");
+    }
+    let config = match afkd_app::load(path, &providers) {
+        Ok(config) => config,
+        Err(err) => {
+            render::config_fault(path, err, false);
+            return Outcome::Failure;
+        }
+    };
+    // It was read once to route here; an edit since can have made it a daemon config.
+    if config.main.is_none() {
+        render::fault("afkd", format!("{} is no longer a script", path.display()));
+        return Outcome::Failure;
+    }
+    match afkd_app::run_script(&config, path, args, &providers) {
+        Ok(afkd_app::ScriptEnd::Succeeded) => Outcome::Success,
+        Ok(afkd_app::ScriptEnd::Failed { reason, kept }) => {
+            render::script_failed(&reason, &kept);
+            Outcome::Failure
+        }
+        Ok(afkd_app::ScriptEnd::Interrupted { kept }) => {
+            render::script_interrupted(&kept);
+            Outcome::Interrupted
+        }
+        Err(err) => {
+            render::config_fault(path, err, false);
+            Outcome::Failure
+        }
+    }
+}
+
 /// The working mode: the only path that bootstraps the home and supervises.
 fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) -> Result<Outcome> {
+    // A script runs from `afkd PATH [ARGS...]` alone; a flag before it would have to mean
+    // something to the script or to the daemon.
+    if let Some(script) = path
+        .as_deref()
+        .filter(|path| afkd_app::is_script(Path::new(path)))
+    {
+        render::script_needs_bare(script);
+        return Ok(Outcome::Usage);
+    }
     // Take the single-instance lock before any filesystem mutation: a second afkd refused
     // here must not seed the config directory the running daemon owns.
     let lock = match afkd_app::acquire_instance_lock() {
@@ -584,6 +646,11 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
             return Ok(Outcome::Failure);
         }
     };
+    // The default `daemon.afkd` can be a script too.
+    if config.main.is_some() {
+        render::script_needs_bare(&path.display().to_string());
+        return Ok(Outcome::Usage);
+    }
     match plan_run(&config) {
         RunPlan::NoService => {
             render::no_service();

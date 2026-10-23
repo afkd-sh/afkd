@@ -60,9 +60,11 @@ pub trait Reporter: Send + Sync {
     }
 
     /// A body asked for a daemon-wide quit; the daemon drains and exits 0 for the process
-    /// manager to relaunch it. `service` names the body that asked.
-    fn quit_requested(&self, service: &str) {
+    /// manager to relaunch it. `service` names the body that asked. `Err(reason)` means no
+    /// daemon took it; the body sees `reason` as a `daemon.Error`.
+    fn quit_requested(&self, service: &str) -> Result<(), String> {
         let _ = service;
+        Ok(())
     }
 
     /// A body asked for a daemon-wide reload, applied by the main loop between runs, not
@@ -244,9 +246,9 @@ impl ReportHandle {
         self.reporter.service_abandoned(&self.service, reason);
     }
 
-    /// Forward [`Reporter::quit_requested`] for the bound service.
-    pub fn quit_requested(&self) {
-        self.reporter.quit_requested(&self.service);
+    /// Forward [`Reporter::quit_requested`] for the bound service, and its answer.
+    pub fn quit_requested(&self) -> Result<(), String> {
+        self.reporter.quit_requested(&self.service)
     }
 
     /// Forward [`Reporter::reload_requested`] for the bound service, and its answer.
