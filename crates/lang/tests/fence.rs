@@ -2,9 +2,13 @@
 //! stand-in plugins, every diagnostic mapped back into the block's own text, and the JSON
 //! protocol the site's checker module speaks.
 
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
 use afkd_lang::fence::{
-    self, answer_check, answer_tokenize, check, doc_example, format_block, frame_definitions,
-    frame_imports, stand_ins, Found, Frame, Input, Plugins, Shape, StandIn, COMPANION,
+    self, answer_check, answer_tokenize, build_tree, check, doc_example, format_block,
+    frame_definitions, frame_imports, stand_ins, Found, Frame, Input, Plugins, Shape, StandIn,
+    COMPANION, DOC_HOME, ENTRY_FILE,
 };
 use afkd_lang::{needs_std_import, Diagnostic, FormatError, PluginShape, Schemas, Severity, Span};
 use serde_json::Value;
@@ -266,6 +270,77 @@ fn a_top_block_reads_as_top_afkd() {
     assert!(errors_of(&clean).is_empty(), "{}", rendered(&clean));
     // A `color` `afkd top` would set aside is still an error: a doc must not need that.
     assert!(!errors_of(&block(Shape::Top, "color sepia\n")).is_empty());
+}
+
+#[test]
+fn a_hundred_thousand_errors_in_one_file_build_in_linear_time() {
+    let plugins = plugins();
+    let text: String = (0..100_000).map(|i| format!("X{i} :: 1_\n")).collect();
+    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_string());
+    let started = Instant::now();
+    let (found, built) = build_tree(&[(ENTRY_FILE.into(), text)], &plugins, &env);
+    let elapsed = started.elapsed();
+    assert!(built.is_none());
+    assert_eq!(found.len(), 100_000);
+    assert!(found
+        .iter()
+        .all(|f| f.diagnostic.severity == Severity::Error && f.file.path() == ENTRY_FILE));
+    // Copying the file per finding made this quadratic: over 60 s, or out of memory.
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "took {elapsed:?} for 100,000 findings"
+    );
+}
+
+#[test]
+fn every_finding_of_one_file_shares_its_one_source() {
+    let shares_one_source = |found: &[&Found]| {
+        found
+            .windows(2)
+            .all(|w| w[0].file.text().as_ptr() == w[1].file.text().as_ptr())
+    };
+    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_string());
+    let tree = [
+        (
+            ENTRY_FILE.to_string(),
+            "import \"tools\"\nA :: 1_\nB :: 1_\n".to_string(),
+        ),
+        (
+            "tools/tools.afkd".to_string(),
+            "// ツール ✓\nC :: 1_\nD :: 1_\n".to_string(),
+        ),
+    ];
+    let (found, _) = build_tree(&tree, &plugins(), &env);
+    let mut by_file: BTreeMap<&str, Vec<&Found>> = BTreeMap::new();
+    for f in &found {
+        by_file.entry(f.file.path()).or_default().push(f);
+    }
+    assert_eq!(
+        by_file.keys().copied().collect::<Vec<_>>(),
+        [ENTRY_FILE, "tools/tools.afkd"],
+        "{}",
+        rendered(&found)
+    );
+    for (path, of_file) in &by_file {
+        assert!(of_file.len() >= 2, "{path}: {}", rendered(&found));
+        assert!(shares_one_source(of_file), "{path}");
+    }
+    assert_ne!(
+        by_file[ENTRY_FILE][0].file.text().as_ptr(),
+        by_file["tools/tools.afkd"][0].file.text().as_ptr()
+    );
+
+    for (shape, source) in [
+        (Shape::Complete, "A :: 1_\nB :: 1_\n"),
+        (Shape::Top, "frobnicate 3\nwibble 4\n"),
+    ] {
+        let found = block(shape, source);
+        assert!(found.len() >= 2, "{}", rendered(&found));
+        assert!(
+            shares_one_source(&found.iter().collect::<Vec<_>>()),
+            "{shape:?}"
+        );
+    }
 }
 
 #[test]

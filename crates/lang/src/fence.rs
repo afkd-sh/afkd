@@ -10,6 +10,7 @@ mod stand_in;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::{json, Value as Json};
 
@@ -17,7 +18,7 @@ use crate::check::{check as check_program, CheckOptions};
 use crate::diag::{Diagnostic, Severity, SourceFile, Span};
 use crate::highlight::highlight;
 use crate::ir::{self, build};
-use crate::package::{load_from, FileDiagnostic, LoadOptions, Program, SettingsFile, Tree};
+use crate::package::{load_from, FileDiagnostic, FileId, LoadOptions, Program, SettingsFile, Tree};
 use crate::parser::parse_settings;
 use crate::printer::{self, FormatError};
 use crate::resolve::{resolve, ResolveOptions};
@@ -302,8 +303,9 @@ pub enum Input {
 /// tree the file it is about.
 #[derive(Debug, Clone)]
 pub struct Found {
-    /// The block's path and text, or the tree file's.
-    pub file: SourceFile,
+    /// The block's path and text, or the tree file's: one source shared by every finding
+    /// of that file.
+    pub file: Arc<SourceFile>,
     /// The diagnostic, its span in [`Found::file`]'s text.
     pub diagnostic: Diagnostic,
 }
@@ -345,7 +347,7 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
         Shape::Top => return check_top_block(source),
     };
     let (program, diagnostics, _) = run(&files, plugins, &doc_env);
-    let block = SourceFile::new(path.as_str(), source);
+    let block = Arc::new(SourceFile::new(path.as_str(), source));
     let mut found: Vec<Found> = diagnostics
         .iter()
         .map(|d| {
@@ -356,7 +358,7 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
                 false => outside(&d.diagnostic),
             };
             Found {
-                file: block.clone(),
+                file: Arc::clone(&block),
                 diagnostic,
             }
         })
@@ -392,11 +394,17 @@ pub fn build_tree(
 ) -> (Vec<Found>, Option<ir::Program>) {
     let files: BTreeMap<String, String> = files.iter().cloned().collect();
     let (program, diagnostics, built) = run(&files, plugins, env);
+    let mut shared: BTreeMap<FileId, Arc<SourceFile>> = BTreeMap::new();
     let found = diagnostics
         .into_iter()
-        .map(|d| Found {
-            file: program.source(d.file).clone(),
-            diagnostic: d.diagnostic,
+        .map(|d| {
+            let file = shared
+                .entry(d.file)
+                .or_insert_with(|| Arc::new(program.source(d.file).clone()));
+            Found {
+                file: Arc::clone(file),
+                diagnostic: d.diagnostic,
+            }
         })
         .collect();
     (found, built)
@@ -453,7 +461,7 @@ fn check_top_block(source: &str) -> Vec<Found> {
     let parsed = parse_settings(file.text());
     let settings = SettingsFile {
         file: None,
-        source: file.clone(),
+        source: file,
         body: parsed.body,
         diagnostics: parsed.diagnostics,
     };
@@ -467,10 +475,11 @@ fn check_top_block(source: &str) -> Vec<Found> {
             .chain(check_top(&settings, &env))
             .collect(),
     };
+    let file = Arc::new(settings.source);
     let mut found: Vec<Found> = diagnostics
         .into_iter()
         .map(|diagnostic| Found {
-            file: file.clone(),
+            file: Arc::clone(&file),
             diagnostic,
         })
         .collect();

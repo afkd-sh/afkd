@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, LazyLock};
+use std::sync::{mpsc, Arc, LazyLock};
 use std::thread;
 use std::time::Duration;
 
@@ -1372,7 +1372,7 @@ fn a_multi_file_input_is_saved_as_a_directory_case() {
 
 #[test]
 fn a_span_off_the_file_inside_a_character_or_backwards_is_reported() {
-    let file = SourceFile::new(ENTRY_FILE, "é ✓\n");
+    let file = Arc::new(SourceFile::new(ENTRY_FILE, "é ✓\n"));
     let found = |span: Span, label: Option<Span>| {
         let mut diagnostic = afkd_lang::Diagnostic::error(span, "probe");
         if let Some(at) = label {
