@@ -1,14 +1,8 @@
-//! The OS-interrupt seam: the source of interrupt events the supervisor's
-//! shutdown state machine reads.
-//!
-//! This is the OS-interrupt boundary (one SIGINT per event), distinct from the
-//! control-flow [`crate::signal::Signal`] — the two were only ever name-adjacent.
-//! The trait here is a boundary the pure engine calls but never satisfies
-//! itself: real signal handling lives in the effectful adapter crate.
+//! The OS-interrupt seam: the source of interrupt events the supervisor's shutdown state
+//! machine reads, distinct from the control-flow [`crate::signal::Signal`].
 
-/// A single interrupt event delivered by a [`SignalSource`], and what kind of ask it
-/// is. Both kinds begin a graceful quit when none is pending; they differ only in what
-/// a **second** one does while the quit is draining (ADR-0026's 2026-10-07 amendment).
+/// A single interrupt event. Either kind begins a graceful quit; they differ only in what
+/// a second one does while the quit drains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interrupt {
     /// An OS interrupt: SIGINT or SIGTERM (`q`, Ctrl-C, `systemctl stop`). A second one

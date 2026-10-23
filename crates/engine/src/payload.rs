@@ -1,11 +1,6 @@
-//! What a trigger passes its run slots after the run (lang-v2 §12.6): the changed paths
-//! of an `fswatch` run, the request of a `webhook` run, or the claimed item of a tracker
-//! run.
-//!
-//! The trigger that starts a run stamps its payload onto the base
-//! [`RunContext`](crate::context::RunContext) it hands the runner, exactly as it stamps
-//! the stop; the evaluator is the only reader, turning it into the slot's second
-//! argument. A v1 service's steps never read it.
+//! What a trigger passes its run slots after the run (lang-v2 §12.6): an `fswatch` run's
+//! changed paths, a `webhook` run's request, or a tracker run's claimed item. The trigger
+//! stamps it on the base context; the evaluator is its only reader.
 
 use std::collections::BTreeMap;
 

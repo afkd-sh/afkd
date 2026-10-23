@@ -1,18 +1,9 @@
-//! The order a graceful quit stops services in (ADR-0026's 2026-10-07 amendment).
-//!
-//! A quit may only change the **order** services stop in, never what any of them shows:
-//! every state stays true. So the quit looks up how long each service typically runs,
-//! sorts the services into run-time bands, slowest first, and stops one band at a time
-//! with the ordinary per-service stop, waiting for every service in a band to settle
-//! `stopped` before it stops the next. A service in a later band works exactly as if no
-//! quit were pending until its band is reached. A service that keeps a detached process
-//! alive (ADR-0040, a bot launched with `detached=true`) is taken out of the bands and
-//! stopped only after all of them, whatever its run time.
-//!
-//! This module is the pure part: the run-time lookup over the [`RunTimes`] seam, the
-//! bands, and the [`QuitOrder`] the supervisor's drain walks. Nothing new is stored —
-//! the times are the run records already on disk and the last run time the daemon
-//! already holds in memory.
+//! The order a graceful quit stops services in (ADR-0026). A quit may only change the
+//! order services stop in, never what any of them shows: it sorts them into run-time
+//! bands, slowest first, and stops one band at a time with the ordinary per-service stop,
+//! so a later band keeps working until its turn. A service keeping a detached process
+//! alive stops after every band. Nothing new is stored: the times are the run records on
+//! disk and the last run time in memory.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -81,12 +72,10 @@ pub(crate) fn band(time: Option<Duration>) -> usize {
     }
 }
 
-/// `service`'s typical run time. A service that keeps its run records on disk
-/// (`keep_runs always`) uses the median of its newest [`TYPICAL_RUNS`] finished runs —
-/// a median, so one three-hour build or a crash after three seconds does not drag it —
-/// and falls back to its last run in memory when the disk holds none. A service that
-/// keeps only its failures (`keep_runs on_fail`) would give a median of failures, so it
-/// uses its last run in memory alone. `None` when neither knows a time.
+/// `service`'s typical run time: with `keep_runs always`, the median of its newest
+/// [`TYPICAL_RUNS`] finished runs, so one outlier does not drag it, else its last run in
+/// memory. A failures-only record would give a median of failures, so it uses the last
+/// run alone.
 pub(crate) fn typical(times: &dyn RunTimes, service: &str, keeps_runs: bool) -> Option<Duration> {
     if !keeps_runs {
         return times.last(service);
@@ -106,10 +95,8 @@ fn median(mut times: Vec<Duration>) -> Option<Duration> {
     }
 }
 
-/// The key a service is ordered under: its instance family's folded base, so every copy
-/// of an `instances N`/`auto` pool stops in the same stage — a family-addressed control
-/// is then served or refused for the whole family at once. An ordinary service is its
-/// own family.
+/// The key a service is ordered under, its instance family's folded base, so every copy
+/// of a pool stops in one stage and a family-addressed control is decided for all.
 pub(crate) fn family_key(name: &str) -> String {
     fold_name(instance_base(name).unwrap_or(name))
 }
@@ -140,15 +127,11 @@ pub(crate) struct QuitOrder {
 }
 
 impl QuitOrder {
-    /// Order the services still running at the quit. A family is one unit: its time is
-    /// the slowest its members know — a freshly minted copy with no time does not drag a
-    /// known pool into the slowest band — and unknown only when no member knows one; it
-    /// goes last when any member keeps a detached process alive. The units fill the
-    /// bands slowest first, empty bands are skipped, and the detached keepers form a
-    /// final stage after every band.
+    /// Order the services still running at the quit. A family's time is the slowest its
+    /// members know, so a fresh copy with no time does not drag a known pool into the slowest
+    /// band; it goes last when any member keeps a detached process alive.
     pub(crate) fn plan(members: impl IntoIterator<Item = Member>) -> Self {
-        // Per family: the slowest known time, and whether any member keeps a detached
-        // process. A `BTreeMap` so each stage's keys come out sorted.
+        // A `BTreeMap` so each stage's keys come out sorted.
         let mut families: BTreeMap<String, (Option<Duration>, bool)> = BTreeMap::new();
         for member in members {
             let (time, keeps_detached) = families.entry(family_key(&member.name)).or_default();
@@ -177,9 +160,8 @@ impl QuitOrder {
         Self { stages, begun: 0 }
     }
 
-    /// Whether the family `key` is in a stage that has not begun yet: it still works as
-    /// if no quit were pending. `false` for a family in no stage at all — one that was
-    /// not running at the quit.
+    /// Whether the family `key` is in a stage that has not begun yet; `false` for one in no
+    /// stage, which was not running at the quit.
     pub(crate) fn pending(&self, key: &str) -> bool {
         self.stages
             .iter()
@@ -192,8 +174,7 @@ impl QuitOrder {
         self.begun == self.stages.len()
     }
 
-    /// The stage begun last — the one the quit is waiting on — or `None` before the
-    /// first.
+    /// The stage the quit is waiting on, or `None` before the first.
     pub(crate) fn current(&self) -> Option<&Stage> {
         self.begun.checked_sub(1).map(|index| &self.stages[index])
     }

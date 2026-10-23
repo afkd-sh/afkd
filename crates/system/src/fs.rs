@@ -56,8 +56,7 @@ impl FileSystem for RealFileSystem {
     }
 
     fn link_skill(&self, src: &Path, dst: &Path) -> io::Result<()> {
-        // Never overwrite an existing leaf — a project's own copy of a skill
-        // wins over the bundled one.
+        // Never overwrite an existing leaf: a project's own copy of a skill wins.
         if dst.exists() || dst.symlink_metadata().is_ok() {
             return Ok(());
         }
@@ -72,16 +71,10 @@ impl FileSystem for RealFileSystem {
 /// share one.
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-/// Replace `path`'s whole content with `bytes`, the write behind
-/// [`FileSystem::write`]: into a fresh `.{name}.afkd-{pid}-{n}.tmp` beside it, synced, then
-/// renamed over it, so a reader sees the old content or the new and never half of either.
-/// Any failure removes the temp file and leaves `path` as it was.
-///
-/// A symlink that resolves is written through, so it stays a link to the new content; a
-/// dangling one is replaced like any path. An existing file keeps its permission bits, and
-/// a new one gets `0o666` under the umask, as [`fs::write`] would give it. A missing
-/// parent is `NotFound` and is never created; a directory is `IsADirectory`, checked
-/// before any temp file is made.
+/// Replace `path`'s content with `bytes` through a synced temp file beside it renamed
+/// over it, so a reader sees the old content or the new, never half; a failure removes
+/// the temp and leaves `path` as it was. A resolving symlink is written through, an
+/// existing file keeps its permission bits, and a missing parent is never created.
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = match path.symlink_metadata() {
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -129,16 +122,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
-/// Recursively copy the directory tree `src` into `dst`, creating `dst` and its
-/// contents. Files go through [`fs::copy`], which **copies the source's
-/// permission bits**, so a skill's executable helpers (e.g. a `*.py`/`*.sh`)
-/// keep their exec bit without a manual `set_permissions`. Non-directory,
-/// non-regular entries (an internal symlink, rare in a skill) fall to `fs::copy`
-/// too, which follows and copies content.
-///
-/// One caller, skill staging above, which follows symlinks on purpose: a staged skill is
-/// a real copy that points at nothing outside the scratch (ADR-0062 amendment). Moving a
-/// run dir must not follow them — that is [`copy_tree_preserving_links`].
+/// Recursively copy `src` into `dst`, following symlinks: skill staging, where a staged
+/// skill must be a real copy pointing at nothing outside the scratch. [`fs::copy`] keeps
+/// permission bits, so executable helpers stay executable.
 pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
@@ -154,19 +140,11 @@ pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Recursively copy the directory tree `src` into `dst` **without following a link**:
-/// the run-dir move behind [`dispose_run_dir`]. Temp and the persistent runs tree are
-/// different devices by construction (tmpfs → disk), so a `rename` would fail with
-/// `EXDEV` and this copy is the move.
-///
-/// Every entry is typed by [`fs::DirEntry::file_type`], which does not follow links. A
-/// symlink is recreated verbatim — the same target text, via [`fs::read_link`] — so a
-/// `node_modules/.bin` link, a venv's `lib64 -> lib` or a dangling link all arrive as
-/// the links they were (following a directory link, as [`copy_dir_all`] does, fails the
-/// copy outright). Directories recurse; regular files go through [`fs::copy`], which
-/// keeps the permission bits. Anything else — a FIFO, a socket, a device node — is
-/// skipped: it holds no content worth keeping, and `fs::copy` would block forever
-/// opening a FIFO or fail on a socket, aborting the whole move.
+/// Recursively copy `src` into `dst` without following a link, the run-dir move behind
+/// [`dispose_run_dir`]: temp and the runs tree are different devices, so a `rename` would
+/// fail with `EXDEV`. A symlink is recreated with its target text, so a dangling or
+/// directory link arrives as it was. FIFOs, sockets and devices are skipped: `fs::copy`
+/// would block on a FIFO or fail on a socket, aborting the move.
 fn copy_tree_preserving_links(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
@@ -185,31 +163,14 @@ fn copy_tree_preserving_links(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Dispose of a `persist_runs false` run dir at the end of its run: the one
-/// implementation behind both the keyless `ServiceRunner`'s reap and a plugin trigger's
-/// per-attempt dir, so the two cannot drift. Best-effort: every error is swallowed,
-/// leaving at worst the dir where it already sits.
+/// Dispose of a `persist_runs false` run dir at the end of its run, for the keyless
+/// runner and a plugin trigger's attempts alike. Best-effort: errors are swallowed.
 ///
-/// Three arms, on `clean` (the run ended well) and `keep_under` (where a kept run goes):
-///
-/// - **Clean** — delete, in two steps: `run_dir` goes with `remove_dir_all`, then the
-///   per-service root above it goes with `remove_dir` — a strict `rmdir` that **refuses
-///   a non-empty directory**, which is the whole guard. A kept sibling, or a concurrent
-///   run that has already minted its own dir, leaves the root non-empty, so the removal
-///   simply fails and is swallowed; no lock and no TOCTOU window. `remove_dir_all` there
-///   would delete exactly those dirs.
-/// - **Not clean, `keep_under` is `Some(root)`** — keep it, so a failure stays
-///   debuggable: `run_dir` is sitting in volatile temp, where it dies on reboot and is not
-///   where anyone looks, so it is **moved** to `<root>/<run_dir's last component>` by
-///   [`copy_tree_preserving_links`], then the same two-step delete of the source. The
-///   delete runs **only** if the copy succeeded, so a failure leaves the run whole in temp
-///   rather than half-copied. A `run_dir` with no last component (`/`, `..`) is left
-///   alone rather than inventing a destination name.
-/// - **Not clean, `keep_under` is `None`** — nothing: the dir already lives where it is
-///   kept.
-///
-/// The caller closes every handle into `run_dir` (the `run.log`/`trace.jsonl` writers)
-/// first, so both transcripts are complete before they are copied or removed.
+/// A clean run's dir is deleted, then its per-service root with a strict `rmdir`, which
+/// refuses a non-empty directory: that refusal is the guard against deleting a kept
+/// sibling or a concurrent run's dir, with no lock. A failed run is kept; from an
+/// ephemeral base it is moved to `keep_under`, its source deleted only once the copy
+/// succeeded. The caller closes the transcripts first.
 pub fn dispose_run_dir(run_dir: &Path, keep_under: Option<&Path>, clean: bool) {
     if !clean {
         let Some(root) = keep_under else {
@@ -234,11 +195,8 @@ fn remove_run_dir(run_dir: &Path) {
     }
 }
 
-/// The bytes an unprivileged writer can still put on the filesystem holding `path` —
-/// `f_bavail * f_frsize` from `statvfs(2)`. A `path` that does not exist yet (a runs
-/// tree before its first run) is measured at its nearest existing ancestor, which is on
-/// the filesystem it will be created on; if none exists the error of probing `path`
-/// itself surfaces.
+/// The bytes an unprivileged writer can still put on the filesystem holding `path`,
+/// measured at its nearest existing ancestor if it does not exist yet.
 pub fn free_bytes(path: &Path) -> io::Result<u64> {
     let probe = path
         .ancestors()

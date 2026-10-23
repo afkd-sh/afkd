@@ -1,18 +1,6 @@
-//! The real [`SignalSource`] adapter: shutdown (SIGINT/SIGTERM) and reload
-//! (SIGHUP) delivery via `signal-hook`.
-//!
-//! A background thread owns the `signal-hook` iterator and routes each signal:
-//! **SIGINT** and **SIGTERM** both forward one [`Interrupt::Signal`] onto the interrupt
-//! channel ([`SignalSource::next_interrupt`] blocks on it), so the supervisor's
-//! shutdown machine drains on either — a `systemctl stop` (SIGTERM) gets the
-//! same graceful drain as a `Ctrl-C` (SIGINT). Reading the source twice
-//! distinguishes the first interrupt (graceful) from the second (forced).
-//! **SIGHUP** forwards a [`Reload`] onto a separate, *coalescing* channel
-//! ([`SignalListener::next_reload`]) so a headless daemon can re-read its config
-//! without a restart (ADR-0028's cold reload, driven by a signal instead of the
-//! TUI's `Ctrl-R`). A surface that never reads the reload channel (the TUI)
-//! simply ignores SIGHUP; the bounded channel keeps at most one pending reload
-//! so an unread flood cannot grow unboundedly.
+//! The real [`SignalSource`] adapter over `signal-hook`: SIGINT and SIGTERM each forward
+//! one [`Interrupt::Signal`], so `systemctl stop` drains as `Ctrl-C` does, and SIGHUP a
+//! [`Reload`] on a separate depth-one channel, so an unread flood coalesces to one.
 
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -22,18 +10,11 @@ use afkd_engine::interrupt::{Interrupt, SignalSource};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
-/// A hook the forwarder thread calls with each delivered signal's name (`"SIGINT"`,
-/// `"SIGTERM"`, `"SIGHUP"`) **before** it forwards the interrupt/reload, so a caller can
-/// name which signal arrived without changing the [`SignalSource`] contract (which
-/// collapses SIGINT/SIGTERM into one [`Interrupt::Signal`]). The headless daemon uses it to
-/// record the signal in its `daemon.log` (ADR-0065); [`install`](SignalListener::install)
-/// passes a no-op, so every existing caller is unchanged. Must not block or panic — it
-/// runs on the signal-forwarding thread.
+/// A hook the forwarder calls with each delivered signal's name before forwarding it, so
+/// the daemon can log which signal arrived. Must not block or panic.
 pub type SignalObserver = Arc<dyn Fn(&'static str) + Send + Sync>;
 
-/// A single reload request delivered by [`SignalListener::next_reload`] (one
-/// SIGHUP, coalesced). The headless run loop re-reads and reconciles its config
-/// on each; the interactive dashboard never reads them.
+/// One reload request (a coalesced SIGHUP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reload;
 
@@ -42,40 +23,26 @@ pub struct Reload;
 pub struct SignalListener {
     rx: Mutex<Receiver<Interrupt>>,
     reload_rx: Mutex<Receiver<Reload>>,
-    /// A retained clone of the reload sender so an in-process caller
-    /// ([`request_reload`](SignalListener::request_reload)) can feed the *same*
-    /// coalescing channel SIGHUP does — the seam a `reload` wire command routes
-    /// into (ADR-0060 §2). The forwarder thread keeps its own clone.
+    /// A retained reload sender, so a `reload` wire command feeds the same coalescing channel
+    /// SIGHUP does.
     reload_tx: SyncSender<Reload>,
 }
 
 impl SignalListener {
-    /// Install the shutdown (SIGINT/SIGTERM) and reload (SIGHUP) handlers and
-    /// start forwarding.
-    ///
-    /// The handler thread lives for the process's lifetime; while it is
-    /// installed, none of these signals take their default disposition, so a
-    /// second SIGINT/SIGTERM is observed (and escalated) by the supervisor
-    /// rather than killing the parent outright, and a SIGHUP reloads rather than
-    /// terminating.
+    /// Install the shutdown and reload handlers and start forwarding. While installed none of
+    /// these signals takes its default disposition, so a second SIGINT escalates through the
+    /// supervisor rather than killing the process.
     pub fn install() -> std::io::Result<Self> {
         Self::install_with_observer(Arc::new(|_| {}))
     }
 
-    /// [`install`](Self::install) that also names each delivered signal to `observer`
-    /// before forwarding it (ADR-0065), for a caller that logs which signal arrived. The
-    /// routing is otherwise identical: SIGINT/SIGTERM → one [`Interrupt::Signal`], SIGHUP → a
-    /// coalesced [`Reload`].
+    /// [`install`](Self::install), naming each delivered signal to `observer` first.
     pub fn install_with_observer(observer: SignalObserver) -> std::io::Result<Self> {
         let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
         let (tx, rx) = mpsc::channel();
-        // Reload is edge-coalescing: N SIGHUPs between two `next_reload` reads
-        // collapse to (at most) one pending reload. A bounded depth-1 channel
-        // with a dropping `try_send` gives exactly that, and caps memory when the
-        // reload channel is never read (the TUI ignores SIGHUP).
+        // A depth-one channel with a dropping `try_send` coalesces SIGHUPs and caps memory
+        // when nothing reads it.
         let (reload_tx, reload_rx): (SyncSender<Reload>, Receiver<Reload>) = mpsc::sync_channel(1);
-        // Keep a clone for in-process reload requests (the `reload` wire command);
-        // the forwarder thread moves the original.
         let request_tx = reload_tx.clone();
         thread::Builder::new()
             .name("afkd-signals".into())
@@ -84,16 +51,13 @@ impl SignalListener {
                     match signal {
                         SIGHUP => {
                             observer("SIGHUP");
-                            // Drop on a full (already-pending) channel — coalesce.
                             let _ = reload_tx.try_send(Reload);
                         }
-                        // SIGINT and SIGTERM both mean "shut down": one interrupt each,
-                        // named for the observer before forwarding (a bare `_` for any
-                        // other registered signal, though only these three are).
+                        // SIGINT and SIGTERM both mean "shut down".
                         sig => {
                             observer(if sig == SIGINT { "SIGINT" } else { "SIGTERM" });
                             if tx.send(Interrupt::Signal).is_err() {
-                                break; // interrupt receiver dropped: nothing left to notify.
+                                break; // the interrupt receiver is gone
                             }
                         }
                     }
@@ -106,19 +70,14 @@ impl SignalListener {
         })
     }
 
-    /// Request a config reload from within the process, feeding the *same*
-    /// coalescing channel a SIGHUP does (ADR-0060 §2): a `reload` wire command routes
-    /// here so a client-driven reload and a SIGHUP are indistinguishable downstream.
-    /// Best-effort and non-blocking — a `try_send` onto the depth-1 channel drops on a
-    /// full (already-pending) channel, coalescing exactly as the SIGHUP arm does.
+    /// Request a config reload from within the process, through the same coalescing channel
+    /// as SIGHUP, so the two are indistinguishable downstream.
     pub fn request_reload(&self) {
         let _ = self.reload_tx.try_send(Reload);
     }
 
-    /// Block until the next reload request (SIGHUP) arrives. Coalesced: a burst
-    /// of SIGHUPs delivered while no reader was waiting yields a single reload.
-    /// Returns even if the forwarding thread has gone (fail toward "no reload"),
-    /// so a caller looping on this never blocks forever after teardown.
+    /// Block until the next reload request. Returns even if the forwarder has gone, so a loop
+    /// on this never blocks forever after teardown.
     pub fn next_reload(&self) -> Reload {
         let reload_rx = self.reload_rx.lock().unwrap_or_else(|p| p.into_inner());
         reload_rx.recv().unwrap_or(Reload)
@@ -128,8 +87,7 @@ impl SignalListener {
 impl SignalSource for SignalListener {
     fn next_interrupt(&self) -> Interrupt {
         let rx = self.rx.lock().unwrap_or_else(|p| p.into_inner());
-        // The forwarding thread runs forever, so `recv` only errors if it has
-        // gone — fail safe toward shutdown rather than block forever.
+        // Fail toward shutdown rather than block forever if the forwarder is gone.
         rx.recv().unwrap_or(Interrupt::Signal)
     }
 }

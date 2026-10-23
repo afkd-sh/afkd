@@ -1,116 +1,10 @@
-//! The type checker (lang-v2 §5-§17): the §18.2 "Types", "Procs", "Calls" and
-//! "Scopes" checks, and, against the [`schema`](crate::schema)s, the "Settings",
-//! "Services", "Agents" and "Daemon and plugins" checks and the §18.3 warnings.
-//!
-//! [`check`] runs after [`resolve`](crate::resolve()) over the same program. It walks
-//! every declaration in the resolver's order, giving each expression a [`Type`], and
-//! reports what does not fit: operands, arguments, returns, conditions, interpolations,
-//! `??`, field access and indexing, the shape of a call, and the statement rules of
-//! procs, `parallel` and `with`. Constants and proc signatures are typed lazily and
-//! memoized, so a name used before its declaration is typed once, in its own scope.
-//!
-//! Decisions the spec leaves to the checker:
-//! - **No cascades.** Wherever the resolver or the constant evaluator reports (an
-//!   undefined name, a package or plugin used as a value, a missing member, what a
-//!   constant cannot hold at load), the checker gives [`Type::Unknown`] and adds
-//!   nothing, and `Unknown` fits everything.
-//! - **One mistake, one error.** A constant, local or parameter whose value has the
-//!   wrong type is reported at its first use only, per expected type, with a note at its
-//!   declaration. A misspelt field, setting or named argument does not also report the
-//!   one it is nearest to as missing.
-//! - **Settings are checked against their schema** (`check/settings.rs` picks it, per
-//!   definition and kind): a value is typed against its key's type, and an empty `[ ]`
-//!   or `{ }` takes that type. A key the schema does not know, or a body whose kind is
-//!   not known, is typed for its own consistency only.
-//! - **Plugin members bind against the manifest.** An action the plugin's schema
-//!   declares is bound like a std call and returns its plugin's `<leaf>.Error?`; its enum
-//!   parameter is an enum of its words, written `.word` (§5.2). A bare word there is
-//!   reported with its `.word` spelling, and one for any other parameter as an unknown
-//!   name.
-//!   A withable binds the same way and returns a `core.Scope`, so it stands only directly
-//!   after `with`, as a std withable does, and a plugin agent's reply has typed core fields
-//!   only. A member or handle type the schema does not declare is an error; a
-//!   plugin with no schema stays open, its import reported. A plugin exposes no values, so
-//!   a member read as one is an error, with or without a schema.
-//! - **An agent's type is its kind's** (§9.3): an agent definition, and every local,
-//!   parameter or item that holds it, is its kind's `<kind>.Agent`, and a send to it is
-//!   its kind's reply, so agents of two kinds share no type.
-//! - **A typed local** (§7.2), `name: T = value`, is checked as a parameter's default
-//!   is: its value must fit `T`, and the local has type `T`.
-//! - **Arguments bind by kind** (§6.6, §8.1): a parameter without `~` only
-//!   positionally, defaulted or not, and one with `~` only by name.
-//! - **Enums (§5.2).** `.member` takes its enum from what the context expects: a
-//!   parameter, a return, the local or field assigned, the other side of a comparison or
-//!   `in`, the item type of a list. With no enum expected it is an error naming the
-//!   enums that have the member. `Name.member` is typed anywhere. An enum value is a map
-//!   key, as a string is; it is never a string.
-//! - **Parentheses are transparent** to the expression-statement rule, the left side of
-//!   `??` and the operand of `with`.
-//! - **The running service** (§14.3) is `self`, and in a slot of a service, that
-//!   service's own name. `self` is lexical (§12.6): anywhere but a service's own slots
-//!   the resolver reports it, and it is `Unknown` here.
-//! - **Slot parameters (§12.6)** are the slot's whole signature: the base service's
-//!   `on_start()` and `on_stop()` are passed nothing, and the trigger kind gives its run
-//!   slots theirs. A slot writes every parameter the kind passes, in order, each with the
-//!   kind's type; a run written into a hook run before the run, which takes none, is its
-//!   own error. A slot written without parentheses declares none of them, and its
-//!   unknown names are `Unknown`, since the resolver leaves them to the parentheses error.
-//! - **A proc taking a `core.Run`** cannot be called in `on_start`, `on_stop` or a hook
-//!   run before the run, such as `on_claim`, which are part of no run. That is judged
-//!   where the call is written: a proc can hold a run only when it was given one.
-//! - **Qualified types** are a std package's types, `core.Run`, `core.Outcome`,
-//!   `core.Process_Result`, `webhook.Request`, `claude.Agent` and `claude.Reply`, under
-//!   the name the file imports the package as ([`collection`](crate::collection)); a
-//!   package's error type (`fs.Error`, `git.Error`, `daemon.Error`, `strconv.Error`,
-//!   `json.Error`, and `<leaf>.Error` for every imported provider plugin); each worker kind's agent and reply type of a
-//!   provider plugin, `<leaf>.Agent` and `<leaf>.Reply` for its main kind and
-//!   `<leaf>.Fast_Agent` and `<leaf>.Fast_Reply` for a kind `fast` (§9.3), whose reply's
-//!   fields are the four every reply has and the ones its manifest's `[[kind.reply]]`
-//!   declares, each of its declared type; and a provider
-//!   plugin's handle types, `kanban.Card`, whose fields are `id` and
-//!   `key`, strings, and the ones its manifest declares. A handle type the manifest does
-//!   not declare is reported, and open.
-//! - **Structs (§5.8)** are nominal: a literal sets every field of its type once, each to
-//!   a value of the field's type, and a missing field has no default. A struct compares
-//!   with `==` when every field type does, recursively. Its fields are assignable where a
-//!   map's keys are, on a local or parameter; a constant's are the resolver's to refuse.
-//!   Only a struct is built from a literal: a handle or a `core` value is not.
-//! - **Schemas (§5.11)** are nominal too. An instance's body is checked against its
-//!   schema's fields as a definition's is against its kind: a value field takes a value
-//!   of its type, a user enum's member as the bare word, and a slot is code walked as a
-//!   proc's body is, with the schema's signature. A written slot is a node of the call
-//!   graph (§8.2); a call through a value of the schema's type reaches every instance's
-//!   slot of the name, so the recursion check and the agents a service reaches count
-//!   every slot such a call could run. An instance's fields are never assigned.
-//! - **Load-time ints** (`daemon.set_capacity`, `parallel(max=N)`) are judged when written
-//!   as a literal, a negated literal or an int constant.
-//! - **Optionals (§5.7).** `nil` takes its type from what is expected, never from the
-//!   items around it, and gives a local none (`x := nil` is an error). A `T?` local or
-//!   parameter is narrowed to its `T` by `x != nil` and `x == nil` in a condition, through
-//!   `&&`, `||`, `!` and parentheses: in the branch the condition holds for, on the right
-//!   of `&&` and `||`, and after an `if` with no `else` whose block returns or fails. An
-//!   `=` to the local ends its narrowing from there on, and a `for` that assigns it
-//!   anywhere ends it before the loop, since a loop is the only way back; `+=` keeps it.
-//!   A narrowing lasts to the end of the block it was made in. A field path never
-//!   narrows.
-//! - **A map key read is a `V?`**, except along a literal key path off a constant
-//!   ([`Expr::literal_path_root`]), whose keys the IR builder reads at load.
-//!   `env.get(name)` is a `string?` (§14.6). `env.NAME` is an error whose hint writes
-//!   `env.get("NAME")`, typed so nothing else is reported of it.
-//! - **`sh` duplicating a std function** (§14.1) is judged on a string literal whose
-//!   text holds no shell feature, by its first words: `git fetch`, `git merge-base
-//!   --is-ancestor`, `mkdir`, `rmdir`, and `rm` (with `-r`, `fs.remove_dir`). A `$`
-//!   command is not judged.
-//! - **`fail(…)` is `never`** (§7.10): it fits whatever is expected and takes the other
-//!   side's type where it meets one, so `m[k] ?? fail()` is a plain `T`. Where nothing
-//!   expects a type, as an operand of arithmetic, it is the other operand's, and read
-//!   through (a field, an index, a call, a send, a `for`) it is `Unknown`: that never
-//!   runs. Bound by `:=`, a destructuring or `_ =` it has no value to bind, an error
-//!   whose hint writes it on its own line.
-//! - **Code that never runs** (§18.3): the first statement of a block after one that ends
-//!   every path (`return`, `break`, a `fail(…)` statement, or an `if`/`else`, `with` or
-//!   block whose every path ends, by the §7.6 rule) is a warning, once per block, its note
-//!   at what ended the path.
+//! The type checker (lang-v2 §5-§17): the §18.2 "Types", "Procs", "Calls" and "Scopes"
+//! checks, and, against the [`schema`](crate::schema)s, the settings, services, agents,
+//! daemon and plugin checks and the §18.3 warnings. It runs after
+//! [`resolve`](crate::resolve()) and gives each expression a [`Type`]. Where the resolver
+//! or the constant evaluator already reported, it gives [`Type::Unknown`], which fits
+//! everything, so one mistake is one error; the decisions the spec leaves to the checker
+//! are pinned by its tests.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -199,8 +93,6 @@ pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOpti
 mod settings;
 
 pub(crate) use settings::{find_kind, FoundKind};
-
-// --- The checker's state -------------------------------------------------------------
 
 /// A declaration, by address: every declaration of the program lives as long as it.
 type DeclKey = *const ast::Decl;
@@ -667,8 +559,6 @@ impl<'a> Checker<'a> {
         checker
     }
 
-    // --- Diagnostics ------------------------------------------------------------------
-
     fn push(&mut self, file: FileId, diagnostic: Diagnostic) {
         self.diags.push(FileDiagnostic { file, diagnostic });
     }
@@ -845,8 +735,6 @@ impl<'a> Checker<'a> {
     fn lookup(&self, file: FileId, name: &str, span: Span) -> Option<Target<'a>> {
         self.resolved.lookup(self.program, file, name, span)
     }
-
-    // --- The walk ---------------------------------------------------------------------
 
     fn walk_all(&mut self) {
         let program = self.program;
@@ -1074,8 +962,6 @@ impl<'a> Checker<'a> {
             _ => None,
         }
     }
-
-    // --- Constants and definitions ----------------------------------------------------
 
     /// A scope at `decl`'s site: its file.
     fn site_scope(&self, decl: &'a ast::Decl, site: Site) -> Scope<'a> {
@@ -1401,8 +1287,6 @@ impl<'a> Checker<'a> {
         };
         types
     }
-
-    // --- Procs (§8) -------------------------------------------------------------------
 
     fn proc(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl, proc: &'a Proc) {
         let (mut defaulted, mut named) = (false, false);
@@ -1874,8 +1758,6 @@ impl<'a> Checker<'a> {
             (None, None) => identity(site.pkg, name),
         }
     }
-
-    // --- Statements (§7) --------------------------------------------------------------
 
     fn block(&mut self, sc: &mut Scope<'a>, block: &'a Block) {
         sc.frames.push(Vec::new());
@@ -2554,8 +2436,6 @@ impl<'a> Checker<'a> {
             Diagnostic::error(cond.span, format!("a condition is a bool, found {ty}")).hint(hint),
         );
     }
-
-    // --- Expressions (§6) -------------------------------------------------------------
 
     /// `expr`'s type, given the type the context expects, if any: an empty literal and a
     /// `.member` take it. A mismatch with it is the caller's to report, through
@@ -3792,8 +3672,6 @@ impl<'a> Checker<'a> {
             .is_some_and(|(_, name)| sc.local(name).is_none() && name != "_")
     }
 
-    // --- Fields and indexing (§6.5) ---------------------------------------------------
-
     /// `expr`, a field or index node, typed by `f`. The outermost node of a path (its
     /// run of fields, indexes and parentheses) reports the map keys read along it with
     /// a dot in code once, over the whole path, with a hint that writes them in
@@ -4305,8 +4183,6 @@ impl<'a> Checker<'a> {
             self.mismatch(sc, key, &Type::String, &ty, Why::Plain);
         }
     }
-
-    // --- Calls (§6.6, §8.2, §14) and sends (§9.3) -------------------------------------
 
     /// A call's return types: empty when it returns nothing.
     fn call(
@@ -5554,8 +5430,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    // --- The result -------------------------------------------------------------------
-
     fn finish(mut self) -> Checked {
         settle(&mut self.diags);
         Checked {
@@ -5564,8 +5438,6 @@ impl<'a> Checker<'a> {
         }
     }
 }
-
-// --- Helpers --------------------------------------------------------------------------
 
 /// One field of a schema (§5.11), as its instances fill it in.
 struct SchemaFieldOf<'a> {

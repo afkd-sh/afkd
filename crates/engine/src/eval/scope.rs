@@ -186,23 +186,16 @@ impl Interpreter<'_> {
         body: impl FnOnce(&RunContext) -> Flow,
     ) -> Flow {
         ctx.report.step_entered("in_worktree");
-        // ADR-0015 §3: cut a copy from `rev`, run the body with the working dir
-        // switched to it, then tear it down. ADR-0015 Slice 2: the copy also carries
-        // its **backing store** (the dirs the copy commits into, which live outside the
-        // working tree); under confinement those must be reachable or the body's work
-        // is discarded at teardown. Stamp the store onto the body's context so every
-        // spawn it makes grants the store read-write (with the adapter's read-only
-        // carve-outs) — structural, like the working dir.
-        // `[wt]` enter before the copy is cut; the real worktree git
-        // commands (add/remove/branch -D) narrate from the adapter, landing
-        // between enter and leave on the same ring.
+        // Run the body with the working dir switched to a copy cut from `rev`, then tear it
+        // down. The copy's backing store lives outside the working tree, so it is stamped
+        // on the body's context for a confined spawn to reach; otherwise its work is
+        // discarded at teardown.
         self.narrate(ctx, "wt", &format!("enter in_worktree {rev}"));
         let worktree = match self.worktrees.create(rev, &ctx.run_token) {
             Ok(worktree) => worktree,
             Err(err) => return Flow::of(Signal::Fault(err.to_string())),
         };
-        // Body runs with the working dir switched to the copy and the copy's
-        // backing store reachable; the scratch dir still points outside it.
+        // The scratch dir still points outside the copy.
         let inner = RunContext {
             working_dir: worktree.path().to_path_buf(),
             ..ctx.with_backing_store(worktree.backing_store().clone())
@@ -223,19 +216,12 @@ impl Interpreter<'_> {
         body: impl FnOnce(&RunContext) -> Flow,
     ) -> Flow {
         ctx.report.step_entered(&format!("in_sandbox {name}"));
-        // ADR-0015 §2: resolve NAME to its opaque policy attachment and push it onto
-        // the run's confinement stack for the body's dynamic extent. Composition is
-        // lexical nesting → meet (ADR-0011 §2): a nested scope pushes another
-        // attachment, so a spawn inside sees the meet of every enclosing
-        // scope. The push is key-blind — the engine reads no intent key; the
-        // meet runs at the chokepoint (`afkd-sandbox`, ADR-0011 §6).
-        //
-        // The name is resolved by `validate` at load time, so a miss here is
-        // a wiring bug; fault loudly rather than silently run unconfined.
+        // Push the resolved policy for the body's extent, so a spawn inside sees the meet
+        // of every enclosing scope. `validate` resolved the name at load, so a miss is a
+        // wiring bug: fault rather than silently run unconfined.
         let Some((_, policy)) = self.sandboxes.iter().find(|(n, _)| n == name) else {
             return Flow::of(Signal::Fault(format!("unknown sandbox '{name}'")));
         };
-        // `[sbox]` enter/leave around the body's dynamic extent.
         self.narrate(ctx, "sbox", &format!("enter {name}"));
         let inner = ctx.with_pushed_sandbox(policy.clone());
         let flow = body(&inner);

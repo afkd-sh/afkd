@@ -19,32 +19,20 @@ use afkd_engine::trace::OutSize;
 use crate::prefix::{drain_capturing, emit_line, source_prefix, LinePrefix};
 use crate::subprocess::{self, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-/// How long a timed-out `sh(...)` call's group has between SIGTERM and SIGKILL
-/// (lang-v2 §14.1).
+/// How long a timed-out `sh(...)` call's group has between SIGTERM and SIGKILL.
 const SH_KILL_GRACE: Duration = Duration::from_secs(10);
 
-/// Runs workflow shell commands through `/bin/sh`, each in its own process
-/// group registered with the shared [`ChildProcessGroups`].
+/// Runs shell commands through `/bin/sh`, each in its own process group registered with
+/// the shared [`ChildProcessGroups`].
 pub struct ShellCommandRunner {
     process_groups: Arc<ChildProcessGroups>,
-    /// The `[service-name]` label stamped on every line this service's commands
-    /// emit, so console output identifies itself. Built once by the wiring from
-    /// the service name and held here as plain data; the streaming drain prepends
-    /// it to each stdout/stderr line.
+    /// The `[service-name]` label the streaming drain stamps on every output line.
     prefix: LinePrefix,
-    /// Where each prefixed output line goes (ADR-0027 log-capture seam). The default
-    /// [`StdioSink`](afkd_engine::log::StdioSink) writes to the real
-    /// `stdout`/`stderr`, as printable cells (headless `afkd`); the interactive
-    /// wiring installs a capturing sink so no line reaches the alternate-screen
-    /// terminal. Shared (`Arc`) across this service's concurrent stdout/stderr drains.
+    /// Where each prefixed output line goes: the console by default, a capturing sink for an
+    /// interactive front-end. Shared across the stdout and stderr drains.
     sink: Arc<dyn LogSink>,
-    /// Where the child's **verbatim** stdout/stderr goes, when it should diverge from
-    /// the narration `sink` (ADR-0059 firehose split). `None` — the default — means the
-    /// child drains follow `sink`, so a runner given `with_sink(X)` alone still routes
-    /// child output to `X`, byte-for-byte as before. Set only by the daemon wiring (via
-    /// [`with_output_sink`](Self::with_output_sink)) to a file-only sink, diverting the
-    /// child firehose to `run.log` while afkd's own narration keeps reaching stdout/the
-    /// journal on `sink`.
+    /// Where the child's verbatim output goes when it should diverge from the narration
+    /// `sink`; `None` follows `sink`. The daemon sends the child firehose to `run.log` only.
     output_sink: Option<Arc<dyn LogSink>>,
     /// The grace a timed-out `sh(...)` call's group gets between SIGTERM and SIGKILL:
     /// [`SH_KILL_GRACE`], shortened only by tests.
@@ -52,11 +40,8 @@ pub struct ShellCommandRunner {
 }
 
 impl ShellCommandRunner {
-    /// A command runner sharing `process_groups` with the rest of the system, whose
-    /// output is line-prefixed with `prefix` (the owning service's `[name]` label) and
-    /// written to the default [`StdioSink`](afkd_engine::log::StdioSink) — the console
-    /// path. The interactive wiring swaps the destination via
-    /// [`with_sink`](ShellCommandRunner::with_sink).
+    /// A command runner sharing `process_groups`, its output prefixed with `prefix` and
+    /// written to the console until [`with_sink`](ShellCommandRunner::with_sink).
     pub fn new(process_groups: Arc<ChildProcessGroups>, prefix: LinePrefix) -> Self {
         Self {
             process_groups,
@@ -67,39 +52,24 @@ impl ShellCommandRunner {
         }
     }
 
-    /// Route this runner's prefixed output through `sink` instead of the default
-    /// console [`StdioSink`](afkd_engine::log::StdioSink) (ADR-0027): the
-    /// interactive front-end installs a capturing sink so a child's stdout/stderr is
-    /// retained for the log view and **never** corrupts the alternate screen.
+    /// Route this runner's prefixed output through `sink`, so an interactive front-end keeps
+    /// it off its alternate screen.
     pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.sink = sink;
         self
     }
 
-    /// Divert the child's **verbatim** stdout/stderr drains to `sink`, leaving the
-    /// runner's own `[RUN]`/`[OK]` narration on `sink` (the record path). Used by the
-    /// daemon wiring to send the agent firehose to a file-only sink (`run.log`) while
-    /// narration keeps reaching the journal (ADR-0059). The consuming form, mirroring
-    /// [`with_sink`](Self::with_sink); until it is called `output_sink` stays `None` and
-    /// the child drains follow `self.sink` unchanged.
+    /// Divert the child's verbatim output to `sink`, leaving the runner's narration on its
+    /// own sink.
     pub fn with_output_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.output_sink = Some(sink);
         self
     }
 
-    /// Narrate one bounded, **tagged** line into this service's per-service log (the
-    /// service-log overhaul): `tag_label` rendered as the aligned tag (via
-    /// [`afkd_engine::narrate::tag`]) followed by `text`, framed with the **same**
-    /// `[name]` prefix and routed through the **same** `LogSink` the child's
-    /// stdout/stderr stream through, so the narration lands in the same scrollback
-    /// ring as the command's output. Emitted on `Stderr` — the convention shared with
-    /// the supervisor's fault path and `log_diagnostic` — so narration stays distinct
-    /// from the command's own stdout. Always-on (no flag): a step narrates exactly two
-    /// bounded lines (not per output line), so it cannot flood the ring the way chatty
-    /// child output could; and `write_line` is the same best-effort, drop-on-full seam
-    /// the child stream uses, so narration never back-pressures. The tag rendering
-    /// comes from the shared `engine::narrate` module so the `run_cmd` lines are
-    /// byte-identical in format to the interpreter's and the worktree adapter's.
+    /// Narrate one tagged line into this service's log, through the same prefix and sink as
+    /// the child's output, on `Stderr` so it stays distinct from the command's stdout. Two
+    /// bounded lines per step cannot flood the ring, and the tag format is shared with the
+    /// interpreter's and the worktree adapter's.
     fn narrate(&self, tag_label: &str, text: &str) {
         let line = format!("{} {text}\n", afkd_engine::narrate::tag(tag_label));
         emit_line(
@@ -111,19 +81,16 @@ impl ShellCommandRunner {
     }
 }
 
-/// How a `run_cmd` or `sh` ended, carried from the single exit site to the result
-/// narration: a coded exit (success or not), termination by a real signal, a timeout,
-/// or a host failure where no process ever ran to completion.
+/// How a command ended, carried from the single exit site to the result narration.
 enum Exit {
-    /// Process exited with this status code (`0` = clean).
+    /// The process exited with this status code.
     Coded(i32),
-    /// Process was terminated by this signal number (no exit code).
+    /// The process was terminated by this signal number.
     Signalled(i32),
     /// The call's timeout passed, and its group was stopped.
     TimedOut(Duration),
-    /// The OS, not the command, failed: the shell could not be launched or the
-    /// child could not be reaped. Carries the underlying `io::Error`'s text so
-    /// the narration names the real fault instead of fabricating an exit code.
+    /// The host, not the command, failed: the shell could not be launched or reaped. Carries
+    /// the OS error's text, so the narration names the real fault rather than an exit code.
     HostFailure { stage: HostStage, err: String },
 }
 
@@ -146,10 +113,8 @@ impl HostStage {
 /// The longest host-error text a result line carries, in chars.
 const HOST_ERROR_MAX: usize = 200;
 
-/// An `io::Error`'s message, made safe to interpolate into a narration line: its
-/// text is untrusted for shape (a `ConfinementError` can be long or multi-line)
-/// while `narrate` promises exactly one bounded line per event, so newlines
-/// collapse to spaces and the result is truncated to `HOST_ERROR_MAX` chars.
+/// An `io::Error`'s message made one bounded narration line: newlines collapse to spaces
+/// and it is cut at `HOST_ERROR_MAX` chars, since a confinement error can be long.
 fn host_error_text(err: &std::io::Error) -> String {
     let flat: String = err
         .to_string()
@@ -162,12 +127,9 @@ fn host_error_text(err: &std::io::Error) -> String {
     }
 }
 
-/// The `(tag, text)` a finished `run_cmd` or `sh` (its `verb`) narrates, given how
-/// it ended: a coded exit reads `[OK]`/`[ERR]` (OK only for `0`) with `(exit N,
-/// <dur>)`; a signalled one reads `[SIG]` with `(killed by <signal>)` and no code, and
-/// a timed-out one `[SIG]` with `(timed out after <limit>)`; a host failure reads
-/// `[ERR]` with the OS error in place of any code, so `exit 127` can never appear on a
-/// line where nothing exited.
+/// The `(tag, text)` a finished command (its `verb`) narrates: `[OK]`/`[ERR]` with
+/// `(exit N, <dur>)`, `[SIG]` for a signal or a timeout, and `[ERR]` with the OS error
+/// for a host failure, so `exit 127` never appears where nothing exited.
 fn result_narration(verb: &str, cmd: &str, exit: &Exit, dur: Duration) -> (&'static str, String) {
     match exit {
         Exit::Coded(code) => (
@@ -202,11 +164,7 @@ fn result_narration(verb: &str, cmd: &str, exit: &Exit, dur: Duration) -> (&'sta
     }
 }
 
-/// The source token a `run_cmd` line is tagged with: the command's first
-/// whitespace-delimited word (`"rm -rf … && mkdir …"` → `"rm"`). `split_whitespace`
-/// skips any leading whitespace, so a leading-space command never yields an empty
-/// token; a wholly blank command yields `""`. Pure and tested — the `run_cmd` half
-/// of the source-tag derivation.
+/// The source tag of a command's output lines: its first word, or `""` for a blank one.
 fn first_word(cmd: &str) -> &str {
     cmd.split_whitespace().next().unwrap_or("")
 }
@@ -221,18 +179,11 @@ struct Awaited {
     stderr: Vec<u8>,
 }
 
-/// `/bin/sh`'s arguments for `script` given the positional arguments `items`, run in
-/// `cwd` when one is given (lang-v2 §14.1).
-///
-/// The items follow the script as separate arguments, never joined into it: `sh`'s
-/// list form runs the script `"$@"` over them, so each is one argument, byte for byte,
-/// and nothing in it is shell syntax. `$0` is `/bin/sh`, as a plain `sh -c` names it.
-///
-/// The directory is changed into **inside** the shell rather than made the spawn's
-/// working dir, which a confiner binds read-write: a per-call `cwd` must never widen
-/// a sandbox. It travels as `$1`, so it needs no quoting and need not be UTF-8, and a
-/// `shift` leaves the items as the positional arguments. A dir the shell cannot enter
-/// (it is missing, or not bound in the sandbox) fails the call loudly.
+/// `/bin/sh`'s arguments for `script` over the positional `items`, run in `cwd` when one
+/// is given. The items are separate arguments, never joined, so nothing in one is shell
+/// syntax. The shell changes into `cwd` itself rather than making it the spawn's working
+/// dir, which a confiner would bind read-write: a per-call `cwd` must never widen a
+/// sandbox. A dir the shell cannot enter fails the call loudly.
 fn shell_args(script: &str, items: &[String], cwd: Option<&Path>) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-c".into()];
     match cwd {
@@ -248,17 +199,10 @@ fn shell_args(script: &str, items: &[String], cwd: Option<&Path>) -> Vec<OsStrin
 }
 
 impl ShellCommandRunner {
-    /// The `/bin/sh` spawn every path shares, over `args`: the run's working dir, and
-    /// inside a worktree body the copy's backing store granted read-write with the
-    /// adapter's read-only carve-outs (ADR-0015 §5/§6), mirroring the worker path's grant
-    /// (`eval/agent.rs`). Outside a worktree body the store is empty and only
-    /// `working_dir` is bound. The run's scratch dir is deliberately absent (ADR-0011
-    /// §4.3): it lives under the central `runs_dir`, so a sandbox that wants its
-    /// `run.log`/scratch writable must name it `read_write "@{run:scratch_dir}"`. The
-    /// chokepoint forces every granted dir read-write
-    /// (`afkd_sandbox::force_structural_dirs`) and builds the `Command` from this spec
-    /// (mechanism (b)) so a confinement launcher can prefix it without losing the
-    /// working dir / extra env configured here.
+    /// The `/bin/sh` spawn every path shares: the run's working dir, and inside a worktree
+    /// body the copy's backing store and carve-outs, as the worker's grant has. The scratch
+    /// dir is deliberately not granted; a sandbox that wants it names
+    /// `@{run:scratch_dir}`.
     fn shell_spec(args: Vec<OsString>, ctx: &RunContext, stdio: SpawnStdio) -> SpawnSpec {
         SpawnSpec::new("/bin/sh")
             .args(args)
@@ -266,25 +210,16 @@ impl ShellCommandRunner {
             .granted_dirs(ctx.backing_store.read_write.to_vec())
             .read_only_carveouts(ctx.backing_store.read_only.clone())
             .envs(ctx.extra_env.clone())
-            // The sandbox composer late-binds a `@{run:scratch_dir}` policy path against
-            // the run context (ADR-0011 §4.3), built from the `RunContext` itself — so no
-            // `env { AFKD_SCRATCH_DIR "…" }` binding can move the boundary.
+            // Built from the `RunContext`, so no `env` binding can move the sandbox boundary.
             .sandbox_context(ctx.run_context_map())
             .stdio(stdio)
     }
 
-    /// Run `/bin/sh` over `args` in its own tracked group and drain it to the end: the
-    /// one foreground path `run_cmd` and `sh(...)` share. `cmd` is what the user wrote,
-    /// narrated under `verb` and whose first word tags each streamed line.
-    ///
-    /// Stdout/stderr are piped and streamed line-by-line into this runner's `LogSink`,
-    /// stamped with this service's `[name]` label so concurrent services' output is
-    /// attributable; stdin stays inherited. The step's `[RUN]` start is narrated once,
-    /// before the spawn — so it lands even when the spawn itself fails — and its truthful
-    /// result once, at the single exit; the span between is measured with `Instant`
-    /// (the adapter has no `Clock`). With `capture` the drains keep the child's bytes
-    /// too; with a `timeout` a watchdog stops the group once it passes (SIGTERM, then
-    /// SIGKILL after [`Self::kill_grace`]).
+    /// Run `/bin/sh` over `args` in its own tracked group and drain it: the foreground path a
+    /// `$` line and `sh(...)` share. Output streams line by line into the sink under the
+    /// service label and the command's first word. `[RUN]` is narrated before the spawn, so it
+    /// lands even when the spawn fails, and the result once at the single exit. With `capture`
+    /// the drains also keep the bytes; with a `timeout` a watchdog stops the group.
     fn spawn_and_drain(
         &self,
         verb: &str,
@@ -297,9 +232,7 @@ impl ShellCommandRunner {
         let spec = Self::shell_spec(args, ctx, SpawnStdio::PipedStreaming);
         self.narrate("RUN", &format!("{verb}: {cmd}"));
         let started = std::time::Instant::now();
-        // Every ending — spawn failure, signal, timeout, coded exit — narrates once,
-        // here; the rendering lives in `result_narration` so every ending's wording is
-        // assertable without forcing the ending.
+        // Every ending narrates once, here.
         let finish = |exit: Exit, lines: u64, stdout: Vec<u8>, stderr: Vec<u8>| {
             let elapsed = started.elapsed();
             let (tag, text) = result_narration(verb, cmd, &exit, elapsed);
@@ -312,18 +245,15 @@ impl ShellCommandRunner {
                 stderr,
             }
         };
-        // Carry the run's confinement stack to the chokepoint, where the adapter
-        // composes it and applies the launch plan before spawn (ADR-0011 §7).
+        // The chokepoint composes the run's confinement stack and applies its plan.
         let (mut child, pgid) =
             match self
                 .process_groups
                 .spawn_in_group(ctx.run_token.as_str(), &spec, &ctx.sandbox)
             {
                 Ok(spawned) => spawned,
-                // The shell itself could not be launched: treat as a failed command
-                // rather than success, carrying the underlying `io::Error` so the
-                // operator can tell a host failure from a real `exit 127` (a missing
-                // *inner* command exits sh with 127, a different path).
+                // Carry the OS error, so a host failure is told from a real `exit 127` of a
+                // missing inner command.
                 Err(e) => {
                     let exit = Exit::HostFailure {
                         stage: HostStage::Spawn,
@@ -332,35 +262,21 @@ impl ShellCommandRunner {
                     return finish(exit, 0, Vec::new(), Vec::new());
                 }
             };
-        // Drain stdout and stderr on their own threads — concurrently, the worker's
-        // proven dual-pipe pattern: a child can emit more than a pipe buffer holds, and
-        // one that blocks writing to an unread pipe would never let the other reach
-        // EOF, wedging `wait` behind it. Each thread streams its pipe through
-        // `drain_capturing` (per-line, so output appears incrementally) into the
-        // runner's `LogSink` (ADR-0027): the default `StdioSink` writes each line to
-        // the real stdout/stderr with a single `write_all`, rendered as printable
-        // cells; the interactive sink captures it off the terminal instead.
+        // Drain both pipes concurrently: a child that blocks writing to an unread pipe would
+        // never let the other reach EOF, wedging `wait`.
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        // Tag each streamed line with the command's first word as its source, in the
-        // narration column (`[svc] [rm] …` / `[svc] [rm:err] …`), so a child's output
-        // names which command produced it.
+        // Each streamed line names the command that produced it: `[svc] [rm] …`.
         let source = first_word(cmd);
         let out_prefix = source_prefix(self.prefix.as_bytes(), source, LogStream::Stdout);
         let err_prefix = source_prefix(self.prefix.as_bytes(), source, LogStream::Stderr);
-        // Child output follows `output_sink` when the daemon wiring has diverted it
-        // (ADR-0059 firehose split), else the narration `sink` — so a runner given
-        // `with_sink(X)` alone still drains the child to `X`, unchanged.
+        // The daemon may have diverted child output away from the narration sink.
         let child_sink = self.output_sink.as_ref().unwrap_or(&self.sink);
         let out_sink = Arc::clone(child_sink);
         let err_sink = Arc::clone(child_sink);
-        // This step's own trace node (ADR-0068): the interpreter opened the `Cmd` node
-        // and ran us under `with_node`, so `ctx.trace_node` IS that node. A `Copy`
-        // `Option<u64>` moved into each drain, so every streamed line is tagged with
-        // the leaf that produced it (`None` outside a run).
+        // `ctx.trace_node` is this step's `Cmd` node, so every line is tagged with it.
         let node = ctx.trace_node;
-        // Each drain returns its line count and captured bytes; a read error on the
-        // child pipe ends the drain best-effort, keeping what was already read.
+        // A read error ends a drain best-effort, keeping what was already read.
         let out_drain = std::thread::spawn(move || match stdout {
             Some(out) => drain_capturing(
                 BufReader::new(out),
@@ -382,9 +298,8 @@ impl ShellCommandRunner {
             None => (0, Vec::new()),
         });
 
-        // The watchdog waits out `timeout` unless the call ends first — the drains'
-        // end included, so a grandchild holding a pipe open is bounded too — and on
-        // expiry stops this call's own group, never a sibling of the same run.
+        // The watchdog also waits on the drains, so a grandchild holding a pipe open is
+        // bounded too; it stops only this call's own group.
         let (done, ended) = mpsc::channel::<()>();
         let timed_out = Arc::new(AtomicBool::new(false));
         let watchdog = timeout.map(|limit| {
@@ -399,10 +314,8 @@ impl ShellCommandRunner {
         });
 
         let status = child.wait();
-        // Join the drains before deregistering so every prefixed line is flushed
-        // before this run is considered done. Their two counts sum into the node's
-        // output size; a joined-thread panic contributes nothing (matching the prior
-        // silent `let _ = join()`).
+        // Join the drains first, so every line is flushed before the run is done; a
+        // panicked drain contributes nothing.
         let (out_lines, stdout) = out_drain.join().unwrap_or_default();
         let (err_lines, stderr) = err_drain.join().unwrap_or_default();
         drop(done);
@@ -413,9 +326,7 @@ impl ShellCommandRunner {
 
         let exit = match (timeout, status) {
             (Some(limit), _) if timed_out.load(Ordering::SeqCst) => Exit::TimedOut(limit),
-            // A signalled exit carries the **real** signal number from the wait status
-            // (`ExitStatusExt::signal`), so the narration names the actual signal
-            // rather than fabricating one.
+            // The real signal number, so the narration never invents one.
             (_, Ok(status)) => match status.code() {
                 Some(code) => Exit::Coded(code),
                 None => {
@@ -423,11 +334,8 @@ impl ShellCommandRunner {
                     Exit::Signalled(status.signal().unwrap_or(0))
                 }
             },
-            // Waiting on the child failed: treat as a failed command rather than
-            // success, and carry the OS error into the narration.
-            // coverage: host-failure arm — the OS could not reap the child; not
-            // forceable portably, so its wording is covered against
-            // `result_narration` directly.
+            // coverage: the OS could not reap the child, which cannot be forced portably, so
+            // its wording is covered against `result_narration` directly.
             (_, Err(e)) => Exit::HostFailure {
                 stage: HostStage::Reap,
                 err: host_error_text(&e),
@@ -436,9 +344,8 @@ impl ShellCommandRunner {
         finish(exit, out_lines + err_lines, stdout, stderr)
     }
 
-    /// Launch a detached background child through the same tracked spawn chokepoint
-    /// and return without waiting (ADR-0040): the `sh(…, detached=true)` path. Narrates
-    /// the one `[BG]`/`[ERR]` line with `verb`; `Err` carries the host's text.
+    /// Launch a detached background child through the same tracked chokepoint and return
+    /// without waiting, the `sh(…, detached=true)` path; `Err` carries the host's text.
     fn launch(
         &self,
         verb: &str,
@@ -446,26 +353,18 @@ impl ShellCommandRunner {
         args: Vec<OsString>,
         ctx: &RunContext,
     ) -> Result<(), String> {
-        // Built exactly like the awaited spec — same shell, cwd, granted dirs,
-        // read-only carve-outs, and env — but with inherited stdio: nobody drains a
-        // detached child's pipes, so `Inherit` avoids both a pipe-buffer deadlock
-        // and EPIPE-killing a well-behaved server, and matches the "background job
-        // shares the terminal" model (no forever-lived drain threads).
+        // Inherited stdio: nobody drains a detached child's pipes, so a pipe would deadlock
+        // it or kill a well-behaved server with EPIPE.
         let spec = Self::shell_spec(args, ctx, SpawnStdio::Inherit);
-        // The identical chokepoint an awaited spawn uses (`setpgid` + `(run token,
-        // pgid)` registration): the child is tracked so `kill_all` can reap it on a
-        // forced shutdown. Unlike it we do **not** wait, drain, or deregister — the
-        // `Child` handle is dropped while still registered and un-reaped (OQ5), and
-        // there is no `[RUN]`/completion/reap line on either path.
+        // Registered so `kill_all` can reap it on a forced shutdown, but never waited on,
+        // drained or deregistered.
         match self
             .process_groups
             .spawn_in_group(ctx.run_token.as_str(), &spec, &ctx.sandbox)
         {
             Ok((_child, pgid)) => {
-                // Attributed to the service whose body launched it — the run token
-                // names the run, not the service — so a graceful quit can stop a
-                // service that keeps a process alive outside afkd last (ADR-0026's
-                // 2026-10-07 amendment).
+                // Attributed to the service, since the run token names only the run, so a
+                // graceful quit can stop it last.
                 if let Some(service) = &ctx.service {
                     self.process_groups.mark_detached(service, pgid);
                 }
@@ -482,9 +381,7 @@ impl ShellCommandRunner {
 
 impl CommandRunner for ShellCommandRunner {
     fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
-        // The interpreter passes the command line through unchanged; we run the
-        // line verbatim through a shell so command syntax (pipes, &&, globs)
-        // works as written.
+        // Run verbatim through a shell, so pipes, `&&` and globs work as written.
         let awaited = self.spawn_and_drain(
             "run_cmd",
             cmd,
@@ -493,17 +390,14 @@ impl CommandRunner for ShellCommandRunner {
             false,
             timeout,
         );
-        // A single terminal status across every path (spawn failure, signal, timeout,
-        // coded exit). On a host failure the code is inert (private, unread): the truth
-        // lives in the `Exit`, which the narration names.
+        // On a host failure the code is inert; the `Exit` holds the truth.
         let status = match awaited.exit {
             Exit::Coded(code) => CommandStatus::code(code),
             Exit::Signalled(_) => CommandStatus::signalled(),
             Exit::TimedOut(_) => CommandStatus::timed_out(),
             Exit::HostFailure { .. } => CommandStatus::code(127),
         };
-        // The same span the narration line reported, plus the drained line count, ride
-        // out to the trace node (ADR-0068).
+        // The same span the narration reported.
         CommandOutcome {
             status,
             elapsed: awaited.elapsed,
@@ -513,8 +407,7 @@ impl CommandRunner for ShellCommandRunner {
 
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
         let args = shell_args(req.cmd.script(), req.cmd.items(), req.cwd.as_deref());
-        // The command as the run tree shows it, a list form shell-quoted, so the log
-        // and the tree read the same line.
+        // The list form shell-quoted, so the log and the tree read the same line.
         let label = req.cmd.label();
         if req.detached {
             let started = std::time::Instant::now();

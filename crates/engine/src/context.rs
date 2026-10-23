@@ -1,19 +1,6 @@
-//! The run context threaded through a workflow, plus path resolution.
-//!
-//! These are pure value transforms: this is a leaf module the seam traits sit
-//! above (ADR-0005 decision 8). Prompt *reading* (which needs the
-//! [`crate::filesystem::FileSystem`] seam) lives with the interpreter, not here,
-//! so this module performs no I/O and depends on no effectful seam.
-//!
-//! It does **carry** the two fire-and-forget seam handles a step reaches the
-//! supervisor through — [`ReportHandle`] out (ADR-0024) and [`ControlHandle`] in
-//! (ADR-0052 §5) — both opaque Null Objects here. The control handle makes
-//! [`crate::control`] a `use`-dependency of this module, and because a
-//! [`crate::control::ServiceControl`] recipe names a
-//! [`SupervisedService`](crate::supervisor::SupervisedService), the *module* graph
-//! closes a cycle back through [`crate::supervisor`]. That is a type cycle behind
-//! pointer indirection, not a layering one: nothing here calls up, and the
-//! conceptual arrow still points into this module.
+//! The run context threaded through a run, plus path resolution. Pure value transforms
+//! with no I/O; it carries the opaque [`ReportHandle`] out and [`ControlHandle`] in,
+//! both no-ops by default.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -31,9 +18,9 @@ use crate::sync::StopToken;
 use crate::trace::TraceHandle;
 use crate::worktree::BackingStore;
 
-/// A unique token naming one run, or one `parallel` branch of it (`<run>+<n>`, still
-/// prefixed by the run's name): used for the per-run worktree branch, as the key its
-/// process groups are registered under, and for per-run identity in logs.
+/// A unique token naming one run, or one `parallel` branch of it (`<run>+<n>`): the
+/// per-run worktree branch, the key its process groups are registered under, and its
+/// identity in logs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RunToken(String);
 
@@ -70,22 +57,13 @@ impl std::fmt::Display for RunToken {
     }
 }
 
-/// The environment variable naming the per-run scratch directory
-/// ([`RunContext::scratch_dir`]) for every child a step spawns. Exported by the
-/// supervisor for **every** trigger kind (ADR-0050 §5), so a prompt or `run_cmd`
-/// body's `$AFKD_SCRATCH_DIR` (shell-expanded, not by afkd) can anchor a path at the
-/// run's scratch dir regardless of how the run ran. Re-exported from its single home
-/// in `afkd-lang` (beside [`afkd_lang::CONTEXT_KEYS`]) — the config `validate` pass
-/// and this crate read the one definition, so they cannot disagree.
+/// The environment variable naming the per-run scratch directory, exported to every
+/// child a step spawns; re-exported from its one home in `afkd-lang`.
 pub use afkd_lang::ENV_SCRATCH_DIR;
 
-/// The small context every step threads through: where the steps run, the
-/// per-run scratch directory, the run's token, and environment values added to
-/// any child the step spawns.
-///
-/// `Debug` is hand-written (not derived) because the `log` sink is an
-/// `Arc<dyn LogSink>` — the trait carries only `Send + Sync`, so it is not `Debug`
-/// (the same reason [`ReportHandle`] hand-writes its `Debug`).
+/// The context every step threads through: where it runs, the per-run scratch directory,
+/// the run's token, its seams and its environment. `Debug` is hand-written because the
+/// `log` sink is not `Debug`.
 #[derive(Clone)]
 pub struct RunContext {
     /// The directory steps run in (switched to the copy inside a worktree body).
@@ -94,157 +72,66 @@ pub struct RunContext {
     pub scratch_dir: PathBuf,
     /// The token uniquely naming this run.
     pub run_token: RunToken,
-    /// Environment values merged on top of a child's environment (added values
-    /// win on a name clash).
+    /// Environment values merged on top of a child's environment, winning a name clash.
     pub extra_env: BTreeMap<String, String>,
-    /// The confinement **stack** applied to spawns this run makes (ADR-0011 §7):
-    /// the containment chain of attachments. Carried as **structural context**
-    /// beside `working_dir`, exactly as the worker path carries it on its task —
-    /// so the `run_cmd` shell spawn reaches the same chokepoint. Opaque here; an
-    /// **empty** stack means unsandboxed (the deliberate default, ADR-0011 §2).
+    /// The confinement stack applied to spawns this run makes; empty means unsandboxed.
     pub sandbox: SandboxStack,
-    /// The **backing store** reachable to spawns inside the current worktree body
-    /// (ADR-0015 §5/§6): the store directories a confined spawn must reach to
-    /// persist its work, granted read-write alongside `working_dir`, with the
-    /// adapter's read-only carve-outs. Empty outside a worktree body (and on the
-    /// base context); `in_worktree` stamps the copy's store here for the body's
-    /// extent, exactly as it switches `working_dir`. Carried as **structural
-    /// context** and **blindly** — the engine names no VCS path; the worktree
-    /// adapter decided the contents (ADR-0015 §5).
+    /// The backing store a confined spawn inside a worktree body must reach to persist its
+    /// work, granted read-write with the adapter's read-only carve-outs; empty elsewhere.
+    /// Carried blindly: the engine names no VCS path.
     pub backing_store: BackingStore,
-    /// The run's cooperative [`StopToken`] — per-run state, beside `run_token`
-    /// (ADR-0009 §8). The supervisor mints one stop per service loop and the
-    /// trigger stamps it onto the per-run context here, so a step can both
-    /// **observe** stop (cooperative cancellation — an interruptible `sleep`
-    /// waits on it, ADR-0009 §7) and **signal** a scoped child stop (sibling
-    /// cancellation under an `in_parallel`, ADR-0009 §4).
-    ///
-    /// Read by every waiting step: `sleep` waits on it (§7), `in_parallel` runs
-    /// each branch under a child of it (§4), and a `wait true` lifecycle step
-    /// blocks on a child of it (ADR-0052 §5a). A context built without one
-    /// (`new`) carries a fresh, un-flipped token — never `None`, so a step never
-    /// has to handle an absent stop.
-    ///
-    /// The token has two levels ([`StopToken`]): a daemon drain or a service
-    /// stop only winds it down, so the run carries on to its end while its waits
-    /// return early; an abandon cancels it too, so the evaluator ends the run at
-    /// its next statement.
+    /// The run's cooperative [`StopToken`], never absent. A drain or a service stop only
+    /// winds it down, so the run carries on while its waits return early; an abandon cancels
+    /// it, so the evaluator ends the run at its next statement.
     pub stop: StopToken,
-    /// The run's observer handle (ADR-0024), beside `stop` as another leaf seam
-    /// carried in the context. Defaults to a zero-cost [`ReportHandle::noop`]; the
-    /// supervisor's [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps
-    /// the real, service-bound handle onto the per-run/per-body context, and the
-    /// interpreter reads it to emit per-step breadcrumbs. With the no-op default no
-    /// event is observed, so behavior is unchanged.
+    /// The run's observer handle, a no-op unless the supervisor stamps the service's own.
     pub report: ReportHandle,
-    /// The run's **write-side** control handle (ADR-0052 §5), the exact mirror of
-    /// `report`: where the observer carries events *out* of the run, this carries
-    /// per-service commands *in* to the supervisor. Defaults to a detached
-    /// [`ControlHandle::noop`]; the supervisor's
-    /// [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps the real handle onto
-    /// the per-run/per-body context — on **both** the headless and interactive paths,
-    /// because the supervisor mints that channel itself.
-    ///
-    /// The per-service lifecycle verbs (`afkd_stop`, `afkd_start`, …) write it. A command
-    /// a step enqueues is **never re-entrant** — enqueue-and-return keeps the dispatch off
-    /// this thread — but it is not deferred past this run either: the select loop and the
-    /// service thread are concurrent (ADR-0052 §6, as amended). A `wait true` step blocks
-    /// on the completion handle [`ControlHandle::send_family_awaiting`] hands back.
+    /// The run's write-side control handle, detached unless the supervisor stamps its own on
+    /// both the headless and interactive paths.
     pub control: ControlHandle,
-    /// The **name of the service this run belongs to** (ADR-0052 §6), so a step can name
-    /// its own service — the `self` operand of the per-service lifecycle verbs — when it
-    /// writes to [`control`](Self::control). Stamped by the same
-    /// [`ReportingRunner`](crate::supervisor::ReportingRunner); `None` outside a
-    /// supervised service (a bare `run_workflow`, `load`, `doctor`), where there is no
-    /// `self` to resolve.
+    /// The name of the service this run belongs to, so a step can resolve `self`; `None`
+    /// outside a supervised service.
     pub service: Option<String>,
-    /// The run's log sink (ADR-0027), beside `report` as another leaf seam carried in
-    /// the context. Defaults to the console [`stdio_sink`](crate::log::stdio_sink) (so a
-    /// context built without one prints diagnostics to stderr byte-for-byte, exactly as
-    /// the old `eprintln!` did). The wiring stamps the per-service capturing sink here
-    /// in interactive mode, so a per-run diagnostic — e.g. the skill-prepare
-    /// `link`/`flatten-collision` warnings — routes into the service's scrollback
-    /// instead of corrupting the alternate screen. Reads only on those diagnostic
-    /// paths; every other step is unaffected.
+    /// The run's log sink for per-step diagnostics, the console by default, so an
+    /// interactive front-end can keep them off its alternate screen.
     pub log: Arc<dyn LogSink>,
-    /// Where a `run_agent` run's child stdout/stderr is captured plus the rendered
-    /// `[name]` prefix to stamp on each line (ADR-0027). Distinct from `log` (which
-    /// carries per-step **diagnostics**): this is the **bulk child-output** capture a
-    /// worker streams its pipes through, so an agent's output lands in the service's
-    /// scrollback aligned with the `run_cmd` path. Defaults to `None` (headless: the
-    /// worker drains its pipes as before, no streaming); the per-service runner stamps
-    /// the capturing payload here in interactive mode, and the interpreter copies it
-    /// onto the `WorkerTask`. Read only on the `run_agent` path; every other step is
-    /// unaffected.
+    /// Where a send's child stdout/stderr is streamed, with the service prefix; `None`
+    /// headless, where the worker just drains its pipes.
     pub captured_output: Option<CapturedOutput>,
-    /// The run's per-service **narration** channel (the service-log overhaul): the
-    /// `{sink, prefix}` pair the interpreter frames its tagged `[RUN]`/`[OK]`/…
-    /// start/result lines through ([`CapturedOutput::emit`]). Distinct from
-    /// `captured_output` only in role — both are the same per-service stamped sink —
-    /// but carried in **both** modes (headless and interactive), so narration reaches
-    /// the console under headless `afkd` and the scrollback under the TUI alike. Defaults
-    /// to `None` (a context without a narration channel simply emits nothing), so the
-    /// existing unit tests are unaffected; the per-service runner stamps it from the
-    /// same sink it hands the command runner. Read only on the narration paths.
+    /// The per-service channel the interpreter's tagged narration lines go through, carried
+    /// in both modes; `None` emits no narration.
     pub narration: Option<CapturedOutput>,
-    /// The run's trace observer handle (ADR-0068), beside `report` as another leaf seam
-    /// carried in the context. It carries the per-service
-    /// [`TraceSink`](crate::trace::TraceSink), the shared per-service node-id allocator,
-    /// and the clock that stamps each node's open. Defaults to a zero-cost
-    /// [`TraceHandle::noop`]; the supervisor's
-    /// [`ReportingRunner`](crate::supervisor::ReportingRunner) stamps the real,
-    /// service-bound handle onto the per-run/per-body context, and the interpreter opens
-    /// and closes one node per instrumented step against it. With the no-op default no
-    /// node is observed, so behavior is unchanged.
+    /// The run's trace observer handle, a no-op unless the supervisor stamps the service's
+    /// own.
     pub trace: TraceHandle,
-    /// The **current** trace node's id — the parent for anything the next instrumented
-    /// step opens below (ADR-0068 decision 3). `None` at a run's root (a top-level step
-    /// opens a root node); the interpreter's open/close bracket stamps the freshly-opened
-    /// id here (via [`with_node`](Self::with_node)) before running the step's body, so a
-    /// nested step reads it as its parent.
+    /// The current trace node's id, the parent for anything the next step opens; `None` at
+    /// a run's root.
     pub trace_node: Option<u64>,
-    /// The run's **inbox** (`crate::inbox`): messages that arrive while the agent is
-    /// already running, for a provider to deliver into the live conversation rather
-    /// than leaving them for the next run. Defaults to
-    /// [`Inbox::detached`] — nothing to collect, the pre-inbox behaviour — and is
-    /// stamped by a trigger that watches its unit for the extent of the run.
+    /// The run's inbox: messages arriving while the agent runs, for a provider to deliver
+    /// into the live conversation. Detached unless a trigger watching its unit stamps it.
     pub inbox: Inbox,
-    /// The **stable claim** (ADR-0067), readable *before* the run: the
-    /// human-legible handle of the card/issue/PR/MR this run claimed — stable across
-    /// every run of the same unit, distinct across units, and deliberately **not** the
-    /// run token (which carries the timestamp and attempt). Stamped by the seven
-    /// claim-bearing triggers at their per-run context build; `None` wherever no unit is
-    /// claimed (keyless triggers, by construction) — never invented, never empty-stringed.
-    /// Its reader is the claude worker's session planner (`worker.rs::plan_session`),
-    /// which resolves an `@{run:thread}` session key against it; the interpreter carries
-    /// it onto the worker task with `.with_claim(ctx.claim.clone())`.
+    /// The stable claim (ADR-0067): the handle of the unit this run claimed, the same across
+    /// every run of it and deliberately not the run token. `None` where no unit is claimed,
+    /// never empty. A session planner resolves an `@{run:thread}` key against it.
     pub claim: Option<String>,
-    /// The running trigger child its own plugin's actions go to (lang-v2 §16.3), beside
-    /// `claim` as the other thing a plugin trigger stamps on its attempts and hooks.
-    /// Defaults to [`ActionHandle::noop`], which serves no plugin: an action it does not
-    /// serve goes to a child of its own instead.
+    /// The running trigger child its own plugin's actions go to; a no-op that serves no
+    /// plugin by default.
     pub actions: ActionHandle,
-    /// The deciding attempt's facts a **post-run** hook's `outcome` parameter is made
-    /// of (§12.6, §13.8). `None` everywhere else, where no slot is passed an outcome.
+    /// The deciding attempt's facts a post-run hook's `outcome` is made of.
     pub post_run: Option<PostRun>,
-    /// What the trigger passes its run slots after `run` (lang-v2 §12.6): an
-    /// `fswatch`'s changes, a `webhook`'s request, a tracker's claimed item. Stamped by
-    /// the trigger on the base context it hands the runner; `None` for a kind that passes
-    /// nothing more, and in the base `on_start`/`on_stop`, which take nothing.
+    /// What the trigger passes its run slots after `run`: an `fswatch`'s changes, a
+    /// `webhook`'s request, a tracker's claimed item.
     pub payload: Option<Payload>,
-    /// The run's `parallel` branch counter (lang-v2 §7.7), shared by every clone of
-    /// the context: each branch token is drawn from it, so no two branches anywhere
-    /// in one run, across its slots and nested `parallel`s, share a token.
+    /// The run's `parallel` branch counter, shared by every clone, so no two branches in one
+    /// run share a token.
     pub(crate) branch_seq: Arc<AtomicUsize>,
-    /// The run's session counter (lang-v2 §9.5), shared by every clone of the context
-    /// as `branch_seq` is: each `session_open` without a key draws its number from it,
-    /// so no two run-scoped sessions anywhere in one run share a key.
+    /// The run's session counter, shared like `branch_seq`, so no two run-scoped sessions
+    /// share a key.
     pub(crate) session_seq: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for RunContext {
-    /// Print every field plus a placeholder for the `log` sink (an
-    /// `Arc<dyn LogSink>`, which is not `Debug`) — the hand impl that field forces.
+    /// Print every field plus a placeholder for the `log` sink.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunContext")
             .field("working_dir", &self.working_dir)
@@ -328,77 +215,51 @@ impl RunContext {
         }
     }
 
-    /// A copy of this context carrying `narration` as the run's per-service narration
-    /// channel (the service-log overhaul). The per-service runner stamps the same
-    /// stamped sink it hands the command runner here — in **both** modes — so the
-    /// interpreter's tagged start/result lines land in the same ring as the command
-    /// runner's. Left `None` unless stamped, so a context built without one emits no
-    /// narration.
+    /// A copy of this context carrying `narration` as the run's narration channel.
     pub fn with_narration(mut self, narration: Option<CapturedOutput>) -> Self {
         self.narration = narration;
         self
     }
 
-    /// Emit one best-effort diagnostic `msg` on stderr through the run's
-    /// [`log`](Self::log) sink (ADR-0027), appending the trailing newline an
-    /// `eprintln!` would. Under the default console sink the same line reaches stderr,
-    /// rendered as printable cells; under an interactive capturing sink it lands in the
-    /// service's scrollback rather than corrupting the alternate screen. Never blocks,
-    /// never panics, never faults the run.
+    /// Emit one best-effort diagnostic `msg`, newline appended, through the run's
+    /// [`log`](Self::log) sink.
     pub fn log_diagnostic(&self, msg: &str) {
         self.log
             .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
     }
 
-    /// A copy of this context carrying `report` as the run's observer handle
-    /// (ADR-0024). The supervisor's reporting decorator stamps the service-bound
-    /// handle here onto the per-run/per-body context so the interpreter can emit
-    /// per-step breadcrumbs. Left a no-op unless stamped, exactly as `with_stop`
-    /// leaves the stop a fresh token.
+    /// A copy of this context carrying `report` as the run's observer handle.
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.report = report;
         self
     }
 
-    /// A copy of this context carrying `trace` as the run's trace observer handle
-    /// (ADR-0068) — the trace sibling of [`with_report`](Self::with_report). The
-    /// supervisor's reporting decorator stamps the service-bound handle here onto the
-    /// per-run/per-body context so the interpreter can open/close one node per
-    /// instrumented step. Left a no-op (no node observed) unless stamped.
+    /// A copy of this context carrying `trace` as the run's trace observer handle.
     pub fn with_trace(mut self, trace: TraceHandle) -> Self {
         self.trace = trace;
         self
     }
 
-    /// A copy of this context carrying `inbox` as the run's mid-run message source
-    /// (`crate::inbox`) — the inbox sibling of [`with_trace`](Self::with_trace). A
-    /// trigger that watches its claimed unit for the extent of the run stamps the
-    /// producing handle here; left [detached](Inbox::detached) unless stamped, so a
-    /// run with no watcher behaves exactly as it did before the seam existed.
+    /// A copy of this context carrying `inbox` as the run's mid-run message source.
     pub fn with_inbox(mut self, inbox: Inbox) -> Self {
         self.inbox = inbox;
         self
     }
 
-    /// A copy of this context carrying `post_run` as the facts a post-run hook's
-    /// `outcome` parameter is made of (§12.6, §13.8).
+    /// A copy of this context carrying the facts a post-run hook's `outcome` is made of.
     pub fn with_post_run(mut self, post_run: PostRun) -> Self {
         self.post_run = Some(post_run);
         self
     }
 
-    /// A copy of this context carrying `payload` as what the trigger passes its run
-    /// slots after `run` (lang-v2 §12.6).
+    /// A copy of this context carrying what the trigger passes its run slots.
     pub fn with_payload(mut self, payload: Payload) -> Self {
         self.payload = Some(payload);
         self
     }
 
-    /// A copy of this context with `id` as the **current** trace node (ADR-0068
-    /// decision 3): the interpreter's open/close bracket stamps a freshly-opened node's
-    /// id here before running the step's body, so every node opened inside that body
-    /// reads `id` as its parent. Uses the `..self.clone()` builder idiom, so it
-    /// propagates the trace handle (and every other field) forward unchanged.
+    /// A copy of this context with `id` as the current trace node, the parent of every node
+    /// opened inside the step's body.
     pub fn with_node(&self, id: u64) -> Self {
         Self {
             trace_node: Some(id),
@@ -406,59 +267,39 @@ impl RunContext {
         }
     }
 
-    /// A copy of this context carrying `control` as the run's write-side control handle
-    /// (ADR-0052 §5) — the mirror of [`with_report`](Self::with_report). The supervisor's
-    /// reporting decorator stamps its own attached handle here onto the per-run/per-body
-    /// context so a lifecycle step can enqueue a per-service command. Left detached (a
-    /// no-op) unless stamped, exactly as `with_report` leaves the report a no-op.
+    /// A copy of this context carrying `control` as the run's write-side control handle.
     pub fn with_control(mut self, control: ControlHandle) -> Self {
         self.control = control;
         self
     }
 
-    /// A copy of this context carrying `service` as the name of the service this run
-    /// belongs to (ADR-0052 §6), so a step can resolve `self`. Stamped beside
-    /// [`with_control`](Self::with_control) by the same decorator; left `None` outside a
-    /// supervised service.
+    /// A copy of this context carrying `service` as the name of the service it belongs to.
     pub fn with_service(mut self, service: impl Into<String>) -> Self {
         self.service = Some(service.into());
         self
     }
 
-    /// A copy of this context carrying `stop` as the run's cooperative stop
-    /// token (ADR-0009 §8). The trigger calls this to stamp the per-service-loop
-    /// stop the supervisor minted onto the base context before starting a run, so
-    /// steps reach the same token a graceful shutdown flips. Left as a fresh
-    /// un-flipped token unless stamped.
+    /// A copy of this context carrying `stop` as the run's cooperative stop token.
     pub fn with_stop(mut self, stop: StopToken) -> Self {
         self.stop = stop;
         self
     }
 
-    /// A copy of this context carrying a **live** stop: a fresh token linked to
-    /// nothing, so neither a drain, a service stop nor an abandon reaches it. For a
-    /// lifecycle hook that must run to its end — a tracker's `on_claim`, `on_done`,
-    /// `on_park` and `on_fail` — whatever stopped the run it brackets. Only the
-    /// force quit's `kill_all` cuts such a hook short. `on_stop` does not need it:
-    /// a drain or a service stop only winds its token down.
+    /// A copy of this context with a stop linked to nothing, for a tracker hook that must
+    /// run to its end whatever stopped the run it brackets; only a force quit's `kill_all`
+    /// cuts it short.
     pub fn with_live_stop(self) -> Self {
         self.with_stop(StopToken::new())
     }
 
-    /// A copy of this context carrying `sandbox` as its confinement stack
-    /// (ADR-0011 §7). Left empty (unsandboxed) unless the wiring assembled one.
+    /// A copy of this context carrying `sandbox` as its confinement stack.
     pub fn with_sandbox(mut self, sandbox: SandboxStack) -> Self {
         self.sandbox = sandbox;
         self
     }
 
-    /// A copy of this context with `policy` pushed onto the confinement stack as
-    /// the new **innermost** attachment (ADR-0015 §2). This realizes the lexical
-    /// nesting → meet composition: an `in_sandbox NAME { … }` scope pushes its
-    /// resolved policy for the body's dynamic extent, so the effective policy at a
-    /// spawn inside the body is the meet of every enclosing scope (ADR-0011 §2).
-    /// The push is **key-blind** — it only moves an opaque attachment onto the
-    /// stack; the meet over the stack is the `afkd-sandbox` algebra's job.
+    /// A copy of this context with `policy` pushed as the innermost attachment, so the
+    /// effective policy at a spawn is the meet of every enclosing scope. Key-blind.
     pub(crate) fn with_pushed_sandbox(&self, policy: SandboxPolicy) -> Self {
         let mut sandbox = self.sandbox.clone();
         sandbox.0.push(policy);
@@ -468,12 +309,8 @@ impl RunContext {
         }
     }
 
-    /// A copy of this context carrying `backing_store` as the store reachable to
-    /// spawns in the current worktree body (ADR-0015 §5/§6). `in_worktree` stamps
-    /// the copy's store here (beside switching the working dir) so every spawn the
-    /// body makes — `run_cmd` and `run_agent` alike — grants the store read-write
-    /// with the adapter's read-only carve-outs. Empty (no extra store) unless
-    /// stamped; carried blindly, like `working_dir`.
+    /// A copy of this context carrying the backing store reachable to spawns in the current
+    /// worktree body.
     pub fn with_backing_store(&self, backing_store: BackingStore) -> Self {
         Self {
             backing_store,
@@ -481,11 +318,8 @@ impl RunContext {
         }
     }
 
-    /// A copy of this context with `additions` merged on top of `extra_env`, the
-    /// **additions winning** a name clash (ADR-0023). Immutable — the parent context
-    /// is untouched, so leaving an `in_env` body restores the prior environment
-    /// simply by dropping the child context (pop-by-shadowing, like
-    /// [`Self::with_pushed_sandbox`]).
+    /// A copy of this context with `additions` merged on top of `extra_env`, the additions
+    /// winning; leaving the scope restores the prior environment by dropping the copy.
     pub fn with_env(&self, additions: &BTreeMap<String, String>) -> Self {
         let mut extra_env = self.extra_env.clone();
         for (name, value) in additions {
@@ -497,28 +331,14 @@ impl RunContext {
         }
     }
 
-    /// The run **context** as a `key → value` map ([`afkd_lang::CONTEXT_KEYS`]:
-    /// `scratch_dir`, `name`) — the **one** builder every late-bind surface derives its
-    /// bind map from (the sandbox composer's policy paths, the runner's `work_dir`/`env`
-    /// baseline), so `scratch_dir` and `name` can never disagree. The loop over the key set lives in
-    /// [`crate::run_ref::context_map`], beside the single per-key renderer where `name`'s
-    /// leaf logic lives — and the same leaf `RunFacts::run_id` reads back off the run
-    /// dir, so a `@{run:name}` in a run body and in a post-run comment render identically.
-    ///
-    /// Built from [`scratch_dir`](Self::scratch_dir) alone, **not** from
-    /// [`extra_env`](Self::extra_env): a user's `env { AFKD_SCRATCH_DIR "…" }` binding
-    /// therefore cannot move `@{run:scratch_dir}` or the sandbox boundary it draws.
+    /// The run context as a `key → value` map ([`afkd_lang::CONTEXT_KEYS`]), the one builder
+    /// every late-bind surface derives from. Built from `scratch_dir` alone, not `extra_env`,
+    /// so a user's `AFKD_SCRATCH_DIR` binding cannot move the sandbox boundary.
     pub fn run_context_map(&self) -> BTreeMap<String, String> {
         crate::run_ref::context_map(&self.scratch_dir)
     }
 
-    /// Resolve a path reference: a path is taken **literally** — kept as-is if
-    /// absolute, otherwise anchored to the working directory. There is no token
-    /// rewriting; `.afkd` (afkd's own runtime dir name) is a plain literal
-    /// like any other path component, never substituted for the scratch dir.
-    ///
-    /// It stays **infallible**: v2 code hands it a value it already evaluated, so this
-    /// only ever anchors a real path.
+    /// Resolve a path literally: kept if absolute, else anchored to the working directory.
     pub(crate) fn resolve_path(&self, raw: &str) -> PathBuf {
         let path = PathBuf::from(raw);
         if path.is_absolute() {

@@ -1,19 +1,8 @@
-//! The real [`Worker`]: launch the `codex` CLI for an agent step, spawning it
-//! (without a shell) in its own tracked process group, streaming its `--json`
-//! events live into the service log, and classifying the terminal turn event
-//! extracted from that stream (ADR-0005 decision 3, ADR-0035).
-//!
-//! The per-agent settings were validated and mapped at construction time
-//! ([`crate::settings`] / [`crate::args`]); this module owns only the thin
-//! effectful glue: prepare the run's codex home, plan the session, spawn, drain
-//! both pipes, reap, classify, remember the conversation id. It does not own the
-//! deadline — the engine guarantees the timeout (ADR-0006 OQ1), racing every
-//! `Worker::run` and stopping this worker's process group on expiry. The worker
-//! still registers its group — and, per ADR-0008 §7, it does so through the
-//! **same single spawn chokepoint** the shell-command path uses
-//! ([`ChildProcessGroups::spawn_in_group`]) so that stop reaches it and the
-//! confinement composition (ADR-0011 §7) wraps this launch too. A *live* `codex`
-//! run is checked by hand, never CI.
+//! The real [`Worker`]: launch the `codex` CLI for an agent step through the one spawn
+//! chokepoint, stream its `--json` events live into the service log, classify the
+//! terminal turn event, and remember the conversation id. The engine owns the deadline
+//! and stops this worker's tracked group on expiry. A live `codex` run is checked
+//! by hand, never in CI.
 
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -29,25 +18,21 @@ use crate::args::build_args;
 use crate::settings::CodexAgentConfig;
 use crate::store::SessionStore;
 
-/// The real worker: launches the `codex` CLI for each agent step, mapping each
-/// task to the per-agent configuration validated when the worker was built.
+/// The real worker: launches the `codex` CLI for each agent step with its validated
+/// per-agent configuration.
 pub struct CodexWorker {
     program: String,
     process_groups: Arc<ChildProcessGroups>,
-    /// Validated per-agent configuration, keyed by agent name. An agent absent
-    /// here (only in narrow tests; production registers every agent) runs with
-    /// the default configuration (no flags).
+    /// Validated per-agent configuration by agent name; an agent absent here runs with no
+    /// flags.
     configs: BTreeMap<String, CodexAgentConfig>,
-    /// The per-home session key → thread-id map backing `session` (ADR-0067).
+    /// The session key → thread-id map backing `session`.
     store: SessionStore,
 }
 
 impl CodexWorker {
-    /// A worker that runs `program` with the given per-agent configs, sharing
-    /// `process_groups` and remembering each conversation's thread id in `store`.
-    ///
-    /// Production runs `codex` ([`crate::build_worker`]); a test points the worker at
-    /// a stub binary without invoking the real CLI.
+    /// A worker that runs `program` with the given per-agent configs, remembering each
+    /// conversation's thread id in `store`, so a test can point it at a stub binary.
     pub fn with_program(
         program: impl Into<String>,
         process_groups: Arc<ChildProcessGroups>,
@@ -64,22 +49,9 @@ impl CodexWorker {
 }
 
 /// Classify the terminal `codex exec --json` turn event into a [`RunOutcome`].
-///
-/// [`crate::stream::terminal_event`] locates the one line this reads — the last
-/// `turn.completed` / `turn.failed` / `error` frame — so this keeps a single-envelope
-/// contract (ADR-0035). A completed turn is the only success:
-///
-/// - `turn.completed` ⇒ [`RunOutcome::Finished`], with the token total off its
-///   `usage` block (see [`total_tokens`]). One `codex exec` runs exactly one turn, so
-///   `turns` is `1`; codex reports **no** USD figure, so the cost rides as `None` and
-///   the `[OK]` narration reads `(1 turns, <dur>, <n> tok)`. The final text and the
-///   conversation id are not in this frame: the spawn fills them from the stream.
-/// - `turn.failed`, `error`, a stream with no terminal frame at all (an empty input
-///   here), or garbage ⇒ [`RunOutcome::NoReply`].
-///
-/// [`RunOutcome::Unfinished`] is unreachable: it means "stopped at a turn limit", and
-/// codex has no analogue of claude's `error_max_turns` — no turn cap it reports, so
-/// nothing to map onto it.
+/// `turn.completed` is the only success: one `codex exec` runs one turn, and codex
+/// reports no USD figure, so the cost is `None`. Anything else is `NoReply`; codex
+/// reports no turn cap, so `Unfinished` is unreachable.
 pub fn classify(terminal: &str) -> RunOutcome {
     let trimmed = terminal.trim();
     if trimmed.is_empty() {
@@ -97,22 +69,14 @@ pub fn classify(terminal: &str) -> RunOutcome {
             session: None,
             fields: BTreeMap::new(),
         },
-        // A failed turn, a run-level error, or a frame the locator should never have
-        // handed over: the run produced no usable reply.
+        // A failed turn, a run-level error, or an unexpected frame: no usable reply.
         _ => RunOutcome::NoReply,
     }
 }
 
-/// Fold a completed turn's token `usage` block into one total, or `None` when no
-/// `usage` object is present (the envelope-verification rule — absence is reported as
-/// "unknown", never a fabricated `0`).
-///
-/// The total is `input_tokens + output_tokens` and deliberately **not** the sum of all
-/// four reported counts: `cached_input_tokens` is a *subset* of `input_tokens` and
-/// `reasoning_output_tokens` a subset of `output_tokens` in OpenAI's usage accounting,
-/// so adding them double-counts (the documented sample would read 49 333 rather than
-/// its true 24 885). Each field is best-effort — a missing or garbled one counts as
-/// `0`, so a field the CLI renames degrades the figure rather than breaking the run.
+/// Fold a completed turn's `usage` block into one total, or `None` when it is absent.
+/// `input_tokens + output_tokens` only: the cached and reasoning counts are subsets of
+/// those, so summing all four would double-count. Each field is best-effort.
 fn total_tokens(usage: Option<&serde_json::Value>) -> Option<u64> {
     let usage = usage?;
     let field = |name: &str| {
@@ -124,9 +88,7 @@ fn total_tokens(usage: Option<&serde_json::Value>) -> Option<u64> {
     Some(field("input_tokens") + field("output_tokens"))
 }
 
-/// Emit a bounded snippet of a worker's stderr when its run did not finish, so
-/// an acceptance failure has a diagnostic trail without dumping a chatty child's
-/// full (potentially multi-megabyte) stderr.
+/// Emit a bounded snippet of a worker's stderr when its run did not finish.
 fn log_stderr(agent: &str, stderr: &str) {
     const MAX: usize = 4096;
     let snippet = stderr.trim();
@@ -148,30 +110,17 @@ fn log_stderr(agent: &str, stderr: &str) {
     }
 }
 
-/// Drain a `--json` stdout `reader` to EOF, returning the raw child bytes, and
-/// — when `capture` is `Some` — decode each event line and stream the rendered,
-/// source-tagged result through the sink **as it arrives** (the live-streaming path;
-/// ADR-0035). When `trace` is `Some`, additionally pair each `item.started` with its
-/// `item.completed` through a [`StreamState`](crate::stream::StreamState) and emit the
-/// resulting trace nodes onto the handle (ADR-0068), stamped from the handle's clock.
-///
-/// The returned `Vec<u8>` accumulates the untouched child bytes exactly as
-/// [`afkd_system::drain_capturing`] does, so the stream locators and the diagnostic see the raw
-/// stream — the pure/effectful boundary (the bytes are never the decoder's rendered
-/// text). The rendered lines are streamed identically whether they come from the
-/// stateless [`crate::stream::decode_event`] (no trace) or the stateful
-/// `StreamState::feed` (trace): each is split on `\r\n`/`\r`/`\n` and each physical
-/// line is emitted through [`emit_rendered`] framed with `prefix`, so a multi-line decoded
-/// body wears the tag on every line. With **both** `capture` and `trace` `None`
-/// (headless) nothing is streamed or correlated — a byte-identical plain drain to EOF.
+/// Drain a `--json` stdout `reader` to EOF, returning the raw child bytes the locators
+/// read untouched. With `capture`, each event is decoded and streamed as it arrives; with
+/// `trace`, a [`StreamState`](crate::stream::StreamState) pairs each `item.started` with
+/// its `item.completed` as trace nodes. With neither, it is a plain drain.
 fn drain_decoding(
     mut reader: impl BufRead,
     capture: Option<(&dyn LogSink, &[u8])>,
     trace: Option<(&afkd_engine::trace::TraceHandle, Option<u64>)>,
 ) -> Vec<u8> {
-    // When tracing, one `StreamState` correlates the whole stream, drawing ids from the
-    // handle's shared allocator (so item node ids never collide with the interpreter's)
-    // and stamping opens/closes from its clock.
+    // Ids come from the handle's shared allocator, so item nodes never collide with the
+    // interpreter's.
     let mut state = trace.map(|(handle, parent)| {
         let correlator = crate::stream::StreamState::new(parent, handle.id_source());
         (handle, handle.clock(), correlator)
@@ -183,10 +132,8 @@ fn drain_decoding(
         match reader.read_until(b'\n', &mut chunk) {
             Ok(0) | Err(_) => return acc,
             Ok(_) => {
-                // Route the line through the stateful correlator when tracing (it must
-                // run to emit events, capture or not), else the stateless decoder — but
-                // only when a capture sink wants the rendered lines. With neither, the
-                // fully-headless path skips decoding entirely and just accumulates bytes.
+                // The correlator must run whenever tracing; the stateless decoder only when a
+                // sink wants rendered lines.
                 match &mut state {
                     Some((handle, clock, state)) => {
                         let line = String::from_utf8_lossy(&chunk);
@@ -213,13 +160,8 @@ fn drain_decoding(
 }
 
 impl DeclaresHostNeeds for CodexWorker {
-    /// Declare the host need this provider's run-time launch has (ADR-0014 §3/§7):
-    /// the worker program (`codex`, or the test stub it was pointed at) must
-    /// **resolve on `PATH` and be runnable**. Named here in the vendor crate — the
-    /// core never spells `codex` — and probed with the benign `--version`-class
-    /// call (ADR-0014 §12: a present-but-unrunnable binary is the not-ready case
-    /// worth catching). OS-free: this only *names* the need; the system side
-    /// resolves and runs it.
+    /// The worker program must resolve on `PATH` and run, probed with a benign `--version`;
+    /// named here, since the core never spells `codex`.
     fn host_requirements(&self) -> Vec<HostRequirement> {
         vec![HostRequirement::Executable {
             program: self.program.clone(),
@@ -233,14 +175,9 @@ impl Worker for CodexWorker {
         let default = CodexAgentConfig::default();
         let cfg = self.configs.get(&task.agent_name).unwrap_or(&default);
 
-        // The run's own codex home (ADR-0017 Revision §2, ADR-0019 §2): the engine
-        // staged this agent's skills flat under `<scratch>/codex-home/skills/<flat>`,
-        // which is exactly the `$CODEX_HOME/skills` root codex discovers skills from,
-        // so the home is materialized HOST-SIDE here (afkd's own scratch, written
-        // unconfined) and named on the spawn below. Best-effort, like the claude
-        // plugin manifest: a home that cannot be prepared is logged and skipped — the
-        // agent still runs, just without its staged skills — never a fatal run failure
-        // (Revision policy).
+        // The engine staged the skills under `<scratch>/codex-home/skills`, exactly where
+        // codex discovers them, so the home is materialized here and named on the spawn.
+        // Best-effort: the agent still runs without its skills.
         let home = crate::home::codex_home(task);
         if let Some(home) = &home {
             if let Err(err) = crate::home::prepare(home) {
@@ -252,21 +189,15 @@ impl Worker for CodexWorker {
             }
         }
 
-        // Session plan (ADR-0067): resolve the `session "<key>"` setting against this
-        // run's claim and fold it into the `<service>/<agent>/<key>`
-        // triple the store remembers a thread id under. `None` ⇒ a cold conversation
-        // (absent setting, or an `@{run:thread}` key on a claimless run — the
-        // defensive cold-start fallback), and nothing is ever recorded.
+        // The session key folded into the `<service>/<agent>/<key>` triple the store keys
+        // on; `None` is a cold conversation, and nothing is recorded.
         let store_key = plan_session(cfg, task);
-        // Codex mints its own ids and has no `--session-id`, so a resume is possible
-        // only when this key already has one remembered. A lookup miss is not an
-        // error: cold-start, and record whatever id this run's conversation gets.
+        // Codex mints its own ids and has no `--session-id`, so a resume needs a remembered
+        // one; a miss just cold-starts.
         let resume = store_key.as_deref().and_then(|key| self.store.get(key));
         let mk_args = |resume: Option<&str>| build_args(cfg, &task.prompt, resume);
 
-        // Dispatch: a cold run is one spawn; a resume whose conversation was pruned
-        // respawns once, cold. The miss is detected structurally rather than off a
-        // marker string — see `is_resume_miss`.
+        // A resume whose conversation was pruned respawns once, cold.
         let collected = match &resume {
             None => self.spawn_and_collect(task, mk_args(None), home.as_deref()),
             Some(resume) => {
@@ -279,26 +210,18 @@ impl Worker for CodexWorker {
             }
         };
 
-        // Remember the conversation this run ran in, so the next run of the same
-        // service+agent+key continues it. A resume re-records the id it already used
-        // (idempotent); a cold start — the first ever, or the one after a miss —
-        // records the new one. A run that started no conversation records nothing.
+        // Remember the conversation this run ran in, so the next run of the same triple
+        // continues it.
         if let (Some(key), Some(thread_id)) = (&store_key, &collected.thread_id) {
             self.store.record(key, thread_id);
         }
 
-        // stderr is purely diagnostic — never fed to classify() — but on a non-finish
-        // it is the only clue to *why*. Surface a bounded snippet ONLY when no capture
-        // sink is installed (the headless path): with a sink the full stderr is already
-        // streamed line-by-line into the ring, so a raw `eprintln!` here would be both
-        // redundant and alternate-screen-corrupting (ADR-0027 OQ2). Logging lives HERE,
-        // not in `spawn_and_collect`, so an intermediate resume-miss is never logged as
-        // a failure — only the finalized outcome is.
+        // Stderr is the only clue to a non-finish. Log a snippet only headless, and only for
+        // the final outcome, never a resume miss on the way.
         if !matches!(collected.outcome, RunOutcome::Finished { .. }) && task.log_capture.is_none() {
             log_stderr(&task.agent_name, &collected.stderr);
         }
-        // A session run reports the conversation it ran in; a cold one reports none,
-        // even though codex started one, since nothing will continue it.
+        // A cold run reports no session, even though codex started one: nothing continues it.
         let mut outcome = collected.outcome;
         if let (Some(_), RunOutcome::Finished { session, .. }) = (store_key, &mut outcome) {
             *session = collected.thread_id;
@@ -307,40 +230,28 @@ impl Worker for CodexWorker {
     }
 }
 
-/// The outcome of one spawn, plus the two facts about its stream the caller needs: the
-/// conversation id codex reported (`None` when it started none) and the raw stderr.
-/// Neither belongs to a single spawn — the id is what the session store remembers
-/// across runs, and the stderr feeds the headless diagnostic the caller applies to the
-/// *finalized* outcome only, so an intermediate resume-miss is not logged as a failure.
+/// The outcome of one spawn, plus the conversation id codex reported and the raw stderr,
+/// both of which the caller needs beyond a single spawn.
 struct Collected {
     outcome: RunOutcome,
     thread_id: Option<String>,
     stderr: String,
 }
 
-/// Whether a collected resume attempt **missed** — its conversation was pruned, so
-/// codex never continued it.
-///
-/// Structural, not a marker string: afkd passes `--json` on every launch, so a run that
-/// started a conversation *always* emits `thread.started`. A resume that produced no
-/// reply **and** reported no conversation id therefore never got off the ground, while
-/// a genuine empty reply still carries its id and is not a miss. Claude's equivalent
-/// keys off a version-pinned English sentence; codex's is unpinnable without the
-/// binary, and a guessed one would silently never run.
+/// Whether a resume attempt missed because its conversation was pruned. Structural:
+/// with `--json` every run that started a conversation emits `thread.started`, so a
+/// resume with no reply and no id never got going, while an empty reply still has its
+/// id. A guessed error string would be unpinnable without the binary.
 fn is_resume_miss(c: &Collected) -> bool {
     matches!(c.outcome, RunOutcome::NoReply) && c.thread_id.is_none()
 }
 
-/// Build this run's session plan (ADR-0067): the key of the session value the task was
-/// sent on (lang-v2 §9.5), taken as is, else the agent's `session` setting with its
-/// `@{run:thread}` resolved against the task's claim. Fold `<service>/<agent>/<key>` into
-/// the key [`crate::store`] remembers a thread id under. `None` for a plain send when the
-/// setting is absent, or when a `@{run:thread}` key has no claim (the cold-start
-/// fallback).
+/// Build this run's session plan: the session value's key, else the agent's `session`
+/// setting resolved against the claim, folded with the service and agent into the store's
+/// key. `None` is a cold start.
 fn plan_session(cfg: &CodexAgentConfig, task: &WorkerTask) -> Option<String> {
     let key = task.session_key(cfg.session.as_deref())?;
-    // The service name is part of the key, so two services grooming the same unit never
-    // share a conversation; an absent one folds to the empty first segment.
+    // The service keeps two services grooming one unit from sharing a conversation.
     Some(format!(
         "{}/{}/{key}",
         task.service_name.as_deref().unwrap_or(""),
@@ -349,39 +260,24 @@ fn plan_session(cfg: &CodexAgentConfig, task: &WorkerTask) -> Option<String> {
 }
 
 impl CodexWorker {
-    /// Spawn `args` with `home` as the run's `CODEX_HOME`, drain both pipes to EOF,
-    /// reap, and classify — the whole [`agent::launch`] → `classify` block,
-    /// self-contained so the session dispatch can call it twice (resume, then cold on a
-    /// miss). Nothing here borrows `&mut self`, so a second call is cheap. It does **not** log
-    /// the stderr diagnostic — that is the caller's, applied to the finalized outcome.
+    /// Spawn `args` with `home` as `CODEX_HOME`, drain, reap and classify, self-contained so
+    /// the session dispatch can call it twice. It does not log stderr.
     fn spawn_and_collect(
         &self,
         task: &WorkerTask,
         args: Vec<String>,
         home: Option<&std::path::Path>,
     ) -> Collected {
-        // The chokepoint builds the `Command` from this spec (ADR-0008 §7,
-        // mechanism (b)): we describe the program, args, working dir, env, and
-        // the capture stdio (null stdin, piped stdout+stderr) and let the one
-        // spawn site construct + confine the `Command`. Building it there means a
-        // confinement launcher prefix can never strand this launch's piped
-        // stdout/stderr or null stdin — they are reproduced after the prefix.
+        // The chokepoint builds and confines the `Command` from this spec, so a launcher
+        // prefix can never strand the piped stdio.
         let spec = SpawnSpec::new(&self.program)
             .args(args)
             .current_dir(&task.working_dir)
-            // Carry the engine-tracked granted dirs as STRUCTURAL spawn dirs
-            // (ADR-0008 §4): a confining backend binds them read-write alongside
-            // the working dir without their being named in the policy. They are
-            // structural context only — the no-policy spawn path ignores them.
+            // Structural dirs a confining backend binds read-write.
             .granted_dirs(task.granted_dirs.clone())
-            // Read-only carve-outs inside the granted dirs (ADR-0015 §6): a worktree
-            // backing store grants its dirs read-write but carves hooks/config
-            // read-only so a confined agent cannot plant a sandbox-escape vector.
+            // Read-only carve-outs, so a confined agent cannot plant a sandbox-escape hook.
             .read_only_carveouts(task.read_only_carveouts.clone())
-            // `CODEX_HOME` points codex at this run's throwaway home — where its
-            // skills were staged and where its `config.toml` was just written. Set
-            // BEFORE the task's own `env { … }`, because `envs` extends: a service
-            // naming `CODEX_HOME` therefore still wins.
+            // The run's throwaway home, before the task's own `env`, which therefore still wins.
             .envs(home.map(|home| {
                 (
                     crate::home::CODEX_HOME_ENV,
@@ -389,20 +285,12 @@ impl CodexWorker {
                 )
             }))
             .envs(task.extra_env.clone())
-            // The run context the composer late-binds a `@{run:scratch_dir}` policy path
-            // against (ADR-0011 §4.3), built from the run's `RunContext`, not this env.
+            // The run context a deferred `@{run:scratch_dir}` path late-binds against.
             .sandbox_context(task.sandbox_context.clone())
             .stdio(SpawnStdio::PipedCapture);
 
-        // The **stdout** pipe is drained through `drain_decoding` (ADR-0035): it returns
-        // the complete raw JSONL bytes (fed to the terminal-event and thread-id
-        // locators, exactly as a plain drain would) and, when a capture sink is present,
-        // decodes each `--json` event and streams the rendered, source-tagged line live
-        // into the service's log; under `--json` the event stream is stdout, so the
-        // launch streams whatever reaches stderr verbatim. The trace seam (ADR-0068):
-        // when the run carries a trace handle, the drain projects each item into a node
-        // parented under this agent's node (`trace_parent`). `None` ⇒ no correlation
-        // (the headless/unit path, byte-identical drain).
+        // Stdout is decoded live into the log and, with a trace handle, projected into item
+        // nodes under this agent's node; stderr streams verbatim.
         let (trace, trace_parent) = (task.trace.clone(), task.trace_parent);
         let drained = agent::launch(
             &self.process_groups,
@@ -424,11 +312,8 @@ impl CodexWorker {
                 stderr: String::new(),
             };
         };
-        // The stdout is JSONL, not one envelope: locate the terminal turn event and feed
-        // only that to `classify` (a stream with no terminal line → `classify("")` →
-        // `NoReply`), fill a finished run's final text from the stream, and read the
-        // conversation id this run reported — the session store's half, and the
-        // resume-miss signal.
+        // Stdout is JSONL: feed only the terminal turn event to `classify`, fill a finished
+        // run's text from the stream, and read the conversation id.
         let stdout = String::from_utf8_lossy(&drained.stdout);
         let mut outcome = classify(crate::stream::terminal_event(&stdout).unwrap_or(""));
         if let RunOutcome::Finished { text, .. } = &mut outcome {

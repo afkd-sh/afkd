@@ -1,24 +1,12 @@
-//! The **stdin pump**: the half of a streamed launch that speaks, and the rule that
-//! decides when the conversation is over.
+//! The stdin pump: the half of a streamed launch that speaks, and the rule for when the
+//! conversation is over. A streamed CLI reads messages off stdin until the pipe closes, so
+//! the agent falling silent is a turn boundary, not the end: write what is waiting, and
+//! close the pipe at the first boundary where nothing is.
 //!
-//! Under [`PromptDelivery::Streamed`](crate::args::PromptDelivery) the CLI reads user
-//! messages off stdin for as long as the pipe is open and exits when it closes. That
-//! inverts who ends the run: the agent falling silent is no longer the end, it is a
-//! turn boundary, and afkd must decide at each one whether anything new has arrived
-//! to say. This module owns that decision and nothing else — it is handed an already
-//! spawned child's stdin, a [`TurnBeat`] the stdout drain ticks, and the run's
-//! [`Inbox`]; it never spawns, parses events, or classifies an outcome.
-//!
-//! The rule, in one sentence: **write what is waiting, and close the pipe at the
-//! first turn boundary where nothing is.**
-//!
-//! The race that rule leaves is deliberate. A message arriving in the window between
-//! the final drain and the close is not delivered to this agent: it stays in the
-//! run's inbox, un-drained. Closing that window would mean holding a finished agent
-//! open against the chance someone is still typing, which costs a live session (and
-//! its tokens) for an event that may never come. Nothing is lost by it — the unit's
-//! run-end sweep counts an un-drained message as **unheard**
-//! (`afkd_forge::watch::Unheard`) and the runs another round to answer it.
+//! The race that leaves is deliberate: a message landing between the final drain and the
+//! close stays in the inbox, since holding a finished agent open against someone still
+//! typing would cost a live session. The run-end sweep counts it as unheard and earns
+//! the unit another round to answer it.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,29 +16,21 @@ use std::time::Duration;
 use afkd_engine::inbox::Inbox;
 use afkd_engine::sync::lock;
 
-/// How often the pump wakes to look for new messages when no turn has ended. A turn
-/// boundary wakes it immediately (that is what the [`Condvar`] is for), so this bound
-/// matters in one case only: a message that arrives *mid-turn*, which the CLI cannot
-/// act on until its next tool boundary anyway. Seconds-scale is well below the
-/// latency of the agent noticing, and keeps a killed run's pump from lingering.
+/// How often the pump wakes when no turn has ended. A turn boundary wakes it at once, so
+/// this bounds only a mid-turn message, which the CLI cannot act on before its next tool
+/// boundary anyway, and keeps a killed run's pump from lingering.
 const TICK: Duration = Duration::from_secs(2);
 
-/// The turn counter shared between the stdout drain (which ticks it on every
-/// `{"type":"result"}` line) and the pump (which waits on it).
-///
-/// A counter rather than a flag: the pump must be able to tell "a turn ended while I
-/// was writing" from "the turn I already handled", and a bool would collapse the two
-/// into a lost wakeup. `closed` is the other edge — the drain hit EOF, so the child
-/// is going away and no further turn will ever be announced.
+/// The turn counter the stdout drain ticks on every `result` line and the pump waits on.
+/// A counter rather than a flag, so the pump can tell a turn that ended while it wrote
+/// from one it already handled; `closed` says the drain hit EOF.
 pub(crate) struct TurnBeat {
     turns: AtomicU64,
     closed: AtomicBool,
-    /// Guards nothing but the condvar's wait predicate; the counts themselves are
-    /// atomics, read without it.
+    /// Guards only the condvar's wait predicate; the counts are atomics.
     lock: Mutex<()>,
     wake: Condvar,
-    /// How long a wait lasts without a wakeup. A field rather than the [`TICK`]
-    /// constant inline so a test can drive the pump's timeout path in milliseconds.
+    /// How long a wait lasts without a wakeup; a field so a test can shorten it.
     tick: Duration,
 }
 
@@ -73,17 +53,14 @@ impl TurnBeat {
         self.notify();
     }
 
-    /// Announce that the child's stdout reached EOF: it is exiting, whatever the pump
-    /// was waiting for will not arrive.
+    /// Announce that the child's stdout reached EOF: no further turn will come.
     pub(crate) fn closed(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.notify();
     }
 
     fn notify(&self) {
-        // Taken only to pair with the waiter's guard, through the workspace's
-        // poison-recovering helper — a dropped wakeup here would cost the pump a whole
-        // tick of latency.
+        // A dropped wakeup here would cost the pump a whole tick of latency.
         let _guard = lock(&self.lock);
         self.wake.notify_all();
     }
@@ -100,8 +77,7 @@ impl TurnBeat {
 
     /// Block until a turn beyond `seen` ends, the stream closes, or the tick elapses.
     fn wait_past(&self, seen: u64) {
-        // `sync::lock`, not a bare `lock()` with an early return: bailing out on a
-        // poisoned mutex would turn this into a no-op wait and spin the pump's loop.
+        // Bailing out on a poisoned mutex would turn this into a spinning no-op wait.
         let guard = lock(&self.lock);
         let _unused = self
             .wake
@@ -112,28 +88,19 @@ impl TurnBeat {
     }
 }
 
-/// Drive one streamed launch's stdin to completion: deliver `prompt` as the opening
-/// message, then relay whatever the inbox produces until a turn boundary finds it
-/// empty, and close the pipe.
-///
-/// Returns the number of **extra** messages delivered beyond the prompt, which the
-/// caller logs. Every write error is terminal but not an error *here*: a broken pipe
-/// means the child is gone (it exited on its own, or the engine's deadline killed its
-/// process group), and the run's outcome is decided from its stdout, never from this
-/// side of the conversation.
-///
-/// `stdin` is consumed, so the pipe is closed by this function's return under every
-/// path — the child waits on that EOF, and leaking the handle would hang it past the
-/// end of the run.
+/// Drive one streamed launch's stdin: deliver `prompt`, then relay the inbox until a turn
+/// boundary finds it empty, and close the pipe. Returns the number of extra messages
+/// delivered. A write error means the child is gone and ends the pump; the outcome is
+/// read from stdout. `stdin` is consumed, so the pipe closes on every path; the child
+/// waits on that EOF.
 pub(crate) fn pump(mut stdin: impl Write, beat: &TurnBeat, inbox: &Inbox, prompt: &str) -> u64 {
     if write_message(&mut stdin, prompt).is_err() {
         return 0;
     }
     let mut delivered = 0;
     loop {
-        // Snapshot the turn count *before* draining: a turn that ends while we are
-        // writing must not be mistaken for one we have already answered, or the
-        // wait below would sleep through the boundary that message earned.
+        // Snapshot the turn count before draining, so a turn ending while we write is not
+        // mistaken for one already answered.
         let seen = beat.turns();
         let mut spoke = false;
         for message in inbox.drain() {
@@ -146,11 +113,8 @@ pub(crate) fn pump(mut stdin: impl Write, beat: &TurnBeat, inbox: &Inbox, prompt
         if beat.is_closed() {
             return delivered;
         }
-        // Close only at a boundary we had nothing to add to. Having just spoken is
-        // what disqualifies this one: the agent owes an answer, and closing the pipe
-        // here would cut it off mid-reply — so we wait for the boundary *after* the
-        // reply instead. Anything that arrives once we do close stays in the inbox,
-        // where the unit's run-end sweep counts it as unheard and earns another round.
+        // Close only at a boundary we added nothing to: having just spoken, the agent owes
+        // an answer, and closing now would cut it off mid-reply.
         if seen > 0 && !spoke {
             return delivered;
         }
@@ -158,9 +122,8 @@ pub(crate) fn pump(mut stdin: impl Write, beat: &TurnBeat, inbox: &Inbox, prompt
     }
 }
 
-/// Write one message in the CLI's input framing and flush it. The flush is not
-/// optional: a buffered frame the child never sees would leave both sides waiting on
-/// the other.
+/// Write one message in the CLI's input framing and flush it, or both sides would wait
+/// on each other.
 fn write_message(stdin: &mut impl Write, text: &str) -> std::io::Result<()> {
     stdin.write_all(crate::stream::user_message(text).as_bytes())?;
     stdin.flush()

@@ -1,32 +1,9 @@
-//! `#[derive(StripSpans)]` — the by-construction span walk for `afkd-lang`.
-//!
-//! [`afkd_lang::StripSpans`](../afkd_lang/trait.StripSpans.html) reduces a model
-//! value to its canonical semantic form: every source-span field zeroed, everything
-//! else recursed into. Hand-writing that walk (one `impl` per reachable type) made the
-//! *exhaustiveness contract* — "every field of every reachable type is visited" — a
-//! matter of discipline: forgetting a field's line silently made two configs that
-//! differ only there compare equal. This derive makes the walk **total by
-//! construction** instead: every field is emitted, so a new field cannot escape it.
-//!
-//! For each field the derive emits one of three things, chosen by attribute:
-//!
-//! - **no attribute** → `StripSpans::strip_spans(&mut field)`. A field whose type is
-//!   not `StripSpans` (every scalar: `usize`, `String`, `PathBuf`, `Duration`, `bool`)
-//!   fails to compile here, forcing the author to classify it. That failure *is* the
-//!   contract — a new scalar field cannot be silently dropped.
-//! - **`#[strip_spans(span)]`** → `field = Default::default()`. Resets a source span to
-//!   its zero value (a `line` to `0`, a `file: PathBuf` to empty, an `order` to `0`).
-//! - **`#[strip_spans(keep)]`** → nothing. Leaves a semantic scalar (a name, a kept
-//!   flag, the keymap) untouched, so it still participates in the comparison.
-//!
-//! Two attributes are irreducible: the derive sees *tokens*, not types, so it cannot
-//! tell a span scalar (`line: usize`, zero it) from a semantic one (`timeout: Duration`,
-//! keep it). Enums are walked with a `match` over every variant and no `_` arm, so a new
-//! span-carrying variant breaks the build the same way a new field does.
-//!
-//! This crate handles only the struct/enum shapes present in `afkd-lang`'s runtime
-//! model. The genuinely non-mechanical impls (those that *sort* a list or reach through
-//! opaque accessors) stay hand-written in `afkd-lang`'s `semantic` module.
+//! `#[derive(StripSpans)]`: the span walk for `afkd-lang`'s model, total by construction
+//! so a new field cannot escape it. An unattributed field recurses, and a scalar field
+//! fails to compile until classified: `#[strip_spans(span)]` resets a source span to its
+//! `Default`, `#[strip_spans(keep)]` leaves a semantic scalar alone. Two attributes are
+//! needed because a derive sees tokens, not types. Enums match every variant with no `_`
+//! arm, so a new variant breaks the build the same way.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -43,9 +20,8 @@ enum Mode {
     Keep,
 }
 
-/// Read a field's `#[strip_spans(...)]` classification, defaulting to [`Mode::Recurse`]
-/// when the field carries no such attribute. Any content other than the bare word
-/// `span` or `keep` is a compile error — the single error surface this crate exposes.
+/// Read a field's `#[strip_spans(...)]` classification, [`Mode::Recurse`] without one; any
+/// content other than `span` or `keep` is a compile error.
 fn field_mode(attrs: &[syn::Attribute]) -> syn::Result<Mode> {
     for attr in attrs {
         if !attr.path().is_ident("strip_spans") {
@@ -64,8 +40,7 @@ fn field_mode(attrs: &[syn::Attribute]) -> syn::Result<Mode> {
     Ok(Mode::Recurse)
 }
 
-/// Derive `StripSpans` for a struct or enum reachable from `Config`. See the crate docs
-/// for the field-attribute vocabulary and the by-construction guarantee.
+/// Derive `StripSpans` for a struct or enum reachable from `Config`.
 #[proc_macro_derive(StripSpans, attributes(strip_spans))]
 pub fn derive_strip_spans(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);

@@ -3,70 +3,50 @@
 
 use std::collections::BTreeMap;
 
-/// The environment variable naming the per-run scratch directory, injected into
-/// **every** child afkd spawns (ADR-0050 §5). A config *value* names the scratch dir
-/// not through this env var but through the `@{run:scratch_dir}` run-context reference
-/// (below); the env var is what a `run_cmd` body's `$AFKD_SCRATCH_DIR` reads, expanded
-/// by `/bin/sh`, not by afkd. The single workspace definition — `afkd_engine::context`
-/// and the system crate's service runner read it from here.
+/// The environment variable naming the per-run scratch directory, injected into every
+/// child afkd spawns and expanded by the shell, not by afkd; a config value names the
+/// scratch dir through `@{run:scratch_dir}` instead.
 pub const ENV_SCRATCH_DIR: &str = "AFKD_SCRATCH_DIR";
 
-/// The keys of the **run context** — the run's live state a `@{run:KEY}` reference may
-/// name at a late-binding position: `scratch_dir` (the per-run scratch directory) and
-/// `name` (its last path component). This is the one list the run-time resolver
-/// ([`bind_run_context`], which binds these two against a `key → value` map every
-/// late-bind caller builds from its `RunContext`) reads. `afkd_engine::run_ref`
-/// re-exports it and renders each key.
-///
-/// It lives here, in the config crate, because the late bind is a cross-crate contract:
-/// the interpreter binds a step's operands, the runner binds `work_dir` and the `env`
-/// baseline, and the sandbox composer binds a policy path — all through the one
-/// primitive below.
+/// The keys of the run context a `@{run:KEY}` reference may name at a late-binding
+/// position: `scratch_dir` and `name`, its last component. Here because the late bind is a
+/// cross-crate contract: the interpreter, the runner and the sandbox composer all bind
+/// through [`bind_run_context`].
 pub const CONTEXT_KEYS: [&str; 2] = ["scratch_dir", "name"];
 
 /// The opening token of a `@{run:KEY}` reference.
 const RUN_REF_OPEN: &str = "@{run:";
 
-/// Whether `s` carries a reference to a [`CONTEXT_KEYS`] key. Matched by substring so a
-/// composite like `@{run:scratch_dir}/design.ok` counts too. Callers use it as the cheap
-/// "is there anything to bind here" filter, so the overwhelmingly common no-ref value is
-/// never rewritten or cloned. A non-context `@{run:…}` (a `@{run:cost}` reaching a step
-/// operand as literal text) is not bindable and reads `false` here.
+/// Whether `s` carries a reference to a [`CONTEXT_KEYS`] key, by substring, so a
+/// composite like `@{run:scratch_dir}/design.ok` counts; the cheap filter that spares the
+/// common no-ref value a rewrite.
 pub fn has_context_ref(s: &str) -> bool {
     CONTEXT_KEYS
         .iter()
         .any(|k| s.contains(&format!("{RUN_REF_OPEN}{k}}}")))
 }
 
-/// Late-bind every [`CONTEXT_KEYS`] reference in `raw` against `map` — the run context's
-/// `key → value` map — returning the resolved string.
-///
-/// This is the **one** implementation of the late bind, shared by every surface that
-/// carries such a literal to run time (the interpreter's step operands, the runner's
-/// `work_dir` / `env` baseline, the sandbox composer's policy paths), so the surfaces
-/// cannot drift. `map` is keyed by **context key** (`scratch_dir`, `name`), not by env-var
-/// name: the value comes from the run's `RunContext`, never from its child environment,
-/// so an `env { AFKD_SCRATCH_DIR "…" }` binding cannot move it. Only the context keys are
-/// bound: any *other* `@{run:…}` reaching run time is literal text, so it is left
-/// verbatim, as is an unterminated `@{run:`.
+/// Late-bind every [`CONTEXT_KEYS`] reference in `raw` against `map`, the one
+/// implementation every surface shares. `map` is keyed by context key and built from the
+/// `RunContext`, never the child environment, so an `env` binding cannot move it; any
+/// other `@{run:…}` is literal text and left verbatim.
 ///
 /// # Errors
 ///
-/// A message naming the key when a context reference has no value in `map` — the
-/// fail-closed contract: a reference that cannot be resolved never falls through to its
-/// own literal text. An **empty** value counts as absent.
+/// A message naming the key when a context reference has no value, or an empty one: an
+/// unresolvable reference never falls through to its own literal text.
 pub fn bind_run_context(raw: &str, map: &BTreeMap<String, String>) -> Result<String, String> {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(at) = rest.find(RUN_REF_OPEN) {
         let after = &rest[at + RUN_REF_OPEN.len()..];
         let Some(end) = after.find('}') else {
-            // Unterminated `@{run:` — leave it verbatim and stop (no more refs).
+            // Unterminated: leave it verbatim and stop.
             break;
         };
         let key = &after[..end];
         if !CONTEXT_KEYS.contains(&key) {
-            // Not ours to bind: copy through the whole reference and keep scanning.
+            // Not ours to bind: copy the whole reference through.
             out.push_str(&rest[..at + RUN_REF_OPEN.len() + end + 1]);
             rest = &after[end + 1..];
             continue;

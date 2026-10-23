@@ -1,24 +1,12 @@
-//! The service supervisor and the shutdown state machine (ADR-0005 decision 4).
-//!
-//! The supervisor spawns one OS thread per service, each running its trigger's
-//! loop, and owns the shutdown machine driven by a [`SignalSource`]:
+//! The service supervisor and the shutdown state machine (ADR-0005).
 //!
 //! ```text
 //! Running ──1st interrupt──▶ Graceful ──2nd interrupt──▶ Forced
 //! ```
 //!
-//! - **Graceful** (1st interrupt of either [`Interrupt`] kind): tell the user and
-//!   stop the services in run-time bands, slowest first ([`crate::quit`]): each band
-//!   is a batch of ordinary per-service stops — wind the loop down (waking any
-//!   [`Clock::wait`]), start no new work, run `on_stop`, join the thread — and the
-//!   next band begins once every service in this one has settled. A service in a
-//!   later band keeps working until then. A wind-down does not cancel: the run in
-//!   flight runs to its end, post-run hooks included. It does **not** kill children.
-//! - **Forced** (2nd [`Interrupt::Signal`] during the drain): call
-//!   [`ProcessGroups::kill_all`] so no child outlives the parent, then report
-//!   the exit-130 **intent** as [`Shutdown::Forced`]. The engine never calls
-//!   `process::exit` itself — staying pure and testable — the binary maps the
-//!   outcome to the exit code (slice B).
+//! Graceful stops the services in run-time bands, slowest first ([`crate::quit`]),
+//! letting each in-flight run finish; Forced kills every process group. The engine
+//! reports the outcome and the binary maps it to an exit code.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -47,96 +35,47 @@ use crate::sync::StopToken;
 use crate::trace::TraceHandle;
 use crate::trigger::{DriveOutcome, Trigger};
 
-/// One service the supervisor drives: a trigger loop, the runner it runs, the
-/// clock it waits on, and the once-per-lifetime `init`/`cleanup` bodies the
-/// supervisor brackets the drive with (ADR-0012 §2/§4). The parts are `Send`
-/// because each runs on its own thread.
-///
-/// `Clone` (ADR-0028): every field is `Arc`/`String`/`Vec`/`Clone` ([`RunContext`]
-/// and [`Body`] are both `Clone`), so the wiring can keep a recipe map and clone one
-/// to send as a [`ServiceControl::Insert`](crate::control::ServiceControl::Insert) /
-/// [`Start`](crate::control::ServiceControl::Start) recipe for a cold reload.
+/// One service the supervisor drives: a trigger loop, its runner and clock, and the
+/// once-per-lifetime `init`/`cleanup` bodies bracketing the drive. `Clone` so the wiring
+/// can keep a recipe map for a cold reload.
 #[derive(Clone)]
 pub struct SupervisedService {
     /// A label for the service (used to name its thread).
     pub name: String,
-    /// Whether the service is armed and running **at process boot** (ADR-0043). This
-    /// is the boot-only arming decision, consumed once in [`arm_all`]: `true` (today's
-    /// behaviour) arms the service Running; `false` seeds it in the parked `Stopped`
-    /// state with its trigger un-armed, so `init` does **not** run at boot. It is
-    /// deliberately **not** carried onto [`RetainedSpec`] — a control `Start` always
-    /// arms regardless (ADR-0026), so the spec needs no memory of it.
+    /// Whether the service arms at process boot; `false` parks it `Stopped` without running
+    /// `init`. Boot-only: a control `Start` always arms.
     pub autostart: bool,
-    /// Whether the **first** faulted run of the drive body stops the service. `false`
-    /// (today's behaviour) reports the fault and runs on; `true` enqueues a
-    /// [`ServiceControl::Stop`] for this service the moment a run faults, parking it
-    /// `Stopped` by the same route `afkd_stop self` takes. Unlike [`Self::autostart`]
-    /// it is **not** boot-only: it rides the retained [`ReportingRunner`], so a
-    /// fault-stopped service that is re-armed still carries the policy.
+    /// Whether the first faulted run stops the service, by the same route `afkd_stop self`
+    /// takes. Rides the retained runner, so a re-armed service keeps the policy.
     pub stop_on_error: bool,
-    /// Whether the service keeps every run's record on disk (`keep_runs always`, the
-    /// default) rather than only its failures. A graceful quit reads it to choose where
-    /// the service's typical run time comes from (ADR-0026's 2026-10-07 amendment): the
-    /// median of its recorded runs, or — for a service whose records are only failures —
-    /// its last run in memory.
+    /// Whether the service keeps every run's record (`keep_runs always`); a graceful quit
+    /// reads it to choose where the service's typical run time comes from.
     pub keeps_runs: bool,
-    /// The trigger owning when this service runs. Held behind an `Arc` so the
-    /// supervisor can **retain** it and re-arm the service on a fresh thread after
-    /// a control `Stop`/`Start` (ADR-0026): a re-arm reuses the same recipe rather
-    /// than rebuilding it. `Send + Sync` because a fresh re-arm thread shares it.
+    /// The trigger owning when this service runs; shared so a re-arm reuses it.
     pub trigger: Arc<dyn Trigger + Send + Sync>,
-    /// The step runner the trigger runs each cycle. `Sync` so a fan-out trigger can
-    /// share it across the background unit threads it fans `run_once` out onto.
-    /// The same runner runs `init`/`cleanup` via [`StepsRunner::run_body`], so
-    /// the lifecycle bodies reuse the interpreter wholesale (ADR-0012 §4). Held
-    /// behind an `Arc` so the retained spec can re-arm onto a fresh thread (ADR-0026).
+    /// The step runner the trigger runs each cycle, which also runs `init`/`cleanup`.
+    /// `Sync` so a fan-out trigger can share it across its unit threads.
     pub runner: Arc<dyn StepsRunner + Send + Sync>,
-    /// The clock the trigger waits on. `Arc` (not `Box`) so the retained spec can
-    /// re-arm onto a fresh thread (ADR-0026); `Sync` for the shared re-arm.
+    /// The clock the trigger waits on.
     pub clock: Arc<dyn Clock + Send + Sync>,
-    /// The service's `init` body: run once **before** the trigger arms. An empty
-    /// body (the default) is an immediate success that gates nothing — exactly
-    /// today's service (ADR-0012 §2/§5).
+    /// The `init` body, run once before the trigger arms; empty is an immediate success.
     pub init: Body,
-    /// The service's `cleanup` body: run once on **every** exit path — clean
-    /// drain, faulted drive, and faulted/partial `init` (ADR-0012 §5). An empty
-    /// body (the default) is a no-op.
+    /// The `cleanup` body, run once on every exit path, including a faulted `init`.
     pub cleanup: Body,
-    /// The base context the `init`/`cleanup` runs derive their per-run context
-    /// from (working dir + scratch root), built by the wiring the same way the
-    /// trigger's base is. The runner stamps the service sandbox onto it (§7); the
-    /// supervisor stamps this loop's [`StopToken`] before each lifecycle run so
-    /// `cleanup`'s waits return early on a drain (ADR-0009 §8 / ADR-0012 §6).
+    /// The base context `init`/`cleanup` derive their per-run context from; the supervisor
+    /// stamps this loop's [`StopToken`] onto it so `cleanup`'s waits end early on a drain.
     pub lifecycle_base: RunContext,
-    /// `doctor` walks the constructed graph reading this field generically — no
-    /// `Worker` supertrait and no per-kind match. The supervisor itself ignores it
-    /// (readiness is a `doctor`-only concern, never a run-time one).
+    /// The host-readiness requirements this service's constructs declared at build time,
+    /// read only by `doctor`; the supervisor ignores them.
     pub host_requirements: Vec<crate::readiness::HostRequirement>,
-    /// Where this service's `init`/`cleanup`-fault diagnostics go (ADR-0027). The
-    /// default [`StdioSink`](crate::log::StdioSink) (via
-    /// [`stdio_sink`](crate::log::stdio_sink)) `eprintln!`-equivalents them to the
-    /// console; the interactive wiring installs this service's capturing sink so a
-    /// fault line never corrupts the alternate screen. Per-service so the supervisor
-    /// routes each fault to the right service's scrollback without parsing the `[name]`
-    /// prefix.
+    /// Where this service's `init`/`cleanup`-fault diagnostics go, so an interactive
+    /// front-end can keep them off the alternate screen.
     pub sink: Arc<dyn LogSink>,
-    /// The service's trace observer handle (ADR-0068), stamped onto every run/lifecycle
-    /// context by [`ReportingRunner::stamp`] beside the report handle. The default
-    /// zero-cost [`TraceHandle::noop`] observes nothing; the run wiring installs a
-    /// per-service handle over a `JsonlTraceSink` so a run's node tree is written to
-    /// `trace.jsonl`. Per-service so each run's nodes are allocated from one monotonic
-    /// id source.
+    /// The service's trace observer handle, stamped onto every run and lifecycle context.
     pub trace: TraceHandle,
-    /// The cross-service mutual-exclusion lane this service runs its **runs** through
-    /// (`queue NAME`), or `None` when it names none — byte-for-byte today's service.
-    /// `init`/`cleanup` are not gated on it: the lane serializes jobs, so a service on a
-    /// held lane arms as fast as an unqueued one and a `Restart` never waits for it.
-    /// **Already resolved** by the wiring: the engine is handed the lane, never a name,
-    /// so it neither knows nor resolves queue names. The [`Lane`]'s slot is shared with
-    /// every other service on the same lane (and with the next generation across a cold
-    /// reload), which is what makes the exclusion hold; the level it carries beside the
-    /// slot is this service's own, and decides who the lane goes to next when several
-    /// runs are waiting.
+    /// The cross-service lane this service's runs go through (`queue NAME`), already
+    /// resolved by the wiring. `init`/`cleanup` do not take it. The lane's slot is shared
+    /// with every service on it; the level beside it is this service's own priority.
     pub queue: Option<Lane>,
 }
 
@@ -150,56 +89,31 @@ pub enum Shutdown {
     Forced,
 }
 
-/// A [`StepsRunner`] decorator that stamps the service's per-run seams — its
-/// [`ReportHandle`], its [`ControlHandle`], its identity, and its log sink — onto the
-/// per-run/per-body context, and emits the run-boundary events (ADR-0024).
-///
-/// It is the **single injection point** putting them into both the run
-/// context ([`run_once`](StepsRunner::run_once)) and the lifecycle-body context
-/// ([`run_body`](StepsRunner::run_body)), so breadcrumbs flow for `on_trigger`,
-/// `init`, and `cleanup` alike, and a fan-out trigger's per-`run_once` calls each
-/// get correct run events for free. This is why the control handle is stamped *here*
-/// and not onto the retained spec's `lifecycle_base` (ADR-0052 §5/§6): that base feeds
-/// only `init`/`cleanup`, while a `self` step's primary home is `on_trigger`, whose
-/// context the **trigger** owns. With the [`NoopReporter`] default every
-/// stamp/emit is zero-cost and the inner [`Signal`] is forwarded **unchanged**, so
-/// the wrap is transparent to every existing supervisor test.
+/// A [`StepsRunner`] decorator that stamps the service's per-run seams (report, control,
+/// identity, log sink, trace) onto every run and lifecycle context and emits the
+/// run-boundary events. Stamped here rather than on the retained spec's
+/// `lifecycle_base` because a run's context is owned by the trigger, not the spec.
 pub struct ReportingRunner {
     inner: Arc<dyn StepsRunner + Send + Sync>,
     handle: ReportHandle,
-    /// The service's log sink (ADR-0027), stamped onto the per-run/per-body context's
-    /// [`log`](RunContext::log) field beside the report handle. So a per-run diagnostic
-    /// the interpreter emits through `ctx.log` (e.g. the skill-prepare warnings) routes
-    /// into the service's scrollback under a capturing sink, never the alternate screen.
-    /// The default console sink keeps those diagnostics on stderr, as printable cells.
+    /// The service's log sink, stamped as [`RunContext::log`] so a per-run diagnostic lands
+    /// in the service's scrollback.
     sink: Arc<dyn LogSink>,
-    /// The write-side control handle (ADR-0052 §5): the supervisor's **own** sender, so a
-    /// lifecycle step reaches `dispatch_control` under headless `run` and `run -i` alike.
+    /// The supervisor's own control sender, so a step can reach `dispatch_control`.
     control: ControlHandle,
-    /// The service's name, stamped as [`RunContext::service`] so a step can resolve `self`
-    /// (ADR-0052 §6). The same name `handle` is bound to.
+    /// The service's name, stamped as [`RunContext::service`] so a step can resolve `self`.
     service: String,
-    /// The service's trace observer handle (ADR-0068), stamped onto the per-run/per-body
-    /// context's [`trace`](RunContext::trace) field beside the report handle, so the
-    /// interpreter opens/closes one node per instrumented step. The no-op default
-    /// observes nothing; the run wiring installs a per-service handle over a
-    /// `JsonlTraceSink`.
+    /// The service's trace observer handle.
     trace: TraceHandle,
-    /// The service's `stop_on_error` policy: when set, the first faulted run enqueues
-    /// a [`ServiceControl::Stop`] for [`Self::service`] through [`Self::control`]. The
-    /// flag rides *this* wrapper rather than the drive loops because every run of every
-    /// trigger kind — interval/watch/webhook via [`StepsRunner::run_once`], a provider
-    /// fan-out via [`StepsRunner::run_once_facts`] — funnels through the one run
-    /// bracket below. `init`/`cleanup` go through [`StepsRunner::run_body`], which has
-    /// no fault arm, so the policy is `run`-only by construction.
+    /// When set, the first faulted run enqueues a [`ServiceControl::Stop`] for this
+    /// service. Held here because every run of every trigger kind funnels through this
+    /// wrapper's run bracket, while `init`/`cleanup` take `run_body`, which has no fault arm.
     stop_on_error: bool,
 }
 
 impl ReportingRunner {
-    /// Wrap `inner`, binding `handle` (the service's report handle), `sink` (the
-    /// service's log sink), `control` (the supervisor's control handle), and `service`
-    /// (its name) onto every run. `inner` is shared (`Arc`) so the retained spec can
-    /// re-arm it onto a fresh thread after a control `Stop`/`Start` (ADR-0026).
+    /// Wrap `inner`, binding the service's report handle, log sink, the supervisor's control
+    /// handle and the service name onto every run.
     pub fn new(
         inner: Arc<dyn StepsRunner + Send + Sync>,
         handle: ReportHandle,
@@ -220,9 +134,8 @@ impl ReportingRunner {
         }
     }
 
-    /// Derive the per-run context from `base` by stamping every service-bound seam onto
-    /// it. Shared by [`run_once`](StepsRunner::run_once) and
-    /// [`run_body`](StepsRunner::run_body) so the two injection sites cannot drift.
+    /// Derive the per-run context from `base` by stamping every service-bound seam onto it;
+    /// shared by both injection sites so they cannot drift.
     fn stamp(&self, base: &RunContext) -> RunContext {
         RunContext {
             report: self.handle.clone(),
@@ -237,24 +150,16 @@ impl ReportingRunner {
 
 impl StepsRunner for ReportingRunner {
     fn run_once(&self, base: &RunContext) -> Signal {
-        // The bare-signal entry (interval/webhook triggers) funnels through the one
-        // run bracket in `run_once_facts` and drops the aggregate it does not want.
         self.run_once_facts(base).outcome
     }
 
     fn run_once_facts(&self, base: &RunContext) -> RunFacts {
-        // A run boundary: stamp the service's seams, announce the run, delegate, then
-        // map the resulting outcome to run_ok/run_failed — returning the facts with
-        // the authoritative span stamped in. Every run — vendor (via this method) or
-        // interval/webhook (via `run_once`) — funnels through this one bracket, so the
-        // completion event is emitted exactly once.
+        // Every run, through either entry, funnels through this one bracket, so the completion
+        // event is emitted exactly once.
         let base = self.stamp(base);
         self.handle.run_started();
-        // Bracket the run body with a plain wall-clock span: this is the
-        // authoritative engine-measured duration the completion event carries as
-        // data (ADR-0024). A raw `Instant` (not the engine `Clock` seam) is used —
-        // the runner holds no `Clock`, the measurement is engine-internal, and the
-        // value never crosses into the deterministic model fold.
+        // A raw `Instant`, not the `Clock` seam: the runner holds no clock and the span never
+        // reaches the deterministic model fold.
         let started = std::time::Instant::now();
         let facts = self.inner.run_once_facts(&base);
         let elapsed = started.elapsed();
@@ -262,12 +167,9 @@ impl StepsRunner for ReportingRunner {
             Signal::Fault(reason) => {
                 self.handle.run_failed(reason, elapsed);
                 if self.stop_on_error {
-                    // The same route `afkd_stop self` takes (ADR-0052 §6): enqueue,
-                    // never re-enter. The supervisor flips this service's `StopToken`,
-                    // the drive loop observes it at its next boundary, and `cleanup`
-                    // runs on the way out — the in-flight run is never cut short. A
-                    // `Stop` for an already-stopping service is a dispatch no-op, so a
-                    // fan-out that faults twice before the loop drains does no harm.
+                    // Enqueue, never re-enter: the drive loop sees the stop at its next
+                    // boundary, so the in-flight run is never cut short. A second `Stop` is a
+                    // dispatch no-op.
                     fault_line(
                         self.sink.as_ref(),
                         &self.service,
@@ -279,63 +181,41 @@ impl StepsRunner for ReportingRunner {
             }
             Signal::Proceed | Signal::Break => self.handle.run_ok(elapsed),
         }
-        // Stamp the one authoritative run span onto the inner runner's
-        // cost/turns/tokens aggregate (the inner leaves `duration` at ZERO).
+        // The inner runner leaves `duration` at zero; this is the authoritative span.
         facts.with_duration(elapsed)
     }
 
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
-        // `init`/`cleanup` are not runs: stamp the same seams so breadcrumbs, per-body
-        // diagnostics, and lifecycle commands inside them still flow, but emit no
-        // run-boundary events.
+        // `init`/`cleanup` are not runs: stamp the seams but emit no run-boundary events.
         let base = self.stamp(base);
         self.inner.run_body(&base, body)
     }
 }
 
-/// The **retained recipe** for one service (ADR-0026): the parts the supervisor
-/// holds onto so a stopped service can be **re-armed** rather than rebuilt. This is
-/// the load-bearing structural change — the supervisor keeps the recipe, not just
-/// the running thread.
-///
-/// Everything here is shared (`Arc`) so [`arm`](RetainedSpec::arm) can spawn a fresh
-/// thread, with a fresh [`StopToken`], that drives the *same* trigger/runner/clock as
-/// the first boot — `Start` is symmetric with first arm (it re-runs `init`).
+/// The retained recipe for one service (ADR-0026): what the supervisor keeps so a stopped
+/// service can be re-armed on a fresh thread rather than rebuilt.
 struct RetainedSpec {
     name: String,
-    /// [`SupervisedService::keeps_runs`], kept for the quit's run-time lookup.
     keeps_runs: bool,
     trigger: Arc<dyn Trigger + Send + Sync>,
-    /// The runner, already wrapped in the [`ReportingRunner`] decorator so
-    /// every (re-)arm routes runs/lifecycle bodies through the observer — and, when
-    /// the service names a `queue`, in the [`QueuedRunner`] **outside** that, so a run
-    /// takes the lane before the observer brackets it.
+    /// Already wrapped in the [`ReportingRunner`], and in a [`QueuedRunner`] outside that
+    /// when the service names a `queue`, so a run takes the lane before it is bracketed.
     runner: Arc<dyn StepsRunner + Send + Sync>,
     clock: Arc<dyn Clock + Send + Sync>,
     init: Body,
     cleanup: Body,
     lifecycle_base: RunContext,
     report: ReportHandle,
-    /// Where this service's `init`/`cleanup`-fault diagnostics go (ADR-0027). The
-    /// default [`StdioSink`](crate::log::StdioSink) `eprintln!`s them to the console
-    /// exactly as before (headless `run`); the interactive front-end installs a
-    /// capturing sink so a fault line never corrupts the alternate screen. Shared
-    /// (`Arc`) so every (re-)arm of this service routes faults the same way.
+    /// Where this service's `init`/`cleanup`-fault diagnostics go.
     sink: Arc<dyn LogSink>,
-    /// The supervisor's **own** control sender (ADR-0052 §5) — the same channel the
-    /// [`ReportingRunner`]'s [`ControlHandle`] wraps. Retained (like `report`/`sink`) so
-    /// every (re-)arm's thread can post its terminal
-    /// [`Crashed`](ServiceControl::Crashed) notice back to the dispatch when its `init`
-    /// faults, whatever arm it is.
+    /// The supervisor's own control sender, so a (re-)arm's thread can post its
+    /// [`Crashed`](ServiceControl::Crashed) notice when `init` faults.
     control: ControlSender,
 }
 
 impl RetainedSpec {
-    /// Arm (or re-arm) the service on a **fresh thread** with a **fresh
-    /// [`StopToken`]**: run `init`, drive the trigger, run `cleanup` — the full
-    /// ADR-0012 lifecycle bracket. Returns the join handle and the fresh stop the
-    /// supervisor flips to drain this one service. Used both for first boot and for
-    /// a control `Start` (the two are symmetric — both re-run `init`).
+    /// Arm (or re-arm) the service on a fresh thread with a fresh [`StopToken`]: run `init`,
+    /// drive the trigger, run `cleanup`. First boot and a control `Start` both come here.
     fn arm(self: &Arc<Self>) -> (thread::JoinHandle<()>, StopToken) {
         let stop = StopToken::new();
         let thread_stop = stop.clone();
@@ -343,10 +223,6 @@ impl RetainedSpec {
         let handle = thread::Builder::new()
             .name(spec.name.clone())
             .spawn(move || {
-                // The ADR-0012 §2/§4 lifecycle bracket on the service's own thread:
-                // `init` once, then — only if it succeeded — drive the trigger, then
-                // always `cleanup`, run through the *same* runner that runs
-                // `on_trigger` (`run_body`). The `Trigger`/drive seam is untouched.
                 run_service_lifecycle(
                     &spec.name,
                     &*spec.trigger,
@@ -361,139 +237,76 @@ impl RetainedSpec {
                     &spec.control,
                 )
             })
-            // Spawning a handful of supervision threads not succeeding is
-            // unrecoverable; surface it as a panic that preserves the io::Error.
-            // (`expect` is denied crate-wide, so `panic!` carries the error instead.)
+            // A supervision thread that cannot spawn is unrecoverable; `expect` is denied
+            // crate-wide, so `panic!` carries the error.
             .unwrap_or_else(|e| panic!("failed to spawn service thread: {e}"));
         (handle, stop)
     }
 }
 
-/// One retained service's live control state (ADR-0026): armed on a thread, draining
-/// toward a control `Stop` (its `StopToken` flipped, its join off-loaded to a joiner
-/// thread), or fully stopped (parked; its thread already joined). The control dispatch
-/// reads/transitions this.
+/// One retained service's live control state.
 ///
-/// `Stopping` is the load-bearing transitional state for the **off-loaded** control
-/// `Stop` (P0-A): a `Stop` flips the token and hands the join to a short-lived joiner
-/// thread so the select loop is **never** blocked on `handle.join()`. The loop stays in
-/// `rx.recv()`, so a global interrupt still escalates promptly even while a service is
-/// `Stopping`. The joiner sends [`Event::Stopped`] back when the join completes, which
-/// transitions `Stopping → Stopped` and emits `service_paused(true)` *then*.
-///
-/// `Restarting` is its [`Restart`](ServiceControl::Restart) twin (ADR-0052 §5): the same
-/// in-flight stop, differing only in what the `Stopped` edge does — re-arm rather than
-/// park. Modelled as a **state**, not a side `HashSet<String>` of pending restarts,
-/// because [`Service`] exists precisely to keep the one name-keyed table the single
-/// source of truth (the m6 hazard below).
+/// A control `Stop` hands the join to a short-lived joiner thread, so the select loop is
+/// never blocked on `handle.join()` and a global interrupt still escalates while a
+/// service is `Stopping`. The joiner's [`Event::Stopped`] ends the transitional states.
 enum ServiceState {
     /// Armed: driving on `handle`, drained by flipping `stop`.
     Running {
         stop: StopToken,
         handle: thread::JoinHandle<()>,
     },
-    /// A control `Stop` is in flight: its token is wound down and a joiner thread owns
-    /// the join; the loop is not blocked on it. `service_paused(true)` is deferred until the
-    /// joiner reports back via [`Event::Stopped`]. A `Start` arriving while `Stopping`
-    /// is rejected (it re-arms only from a fully `Stopped` state) — the safe option,
-    /// since the old thread's `cleanup` has not yet finished.
+    /// A control `Stop` is in flight: its token is wound down and a joiner owns the join.
+    /// A racing `Start` is refused because the old thread's `cleanup` has not finished.
     ///
-    /// `acks` are the waiters parked on this stop (ADR-0052 §5a), resolved `Completed` on
-    /// the terminal edge — after the thread and its `cleanup` finished. A `Vec`, not one
-    /// slot: two services can each write `afkd_stop db { wait true }`, and a second `Stop`
-    /// landing here **joins** the first rather than answering `NoOp` (its question is not
-    /// yet answered).
-    ///
-    /// A cooperative stop is **unbounded**: the state persists until the thread's own join
-    /// lands, however long the run takes (an agent run has no upper bound). The supervisor
-    /// enforces no join deadline — abandoning a live thread and lying `Stopped` is strictly
-    /// worse than waiting (ADR-0026). The only stop bound in the system is `TimeoutStopSec`
-    /// in the systemd unit, and that governs an *external* stop only.
-    ///
-    /// `stop` is the token that stop wound down — not cancelled, so the run in flight
-    /// runs to its end — kept so a [`Force`](ServiceControl::Force) can cancel it.
+    /// `acks` are the waiters resolved on the terminal edge; a second `Stop` joins them.
+    /// The state is unbounded: abandoning a live thread and claiming `Stopped` is worse than
+    /// waiting, and only `TimeoutStopSec` bounds an external stop. `stop` is kept so a
+    /// [`Force`](ServiceControl::Force) can cancel the in-flight run.
     Stopping {
         acks: Vec<AckSender>,
         stop: StopToken,
     },
-    /// A control `Restart` is in flight: exactly as `Stopping` — the token is wound down
-    /// (and kept for an abandon) and a joiner owns the join — except that the terminal
-    /// [`Event::Stopped`] **re-arms** the service instead of parking it. Like `Stopping` it holds no handle (the joiner
-    /// took it), and rejects a racing `Start`. A `Stop` landing here cancels the pending
-    /// re-arm (last writer wins, and parking is the safe outcome) and resolves these
-    /// `acks` `Superseded`; a drain landing here downgrades it to `Stopping` the same way,
-    /// so a shutdown never spawns a fresh service thread. A second `Restart` **joins**
-    /// these `acks` (its terminal state is the same re-arm). Like `Stopping`, it is
-    /// unbounded — the re-arm waits for the in-flight stop's join however long it takes.
+    /// A control `Restart` is in flight: as `Stopping`, except the terminal
+    /// [`Event::Stopped`] re-arms the service. A `Stop` or a drain landing here downgrades it
+    /// to `Stopping` (parking is the safe outcome, and a shutdown never spawns a thread); a
+    /// second `Restart` joins its `acks`.
     Restarting {
         acks: Vec<AckSender>,
         stop: StopToken,
     },
-    /// This arm's thread **crashed on `init`** and announced itself via
-    /// [`Crashed`](ServiceControl::Crashed): its join is off-loaded to a joiner exactly as
-    /// `Stopping`'s is, and the terminal [`Event::Stopped`] parks the service `Stopped`
-    /// while **re-announcing** the carried `reason` as `service_crashed` — not
-    /// `service_paused(true)`, which would fold the card's alarm (and `afkd status`) to a
-    /// plain `stopped`. The re-announcement is the settle's state edge: a `Start` that
-    /// raced the crash window (refused, silently, while the entry was still `Running` and
-    /// the crashed thread was in its `cleanup`) would otherwise leave the front-end's
-    /// optimistic `Starting` badge stranded with no event to fold it. Holds no `acks`:
-    /// nothing *requests* this state (the thread announces it, and the notice carries no
-    /// completion handle). Its token is never flipped — the thread is already exiting on
-    /// its own — so an init-fault `cleanup` runs uninterrupted, as it always has. An
-    /// operator `Stop` landing here is a no-op that emits the idempotent
-    /// `service_paused(true)`, folding the alarm to `stopped`: that erasure is what the
-    /// operator asked for, so it is left alone.
+    /// This arm's thread crashed on `init` and announced it: its join is off-loaded as
+    /// `Stopping`'s is, and the terminal [`Event::Stopped`] parks it `Stopped` while
+    /// re-announcing `reason` as `service_crashed`, not `service_paused`. That edge is what
+    /// folds a front-end's optimistic `Starting` badge left by a `Start` that raced the
+    /// crash. Its token is never flipped, so the init-fault `cleanup` runs uninterrupted.
     Crashing { reason: String },
     /// Stopped via control: the thread has been joined; re-`Start` re-arms it.
     Stopped,
-    /// **Force-abandoned** ([`Force`](ServiceControl::Force)): the operator gave up on a
-    /// stop that would not complete, so the supervisor stopped waiting on the thread's join
-    /// and force-settled the service here **now**. The thread is **leaked** — it keeps
-    /// running detached (with whatever socket/fd/children it holds) until the daemon exits;
-    /// this state holds no handle to it. **Poisoned**: a re-`Start` is refused (the `Start`
-    /// guard admits only `Stopped`), because a zombie poller may still hold the trigger's
-    /// board claim and arming a second thread on the same service is a correctness hazard.
-    /// The poison is the *thread's* liveness and lasts exactly as long: the joiner spawned
-    /// at `Stop`/`Restart` dispatch survives the abandon (neither `Stopping` nor this state
-    /// holds the handle), so when the leaked thread finally exits its late
-    /// [`Event::Stopped`] is **reclaimed** by [`finish_stop`] — the service parks `Stopped`
-    /// with a `service_paused(true)`, un-poisoning every carrier, and `[s]`/`[r]` re-arm it
-    /// with no daemon restart (ADR-0026's force-abandon amendment).
+    /// Force-abandoned ([`Force`](ServiceControl::Force)): the supervisor stopped waiting on
+    /// the join and settled the service now; the thread is leaked until it exits. A re-`Start`
+    /// is refused, because a zombie poller may still hold the trigger's board claim. The
+    /// joiner survives the abandon, so the thread's late [`Event::Stopped`] is reclaimed by
+    /// [`finish_stop`] and parks the service `Stopped`, lifting the poison.
     Abandoned,
 }
 
-/// The poison message a force-abandoned service carries (Decision 1): honest about the
-/// leak, about when it lifts (the abandoned thread's own join), and about the real cure —
-/// bounding the trigger I/O, not the force key. Rendered by the front-end as the `Crashed`
-/// reason on a poisoned card, and pointed at by the `[s]`/`[r]` re-arm gates the front-end
-/// suppresses while the thread runs.
+/// The poison message a force-abandoned service carries, shown as the `Crashed` reason.
 pub(crate) const FORCE_ABANDON_REASON: &str =
     "force-stopped; thread abandoned — it reclaims once the thread finishes (the fix is bounding the trigger I/O)";
 
-/// One supervised service the run loop owns: its retained recipe (so a stopped service
-/// is **re-armed**, not rebuilt) paired with its live control [`ServiceState`]. Folding
-/// the recipe and the state into one entry removes the keep-two-name-keyed-maps-in-sync
-/// hazard (m6): a single `HashMap<String, Service>` is the one source of truth.
+/// One supervised service the run loop owns: its retained recipe paired with its live
+/// control [`ServiceState`], so one name-keyed map is the single source of truth.
 struct Service {
-    /// afkd parked this service itself, so its durable due record (`catch_up`) must be
-    /// forgotten once its thread has **joined** — the dispatch-time clear can be undone by
-    /// the drive loop's post-run re-anchor (a `Stop` landing while a run is in flight
-    /// returns into `IntervalTrigger`'s unconditional `set_due_in`, which lands *after* the
-    /// clear and before the loop notices the flipped token). Set by the [`Stop`
-    /// ](ServiceControl::Stop) arms that leave a live thread behind, consumed by
-    /// [`finish_stop`], reset by [`rearm`], and **never** set by a drain — which is what
-    /// keeps a graceful shutdown clearing nothing by construction.
+    /// afkd parked this service itself, so its durable due record must be forgotten once its
+    /// thread has joined: a `Stop` landing mid-run is followed by the trigger's post-run
+    /// `set_due_in`, which would undo a dispatch-time clear. Never set by a drain, so a
+    /// graceful shutdown clears nothing.
     forget_due_on_settle: bool,
-    /// The generation the armed thread is **actually driving** — and therefore the
-    /// [`RunGate`](crate::run::RunGate) its drive loop is parked on. Never swapped
-    /// under a live thread, so a [`Run`](ServiceControl::Run) can only ever address the
-    /// gate someone is waiting on.
+    /// The generation the armed thread is actually driving, and so the
+    /// [`RunGate`](crate::run::RunGate) it is parked on. Never swapped under a live thread.
     spec: Arc<RetainedSpec>,
-    /// The next recipe, built and parked **beside** the live one by a
-    /// [`Restage`](ServiceControl::Restage) (ADR-0028 cold reload) rather than over it.
-    /// Inert until the next [`rearm`] consumes it — that arm is the single adoption
-    /// point, so a staged recipe's `init` never runs before the operator's `Restart`.
+    /// The next recipe, parked beside the live one by a [`Restage`](ServiceControl::Restage)
+    /// and adopted only by the next [`rearm`], so its `init` never runs before a `Restart`.
     staged: Option<Arc<RetainedSpec>>,
     state: ServiceState,
 }
@@ -501,79 +314,40 @@ struct Service {
 /// Spawns and supervises a set of [`SupervisedService`]s.
 pub struct Supervisor {
     services: Vec<SupervisedService>,
-    /// The observer every service's runner and lifecycle is decorated with
-    /// (ADR-0024). Defaults to a zero-cost [`NoopReporter`] — so [`Supervisor::new`]
-    /// is unchanged and every existing test routes through the decorator
-    /// transparently — and is set by [`Supervisor::with_reporter`] when a front-end
-    /// (the `afkd-tui` dashboard) attaches. `dyn Reporter` already carries
-    /// `Send + Sync` (its supertraits), so the shared `Arc` is thread-safe.
+    /// The observer every service's runner and lifecycle is decorated with.
     reporter: Arc<dyn Reporter>,
-    /// The control receiver **the front-end** drives per-service start/stop through
-    /// (ADR-0026) — the write-side mirror of `reporter`. `None` (the default) means no
-    /// front-end channel attached, so the headless `run` path never dispatches a
-    /// dashboard command. A plain `Option<Receiver>` rather than a Null-Object
-    /// wrapper: the channel is matched once at run start, never on a hot path.
-    ///
-    /// It is **not** the only producer: [`run`](Supervisor::run) mints a second,
-    /// always-present channel of its own whose [`ControlHandle`] it seeds onto every
-    /// service's run context, so a lifecycle step reaches the same dispatch headless
-    /// (ADR-0052 §5). Both receivers get their own forwarder thread; headless therefore
-    /// parks one extra forwarder, through which every lifecycle step dispatches.
+    /// The front-end's control receiver; `None` under headless `run`. [`Supervisor::run`]
+    /// also mints an internal channel of its own, seeded onto every run context, so a
+    /// lifecycle step reaches the same dispatch headless.
     control: Option<mpsc::Receiver<ControlRequest>>,
-    /// The service → active-run-token registry the Force arm reads to SIGKILL a
-    /// wedged service's in-flight child group (ADR-0026). Defaults to an empty
-    /// registry — so [`Supervisor::new`] and every test are unchanged — and is set
-    /// to the **shared** `Arc` the run path writes (minted by `build_first`) via
-    /// [`Supervisor::with_active_runs`]. The two must be the *same* object: the
-    /// runners register a run's token into it, and Force resolves the token here.
+    /// The service → active-run-token registry `Force` reads to kill a wedged service's
+    /// child group; must be the same `Arc` the runners register into.
     active_runs: Arc<ActiveRuns>,
-    /// The durable next-due journal (`catch_up`) the **stop edge** clears through, set
-    /// by [`Supervisor::with_due_journal`] to the journal the run path installed. The
-    /// supervisor never writes a due instant — the triggers do — it only forgets one, so
-    /// a service afkd parked (an operator stop, a `stop_on_error` park, an init crash, a
-    /// retired pool copy, an `autostart no` seed) starts a fresh period when it is started
-    /// again, while afkd merely not running leaves every record standing. `None` (the
-    /// default) makes every clear a no-op.
+    /// The durable next-due journal the stop edge clears through. The supervisor only ever
+    /// forgets a record, for a service afkd parked itself, so a `Start` begins a fresh period
+    /// while afkd merely being down leaves every record standing.
     due: Option<Arc<dyn DueJournal>>,
-    /// Where a graceful quit reads the run times it orders the services by
-    /// ([`crate::quit`]), set by [`Supervisor::with_run_times`]. The [`NoRunTimes`]
-    /// default knows none, so a quit stops every service in one band, at once.
+    /// Where a graceful quit reads the run times it orders the services by.
     run_times: Arc<dyn RunTimes>,
 }
 
-/// The one event the `run` select loop blocks on: an interrupt (the shutdown
-/// machine), a control command (per-service start/stop), or a service finishing its
-/// stop. Interrupt and control arrive on **independent** forwarder threads, so neither
-/// path can block the other (ADR-0026).
+/// The one event the `run` select loop blocks on. Interrupts and control commands
+/// arrive on independent forwarder threads, so neither path can block the other.
 enum Event {
-    /// An interrupt from the [`SignalSource`] (the shutdown machine's input), and its
-    /// kind: either begins the quit, and only a second [`Interrupt::Signal`] forces it.
+    /// An interrupt: either kind begins the quit; only a second [`Interrupt::Signal`] forces it.
     Interrupt(Interrupt),
-    /// A per-service start/stop command from the front-end (ADR-0026), or from a
-    /// lifecycle step — the latter optionally carrying the completion handle a
-    /// `wait true` blocks on (ADR-0052 §5a).
+    /// A control command from the front-end or a lifecycle step.
     Control(ControlRequest),
-    /// One service's off-loaded joiner thread finished joining that service's thread.
-    /// Posted in two cases, both keyed by name: a control-`Stop`'s joiner (P0-A), where
-    /// the loop transitions `Stopping → Stopped` and reports `service_paused(true)`
-    /// *then*; and the graceful drain's per-service joiner (ADR-0026 quit frame), where
-    /// the drain settles that one card and finishes once every drained service has
-    /// reported. Either way the report fires only after the thread (and its `cleanup`)
-    /// has finished — never before the join completes.
+    /// An off-loaded joiner finished joining the named service's thread, from a control
+    /// `Stop` or the drain. The settle is reported only now, after `cleanup` has finished.
     Stopped(String),
-    /// The terminal of a **vacuous** drain — one with no still-`Running` service to fan
-    /// out, so no per-service [`Stopped`](Event::Stopped) will ever arrive to complete it
-    /// (every service was already `Stopping`/`Stopped`, or there were none). Posted by a
-    /// spawned barrier so the drain loop still ends gracefully *and* a racing second
-    /// interrupt can still escalate to `kill_all` — force-quit stays reachable even when
-    /// the only services left are draining via detached control-`Stop` joiners (P0-A).
+    /// The terminal of a drain with nothing left to join, posted by a spawned barrier
+    /// through the channel so a racing second interrupt can still escalate to `kill_all`.
     Drained,
 }
 
 impl Supervisor {
-    /// Build a supervisor over `services`, observed by the zero-cost no-op reporter
-    /// (the default) and with no control channel attached. Unchanged from before the
-    /// observer/control seams existed.
+    /// Build a supervisor over `services` with the no-op reporter and no control channel.
     pub fn new(services: Vec<SupervisedService>) -> Self {
         Self {
             services,
@@ -585,47 +359,33 @@ impl Supervisor {
         }
     }
 
-    /// Attach `reporter` as the observer every service is decorated with
-    /// (ADR-0024). One shared observer fans out across every service thread.
+    /// Attach `reporter` as the observer every service is decorated with.
     pub fn with_reporter(mut self, reporter: Arc<dyn Reporter>) -> Self {
         self.reporter = reporter;
         self
     }
 
-    /// Attach the control receiver the front-end drives per-service start/stop
-    /// through (ADR-0026) — the write-side mirror of `with_reporter`. With `None`
-    /// attached no front-end command ever reaches the dispatch; the supervisor's own
-    /// internal channel (ADR-0052 §5) is unaffected either way.
+    /// Attach the front-end's control receiver; the internal channel is unaffected.
     pub fn with_control(mut self, control: Option<mpsc::Receiver<ControlRequest>>) -> Self {
         self.control = control;
         self
     }
 
-    /// Attach the **shared** service → active-run-token registry the run path
-    /// writes (ADR-0026), so the Force arm can resolve a wedged service's in-flight
-    /// run token(s) and SIGKILL the child group. Must be the same `Arc` handed to
-    /// every [`ServiceRunner`] (minted once by `build_first`); with the default
-    /// empty registry Force finds no token and abandons the thread as before.
+    /// Attach the shared service → active-run-token registry `Force` kills through; it must
+    /// be the same `Arc` every [`ServiceRunner`] registers into.
     pub fn with_active_runs(mut self, active_runs: Arc<ActiveRuns>) -> Self {
         self.active_runs = active_runs;
         self
     }
 
-    /// Attach the durable next-due journal (`catch_up`) the stop edge clears through —
-    /// the **same** journal the trigger factories bound their `DueTracker`s to. The
-    /// supervisor clears a record wherever *afkd itself* parked a service (`Stop`,
-    /// `Remove`, the init-crash park, an `autostart no` seed), so its next `Start` anchors
-    /// a fresh period; a daemon-wide drain dispatches no control at all and so leaves every
-    /// record standing, which is what makes "afkd was down" the only thing that catches up.
-    /// With no journal attached every clear is a no-op.
+    /// Attach the durable next-due journal the stop edge clears through, the same one the
+    /// triggers' `DueTracker`s are bound to.
     pub fn with_due_journal(mut self, due: Option<Arc<dyn DueJournal>>) -> Self {
         self.due = due;
         self
     }
 
-    /// Attach the run times a graceful quit orders the services by (ADR-0026's
-    /// 2026-10-07 amendment): the daemon's run records and its in-memory last run per
-    /// service. Read once, at the quit.
+    /// Attach the run times a graceful quit orders the services by.
     pub fn with_run_times(mut self, run_times: Arc<dyn RunTimes>) -> Self {
         self.run_times = run_times;
         self
@@ -633,50 +393,30 @@ impl Supervisor {
 
     /// Run every service until shutdown, returning the shutdown outcome.
     ///
-    /// The main loop **selects** over `{ interrupt, control, per-service stop }` (ADR-0026):
-    /// per-service start/stop commands dispatch while the run is live; the first
-    /// interrupt begins the drain, which stops the services band by band (ADR-0026's
-    /// 2026-10-07 amendment); a second [`Interrupt::Signal`] during the drain escalates
-    /// to a forced shutdown. `notify` delivers the user-facing graceful-shutdown message
-    /// and the drain's daemon-log lines — each band it begins, each control it refuses
-    /// (the binary writes them to stderr; tests capture them), keeping the engine free of
-    /// direct I/O.
+    /// The main loop selects over interrupts, control commands and per-service stops. The
+    /// first interrupt begins the band-by-band drain; a second [`Interrupt::Signal`] forces
+    /// it. `notify` carries the user-facing shutdown and drain lines, keeping the engine
+    /// free of direct I/O.
     pub fn run(
         self,
         signals: Arc<dyn SignalSource + Send + Sync>,
         groups: &dyn ProcessGroups,
         notify: &dyn Fn(&str),
     ) -> Shutdown {
-        // The single select channel. The interrupt forwarder, both control forwarders, and
-        // each off-loaded joiner (per-service control-`Stop` and per-service drain) all
-        // send `Event`s onto it; the main loop blocks on it.
+        // The single select channel every forwarder and joiner sends onto.
         let (tx, rx) = mpsc::channel::<Event>();
 
-        // The supervisor's **own** control channel (ADR-0052 §5): its sender is seeded
-        // into every service's run context, so a lifecycle step enqueues onto the very
-        // channel `dispatch_control` drains — under `run` and `run -i` alike. It is
-        // minted here rather than taken from the front-end because a `Sender` cannot be
-        // recovered from a `Receiver`, and the ADR is explicit that channel ownership must
-        // not sit with the front-end. `self_tx` lives for the whole run and is threaded
-        // into `build_retained`, so a reload-inserted service is seeded like a boot-armed
-        // one; when `run` returns, it and every clone on a retained spec drop, the internal
-        // forwarder's `recv` errs, and that thread exits.
+        // The supervisor's own control channel, minted here because a `Sender` cannot be
+        // recovered from the front-end's `Receiver`. It lives for the whole run; when `run`
+        // returns, every clone drops and its forwarder exits.
         let (self_tx, self_rx) = control_channel();
 
-        // Build the one source-of-truth service table and arm each service on its own
-        // thread. The recipe is retained (not consumed) so a stopped service is
-        // re-armed (§retain).
         let due = self.due.as_deref();
         let mut services = arm_all(self.services, &self.reporter, &self_tx, due);
 
         spawn_forwarders(&tx, &signals, self.control, self_rx);
 
-        // The run is a **two-phase** sequence: Phase 1 (running) → Phase 2 (drain), which
-        // ends the run. `services` is owned here; `rx`/`tx` are shared by reference.
-        //
-        // Phase 1 — Running: dispatch control (including off-loaded `Stop`s) until the
-        // first interrupt arrives. The reporter is threaded through so a recipe-carrying
-        // `Insert`/`Start` can build a retained spec the same way `arm_all` does.
+        // Phase 1, running: dispatch control until the first interrupt.
         let cx = Dispatch {
             tx: &tx,
             reporter: &self.reporter,
@@ -686,8 +426,7 @@ impl Supervisor {
             due,
         };
         if run_until_interrupt(&rx, &mut services, &cx).is_none() {
-            // Every sender gone without an interrupt (cannot happen while a forwarder
-            // holds a sender): treat as a completed drain.
+            // Cannot happen while a forwarder holds a sender.
             return Shutdown::Graceful;
         }
 
@@ -695,27 +434,17 @@ impl Supervisor {
             "Interrupt received: stopping after current work. \
              Press interrupt again to force quit.",
         );
-        // Announce the drain on the observer seam, once, at this single edge every
-        // interrupt (SIGINT/SIGTERM/`systemctl stop`/`afkd_quit`) crosses — so an attached
-        // `afkd top` reads `Quitting` for every drain, not only the `afkd_quit` one. The
-        // vacuous "all senders gone" path above returns before here, so it never fires.
+        // Announced at the one edge every interrupt crosses, so `afkd top` reads `Quitting`
+        // for every drain, not only an `afkd_quit` one.
         self.reporter.draining();
 
-        // Phase 2 — Drain: stop the services band by band and race the joins against a
-        // second interrupt. Either way it ends the run — `Graceful` when every service
-        // settles, `Forced` when a second interrupt escalates to `kill_all`. The drain
-        // serves some controls, so it takes everything the dispatch does.
+        // Phase 2, drain: stop the services band by band, racing a second interrupt.
         drain_or_force(&rx, &mut services, &cx, self.run_times.as_ref(), notify)
     }
 }
 
-/// Build the run's single service table. Each [`SupervisedService`] becomes
-/// a [`Service`] — its retained recipe paired with its live [`ServiceState`] — so the
-/// run loop owns one source of truth. An `autostart` service is armed Running on its
-/// own thread (today's path); an `autostart false` service is seeded parked `Stopped`,
-/// un-armed, its trigger never running until a manual `Start` (ADR-0043) — and, like every
-/// other service afkd parks itself, seeded with **no** durable due record (`catch_up`), so
-/// that first `Start` anchors a fresh period rather than making a run up.
+/// Build the run's single service table. An `autostart false` service is seeded parked
+/// `Stopped` with no due record, so its first `Start` anchors a fresh period.
 fn arm_all(
     services: Vec<SupervisedService>,
     reporter: &Arc<dyn Reporter>,
@@ -725,27 +454,15 @@ fn arm_all(
     let mut table: HashMap<String, Service> = HashMap::new();
     for service in services {
         let name = service.name.clone();
-        // Read the boot-only arming decision before `build_retained` consumes the
-        // recipe (ADR-0043); the retained spec does not carry it.
         let autostart = service.autostart;
-        // Build the retained spec identically to a control `Insert`/`Start{recipe}`
-        // (the one `build_retained` home, ADR-0028).
         let spec = build_retained(service, reporter, control);
         let state = if autostart {
-            // Today's path: arm the trigger on its own thread (runs `init`, drives, then
-            // `cleanup`).
             let (handle, stop) = spec.arm();
             ServiceState::Running { stop, handle }
         } else {
-            // ADR-0043: seed the service parked `Stopped`, un-armed — structurally
-            // identical to a reload-added `Insert`, so the trigger never arms and `init`
-            // never runs at boot. Announce the parked state so an interactive
-            // front-end settles the card `Starting → Stopped`; a no-op under the
-            // headless `NoopReporter`.
+            // Announce the parked state so a front-end settles the card `Starting → Stopped`.
             spec.report.service_paused(true);
-            // Parked by afkd, not missed by it: forget any record a previous run left, so
-            // the manual `Start` — however much later — starts the period over (the same
-            // rule a hand-stopped service gets, `dispatch_control`'s `Stop` arm).
+            // Parked by afkd, not missed by it: forget any record a previous run left.
             clear_due(due, &spec.name);
             ServiceState::Stopped
         };
@@ -762,23 +479,15 @@ fn arm_all(
     table
 }
 
-/// Forget `name`'s durable next-due record, if a journal is attached — the one shape
-/// every "afkd parked this service itself" edge takes (`Stop`, `Remove`, the init-crash
-/// park, an `autostart no` seed). A no-op without a journal, which is every `catch_up`-free
-/// run and every test that does not wire one.
+/// Forget `name`'s durable next-due record, if a journal is attached.
 fn clear_due(due: Option<&dyn DueJournal>, name: &str) {
     if let Some(due) = due {
         due.clear(name);
     }
 }
 
-/// Wrap one [`SupervisedService`] recipe into a retained spec (ADR-0024/0028): bind
-/// the shared observer to the service's name, wrap the runner once in the
-/// [`ReportingRunner`] decorator (so each run/lifecycle body routes through the
-/// observer *and* carries the supervisor's `control` handle plus the service's identity,
-/// ADR-0052 §5/§6), and assemble the [`RetainedSpec`] the supervisor re-arms from. The
-/// **single** home for spec construction, so first-boot ([`arm_all`]), a control
-/// `Insert`, and a `Start{recipe:Some}` all build the spec the same way — a
+/// Wrap one recipe into a retained spec: bind the observer to the service's name and wrap
+/// the runner in the [`ReportingRunner`]. The single home for spec construction, so a
 /// reload-inserted service is seeded exactly like a boot-armed one.
 fn build_retained(
     service: SupervisedService,
@@ -787,8 +496,6 @@ fn build_retained(
 ) -> Arc<RetainedSpec> {
     let SupervisedService {
         name,
-        // The boot-only arming decision is read in `arm_all` before this build; the
-        // retained spec deliberately does not carry it (a `Start` always arms).
         autostart: _,
         stop_on_error,
         keeps_runs,
@@ -798,17 +505,12 @@ fn build_retained(
         init,
         cleanup,
         lifecycle_base,
-        // `doctor`-only build-time data; the run-time supervisor ignores it.
         host_requirements: _,
         sink,
         trace,
         queue,
     } = service;
-    // The service's report handle (ADR-0024): bind the shared observer to this
-    // service's name. Wrap the runner once so each run/lifecycle body routes
-    // through the observer; the wrapped runner is retained and reused across
-    // re-arms. Transparent under the no-op default. Clone the sink: it is also
-    // retained on the spec for the init/cleanup-fault path.
+    // The sink is cloned because the spec also keeps it for the init/cleanup-fault path.
     let report = ReportHandle::new(Arc::clone(reporter), name.clone());
     let runner: Arc<dyn StepsRunner + Send + Sync> = Arc::new(ReportingRunner::new(
         runner,
@@ -819,14 +521,10 @@ fn build_retained(
         trace,
         stop_on_error,
     ));
-    // The lane, when the service named one: gate every **run** on it (`init`/`cleanup`
-    // pass through untouched), **outside** the reporter wrap above. That order is
-    // load-bearing: the wait is announced before the run (`queue_waiting`, the
-    // front-end's own `Queued` state), the run span therefore measures body time rather
-    // than body + wait, and a wait the stop cuts short never reaches the reporter at all,
-    // so no run bracket is emitted for a run that never ran. Sitting above the reporter,
-    // the decorator carries its own `report` — the context it is handed has not been
-    // stamped yet. A service naming no queue keeps byte-for-byte today's runner.
+    // The lane gates runs outside the reporter wrap, and that order matters: the wait is
+    // announced before the run, the run span measures body time only, and a wait the stop
+    // cuts short emits no run bracket. The decorator carries its own `report` because the
+    // context it is handed has not been stamped yet.
     let runner = match queue {
         Some(lane) => Arc::new(QueuedRunner::new(runner, lane, report.clone()))
             as Arc<dyn StepsRunner + Send + Sync>,
@@ -847,32 +545,19 @@ fn build_retained(
     })
 }
 
-/// Spawn the interrupt forwarder (always), the front-end control forwarder (only when a
-/// channel is attached), and the supervisor's **internal** control forwarder (always),
-/// each turning its source into one `Event` on `tx`. They run on **independent** threads,
-/// so no path blocks another (ADR-0026), and both control sources land on the one
-/// [`dispatch_control`] sink, whose per-state guards serialize every producer.
+/// Spawn the interrupt forwarder, the front-end control forwarder (when attached) and
+/// the internal control forwarder, each on its own thread so no path blocks another.
 ///
-/// The interrupt forwarder is intentionally **detached** and harmless: there is
-/// exactly one [`Supervisor::run`] per process (ADR-0025 removed interactive reload,
-/// so no [`SignalSource`] is reused across runs), so it parks on `next_interrupt()`
-/// until process exit. There is no cross-run shared-inbox to steal a later run's
-/// wake-up — the single-run invariant is the real fix, so the forwarder needs no
-/// cancellable signal source.
-///
-/// The two control forwarders exit on their own: each parks on `recv()`, which errs once
-/// every sender has dropped — the front-end's when it drops its [`ControlSender`], the
-/// internal one when `run` returns and the retained specs (with them, every cloned sender)
-/// drop.
+/// The interrupt forwarder is detached and parks until process exit: there is one
+/// [`Supervisor::run`] per process, so no signal source is reused across runs. The
+/// control forwarders exit once every sender has dropped.
 fn spawn_forwarders(
     tx: &mpsc::Sender<Event>,
     signals: &Arc<dyn SignalSource + Send + Sync>,
     control: Option<mpsc::Receiver<ControlRequest>>,
     internal: mpsc::Receiver<ControlRequest>,
 ) {
-    // The interrupt forwarder: each interrupt the source delivers becomes one
-    // `Event::Interrupt`, its kind passed through. Detached for the process's single run
-    // (see above).
+    // Detached for the process's single run.
     let interrupt_tx = tx.clone();
     let interrupt_signals = Arc::clone(signals);
     let _ = thread::Builder::new()
@@ -884,24 +569,18 @@ fn spawn_forwarders(
             }
         });
 
-    // The front-end's control forwarder (only when a channel is attached). With none
-    // attached no dashboard command can reach the dispatch.
     if let Some(rx_control) = control {
         spawn_control_forwarder(tx, rx_control, "supervisor-control");
     }
 
-    // The supervisor's own control forwarder (ADR-0052 §5): the receiving end of the
-    // channel whose sender every service's `RunContext` carries, so a lifecycle step's
-    // command reaches the same dispatch with no front-end present.
     spawn_control_forwarder(tx, internal, "supervisor-control-internal");
 }
 
 /// Spawn one forwarder thread named `thread_name` turning every [`ControlRequest`] on
 /// `control` into one [`Event::Control`] on `tx`, and exiting when either end closes.
 ///
-/// A request the closed select channel hands back is dropped, so any ack it carried
-/// resolves [`Undelivered`](LifecycleOutcome::Undelivered) rather than stranding its
-/// waiter (ADR-0052 §5a).
+/// A request the closed select channel hands back is dropped, so its ack resolves
+/// [`Undelivered`](LifecycleOutcome::Undelivered) rather than stranding its waiter.
 fn spawn_control_forwarder(
     tx: &mpsc::Sender<Event>,
     control: mpsc::Receiver<ControlRequest>,
@@ -920,9 +599,7 @@ fn spawn_control_forwarder(
 }
 
 /// The collaborators a control dispatch reaches, borrowed from [`Supervisor::run`] for
-/// the whole run: the select channel's sender, the observer, the supervisor's own control
-/// channel (seeded into a re-armed spec), the process groups and live runs a `Force`
-/// kills, and the durable due records a park clears.
+/// the whole run.
 #[derive(Clone, Copy)]
 struct Dispatch<'a> {
     tx: &'a mpsc::Sender<Event>,
@@ -933,87 +610,44 @@ struct Dispatch<'a> {
     due: Option<&'a dyn DueJournal>,
 }
 
-/// Phase 1 — Running: dispatch control commands (and the off-loaded `Stop` joiner's
-/// `Stopped` events) until the **first** interrupt arrives. Returns `Some(())` when an
-/// interrupt broke the loop (proceed to drain), or `None` when every sender is gone
-/// without an interrupt (treat as a completed drain). The loop stays continuously in
-/// `rx.recv()`, so even while a service is `Stopping` an interrupt is processed
-/// promptly (P0-A).
+/// Phase 1: dispatch control until the first interrupt. `Some(())` means an interrupt
+/// arrived; `None` means every sender is gone.
 fn run_until_interrupt(
     rx: &mpsc::Receiver<Event>,
     services: &mut HashMap<String, Service>,
     cx: &Dispatch<'_>,
 ) -> Option<()> {
     loop {
-        // Block indefinitely for the next event: a cooperative stop is unbounded, so an
-        // in-flight `Stopping`/`Restarting` service settles exactly when its off-loaded
-        // joiner posts `Event::Stopped`, however long the run takes (ADR-0026).
+        // No deadline: a cooperative stop is unbounded, so a stopping service settles when
+        // its joiner posts `Event::Stopped`, however long the run takes.
         match rx.recv() {
             Ok(Event::Control(request)) => dispatch_control(request, services, cx),
-            // An off-loaded control-`Stop`'s (or a resumed-from-abort drain's) join
-            // completed: finish the transition — parking a `Stopping` service, re-arming a
-            // `Restarting` one. Phase 1 tracks no count, so the settle return is ignored.
+            // Phase 1 tracks no count, so the settle's return is ignored.
             Ok(Event::Stopped(name)) => {
                 finish_stop(&name, services, cx.due);
             }
-            // The first interrupt, of either kind: move to draining.
             Ok(Event::Interrupt(_)) => return Some(()),
-            // `Drained` only arises during the drain phase; ignore it defensively here.
+            // `Drained` only arises during the drain.
             Ok(Event::Drained) => {}
-            // Every sender gone without an interrupt: treat as a completed drain.
             Err(_) => return None,
         }
     }
 }
 
-/// Phase 2 — Drain: stop every still-running service **band by band**, slowest first
-/// (ADR-0026's 2026-10-07 amendment, [`crate::quit`]), racing the joins against a second
-/// interrupt and reporting each service's stop **per card** as its own thread joins
-/// (ADR-0026 quit frame), not as one aggregate "all drained".
+/// Phase 2: stop every still-running service band by band, slowest first
+/// ([`crate::quit`]), racing the joins against a second interrupt and settling each card
+/// as its own thread joins.
 ///
-/// A quit may only change the order services stop in, never what they show, so:
+/// A quit may change only the order services stop in. A stop already in flight is
+/// adopted; a `Restart` in flight is downgraded to `Stopping`, so it parks rather than
+/// re-arms. Each stage's members are stopped as a control `Stop` stops one service, and
+/// the next stage begins once all of them have settled; a later stage keeps running until
+/// then. When nothing is left to join, a spawned barrier posts [`Event::Drained`] through
+/// the channel so a second interrupt can still reach [`ProcessGroups::kill_all`]. A second
+/// [`Interrupt::Request`] changes nothing.
 ///
-/// 1. **Prelude.** A `Running` entry stays `Running` — it is ordered, not stopped yet. A
-///    control-`Stop` already in flight (`Stopping`) or an init-crashed arm being joined
-///    (`Crashing`) is adopted as it is: its dispatch-time joiner posts the terminal
-///    [`Event::Stopped`] on this same channel, and its waiters settle `Completed` at their
-///    own edge — the drain does not cancel a stop. A control-`Restart` in flight is
-///    **downgraded** to `Stopping`, so its settle parks the service rather than re-arming
-///    it, and its waiters resolve `Superseded` (ADR-0052 §5a). These are in no band, but
-///    the drain waits for them.
-/// 2. **Plan.** Every `Running` entry is ordered by its family's typical run time
-///    ([`typical`] over `run_times`) and whether it keeps a detached process alive
-///    ([`ProcessGroups::keeps_detached_alive`]), into the [`QuitOrder`]'s stages.
-/// 3. **Stages.** [`advance`] begins the first stage: every member is stopped exactly as
-///    a control `Stop` stops one service ([`begin_stop`]: wound down, never cancelled, so
-///    the run in flight finishes; announced `stopping`; its join off-loaded to a
-///    `supervisor-drain-{name}` joiner). Each join settles that card through
-///    [`finish_stop`] — `Stopping → Stopped`, `service_paused(true)` **then**, after its
-///    thread and `on_stop` have finished — and once every member of the stage has settled
-///    the next stage begins. Meanwhile a service in a later stage keeps firing and
-///    running with its real state and next run. The drain ends [`Shutdown::Graceful`]
-///    once every stage has begun and every entry in the table has settled.
-///
-/// **Controls** are served or refused per stage while the quit is under way, and dropped
-/// once it has stopped everything it will ([`quit_control`]).
-///
-/// **Vacuous completion**: when nothing is running or stopping at the quit no joiner will
-/// ever post a `Stopped`, so a spawned barrier posts a terminal [`Event::Drained`] —
-/// **through the channel, not a synchronous return** — so the loop still ends gracefully
-/// *and* a racing second interrupt can still escalate to [`ProcessGroups::kill_all`]
-/// (P0-A: force-quit stays reachable even when every service was already
-/// `Stopping`/`Stopped`).
-///
-/// A second [`Interrupt::Signal`] during any stage escalates to `kill_all` — reachable
-/// promptly because the loop is always back in `rx.recv()` (P0-A). A second
-/// [`Interrupt::Request`] (another `daemon.quit()`, a second self-update) changes nothing:
-/// the quit it asks for is under way. `rx`/`tx` are shared by reference.
-///
-/// `cx.due` reaches the settles below only for [`finish_stop`]'s park clear: a
-/// control-`Stop` whose join lands inside the drain must still forget its record. The drain
-/// itself raises `forget_due_on_settle` on nobody, so a shutdown clears **nothing** by
-/// construction — only *afkd not running* earns a `catch_up` make-up, so a drain must leave
-/// every record standing.
+/// The drain raises `forget_due_on_settle` on nobody, so a shutdown clears no due record:
+/// only afkd not running earns a `catch_up` make-up.
 fn drain_or_force(
     rx: &mpsc::Receiver<Event>,
     services: &mut HashMap<String, Service>,
@@ -1025,9 +659,7 @@ fn drain_or_force(
         tx, groups, due, ..
     } = *cx;
     for service in services.values_mut() {
-        // Only a pending restart changes here: the drain intent wins over it, so the
-        // terminal `Stopped` parks the service instead of re-arming it — a shutdown never
-        // spawns a fresh service thread it did not ask for.
+        // The drain wins over a pending restart: a shutdown never spawns a service thread.
         if let ServiceState::Restarting { .. } = service.state {
             downgrade_restart(service);
         }
@@ -1044,45 +676,38 @@ fn drain_or_force(
     }
 
     loop {
-        // Block indefinitely for the next event: a graceful drain is unbounded, waiting for
-        // each in-flight service's join to land however long its run takes (ADR-0026). A
-        // second interrupt still escalates promptly — the loop is always back in `rx.recv()`.
+        // A graceful drain is unbounded; a second interrupt still escalates promptly because
+        // the loop is always back in `rx.recv()`.
         match rx.recv() {
-            // A service's thread joined — a stage member, an adopted stop, or a stop a
-            // control served mid-quit: settle THIS card now via `finish_stop`, then begin
-            // the next stage if this one is done. A `name` that no longer transitions is a
-            // late/racing `Stopped`, which `finish_stop` ignores.
+            // Settle this card, then begin the next stage if this one is done. A late or racing
+            // `Stopped` is ignored by `finish_stop`.
             Ok(Event::Stopped(name)) => {
                 finish_stop(&name, services, due);
                 if advance(&mut order, services, tx, notify) {
                     return Shutdown::Graceful;
                 }
             }
-            // The vacuous-drain barrier: nothing was left to stop, so finish gracefully.
             Ok(Event::Drained) => return Shutdown::Graceful,
-            // A second OS interrupt won the race: forced shutdown.
             Ok(Event::Interrupt(Interrupt::Signal)) => {
                 groups.kill_all();
                 return Shutdown::Forced;
             }
             // A second graceful request asks for the quit already under way.
             Ok(Event::Interrupt(Interrupt::Request)) => {}
-            // A control mid-quit: served, refused, or dropped by the stage it targets. A
-            // served one can settle a stage (a `Force` abandoning its last member).
+            // A served control can settle a stage (a `Force` abandoning its last member).
             Ok(Event::Control(request)) => {
                 quit_control(request, &order, services, cx, notify);
                 if advance(&mut order, services, tx, notify) {
                     return Shutdown::Graceful;
                 }
             }
-            // Senders gone without a stop/interrupt message: treat as drained.
             Err(_) => return Shutdown::Graceful,
         }
     }
 }
 
-/// Order the quit (step 2 of [`drain_or_force`]): every `Running` entry, by its typical
-/// run time and whether it keeps a detached process alive.
+/// Order the quit: every `Running` entry, by its typical run time and whether it keeps a
+/// detached process alive.
 fn plan_quit(
     services: &HashMap<String, Service>,
     groups: &dyn ProcessGroups,
@@ -1103,14 +728,12 @@ fn plan_quit(
     )
 }
 
-/// Whether `state` has settled for good: joined (`Stopped`) or given up on (`Abandoned`,
-/// whose leaked thread the drain never waits for).
+/// Whether `state` has settled for good; the drain never waits for an abandoned thread.
 fn settled(state: &ServiceState) -> bool {
     matches!(state, ServiceState::Stopped | ServiceState::Abandoned)
 }
 
-/// Whether every member of the stage the quit is waiting on has settled — vacuously so
-/// before the first stage.
+/// Whether every member of the current stage has settled; vacuously so before the first.
 fn stage_settled(order: &QuitOrder, services: &HashMap<String, Service>) -> bool {
     let Some(stage) = order.current() else {
         return true;
@@ -1121,15 +744,10 @@ fn stage_settled(order: &QuitOrder, services: &HashMap<String, Service>) -> bool
         .all(|service| settled(&service.state))
 }
 
-/// Begin every stage whose predecessor has settled (step 3 of [`drain_or_force`]), and
-/// answer whether the quit is over: every stage begun and every entry in the table
-/// settled — the adopted stops included.
-///
-/// Beginning a stage writes its line to the daemon log through `notify` —
-/// `quit: stopping <band> - <services>` — so the journal says what the quit is waiting
-/// on, then stops each member that is still up: a `Running` one through [`begin_stop`], a
-/// `Restarting` one (a restart served while its stage was pending) by downgrading it as
-/// the prelude does. A member already stopping is waited for; a settled one needs nothing.
+/// Begin every stage whose predecessor has settled, and answer whether the quit is over:
+/// every stage begun and every entry settled. Beginning a stage logs
+/// `quit: stopping <band> - <services>` through `notify`, so the journal says what the
+/// quit is waiting on.
 fn advance(
     order: &mut QuitOrder,
     services: &mut HashMap<String, Service>,
@@ -1172,11 +790,8 @@ fn advance(
     false
 }
 
-/// Downgrade a `Restarting` entry to `Stopping` for the quit: its in-flight stop's joiner
-/// now parks the service instead of re-arming it. The downgrade cancels the pending
-/// re-arm, so its waiters resolve `Superseded` (ADR-0052 §5a); the `Stopping` written in
-/// its place starts with none and keeps the restart's token for an abandon. Emits no
-/// `service_stopping()`: the restart announced its drain at its own token flip.
+/// Downgrade a `Restarting` entry to `Stopping` for the quit, resolving its waiters
+/// `Superseded`. No `service_stopping()`: the restart announced it at its token flip.
 fn downgrade_restart(service: &mut Service) {
     if let ServiceState::Restarting { acks, stop } =
         std::mem::replace(&mut service.state, ServiceState::Stopped)
@@ -1189,26 +804,18 @@ fn downgrade_restart(service: &mut Service) {
     }
 }
 
-/// Serve, refuse or drop one control that arrived during the quit (ADR-0026's 2026-10-07
-/// amendment). The target is resolved to its family, which shares one stage, so a
-/// family-addressed request is decided for every member at once.
+/// Serve, refuse or drop one control that arrived during the quit, decided per family
+/// because a family shares one stage.
 ///
-/// - Once every stage has begun and settled — only stops adopted at the quit are left —
-///   every control is **dropped**, resolving its ack `Undelivered` (ADR-0052 §5a), as a
-///   drain always has: an `on_stop` that stops another service cannot wedge the quit.
-/// - `Start`, `Run` and `Restart` of a service whose stage has not begun are **served**:
-///   it works as if no quit were pending. Of any other service — its stage has begun, or
-///   it is in no stage because it was not running at the quit — they are **refused**:
-///   they would start work the quit has stopped or is stopping.
-/// - `Stop`, `Force`, `Crashed` and `Remove` are always served: none starts work, and none
-///   can wedge the quit.
-/// - `Insert` and `Restage` are refused: nothing a reload adds or restages belongs to a
-///   stage, and the restart reads the config anyway.
+/// - Once every stage has begun and settled, every control is dropped, so an `on_stop`
+///   that stops another service cannot wedge the quit.
+/// - `Start`, `Run` and `Restart` are served while the target's stage has not begun, and
+///   refused otherwise: they would start work the quit is stopping.
+/// - `Stop`, `Force`, `Crashed` and `Remove` are always served; none starts work.
+/// - `Insert` and `Restage` are refused: the restart reads the config anyway.
 ///
-/// A refusal answers the ack [`Refused`](LifecycleOutcome::Refused). With no ack to
-/// answer, it writes the refusal on the target's own log sink when the target is known —
-/// so the service's scrollback says why it did not start — and always writes a line to
-/// the daemon log through `notify`, so it is never silent.
+/// A refusal with no ack to answer is written on the target's log sink and always to the
+/// daemon log, so it is never silent.
 fn quit_control(
     request: ControlRequest,
     order: &QuitOrder,
@@ -1251,38 +858,17 @@ fn quit_control(
     notify(&format!("quit: refused {verb} {name}: {QUIT_REFUSAL}"));
 }
 
-/// Finish an off-loaded control-`Stop`/`Restart` **or** graceful-drain settle (P0-A /
-/// ADR-0026 / ADR-0052 §5): its joiner thread reported the join complete via
-/// [`Event::Stopped`], so take the terminal edge — the one place `Stopping` and
-/// `Restarting` diverge:
+/// Take the terminal edge an off-loaded joiner reported via [`Event::Stopped`]:
 ///
-/// - `Stopping → Stopped`, emitting the badge-driving `service_paused(true)` **now**,
-///   after the thread (and its `cleanup`) has finished, never before.
-/// - `Restarting → Running`, re-arming from the retained spec ([`rearm`]) — the
-///   supervisor-side "re-arm on the `Stopped` edge" a headless lifecycle step needs, and
-///   the reason a step cannot just send `Stop` then `Start` (the eager `Start` would land
-///   while `Stopping` and be dropped).
+/// - `Stopping → Stopped`, emitting `service_paused(true)` only now that `cleanup` has
+///   finished;
+/// - `Restarting → Running`, re-arming from the retained spec. This is why a step cannot
+///   send `Stop` then `Start`: the eager `Start` would land while `Stopping` and be
+///   dropped;
+/// - `Abandoned → Stopped`, the reclaim that lifts the force-abandon poison.
 ///
-/// Either edge then resolves the waiters parked on it `Completed` (ADR-0052 §5a) —
-/// **after** that edge's own work, so `Completed` implies the park (or the re-arm) is done.
-///
-/// A third, **uncounted** edge settles a force-abandoned service: `Abandoned → Stopped`,
-/// emitting the same `service_paused(true)` — the reclaim that lifts the poison once the
-/// leaked thread's join finally lands (see [`ServiceState::Abandoned`]).
-///
-/// Every edge first consumes [`Service::forget_due_on_settle`]: a `Stop` that landed while
-/// a run was in flight already cleared the durable due record at dispatch, but the drive
-/// loop re-anchors it on the way out of that run — *after* the clear. The join is the one
-/// point at which no further write can race, so the park's "forget this instant" is
-/// honoured here rather than only at the dispatch. Taken before the state match, so a
-/// force-abandoned service still forgets when its leaked thread finally exits.
-///
-/// Returns `true` iff it actually took one of the stop/restart/crash edges — a **real**
-/// settle. A `Stopped` that races a global shutdown — the entry is gone, or is already
-/// `Running`/`Stopped` — returns `false` and is ignored, as does the abandon reclaim. Both
-/// loops ignore the return: the drain reads the settled table itself ([`advance`]). The
-/// drain meets `Restarting` here only for a restart it served while that service's quit
-/// stage was pending, which re-arms it as in Phase 1.
+/// Waiters resolve `Completed` after the edge's own work. Returns `true` only for a real
+/// stop/restart/crash settle; a racing `Stopped` and the reclaim return `false`.
 fn finish_stop(
     name: &str,
     services: &mut HashMap<String, Service>,
@@ -1291,8 +877,8 @@ fn finish_stop(
     let Some(service) = services.get_mut(name) else {
         return false;
     };
-    // The thread has joined, so its drive loop can no longer write: this is the one point
-    // where "forget this service's due instant" is race-free.
+    // The thread has joined, so its drive loop can no longer re-anchor the due instant:
+    // this is the one point where forgetting it is race-free.
     if std::mem::take(&mut service.forget_due_on_settle) {
         clear_due(due, name);
     }
@@ -1303,38 +889,25 @@ fn finish_stop(
             true
         }
         ServiceState::Restarting { acks, .. } => {
-            // `rearm` overwrites the `Stopped` placeholder with a fresh `Running`.
             rearm(service);
             resolve_acks(acks, LifecycleOutcome::Completed);
             true
         }
-        // The init-crash park: the `Stopped` placeholder left by the `mem::replace` *is* the
-        // parked state, and the edge that announces it is the crash itself, re-announced now
-        // that the entry is genuinely re-startable — never `service_paused(true)`, which
-        // would fold the card's `Crashed` alarm (and `afkd status`) to a plain `stopped`.
-        // Re-announcing rather than staying silent is what keeps a `Start` that raced the
-        // crash window — refused while the entry was still `Running`, emitting nothing —
-        // from stranding the front-end's optimistic `Starting` badge: this edge folds it
-        // back to `Crashed`, which is startable again. No acks to resolve (the notice never
-        // carries one). `true`: a real settle.
+        // Re-announce the crash, never `service_paused(true)`, which would fold the
+        // `Crashed` alarm to a plain `stopped`. This edge also folds a front-end's
+        // `Starting` badge left by a `Start` that raced the crash window.
         ServiceState::Crashing { reason } => {
             service.spec.report.service_crashed(&reason);
             true
         }
-        // The force-abandon reclaim: the leaked thread finally joined, so the one hazard the
-        // poison guards against — a zombie poller still holding the trigger's claim — is
-        // over. The `Stopped` placeholder the `mem::replace` left *is* the parked state, and
-        // `service_paused(true)` is the edge that announces it: the terminal-stop edge every
-        // carrier of the poison bit (the host snapshot entry, the tui card, the headless
-        // reload set) clears on. Holds no acks — the `Force` resolved them `Undelivered`.
-        //
-        // Returns **`false`**: the abandon already counted as settled, so this is a reclaim,
-        // not a settle.
+        // The leaked thread joined, so no zombie poller can still hold the trigger's claim;
+        // `service_paused(true)` is the edge every carrier of the poison bit clears on.
+        // `false`: the abandon already counted as settled.
         ServiceState::Abandoned => {
             service.spec.report.service_paused(true);
             false
         }
-        // A late/racing `Stopped`: nothing to transition — restore what was there.
+        // A late or racing `Stopped`: restore what was there.
         prev => {
             service.state = prev;
             false
@@ -1342,38 +915,29 @@ fn finish_stop(
     }
 }
 
-/// Resolve one optional completion handle, if the request carried one (ADR-0052 §5a).
+/// Resolve one optional completion handle, if the request carried one.
 fn resolve_ack(ack: Option<AckSender>, outcome: LifecycleOutcome) {
     if let Some(ack) = ack {
         ack.resolve(outcome);
     }
 }
 
-/// Resolve every waiter parked on one terminal edge with the same `outcome` — the
-/// co-waiters that joined an in-flight stop/restart all observe it together.
+/// Resolve every waiter parked on one terminal edge with the same `outcome`.
 fn resolve_acks(acks: Vec<AckSender>, outcome: LifecycleOutcome) {
     for ack in acks {
         ack.resolve(outcome);
     }
 }
 
-/// Re-arm `service` from its retained spec: **adopt** a staged recipe if one is parked,
-/// report the un-pause (the badge leaves `stop`), then spawn a fresh thread with a fresh
-/// stop, which re-runs `init` and arms the trigger (emitting `service_armed` on a
-/// successful init, ADR-0026).
+/// Re-arm `service` from its retained spec: adopt a staged recipe if one is parked, report
+/// the un-pause, then spawn a fresh thread that re-runs `init` and arms the trigger.
 ///
-/// Shared by the [`Start`](ServiceControl::Start) arm, a [`Restart`](ServiceControl::Restart)
-/// landing on an already-`Stopped` service, and the `Restarting` settle in [`finish_stop`],
-/// so all three arm identically. Note a `Restart` therefore emits `paused(false)` then
-/// `armed` and **never** `paused(true)`: it never parks, so a front-end sees no stop flicker.
-///
-/// This is also the **one** ADR-0028 adoption point: a [`Restage`](ServiceControl::Restage)
-/// only parks the new recipe in `staged`, so the live `spec` (and the gate its thread is
-/// parked on) survives until an arm swaps it here — never before, which is what keeps a
-/// staged recipe's `init` waiting for the operator's `Restart`.
+/// Shared by `Start`, a `Restart` of a `Stopped` service and the `Restarting` settle, so
+/// all three arm identically; a `Restart` never emits `paused(true)`, so a front-end sees
+/// no stop flicker. This is the one place a [`Restage`](ServiceControl::Restage)d recipe
+/// is adopted, so its `init` waits for the operator's `Restart`.
 fn rearm(service: &mut Service) {
-    // An arm means no stop is in flight for this entry, so the park intent is void by
-    // definition — the invariant made local, not a second mechanism.
+    // An arm means no stop is in flight, so the park intent is void.
     service.forget_due_on_settle = false;
     if let Some(next) = service.staged.take() {
         service.spec = next;
@@ -1383,21 +947,14 @@ fn rearm(service: &mut Service) {
     service.state = ServiceState::Running { stop, handle };
 }
 
-/// Begin stopping one `Running` service and return its `Stopping` state — the one
-/// per-service stop, shared by a control [`Stop`](ServiceControl::Stop) and each stage of
-/// a graceful quit ([`advance`]), so a quit stops a service exactly as `afkd stop` does.
+/// Begin stopping one `Running` service and return its `Stopping` state; shared by a
+/// control [`Stop`](ServiceControl::Stop) and each quit stage, so a quit stops a service
+/// exactly as `afkd stop` does.
 ///
-/// Wind down the service's token — never a cancel: the run in flight runs every
-/// statement to its end and decides its own outcome, no further attempt, round, poll or
-/// claim starts, the trigger's `drive` returns, and `cleanup` runs on the service thread
-/// under the wound-down token (the lifecycle bracket), so `on_stop` runs in full. Only a
-/// `Force` cancels it. The token flip is the real `Running → Stopping` transition, so it
-/// is announced (`service_stopping`) at the flip, before the join is off-loaded, and the
-/// badge shows for the whole stop window — the engine is the sole source on the DSL
-/// path, and on the operator path it folds idempotently onto the client's optimistic
-/// edge. Then the join is off-loaded to a joiner named `thread_name`, so the select loop
-/// is never blocked on it; its `Event::Stopped` is what settles the card. `acks` are the
-/// waiters that settle with it.
+/// The token is wound down, never cancelled: the run in flight finishes and `on_stop`
+/// runs in full; only a `Force` cancels. `service_stopping` is announced at the flip, so
+/// the badge shows for the whole stop window, and the join is off-loaded so the select
+/// loop is never blocked on it.
 fn begin_stop(
     spec: &RetainedSpec,
     stop: StopToken,
@@ -1412,10 +969,8 @@ fn begin_stop(
     ServiceState::Stopping { acks, stop }
 }
 
-/// Off-load `handle`'s join to a short-lived thread named `thread_name` that posts
-/// [`Event::Stopped(name)`] once the service thread (and its `cleanup`) has finished — so
-/// the select loop is **never** blocked on `handle.join()` (P0-A). The one exit notifier,
-/// shared by the control `Stop`/`Restart` dispatch arms and the graceful drain.
+/// Off-load `handle`'s join to a thread named `thread_name` that posts
+/// [`Event::Stopped(name)`] once the service thread and its `cleanup` have finished.
 fn spawn_join_notifier(
     thread_name: String,
     handle: thread::JoinHandle<()>,
@@ -1433,17 +988,10 @@ fn spawn_join_notifier(
 type Fan = fn(String) -> ServiceControl;
 
 /// The base name a `Family` request fans out over and the command it rebuilds for each
-/// member, or `None` for a command that must **never** fan out however it was addressed.
-/// The five that fan out are the ones an operator or a lifecycle step addresses **by
-/// name** (ADR-0047 decision #8). Each member's command is rebuilt rather than copied
-/// because [`ServiceControl`] is not `Clone` (it holds trait objects).
-///
-/// Everything not in the five is engine-internal plumbing aimed at exactly one entry:
-/// reconcile's `Insert`/`Remove`/`Restage` and its recipe-bearing `Start` each carry one
-/// service's own recipe, and a `Crashed` notice names the one thread that raised it. A
-/// `Family` request carrying one of those is a programming error — it is dispatched as a
-/// [`One`](ControlScope::One) and left at that, since fanning a recipe across a family
-/// would arm every copy onto one copy's spec.
+/// member (rebuilt because [`ServiceControl`] is not `Clone`), or `None` for a command that
+/// never fans out. Only the five name-addressed verbs fan out; a recipe-bearing or
+/// `Crashed` command aimed at a family is dispatched as [`One`](ControlScope::One), since
+/// fanning a recipe would arm every copy onto one copy's spec.
 fn fanned(command: &ServiceControl) -> Option<(&str, Fan)> {
     match command {
         ServiceControl::Start { name, recipe: None } => {
@@ -1457,28 +1005,21 @@ fn fanned(command: &ServiceControl) -> Option<(&str, Fan)> {
     }
 }
 
-/// Fold the members' outcomes into the one the caller hears: the strongest thing that
-/// happened anywhere in the family, ranked `Refused > Completed > Superseded >
-/// Interrupted > Undelivered > NoOp`. An empty iterator is `NoOp` — nothing happened.
-///
-/// So a `wait true` `afkd_stop bosse` over four armed copies narrates `completed`, and one
-/// over a family with nothing running narrates `no-op`, exactly as the same verb does for
-/// a single service.
+/// Fold the members' outcomes into the strongest thing that happened anywhere in the
+/// family; an empty iterator is `NoOp`.
 fn fold_outcomes(outcomes: impl Iterator<Item = LifecycleOutcome>) -> LifecycleOutcome {
     fn rank(outcome: LifecycleOutcome) -> u8 {
         match outcome {
-            // A quit refuses a whole family at once (`quit_control` decides by the
-            // family's stage before any fan-out), so a fold never mixes it with another
-            // outcome; ranked first all the same, so a refusal is never hidden.
+            // A quit refuses a whole family at once, so this never mixes with another
+            // outcome; ranked first so a refusal is never hidden.
             LifecycleOutcome::Refused => 6,
             LifecycleOutcome::Completed => 5,
             LifecycleOutcome::Superseded => 4,
             LifecycleOutcome::Interrupted => 3,
             LifecycleOutcome::Undelivered => 2,
             LifecycleOutcome::NoOp => 1,
-            // Unreachable: only a **bounded** wait mints a `TimedOut` (`AckWaiter::wait`),
-            // and every member waits unbounded. Ranked below `NoOp` rather than
-            // `unreachable!`d, which keeps the fold total and lets nothing else lose to it.
+            // Unreachable: only a bounded wait mints `TimedOut`, and every member waits
+            // unbounded. Ranked lowest rather than `unreachable!` to keep the fold total.
             LifecycleOutcome::TimedOut => 0,
         }
     }
@@ -1487,13 +1028,8 @@ fn fold_outcomes(outcomes: impl Iterator<Item = LifecycleOutcome>) -> LifecycleO
         .unwrap_or(LifecycleOutcome::NoOp)
 }
 
-/// Dispatch `fan`'s command once per family member, and — when the caller is waiting — fold the
-/// members' acks into its one (ADR-0047 decision #8).
-///
-/// Each member goes through [`dispatch_control`] as an ordinary `One` request with its
-/// **own** `AckSender`, so the existing parking machinery (the `acks` vec on
-/// `Stopping`/`Restarting`) is reused unchanged and every arm's decision is byte for byte
-/// the single-service one.
+/// Dispatch `fan`'s command once per family member as an ordinary `One` request with its
+/// own ack, and, when the caller is waiting, fold the members' acks into its one.
 fn dispatch_family(
     fan: Fan,
     ack: Option<AckSender>,
@@ -1501,10 +1037,8 @@ fn dispatch_family(
     services: &mut HashMap<String, Service>,
     cx: &Dispatch<'_>,
 ) {
-    // The fan-in waits on the **base's** retained clock — the injected `Clock` seam every
-    // other supervisor wait rides — taken before the member dispatches so this signature
-    // does not have to grow one. A missing entry is impossible (the members are the
-    // table's own keys); answering `NoOp` below keeps the fn total rather than panicking.
+    // Taken before the member dispatches; the members are the table's own keys, so a
+    // missing entry is impossible and answering `NoOp` only keeps the fn total.
     let clock = services.get(&members[0]).map(|s| Arc::clone(&s.spec.clock));
     let mut dispatch = |command, ack| {
         dispatch_control(
@@ -1517,7 +1051,6 @@ fn dispatch_family(
             cx,
         );
     };
-    // Fire and forget: nothing to fan back in, so this is the whole of it.
     let Some(ack) = ack else {
         for name in members {
             dispatch(fan(name), None);
@@ -1528,10 +1061,8 @@ fn dispatch_family(
         resolve_ack(Some(ack), LifecycleOutcome::NoOp);
         return;
     };
-    // `AckWaiter::pair` parents each wake on a token, and the dispatch holds no global
-    // stop, so mint one purely to parent them. It is never flipped: termination comes from
-    // resolution alone, and that is total — every member's `AckSender` is either resolved
-    // on a dispatch edge or dropped with the state that parked it, and its `Drop` fills
+    // A token only to parent the waits; it is never flipped. Termination is total: every
+    // member's ack is resolved on a dispatch edge or dropped, and its `Drop` fills
     // `Undelivered`.
     let token = StopToken::new();
     let base = members[0].clone();
@@ -1541,11 +1072,9 @@ fn dispatch_family(
         waiters.push(waiter);
         dispatch(fan(name), Some(member_ack));
     }
-    // Fold on a short-lived thread ([`spawn_join_notifier`]'s idiom): a member's ack parks
-    // on its `Stopping`/`Restarting` state until the join lands, and the select loop must
-    // never block on that. Each member is waited **unbounded** — the step's own `timeout`
-    // is enforced by the caller's waiter in `interp`, so a fan-in outliving the step just
-    // resolves into an abandoned cell, which `fill` handles.
+    // Fold on a short-lived thread: a member's ack parks until its join lands, and the
+    // select loop must never block on that. The step's own `timeout` is enforced by the
+    // caller's waiter, so a fan-in outliving the step resolves into an abandoned cell.
     let _ = thread::Builder::new()
         .name(format!("supervisor-family-{base}"))
         .spawn(move || {
@@ -1554,83 +1083,32 @@ fn dispatch_family(
         });
 }
 
-/// Dispatch one [`ControlRequest`] against the service table (ADR-0026), the
-/// **control-dispatch** concern kept separate from lifecycle and shutdown.
+/// Dispatch one [`ControlRequest`] against the service table. Every arm acks:
+/// immediately for a guard no-op, a `Run` or a re-arm, or by parking the ack on the
+/// in-flight `Stopping`/`Restarting` state for [`finish_stop`] to resolve.
 ///
-/// - `Stop(name)`: flip *that* service's stop (only that one — not the global
-///   broadcast) so its in-flight run drains and its `cleanup` runs under the flipped
-///   token, mark it `Stopping`, and **off-load the join to a joiner thread** that sends
-///   [`Event::Stopped`] back when the join completes (P0-A — the select loop is never
-///   blocked on `handle.join()`). A `Stop` on a `Stopped`/unknown service is an **ack** no-op,
-///   but it still emits one `service_paused(true)` settle so an optimistic front-end `Stopping`
-///   badge can never strand (the badge fold consumes the reporter event, not the ack). A
-///   `Stop` on a `Restarting` service **cancels the pending re-arm** and parks it: last
-///   writer wins, and stopped is the safe outcome.
-/// - `Restart { name }`: `Stop`'s twin (ADR-0052 §5) — flip the stop and off-load the
-///   join identically, but mark it `Restarting`, so [`finish_stop`] re-arms on the
-///   `Stopped` edge rather than parking. On an already-`Stopped` service there is nothing
-///   to drain, so it re-arms at once. A no-op on a `Stopping`/unknown service — never race
-///   a thread whose `cleanup` has not finished, mirroring the `Start` guard.
-/// - `Start { name, recipe }`: only from a fully `Stopped` state, re-arm on a fresh
-///   thread with a fresh stop (which re-runs `init`, ADR-0026 decision). With
-///   `recipe: Some(_)` the retained spec is **replaced** by the supplied recipe before
-///   arming — discarding any staged one, which is necessarily older (ADR-0028 cold reload
-///   — a reloaded service arms onto the current config); with `None` it arms from the
-///   staged spec if one is parked, else from the retained one. A `Start` on a
-///   `Running`, still-`Stopping`, or unknown service is a no-op — guarding against a
-///   double-spawn and against racing a thread whose `cleanup` has not yet finished.
-/// - `Run { name }`: route an operator run signal to a `Running` service's retained
-///   trigger via [`Trigger::run_now`](crate::trigger::Trigger::run_now) (the `[t]` key, which
-///   forces one run of any idle service). A no-op for a `Stopping`/`Stopped`/unknown
-///   service — only a live drive can be run.
-/// - `Force(name)`: the manual abandon (Decision 1) — force-settle a service **wedged in
-///   `Stopping`/`Restarting`** into a terminal poisoned `Abandoned` state now, resolving its
-///   parked waiters `Undelivered` (the stop can no longer be honestly answered) and emitting
-///   `service_abandoned`. The thread is leaked, not joined; when it finally exits, its late
-///   `Event::Stopped` lands on `Abandoned` and is **reclaimed** by [`finish_stop`] — the
-///   service parks `Stopped` with a `service_paused(true)` (uncounted by the drain) and the
-///   poison lifts, so a re-arm works again. A no-op on any other state (a
-///   plain `Stop` handles a live service; a `Stopped` one has nothing to force) or unknown name.
-/// - `Crashed { name, reason, thread }`: the engine-internal init-crash park — join the
-///   thread that announced it (off-loaded like every other exit) and settle the entry
-///   `Stopped` via [`finish_stop`], which re-announces `reason` as `service_crashed`, so a
-///   later `Start` re-arms the service and a `Start` that raced the crash window is folded
-///   out of its optimistic `Starting` badge. Guarded on the announcing thread's identity: a
-///   notice that lands after the service was already re-armed finds a different
-///   `JoinHandle` and is dropped. A no-op on every non-`Running` state — `Abandoned` in
-///   particular stays poisoned — and on an unknown name.
-/// - `Insert(svc)`: park a brand-new service as `Stopped` carrying its arm-recipe
-///   (ADR-0028 reload "added" case) — a later `Start` arms it. A no-op if a service of
-///   that name already exists (defensive).
-/// - `Restage { name, recipe }`: park `recipe` **beside** an existing service's retained
-///   spec, leaving both the live spec and the live `state` untouched (ADR-0028 cold reload —
-///   a changed running service is *staged*, not bounced). The running thread keeps driving
-///   the old recipe **and its live run gate**, so an operator `Run` still lands while
-///   staged; the next re-arm ([`rearm`]) adopts the staged spec. A no-op on an unknown name.
+/// - `Stop`: wind down that one service and off-load its join. A `Stop` of a stopped or
+///   unknown service still emits `service_paused(true)`, so an optimistic front-end
+///   `Stopping` badge can never strand. On `Restarting` it cancels the pending re-arm.
+/// - `Restart`: as `Stop`, but the settle re-arms; a `Stopped` service re-arms at once.
+/// - `Start`: only from `Stopped`, so it never double-spawns or races an unfinished
+///   `cleanup`. A carried recipe replaces the retained spec (and any staged one).
+/// - `Run`: wake a `Running` service's trigger via
+///   [`Trigger::run_now`](crate::trigger::Trigger::run_now).
+/// - `Force`: settle a service wedged in `Stopping`/`Restarting` as `Abandoned`, killing
+///   its in-flight run's child group and resolving its waiters `Undelivered`.
+/// - `Crashed`: join the thread whose `init` faulted and park it via [`finish_stop`].
+///   Guarded on the thread's identity, so a notice that lands after a re-arm is dropped.
+/// - `Insert`: park a new service `Stopped` with its recipe.
+/// - `Restage`: park a recipe beside the live one; the next re-arm adopts it.
 ///
-/// **Every request acks** (ADR-0052 §5a). Not one dispatch *decision* above changes; each
-/// arm additionally resolves the request's completion handle — immediately for a guard
-/// no-op, a `Run`, or a `rearm` — or **parks** it on the in-flight `Stopping`/`Restarting`
-/// state, to be resolved `Completed` by [`finish_stop`] on the terminal edge. A guard
-/// no-op therefore resolves rather than hanging, and the select loop never blocks.
+/// A second `Stop` on `Stopping` (or `Restart` on `Restarting`) joins the in-flight
+/// waiters rather than answering `NoOp`, since its question is not yet answered. The
+/// `mem::replace` placeholder always has empty `acks`, and this request's ack is
+/// installed only after `prev` has been matched, so a restore arm can never drop it.
 ///
-/// Co-waiters **join**: a `Stop` landing on `Stopping` (or a `Restart` on `Restarting`)
-/// has not had its question answered yet, so it parks alongside the in-flight one and
-/// resolves at the same edge, rather than acking `NoOp`. This is why the states hold a
-/// `Vec`. (ADR-0052 §5a's resolution table reads `NoOp` in those two cells; it also argues
-/// for the `Vec` on the grounds that two services can each await one stop — only the join
-/// makes both true. A `Restart` on `Stopping` stays `NoOp`: that restart really is dropped.)
-///
-/// **The hazard the ADR names**, and how it is structurally avoided: the `mem::replace`
-/// placeholder is always constructed with an **empty** `acks` vec, and this request's ack
-/// is installed only *after* `prev` has been matched and drained of its own acks.
-/// Installing it into the placeholder would silently drop it on the restore arm — releasing
-/// the waiter as `Undelivered` instead of `NoOp`, a quiet bug.
-///
-/// **A [`Family`](ControlScope::Family) request fans out first** (ADR-0047 decision #8):
-/// the family is read off the live table's own keys and the command is re-dispatched, once
-/// per member, as an ordinary [`One`](ControlScope::One) — so not one arm below knows the
-/// word `instances`, and a service with no copies takes today's path byte for byte.
+/// A [`Family`](ControlScope::Family) request fans out first, re-dispatched once per member
+/// as a [`One`](ControlScope::One).
 fn dispatch_control(
     request: ControlRequest,
     services: &mut HashMap<String, Service>,
@@ -1652,15 +1130,9 @@ fn dispatch_control(
     if scope == ControlScope::Family {
         if let Some((base, fan)) = fanned(&command) {
             let members = instance_family(base, services.keys().map(String::as_str));
-            // The operand alone is an ordinary service, which takes the single dispatch
-            // unchanged. **No** member means no copy 0 is in the table — a family is
-            // anchored on its copy 0, so the command falls through to the single dispatch
-            // and hits its unknown-name `NoOp` even if other copies are live. Not
-            // reachable in practice (a removal arrives through reconcile, which removes a
-            // family together), and the right reading if it ever were: nothing here names
-            // a service the operator did not. Anything else fans out — including an
-            // `auto` pool whose only live copy is `bosse.0`, a family of one that is not
-            // the operand's own name.
+            // A family is anchored on its copy 0, so no members means the command falls
+            // through to the single dispatch and its unknown-name `NoOp`. An `auto` pool
+            // whose only live copy is `bosse.0` still fans out.
             let alone = members.len() == 1 && fold_name(&members[0]) == fold_name(base);
             if !members.is_empty() && !alone {
                 dispatch_family(fan, ack, members, services, cx);
@@ -1670,43 +1142,22 @@ fn dispatch_control(
     }
     match command {
         ServiceControl::Stop(name) => {
-            // A stop is a park, whoever sent it — the operator's `[x]`, an `afkd_stop` step,
-            // a `stop_on_error` park, a pool retire — so forget the service's durable due
-            // instant (`catch_up`): its next `Start` anchors a fresh period rather than
-            // running on arrival. Cleared **before** the unknown-service guard so every
-            // sub-state is covered, including the idempotent stop of an already-`Stopped`
-            // service. Only `Restart` (a separate arm) keeps the record: nothing was missed.
-            //
-            // On a service with a **live thread** this clear is not the last word: that
-            // thread may be inside a run right now, and its drive loop re-anchors the
-            // record when the run returns — after this clear. So each of those branches
-            // also raises `forget_due_on_settle`, and [`finish_stop`] clears again once the
-            // thread has genuinely joined, which is the one point no further write can race.
+            // A stop is a park, whoever sent it, so forget the durable due instant before
+            // any guard; only `Restart` keeps it. A live thread's drive loop may re-anchor it
+            // after this clear, so those branches also raise `forget_due_on_settle` for the
+            // join to clear again.
             clear_due(due, &name);
-            // Idempotent: only a Running (or Restarting) entry transitions; Stopped/unknown
-            // are ack no-ops (but still emit one settle, below), a Stopping one is on its way.
-            // Get-first (no remove/reinsert): we replace the state in place.
             let Some(service) = services.get_mut(&name) else {
-                // Unknown service: the lifecycle waiter has nothing to join (NoOp), but the
-                // front-end applied an optimistic `Stopping` badge the instant this control
-                // was sent, and folds only the `service_paused(true)` event — not the ack —
-                // into a `Stopped` settle. Emit it so the badge can never strand. The two
-                // seams are orthogonal: the ack answers "did a live stop happen?" (no), the
-                // reporter answers "is it stopped?" (yes — there is nothing here to run).
+                // The front-end folds only `service_paused(true)`, not the ack, into a
+                // `Stopped` settle, so emit it or its optimistic badge strands.
                 reporter.service_paused(&name, true);
-                resolve_ack(ack, LifecycleOutcome::NoOp); // no live stop to join
+                resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
             };
-            // Take the previous state out, leaving a transient `Stopped` placeholder that
-            // every arm overwrites; a state with nothing to stop is restored unchanged (the
-            // ack no-op).
             match std::mem::replace(&mut service.state, ServiceState::Stopped) {
                 ServiceState::Running { stop, handle } => {
-                    // Stop ONLY this service — the one stop a quit's stages reuse
-                    // ([`begin_stop`]): wound down, never cancelled, announced `stopping`,
-                    // its join off-loaded. `service_paused(true)` is deliberately NOT
-                    // emitted here — only after the thread (and its cleanup) has finished.
-                    // The waiter parks until that same edge.
+                    // `service_paused(true)` is deliberately not emitted here, only after the
+                    // thread and its cleanup have finished.
                     service.state = begin_stop(
                         &service.spec,
                         stop,
@@ -1715,56 +1166,35 @@ fn dispatch_control(
                         format!("supervisor-stop-{name}"),
                         tx,
                     );
-                    // The run this token just wound down may still re-anchor the record on
-                    // its way out; carry the park intent to the join, which wins.
+                    // The wound-down run may still re-anchor the record; the join wins.
                     service.forget_due_on_settle = true;
                 }
-                // A stop is already in flight and this one asks the same question ("is it
-                // stopped?"), unanswered so far: join its waiters and settle together.
+                // Same question, unanswered so far: join its waiters and settle together.
                 ServiceState::Stopping { mut acks, stop } => {
                     acks.extend(ack);
                     service.state = ServiceState::Stopping { acks, stop };
-                    // Idempotent with the first stop's own flag: whichever joiner reports,
-                    // the settle forgets the record exactly once.
                     service.forget_due_on_settle = true;
                 }
-                // A `Restart` is in flight: its token is already wound down and its joiner
-                // already owns the join. Writing `Stopping` (i.e. NOT restoring
-                // `Restarting`) cancels the pending re-arm — that joiner's
-                // `Event::Stopped` now finds a `Stopping` service and parks it. Last
-                // writer wins, and stopped is the safe outcome; the restart's waiters are
-                // `Superseded`, and this stop's waiter parks on the surviving `Stopping`,
-                // which keeps the restart's token for an abandon.
+                // Writing `Stopping` cancels the pending re-arm: the restart's joiner now
+                // parks it. The restart's waiters are `Superseded`, and its token is kept
+                // for an abandon.
                 ServiceState::Restarting { acks, stop } => {
                     resolve_acks(acks, LifecycleOutcome::Superseded);
                     service.state = ServiceState::Stopping {
                         acks: ack.into_iter().collect(),
                         stop,
                     };
-                    // Silent, deliberately: a `Restarting` entry is reachable only from the
-                    // `Restart` `Running` arm below, which announces its drain at the token
-                    // flip — so the card already reads `Stopping` and this downgrade would be
-                    // a re-announce, exactly what the already-`Stopping` arm above refuses.
-                    // The restart's own joiner owns the join, and it now reports onto a
-                    // `Stopping` entry: that settle is where this park forfeits the make-up.
+                    // Silent: the `Restart` arm already announced `stopping` at its token flip.
                     service.forget_due_on_settle = true;
                 }
-                // Force-abandoned: restore the poison and ack `NoOp`, emitting **nothing**.
-                // `service_paused(true)` is the reclaim edge — every carrier of the poison
-                // bit clears on it — so it must mean "genuinely parked `Stopped`", never
-                // "a stale client stopped a service whose thread is still leaked". Only the
-                // leaked thread's own join (via `finish_stop`) lifts the poison. Unreachable
-                // from the UI (`Badge::can_stop()` refuses a poisoned `Crashed` card, so
-                // `[x]` is never offered on one); this is the daemon-side backstop.
+                // Emit nothing: `service_paused(true)` is the reclaim edge, so it must mean
+                // genuinely parked. Only the leaked thread's own join lifts the poison.
                 ServiceState::Abandoned => {
                     service.state = ServiceState::Abandoned;
                     resolve_ack(ack, LifecycleOutcome::NoOp);
                 }
-                // Already Stopped: restore the state and ack `NoOp` (no live stop to join),
-                // but still emit `service_paused(true)` so a front-end that applied the
-                // optimistic `Stopping` badge folds it to `Stopped`. Idempotent — the
-                // service already IS stopped, and the settle carries no counter — so a
-                // repeat emit is harmless (mirrors `finish_stop`'s single emit idiom).
+                // Already stopped: still emit the idempotent settle so an optimistic
+                // `Stopping` badge folds.
                 prev => {
                     service.state = prev;
                     service.spec.report.service_paused(true);
@@ -1774,19 +1204,14 @@ fn dispatch_control(
         }
         ServiceControl::Restart { name } => {
             let Some(service) = services.get_mut(&name) else {
-                resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
+                resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
             };
-            // The same take-and-replace idiom as `Stop`, with the same transient `Stopped`
-            // placeholder — the only difference is what the `Stopped` edge then does.
             match std::mem::replace(&mut service.state, ServiceState::Stopped) {
                 ServiceState::Running { stop, handle } => {
-                    // Drain exactly as `Stop` does — wind down, never cancel, so the run in
-                    // flight finishes before the re-arm; `finish_stop` re-arms on the edge.
+                    // Wind down, never cancel; `finish_stop` re-arms on the edge.
                     stop.wind_down();
-                    // …and announce it exactly as `Stop` does, so the coarse state a
-                    // reconnecting client seeds from reads `Stopping` for the whole drain
-                    // rather than whatever the service was doing before the restart.
+                    // Announced as `Stop` does, so a reconnecting client seeds `Stopping`.
                     service.spec.report.service_stopping();
                     spawn_join_notifier(format!("supervisor-restart-{name}"), handle, name, tx);
                     service.state = ServiceState::Restarting {
@@ -1794,21 +1219,17 @@ fn dispatch_control(
                         stop,
                     };
                 }
-                // A restart is already in flight, and its terminal state is the very
-                // re-arm this one asks for: join its waiters.
+                // Its terminal state is the very re-arm this one asks for: join its waiters.
                 ServiceState::Restarting { mut acks, stop } => {
                     acks.extend(ack);
                     service.state = ServiceState::Restarting { acks, stop };
                 }
-                // Nothing to drain — its thread is already joined — so restart *is* start
-                // (ADR-0052 §8). `rearm` overwrites the `Stopped` placeholder.
+                // Nothing to drain, so restart is start.
                 ServiceState::Stopped => {
                     rearm(service);
                     resolve_ack(ack, LifecycleOutcome::Completed);
                 }
-                // A stop is already in flight: never race a thread whose `cleanup` has not
-                // finished (the `Start` guard's reasoning). Restore, and this restart is
-                // genuinely dropped — not deferred — so its waiter hears `NoOp`.
+                // Never race an unfinished `cleanup`: this restart is dropped, not deferred.
                 prev => {
                     service.state = prev;
                     resolve_ack(ack, LifecycleOutcome::NoOp);
@@ -1816,17 +1237,9 @@ fn dispatch_control(
             }
         }
         ServiceControl::Run { name } => {
-            // Route an operator run signal (the `[t]` key) to the running service's
-            // retained trigger, forcing one run whatever its kind. Only a `Running` entry
-            // has a live drive loop to run; a `Stopping`/`Stopped`/unknown service has
-            // none, so the run is a defensive no-op (the UI already gates `t` to a
-            // running idle service).
-            // The run never touches lifecycle state — it just wakes the blocked drive.
-            // `Completed` means **delivered** to the gate, not that the forced run
-            // finished (ADR-0052 §5a: `wait` on a trigger is a weak barrier).
-            // `spec` always names the generation the thread is driving (a `Restage` stages
-            // beside it, never over it), so the gate requested here is the one the drive loop is
-            // parked on — a staged service's `[t]` reaches it, no `Restart` in between.
+            // Only a `Running` entry has a drive loop to wake. `Completed` means delivered
+            // to the gate, not that the run finished. `spec` is always the generation the
+            // thread drives, so a staged service's `[t]` still reaches its gate.
             let outcome = match services.get(&name) {
                 Some(service) if matches!(service.state, ServiceState::Running { .. }) => {
                     service.spec.trigger.run_now();
@@ -1837,48 +1250,31 @@ fn dispatch_control(
             resolve_ack(ack, outcome);
         }
         ServiceControl::Force(name) => {
-            // The manual abandon (Decision 1/3): force-settle a service **wedged in a stop**
-            // into a terminal poisoned `Abandoned` state now, without waiting on its (possibly
-            // wedged) thread's join — and SIGKILL its in-flight run's child group first, so the
-            // live agent and everything it spawned dies instead of running on to act on the world
-            // after the operator killed it. Valid **only** on `Stopping`/`Restarting` — a
-            // live/idle service takes a plain `Stop`, a `Stopped` one has nothing to force — so
-            // every other state, and an unknown name, is a gated no-op.
+            // Valid only on `Stopping`/`Restarting`; every other state is a gated no-op.
             let Some(service) = services.get_mut(&name) else {
-                resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
+                resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
             };
             match std::mem::replace(&mut service.state, ServiceState::Abandoned) {
-                // Force-settle out of the in-flight stop: the parked waiters lose their join
-                // target (the thread is abandoned, not joined), so the stop question can no
-                // longer be honestly answered — resolve them `Undelivered`. The joiner survives
-                // the abandon, so when the leaked thread finally exits its `Event::Stopped`
-                // lands on `Abandoned` and `finish_stop` **reclaims** it to `Stopped`, lifting
-                // the poison. Announce the poisoned terminal so the front-end paints it until
-                // then.
+                // The waiters lose their join target, so they resolve `Undelivered`. The joiner
+                // survives the abandon, so `finish_stop` reclaims the service when the leaked
+                // thread exits.
                 ServiceState::Stopping { acks, stop } | ServiceState::Restarting { acks, stop } => {
                     resolve_acks(acks, LifecycleOutcome::Undelivered);
-                    // Cancel the token the stop only wound down, BEFORE the kill below: the
-                    // killed step returns into a cancelled evaluator, so the leaked thread
-                    // faults `stopped` at its next statement instead of carrying on with the
-                    // rest of the run after the operator cut it. The cancel cascades into
-                    // every child the run took (a wound-down token keeps its links).
+                    // Cancel before the kill, so the killed step returns into a cancelled
+                    // evaluator and the leaked thread faults at its next statement instead of
+                    // carrying on with the run.
                     stop.stop();
-                    // Resolve the token(s) via `active_runs` (the run path registered them for
-                    // the run's extent, and a wedge never deregistered) and SIGKILL each
-                    // **now** through the same `ProcessGroups` registry `kill_all` reaps — no
-                    // escalation grace, so the agent gets no window to finish its mail-send
-                    // (ADR-0026). A wedged thread whose child already exited leaves
-                    // `tokens_for` empty / the kill a no-op, and the abandon proceeds exactly
-                    // as before.
+                    // The leaked thread cannot be joined, but its agent and tools are a tracked
+                    // process group: kill them now, with no grace, so the agent cannot finish
+                    // acting on the world after the operator cut it.
                     for token in active_runs.tokens_for(&name) {
                         groups.kill_group_now(&token);
                     }
                     service.spec.report.service_abandoned(FORCE_ABANDON_REASON);
                     resolve_ack(ack, LifecycleOutcome::Completed);
                 }
-                // Not mid-stop: nothing to force. Restore what was there and no-op (the UI
-                // only offers `Force` on a `Stopping` card, so this is a defensive guard).
+                // Not mid-stop: nothing to force.
                 prev => {
                     service.state = prev;
                     resolve_ack(ack, LifecycleOutcome::NoOp);
@@ -1890,79 +1286,55 @@ fn dispatch_control(
             reason,
             thread,
         } => {
-            // The init-crash park: a service thread whose `init` faulted announced that its
-            // arm is over. Nothing else ever joins that thread, so without this the entry
-            // stays `Running` on a dead handle and the `Start` guard refuses every later
-            // re-arm — the bug this arm fixes. Off-load the join like every other exit
-            // (never block the select loop) and let `finish_stop` park it, re-announcing
-            // `reason` on that edge. Only ever constructed by `run_service_lifecycle`, so
-            // its ack is always `None`; resolved for totality, never observed.
+            // Nothing else ever joins a thread whose `init` faulted, so without this the
+            // entry stays `Running` on a dead handle and refuses every `Start`. Its ack is
+            // always `None`; resolved only for totality.
             let Some(service) = services.get_mut(&name) else {
-                resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
+                resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
             };
             match std::mem::replace(&mut service.state, ServiceState::Crashing { reason }) {
-                // Still armed on the *announcing* thread: join it. The thread-id match is
-                // what makes a late notice safe — the crash notice is asynchronous (it is
-                // posted after the crashed arm's `cleanup`, which can run for seconds), so
-                // an operator `[r]` may already have drained and re-armed this service in
-                // the meantime. Parking *that* fresh thread would wedge a healthy service.
-                // `ThreadId`s are never reused within a process, so the match is exact.
-                // The crashed arm's `stop` is dropped unflipped: its thread is already one
-                // statement from exiting.
+                // Still armed on the announcing thread: join it. The notice arrives after the
+                // crashed arm's `cleanup`, so an operator `[r]` may already have re-armed the
+                // service; matching the never-reused `ThreadId` keeps a late notice from
+                // parking that healthy thread.
                 ServiceState::Running { handle, .. } if handle.thread().id() == thread => {
-                    // afkd parked this service itself, so forget its durable due instant
-                    // (`catch_up`) exactly as a hand stop does: a `Start` days later anchors
-                    // fresh rather than running on arrival. Only on the branch that really
-                    // parks — a stale notice (below) leaves the live record alone.
+                    // afkd parked this service itself: forget its due instant, as a hand stop does.
                     clear_due(due, &name);
                     spawn_join_notifier(format!("supervisor-crashed-{name}"), handle, name, tx);
                 }
-                // Every other state restores itself, which is what keeps this arm from
-                // widening anything: `Abandoned` stays poisoned, a racing `Stop`/`Restart`
-                // keeps its own joiner and its own settle, a `Stopped` entry is untouched,
-                // and a stale notice (a thread id that is not the live handle's) is dropped.
+                // Every other state restores itself: `Abandoned` stays poisoned, a racing
+                // stop keeps its own settle, and a stale notice is dropped.
                 prev => service.state = prev,
             }
             resolve_ack(ack, LifecycleOutcome::NoOp);
         }
         ServiceControl::Start { name, recipe } => {
             let Some(service) = services.get_mut(&name) else {
-                resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
+                resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
             };
-            // No double-spawn / no racing an unfinished cleanup: only a fully Stopped
-            // entry re-arms. Running or still-Stopping is a clean no-op — and so is a
-            // force-abandoned `Abandoned` service (Decision 2): its leaked thread may still
-            // hold the trigger's claim, so arming a second is a correctness hazard. The
-            // front-end suppresses `[s]` for a poisoned card, so this is also the daemon-side
-            // backstop against a stale client sending the `Start` anyway.
+            // Only a fully `Stopped` entry re-arms: never double-spawn or race an unfinished
+            // cleanup, and never arm beside an abandoned thread that may still hold the
+            // trigger's claim.
             if !matches!(service.state, ServiceState::Stopped) {
                 resolve_ack(ack, LifecycleOutcome::NoOp);
                 return;
             }
-            // ADR-0028 replaceable-spec amendment: a supplied recipe REPLACES the
-            // retained spec before arming (so a reloaded service arms onto the current
-            // config); `None` re-arms from the retained spec (today's behaviour). The
-            // replacement spec is built through the one `build_retained` home, so it is
-            // observer-wired identically to the first boot. A supplied recipe is the newest
-            // generation, so it also discards any staged one — otherwise `rearm`'s adoption
-            // would immediately put the staler staged spec back over it.
+            // A supplied recipe replaces the retained spec, so a reloaded service arms onto
+            // the current config; it is the newest generation, so it also discards any staged
+            // one that `rearm` would otherwise adopt over it.
             if let Some(recipe) = recipe {
                 service.spec = build_retained(*recipe, reporter, sender);
                 service.staged = None;
             }
-            // `Completed` means **armed** — the fresh thread is spawned and its `init` has
-            // begun — not that `init` finished (ADR-0052 §5a).
+            // `Completed` means armed, not that `init` finished.
             rearm(service);
             resolve_ack(ack, LifecycleOutcome::Completed);
         }
         ServiceControl::Insert(svc) => {
-            // ADR-0028 reload "added": park a brand-new service as Stopped carrying its
-            // arm-recipe; a later `Start` arms it. If the name already exists this is a
-            // defensive no-op (the reconcile already routed an existing id elsewhere).
-            // Only ever constructed through `ControlSender::send`, so its ack is always
-            // `None`; resolved for totality, never observed.
+            // Park a reload-added service `Stopped`; a later `Start` arms it. Its ack is
+            // always `None`; resolved only for totality.
             if !services.contains_key(&svc.name) {
                 let name = svc.name.clone();
                 let spec = build_retained(*svc, reporter, sender);
@@ -1979,23 +1351,16 @@ fn dispatch_control(
             resolve_ack(ack, LifecycleOutcome::NoOp);
         }
         ServiceControl::Remove(name) => {
-            // ADR-0047's `auto` pool: drop a retired copy's entry, but **only** from
-            // `Stopped` — the one state where the thread is joined and the retained spec
-            // is inert. From any other state (including `Abandoned`, whose thread is
-            // leaked but alive, and `Stopping`, whose `cleanup` is still running) this is
-            // a no-op, so the verb can never race a live thread; an unknown name is a
-            // no-op too. Dropping the entry drops its `RetainedSpec` with it, so nothing
-            // is left to re-arm — a later `Start` finds no service and no-ops.
+            // Drop a retired pool copy only from `Stopped`, where the thread is joined and
+            // the spec inert, so the verb can never race a live thread.
             let removed = matches!(
                 services.get(&name).map(|s| &s.state),
                 Some(ServiceState::Stopped)
             );
             if removed {
                 services.remove(&name);
-                // Pool copy names are recycled (ADR-0047): without this a re-created
-                // `pool.1` would inherit the retired copy's due instant and run at once.
-                // Only on the branch that really removes — clearing on the no-op would
-                // wipe a live service's record.
+                // Pool copy names are recycled: without this a re-created copy would inherit
+                // the retired one's due instant and run at once.
                 clear_due(due, &name);
             }
             resolve_ack(
@@ -2008,16 +1373,9 @@ fn dispatch_control(
             );
         }
         ServiceControl::Restage { name, recipe } => {
-            // ADR-0028 cold reload: a changed **running** service keeps running on its old
-            // recipe; the new one is parked in `staged` (through the one `build_retained`
-            // home, so a restaged service is observer-wired identically to a boot/insert) so
-            // the next re-arm adopts it. Staging **beside** the live spec rather than over it
-            // is load-bearing: `build_retained` mints a fresh trigger, hence a fresh
-            // `RunGate`, and the running thread is parked on the *old* one — overwriting
-            // `spec` would leave an operator `Run` requesting a gate nobody waits on, so the
-            // `[t]` would be silently dropped until a restart. The live `state` is untouched
-            // either way. A second stage overwrites the first (last writer wins), and an
-            // unknown name is a defensive no-op.
+            // Stage beside the live spec, never over it: `build_retained` mints a fresh
+            // trigger and so a fresh `RunGate`, and the running thread is parked on the old
+            // one, so overwriting `spec` would drop an operator `Run` until a restart.
             if let Some(service) = services.get_mut(&name) {
                 service.staged = Some(build_retained(*recipe, reporter, sender));
             }
@@ -2026,52 +1384,17 @@ fn dispatch_control(
     }
 }
 
-/// The per-service lifecycle bracket (ADR-0012 §2/§4/§5), run on the service's
-/// own thread: `init → trigger.drive(on_trigger …) → cleanup`.
+/// The per-service lifecycle bracket, run on the service's own thread:
+/// `init → trigger.drive(…) → cleanup`.
 ///
-/// - **`init` runs once, before the trigger arms.** It is run through the *same*
-///   runner that runs `on_trigger`, via [`StepsRunner::run_body`], under the
-///   service sandbox (§7). An empty `init` (the default) is an immediate success.
-/// - **`init` failure gates the drive (§5, the one asymmetry).** If `init`
-///   faults, the drive loop is **skipped entirely** — no run ever runs — the
-///   fault is logged, and the thread proceeds straight to `cleanup`. This downs
-///   only *this* service: it is a normal thread exit, not a panic, so the
-///   supervisor and every other service thread are unaffected (thread-per-service
-///   isolation, ADR-0005). On its way out — after `cleanup` — the thread posts a
-///   [`Crashed`](ServiceControl::Crashed) notice so the supervisor **joins it and parks
-///   the entry `Stopped`**; without that the entry stays `Running` over a dead handle and
-///   the `Start` guard silently refuses to re-arm the service ever again.
-/// - **`cleanup` always runs (§5).** It runs on every exit path — a clean drive
-///   return, a faulted drive, **and** a faulted/partial `init`. Its faults are
-///   **best-effort**: logged and otherwise ignored, because nothing runs after
-///   `cleanup` to abort (the asymmetry — `init` gates, `cleanup` gates nothing).
+/// An `init` fault skips the drive, downing only this service; after `cleanup` the
+/// thread posts a [`Crashed`](ServiceControl::Crashed) notice so the supervisor joins it
+/// and parks the entry. `cleanup` runs on every exit path and its faults are only logged.
 ///
-/// **The graceful-drain contract (§6).** `cleanup` is most valuable on shutdown,
-/// so it runs on the graceful-drain path, not only on a self-terminating drive
-/// loop. On the first interrupt the supervisor stops the services band by band, each
-/// with the per-service stop ([`begin_stop`]), which winds this loop's token down;
-/// `trigger.drive(...)` observes that flip and returns, and `cleanup` then runs **on
-/// this same thread, before the join completes**. Two consequences, both load-bearing
-/// here:
-///
-///   1. **`cleanup` runs under the *run* `StopToken`, already wound down.** The
-///      `stop` stamped onto the lifecycle base below is *this loop's* token — the
-///      same one the supervisor flips and `drive` waits on (all clones share one
-///      `Arc<StopInner>` flag, [`StopToken`]). So by the time `cleanup` runs on a
-///      graceful drain, its context's `stop` *is already wound down, not
-///      cancelled*: every statement of a v2 `on_stop` runs, and an interruptible
-///      wait inside `cleanup` (a `sleep`, ADR-0009 §7) returns at once rather than
-///      parking the drain thread for its full nominal duration. Only a foreground
-///      command can hold the drain, as lang-v2 §12.3 says. A control `Stop` or
-///      `Restart` only winds the token down too, so `on_stop` runs in full there as
-///      well; only an abandon ([`ServiceControl::Force`]) cancels it, and then a v2
-///      `on_stop` faults `stopped` at its first statement.
-///   2. **`cleanup` is best-effort within the drain window, backstopped by the
-///      second interrupt.** It is a courtesy on the way down, not a barrier: a
-///      `cleanup` that runs long is hard-cut by the second-interrupt escalation in
-///      [`Supervisor::run`], which calls [`ProcessGroups::kill_all`] — killing
-///      every spawn, including anything `cleanup` itself started. That escalation
-///      path is unchanged by the lifecycle bracket.
+/// On a drain `cleanup` runs under this loop's token, already wound down but not
+/// cancelled: every statement of `on_stop` runs while its interruptible waits return at
+/// once. Only a `Force` cancels it, and a long `cleanup` is hard-cut by the second
+/// interrupt's [`ProcessGroups::kill_all`].
 #[allow(clippy::too_many_arguments)]
 fn run_service_lifecycle(
     name: &str,
@@ -2086,59 +1409,34 @@ fn run_service_lifecycle(
     sink: &dyn LogSink,
     control: &ControlSender,
 ) {
-    // Lifecycle runs observe this loop's stop — the *same* token the trigger
-    // waits on and the supervisor flips on the first interrupt (all clones share
-    // one flag). On a graceful drain this token is already wound down (not
-    // cancelled) by the time `cleanup` runs after `drive` returns, so `cleanup`
-    // runs every statement while its interruptible waits (`sleep`) wake
-    // immediately and cannot park the drain thread (§6). A control stop or restart
-    // winds it down the same way; only an abandon cancels it.
+    // The same token the trigger waits on and the supervisor flips, so `cleanup`'s
+    // waits wake at once on a drain.
     let lifecycle_base = lifecycle_base.clone().with_stop(stop.clone());
 
-    // init → only drive if it succeeded (§5: an init fault skips the drive loop
-    // entirely; an empty init is success and gates nothing).
-    // `Some(reason)` iff this service faulted — from `init` here, or from the drive loop
-    // below. The reason is retained past the drive/cleanup so the terminal `Crashed`
-    // notice can re-announce it on the park: one terminal path, two entry points.
+    // `Some(reason)` iff this service faulted, from `init` or the drive; kept so the
+    // terminal `Crashed` notice can re-announce it on the park.
     let mut fault = match runner.run_body(&lifecycle_base, init) {
         Signal::Fault(reason) => {
-            // Logged, not fatal: this service goes down, others keep running. Routed
-            // through the sink (ADR-0027) so the default StdioSink prints it to stderr
-            // exactly as the old `eprintln!` did, while an interactive sink captures it
-            // off the alternate screen. The `[name]` prefix + newline match the
-            // pre-seam `eprintln!` output; the console sink renders it printable.
+            // Logged, not fatal: only this service goes down.
             fault_line(
                 sink,
                 name,
                 &format!("on_start failed, skipping its work: {reason}"),
             );
-            // The service exited involuntarily: `init` faulted, so the trigger never
-            // arms (it never emits `service_armed`). Surface it as a terminal crash
-            // (ADR-0024) so the front-end shows a `crashed` alarm a restart recovers —
-            // distinct from a transient run fault or a voluntary control stop.
+            // A terminal crash the front-end shows as an alarm a restart recovers, distinct
+            // from a transient run fault.
             report.service_crashed(&reason);
             Some(reason)
         }
-        // Proceed or a body-level Break both mean "init finished without faulting";
-        // the trigger arms. (A lexical `break` in a lifecycle body is a load-time
-        // error; a Break can only reach here via a `run_workflow` body and is not a
-        // failure, mirroring how `in_parallel` treats a branch Break.)
+        // A `Break` can reach here only via a `run_workflow` body, and is not a failure.
         Signal::Proceed | Signal::Break => None,
     };
 
     if fault.is_none() {
-        // The service armed: `init` succeeded and the trigger is about to drive
-        // (ADR-0024). Emitted directly here — arming is a lifecycle event between
-        // `init` and `drive`, not a run boundary — and *only* on this arm, so a
-        // service whose `init` faults never emits `service_armed` (its card stays
-        // dimmed/down rather than transitioning to armed/RUN).
+        // Only on this arm, so a service whose `init` faults never reads as armed.
         report.service_armed();
-        // A drive that gives up on something unrecoverable fails its own service, taking
-        // the identical terminal path an `init` fault takes below — the alternative is a
-        // trigger that looks healthy while doing nothing, or one that returns into a
-        // `Running` entry nothing will ever join. The one asymmetry is deliberate: this
-        // service *did* arm (it failed after arming), so unlike an init fault it has
-        // already emitted `service_armed`.
+        // A drive that gives up fails its own service by the same terminal path as an
+        // `init` fault; otherwise the trigger looks healthy while doing nothing.
         if let DriveOutcome::Faulted(reason) = trigger.drive(runner, clock, stop) {
             fault_line(
                 sink,
@@ -2150,12 +1448,8 @@ fn run_service_lifecycle(
         }
     }
 
-    // cleanup ALWAYS runs (clean return, faulted drive, AND faulted/partial init),
-    // and its fault is best-effort — logged, changing nothing, because nothing
-    // runs after it (§5).
+    // `cleanup` always runs, and its fault changes nothing: nothing runs after it.
     if let Signal::Fault(reason) = runner.run_body(&lifecycle_base, cleanup) {
-        // Best-effort, routed through the sink (ADR-0027): the old `eprintln!` line
-        // under the default StdioSink, captured off-terminal under an interactive sink.
         fault_line(
             sink,
             name,
@@ -2164,17 +1458,9 @@ fn run_service_lifecycle(
     }
 
     if let Some(reason) = fault {
-        // This arm is over and nothing else would ever join this thread, so the supervisor
-        // would keep a `Running` entry over a dead handle and refuse every later `Start`.
-        // Announce the crash exit so the dispatch joins *this* thread (named by id, so a
-        // notice arriving after an operator restart cannot park the fresh one) and parks
-        // the entry `Stopped`, re-announcing `reason` on that edge — which is also what
-        // un-strands a `[s]` the operator pressed while this `cleanup` was still running,
-        // whose `Start` met the still-`Running` entry and was silently refused. Posted
-        // **after** `cleanup`, deliberately: the token is never flipped on either fault
-        // path, so an init- or drive-faulted `cleanup` still runs in full, and by the time
-        // the joiner picks the thread up it is one statement from exiting. Best-effort like
-        // every other send on this seam — a closed channel (the run wound down) is inert.
+        // Nothing else would ever join this thread, so announce the crash exit for the
+        // dispatch to join it (named by id) and park the entry. Posted after `cleanup`:
+        // the token is never flipped on a fault path, so `cleanup` still runs in full.
         control.send(ServiceControl::Crashed {
             name: name.to_string(),
             reason,
@@ -2183,13 +1469,7 @@ fn run_service_lifecycle(
     }
 }
 
-/// Emit one supervisor fault diagnostic for `name` through `sink` (ADR-0027),
-/// assembling the **exact** bytes the pre-seam `eprintln!("[{name}] {msg}")` wrote —
-/// `[name] msg\n` on the [`Stderr`](LogStream::Stderr) stream. The default
-/// [`StdioSink`](crate::log::StdioSink) writes that to the console as printable cells, so a
-/// fault `reason` carrying a control byte or an escape renders differently from the pre-seam
-/// `eprintln!` (its embedded newlines survive — the console sanitizer keeps line framing);
-/// an interactive sink captures it into the service's scrollback.
+/// Emit one supervisor fault diagnostic, `[name] msg\n` on stderr, through `sink`.
 fn fault_line(sink: &dyn LogSink, name: &str, msg: &str) {
     sink.write_line(LogStream::Stderr, format!("[{name}] {msg}\n").as_bytes());
 }

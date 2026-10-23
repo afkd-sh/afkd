@@ -1,58 +1,10 @@
-//! The IR builder: [`build`] walks a program the resolver and the checker found no
-//! error in, and gives it back as an owned [`ir::Program`](super::Program).
-//!
-//! The walk follows the checker's order: packages by name, each package's files in load
-//! order, items in source order. Each setting is shaped by its key's schema, the schema
-//! the checker checked it against; code is built with the same name resolution as the
-//! checker's (§3.5), read off the resolver's finished tables.
-//!
-//! Decisions the spec leaves to the builder:
-//! - **A setting is evaluated at load**, as §19.1 has it: literals, constants,
-//!   `env.get(…)`, operators, interpolation, lists, maps, and a constant map's fields and
-//!   a list's items. What cannot be (an overflow, a division by zero, an
-//!   index out of range) is an error here, in the constant evaluator's words: the
-//!   checker skips a value it cannot know, and the evaluator only judges constants. A
-//!   missing key the checker typed `V?`, and an unset `env.get(name)`, are `nil` (§5.7).
-//! - **A literal key path off a constant is folded**, in code too: `SITES["blog"]["dir"]`
-//!   and `SITES["web-ui"]`, and a settings line's `SITES.blog.dir`, become the value they read, and a key the constant lacks is an
-//!   error at load, so the checker's plain `V` for such a read holds. The rule is the
-//!   checker's ([`ast::Expr::literal_path_root`]), which judges the base and the keys,
-//!   not the spelling, so parentheses do not matter: `(SITES)["blog"]` folds too.
-//!   `SITES[name]`, `SITES[KEY]` and a local's map are read at run time, `nil` when
-//!   missing.
-//! - **A lone value of a list key is a list of one** (§4.3), shaped as a written list
-//!   of one is, and a value that already is a list is that list, never nested.
-//! - **Code is not evaluated**: a proc body or slot keeps its operators and calls for the
-//!   run. Only a name is resolved, a value known at load becoming [`Expr::Value`].
-//! - **A struct is a map at run time** (§5.8): a literal in code builds an [`Expr::Map`]
-//!   of its fields, and a struct known at load is a [`Value::Struct`] the engine reads as
-//!   a map. The checker keeps structs and maps apart, so nothing at run time needs to.
-//! - **An enum value is its member's name** (§5.2): `.staging` and `Target.staging` are
-//!   the string `staging`, in code and in a setting alike, as the constant evaluator has
-//!   them.
-//! - **An instance is its value** (§5.11), which the constant evaluator gave it, and
-//!   each slot it writes is a proc under the identity `<instance>::<slot>`
-//!   (`staging::on_done`, `deploy.staging::on_done`). A call through an instance,
-//!   static or not, is a [`Callee::Slot`], which the run resolves by the instance it
-//!   reaches; a field read off an instance known at load is folded.
-//! - **A proc is a value** (§8.1), by identity: a local one by its hidden identity, which
-//!   a local constant holding it is given here. A call through a value of a proc type is
-//!   a [`Callee::Value`], told from a schema slot's call by the checker's
-//!   [`Checked::value_calls`], since the builder has no types.
-//! - **Every installed companion is an item** (§16.1), whether or not a file configures
-//!   it: installing one is what runs it, so one with no file is there with no settings.
-//!   A provider is one only when its manifest declares a config schema (§16.4): only
-//!   then is there anything to send the children afkd starts for its calls.
-//! - **Local definitions are hoisted** (§4.4): a local agent, sandbox or proc is an
-//!   item like a top-level one, under the hidden identity `<owner>::<name>`, the owner
-//!   being the top-level declaration whose code holds it (`review::critic`,
-//!   `shared.develop::scout`) or, inside a local proc, that proc
-//!   (`review::helper::critic`).
-//!   An identity already taken, by a same-named local of a sibling block or another
-//!   slot, gets `#2`, `#3`, … in build order. A local constant is its value, and a
-//!   declaration statement builds no statement.
-//! - **A fault the checker should have caught** is an error too, never a panic: the
-//!   builder then returns every error it met, and no program.
+//! The IR builder: [`build`] walks a program the resolver and the checker found no error
+//! in, in the checker's order, and gives it back as an owned
+//! [`ir::Program`](super::Program). Each setting is shaped by the schema the checker
+//! checked it against and evaluated at load, a literal key path off a constant folded;
+//! code is built with the checker's name resolution and never evaluated. Local definitions
+//! are hoisted under the hidden identity `<owner>::<name>`. A fault the checker should
+//! have caught is an error, never a panic.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -305,8 +257,6 @@ fn name_entries(hoisted: &Hoisted, file: FileId, entries: Entries) -> Option<Ent
 }
 
 impl<'a> Builder<'a> {
-    // --- Diagnostics and places -------------------------------------------------------
-
     fn fault(&mut self, file: FileId, span: Span, message: impl Into<String>) {
         self.diags.push(FileDiagnostic {
             file,
@@ -332,8 +282,6 @@ impl<'a> Builder<'a> {
     fn lookup(&self, file: FileId, name: &str, span: Span) -> Option<Target<'a>> {
         self.resolved.lookup(self.program, file, name, span)
     }
-
-    // --- Items --------------------------------------------------------------------------
 
     fn item(&mut self, pkg: &str, file: &LoadedFile, item: &ast::Item) {
         match item {
@@ -567,8 +515,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    // --- Settings -----------------------------------------------------------------------
-
     /// `body`'s settings, each shaped by its key in `schema`.
     fn settings(&mut self, cx: &mut Cx<'_>, body: Option<&ast::Body>, schema: &Schema) -> Settings {
         let entries = body
@@ -748,8 +694,6 @@ impl<'a> Builder<'a> {
             _ => SettingValue::Value(self.fold(cx, expr)),
         }
     }
-
-    // --- Evaluation at load (§4.1, §6, §19.1) -------------------------------------------
 
     /// `expr`'s value at load, a fault reported.
     fn fold(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> Value {
@@ -985,8 +929,6 @@ impl<'a> Builder<'a> {
         });
     }
 
-    // --- Code (§7) ----------------------------------------------------------------------
-
     fn block(&mut self, cx: &mut Cx<'_>, block: &ast::Block) -> Block {
         let mark = cx.locals.len();
         let hoisted = self.hoist(cx, block);
@@ -1162,8 +1104,6 @@ impl<'a> Builder<'a> {
         cx.leave(mark);
         For { binds, iter, body }
     }
-
-    // --- Expressions (§6) ---------------------------------------------------------------
 
     fn expr(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, pos: Pos) -> Expr {
         match &expr.kind {

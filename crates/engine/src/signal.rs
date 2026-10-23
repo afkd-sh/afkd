@@ -1,11 +1,5 @@
-//! The control-flow result vocabulary a step yields to its sequence.
-//!
-//! A leaf value type with no logic and no dependencies: the interpreter
-//! produces it, the step-runner seam (`StepsRunner::run_once`) returns it, and
-//! the sequence runner reacts to it. Keeping it here — rather than inside the
-//! interpreter — lets [`crate::step`] name it in the [`crate::step::StepsRunner`]
-//! seam without depending *upward* on the interpreter (ADR-0005 decision 8: the
-//! seam definitions sit below the control flow).
+//! The control-flow result vocabulary a step yields, kept below the interpreter so the
+//! [`crate::step::StepsRunner`] seam can name it without depending upward.
 
 /// What a step yields to the sequence that runs it.
 #[derive(Debug, Clone, PartialEq, Eq)]

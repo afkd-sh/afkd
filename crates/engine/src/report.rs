@@ -1,79 +1,42 @@
-//! The observer seam: a fire-and-forget [`Reporter`] the supervisor drives so an
-//! attached front-end (the `afkd-tui` dashboard, ADR-0024) can watch a run
-//! without the engine learning the front-end exists.
-//!
-//! This is a **leaf** module (ADR-0005 decision 8): it depends on nothing else in
-//! the crate, so [`crate::context`] may carry a [`ReportHandle`] exactly as it
-//! carries the [`crate::sync::StopToken`] and the confinement stack. The seam is
-//! **OS-free and vendor-blind** — every method is `&self`, returns `()`, names no
-//! TTY, no `std::process`, and no render vocabulary, and the default
-//! [`NoopReporter`] is zero-cost, so a run with no observer attached behaves
-//! exactly as before.
-//!
-//! The **completion** events carry an engine-measured `elapsed`
-//! ([`run_ok`](Reporter::run_ok)/[`run_failed`](Reporter::run_failed)) as
-//! data — the authoritative run duration the supervisor brackets with a plain
-//! span (ADR-0024). It is carried as a value, not a clock: no method exposes a
-//! time *source*, the seam stays OS-free and vendor-blind, and the front-end
-//! model stays a deterministic fold that reads no clock. Uptime and
-//! arrival-stamped timings remain front-end-owned.
+//! The observer seam: a fire-and-forget [`Reporter`] the supervisor drives so an attached
+//! front-end can watch a run without the engine learning it exists (ADR-0024). Completion
+//! events carry the engine-measured `elapsed` as a value, never a clock, so the front-end
+//! model stays a deterministic fold.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A fire-and-forget observer of a service's lifecycle and per-run boundaries.
-///
-/// Every method takes `&self`, returns `()`, and must not block or fault: the
-/// engine emits these on its hot path and never inspects a result. Implementations
-/// live in the front-end (`afkd-tui`); the engine only ever calls them. The
-/// `Send + Sync` bound lets one observer be shared (`Arc`) across every service
-/// thread the supervisor spawns.
+/// A fire-and-forget observer of a service's lifecycle and per-run boundaries. Every
+/// method must not block or fault: the engine emits these on its hot path and never
+/// inspects a result.
 pub trait Reporter: Send + Sync {
-    /// The service's `init` succeeded and its trigger is about to arm (ADR-0012).
-    /// Emitted once per service, between `init` and the drive loop — never on an
-    /// init fault (the drive is skipped, so the service never arms).
+    /// The service's `init` succeeded and its trigger is about to arm; never on an init
+    /// fault.
     fn service_armed(&self, service: &str);
 
-    /// The service's pause state changed — `paused` true when it parks `Stopped`,
-    /// false when it re-arms (ADR-0026). Emitted by the control seam: a control
-    /// `Stop`'s terminal settle and the graceful-drain park report `true`, a
-    /// `Start`/`Restart` re-arm reports `false`, and an `autostart false` service is
-    /// seeded `true` at boot (ADR-0043).
+    /// The service's pause state changed: `true` when it parks `Stopped`, `false` when it
+    /// re-arms.
     fn service_paused(&self, service: &str, paused: bool);
 
-    /// A service is transitioning to `Stopping`. Emitted once per such edge, on the
-    /// graceful-drain path (`q`/SIGTERM) at the token-flip of a `Running` service, on a
-    /// control `Stop` of a `Running` service at the same flip, and on a control `Stop`
-    /// that lands on a `Restarting` service and downgrades its pending re-arm (the
-    /// `Restart` itself announced nothing, so that downgrade is the edge's only
-    /// announcement). The DSL `afkd_stop` path has no client to paint an optimistic
-    /// `Stopping` badge, so the engine announces the edge itself. Never re-emitted for a
-    /// service already `Stopping` when the drain reaches it, and never on init fault /
-    /// crash / force-quit.
+    /// A service is transitioning to `Stopping`, announced at its token flip. The DSL stop
+    /// path has no client to paint an optimistic badge, so the engine announces the edge
+    /// itself; never re-emitted for a service already stopping.
     fn service_stopping(&self, service: &str);
 
-    /// A run began — the service's `on_trigger` body is about to run.
+    /// A run began.
     fn run_started(&self, service: &str);
 
-    /// A breadcrumb-worthy step was entered inside a run (or a lifecycle body):
-    /// `breadcrumb` is a short, render-agnostic label (e.g. `"in_worktree"`).
+    /// A breadcrumb-worthy step was entered inside a run or a lifecycle body.
     fn step_entered(&self, service: &str, breadcrumb: &str);
 
-    /// A run finished without faulting; `elapsed` is the engine-measured run
-    /// duration (the span the supervisor brackets around the run body).
+    /// A run finished without faulting; `elapsed` is the engine-measured run duration.
     fn run_ok(&self, service: &str, elapsed: Duration);
 
-    /// A run faulted; `reason` is the fault's message and `elapsed` is the
-    /// engine-measured run duration up to the fault.
+    /// A run faulted; `elapsed` is the engine-measured run duration up to the fault.
     fn run_failed(&self, service: &str, reason: &str, elapsed: Duration);
 
-    /// One `run_agent` step finished, carrying the provider-confirmed per-run usage
-    /// the front-end folds into its per-service + session token/cost counters: the
-    /// turn count, the total tokens consumed, and the run cost in USD. Each is `Some`
-    /// only when the provider's result envelope confirmed it (the
-    /// envelope-verification rule); the front-end adds only the present values. Fired
-    /// once per agent run, so a run that runs several agents accumulates naturally —
-    /// orthogonal to `run_ok`/`run_failed`, which bound the whole run.
+    /// One agent send finished, with the usage its provider's envelope confirmed; each is
+    /// `Some` only when confirmed. Fired once per send, so a run with several accumulates.
     fn agent_finished(
         &self,
         service: &str,
@@ -82,159 +45,77 @@ pub trait Reporter: Send + Sync {
         cost: Option<f64>,
     );
 
-    /// afkd's own trigger/service diagnostic fired (poll/claim/lifecycle/scratch) —
-    /// not a run fault; the front-end surfaces it as a visible error indicator
-    /// without counting it as a failed run.
+    /// afkd's own trigger or service diagnostic fired: an error indicator, not a failed run.
     fn service_error(&self, service: &str, reason: &str);
 
-    /// The service exited **involuntarily** and is no longer running — its `init`
-    /// faulted, so the trigger never armed (ADR-0012 §5). Distinct from a transient
-    /// run fault ([`run_failed`](Reporter::run_failed), which leaves the service
-    /// armed and idle) and from a voluntary control stop
-    /// ([`service_paused(true)`](Reporter::service_paused)): the front-end surfaces a
-    /// crashed service as a terminal alarm state that a restart (`s`) recovers from.
+    /// The service's `init` faulted, so it never armed: a terminal alarm a restart recovers
+    /// from, distinct from a transient run fault and a voluntary stop.
     fn service_crashed(&self, service: &str, reason: &str);
 
-    /// The service was **force-abandoned** (a manual `Force` on a service wedged in
-    /// `Stopping`/`Restarting`, ADR-0026): the supervisor stopped waiting on its (possibly
-    /// wedged) thread and force-settled it into a terminal **poisoned** state, leaking the
-    /// thread until the daemon exits. `reason` is the poison message the front-end shows;
-    /// unlike a plain [`service_crashed`](Reporter::service_crashed), a poisoned service is
-    /// **not** re-armable (`s` and `r` are both refused) — a zombie thread may still hold
-    /// the trigger's claim — until that thread finally joins, at which point the ordinary
-    /// [`service_paused(true)`](Reporter::service_paused) reclaim edge lifts the poison and
-    /// the service re-arms with no daemon restart. Defaulted to a no-op so every
-    /// existing `Reporter` (and test-double) keeps compiling untouched — only the observing
-    /// front-end reporters override it.
+    /// The service was force-abandoned and its thread leaked; `reason` is the poison message.
+    /// Unlike a crash it is not re-armable until that thread finally joins, when the
+    /// [`service_paused(true)`](Reporter::service_paused) reclaim lifts the poison.
     fn service_abandoned(&self, service: &str, reason: &str) {
         let _ = (service, reason);
     }
 
-    /// The `afkd_quit` step ran and raised **daemon-wide** quit intent
-    /// (ADR-0049 §4): the drive loop folds this onto the same interrupt/`StopToken`
-    /// drain `q` uses. The daemon drains and exits 0; the process manager
-    /// (`Restart=always`) relaunches it into the freshly-installed binary.
-    /// `service` is the service whose body ran the step, carried only for the
-    /// bound-name idiom; the intent is process-wide, not per-service. Defaulted to
-    /// a no-op so every existing `Reporter` (and test-double) keeps compiling
-    /// untouched — only the observing front-end reporters override it.
+    /// A body asked for a daemon-wide quit; the daemon drains and exits 0 for the process
+    /// manager to relaunch it. `service` names the body that asked.
     fn quit_requested(&self, service: &str) {
         let _ = service;
     }
 
-    /// The `afkd_reload` step ran and raised **daemon-wide** reload intent
-    /// (ADR-0028): the live reporter enqueues a reload onto the existing coalescing
-    /// channel (the one SIGHUP / the wire `reload` feed), and the main loop applies
-    /// it — re-read + reconcile + `broadcast_reload_result` — between runs, not
-    /// inside the step. `service` is the service whose body ran the step, carried
-    /// only for the bound-name idiom; the intent is process-wide, not per-service.
-    ///
-    /// `Err(reason)` means the reload was **not** queued — the daemon is quitting, and
-    /// the restart reads the config anyway (ADR-0026's 2026-10-07 amendment) — and the
-    /// body that asked sees `reason` as a `daemon.Error`. Defaulted to a queued no-op so
-    /// every existing `Reporter` (and test-double) keeps compiling untouched — only the
-    /// live `HeadlessReporter` overrides it.
+    /// A body asked for a daemon-wide reload, applied by the main loop between runs, not
+    /// inside the step. `Err(reason)` means it was not queued because the daemon is
+    /// quitting; the body sees `reason` as a `daemon.Error`.
     fn reload_requested(&self, service: &str) -> Result<(), String> {
         let _ = service;
         Ok(())
     }
 
-    /// The `afkd_queue` step ran and asked for a **lane's** capacity (ADR-0052 §11): set
-    /// `queue` to admit `capacity` runs at once, at once and in memory only.
-    ///
-    /// Unlike [`quit_requested`](Reporter::quit_requested) and
-    /// [`reload_requested`](Reporter::reload_requested), which only breadcrumb, the live
-    /// reporter **applies** this one before returning — neither of their hazards exists
-    /// here (see `Interpreter::set_queue_capacity` in `eval/leaves.rs`), so a body can narrow a lane, do its
-    /// work and widen it back within one run. The interpreter holds no registry handle,
-    /// which is why the request travels this seam at all.
-    ///
-    /// `service` is the service whose body ran the step, carried for the bound-name idiom
-    /// and for the daemon-log transcript ("a service body did it" is the answer that is
-    /// hardest to guess and cheapest to log); the lane itself is shared, not per-service.
-    /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps compiling
-    /// untouched — only the live `HeadlessReporter` and its broadcast wrapper override it.
+    /// A body asked to set `queue` to admit `capacity` runs, in memory only. Applied before
+    /// returning, unlike quit and reload, so a body can narrow a lane, work and widen it
+    /// back within one run; the interpreter holds no registry handle.
     fn queue_capacity_requested(&self, service: &str, queue: &str, capacity: usize) {
         let _ = (service, queue, capacity);
     }
 
-    /// The run crossed the Phase-1 → Phase-2 **drain edge**: an interrupt arrived and
-    /// the supervisor is now stopping after in-flight work. Fired **once** per run, at
-    /// the single boundary every drain crosses — SIGINT, SIGTERM, `systemctl stop`, and
-    /// `afkd_quit` alike — so an attached front-end can announce the shutdown rather than
-    /// only inferring it from per-service `stopping` flips. Unlike every other method
-    /// this one is **daemon-wide**, not per-service (there is no bound name to stamp): the
-    /// drain is a process fact. Defaulted to a no-op so every existing `Reporter` (and
-    /// test-double) keeps compiling untouched — only the daemon host's `BroadcastReporter`
-    /// overrides it (to broadcast a `Meta::Quitting` and stamp the attach snapshot).
+    /// The run crossed the drain edge: an interrupt arrived. Fired once, daemon-wide, at the
+    /// boundary every drain crosses, so a front-end can announce the shutdown.
     fn draining(&self) {}
 
-    /// The service's **next run/poll instant** moved, carried as the `remaining`
-    /// [`Duration`] the front-end counts down (ADR-0070 §1/§2). A scheduler
-    /// (`interval`/`daily`/`hourly`/`monthly`) reports the remaining to its next run;
-    /// a poller reports the remaining to its next *check*. `None` clears it — the
-    /// service is stopped, crashed, in-flight, or event-driven (`watch`/`webhook`/`manual`
-    /// never call this, so their cell stays blank by construction). Emitted from the
-    /// drive loop each beat, so a late attach reads a live countdown rather than a
-    /// boot-time freeze; the value is a **remaining duration**, not an absolute instant,
-    /// so `afkd @<ip:port> top` never imports a foreign clock's skew (ADR-0070 §2).
-    /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps
-    /// compiling untouched — only the daemon host's `BroadcastReporter` overrides it (to
-    /// store the deadline the attach snapshot stamps).
+    /// The remaining time to the service's next run, or a poller's next check, for the
+    /// front-end to count down; `None` clears it. A duration rather than an instant, so a
+    /// remote `top` never imports a foreign clock's skew. Emitted each beat.
     fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
         let _ = (service, remaining);
     }
 
-    /// Blocked at a queue's door: this service's run is in the line for `queue` and has
-    /// not run one step yet. Emitted **only when the acquire actually waits** — a free
-    /// lane and a re-entrant acquire announce nothing, so an uncontended run is
-    /// byte-identical to an unqueued one. The run's
-    /// [`run_started`](Reporter::run_started) is the matching close on the runner path
-    /// (the lane is taken and the run begins in the same breath); a claim-bearing beat
-    /// takes the lane *before* it polls, so it may hold it and claim nothing, and closes
-    /// its own wait with [`check_started`](Reporter::check_started) — the window it opens
-    /// the instant the lane is won. A wait the stop cuts short is closed by neither — the
-    /// drain's own [`service_stopping`](Reporter::service_stopping) lands microseconds
-    /// later. Runs only — a service's `init`/`cleanup` never take the lane at all.
-    /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps compiling
-    /// untouched — only the observing front-end reporters override it.
+    /// This service's run is waiting in the line for `queue`; emitted only when the acquire
+    /// actually waits. Closed by [`run_started`](Reporter::run_started) on the runner path,
+    /// or by [`check_started`](Reporter::check_started) for a beat that takes the lane
+    /// before it polls; a wait the stop cuts short is closed by neither.
     fn queue_waiting(&self, service: &str, queue: &str) {
         let _ = (service, queue);
     }
 
-    /// A poller's beat is about to touch its vendor: it holds its lane (or needed none),
-    /// and the identity resolve, the stale-claim reap and the poll+claim that follow are
-    /// all network. Tens of seconds for a board that reads a comment per card, and the
-    /// beat may claim nothing at all — so this is a *check*, not a run. Also the close of
-    /// any [`queue_waiting`](Reporter::queue_waiting) that preceded it: the wait ends
-    /// exactly where the check begins.
-    ///
-    /// Paired with [`check_finished`](Reporter::check_finished), which follows **every**
-    /// `check_started`. Defaulted to a no-op so every existing `Reporter` (and test-double)
-    /// keeps compiling untouched — only the observing front-end reporters override it.
+    /// A poller's beat is about to touch its vendor (identity, reap, poll and claim are all
+    /// network), so this is a check, not a run. Also closes any preceding
+    /// [`queue_waiting`](Reporter::queue_waiting); always followed by
+    /// [`check_finished`](Reporter::check_finished).
     fn check_started(&self, service: &str) {
         let _ = service;
     }
 
-    /// The window [`check_started`](Reporter::check_started) opened is closed: the beat is
-    /// done touching its vendor, whatever the outcome (an unresolved identity, an empty
-    /// poll, a claimed unit run to completion, a caught panic).
-    ///
-    /// **Contract**: it follows every `check_started`, and it may arrive *after* the run
-    /// that check started has already finished — the guard that raises it spans the run.
-    /// So every consumer's fold must be a **compare-and-set** on "still checking": a beat
-    /// that ran a unit is already back to its armed state when this lands, and a beat a
-    /// stop cut is draining. Carries no outcome: what the check found is already told by
-    /// the [`run_started`](Reporter::run_started) that did or did not follow it.
-    /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps compiling
-    /// untouched — only the observing front-end reporters override it.
+    /// The check window is closed, whatever its outcome. It may arrive after the run the
+    /// check started has finished, so every consumer must fold it as a compare-and-set on
+    /// "still checking".
     fn check_finished(&self, service: &str) {
         let _ = service;
     }
 }
 
-/// The default no-op observer: every method is empty, so attaching it costs
-/// nothing and a run with no front-end behaves exactly as before.
+/// The default no-op observer.
 pub struct NoopReporter;
 
 impl Reporter for NoopReporter {
@@ -257,14 +138,8 @@ impl Reporter for NoopReporter {
     fn service_crashed(&self, _service: &str, _reason: &str) {}
 }
 
-/// The value carried in the [`RunContext`](crate::context::RunContext): a shared
-/// [`Reporter`] bound to one service's name, with thin forwarders that stamp the
-/// name so a step need only say *what* happened, not *which* service.
-///
-/// Cloned freely (an `Arc` + a `String`) so the context's `..self.clone()`
-/// builders propagate it for free, and stamped onto the per-run/per-body context
-/// by the [`ReportingRunner`](crate::supervisor::ReportingRunner) so the
-/// interpreter can read `ctx.report` to emit per-step breadcrumbs.
+/// A shared [`Reporter`] bound to one service's name, carried in the
+/// [`RunContext`](crate::context::RunContext), so a step need only say what happened.
 #[derive(Clone)]
 pub struct ReportHandle {
     reporter: Arc<dyn Reporter>,
@@ -272,10 +147,7 @@ pub struct ReportHandle {
 }
 
 impl std::fmt::Debug for ReportHandle {
-    /// Print the bound service name and a placeholder for the trait object — the
-    /// `Arc<dyn Reporter>` is not `Debug` (the trait carries only `Send + Sync`),
-    /// so [`RunContext`](crate::context::RunContext)'s derived `Debug` needs this
-    /// hand impl to compile.
+    /// Print the bound service name and a placeholder for the trait object.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReportHandle")
             .field("service", &self.service)
@@ -285,9 +157,7 @@ impl std::fmt::Debug for ReportHandle {
 }
 
 impl ReportHandle {
-    /// A handle bound to no service over the zero-cost [`NoopReporter`] — the
-    /// context default, so a step always has a handle to call and never has to
-    /// branch on an absent observer.
+    /// A handle bound to no service over [`NoopReporter`], the context default.
     pub fn noop() -> Self {
         Self {
             reporter: Arc::new(NoopReporter),

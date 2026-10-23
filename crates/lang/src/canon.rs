@@ -1,38 +1,16 @@
-//! **Provider-declared** duration-typed settings keys (ADR-0028 amendment).
-//!
-//! [`semantic`](crate::semantic) reduces the model to a span-blind canonical form, but it
-//! stops at an opaque [`SettingsTree`]: the core never interprets one, so a scalar's
-//! *spelling* is its identity and `every "60s"` drifts against `every "1m"`. Meanwhile the
-//! typed fields beside it (an agent `timeout`) are parsed and compare by value. Same
-//! concept, two behaviours, decided purely by where the value lives.
-//!
-//! The rule that closes the gap is that the value's **type is declared, not inferred**.
-//! Parsing every scalar that happens to look like a duration would trade the false positive
-//! for a false negative, which is strictly worse: a provider list literally named `1m` and one
-//! named `60s` are different lists, and no comparison may call them equal. So each provider
-//! declares which of *its own* keys hold a duration — a `&'static [&'static str]` beside the
-//! reader that consumes them — and this module applies the declaration.
-//!
-//! [`SettingsSchema`] is that declaration's shape. The core learns only *that* a key is a
-//! duration, never which vendor said so: an unknown kind returns `&[]` and keeps today's
-//! byte-compare, by construction rather than by omission.
-//!
-//! [`canonicalize_durations`] is a **projection**, in the same family as
-//! [`StripSpans`](crate::StripSpans): lossy, one-way, and only ever compared. A canonical
-//! scalar is never rendered in the TUI, never handed to a provider, and never re-parsed —
-//! which is what makes `<n>ms` an acceptable canonical spelling.
+//! Provider-declared duration-typed settings keys. The core never interprets a settings
+//! tree, so `every "60s"` would differ from `every "1m"`. Each provider declares which of
+//! its own keys hold a duration, rather than afkd guessing from what a scalar looks like,
+//! which would wrongly equate a list named `1m` with one named `60s`. Like
+//! [`StripSpans`](crate::StripSpans), the projection is only ever compared.
 
 use crate::duration::parse_duration;
 use crate::model::Config;
 use crate::settings::{SettingsTree, SettingsValue};
 
-/// What a provider declares about its own opaque settings tree: which keys hold a duration,
-/// and so compare by **value** rather than by spelling.
-///
-/// Implemented once, by the wiring layer that already maps `kind → provider` — the one place
-/// that may name a vendor (ADR-0006 §6). Every method takes the kind as an opaque string and
-/// answers with `&[]` for one it does not know, so a config carrying an unregistered kind
-/// canonicalizes nothing and compares exactly as it did before this seam existed.
+/// What a provider declares about its own settings tree: which keys hold a duration and
+/// so compare by value. Implemented by the wiring layer that maps kinds to providers; an
+/// unknown kind answers `&[]` and canonicalizes nothing.
 pub trait SettingsSchema {
     /// The duration-typed keys of a `trigger <kind> { … }` block's settings.
     fn trigger_duration_keys(&self, kind: &str) -> &[&str];
@@ -41,15 +19,9 @@ pub trait SettingsSchema {
     fn worker_duration_keys(&self, worker_kind: &str) -> &[&str];
 }
 
-/// Rewrite every **declared** duration scalar in `config` to its canonical spelling, so two
-/// configs that differ only in how a duration was written compare equal.
-///
-/// Covers a service's [`Trigger`](crate::Trigger) settings and an agent **definition**'s
-/// worker settings.
-///
-/// Only an entry at the **top level** of a tree is rewritten. Every declared key is read
-/// there by its provider; a nested key of the same spelling (inside an `on_claim { … }`
-/// block) is a different key.
+/// Rewrite every declared duration scalar in `config` to its canonical spelling, in a
+/// service's trigger settings and an agent definition's worker settings. Only top-level
+/// entries: a nested key of the same spelling is a different key.
 pub fn canonicalize_durations(cfg: &mut Config, schema: &dyn SettingsSchema) {
     for svc in &mut cfg.services {
         let keys = schema.trigger_duration_keys(&svc.trigger.kind);
@@ -61,12 +33,9 @@ pub fn canonicalize_durations(cfg: &mut Config, schema: &dyn SettingsSchema) {
     }
 }
 
-/// Canonicalize the top-level entries of `tree` whose key is declared in `keys` **and** whose
-/// value is a scalar [`parse_duration`] accepts.
-///
-/// A list, a bare flag, a block, or a scalar that is not a duration is left byte-for-byte
-/// alone: the tree is still the one the provider will read, so a malformed `every "soon"`
-/// surfaces the user's own spelling in the provider's `SettingsError`.
+/// Canonicalize the top-level entries of `tree` declared in `keys` whose value parses as
+/// a duration. Anything else is left alone, so a malformed value reaches the provider's
+/// error in the user's own spelling.
 fn canonicalize_tree(tree: &mut SettingsTree, keys: &[&str]) {
     if keys.is_empty() {
         return;
@@ -76,10 +45,8 @@ fn canonicalize_tree(tree: &mut SettingsTree, keys: &[&str]) {
             continue;
         }
         if let Some(SettingsValue::Scalar(spelling)) = &mut entry.value {
-            // The canonical spelling is whole milliseconds: `parse_duration` reads whole
-            // milliseconds at the finest, so `as_millis` is exact and injective — two
-            // scalars canonicalize equal **iff** their durations are equal, which is all a
-            // compared-never-re-parsed projection needs.
+            // Whole milliseconds is exact and injective at the parser's finest grain, so two
+            // scalars canonicalize equal iff their durations are.
             if let Some(dur) = parse_duration(spelling) {
                 *spelling = format!("{}ms", dur.as_millis());
             }

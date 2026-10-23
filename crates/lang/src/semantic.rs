@@ -1,69 +1,24 @@
-//! Span-blind **semantic identity** over the loaded model (ADR-0028 amendment).
+//! Span-blind semantic identity over the loaded model. Every model struct carries source
+//! spans for diagnostics, so a plain `==` would make one inserted comment restart every
+//! service below it. [`StripSpans`] erases those fields and sorts the lists whose order
+//! means nothing, and the reload compares the results to decide what must restart.
+//! Stripping is one-way: a stripped value is only ever compared.
 //!
-//! Every model struct carries a source span — a `line`, sometimes a `file` — purely
-//! for diagnostics, and those fields participate in the derived `PartialEq`. So a
-//! plain `==` between two loaded [`Config`]s answers *"did the bytes that produced
-//! these structs sit on the same lines?"*, not *"do these two configs behave the
-//! same?"*. Inserting one comment at the top of a file makes every definition below
-//! it compare unequal.
-//!
-//! [`StripSpans`] reduces a value to its **canonical semantic form** — it erases those
-//! fields, and it sorts the lists whose order carries no meaning — and
-//! [`semantically_eq`] compares two values so reduced. The reload path uses this to
-//! decide whether a running service must be restarted to pick up the file: a comment, a
-//! reflow, a blank line, a resorted `skills` list, or a reordered `env` block must never
-//! earn that cost.
-//!
-//! `hash_settings` already reaches for this notion (it ignores entry lines); this
-//! module is the same idea made total and applied to the whole model.
-//!
-//! An ordered field is canonicalized here only when its order is *documented* as
-//! meaningless. `Agent.skills` is (ADR-0017 §3: resolve → link → grant is
-//! order-independent, and shadowing is decided by search-root precedence, not list
-//! position); env bindings are too (`Service.env` resolves
-//! through a name-keyed `BTreeMap`, and a duplicate key is a load-time fault); a
-//! [`SettingsTree`]'s entries are **not** — they are a lifecycle sequence — and neither
-//! is a body's statement list.
-//!
-//! Stripping is **lossy and one-way**: a stripped value is only ever compared, never
-//! rendered in a diagnostic.
-//!
-//! ## The compile-time contract
-//!
-//! The walk is **total by construction**, not by discipline. Every mechanical type —
-//! one whose canonical form is just "erase the spans, recurse into the rest" — carries
-//! `#[derive(StripSpans)]` on its definition (in [`crate::model`]/[`crate::settings`]),
-//! with a per-field `#[strip_spans(span)]` (reset this source span to its `Default`) or
-//! `#[strip_spans(keep)]` (this scalar is semantic identity, leave it) where the
-//! all-recurse default does not apply. A new field with no attribute expands to a
-//! `strip_spans` call the field's scalar type does not implement, so **the crate does
-//! not build** until it is classified; a new enum variant is forced into a `_`-less
-//! `match` the same way. The derive replaces the old hand-written no-`..` destructure —
-//! see [`afkd_lang_derive`] for the codegen and its guarantee.
-//!
-//! The two impls that remain **hand-written below** are the genuinely non-mechanical
-//! ones: [`Service`] and [`Agent`] *sort* an order-insensitive list (env bindings,
-//! skills) as well as erasing spans. The IR code a body carries strips through its own `strip_lines`. Each carries the
-//! reason it is special as its own comment. The three blanket impls (`Vec`/`Option`/
-//! `Box`) below are real generic recursion the derive emits calls against.
+//! The walk is total by construction: every mechanical type derives `StripSpans`, and an
+//! unclassified new field does not build. [`Service`] and [`Agent`] are written by hand
+//! because they also sort an order-insensitive list.
 
 use std::sync::Arc;
 
 use crate::model::{Agent, Service};
 
-/// Reduce a value to its canonical semantic form: erase every source-span field (line
-/// numbers, source-file paths), and sort every list whose order is not semantic (today,
-/// an agent's `skills` list and a service's `env` bindings — see the module docs). What is
-/// left is the content.
-///
-/// Implemented for every type reachable from [`Config`]. See the module docs for the
-/// exhaustiveness contract each impl upholds.
+/// Reduce a value to its canonical semantic form: erase every source-span field and sort
+/// every list whose order is not semantic.
 pub trait StripSpans {
-    /// Canonicalize this value in place. Idempotent (sorting a sorted list is a no-op).
+    /// Canonicalize this value in place; idempotent.
     fn strip_spans(&mut self);
 
-    /// Canonicalize this value and return it — the by-value form, for call sites
-    /// that own a clone.
+    /// Canonicalize this value and return it.
     fn stripped(mut self) -> Self
     where
         Self: Sized,
@@ -73,16 +28,9 @@ pub trait StripSpans {
     }
 }
 
-/// Whether `a` and `b` denote the same behaviour, ignoring **where** they were
-/// written: the same comparison the derived `PartialEq` makes, with source lines and
-/// file paths erased from both sides first.
-///
-/// The core stays vendor-blind here, so an opaque setting's *spelling* is still its
-/// identity: `every "60s"` and `every "1m"` compare unequal, because only the trigger
-/// provider knows `every` is a duration. The reload does not settle for that — it
-/// canonicalizes the provider-**declared** duration keys first
-/// ([`canonicalize_durations`](crate::canonicalize_durations)), so its comparison is by
-/// value. Typed fields (a `timeout`, a `sleep`) are parsed and so compare by value here too.
+/// Whether `a` and `b` denote the same behaviour, ignoring where they were written. An
+/// opaque setting's spelling is still its identity (`60s` is not `1m`) unless the reload
+/// first canonicalizes the provider-declared duration keys.
 pub fn semantically_eq<T: StripSpans + Clone + PartialEq>(a: &T, b: &T) -> bool {
     a.clone().stripped() == b.clone().stripped()
 }
@@ -117,52 +65,28 @@ impl StripSpans for Service {
             root: _,
             trigger,
             autostart: _,
-            // Not a span: `persist_runs` governs every run (not just boot), so a reload
-            // that flips it is a real definition change — kept (never zeroed) so the
-            // running service is correctly marked stale and the next run honours it.
+            // Not a span: it governs every run, so flipping it makes the service stale.
             persist_runs: _,
-            // Not a span either: `stop_on_error` is baked into the retained runner at
-            // build time, so a reload that flips it must rebuild the running service —
-            // otherwise it would keep the old fault policy silently.
+            // Not a span: baked into the retained runner, so flipping it needs a rebuild.
             stop_on_error: _,
             env,
             sandbox: _,
-            // Not a span either: re-queueing a service (or dropping its lane) changes
-            // what it may overlap with — and so does changing the level it waits at,
-            // which decides who it goes ahead of — so the running service is genuinely
-            // stale and adopts the new lane reference when it re-arms.
+            // Not a span: the lane and the level decide what the service may overlap with.
             queue: _,
             init,
             on_trigger,
             cleanup,
-            // Not a span: a hook body is code the trigger runs, so an edited one marks the
-            // running service stale like any other body.
+            // Not a span: a hook body is code the trigger runs.
             hooks,
-            // Not a span: `group` (the service's namespace, ADR-0072) is part of the
-            // service's qualified identity (`ns::name`). Re-namespacing changes the
-            // qualified name, so the reconcile sees an orphan + a fresh add — not a
-            // same-named service diverging — meaning `group` can never differ across a
-            // reconcile. Kept non-span (never zeroed) per the card, but inert for
-            // stale-marking.
+            // Not a span: the namespace is part of the qualified identity, so it can never
+            // differ across a reconcile; a re-namespaced service is an orphan and an add.
             group: _,
-            // A span-equivalent: unlike the namespace, `icon` is **cosmetic, not identity**. A
-            // recoloured running service is the same definition, not a stale one, so it is
-            // zeroed — which makes a recolour invisible to the reconcile verdict altogether,
-            // never an orphan+re-add and never a drift. The reload's own wire-metadata diff
-            // (`headless::wire_drift`, over `wire_meta`) is what carries the new glyph to the
-            // card, and it is a second question the reload asks precisely because this one
-            // cannot answer it.
+            // Cosmetic, not identity, so zeroed: a recolour is never stale, and the reload's
+            // wire-metadata diff carries the new glyph to the card.
             icon,
-            // A span-equivalent for the same reason `icon` is: a `description` is prose
-            // about the service, not part of what it does. A re-worded running service is
-            // the same definition, not a stale one, so it is zeroed here and the reconcile
-            // verdict never sees it. The new sentence reaches the card through the
-            // reload's own wire-metadata diff, exactly like a recolour.
+            // Zeroed for the same reason as `icon`.
             description,
-            // Not a span: `instances 3 → auto` (or back) is a real definition change —
-            // the copies stop being materialized at load and start being minted at run
-            // time — so the running base is correctly marked stale and adopted by a
-            // restart. Span-free already (no line, no file).
+            // Not a span: `instances 3 → auto` changes when copies exist.
             pool: _,
         } = self;
         *line = 0;
@@ -170,14 +94,8 @@ impl StripSpans for Service {
         *description = String::new();
         trigger.strip_spans();
         env.strip_spans();
-        // Not a span: env binding order is not semantic. The runtime resolves bindings
-        // through a name-keyed `BTreeMap` (`system::service::resolve_env`) and a
-        // duplicate key is a load-time fault (`ConfigError::DuplicateEnvKey`), so a
-        // running service sees the same environment however the distinct-key bindings
-        // were ordered. The sort is safe *because* keys are unique: two blocks sort
-        // equal iff they are the same set of bindings iff they resolve to the same
-        // environment, so it adds no false negative — a changed value or an
-        // added/dropped binding still differs after the sort.
+        // Not a span: binding order is not semantic, and keys are unique (a duplicate is
+        // a load fault), so sorting equal sets compares equal and nothing else does.
         env.sort_by(|a, b| a.name.cmp(&b.name));
         init.strip_spans();
         on_trigger.strip_spans();
@@ -190,20 +108,18 @@ impl StripSpans for Agent {
     fn strip_spans(&mut self) {
         let Agent {
             name: _,
-            // Not a span: `namespace` is a pure function of the kept `name` — identity,
-            // like `name` (ADR-0072 §1), so it is kept, not zeroed.
+            // Not a span: a pure function of the kept `name`.
             namespace: _,
             line,
             worker_kind: _,
             timeout: _,
             skills,
             settings,
-            // Not a span: the typed values as written, with no line, as a plugin config file's.
+            // Not a span: the typed values as written, with no line.
             plugin_settings: _,
         } = self;
         *line = 0;
-        // Not a span: skill order is not semantic (ADR-0017 §3), so it is sorted out of
-        // the comparison. Duplicates are kept — `skills a a` is a different list.
+        // Skill order is not semantic, so it is sorted; duplicates are kept.
         skills.sort();
         settings.strip_spans();
     }
@@ -211,9 +127,7 @@ impl StripSpans for Agent {
 
 impl StripSpans for Arc<crate::ir::Code> {
     fn strip_spans(&mut self) {
-        // The IR's lines and file are spans like every other: a comment or a reflow
-        // in a v2 file must not restart the service running it. The `Arc` is
-        // shared with every clone of the model, so stripping copies it first.
+        // The `Arc` is shared with every clone of the model, so it is copied first.
         Arc::make_mut(self).strip_lines();
     }
 }

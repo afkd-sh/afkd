@@ -1,103 +1,48 @@
-//! Pure schedule arithmetic for the wall-clock triggers (`daily`/`hourly`/`monthly`)
-//! — all engine-side, all fakeable (ADR-0016 §2/§5, ADR-0048).
+//! Pure schedule arithmetic for the wall-clock triggers (`daily`/`hourly`/`monthly`):
+//! given the configured settings and the current [`CivilTime`], how long until the next
+//! run instant (ADR-0048). It touches no real time, so it is tested with a fake clock.
 //!
-//! The arithmetic answers one question: given the configured `at`/`days`/`between`/
-//! `day` settings and the current [`CivilTime`] (from the [`WallClock`] seam), how long
-//! until the next run instant? It returns a [`Duration`] gap the `drive` loop
-//! hands to the monotonic [`Clock::wait`], so determinism and stop-responsiveness
-//! carry over from the interval trigger unchanged. The arithmetic touches no real
-//! time, no zone files, and no OS clock — it is unit-tested with a deterministic
-//! fake `WallClock`, exactly as the interval trigger is tested with `FakeClock`.
-//!
-//! Two design decisions are pinned here (ADR-0016 §9):
-//!
-//! - **Long-gap drift cap.** A single [`Clock::wait`] is bounded to
-//!   [`MAX_WAIT`]; over a multi-hour gap the `drive` loop wakes every minute,
-//!   re-reads `civil_now`, and recomputes the remaining gap, so suspend/resume drift
-//!   cannot push a run far off its target. Picked at **60s** as a cheap recheck that
-//!   keeps run time accurate to within the recheck cadence.
-//! - **DST lean.** The arithmetic compares civil minute-of-day against the target
-//!   directly. A target skipped by spring-forward simply never matches that minute,
-//!   so the day's first *real* minute that is `>=` the target runs once; a target
-//!   repeated by fall-back runs on the first occurrence and the edge-triggered loop
-//!   (the run advances "now" past it) does not rerun it. This is the documented
-//!   "run once, on the first real occurrence" lean.
-//!
-//! [`WallClock`]: crate::wallclock::WallClock
-//! [`Clock::wait`]: crate::clock::Clock::wait
+//! Comparing civil minute-of-day against the target directly decides DST: a target
+//! skipped by spring-forward runs at the day's first real minute after it, and one
+//! repeated by fall-back runs only on its first occurrence.
 
 use std::time::Duration;
 
 use crate::wallclock::{CivilTime, Weekday};
 
-/// The bound on a single [`Clock::wait`](crate::clock::Clock::wait) the wall-clock
-/// triggers issue: over a longer gap the `drive` loop wakes at this cadence,
-/// re-reads `civil_now`, and recomputes the remaining gap, so clock **drift** across a
-/// long wait cannot accumulate past one recheck (ADR-0016 §9).
-/// A minute is cheap (one extra `civil_now` per minute of idle) yet keeps run time
-/// accurate to within the cadence.
-///
-/// The cap bounds drift only. A target the host *slept across* (suspend/resume: the
-/// monotonic wait is frozen, and the recompute after the resume simply answers with
-/// tomorrow's instant) is not something the recheck can notice — that is the drive
-/// loop's job, via [`target_instant`] and its `pending` target.
+/// The bound on a single wait the wall-clock triggers issue: over a longer gap the loop
+/// wakes at this cadence and recomputes, so clock drift cannot accumulate past one
+/// recheck. It cannot notice a target the host slept across; the drive loop's `pending`
+/// target does that, via [`target_instant`].
 pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60);
 
-/// The minutes-of-day span of one day (`24 * 60`), the wrap point the schedule
-/// search rolls over at when no target remains today.
+/// The minutes in one day, the wrap point the schedule search rolls over at.
 const MINUTES_PER_DAY: u32 = 24 * 60;
 
-/// The result of a next-run computation: how long to wait, and whether that wait
-/// **reaches the target** or is only a drift-absorbing recheck step (ADR-0016 §5/§9).
-///
-/// The `drive` loop waits `gap` on the monotonic clock; on a full elapse it runs
-/// only when `reached` is true. A long gap yields `reached == false` and a capped
-/// [`MAX_WAIT`] step, so the loop re-reads `civil_now` and recomputes without running
-/// until the final, target-reaching segment.
+/// The result of a next-run computation: how long to wait, and whether that wait reaches
+/// the target or is only a capped drift-recheck step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NextRun {
     /// How long to wait before the next clock read (capped at [`MAX_WAIT`]).
     pub gap: Duration,
-    /// Whether waiting `gap` lands exactly on a run instant (`true`) or is only a
-    /// drift-recheck step toward a still-distant target (`false`).
+    /// Whether waiting `gap` lands exactly on a run instant rather than a recheck step.
     pub reached: bool,
 }
 
-/// The horizon the schedule search scans before giving up and waiting one capped
-/// step: eight days is more than enough to find the next allowed `days` slot (a
-/// week plus one for the same-day wrap), so a config that somehow allows no day at
-/// all degrades to a bounded re-poll rather than looping forever.
+/// The days the schedule search scans before waiting one capped step: a week plus one for
+/// the same-day wrap, so a config allowing no day degrades to a bounded re-poll.
 const SEARCH_DAYS: u32 = 8;
 
-/// The horizon the `monthly` search scans before giving up and waiting one capped
-/// step (ADR-0048, ADR-0054). Unlike the day-stepping `daily`/`hourly` search, the
-/// calendar worst case spans **months**. `MonthlySchedule::next_minutes` walks the
-/// offsets `0..SEARCH_MONTHS` from **`now`'s own month**, and `now` routinely sits in a
-/// month that has already run — so that month burns offset 0 without yielding a
-/// candidate:
-///
-/// - `day 31` only, `now = Jan 31` just past today's run: Jan (offset 0) is behind and
-///   Feb (offset 1) has no 31st, so the run is Mar 31 — offset 2, comfortably inside.
-/// - `fifth-<weekday>`: consecutive months holding a fifth given weekday are at most
-///   **4** apart, so the same just-run `now` puts the next run at offset 4 — one past
-///   this horizon. That is an accepted blind window, not a missed run: the walk finds
-///   nothing, so `next_gap` returns the capped non-reaching re-poll and `next_in` returns
-///   `None` for the rest of the run month. As soon as `now` rolls into the following
-///   month the run sits at offset 3, back in range, and the countdown resumes — the run
-///   still happens on time, only its uncapped countdown is briefly absent.
-/// - A [`DayTarget::Business`] ordinal (ADR-0078) occurs in **every** month, so its next
-///   run is never past offset 1 and the horizon is not even tight for it.
-///
-/// A degenerate all-overshoot schedule with no `last` that reaches no real day in the
-/// horizon degrades to the same capped re-poll, never an infinite loop.
+/// The months the `monthly` search walks from `now`'s own month. A `fifth-<weekday>` may
+/// next occur at offset 4, one past this horizon: then `next_in` is `None` until `now`
+/// rolls into the next month, so only the uncapped countdown is briefly absent and the
+/// run still happens on time.
 const SEARCH_MONTHS: u32 = 4;
 
-/// A validated `daily` schedule: run at one or more wall-clock times of day, on an
-/// allowed set of weekdays, in a named zone (ADR-0016 §3).
+/// A validated `daily` schedule: one or more times of day, on allowed weekdays, in a zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DailySchedule {
-    /// Target times of day, as minutes since midnight (`0..=1439`), sorted and
-    /// de-duplicated. Always non-empty (a daily with no `at` is a config fault).
+    /// Target times of day as minutes since midnight, sorted and de-duplicated; non-empty.
     targets: Vec<u32>,
     /// Allowed weekdays; a target only runs on a day in this set.
     days: Vec<Weekday>,
@@ -105,17 +50,13 @@ pub struct DailySchedule {
     tz: String,
 }
 
-/// A validated `hourly` schedule: run at one or more minutes past each hour,
-/// optionally only within an active window, on an allowed set of weekdays
-/// (ADR-0016 §3).
+/// A validated `hourly` schedule: one or more minutes past each hour, optionally within
+/// an active window, on allowed weekdays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HourlySchedule {
-    /// Target minutes past the hour (`0..=59`), sorted and de-duplicated. Always
-    /// non-empty (an hourly with no `at` is a config fault).
+    /// Target minutes past the hour, sorted and de-duplicated; non-empty.
     minutes: Vec<u8>,
-    /// Optional active window `[start, end)` as minutes since midnight; `None` ⇒
-    /// every hour all day. When set, a run only counts if its minute-of-day is in
-    /// the window.
+    /// Optional active window `[start, end)` in minutes since midnight; `None` is all day.
     window: Option<(u32, u32)>,
     /// Allowed weekdays.
     days: Vec<Weekday>,
@@ -123,7 +64,7 @@ pub struct HourlySchedule {
     tz: String,
 }
 
-/// A validated wall-clock schedule, one per calendar trigger kind: the one schedule a
+/// A validated wall-clock schedule, the one a
 /// [`CalendarTrigger`](crate::trigger::CalendarTrigger) runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Schedule {
@@ -145,14 +86,9 @@ impl Schedule {
         }
     }
 
-    /// The gap from `now` to the next run instant.
-    ///
-    /// Edge-triggered: a target exactly at `now`'s minute is not reran (the loop already
-    /// ran it and advanced past it), so every search asks for the next minute strictly
-    /// greater than the current one. Returns a capped, non-reaching step when the true
-    /// gap exceeds [`MAX_WAIT`] or — defensively — when no slot is found in the horizon
-    /// (a degenerate empty-day or all-overshoot set): wait one capped step and
-    /// re-evaluate rather than spin or block forever.
+    /// The gap from `now` to the next run instant, strictly after `now`'s minute since the
+    /// loop already ran that one. Capped at [`MAX_WAIT`], and a capped re-poll when no slot
+    /// is found in the horizon, so the loop never spins or blocks forever.
     pub(crate) fn next_gap(&self, now: &CivilTime) -> NextRun {
         match self.next_minutes(now) {
             Some(m) => gap_to_minute_boundary(m, now.seconds_into_minute()),
@@ -163,19 +99,15 @@ impl Schedule {
         }
     }
 
-    /// The **uncapped** remaining to the next run instant, or `None` when no slot is
-    /// reachable in the horizon. Shares [`Self::next_minutes`] with [`Self::next_gap`],
-    /// so the two never disagree about *when* — `next_gap` merely caps the same slot at
-    /// [`MAX_WAIT`] for the drive loop's drift-recheck, while this returns the true
-    /// 4h-out target the dashboard counts down (ADR-0070 §1).
+    /// The uncapped remaining to the next run instant, the countdown the dashboard shows, or
+    /// `None` when no slot is reachable. Shares [`Self::next_minutes`] with `next_gap`, so
+    /// the two never disagree about when.
     pub(crate) fn next_in(&self, now: &CivilTime) -> Option<Duration> {
         self.next_minutes(now)
             .map(|m| whole_minutes_to_duration(m, now.seconds_into_minute()))
     }
 
-    /// The whole-minute gap from `now` to the soonest run instant, or `None` when none is
-    /// reachable in the horizon: the day-stepping search for `daily`/`hourly`, the
-    /// calendar month-walk for `monthly`.
+    /// The whole-minute gap from `now` to the soonest run instant, or `None`.
     fn next_minutes(&self, now: &CivilTime) -> Option<u32> {
         match self {
             Self::Daily(s) => next_minutes_over_days(now, &s.days, SEARCH_DAYS, |m, same_day| {
@@ -190,9 +122,8 @@ impl Schedule {
 }
 
 impl DailySchedule {
-    /// Build a daily schedule from target minutes-of-day, allowed days, and a zone.
-    /// `targets` is sorted/de-duplicated here so the search is monotonic; `days`
-    /// empty is treated as "every day".
+    /// Build a daily schedule from target minutes-of-day, allowed days and a zone; empty
+    /// `days` means every day.
     pub fn new(targets: Vec<u32>, days: Vec<Weekday>, tz: String) -> Self {
         let targets = sorted_unique(targets);
         let days = if days.is_empty() {
@@ -203,9 +134,8 @@ impl DailySchedule {
         Self { targets, days, tz }
     }
 
-    /// The soonest run minute-of-day on a candidate day: strictly after the current
-    /// minute on the same day, any target on a later day. The single predicate
-    /// [`Schedule::next_gap`] and [`Schedule::next_in`] share so they cannot drift.
+    /// The soonest run minute-of-day on a candidate day: strictly after the current minute
+    /// on the same day, any target on a later day.
     fn day_pick(&self, day_minutes: u32, same_day: bool) -> Option<u32> {
         self.targets
             .iter()
@@ -215,9 +145,8 @@ impl DailySchedule {
 }
 
 impl HourlySchedule {
-    /// Build an hourly schedule from target minutes-past-the-hour, an optional
-    /// active window, allowed days, and a zone. `minutes` is sorted/de-duplicated;
-    /// `days` empty is treated as "every day".
+    /// Build an hourly schedule from minutes past the hour, an optional window, allowed days
+    /// and a zone; empty `days` means every day.
     pub fn new(
         minutes: Vec<u8>,
         window: Option<(u32, u32)>,
@@ -238,17 +167,14 @@ impl HourlySchedule {
         }
     }
 
-    /// The soonest run minute-of-day on a candidate day, drawn from the per-hour
-    /// minutes expanded across the day and window-filtered: strictly after the current
-    /// minute on the same day, any target on a later day.
+    /// The soonest run minute-of-day on a candidate day, as [`DailySchedule`]'s.
     fn day_pick(&self, day_minutes: u32, same_day: bool) -> Option<u32> {
         self.day_targets()
             .into_iter()
             .find(|&t| if same_day { t > day_minutes } else { true })
     }
 
-    /// The full set of run minutes-of-day for one day: each `at` minute expanded
-    /// across all 24 hours, kept only if inside the window. Sorted ascending.
+    /// Every run minute-of-day: each `at` minute in every hour, kept if inside the window.
     fn day_targets(&self) -> Vec<u32> {
         let mut out = Vec::new();
         for hour in 0..24u32 {
@@ -263,9 +189,7 @@ impl HourlySchedule {
         out
     }
 
-    /// Whether a minute-of-day is inside the active window (always true when no
-    /// window is set). The window is half-open `[start, end)`: the start minute
-    /// runs, the end minute does not.
+    /// Whether a minute-of-day is inside the half-open window; always true with none set.
     fn in_window(&self, minute_of_day: u32) -> bool {
         match self.window {
             None => true,
@@ -274,9 +198,7 @@ impl HourlySchedule {
     }
 }
 
-/// Which occurrence of a weekday within a month an [`OrdinalDay`] selects — the
-/// engine-side mirror of the config's `OrdinalToken`, exactly as the engine's
-/// [`EventKind`](crate::fswatch::EventKind) mirrors its config token (ADR-0054).
+/// Which occurrence of a weekday within a month an [`OrdinalDay`] selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Nth {
     /// The 1st such weekday of the month.
@@ -287,17 +209,15 @@ pub enum Nth {
     Third,
     /// The 4th such weekday.
     Fourth,
-    /// The 5th such weekday; does **not** occur in every month — for a *named* weekday.
-    /// Over [`DayTarget::Business`] it always does (20 business days fit even a 28-day
-    /// month), which is why the config layer exempts it from the overshoot warning.
+    /// The 5th such weekday, which a named weekday lacks in some months; 20 business days
+    /// fit even a 28-day month, so over [`DayTarget::Business`] it always exists.
     Fifth,
     /// The final such weekday, whichever occurrence that is. Always exists.
     Last,
 }
 
-/// Which days an [`OrdinalDay`]'s occurrences are counted over: one named weekday
-/// (ADR-0054), or the Mon–Fri business-day class (ADR-0078) — the engine-side mirror of
-/// the config's `DayTargetToken`.
+/// Which days an [`OrdinalDay`]'s occurrences are counted over: one named weekday or the
+/// Mon–Fri business days.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DayTarget {
     /// One weekday: `first-mon` counts Mondays.
@@ -306,10 +226,8 @@ pub enum DayTarget {
     Business,
 }
 
-/// An **ordinal weekday** target: "the first Monday", "the last Friday" (ADR-0054), "the
-/// first business day" (ADR-0078). Resolved against a concrete month by
-/// [`resolve_ordinal`], which answers `None` when that month has no such occurrence (a
-/// `Fifth` over a named weekday in a short month; a class target always resolves).
+/// An ordinal weekday target, "the first Monday" or "the first business day", resolved
+/// per month by [`resolve_ordinal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OrdinalDay {
     /// Which occurrence within the month.
@@ -318,18 +236,14 @@ pub struct OrdinalDay {
     pub target: DayTarget,
 }
 
-/// A validated `monthly` schedule: run at one or more wall-clock times of day, on an
-/// allowed set of days-of-month — numeric `1..=31`, an optional `last` (= each month's
-/// real last day), and ordinal weekdays, over one named weekday (`first-mon`,
-/// `last-fri`) or the Mon–Fri class (`first-weekday`, ADR-0078) — in a named zone
-/// (ADR-0048, ADR-0054). The three kinds union into each month's run set.
+/// A validated `monthly` schedule: times of day on days-of-month, `last`, and ordinal
+/// weekdays, whose union is each month's run set, in a zone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonthlySchedule {
-    /// Target times of day, minutes since midnight (`0..=1439`), sorted/de-duplicated.
-    /// Always non-empty (a monthly with no `at` is a config fault).
+    /// Target times of day in minutes since midnight, sorted and de-duplicated; non-empty.
     at: Vec<u32>,
-    /// Numeric target days-of-month (`1..=31`), sorted/de-duplicated. May be empty when
-    /// only `last`/`ordinals` are configured.
+    /// Numeric target days-of-month, sorted and de-duplicated; empty with only
+    /// `last`/`ordinals`.
     days: Vec<u8>,
     /// Whether to also run on each month's real last day (`day last`).
     last: bool,
@@ -340,9 +254,8 @@ pub struct MonthlySchedule {
 }
 
 impl MonthlySchedule {
-    /// Build a monthly schedule from target minutes-of-day, target days-of-month, the
-    /// `last` flag, the ordinal-weekday targets, and a zone. `at`, `days`, and
-    /// `ordinals` are sorted/de-duplicated here so the search is monotonic.
+    /// Build a monthly schedule; `at`, `days` and `ordinals` are sorted and de-duplicated
+    /// so the search is monotonic.
     pub fn new(
         at: Vec<u32>,
         days: Vec<u8>,
@@ -362,15 +275,9 @@ impl MonthlySchedule {
         }
     }
 
-    /// The whole-minute gap from `now` to the soonest run instant, or `None` when no
-    /// day is reachable in the [`SEARCH_MONTHS`] horizon.
-    ///
-    /// Walks forward **month by month**: for each month it resolves that month's real
-    /// run days ([`Self::run_days`]), then for each run day (ascending) × each `at`
-    /// (ascending) computes the whole-minute gap via a serial day-number and takes the
-    /// **first candidate strictly after now** (edge-skipping a target exactly at `now`,
-    /// matching daily's `t > day_minutes`). A month lacking a configured day is simply
-    /// skipped — no clamp, no shift (ADR-0048).
+    /// The whole-minute gap from `now` to the soonest run instant strictly after it, walking
+    /// month by month, or `None` within [`SEARCH_MONTHS`]. A month lacking a configured day
+    /// is skipped, never clamped.
     fn next_minutes(&self, now: &CivilTime) -> Option<u32> {
         let now_serial = days_from_civil(now.year, now.month, now.day);
         let now_minutes = i64::from(now.minutes_of_day());
@@ -379,9 +286,7 @@ impl MonthlySchedule {
             for day in self.run_days(year, month) {
                 let target_serial = days_from_civil(year, month, day);
                 for &at in &self.at {
-                    // Whole minutes from `now` to this candidate instant. Day loop is
-                    // ascending and `at` is ascending, so the first strictly-positive
-                    // gap is the soonest run instant.
+                    // Days and `at` both ascend, so the first positive gap is the soonest.
                     let gap = (target_serial - now_serial) * 1440 + i64::from(at) - now_minutes;
                     if gap > 0 {
                         return Some(gap as u32);
@@ -392,14 +297,9 @@ impl MonthlySchedule {
         None
     }
 
-    /// The **union** of this schedule's run days in `(year, month)`, ascending and
-    /// de-duplicated: the numerics that exist this month, the real last day when `last`,
-    /// and each ordinal weekday that occurs (ADR-0054). A numeric or ordinal that does
-    /// not occur simply contributes nothing — no clamp, no shift — so `day 31` skips
-    /// February and `fifth-mon` skips a month with only four Mondays.
-    ///
-    /// The de-duplication is the union's: `day 1 first-mon` on a month whose 1st *is* a
-    /// Monday yields a single `1`, so the schedule runs once, not twice.
+    /// The union of this schedule's run days in `(year, month)`, ascending and de-duplicated.
+    /// A day that does not occur contributes nothing, so `day 31` skips February; a day named
+    /// twice runs once.
     fn run_days(&self, year: i32, month: u8) -> Vec<u8> {
         let dim = days_in_month(year, month);
         let mut run_days: Vec<u8> = self.days.iter().copied().filter(|&d| d <= dim).collect();
@@ -417,32 +317,18 @@ impl MonthlySchedule {
     }
 }
 
-/// The Monday-first `0..=6` weekday index of the **1st** of `(year, month)`. The
-/// 1970-01-01 epoch [`days_from_civil`] counts from was a **Thursday** (index 3), so the
-/// index is `(serial + 3) mod 7`; `rem_euclid` keeps pre-epoch dates correct.
+/// The Monday-first weekday index of the 1st of `(year, month)`; the epoch was a
+/// Thursday.
 fn weekday_of_first(year: i32, month: u8) -> u8 {
     (days_from_civil(year, month, 1) + 3).rem_euclid(7) as u8
 }
 
-/// The day-of-month an [`OrdinalDay`] resolves to in `(year, month)`, or `None` when
-/// that month has no such occurrence — the `Nth::Fifth` overshoot over a named weekday
-/// (ADR-0054).
-///
-/// The month's days are walked once, kept when they match the target, and indexed by the
-/// ordinal. This **subsumes** the closed form it replaces (ADR-0078): for a named weekday
-/// the kept sequence is exactly `first, first+7, first+14, …` with
-/// `first = 1 + ((wd - weekday_of_1st) mod 7)`, so every result is unchanged — while a
-/// [`DayTarget::Business`] target, whose five residues no single-residue arithmetic can
-/// express, falls out of the same walk. `Nth::Last` takes the sequence's final element,
-/// so it always resolves; a class target always resolves at every ordinal, since even a
-/// 28-day month holds exactly 20 business days.
-///
-/// The cost is O(31) per ordinal per month rather than O(1), inside a walk that is
-/// already O(days × `at` × [`SEARCH_MONTHS`]).
+/// The day-of-month an [`OrdinalDay`] resolves to in `(year, month)`, or `None` for a
+/// named weekday's missing fifth. The month's matching days are walked once, which covers
+/// the business-day class that no single-residue closed form can express.
 fn resolve_ordinal(year: i32, month: u8, od: OrdinalDay) -> Option<u8> {
     let dim = days_in_month(year, month);
     let first_wd = weekday_of_first(year, month);
-    // `first_wd <= 6` and `day <= 31`, so the sum stays well inside `u8`.
     let mut hits = (1..=dim).filter(|&day| {
         let wd = (first_wd + day - 1) % 7;
         match od.target {
@@ -457,8 +343,7 @@ fn resolve_ordinal(year: i32, month: u8, od: OrdinalDay) -> Option<u8> {
         Nth::Third => hits.nth(2),
         Nth::Fourth => hits.nth(3),
         Nth::Fifth => hits.nth(4),
-        // `next_back`, not `last`: the range is double-ended, so the final match is
-        // found by walking back from the month's end rather than to it.
+        // The range is double-ended, so the last match is found walking back from the end.
         Nth::Last => hits.next_back(),
     }
 }
@@ -479,7 +364,7 @@ fn days_in_month(year: i32, month: u8) -> u8 {
         4 | 6 | 9 | 11 => 30,
         2 if is_leap_year(year) => 29,
         2 => 28,
-        _ => 30, // unreachable (month is validated 1..=12); defensive.
+        _ => 30, // unreachable: month is validated 1..=12
     }
 }
 
@@ -490,9 +375,7 @@ fn is_leap_year(year: i32) -> bool {
 }
 
 /// A serial day number for a proleptic-Gregorian date (Howard Hinnant's
-/// `days_from_civil`; standard, no external crate). Days are counted from the
-/// 1970-01-01 epoch, but the schedule only ever uses **differences**, so the epoch is
-/// immaterial — what matters is that consecutive civil days differ by exactly one.
+/// `days_from_civil`); only differences are used, so the 1970 epoch is immaterial.
 pub(crate) fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     let month = i64::from(month);
     let day = i64::from(day);
@@ -505,52 +388,29 @@ pub(crate) fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     era * 146097 + doe - 719468
 }
 
-/// A globally monotonic **absolute minute-serial** for a civil instant: the serial
-/// day-number ([`days_from_civil`]) times [`MINUTES_PER_DAY`] plus the minute-of-day.
-///
-/// Because consecutive civil minutes differ by exactly one and `days_from_civil`
-/// increases by exactly one per civil day (across month and year rollovers), this is
-/// a total order on run instants — the key the `drive` loop's last-run ratchet
-/// compares to suppress a rerun after a backward wall-clock jump (ADR-0016 §9).
+/// A globally monotonic minute-serial for a civil instant, the key the drive loop's
+/// last-run ratchet compares to suppress a rerun after a backward wall-clock jump.
 pub(crate) fn instant_serial(t: &CivilTime) -> i64 {
     days_from_civil(t.year, t.month, t.day) * i64::from(MINUTES_PER_DAY)
         + i64::from(t.minutes_of_day())
 }
 
-/// The [`instant_serial`] a **reaching** wait lands on, derived from `now` and the
-/// [`NextRun`] gap rather than assuming "+1 minute", so it stays correct if the
-/// reaching cap ever changes.
-///
-/// A reaching wait ends on a minute boundary `gap` seconds ahead of `now`; adding the
-/// `seconds_into_minute` already elapsed and dividing by 60 recovers the whole minutes
-/// from `now`'s minute to that boundary. Meaningful **only** when `next.reached` — the
-/// loop consults it solely on a reaching step; on a capped drift step the value is not
-/// a real run instant and is ignored.
+/// The [`instant_serial`] a reaching wait lands on, derived from the gap rather than
+/// assuming one minute. Meaningful only when `next.reached`.
 pub(crate) fn run_instant(now: &CivilTime, next: &NextRun) -> i64 {
     target_instant(now, next.gap)
 }
 
-/// The [`instant_serial`] a gap of `until` from `now` lands on.
-///
-/// The arithmetic [`run_instant`] delegates to, named separately because the drive loop
-/// also needs the serial of the **uncapped** target — the instant it is really waiting
-/// for, which has no [`NextRun`] to hand. Sharing one derivation is what keeps the
-/// capped-and-reaching key and the uncapped one from drifting apart.
+/// The [`instant_serial`] a gap of `until` from `now` lands on; shared with
+/// [`run_instant`] so the capped and uncapped keys cannot drift apart.
 pub(crate) fn target_instant(now: &CivilTime, until: Duration) -> i64 {
     let minutes_ahead = (until.as_secs() + u64::from(now.seconds_into_minute())) / 60;
     instant_serial(now) + minutes_ahead as i64
 }
 
-/// The whole-minute gap from `now` to the next allowed-day slot the shared day-stepping
-/// search finds, or `None` when no slot falls inside `horizon` days.
-///
-/// `pick(day_minutes, same_day)` returns the soonest run minute-of-day on a candidate
-/// day: on the first (same) day it must be strictly after the current minute
-/// (`same_day == true`), on later days any target qualifies (`same_day == false`). The
-/// walk steps weekday by weekday up to `horizon` days, skipping disallowed weekdays. The
-/// returned gap is always
-/// `>= 1` whole minute (the same-day pick is strictly after `now`), so a caller's
-/// seconds-into-minute subtraction never underflows.
+/// The whole-minute gap from `now` to the next allowed-day slot within `horizon` days, or
+/// `None`. `pick(day_minutes, same_day)` chooses a day's run minute; the same-day pick is
+/// strictly after `now`, so the gap is at least one minute and never underflows.
 fn next_minutes_over_days(
     now: &CivilTime,
     days: &[Weekday],
@@ -563,9 +423,7 @@ fn next_minutes_over_days(
         let same_day = offset == 0;
         if days.contains(&weekday) {
             if let Some(target) = pick(now_minutes, same_day) {
-                // Minutes from the start of `now`'s day to the target on the
-                // candidate day. On a later day, add a full day per offset and
-                // measure from midnight; on the same day, target > now_minutes.
+                // On a later day, add a full day per offset and measure from midnight.
                 let target_abs = offset * MINUTES_PER_DAY + target;
                 let now_abs = now_minutes;
                 return Some(target_abs.saturating_sub(now_abs));
@@ -576,39 +434,27 @@ fn next_minutes_over_days(
     None
 }
 
-/// The **uncapped** remaining [`Duration`] to a run instant `whole_minutes` whole
-/// minutes past the start of `now`'s minute, netting out the `seconds_into_minute`
-/// already elapsed. Callers pass a `whole_minutes >= 1` (every schedule search skips the
-/// current minute), so `whole_minutes * 60 > seconds_into_minute` and the result is at
-/// least one second — never zero, never an underflow. This is the dashboard's true target
-/// (ADR-0070 §2), the uncapped sibling of [`gap_to_minute_boundary`]'s capped `NextRun`.
+/// The uncapped remaining to an instant `whole_minutes` (at least 1) past the start of
+/// `now`'s minute, net of the seconds already elapsed; always at least one second.
 fn whole_minutes_to_duration(whole_minutes: u32, seconds_into_minute: u32) -> Duration {
     Duration::from_secs(u64::from(whole_minutes) * 60 - u64::from(seconds_into_minute))
 }
 
-/// Turn a whole-minute gap plus the seconds already elapsed into the current minute
-/// into a [`NextRun`], capping the wait at [`MAX_WAIT`].
-///
-/// The target lands on a minute boundary, so the true remaining is
-/// `whole_minutes*60 - seconds_into_now_minute`. When that fits inside [`MAX_WAIT`]
-/// the wait **reaches** the target (`reached = true`); when it is longer, the wait is
-/// a capped, non-reaching drift-recheck step (`reached = false`) and the loop
-/// recomputes after waking. A zero true-remaining (we are already on the boundary) is
-/// a capped, non-reaching re-poll so the loop never busy-loops nor double-runs.
+/// Turn a whole-minute gap plus the seconds elapsed into the current minute into a
+/// [`NextRun`]: reaching when it fits inside [`MAX_WAIT`], else a capped recheck. A zero
+/// remaining is a capped re-poll, so the loop never busy-loops or double-runs.
 fn gap_to_minute_boundary(whole_minutes: u32, seconds_into_minute: u32) -> NextRun {
     let total_secs = u64::from(whole_minutes) * 60;
     let elapsed = u64::from(seconds_into_minute);
     let remaining = total_secs.saturating_sub(elapsed);
     let cap = MAX_WAIT.as_secs();
     if remaining == 0 || remaining > cap {
-        // Already at/just past the boundary (re-poll, do not run), or still far (take
-        // one capped step toward it without running).
+        // At the boundary (re-poll, do not run), or still far (one capped step).
         NextRun {
             gap: MAX_WAIT,
             reached: false,
         }
     } else {
-        // The target is within one wait: this wait reaches it.
         NextRun {
             gap: Duration::from_secs(remaining),
             reached: true,

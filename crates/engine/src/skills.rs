@@ -1,66 +1,16 @@
-//! The pure skill-preparation step (ADR-0017 §5/§6, ADR-0062 amendment
-//! 2026-07-12): resolve named skills to a source and **stage** each as a flat
-//! entry, by **copy**, under the run's scratch plugin area.
+//! The pure skill-preparation step: resolve named skills to a source and stage each, by
+//! copy, as a flat entry under the run's scratch plugin area (ADR-0062).
 //!
-//! Vendor-blind and OS-free: resolution walks the physical search roots through the
-//! [`FileSystem`] seam (never `std::fs`), then consults the compiled-in bundled
-//! skills through the injected [`BundledSkills`] seam (the engine names no
-//! `include_dir!`). The one vendor-specific input — the relative subdir, **beneath
-//! the run's scratch**, a worker stages its skills into — arrives as an **opaque
-//! relative path** assembled by the wiring ([`SkillPrep`]). This module names no
-//! `.claude` literal, no `plugin.json`, no `--plugin-dir`, and no OS API; it is
-//! unit-tested against a fake [`FileSystem`] and a fake [`BundledSkills`].
+//! Resolution walks the physical roots through the [`FileSystem`] seam, then the
+//! installed plugins, then the compiled-in [`BundledSkills`], so an override always
+//! shadows a bundled skill. The staged copy lives inside the run's scratch, which the
+//! agent already reaches read-write, so it needs no extra grant and a mutation dies with
+//! the run.
 //!
-//! **Bundled skills are a virtual lowest-precedence root (ADR-0062 amendment).** The
-//! embed is consulted *after* every physical root misses, so an override in a
-//! physical root always shadows a bundled skill; only the resolved skill is
-//! materialized (no per-run extract-all). This replaces the retired persistent
-//! `skills_system` reconcile tier — the embed now reaches resolution directly. (That
-//! tier exists in no layout any more, so it is named without a path.)
-//!
-//! **Where skills land (ADR-0019 §2/§5).** afkd never writes into the project's
-//! tracked tree or a `.claude/` directory. The staged skills live under the run's
-//! `.afkd/` **scratch** area, as a plugin the vendor CLI is pointed at. The engine
-//! **copies** the resolved dirs flat under `<scratch>/<staging-subdir>/skills/`; the
-//! provider owns the plugin manifest + the launch flag (it knows the staged path as
-//! a vendor-blind value on the [`WorkerTask`](crate::worker::WorkerTask)).
-//!
-//! **Copy, not symlink; no separate grant (ADR-0062 amendment).** Staging copies the
-//! resolved dir (mode bits preserved, so executable helpers keep their exec bit)
-//! rather than symlinking it. Because the copy physically lives inside the run's
-//! scratch — which the interpreter already grants read-write — the agent reaches and
-//! runs it with **no** extra reachable/read-only grant. Skills are therefore
-//! writable-but-throwaway per run: a mutation dies with the run and cannot poison the
-//! source (the source is no longer reachable at all). This is a deliberate departure
-//! from ADR-0017 §6's outside-tree read-only carve-out.
-//!
-//! **Flat staging + name flattening (Revision §3).** A `--plugin-dir` plugin
-//! discovers skills only as **direct** children of `skills/` (`skills/<name>/SKILL.md`);
-//! a nested `skills/a/b/SKILL.md` is ignored. So a namespaced config name like
-//! `code/review` is **flattened** to one staged segment, `code-review`
-//! (`/` → `-`). Kebab-case (`-`) is the only legal Claude Code plugin/skill name
-//! separator — underscores are rejected — so the staged folder must use it
-//! (ADR-0021). The config-facing `skills code/review` spelling is unchanged; the
-//! flatten is an internal transform.
-//!
-//! **The flatten is non-injective — collisions are detected, not silent.** Mapping
-//! both `/` and `\` to `-` means distinct names can flatten to the **same** staged
-//! segment within one agent's skill set: `a/b`, `a\b`, and a literal `a-b` all
-//! flatten to `a-b`. These collisions are **more probable** than the old `__` ones,
-//! because real skill names legitimately contain hyphens (`a-b` is a natural name,
-//! `a__b` was contrived). That is the deliberate cost of conforming to kebab-case;
-//! there is no legal separator char other than `-`, so it cannot be dodged by
-//! picking another. Pinned behavior (Revision §3, the flatten transform pinned
-//! when built): the **first** colliding name in list/search order is staged and the
-//! later one is **skipped with a loud warning** that names both skill names and the
-//! shared segment — a config smell worth surfacing. This is deliberately distinct
-//! from the benign never-overwrite case (a skill already present in the working
-//! tree), which is silent.
-//!
-//! The shape mirrors the established ownership: `skills` is a typed core
-//! [`Agent`](afkd_lang::Agent) fact (like `timeout`), the resolution is pure
-//! logic the engine owns, and the staged plugin dir flows to the provider on the
-//! unchanged [`WorkerTask`](crate::worker::WorkerTask).
+//! A `--plugin-dir` plugin discovers skills only as direct children of `skills/`, so a
+//! namespaced name is flattened to one kebab-case segment. The flatten is non-injective:
+//! within one agent's set the first colliding name is staged and the later one is skipped
+//! with a loud warning, unlike the silent never-overwrite of a skill already present.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -69,91 +19,44 @@ use std::sync::Arc;
 use crate::context::RunContext;
 use crate::filesystem::FileSystem;
 
-/// A provider of skills **compiled into the binary** (ADR-0020 §4, ADR-0062
-/// amendment), injected into [`SkillPrep`] the same way [`FileSystem`] is: the engine
-/// names no `include_dir!`, only this trait, so it stays vendor-blind and OS-free.
-///
-/// The embed acts as the **lowest-precedence virtual search root** — consulted only
-/// after every physical root misses (an override always shadows a bundled skill).
-/// A bundled skill is materialized into the run's scratch **only when it actually
-/// resolves** ([`extract`](BundledSkills::extract)); its manifest is read without
-/// touching disk ([`manifest`](BundledSkills::manifest)) so the `validate`/`doctor`
-/// host-requirement pass stays hermetic.
+/// A provider of skills compiled into the binary, injected so the engine names no
+/// `include_dir!`. It is the lowest-precedence root; a skill is extracted only when it
+/// resolves, and its manifest is read without touching disk so `validate` and `doctor`
+/// stay hermetic.
 pub trait BundledSkills: std::fmt::Debug + Send + Sync {
-    /// Whether the embed carries a skill named `name` (a cheap membership probe used
-    /// in resolution — hot in `doctor`, which resolves every agent's skills).
+    /// Whether the embed carries a skill named `name`; hot in `doctor`.
     fn contains(&self, name: &str) -> bool;
-    /// The bundled skill's `SKILL.md` text, or `None` when the embed carries no such
-    /// skill (or it has no manifest). Read from the compiled-in bytes, never disk,
-    /// so a build-time probe stays hermetic.
+    /// The bundled skill's `SKILL.md` text, read from the compiled-in bytes, or `None`.
     fn manifest(&self, name: &str) -> Option<String>;
-    /// Materialize the bundled skill `name` as a flat unit under `dst`,
-    /// mode-preserving (executable helpers keep their bit) and **never overwriting**
-    /// an existing `dst` — mirroring [`FileSystem::link_skill`]'s copy contract for a
-    /// physical root.
+    /// Materialize the bundled skill `name` as a flat unit under `dst`, mode-preserving and
+    /// never overwriting, as [`FileSystem::link_skill`] does for a physical root.
     fn extract(&self, name: &str, dst: &Path) -> std::io::Result<()>;
 }
 
-/// The manifest file whose presence marks a directory as a resolvable skill
-/// (ADR-0017 §2/§5): a hit is `<root>/<name>/SKILL.md`.
+/// The manifest file whose presence marks a directory as a resolvable skill.
 const SKILL_MANIFEST: &str = "SKILL.md";
 
-/// The `SKILL.md` frontmatter key a skill declares its host executables under
-/// (ADR-0044): an inline flow-list of program names, e.g.
-/// `requires-executables: [python3, git]`. Absent ⇒ the skill declares no
-/// executables (silence by omission, mirroring `DeclaresHostNeeds`).
+/// The `SKILL.md` frontmatter key a skill declares its host executables under, as an
+/// inline flow-list: `requires-executables: [python3, git]`.
 const REQUIRES_EXECUTABLES_KEY: &str = "requires-executables";
 
-/// The flat directory, beneath a worker's staging subdir, that holds the staged
-/// skills (Revision §3). A `--plugin-dir` plugin discovers skills as direct
-/// children of `skills/`, so the staged layout is `<staging-subdir>/skills/<flat>`.
-///
-/// `skills` is the engine's own domain word (the `skills` config key, ADR-0017 §3),
-/// not a vendor token: the engine owns the flat `skills/<flat>` staging layout while
-/// the provider owns the plugin manifest + the launch flag (Revision §2/§4/§8).
+/// The flat directory, beneath a worker's staging subdir, that holds the staged skills.
 const STAGED_SKILLS_DIR: &str = "skills";
 
-/// Flatten a (possibly namespaced) skill name to a single staged segment
-/// (Revision §3): each path separator becomes `-` and the scope sigil `@` is dropped,
-/// so `code/review` stages as `code-review`, `@scope/plug/review` as
-/// `scope-plug-review`, and `review` stages unchanged. Kebab-case (`-`) is the only
-/// legal Claude Code plugin/skill name separator (ADR-0021). The config-facing spelling
-/// is untouched; this is an internal transform so a namespaced name becomes one flat
-/// plugin skill (a `--plugin-dir` plugin cannot nest skills).
+/// Flatten a skill name to one staged segment: each path separator becomes `-` and the
+/// scope sigil `@` is dropped, so `@scope/plug/review` stages as `scope-plug-review`.
 ///
-/// **Why `@` is stripped rather than left alone.** A plugin-supplied skill is named
-/// `<plugin>/<skill>`, and a scoped plugin's name carries the `@` of its scope — so the
-/// name afkd *itself* composes can hold a character ADR-0021 refuses, and the staged
-/// skill would simply not load. `@` is the one character afkd introduces into a skill
-/// name, which is why sanitizing it does not reopen ADR-0021's "further legality is the
-/// author's problem" stance: an author's own segment is still passed through verbatim.
-/// It is **removed**, not mapped to `-`, because a leading hyphen is as illegal as a
-/// leading `@`.
-///
-/// **Non-injective by design.** Both `/` and `\` map to `-`, so distinct names can
-/// produce the **same** segment (`a/b`, `a\b`, and a literal `a-b` all → `a-b`).
-/// These collisions are **more probable** than the old `__` ones, since real skill
-/// names legitimately contain hyphens (`a-b` is a natural name), but `-` is the only
-/// legal separator so the cost cannot be dodged by picking another char. A flattened
-/// segment is acceptable for an internal scratch-dir name (the addressing form is
-/// cosmetic for a headless worker — skills auto-surface by `description`), **but a
-/// collision must never silently drop a skill.** [`prepare_skills`] therefore
-/// detects same-segment collisions within one agent's set, stages the first and
-/// warns-and-skips the later (see the module doc). Keep this readable: do not make it
-/// injective just to dodge that detection — the loud collision warning is the contract.
-/// Dropping `@` widens that non-injectivity by one more case (`@a/b` and `a/b` both give
-/// `a-b`), which the same within-set check already catches.
+/// `@` is the one character afkd itself introduces into a skill name (a scoped plugin's
+/// skills), and Claude Code refuses it, so it is removed; mapping it to `-` would leave an
+/// equally illegal leading hyphen. Do not make this injective to dodge collisions: the
+/// loud collision warning in [`prepare_skills`] is the contract.
 fn flatten_name(name: &str) -> String {
     name.replace(['/', '\\'], "-").replace('@', "")
 }
 
-/// The part of skill `name` that addresses a skill **inside** the plugin called `plugin`,
-/// or `None` when the name does not address that plugin at all (ADR-0082 amendment).
-///
-/// The match is on whole path segments with a non-empty remainder, so `inbox` matches
-/// `inbox/triage` (remainder `triage`) but neither `inbox` alone — a plugin's skills
-/// directory is not itself a skill — nor `inboxer/triage`, whose `inbox` is a string
-/// prefix and not a segment one.
+/// The part of skill `name` inside the plugin called `plugin`, or `None`. The match is on
+/// whole segments with a non-empty remainder, so `inbox/triage` matches `inbox` but
+/// neither `inbox` alone nor `inboxer/triage` do.
 fn skill_under(plugin: &str, name: &str) -> Option<String> {
     let rest = name.strip_prefix(plugin)?.strip_prefix('/')?;
     match rest.is_empty() || rest.starts_with('/') {
@@ -162,59 +65,27 @@ fn skill_under(plugin: &str, name: &str) -> Option<String> {
     }
 }
 
-/// The skill-preparation configuration injected into the interpreter (ADR-0017
-/// §4/§8, Revision §2), assembled by the wiring the same way the interpreter
-/// receives its `FileSystem`, workflows, and agents.
-///
-/// It carries the inputs the engine cannot name itself: the ordered search
-/// **roots** under which a skill name resolves (call-site constants the wiring
-/// spells, ADR-0017 §5 — the engine is spelling-independent), the skills directory
-/// each **installed plugin** supplies under its own name (ADR-0082 amendment — again
-/// pairs the wiring spells, so the engine names no plugins root), and the
-/// `kind → staging-subdir` map declared by each worker provider (Revision §2) —
-/// the **opaque relative path** beneath the run's scratch where a worker stages
-/// its skills (a plugin the vendor CLI is pointed at). A worker kind absent from
-/// the map declares no skills concept, so skill staging is a **no-op** for its
-/// agents (silence by omission).
-///
-/// Note: `SkillPrep` is a newly added public type — the
-/// "skill-preparation config" named for what it does (it prepares skills), not a
-/// pattern-noun. Injected into the interpreter like the other registries. Its
-/// `kind → staging-subdir` map replaces the old `kind → discovery-subdir` map: the
-/// path is now **beneath scratch** (ADR-0019), not beneath the working dir.
+/// The skill-preparation configuration the wiring injects into the interpreter: the
+/// ordered search roots, each installed plugin's skills directory, the compiled-in embed,
+/// and each worker kind's staging subdir beneath the run's scratch. A worker kind absent
+/// from that map has no skills concept, so staging is a no-op for its agents.
 #[derive(Debug, Clone, Default)]
 pub struct SkillPrep {
-    /// The ordered **physical** roots a skill name is resolved under (ADR-0017 §5):
-    /// the project-local `.afkd/skills` then the user-home `.afkd/skills` — first hit
-    /// wins. Spelled by the wiring as call-site constants; this module only walks them
-    /// in order. The compiled-in bundled skills ([`bundled`](Self::bundled)) are a
-    /// **virtual** root consulted after these all miss (ADR-0062 amendment).
+    /// The ordered physical roots a skill name is resolved under; first hit wins.
     roots: Vec<PathBuf>,
-    /// Each **installed plugin**'s name paired with the `skills` directory it supplies
-    /// (ADR-0082 amendment), searched after every physical root and before the embed. A
-    /// name resolves against one of these only when the plugin's name is a path-segment
-    /// prefix of it — `inbox/triage` under the `inbox` plugin — so an operator's own
-    /// root always shadows a plugin's copy and a plugin can never shadow a bundled name.
-    /// Handed over by the wiring exactly as [`roots`](Self::roots) is: the engine learns
-    /// no plugins root and no environment variable, only that a prefix maps to a
-    /// directory.
+    /// Each installed plugin's name paired with its `skills` directory, searched after every
+    /// physical root and before the embed, so an operator's own root shadows a plugin's copy.
     plugin_roots: Vec<(String, PathBuf)>,
-    /// Each worker kind's staging subdir (Revision §2): the opaque relative path,
-    /// beneath the run's **scratch**, a worker of that kind stages skills into. A
-    /// kind absent here has no skills concept (staging is a no-op).
+    /// Each worker kind's staging subdir, a relative path beneath the run's scratch.
     staging_subdirs: HashMap<String, PathBuf>,
-    /// The compiled-in bundled skills, injected by the wiring (which owns
-    /// `include_dir!`) as the **lowest-precedence virtual root** (ADR-0062
-    /// amendment): consulted only after every physical root misses, so an override
-    /// always shadows a bundled skill. `None` when no embed is attached (skill prep
-    /// then resolves against the physical roots alone — the engine's own test seams).
+    /// The compiled-in bundled skills, the lowest-precedence root; `None` when no embed is
+    /// attached.
     bundled: Option<Arc<dyn BundledSkills>>,
 }
 
 impl SkillPrep {
     /// Build a skill-prep config from the ordered search `roots` and the
-    /// `kind → staging-subdir` map (Revision §2, ADR-0017 §4/§5/§8). No bundled-skill
-    /// embed is attached; use [`with_bundled`](Self::with_bundled) to add one.
+    /// `kind → staging-subdir` map, with no bundled-skill embed.
     pub fn new(roots: Vec<PathBuf>, staging_subdirs: HashMap<String, PathBuf>) -> Self {
         Self {
             roots,
@@ -224,44 +95,25 @@ impl SkillPrep {
         }
     }
 
-    /// Attach the compiled-in bundled skills as the lowest-precedence virtual root
-    /// (ADR-0062 amendment), injected by the wiring the same way the [`FileSystem`]
-    /// is. Additive builder so the existing [`new`](Self::new)/[`Default`] callers
-    /// (the engine's own test seams) keep working with no embed.
+    /// Attach the compiled-in bundled skills as the lowest-precedence root.
     pub fn with_bundled(mut self, bundled: Arc<dyn BundledSkills>) -> Self {
         self.bundled = Some(bundled);
         self
     }
 
-    /// Attach the installed plugins' skills directories as the tier between the physical
-    /// roots and the embed (ADR-0082 amendment), each paired with the plugin's own name.
-    /// Additive builder in the shape of [`with_bundled`](Self::with_bundled), so the
-    /// existing [`new`](Self::new)/[`Default`] callers keep resolving against the
-    /// physical roots and the embed alone.
+    /// Attach the installed plugins' skills directories, each paired with the plugin's name.
     pub fn with_plugin_roots(mut self, plugin_roots: Vec<(String, PathBuf)>) -> Self {
         self.plugin_roots = plugin_roots;
         self
     }
 
-    /// The staging subdir a worker of `kind` stages its skills into (beneath the
-    /// run's scratch), or `None` when the kind declared none (skill staging is then
-    /// a no-op for its agents).
+    /// The staging subdir a worker of `kind` stages its skills into, or `None`.
     pub fn staging_subdir(&self, kind: &str) -> Option<&Path> {
         self.staging_subdirs.get(kind).map(PathBuf::as_path)
     }
 
-    /// Resolve each name in `skills` to a source by searching the configured
-    /// physical roots **in order** (first hit wins, ADR-0017 §5), then falling
-    /// through to the bundled-skill embed (ADR-0062 amendment).
-    ///
-    /// A physical hit is a candidate directory under which `<dir>/SKILL.md` exists (probed
-    /// through the [`FileSystem`] seam). A name is a **relative path**, single-segment
-    /// (`review`), namespaced (`code/review`), or an installed plugin's name followed by
-    /// the skill it supplies (`inbox/triage`). When no physical candidate holds the name,
-    /// the embed is consulted, so a bundled skill
-    /// resolves only if no override shadowed it. A name that resolves nowhere is
-    /// **silently dropped** — never fatal. The result pairs each resolved name with
-    /// its source, in the input order of the names that resolved.
+    /// Resolve each name in `skills` to a source, in precedence order. A name that resolves
+    /// nowhere is silently dropped, never fatal; the result keeps the input order.
     pub fn resolve(&self, skills: &[String], fs: &dyn FileSystem) -> Vec<ResolvedSkill> {
         skills
             .iter()
@@ -269,11 +121,7 @@ impl SkillPrep {
             .collect()
     }
 
-    /// Resolve one skill `name`: the physical candidates in order first (project → user
-    /// → installed plugin, see [`candidate_dirs`](Self::candidate_dirs)), then the bundled
-    /// embed; `None` if it resolves nowhere (silently dropped, never fatal). The
-    /// embed is consulted last, so it is the lowest-precedence virtual root and an
-    /// override always shadows a bundled skill (ADR-0062 amendment).
+    /// Resolve one skill `name`: the physical candidates in order, then the embed.
     fn resolve_one(&self, name: &str, fs: &dyn FileSystem) -> Option<ResolvedSkill> {
         for dir in self.candidate_dirs(name) {
             if fs.exists(&Self::manifest_in(&dir)) {
@@ -283,8 +131,6 @@ impl SkillPrep {
                 });
             }
         }
-        // Every physical root missed: fall through to the compiled-in embed, if one is
-        // attached. This is what makes bundled skills the lowest-precedence root.
         if self.is_bundled(name) {
             return Some(ResolvedSkill {
                 name: name.to_string(),
@@ -294,25 +140,10 @@ impl SkillPrep {
         None
     }
 
-    /// The **physical** directories `name` would resolve to, in precedence order
-    /// (project → user → installed plugin) — `<root>/<name>` under each configured root,
-    /// the name joined as the relative path it is, then the one plugin root that supplies
-    /// it. Pure: no [`FileSystem`], no I/O; a caller stats them itself (the `doctor` skill
-    /// probe) or through the seam ([`Self::resolve`]).
-    ///
-    /// A plugin candidate is offered only when the plugin's name is a **path-segment**
-    /// prefix of `name` with a non-empty remainder: for `(inbox, <dir>)` and
-    /// `inbox/triage` the candidate is `<dir>/triage`, while `inbox` alone (the plugin's
-    /// skills directory is not itself a skill) and `inboxer/triage` (a string prefix that
-    /// is not a segment one) offer nothing. So a name with no plugin prefix probes exactly
-    /// the roots it probed before plugins existed — no extra candidates and no extra
-    /// statting. At most **one** plugin can match, because a flat plugin name holds no `/`
-    /// and a top-level `@` directory is a scope rather than a plugin, so ordering among
-    /// the plugin roots is not load-bearing.
-    ///
-    /// Exposed so the readiness probe and resolution cannot drift: `resolve_one` is
-    /// built on this, so the paths `doctor` reports as "looked in" are exactly the
-    /// paths the run searches.
+    /// The physical directories `name` would resolve to, in precedence order: `<root>/<name>`
+    /// under each root, then the one plugin root whose name is a segment prefix of it. Pure;
+    /// `resolve` is built on it, so the paths `doctor` reports as "looked in" are exactly the
+    /// paths a run searches.
     pub fn candidate_dirs(&self, name: &str) -> Vec<PathBuf> {
         let rel = Path::new(name);
         let mut dirs: Vec<PathBuf> = self.roots.iter().map(|root| root.join(rel)).collect();
@@ -324,30 +155,20 @@ impl SkillPrep {
         dirs
     }
 
-    /// The manifest path whose presence makes `dir` a resolvable skill —
-    /// `<dir>/SKILL.md` (ADR-0017 §2/§5). The one place that marker is appended, so a
-    /// caller outside the engine (the wiring's host-requirement declaration) never
-    /// learns the skill layout.
+    /// The manifest path whose presence makes `dir` a resolvable skill, so a caller outside
+    /// the engine never learns the skill layout.
     pub fn manifest_in(dir: &Path) -> PathBuf {
         dir.join(SKILL_MANIFEST)
     }
 
-    /// Whether the attached embed carries `name` — the lowest-precedence virtual root's
-    /// membership (ADR-0062 amendment), `false` when no embed is attached. A
-    /// compiled-in static: knowing this touches no host, which is what lets the
-    /// hermetic `validate` pass and the host-blind declaration both ask it.
+    /// Whether the attached embed carries `name`; touches no host, so the hermetic
+    /// `validate` pass can ask it.
     pub fn is_bundled(&self, name: &str) -> bool {
         self.bundled.as_ref().is_some_and(|b| b.contains(name))
     }
 
-    /// The host executables a resolved skill declares in its `SKILL.md` frontmatter
-    /// (ADR-0044), read through the source it resolved to (ADR-0062 amendment): a
-    /// physical [`Root`](SkillSource::Root) reads its `dir/SKILL.md` through the
-    /// [`FileSystem`] seam; a [`Bundled`](SkillSource::Bundled) skill parses the
-    /// embed's manifest text (never touching disk, so a build-time probe stays
-    /// hermetic). Both branch onto the same parse; errors carry the skill's identity
-    /// (its `dir` for a root, its name for a bundled skill) so the caller can map it
-    /// onto its own config error. See [`declared_executables`] for the parse contract.
+    /// The host executables a resolved skill declares in its `SKILL.md` frontmatter, read
+    /// through the source it resolved to; a bundled manifest never touches disk.
     pub fn skill_executables(
         &self,
         resolved: &ResolvedSkill,
@@ -356,8 +177,7 @@ impl SkillPrep {
         match &resolved.source {
             SkillSource::Root(dir) => declared_executables(dir, fs),
             SkillSource::Bundled => {
-                // Synthetic dir = the skill name, so a malformed bundled manifest still
-                // names the offending skill in the error the app maps onto its config.
+                // The skill name stands in for a dir, so the error still names the skill.
                 let dir = PathBuf::from(&resolved.name);
                 let text = self
                     .bundled
@@ -376,48 +196,27 @@ impl SkillPrep {
     }
 }
 
-/// Where a resolved skill's content comes from (ADR-0062 amendment): a physical
-/// search [`Root`](SkillSource::Root) directory, or the compiled-in [`Bundled`](SkillSource::Bundled)
-/// embed. Drives both staging ([`prepare_skills`]) and manifest reads
-/// ([`SkillPrep::skill_executables`]) from the single resolve pass.
+/// Where a resolved skill's content comes from: a physical root directory or the embed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillSource {
-    /// A physical root under a search path: the directory `<root>/<name>` the name
-    /// resolved to, staged by copy (`link_skill`).
+    /// The directory `<root>/<name>` the name resolved to, staged by copy.
     Root(PathBuf),
     /// The compiled-in bundled-skill embed, staged by [`BundledSkills::extract`].
     Bundled,
 }
 
-/// One resolved skill: the name as written (a relative path) and the source it
-/// resolved to, ready to be staged flat, by copy, under the scratch plugin area
-/// (ADR-0017 §6, Revision §3, ADR-0062 amendment).
+/// One resolved skill: the name as written and the source it resolved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSkill {
-    /// The skill name as written, a relative path (single-segment or namespaced).
+    /// The skill name as written, a relative path.
     pub name: String,
-    /// Where the name resolved — a physical root dir or the bundled embed.
+    /// Where the name resolved.
     pub source: SkillSource,
 }
 
-/// The host executables a resolved skill declares in its `SKILL.md` frontmatter
-/// (ADR-0044): the program names under the [`REQUIRES_EXECUTABLES_KEY`] inline
-/// flow-list, each of which must resolve on `PATH` at run time. Read through the
-/// [`FileSystem`] seam (never `std::fs`), matching this module's vendor-blind /
-/// OS-free discipline, and **read-only** — it stages nothing, so it does not
-/// disturb the hermeticity of a build-time probe.
-///
-/// The frontmatter block is sliced the same way the app slices a bundled skill's
-/// (`---` fence to the next `---`), so the one-line convention is shared, not
-/// reinvented. The value is the pinned inline-list shape `[a, b, c]`; nothing else
-/// is recognised.
-///
-/// - **Absent field ⇒ `Ok(vec![])`** — a skill that needs no executable declares
-///   none. An empty list (`[]`) is likewise no declared executables.
-/// - **Present but unparseable ⇒ `Err(ManifestError)`** (strict-prop stance,
-///   consistent with the DSL): a missing bracket or an empty program token is a
-///   malformed manifest, surfaced with the skill dir and a one-line reason so the
-///   caller can map it onto its own config error.
+/// The host executables a skill declares under [`REQUIRES_EXECUTABLES_KEY`], read
+/// through the [`FileSystem`] seam. An absent field or `[]` declares none; a present but
+/// malformed value is a [`ManifestError`].
 pub(crate) fn declared_executables(
     dir: &Path,
     fs: &dyn FileSystem,
@@ -430,15 +229,10 @@ pub(crate) fn declared_executables(
     declared_executables_from_text(dir, &text)
 }
 
-/// Parse the `requires-executables` declaration out of an already-read manifest
-/// `text` (ADR-0044, ADR-0062 amendment), the shared core behind both
-/// [`declared_executables`] (which reads `dir/SKILL.md` from disk) and
-/// [`SkillPrep::skill_executables`]'s bundled branch (which parses the embed's
-/// manifest text). `dir` names the skill only for the error path. Parse contract as
-/// [`declared_executables`].
+/// Parse the `requires-executables` declaration out of an already-read manifest `text`;
+/// `dir` names the skill only for the error path.
 fn declared_executables_from_text(dir: &Path, text: &str) -> Result<Vec<String>, ManifestError> {
-    // The value after `requires-executables:` in the frontmatter block, or `None`
-    // when the field is absent (the common case — most skills declare nothing).
+    // Absent is the common case: most skills declare nothing.
     let Some(value) = frontmatter_block(text).lines().find_map(|line| {
         line.trim()
             .strip_prefix(REQUIRES_EXECUTABLES_KEY)?
@@ -450,10 +244,8 @@ fn declared_executables_from_text(dir: &Path, text: &str) -> Result<Vec<String>,
     parse_inline_list(dir, value)
 }
 
-/// Slice a manifest's leading `---`-fenced frontmatter block (the text between the
-/// opening fence and the next `---`), mirroring the app-side bundled-skill slicing
-/// so the convention is shared. A manifest with no fence yields its text up to the
-/// first `---` (harmless — the key simply will not be found there).
+/// Slice a manifest's leading `---`-fenced frontmatter block. With no fence it yields
+/// the text up to the first `---`, where the key is simply not found.
 fn frontmatter_block(text: &str) -> &str {
     text.trim_start_matches("---")
         .split("---")
@@ -461,10 +253,8 @@ fn frontmatter_block(text: &str) -> &str {
         .unwrap_or("")
 }
 
-/// Parse a `requires-executables` value as the pinned inline flow-list `[a, b, c]`
-/// into trimmed, non-empty program names (ADR-0044). An empty list (`[]`) is a
-/// valid empty declaration; a missing bracket or an empty comma-token is a
-/// [`ManifestError`] (strict-prop).
+/// Parse a `requires-executables` value as the inline list `[a, b, c]`; a missing bracket
+/// or an empty token is a [`ManifestError`].
 fn parse_inline_list(dir: &Path, value: &str) -> Result<Vec<String>, ManifestError> {
     let malformed = |problem: String| ManifestError {
         dir: dir.to_path_buf(),
@@ -495,10 +285,8 @@ fn parse_inline_list(dir: &Path, value: &str) -> Result<Vec<String>, ManifestErr
     Ok(programs)
 }
 
-/// A malformed skill manifest (ADR-0044): the `requires-executables` field is
-/// present but its value could not be parsed. Carries the skill `dir` and a
-/// one-line `problem` so the app can map it onto its own config error, naming the
-/// offending skill. A **read** failure of the manifest is reported the same way.
+/// A skill manifest that could not be read, or whose `requires-executables` value is
+/// malformed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestError {
     dir: PathBuf,
@@ -525,39 +313,13 @@ impl std::fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-/// Prepare an agent's skills at the `run_agent` chokepoint (ADR-0017 §6, Revision
-/// §1/§2/§3, ADR-0062 amendment): resolve each name, **copy** the resolved dir flat
-/// under the run's scratch plugin area, and return the staged plugin dir for the
-/// provider.
+/// Prepare an agent's skills at the `run_agent` chokepoint: resolve each name and stage
+/// it flat under `<scratch>/<staging-subdir>/skills/<flat>`, never overwriting an
+/// existing leaf. A copy that cannot be made is logged and skipped, never fatal.
 ///
-/// For each resolved skill of a worker whose `kind` declares a staging subdir:
-/// 1. It is materialized as a **unit** into `<scratch>/<staging-subdir>/skills/<flat>`:
-///    a physical root by `link_skill` copy, a bundled skill by the embed's `extract`
-///    (ADR-0062 amendment). The flat name maps `/` → `-`, missing parents are created,
-///    and neither path **overwrites** an existing leaf, so a skill already staged under
-///    that flat name wins. The staging dir is under **scratch**, never under
-///    `working_dir`, never `.claude/` (ADR-0019 §2/§5).
-/// 2. A copy that cannot be made is **logged and skipped** — never fatal.
-///
-/// No separate grant is contributed (ADR-0062 amendment): the copy lives inside the
-/// run's scratch, which the interpreter already grants read-write, so the agent
-/// reaches and runs it with no reachable/read-only carve-out. Skills are thus
-/// writable-but-throwaway per run — a departure from ADR-0017 §6's read-only stance.
-///
-/// **Flatten collisions are loud, not silent (Revision §3).** `flatten_name` is
-/// non-injective, so two distinct resolved names can map to the same staged segment
-/// within this one set (e.g. `a/b` and `a\b` → `a-b`). The **first** name to claim a
-/// segment is staged; a later name claiming the **same** segment is **skipped with a
-/// warning** that names both skills and the shared segment (a config smell). This is
-/// distinct from step 1's benign never-overwrite (a skill already present in the
-/// working tree), which stays silent.
-///
-/// When at least one skill resolved, the staged plugin dir
-/// (`<scratch>/<staging-subdir>`) is returned for the provider to point the vendor
-/// CLI at; `None` otherwise. A `kind` with no staging subdir (no skills concept) is a
-/// **no-op**: `None`, nothing staged. Inside a worktree body the scratch is still the
-/// run's scratch (outside the worktree copy), so the plugin stages there — never in
-/// the copy's `.claude/`.
+/// Returns the staged plugin dir for the provider when at least one skill resolved, and
+/// `None` for a worker kind with no staging subdir. It is under the run's scratch even
+/// inside a worktree body, never a `.claude/`.
 pub(crate) fn prepare_skills(
     prep: &SkillPrep,
     worker_kind: &str,
@@ -566,26 +328,15 @@ pub(crate) fn prepare_skills(
     fs: &dyn FileSystem,
 ) -> Option<PathBuf> {
     let scratch_dir = ctx.scratch_dir.as_path();
-    // Silence by omission: a worker that declared no staging subdir has no skills
-    // concept, so there is nothing to stage.
     let subdir = prep.staging_subdir(worker_kind)?;
-    // The plugin dir lives under the run's scratch (ADR-0019 §2/§5), and the staged
-    // skills are flat direct children of its `skills/` dir (Revision §3).
     let plugin_dir = scratch_dir.join(subdir);
     let staged_skills_dir = plugin_dir.join(STAGED_SKILLS_DIR);
-    // Which name first claimed each flat staged segment, so a later name that flattens
-    // to the SAME segment is detected (the flatten is non-injective) and skipped loudly
-    // rather than silently lost to the never-overwrite rule (Revision §3).
+    // Which name first claimed each flat segment, so a later name that flattens to the
+    // same one is skipped loudly rather than lost to the never-overwrite rule.
     let mut claimed: HashMap<String, String> = HashMap::new();
     let resolved = prep.resolve(skills, fs);
     for skill in &resolved {
-        // Copy the whole resolved dir as a unit, FLAT, under the (flattened) name.
-        // A namespaced `code/review` becomes one staged segment `code-review`
-        // (Revision §3). A failure is logged and skipped — never fatal (ADR-0017 §6).
         let flat = flatten_name(&skill.name);
-        // Detect a within-set flatten collision: a distinct earlier name already
-        // staged this exact segment. Keep the first, skip-with-warning the later — a
-        // config smell, distinct from the benign never-overwrite below.
         if let Some(first) = claimed.get(&flat) {
             if *first != skill.name {
                 log_flatten_collision(ctx, first, &skill.name, &flat);
@@ -595,12 +346,8 @@ pub(crate) fn prepare_skills(
             claimed.insert(flat.clone(), skill.name.clone());
         }
         let dst = staged_skills_dir.join(&flat);
-        // Stage from the source the name resolved to (ADR-0062 amendment): a physical
-        // root by copy (`link_skill`), the embed by extract — sharing the same
-        // best-effort, never-overwrite, log-and-skip policy. The `None` arm is
-        // unreachable by construction (a name only resolves `Bundled` when
-        // `is_bundled` saw an attached embed); it keeps the match total without an
-        // unwrap, and staging nothing is the inert reading if it ever were reached.
+        // The `None` arm is unreachable (a name resolves `Bundled` only when an embed is
+        // attached); staging nothing is the inert reading.
         let result = match &skill.source {
             SkillSource::Root(dir) => fs.link_skill(dir, &dst),
             SkillSource::Bundled => match &prep.bundled {
@@ -609,24 +356,15 @@ pub(crate) fn prepare_skills(
             },
         };
         if let Err(err) = result {
-            // Best-effort: a copy that cannot be made does not stop the run.
             log_link_failure(ctx, skill, &dst, &err);
         }
     }
-    // Hand the provider the staged plugin dir only when at least one skill resolved,
-    // so a run that resolves no skill leaves the provider with nothing to point at.
+    // With no skill resolved the provider has nothing to point at.
     (!resolved.is_empty()).then_some(plugin_dir)
 }
 
-/// Log a non-fatal skill-link failure (ADR-0017 §6). Factored out so the
-/// best-effort policy is in one place; the engine performs no other I/O here.
-///
-/// Routed through the run's [`LogSink`](crate::log::LogSink) on `ctx` (ADR-0027), not a
-/// raw `eprintln!`: this runs on the per-run skill-prepare path, which in interactive
-/// mode runs inside `ratatui`'s alternate screen — a raw stderr write would corrupt the
-/// frame. The default console sink assembles the same line the old `eprintln!` wrote and
-/// renders it as printable cells; an interactive sink captures it into the service's
-/// scrollback.
+/// Log a non-fatal skill-copy failure through the run's sink: a raw stderr write would
+/// corrupt an interactive front-end's alternate screen.
 fn log_link_failure(ctx: &RunContext, resolved: &ResolvedSkill, dst: &Path, err: &std::io::Error) {
     let source = match &resolved.source {
         SkillSource::Root(dir) => dir.display().to_string(),
@@ -639,13 +377,8 @@ fn log_link_failure(ctx: &RunContext, resolved: &ResolvedSkill, dst: &Path, err:
     ));
 }
 
-/// Log a within-set flatten collision (Revision §3): two distinct skill names flatten
-/// to the same staged segment. Named loudly (both names + the shared segment) because
-/// it is a config smell — distinct from the silent benign never-overwrite. The `kept`
-/// name was staged; the `dropped` name is skipped.
-///
-/// Routed through the run's [`LogSink`](crate::log::LogSink) on `ctx` (ADR-0027), not a
-/// raw `eprintln!`, for the same alternate-screen reason as [`log_link_failure`].
+/// Log a within-set flatten collision, naming both skills and the shared segment; `kept`
+/// was staged and `dropped` skipped.
 fn log_flatten_collision(ctx: &RunContext, kept: &str, dropped: &str, segment: &str) {
     ctx.log_diagnostic(&format!(
         "skill '{dropped}' flattens to the same staged name '{segment}' as skill '{kept}' \

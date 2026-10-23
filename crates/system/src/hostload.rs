@@ -1,38 +1,18 @@
-//! The **host load** sampler (ADR-0080): whole-machine CPU, memory and network
-//! read off `/proc`, once a second, on the daemon.
+//! The host-load sampler (ADR-0080): whole-machine CPU, memory and network read off
+//! `/proc` once a second on the daemon, since `afkd top` is always a client and may be
+//! attached from another machine. Pure parsers and delta math, plus a thin effectful
+//! [`HostLoadSampler`]. Every reading is the instantaneous one-second delta, unsmoothed,
+//! and any fault yields no sample rather than a wrong one.
 //!
-//! `afkd top` is always a *client* (ADR-0060 [D3] retired the in-process
-//! dashboard), so a dashboard that read its own `/proc` would report the wrong
-//! machine the moment anyone attached over TCP. The numbers are therefore sampled
-//! **here**, on the daemon, and shipped over the control wire as telemetry; the
-//! client only renders them. This module is constructed in exactly one place, the
-//! daemon's `run_headless`.
-//!
-//! The split is `cgroup.rs`'s: pure parsers + delta math over text, unit-tested
-//! against fixture strings, plus a thin effectful [`HostLoadSampler`] that reads
-//! the three files and threads the previous counters. Every reading is the
-//! **instantaneous** one-second delta — no smoothing, no moving average, no decay
-//! — so a busy box looks busy on the tick it is busy, exactly as `top -d 1` shows
-//! it. Any read or parse fault yields no sample at all rather than a wrong one.
-//!
-//! ## The interface sum double-counts bridges and veth pairs
-//!
-//! The network rate sums **every** interface but `lo`, because afkd has no
-//! interface picker (a deliberate non-goal) and no way to know which of a host's
-//! NICs an operator considers "the uplink". On a host running containers a packet
-//! crossing a `veth` pair and then a bridge is counted on each of them, so the
-//! rate reads high. That is the visible cost of having no picker, and it is
-//! recorded here rather than papered over with a heuristic that would be wrong on
-//! some other host.
-//!
-//! afkd is Linux-only, so nothing here is `cfg`-gated: `/proc` is simply there.
+//! The network rate sums every interface but `lo`, since afkd has no interface picker, so
+//! on a container host a packet crossing a `veth` pair and a bridge counts twice; that is
+//! the known cost, left visible rather than hidden behind a heuristic.
 
 use std::fs;
 use std::time::{Duration, Instant};
 
-/// One host-load reading — the whole machine, not per core and not per process.
-/// Every field is an instantaneous value over the interval since the previous
-/// sample; the wire carries exactly these five numbers.
+/// One host-load reading for the whole machine, each field over the interval since the
+/// previous sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostLoad {
     /// Whole-host CPU busy share since the previous sample, `0..=100`.
@@ -47,9 +27,8 @@ pub struct HostLoad {
     pub tx_bps: u64,
 }
 
-/// The raw counters one pass over `/proc` yields — the state a delta is taken
-/// against. `at` is the *measured* read instant, so a rate is divided by the real
-/// elapsed time between two passes rather than by the nominal tick.
+/// The raw counters one pass over `/proc` yields. `at` is the measured read instant, so a
+/// rate divides by the real elapsed time rather than the nominal tick.
 #[derive(Debug, Clone, Copy)]
 struct Counters {
     /// The `cpu` line's busy jiffies (`total − idle − iowait`).
@@ -64,16 +43,10 @@ struct Counters {
     at: Instant,
 }
 
-/// The busy and total jiffies on `/proc/stat`'s aggregate `cpu` line, or `None`
-/// when the file carries no such line (or a short one).
-///
-/// Only the leading `cpu` line counts — a per-core `cpu0` is skipped, since the
-/// strip reports the whole host. The total sums the **first eight** fields
-/// (`user nice system idle iowait irq softirq steal`) and stops there: `guest` and
-/// `guest_nice` are already counted inside `user`/`nice`, so summing all ten would
-/// double-count them. `busy` is the total less `idle` (field 4) and `iowait`
-/// (field 5). Fewer than eight fields — or one that does not parse — is a fault, and a
-/// fault yields no sample rather than a share computed off a zero that was never read.
+/// The busy and total jiffies on `/proc/stat`'s aggregate `cpu` line, or `None`. The total
+/// sums only the first eight fields, since `guest` and `guest_nice` are already inside
+/// `user` and `nice`; busy is the total less `idle` and `iowait`. A short or unparseable
+/// line is a fault rather than a share computed off an unread zero.
 fn parse_cpu(stat: &str) -> Option<(u64, u64)> {
     let line = stat
         .lines()
@@ -92,13 +65,9 @@ fn parse_cpu(stat: &str) -> Option<(u64, u64)> {
     Some((busy, total))
 }
 
-/// `MemTotal` and `MemAvailable` from `/proc/meminfo`, **in bytes** (the file is
-/// kB), or `None` when either is missing.
-///
-/// A kernel too old to publish `MemAvailable` yields no sample rather than a wrong
-/// one: `MemFree` is not the same number (it excludes the reclaimable page cache),
-/// and reporting it as "available" would show a healthy box as nearly out of
-/// memory.
+/// `MemTotal` and `MemAvailable` from `/proc/meminfo`, in bytes, or `None`. A kernel with
+/// no `MemAvailable` yields no sample: `MemFree` excludes the reclaimable page cache and
+/// would show a healthy box as nearly out of memory.
 fn parse_meminfo(meminfo: &str) -> Option<(u64, u64)> {
     let field = |key: &str| -> Option<u64> {
         meminfo
@@ -112,15 +81,9 @@ fn parse_meminfo(meminfo: &str) -> Option<(u64, u64)> {
     Some((field("MemTotal:")?, field("MemAvailable:")?))
 }
 
-/// The `rx_bytes`/`tx_bytes` sums over `/proc/net/dev`, excluding `lo`.
-///
-/// The file leads with **two** header rows, which are skipped; each row after them
-/// is `<iface>: <16 counters>`, of which the 1st after the colon is `rx_bytes` and
-/// the 9th is `tx_bytes`. A row carrying fewer than nine counters, or one whose counters
-/// do not parse (a partial read), is **skipped** — never counted as a zero it did not
-/// report. A host with only `lo` legitimately moves no external traffic and sums to
-/// `(0, 0)` — there is no failure case here, so this is total; an unreadable *file* is the
-/// caller's `None`.
+/// The `rx_bytes`/`tx_bytes` sums over `/proc/net/dev`, excluding `lo`: after two header
+/// rows, the 1st and 9th counters of each row. A short or unparseable row is skipped,
+/// never counted as zero; an unreadable file is the caller's `None`.
 fn parse_net_dev(net_dev: &str) -> (u64, u64) {
     let mut rx = 0u64;
     let mut tx = 0u64;
@@ -144,13 +107,9 @@ fn parse_net_dev(net_dev: &str) -> (u64, u64) {
     (rx, tx)
 }
 
-/// The busy share between two `(busy, total)` jiffy readings, `0..=100`, rounded
-/// half up.
-///
-/// Reads `0` when the interval moved no jiffies at all (a sub-tick gap: no
-/// division by zero) and when either counter went *backwards* — a counter reset
-/// (a hot-unplugged CPU, a rebooted container host) must read as an honest zero
-/// rather than as a spike off a nonsense delta.
+/// The busy share between two jiffy readings, `0..=100`, rounded half up. No jiffies moved
+/// or a counter that went backwards, as after a hot-unplugged CPU, reads an honest zero
+/// rather than a spike.
 fn cpu_pct(prev: (u64, u64), now: (u64, u64)) -> u8 {
     let (Some(busy), Some(total)) = (now.0.checked_sub(prev.0), now.1.checked_sub(prev.1)) else {
         return 0;
@@ -161,11 +120,8 @@ fn cpu_pct(prev: (u64, u64), now: (u64, u64)) -> u8 {
     ((100 * busy + total / 2) / total).min(100) as u8
 }
 
-/// A byte counter's rate in bytes/second over the **measured** `elapsed`.
-///
-/// A shrinking counter (a 32-bit wrap, an interface that went away between passes)
-/// contributes `0` for that tick instead of a spike, and a zero-length interval
-/// reads `0` rather than dividing by zero.
+/// A byte counter's rate over the measured `elapsed`; a shrinking counter or a zero-length
+/// interval reads `0` rather than a spike or a division by zero.
 fn rate(prev: u64, now: u64, elapsed: Duration) -> u64 {
     let secs = elapsed.as_secs_f64();
     if secs <= 0.0 {
@@ -177,18 +133,10 @@ fn rate(prev: u64, now: u64, elapsed: Duration) -> u64 {
     }
 }
 
-/// The daemon's `/proc` reader: one [`sample`](HostLoadSampler::sample) per tick,
-/// each returning the delta against the previous pass.
-///
-/// The **first** call primes the counters and returns `None` — there is no
-/// previous pass to delta against, and an uptime-average first reading would be
-/// the one number on the board that is not "now". A read or parse fault likewise
-/// returns `None` and leaves the previous counters untouched, so the next good
-/// sample simply spans a longer interval — harmless, since both the CPU share and
-/// the rates are computed against the measured elapsed and the counters themselves
-/// are monotonic.
-///
-/// The [`Default`] sampler has no previous pass — the next `sample` primes it.
+/// The daemon's `/proc` reader. The first call primes the counters and returns `None`,
+/// since an uptime average would be the one reading that is not "now". A fault returns
+/// `None` and keeps the previous counters, so the next sample just spans a longer
+/// interval.
 #[derive(Debug, Default)]
 pub struct HostLoadSampler {
     /// The previous pass, or `None` before the first one.
@@ -196,13 +144,11 @@ pub struct HostLoadSampler {
 }
 
 impl HostLoadSampler {
-    /// Read `/proc` once and return the load since the previous read, or `None` on
-    /// the priming call and on any read/parse fault.
+    /// Read `/proc` once and return the load since the previous read, or `None` on the
+    /// priming call and on any fault.
     pub fn sample(&mut self) -> Option<HostLoad> {
-        // coverage: Category-A effectful body — it reads the live `/proc`
-        // pseudo-filesystem, whose numbers are the host's and cannot be fixtured.
-        // Every liftable decision (the three parsers, the share and the rate math)
-        // is a pure fn above, unit-tested against real file text.
+        // coverage: reads the live `/proc`, which cannot be fixtured; every decision is a
+        // pure fn above, tested against real file text.
         let stat = fs::read_to_string("/proc/stat").ok()?;
         let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
         let net_dev = fs::read_to_string("/proc/net/dev").ok()?;

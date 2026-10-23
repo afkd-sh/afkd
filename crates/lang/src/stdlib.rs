@@ -1,23 +1,7 @@
 //! The signatures of lang-v2 §14: the prelude and the std namespaces' functions, as the
-//! checker binds calls against them.
-//!
-//! A std function that can fail returns its `core.Process_Result` or its package's error
-//! (`fs.Error?`) and never fails the run by itself (§7.9); a reply is only ever a send's.
-//! That is read off the return type rather than kept here. Its package's error comes last,
-//! `nil` when it worked; `fs.read_file`, `git.is_merged`, the strconv parses and the json getters
-//! hand it back beside a value (`error_value`), and none has a one-value form. `fail` returns `never` (§7.10):
-//! it never returns, so its call fits wherever a value is expected.
-//!
-//! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
-//! `codex.session_open` open a conversation with an agent of that kind.
-//!
-//! `core:json`'s getters read one value, or one list of values, out of JSON text by a path
-//! (§14.10): a single getter's `T?` is `nil` where the path reaches nothing.
-//!
-//! `core:time`'s reads of the clock, `time.now`, `time.since` and `time.to_unix`, cannot fail
-//! (§14.8).
-//!
-//! Every optional std parameter writes its default in its signature, as a proc's does (§14.1).
+//! checker binds calls against them. A std function that can fail returns its result or
+//! its package's error and never fails the run by itself (§7.9); every optional
+//! parameter writes its default in its signature, as a proc's does.
 
 use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, SigParam, Signature, Type};
 

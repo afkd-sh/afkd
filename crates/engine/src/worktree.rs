@@ -1,10 +1,5 @@
-//! The worktree seam: creating and tearing down isolated working copies.
-//!
-//! The trait here is a boundary the pure engine calls but never satisfies
-//! itself: the real `git worktree` work lives in the effectful adapter crate.
-//! Keeping the definition here (and the implementation there) makes the
-//! dependency arrow physically prevent effectful code from leaking into the
-//! interpreter.
+//! The worktree seam: creating and tearing down isolated working copies. The real
+//! `git worktree` work lives in the adapter crate.
 
 use std::path::{Path, PathBuf};
 
@@ -12,39 +7,21 @@ use thiserror::Error;
 
 use crate::context::RunToken;
 
-/// The **backing store** an isolated working copy needs reachable to persist its
-/// work (ADR-0015 §1.2/§5/§6): a copy's working tree lives in [`Worktree::path`],
-/// but the store it commits into lives **outside** that dir and is invisible under
-/// deny-by-default confinement, so the adapter that creates the copy must contribute
-/// the store's directories to a confined spawn alongside the working tree.
-///
-/// This is a **generic structural shape**: a set of directories granted
-/// **read-write** plus a set of subpaths carved back to **read-only** inside them
-/// (a read-only island in a read-write region). The engine carries it blindly — it
-/// names no reason a directory is in the store or a subpath is carved out. The
-/// worktree adapter (`afkd-system`) is the only layer that knows *which* paths a
-/// real backing store comprises and *which* subpaths must stay read-only to close a
-/// sandbox-escape vector (ADR-0015 §6); that knowledge never leaks here.
-///
-/// An empty backing store (the default) contributes nothing — a worktree that needs
-/// no extra store reachable (or a test double) grants only its working tree.
+/// The backing store an isolated copy commits into: it lives outside the copy's working
+/// tree and is invisible under deny-by-default confinement, so a confined spawn must be
+/// granted it. Read-write dirs plus read-only carve-outs inside them, carried blindly:
+/// only the worktree adapter knows which paths close a sandbox-escape vector.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BackingStore {
-    /// Directories of the store granted **read-write** to a confined spawn, so the
-    /// copy can persist work into them. Bound read-write structurally, exactly like
-    /// the working tree — never named in a policy (ADR-0015 §5).
+    /// Directories granted read-write to a confined spawn, structurally, never via a policy.
     pub read_write: Vec<PathBuf>,
-    /// Subpaths inside the [`read_write`](Self::read_write) directories forced back
-    /// to **read-only** — the escape-vector carve-out (ADR-0015 §6). Applied after
-    /// the read-write grant, so a read-only island survives inside its read-write
-    /// parent. Empty when the store needs no carve-out.
+    /// Subpaths inside the read-write dirs forced back to read-only, the escape-vector
+    /// carve-outs.
     pub read_only: Vec<PathBuf>,
 }
 
 impl BackingStore {
-    /// A backing store granting `read_write` directories with `read_only` carve-outs
-    /// inside them (ADR-0015 §5/§6). Both lists are plain paths the engine carries
-    /// blindly — the adapter that builds this decides their contents.
+    /// A backing store granting `read_write` directories with `read_only` carve-outs.
     pub fn new(read_write: Vec<PathBuf>, read_only: Vec<PathBuf>) -> Self {
         Self {
             read_write,
@@ -52,8 +29,7 @@ impl BackingStore {
         }
     }
 
-    /// Whether this store contributes nothing (no read-write dirs). An empty store
-    /// leaves a confined spawn with only its working tree (the pre-ADR-0015 shape).
+    /// Whether this store contributes nothing.
     pub fn is_empty(&self) -> bool {
         self.read_write.is_empty()
     }
@@ -68,10 +44,7 @@ pub struct Worktree {
 }
 
 impl Worktree {
-    /// Build a worktree handle rooted at `path` on `branch`, with an **empty**
-    /// backing store (no extra store dirs reachable). Use
-    /// [`Worktree::with_backing_store`] to contribute the store the copy commits
-    /// into (ADR-0015 §5).
+    /// Build a worktree handle rooted at `path` on `branch`, with an empty backing store.
     pub fn new(path: impl Into<PathBuf>, branch: impl Into<String>) -> Self {
         Self {
             path: path.into(),
@@ -80,17 +53,13 @@ impl Worktree {
         }
     }
 
-    /// A copy of this handle carrying `backing_store` — the store directories a
-    /// confined spawn in this worktree must reach to persist its work (ADR-0015
-    /// §5/§6). The adapter computes the store; the engine carries it blindly into a
-    /// worktree body's structural grant.
+    /// A copy of this handle carrying `backing_store`.
     pub fn with_backing_store(mut self, backing_store: BackingStore) -> Self {
         self.backing_store = backing_store;
         self
     }
 
-    /// The directory the isolated copy lives in (the run's working dir while
-    /// the worktree body runs).
+    /// The directory the copy lives in, the run's working dir while the body runs.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -100,8 +69,7 @@ impl Worktree {
         &self.branch
     }
 
-    /// The store the copy commits into, contributed to a confined spawn's
-    /// structural grant alongside the working tree (ADR-0015 §5/§6).
+    /// The store the copy commits into.
     pub fn backing_store(&self) -> &BackingStore {
         &self.backing_store
     }

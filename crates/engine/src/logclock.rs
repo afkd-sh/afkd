@@ -1,34 +1,13 @@
-//! The log-clock seam: the engine's **civil-time-to-the-millisecond** source for
-//! stamping log lines.
-//!
-//! The [`WallClock`](crate::wallclock::WallClock) seam answers *what civil time is
-//! it in zone `tz`?* at second precision, keyed by an IANA zone name, for the
-//! `daily`/`hourly` schedule arithmetic. Stamping every emitted log line is a
-//! different concern: it wants the **system-local** civil time *now*, to the
-//! millisecond, on a per-line hot path — with no zone-name argument and no
-//! per-line zone-database resolution. So the engine gains a third, narrow seam:
-//! [`LogClock`].
-//!
-//! Exactly like [`Clock`](crate::clock::Clock) and `WallClock`, the trait is defined
-//! here (pure engine — it names no clock or tz library) and satisfied in the
-//! effectful adapter crate (`afkd-system`, over jiff with the system zone resolved
-//! once), and faked in tests — so the stamp format and the stamping decorator are
-//! unit-testable with zero real time.
-//!
-//! The seam returns a [`StampTime`]: a dumb broken-down local civil date-time. The
-//! read is **cheap and best-effort** — the adapter guarantees it never panics, so a
-//! log line is never faulted by reading the clock.
+//! The log-clock seam: system-local civil time to the millisecond for stamping log lines.
+//! It is separate from the [`WallClock`](crate::wallclock::WallClock), which answers per
+//! zone at second precision for the schedules, because stamping is a per-line hot path
+//! that wants no zone argument and no per-line zone resolution.
 
-/// A broken-down local civil date-time, to the millisecond — the value the
-/// [`LogClock`] seam returns and [`StampTime::format`] renders into a stamp.
-///
-/// A dumb data carrier (the sibling of [`CivilTime`](crate::wallclock::CivilTime),
-/// but carrying `millis` for the stamp and dropping the weekday/zone-name coupling
-/// the schedule arithmetic needs): the adapter fills it from the real clock + the
-/// system zone, [`format`](Self::format) renders it. It names no tz library.
+/// A broken-down local civil date-time to the millisecond, which
+/// [`StampTime::format`] renders into a stamp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StampTime {
-    /// Calendar year (e.g. `2026`). The stamp renders the last two digits.
+    /// Calendar year; the stamp renders the last two digits.
     pub year: i32,
     /// Month of year, `1..=12`.
     pub month: u8,
@@ -40,24 +19,17 @@ pub struct StampTime {
     pub minute: u8,
     /// Second of minute, `0..=59`.
     pub second: u8,
-    /// Millisecond of second, `0..=999` (the sub-second part truncated to ms).
+    /// Millisecond of second, `0..=999`, truncated.
     pub millis: u16,
 }
 
 impl StampTime {
-    /// Render exactly `yymmdd hh:mm:ss.sss` into a fixed 19-byte buffer:
-    /// `yy` is the year mod 100, every field zero-padded to its fixed width
-    /// (`.sss` is the millisecond padded to exactly three digits). The width is
-    /// fixed by construction — no in-range value can widen it — so the stamp is a
-    /// stable 19-column prefix that preserves the existing `[name]` alignment.
-    ///
-    /// Returning `[u8; 19]` keeps the stamp allocation-free; the stamping decorator
-    /// does one additional line-buffer allocation, of the same order as the existing
-    /// line assembly.
+    /// Render exactly `yymmdd hh:mm:ss.sss` into a fixed 19-byte buffer. No in-range value
+    /// can widen a field, so the stamp is a stable 19-column prefix that keeps the `[name]`
+    /// alignment, and it allocates nothing.
     pub fn format(&self) -> [u8; 19] {
         let mut out = [b'0'; 19];
-        // Two-digit fields are written by their tens/units digit so the buffer is
-        // filled by construction (no value can widen a field). The byte layout is:
+        // The byte layout:
         //   0 1   2 3   4 5   6   7 8   9   10 11  12  13 14  15  16 17 18
         //   y y   m m   d d   ' ' h h   ':' m  m   ':' s  s   '.' m  m  m
         let yy = (self.year.rem_euclid(100)) as u8;
@@ -71,7 +43,6 @@ impl StampTime {
         out[12] = b':';
         write2(&mut out, 13, self.second);
         out[15] = b'.';
-        // Millis padded to exactly three digits (`7` ⇒ `007`, `70` ⇒ `070`).
         let m = self.millis % 1000;
         out[16] = b'0' + (m / 100) as u8;
         out[17] = b'0' + (m / 10 % 10) as u8;
@@ -79,16 +50,14 @@ impl StampTime {
         out
     }
 
-    /// The best-effort milliseconds from `earlier` to this stamp, saturating at `0`. A
-    /// civil-time difference (not a monotonic one) — a DST discontinuity could skew it
-    /// ±1h, which is irrelevant to the best-effort trace durations that read it.
+    /// The best-effort milliseconds from `earlier` to this stamp, saturating at `0`. A civil
+    /// difference, so a DST change could skew it by an hour; only trace durations read it.
     pub fn millis_since(self, earlier: StampTime) -> u64 {
         (self.civil_ms() - earlier.civil_ms()).max(0) as u64
     }
 
-    /// This stamp as milliseconds since an arbitrary fixed epoch — only **differences**
-    /// are meaningful. Days come from [`days_from_civil`](crate::schedule::days_from_civil);
-    /// the intra-day part is the obvious fold.
+    /// This stamp as milliseconds since an arbitrary fixed epoch; only differences mean
+    /// anything.
     fn civil_ms(self) -> i64 {
         let days = crate::schedule::days_from_civil(self.year, self.month, self.day);
         (((days * 24 + i64::from(self.hour)) * 60 + i64::from(self.minute)) * 60
@@ -105,30 +74,17 @@ fn write2(out: &mut [u8; 19], at: usize, v: u8) {
     out[at + 1] = b'0' + v % 10;
 }
 
-/// A fakeable local-civil clock at millisecond precision: the source the log-line
-/// stamping decorator reads once per emitted line.
-///
-/// Defined here (pure engine, names no clock/tz library), satisfied in the adapter
-/// (`afkd-system`, over jiff with the system zone resolved once), faked in tests —
-/// the same SoC the [`Clock`](crate::clock::Clock) and
-/// [`WallClock`](crate::wallclock::WallClock) seams draw.
-///
-/// `Send + Sync` so one shared `Arc` fans out across every service thread, the same
-/// as [`LogSink`](crate::log::LogSink). The read is **cheap and best-effort**: it
-/// must never block or panic — it is called on every emitted log line.
+/// A fakeable local-civil clock at millisecond precision, read once per emitted line. It
+/// must never block or panic.
 pub trait LogClock: Send + Sync {
-    /// The current system-local civil date-time, to the millisecond. Infallible:
-    /// the adapter resolves any clock/zone failure to a best-effort value rather
-    /// than panicking, so a log line is never faulted by reading the clock.
+    /// The current system-local civil date-time, to the millisecond. Infallible: the adapter
+    /// resolves any clock failure to a best-effort value.
     fn now_local(&self) -> StampTime;
 }
 
-/// A default [`LogClock`] returning a fixed sentinel instant. It exists so the
-/// engine-only run-id seams (the vendor triggers) can carry a naming clock field
-/// without depending on the system clock adapter (`afkd-system`, which owns the real
-/// [`SystemLogClock`]). Production always injects the real clock at the composition
-/// root; this default is only the never-injected fallback, so its exact instant is
-/// immaterial (a run id minted against it is still well-formed).
+/// A [`LogClock`] returning a fixed sentinel instant, so the engine-only run-id seams can
+/// carry a clock without depending on `afkd-system`. Production always injects the real
+/// clock, so the instant is immaterial.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EpochLogClock;
 

@@ -1,27 +1,8 @@
 //! The plugin-action seam (lang-v2 §13.8, §16.3): how code reaches the plugin whose
-//! action it calls.
-//!
-//! A `kanban.move_to(card, "In Progress", at=.top)` is one request to that plugin. The
-//! engine knows neither the wire nor the manifest, and an action goes one of two ways:
-//!
-//! - **Over the service's trigger child.** A plugin trigger stamps a [`PluginActions`] onto
-//!   the [`RunContext`](crate::context::RunContext) of every attempt and hook it runs, and
-//!   an action of the plugin it [`serves`](PluginActions::serves) is sent over its running
-//!   child.
-//! - **To a child for that one call.** Every other action goes through the interpreter's
-//!   [`PluginCalls`], which starts the plugin for the call under the calling context's
-//!   sandbox, env and working dir, and ends it after the reply.
-//!
-//! Everywhere a trigger stamps nothing, the context carries [`ActionHandle::noop`], which
-//! serves no plugin.
-//!
-//! A plugin's withable (lang-v2 §15.2) takes the same two routes: `with kanban.lock(card)
-//! { … }` asks the plugin to set the scope up before the block and returns a
-//! [`PluginScope`], which asks it to tear the scope down after. On the second route the
-//! child is started for the scope and lives for the whole block.
-//!
-//! It also defines [`PostRun`], the facts of the attempt that decided a run's outcome,
-//! which a post-run hook's context carries for its `outcome` parameter (§12.6, §13.8).
+//! action or withable it calls. An action of the plugin whose trigger stamped a
+//! [`PluginActions`] on the context goes over that running child; every other one goes
+//! through the interpreter's [`PluginCalls`], which starts the plugin for that one call
+//! or scope. Also [`PostRun`], the facts a post-run hook's `outcome` is made of.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,10 +31,9 @@ pub trait PluginScope {
 
 /// The plugin a trigger's attempts and hooks reach over its running child (lang-v2 §16.3).
 ///
-/// `Err` is a fault of the config the checker could not see — an action the plugin does
-/// not declare, an argument that binds to no parameter or has the wrong type
-/// — and fails the call site. A refusal or a broken wire is an [`ActionEnd`] that is not
-/// ok: the call's `<leaf>.Error`, which the code may use; an ok one is `nil`.
+/// The plugin a trigger's attempts and hooks reach over its running child. `Err` is a
+/// config fault the checker could not see and fails the call site; a refusal or a broken
+/// wire is an [`ActionEnd`] that is not ok, the call's `<leaf>.Error`.
 pub trait PluginActions: Send + Sync {
     /// Whether plugin `install`'s actions go to this handle rather than to a child of
     /// their own: true only for the plugin whose trigger stamped it.
@@ -163,16 +143,9 @@ impl ActionHandle {
     }
 }
 
-/// Plugin actions outside the service's own trigger child (lang-v2 §16.3): each call is
-/// one child of the plugin, started for it and ended after its reply.
-///
-/// Takes the calling [`RunContext`], as [`CommandRunner`](crate::command::CommandRunner)
-/// does, so the child runs under the context's sandbox, env and working dir and in its
-/// run's process group.
-/// `Err` and [`ActionEnd`] split as for [`PluginActions::call`].
-///
-/// A withable's scope is one child too, started at [`enter`](Self::enter) and ended when
-/// its [`PluginScope`] exits, so it lives for the whole block.
+/// Plugin actions outside the service's own trigger child: each call or withable scope is
+/// one child of the plugin, run under the calling context's sandbox, env, working dir and
+/// process group. `Err` and [`ActionEnd`] split as for [`PluginActions::call`].
 pub trait PluginCalls {
     /// Call `action` of plugin `install` with `args`, in written order, from `ctx`.
     fn call(
@@ -194,12 +167,8 @@ pub trait PluginCalls {
     ) -> Result<Box<dyn PluginScope>, String>;
 }
 
-/// The default [`PluginCalls`]: every call faults, naming the action.
-///
-/// The seam is only wired in the app, so an interpreter built without it (a unit test,
-/// a headless embedding) never *succeeds* a call it could not have made — the shape
-/// [`ManualTrigger`](crate::trigger::ManualTrigger)/[`NoopReporter`](crate::report::NoopReporter)
-/// take for their own "nothing is wired here" defaults.
+/// The default [`PluginCalls`]: every call faults, naming the action, so an interpreter
+/// built without the app's adapter never succeeds a call it could not have made.
 pub struct NoPluginCalls;
 
 impl PluginCalls for NoPluginCalls {
@@ -228,9 +197,7 @@ impl PluginCalls for NoPluginCalls {
     }
 }
 
-/// What a post-run hook's context carries for its `outcome` parameter (§12.6, §13.8),
-/// a `core.Outcome`'s facts: the hook's verdict, and the attempt that decided it, as
-/// [`RunFacts::post_run`](crate::step::RunFacts::post_run) takes them. Cost and turns are
+/// What a post-run hook's context carries for its `outcome` parameter. Cost and turns are
 /// not among them: they live on the replies of the sends that spent them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostRun {

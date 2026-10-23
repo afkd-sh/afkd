@@ -1,35 +1,13 @@
-//! The process-wide TUI keymap: the data model a top-level `keys { … }` block
-//! lowers onto, plus the merge/validate pass that builds it.
+//! The process-wide TUI keymap a top-level `keys { … }` block lowers onto. [`DEFAULT_KEYS`]
+//! is the whole vocabulary: the stock keymap, the legal `(scope, action)` set and the
+//! scope shape. A `keys` block patches the default, last definition winning per action.
 //!
-//! A top-level `keys { … }` block *expresses* a keymap, and this module lowers it to
-//! a validated table exposed on the loaded [`Config`](crate::Config) — the table the
-//! TUI dispatches keys through and renders its help/footer legends from.
-//!
-//! The whole vocabulary is the [`DEFAULT_KEYS`] table: it is the stock keymap
-//! ([`Keymap::default`] parses it), the **legal action allowlist** (`(scope, action)`
-//! must appear in it), and the scope/sub-scope shape (a `keys { … }` block resolves
-//! its names against it). A `keys` block is always a **patch** onto the default —
-//! it lists only what it changes, last-definition-wins per action.
-//!
-//! Validation is static (no fs/env probing, per the `validate` contract): a
-//! within-block key collision is a hard error ([`ConfigError::KeyCollision`]); taking
-//! a stock chord is a **warning** ([`ConfigWarning::KeySteal`]); an unknown
-//! scope/action/token, a space-atom sequence, and an unpressable uppercase `ctrl-`
-//! chord ([`ConfigError::KeyCtrlUppercase`]) are hard errors. The collision
-//! "scope" is the set of bindings live at one instant (see [`Ctx`]): an `output`
-//! frame action folds into **both** the tree and log sub-panes, but tree and log
-//! never share a context — so the stock default (which binds `k`/`up` under both
-//! `output.tree` and `output.log`) lowers collision-free.
-//!
-//! Contexts stack by **precedence**, not by union: dispatch tries `global`, then the
-//! narrower context, then the view's own scope, and the first hit wins. A chord bound in
-//! a nearer context therefore **shadows** the same chord further out rather than colliding
-//! with it — which is why `global.quit`'s `q` and an `overview` rebind of `q` coexist, and
-//! why `queues` may bind the `h`/`l` that `overview` already spends on
-//! `group_collapse`/`group_expand` (see [`Ctx::Queues`]).
+//! A collision is judged per dispatch context, the bindings live at one instant: an
+//! `output` frame action folds into both panes, which never share a context. Contexts
+//! stack by precedence, so a chord in a nearer context shadows the same chord further out
+//! rather than colliding with it.
 
-// The lowering half, `lower_keymap` and what it calls, is reached from `lower_top` alone,
-// which the loader calls; the wasm build has no loader, so there it is dead.
+// The lowering half is reached only from the loader, which the wasm build lacks.
 #![cfg_attr(target_family = "wasm", expect(dead_code))]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,28 +18,15 @@ use crate::report::Finding;
 use crate::settings::{SettingsTree, SettingsValue};
 use crate::warning::ConfigWarning;
 
-/// A dispatch context a key binding applies in: one named view (`global`,
-/// `overview`, `queues`, `info`, `confirm`) or one focused output pane (`output.tree` /
-/// `output.log`). It is the collision grain — two bindings collide iff a single
-/// key maps to two different actions **in one context**.
-///
-/// The [`Scope::Output`] frame has no context of its own: its actions
-/// (`focus_next`/`scope`/`back`) are live whichever pane is shown, so they
-/// fold into **both** [`Ctx::OutputTree`] and [`Ctx::OutputLog`]. The two panes
-/// never share a context (focus is mutually exclusive), which is exactly why the
-/// stock default — `k`/`up` bound under both panes — is collision-free.
+/// A dispatch context a key binding applies in, the collision grain: two bindings collide
+/// iff one key maps to two actions in one context. The `output` frame has no context of
+/// its own; its actions fold into both panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Ctx {
     Global,
     Overview,
-    /// The overview's **queue-lane rows** (the `Queues` section at the foot of the
-    /// board). A lane row lives inside the overview, so `overview` bindings are live at
-    /// the same instant — but the dispatch consults `queues` **first** and falls through
-    /// to `overview` only on a miss, so `queues` **shadows** `overview` rather than
-    /// colliding with it. That is why the stock `queues.narrow`/`widen` may take the
-    /// `h`/`l` that `overview.group_collapse`/`group_expand` already hold. It is the shape
-    /// [`Ctx::Global`] already has — `global` bindings are live alongside every view's and
-    /// shadow them the same way — one rung further in.
+    /// The overview's queue-lane rows. Consulted before `overview`, which is live at the same
+    /// instant, so it shadows it, as `global` shadows every view.
     Queues,
     OutputTree,
     OutputLog,
@@ -69,21 +34,17 @@ enum Ctx {
     Confirm,
 }
 
-/// A keymap scope: a named view or an `output` sub-pane. The DSL block names
-/// (`global`/`overview`/`output`/`info`/`confirm`, plus `output`'s `tree`/`log`
-/// sub-blocks) resolve to these.
+/// A keymap scope: a named view or an `output` sub-pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scope {
     /// Process-global keys, live in every view (`quit`/`reload`/`help`).
     Global,
     /// The service overview list.
     Overview,
-    /// The overview's queue-lane rows (`narrow`/`widen`) — live only while the cursor
-    /// sits on one, and consulted **before** [`Overview`](Scope::Overview), which it
-    /// shadows (see [`Ctx::Queues`]).
+    /// The overview's queue-lane rows, live while the cursor sits on one; shadows
+    /// [`Overview`](Scope::Overview).
     Queues,
-    /// The output view's frame (focus/scope/back) — active whichever
-    /// pane is shown.
+    /// The output view's frame (focus, scope, back), active whichever pane is shown.
     Output,
     /// The output view's tree pane (active while the tree has focus).
     OutputTree,
@@ -110,9 +71,7 @@ impl Scope {
         }
     }
 
-    /// The dispatch contexts a binding in this scope is live in — the collision
-    /// grouping (an `output` frame action folds into both sub-panes; a pane binding
-    /// stays in its own).
+    /// The dispatch contexts a binding in this scope is live in.
     fn contexts(self) -> &'static [Ctx] {
         match self {
             Scope::Global => &[Ctx::Global],
@@ -200,8 +159,7 @@ pub enum KeyToken {
     Char(char),
 }
 
-/// One binding: a physical key, optionally with a `ctrl` modifier (`ctrl-u`). A
-/// single step only — no multi-key sequences this slice.
+/// One binding: a physical key, optionally with a `ctrl` modifier; one step, no sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyChord {
     /// Whether the `ctrl` modifier is held.
@@ -225,12 +183,9 @@ impl KeyChord {
     }
 }
 
-/// Why [`parse_chord`] rejected an atom: a space-containing atom is a (deferred)
-/// sequence; a `ctrl-` chord naming an uppercase letter is unpressable; anything
-/// else is an unknown token. The caller maps each to the right [`ConfigError`]
-/// with the source line.
+/// Why [`parse_chord`] rejected an atom, which the caller maps to a [`ConfigError`].
 enum ChordError {
-    /// A quoted atom containing a space (`"g g"`) — a sequence, not yet supported.
+    /// A quoted atom containing a space (`"g g"`), a sequence.
     Sequence,
     /// A `ctrl-` chord whose key is an uppercase ASCII letter (`ctrl-U`).
     CtrlUppercase,
@@ -238,10 +193,8 @@ enum ChordError {
     Unknown,
 }
 
-/// Parse one binding atom into a [`KeyChord`]. Splits an optional `ctrl-` prefix,
-/// maps a named-key word or a single ASCII-printable char, and rejects a
-/// space-containing atom (a sequence), an uppercase-lettered `ctrl-` chord, or any
-/// other token.
+/// Parse one binding atom into a [`KeyChord`]: an optional `ctrl-` prefix, then a named
+/// key or one ASCII-printable char.
 fn parse_chord(atom: &str) -> Result<KeyChord, ChordError> {
     if atom.chars().any(char::is_whitespace) {
         return Err(ChordError::Sequence);
@@ -251,11 +204,9 @@ fn parse_chord(atom: &str) -> Result<KeyChord, ChordError> {
         None => (false, atom),
     };
     let key = parse_key_token(rest)?;
-    // `ctrl-U` reads as Ctrl+Shift+u, which no terminal encodes distinctly from Ctrl+u
-    // (both are the single byte `0x15`) — so the chord is a value no keystroke can ever
-    // construct, refused rather than quietly lowered onto a chord the author did not
-    // ask for. Guarded *after* the token maps, so `ctrl-nope` still reports as unknown;
-    // and only on letters, since `ctrl-?` / `ctrl-1` / `ctrl-,` carry no case at all.
+    // `ctrl-U` is Ctrl+Shift+u, which no terminal tells from Ctrl+u, so no keystroke
+    // can match it. Checked after the token maps, so `ctrl-nope` still reports
+    // unknown, and only for letters, which alone carry case.
     if ctrl && matches!(key, KeyToken::Char(c) if c.is_ascii_uppercase()) {
         return Err(ChordError::CtrlUppercase);
     }
@@ -275,14 +226,9 @@ fn parse_key_token(s: &str) -> Result<KeyToken, ChordError> {
     }
 }
 
-/// The stock-default keymap, verbatim from the card's deliverable table. The single
-/// source of truth for three things: the seeded [`Keymap::default`], the legal
-/// action allowlist (a `(scope, action)` not here is [`ConfigError::KeyUnknownAction`]),
-/// and the scope/sub-scope shape. Each row is `(scope, action, binding)`, the binding
-/// a whitespace-separated run of alternative atoms (`q ctrl-c` = either fires).
-///
-/// Parsing this table cannot fail (a debug assert in [`Keymap::default`] guards it),
-/// so `Default` is infallible.
+/// The stock keymap, `(scope, action, binding)` rows whose binding is alternative atoms
+/// (`q ctrl-c` means either). The single source of the default, the legal actions and the
+/// scope shape; it always parses, so `Default` is infallible.
 const DEFAULT_KEYS: &[(Scope, &str, &str)] = &[
     // global
     (Scope::Global, "quit", "q ctrl-c"),
@@ -310,8 +256,7 @@ const DEFAULT_KEYS: &[(Scope, &str, &str)] = &[
     (Scope::Overview, "filter_busy", "b"),
     (Scope::Overview, "queue_widen", "+"),
     (Scope::Overview, "queue_narrow", "-"),
-    // queues (the overview's lane rows) — `h`/`l` here shadow the `overview` group
-    // fold, which is live at the same instant but consulted second.
+    // queues: `h`/`l` shadow the overview's group fold.
     (Scope::Queues, "narrow", "h left"),
     (Scope::Queues, "widen", "l right"),
     // output frame
@@ -346,16 +291,11 @@ const DEFAULT_KEYS: &[(Scope, &str, &str)] = &[
     (Scope::Confirm, "cancel", "n esc"),
 ];
 
-/// The process-wide TUI keymap: which chords fire which action, per [`Scope`].
-///
-/// Keyed by `(scope, action)` where `action` is a **`&'static str` drawn from the
-/// [`DEFAULT_KEYS`] table** — action identity is always a table string, never an
-/// arbitrary user string (a `keys` block resolves its names to the table). Built by
-/// [`lower_keymap`] and exposed on the loaded [`Config`](crate::Config).
+/// The process-wide TUI keymap: which chords fire which action, per [`Scope`]. An action
+/// is always a [`DEFAULT_KEYS`] string, never a user's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keymap {
-    /// The bindings, keyed by scope + static action name, in a deterministic map so
-    /// two keymaps compare equal iff they bind identically.
+    /// The bindings, in a deterministic map so two keymaps compare equal iff they bind alike.
     bindings: BTreeMap<(Scope, &'static str), Vec<KeyChord>>,
 }
 
@@ -367,7 +307,6 @@ impl Default for Keymap {
                 .split_whitespace()
                 .map(|atom| {
                     parse_chord(atom).unwrap_or_else(|_| {
-                        // The table is authored to parse; a bad row is a build-time bug.
                         panic!("DEFAULT_KEYS binding `{binding}` has an unparseable atom `{atom}`")
                     })
                 })
@@ -383,8 +322,7 @@ impl Default for Keymap {
 }
 
 impl Keymap {
-    /// The chords bound to `action` in `scope`, or an empty slice when unbound. The
-    /// read accessor slice 2/3 (dispatch/display) and tests consult.
+    /// The chords bound to `action` in `scope`, or an empty slice.
     pub fn chords(&self, scope: Scope, action: &str) -> &[KeyChord] {
         self.bindings
             .iter()
@@ -393,10 +331,8 @@ impl Keymap {
             .unwrap_or(&[])
     }
 
-    /// The action `chord` fires in `scope`, or `None` when the chord is unbound there.
-    /// The dispatch half of slice 2 — the reverse of [`chords`], keyed by the pressed
-    /// chord. Same O(n) linear scan; a merged keymap holds no collision, so at most one
-    /// action in a scope owns a given chord.
+    /// The action `chord` fires in `scope`, or `None`; a merged keymap holds no collision, so
+    /// at most one action owns it.
     pub fn action_for(&self, scope: Scope, chord: KeyChord) -> Option<&'static str> {
         self.bindings
             .iter()
@@ -405,8 +341,7 @@ impl Keymap {
     }
 }
 
-/// The atoms a binding entry carries (a scalar is one atom, a list many, a bare
-/// key none), mirroring [`SettingsTree::list`]'s scalar/list flattening.
+/// The atoms a binding entry carries: a scalar is one atom, a list many, a bare key none.
 fn entry_atoms(value: Option<&SettingsValue>) -> Vec<String> {
     match value {
         Some(SettingsValue::Scalar(s)) => vec![s.clone()],
@@ -456,12 +391,9 @@ struct Update {
     line: usize,
 }
 
-/// Lower the top-level `keys { … }` block, written in `file`, onto the default keymap
-/// (ADR keybindings slice 1). Seeds [`Keymap::default`], walks the block into updates,
-/// checks the within-block collisions (a hard error), then merges each update with
-/// steal detection (a warning). Faults push [`Finding`]s located at `file`; steals push
-/// [`ConfigWarning::KeySteal`]. The returned keymap is meaningful only on the clean
-/// path — the load drops it when any error was raised, like every other lowered field.
+/// Lower the `keys { … }` block, written in `file`, onto the default keymap: reject
+/// within-block collisions, then merge each update, warning on a steal. The keymap is
+/// meaningful only when no error was raised.
 pub(crate) fn lower_keymap(
     keys: Option<&SettingsTree>,
     file: &Path,
@@ -503,9 +435,8 @@ fn walk_block(tree: &SettingsTree, file: &Path, errors: &mut Vec<Finding>) -> Ve
     updates
 }
 
-/// Walk one scope's body: an entry keyed by a known sub-scope name **with a block**
-/// recurses (decision #4); otherwise it is an action line — resolved against the
-/// legal-action table for the scope, then each value atom parsed via [`parse_chord`].
+/// Walk one scope's body: a known sub-scope name with a block recurses; anything else is
+/// an action line.
 fn walk_scope(
     scope: Scope,
     block: &SettingsTree,
@@ -583,10 +514,8 @@ fn walk_scope(
     }
 }
 
-/// Reject a within-block collision: a chord bound to two **different** actions in
-/// one dispatch context, inside one block (decision #1). Each colliding chord is
-/// reported once (an `output` frame chord spans both sub-panes, so a naive per-context
-/// emit would double-report the same author mistake).
+/// Reject a chord bound to two different actions in one context within one block,
+/// reported once even when an `output` frame chord spans both panes.
 fn check_within_block(updates: &[Update], file: &Path, errors: &mut Vec<Finding>) {
     let mut per_ctx: HashMap<Ctx, HashMap<KeyChord, &'static str>> = HashMap::new();
     let mut reported: HashSet<KeyChord> = HashSet::new();
@@ -620,17 +549,15 @@ fn check_within_block(updates: &[Update], file: &Path, errors: &mut Vec<Finding>
     }
 }
 
-/// The working state of the merge: the accumulating keymap plus a per-context
-/// `chord → owning (scope, action)` view kept in lockstep, so a steal is detected as
-/// each chord is assigned.
+/// The merge's working state: the keymap plus a per-context `chord → owner` view kept in
+/// lockstep, so a steal is seen as each chord is assigned.
 struct Merger {
     keymap: Keymap,
     ctx: HashMap<Ctx, HashMap<KeyChord, (Scope, &'static str)>>,
 }
 
 impl Merger {
-    /// Seed the merger from the stock default: the default keymap plus its context
-    /// view (which, by construction, holds no collision).
+    /// Seed the merger from the stock default.
     fn seeded() -> Self {
         let keymap = Keymap::default();
         let mut ctx: HashMap<Ctx, HashMap<KeyChord, (Scope, &'static str)>> = HashMap::new();
@@ -644,17 +571,14 @@ impl Merger {
         Merger { keymap, ctx }
     }
 
-    /// Merge one update onto the keymap, last-writer-wins, emitting a
-    /// [`ConfigWarning::KeySteal`] for each chord taken from a **different** action.
-    /// Rebinding the same action steals nothing (its prior chords are dropped from
-    /// the context view first), so the merged table never holds a collision.
+    /// Merge one update, last writer wins, warning for each chord taken from a different
+    /// action. Rebinding the same action steals nothing.
     fn merge(&mut self, update: Update, file: &Path, warnings: &mut Vec<ConfigWarning>) {
         let owner = (update.scope, update.action);
         let ctxs = update.scope.contexts();
         let new_chords = dedup_chords(&update.chords);
 
-        // Drop this action's prior chords from its contexts — a same-action rebind
-        // must not "steal" from itself.
+        // A same-action rebind must not steal from itself.
         if let Some(prior) = self.keymap.bindings.get(&owner).cloned() {
             for &c in ctxs {
                 if let Some(map) = self.ctx.get_mut(&c) {
@@ -683,8 +607,7 @@ impl Merger {
                         if !warnings.contains(&steal) {
                             warnings.push(steal);
                         }
-                        // The loser loses the chord in the map and in every context
-                        // it was live in.
+                        // The loser loses the chord in the map and in every context.
                         if let Some(chords) = self.keymap.bindings.get_mut(&loser) {
                             chords.retain(|k| k != chord);
                         }
@@ -716,8 +639,7 @@ fn dedup_chords(chords: &[KeyChord]) -> Vec<KeyChord> {
         .collect()
 }
 
-/// Push a semantic fault located at `file` (the block's source file), mirroring
-/// `collapse_bind`'s `Finding` shape.
+/// Push a semantic fault located at `file`.
 fn push(errors: &mut Vec<Finding>, file: &Path, error: ConfigError) {
     errors.push(Finding {
         file: file.to_path_buf(),

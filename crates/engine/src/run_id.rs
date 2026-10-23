@@ -1,17 +1,10 @@
-//! The run-id grammar (ADR-0050 §5): the single builder every run-minting seam
-//! calls, so the keyless, manual, and unit-driven run ids can never drift.
-//!
-//! afkd names runs at two distinct families of seams — the keyless `PerRunSubdir`
-//! arm (interval/daily/hourly/watch/monthly and manual `t`) and the per-vendor
-//! kind-bearing trigger leaves (issue/pr/mr/card). Both call [`run_id`] with the
-//! same civil-time [`StampTime`] and an `exists` predicate, so a single source of
-//! truth produces the grammar's every example row. Pure and OS-free: it names no
-//! clock and no filesystem, so every row is a table-driven unit test.
+//! The run-id grammar (ADR-0050): the one builder every run-minting seam calls, so the
+//! keyless, manual and unit-driven run ids cannot drift. Pure over a [`StampTime`] and an
+//! `exists` predicate.
 
 use crate::logclock::StampTime;
 
-/// What kind of run a name describes (ADR-0050 §5), selecting the grammar's optional
-/// suffix after the `<yymmdd>-<hhmmss>[-<ms>]` timestamp.
+/// What kind of run a name describes, selecting the suffix after the timestamp.
 pub enum RunKind<'a> {
     /// A keyless scheduled run (interval/daily/hourly/watch/monthly): no suffix.
     Interval,
@@ -22,8 +15,7 @@ pub enum RunKind<'a> {
         /// The trigger's run-id word (`issue`/`pr`/`mr`/`card`, or a plugin kind's
         /// declared `run_kind`).
         kind: &'a str,
-        /// The opaque provider-supplied id for the subject (an issue/pr/mr number, a
-        /// card short link — the core never parses its shape).
+        /// The provider's opaque id for the subject; the core never parses its shape.
         id: String,
         /// The 1-based retry counter within one claim.
         attempt: u32,
@@ -41,16 +33,11 @@ impl RunKind<'_> {
     }
 }
 
-/// Build a run id for `now` and `kind` (ADR-0050 §5).
-///
-/// The natural name is `<yymmdd>-<hhmmss>` plus the kind's suffix (nothing for an
-/// interval run, `-m` for a manual run, `-<kind>-<id>-<attempt>` for a unit-driven
-/// run). If `exists(natural)` reports a same-second collision, the `-<ms>` component
-/// is inserted immediately after `hhmmss` — before the kind/`-m` suffix — and that
-/// name is returned instead. The conflict rule is uniform across every kind.
+/// Build a run id for `now` and `kind`: `<yymmdd>-<hhmmss>` plus the kind's suffix. On a
+/// same-second collision, `-<ms>` is inserted right after `hhmmss`, before the suffix,
+/// for every kind alike.
 pub fn run_id(now: StampTime, kind: &RunKind<'_>, exists: impl Fn(&str) -> bool) -> String {
-    // Filesystem-safe (ADR-0050 §5): fixed-width, no colons or spaces, unlike the log
-    // stamp.
+    // Filesystem-safe: fixed-width, no colons or spaces, unlike the log stamp.
     let stem = format!(
         "{:02}{:02}{:02}-{:02}{:02}{:02}",
         now.year.rem_euclid(100),

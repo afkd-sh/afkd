@@ -1,9 +1,4 @@
-//! The clock seam: the only source of time in the engine.
-//!
-//! The trait here is a boundary the pure engine calls but never satisfies
-//! itself: the real wall clock lives in the effectful adapter crate, and the
-//! tests fake it. Keeping the definition here (and the implementation there)
-//! makes everything timing-related go through a seam the tests control.
+//! The clock seam: the only source of time in the engine, faked in tests.
 
 use std::time::{Duration, Instant};
 

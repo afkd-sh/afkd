@@ -14,8 +14,8 @@ use crate::narrate;
 use crate::signal::Signal;
 use crate::trace::NodeKind;
 
-/// Whether the service `name` a lifecycle action addresses — as a family base —
-/// includes the service the run is executing under (ADR-0047 decision #8).
+/// Whether the service `name` a lifecycle action addresses, as a family base, includes
+/// the service the run executes under.
 pub(super) fn targets_self(ctx: &RunContext, name: &str) -> bool {
     ctx.service
         .as_deref()
@@ -38,10 +38,9 @@ fn fs_node(verb: &str, path: &str) -> Option<Node> {
 }
 
 impl Interpreter<'_> {
-    /// `fs.make_dir` (§14.2): bare a strict `mkdir`, faulting if a parent is missing or
-    /// `path` already exists (ADR-0033 §6); `create_parents` is `mkdir -p` (creates
-    /// parents, idempotent over an existing dir; an existing **file** at the path still
-    /// faults — `create_dir_all` errors on a non-dir). The fault, or `None`.
+    /// `fs.make_dir` (§14.2): bare, a strict `mkdir` that faults on a missing parent or an
+    /// existing path; `create_parents` is `mkdir -p`, which still faults on an existing file.
+    /// The fault, or `None`.
     pub(super) fn create_dir(
         &self,
         path: &str,
@@ -79,23 +78,18 @@ impl Interpreter<'_> {
         flow.fault()
     }
 
-    /// `fs.remove_file` (§14.2), a fallible operation (ADR-0033 §6): bare it faults when
-    /// the target is absent, is not a file, or removal fails. `force` makes a *missing*
-    /// target a no-op (the `rm -f` reading) — absence only; a removal error on an
-    /// existing target still faults. The fault, or `None`.
+    /// `fs.remove_file` (§14.2): faults when the target is absent, not a file, or removal
+    /// fails; `force` makes only a missing target a no-op. The fault, or `None`.
     pub(super) fn delete_file(&self, path: &str, force: bool, ctx: &RunContext) -> Option<String> {
         let (flow, _) = self.traced(fs_node("delete_file", path), ctx, |ctx| {
             let resolved = ctx.resolve_path(path);
             self.narrate(ctx, "RUN", &format!("delete_file {path}"));
             let start = self.clock.now();
-            // A directory is never a deletable file.
             if self.fs.is_dir(&resolved) {
                 self.narrate(ctx, "ERR", &format!("delete_file {path} (not a file)"));
                 return Flow::of(Signal::Fault(format!("not a file: {path}")));
             }
-            // Always attempt the delete (so the attempt is recorded), then read
-            // the outcome: Ok ⇒ removed; NotFound ⇒ absent (a no-op under
-            // `force`, else a fault); any other error ⇒ fault.
+            // Always attempt the delete, so the attempt is recorded, then read the outcome.
             let outcome = self.fs.delete(&resolved);
             let dur = self.clock.now().saturating_duration_since(start);
             match outcome {
@@ -128,9 +122,8 @@ impl Interpreter<'_> {
         flow.fault()
     }
 
-    /// `fs.remove_dir` (§14.2): bare a strict `rmdir` (ADR-0033 §6), faulting on absent,
-    /// non-empty, not-a-dir, or a removal error. `recurse` removes a non-empty tree;
-    /// `force` makes a missing target a no-op (absence only). The fault, or `None`.
+    /// `fs.remove_dir` (§14.2): a strict `rmdir`; `recurse` removes a non-empty tree and
+    /// `force` makes only a missing target a no-op. The fault, or `None`.
     pub(super) fn delete_dir(
         &self,
         path: &str,
@@ -182,15 +175,9 @@ impl Interpreter<'_> {
         flow.fault()
     }
 
-    /// `time.sleep(dur)` (§14.8): a bounded, shutdown-interruptible delay (ADR-0009 §7).
-    /// It rides the `Clock`/`StopToken` interruptible-wait seam — the SAME wait the
-    /// interval trigger uses — never `std::thread::sleep`: a stop wakes the waiter
-    /// instantly, so a sleep never blocks graceful drain. `FakeClock` drives it in tests,
-    /// so a sleep test does not actually sleep.
-    ///
-    /// Either outcome proceeds: a completed wait obviously does, and a stop-interrupted
-    /// wait does too — shutdown is not a run failure, so the sleep simply stops early and
-    /// lets the code wind down (the forced-kill path handles "too slow").
+    /// `time.sleep(dur)` (§14.8) on the interruptible `Clock` wait, never
+    /// `std::thread::sleep`, so a stop wakes it at once. A stopped sleep still proceeds:
+    /// shutdown is not a run failure.
     pub(super) fn sleep_for(&self, dur: Duration, ctx: &RunContext) {
         let label = format!("sleep {}", narrate::format_duration(dur));
         let node = Some((NodeKind::Sleep, label.clone(), String::new()));
@@ -208,25 +195,15 @@ impl Interpreter<'_> {
         });
     }
 
-    /// `daemon.quit()` (§14.3): raise daemon-wide quit intent and return immediately
-    /// (ADR-0049 §4). It must NOT drain-and-exit inline: its own service is a member of
-    /// the drain set, so blocking on the drain would wait for itself — a self-deadlock.
-    /// It only breadcrumbs; the drive loop folds the observer event onto the same
-    /// interrupt/StopToken path `q` uses. The daemon drains and exits 0; the process
-    /// manager (`Restart=always`) relaunches it into the freshly-installed binary.
+    /// `daemon.quit()` (§14.3): raise daemon-wide quit intent and return. Draining inline
+    /// would deadlock, since this service is itself in the drain set.
     pub(super) fn quit(&self, ctx: &RunContext) {
         ctx.report.quit_requested();
     }
 
-    /// `daemon.reload()` (§14.3): raise reload intent onto the existing coalescing
-    /// channel (the one SIGHUP / the wire `reload` feed) and return immediately. It must
-    /// NOT reconcile inline: code reloading the config that defines its own running
-    /// service would swap the world mid-run — a reentrancy hazard. It only breadcrumbs;
-    /// the main loop applies the reload between runs (ADR-0028), so the in-flight run
-    /// finishes against its original config and the new one lands on the next run.
-    /// A quitting daemon queues nothing and says why (ADR-0026's 2026-10-07
-    /// amendment): the restart reads the config anyway, and the code that asked is the
-    /// caller who must see it. The fault, or `None`.
+    /// `daemon.reload()` (§14.3): queue a reload and return. Reconciling inline would swap
+    /// the config under the running service; the main loop applies it between runs. A
+    /// quitting daemon queues nothing and says why. The fault, or `None`.
     pub(super) fn reload(&self, ctx: &RunContext) -> Option<String> {
         match ctx.report.reload_requested() {
             Ok(()) => None,
@@ -237,17 +214,9 @@ impl Interpreter<'_> {
         }
     }
 
-    /// `daemon.set_capacity` (§14.4, ADR-0052 §11): ask the front-end to retune the lane
-    /// `queue` to `capacity`, which it does **inline** — unlike quit and reload, this
-    /// one applies and returns. Neither of their hazards is present: setting a capacity
-    /// takes the slot's own state lock for a `usize` write and a `notify_all`, and this
-    /// code holds a queue *guard*, not that lock, so a service on `build` narrowing
-    /// `build` cannot deadlock against itself, and the guard it holds is untouched by the
-    /// narrowing (a narrowed lane runs its in-flight runs to their own end and simply
-    /// stops granting).
-    ///
-    /// Its node shares the lifecycle kind, as an afkd control verb, and shows the lane it
-    /// moved plus the capacity it asked for, which is the whole of what it did.
+    /// `daemon.set_capacity` (§14.4): retune the lane `queue` to `capacity` inline, unlike
+    /// quit and reload. It only takes the slot's state lock while this code holds a guard,
+    /// so narrowing its own lane cannot deadlock, and the held guard is untouched.
     pub(super) fn set_queue_capacity(&self, queue: &str, capacity: usize, ctx: &RunContext) {
         let node = Some((
             NodeKind::Lifecycle,
@@ -255,8 +224,7 @@ impl Interpreter<'_> {
             format!("capacity {capacity}"),
         ));
         self.traced(node, ctx, |ctx| {
-            // One `OK` line, not a `RUN`/`OK` pair: there is no duration to bracket —
-            // there is no wait and nothing to time out.
+            // One `OK` line: there is no wait to bracket.
             self.narrate(
                 ctx,
                 "OK",
@@ -267,9 +235,8 @@ impl Interpreter<'_> {
         });
     }
 
-    /// Sends the lifecycle `action` on the service `name` — every live copy of it — and
-    /// waits for it per `wait`, bounded by `timeout` (ADR-0052 §4/§5a):
-    /// `None` when it was queued without waiting, else how the wait ended.
+    /// Sends the lifecycle `action` on the service `name`, every live copy of it, and waits
+    /// per `wait`, bounded by `timeout`: `None` when it was queued without waiting.
     pub(super) fn lifecycle(
         &self,
         action: LifecycleAction,
@@ -278,38 +245,23 @@ impl Interpreter<'_> {
         timeout: Option<Duration>,
         ctx: &RunContext,
     ) -> Option<LifecycleOutcome> {
-        // ADR-0052 §5/§5a: enqueue the verb's `ServiceControl` onto the channel
-        // the supervisor's select loop drains. `wait false` returns at once;
-        // `wait true` blocks on the completion handle the supervisor resolves from
-        // the beats it already runs.
-        //
-        // The supervisor is free to dispatch a queued `Stop`/`Restart` of a family the
-        // run belongs to *while* this run is still in flight — the select loop and the
-        // service thread are concurrent. It is safe anyway because `dispatch_control`
-        // only flips the service's `StopToken` and off-loads the join to a joiner
-        // thread, and that token is read at the trigger's drive-loop boundary, so the
-        // in-flight run always finishes through `cleanup`. Nothing re-enters this code.
+        // The supervisor may dispatch a queued `Stop` of this run's own family while it is
+        // still in flight; that only flips the token the drive loop reads at its boundary,
+        // so the run still finishes through `cleanup`.
         let keyword = action.keyword();
-        // The default turns on the **target**, not the verb (§4): another service
-        // waits, and an action naming its own service does not.
-        //
-        // The test is the **family**, not the name (ADR-0047 decision #8): running
-        // as `bosse.2`, a stop of `bosse` fans out over a family that contains
-        // `bosse.2`, so a default `wait true` would park this thread on its own
-        // join, which could only ever report `Interrupted`.
+        // The default turns on the target: another service waits, one's own does not. It
+        // tests the family, since `bosse.2` stopping `bosse` and waiting would park on its
+        // own join.
         let targets_self = targets_self(ctx, &name);
         let command = control_of(action, name.clone());
         if !wait.unwrap_or(!targets_self) {
-            // One `OK` line, not a `RUN`/`OK` pair: the action has no duration to
-            // bracket — it hands the command off and returns.
+            // One `OK` line: the action hands the command off and returns.
             self.narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
             ctx.control.send_family(command);
             return None;
         }
-        // A waiting action narrates once, when it resolves — there is nothing to
-        // report until then. A detached handle has no supervisor to answer, so the
-        // command is `Undelivered` and the action proceeds (`ControlHandle`'s
-        // "inert, never fatal" contract).
+        // A waiting action narrates once, when it resolves. A detached handle makes it
+        // `Undelivered`, and the action proceeds.
         let outcome = match ctx.control.send_family_awaiting(command, &ctx.stop) {
             Some(waiter) => waiter.wait(self.clock, &ctx.stop, timeout),
             None => LifecycleOutcome::Undelivered,
@@ -320,11 +272,8 @@ impl Interpreter<'_> {
             LifecycleOutcome::Superseded => "superseded",
             LifecycleOutcome::Interrupted => "stopping",
             LifecycleOutcome::Undelivered => "not delivered",
-            // The one outcome that fails the action. Every other outcome proceeds:
-            // shutdown is not a run failure, a control reaching no supervisor is
-            // inert, and a supersede is another actor's decision.
+            // The one outcome that fails the action, with `Refused` below.
             LifecycleOutcome::TimedOut => {
-                // Only a bounded wait can time out, so `timeout` is `Some` here.
                 let bound = timeout.map_or_else(String::new, narrate::format_duration);
                 self.narrate(
                     ctx,
@@ -333,7 +282,6 @@ impl Interpreter<'_> {
                 );
                 return Some(outcome);
             }
-            // The other outcome that fails the action: a quitting daemon refused it.
             LifecycleOutcome::Refused => {
                 self.narrate(
                     ctx,

@@ -1,67 +1,13 @@
-//! afkd **bwrap** confinement backend (ADR-0011 §6, mechanism layer).
+//! afkd's bubblewrap confinement backend: the real [`afkd_sandbox::Confiner`] for Linux,
+//! and the only place the tool name `bwrap` appears. It translates an already composed and
+//! validated [`ResolvedPolicy`] into a `bwrap` argv prefix the spawn chokepoint prepends;
+//! the meet, the structural dirs and key validation all happened in `afkd-sandbox`.
 //!
-//! The real [`afkd_sandbox::Confiner`] for Linux, backed by
-//! [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`). It is the
-//! **first and only** place the tool name `bwrap` appears: the core (`config`,
-//! `engine`) carries an opaque `afkd_engine::sandbox::SandboxStack`; the
-//! vendor-blind `afkd-sandbox` algebra validates + composes it into a
-//! [`ResolvedPolicy`]; this crate is the mechanism backend that turns that
-//! **already-composed, already-validated** policy into a concrete isolation
-//! launcher (ADR-0011 §6/§7).
-//!
-//! ## Mechanism: ResolvedPolicy → launch plan (one narrow host probe)
-//!
-//! [`BwrapConfiner::confine`] contains **no composition logic and no lattice**
-//! (ADR-0011 §6): the meet, the structural-dir forcing (§4.3), and all intent-key
-//! validation already happened in `afkd-sandbox::compose`. This crate only
-//! **translates** the canonical [`ResolvedPolicy`] into a `bwrap` **argv prefix**
-//! (the [`LaunchPlan::launcher`]) — mostly plain string assembly:
-//!
-//! - [`ResolvedPolicy::network`] → `--unshare-net` for [`NetworkMode::None`] /
-//!   [`NetworkMode::Loopback`]; nothing for [`NetworkMode::Host`].
-//! - [`ResolvedPolicy::fs`] entries → `--ro-bind P P` ([`FsMode::ReadOnly`]) /
-//!   `--bind P P` ([`FsMode::ReadWrite`]) / `--dev-bind P P` ([`FsMode::ReadWrite`]
-//!   at or under `/dev`, so a granted node still opens as a device — see
-//!   `bind_flag`). The structural dirs are **already in `fs`** (forced read-write
-//!   by compose, §4.3), so this crate takes **no `SpawnDirs`** and reads **no
-//!   `SettingsTree`**.
-//!
-//! ## The one host probe: usrmerge symlink reconstruction
-//!
-//! It is **not** quite pure: it makes ONE narrow, read-only host probe. On a
-//! merged-/usr host (essentially all current Linux: `/bin /lib /lib64 /sbin` are
-//! symlinks into `/usr`), binding `/usr` does **not** recreate those top-level
-//! links, so a `read_only "/usr"` policy leaves the child with no `/bin/sh` and no
-//! dynamic loader (`/lib64/ld-linux-*.so`) — every dynamically-linked exec aborts
-//! with "No such file or directory" (the shipped default policy would be unusable
-//! out of the box). So after the binds the backend reads the host's **own**
-//! top-level symlinks (a depth-1 `read_dir("/")` + `read_link`) and re-emits them
-//! over the bound paths with `bwrap --symlink`. This is **legitimate at the backend
-//! layer**: this crate is the one place allowed to know host layout (ADR-0015
-//! §5/§6); the vendor-blind algebra above stays pure. The probe is confined to a
-//! thin, **fail-tolerant** shell (`usrmerge_links`) around a **pure** predicate
-//! (`usrmerge_symlink`, table-tested with no I/O): any probe error is skipped and
-//! never fails the spawn nor alters a policy bind, and `--symlink` mounts nothing —
-//! a recreated link resolves only into a tree an explicit bind already exposed, at
-//! that bind's mode, so it **cannot widen** access (ADR-0011 §5, fail-closed).
-//!
-//! It does **not** spawn `bwrap`; the single spawn chokepoint
-//! ([`afkd_system::ChildProcessGroups`]) prepends the prefix and execs. So this
-//! backend produces **data** and needs **no** `afkd-system` edge: it depends
-//! only on `afkd-sandbox` (the [`Confiner`] port + [`ResolvedPolicy`] +
-//! [`NetworkMode`]/[`FsMode`] + the re-exported [`LaunchPlan`]/[`ConfinementError`]).
-//! The crate DAG is `engine ◀ afkd-sandbox ◀ bwrap` — bwrap names **no**
-//! `config` dependency (it no longer parses a tree).
-//!
-//! Because construction is (mostly) string assembly, the unit tests build a
-//! [`ResolvedPolicy`] directly and assert the produced argv **without executing
-//! `bwrap`** — `bwrap` need not even be installed to build or test this crate. The
-//! one host probe is split into a **pure** predicate (`usrmerge_symlink`) that is
-//! table-tested directly and a thin shell (`usrmerge_links`) wired through the
-//! argv test. The live confinement test (actually exec'ing `bwrap`) lives in
-//! `afkd-app`.
-//!
-//! [`afkd_system::ChildProcessGroups`]: https://docs.rs/afkd-system
+//! It makes one narrow, read-only host probe: on a merged-/usr host binding `/usr` does
+//! not recreate the top-level `/bin`, `/lib`, `/lib64` and `/sbin` links, so a `/usr`-only
+//! policy would leave no `/bin/sh` and no dynamic loader. The backend re-creates the
+//! host's own top-level links with `--symlink`, which mounts nothing and so cannot widen
+//! access; any probe error is skipped. The tests assert the argv without running `bwrap`.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![warn(missing_docs)]
@@ -73,121 +19,42 @@ use std::path::{Path, PathBuf};
 
 use afkd_sandbox::{ConfinementError, Confiner, FsMode, LaunchPlan, NetworkMode, ResolvedPolicy};
 
-/// The `bwrap` program this backend prepends as the isolation launcher. Lives in
-/// this vendor crate alone — the core never spells it (ADR-0011 §6/§8).
+/// The `bwrap` program this backend prepends as the isolation launcher.
 const BWRAP: &str = "bwrap";
 
-/// The bwrap confinement backend (ADR-0011 §6): the real
-/// [`afkd_sandbox::Confiner`] for Linux.
-///
-/// Stateless — it translates each [`ResolvedPolicy`] to its argv on demand, so one
-/// instance is freely shared (`Send + Sync`) across the spawning threads, exactly
-/// as the port requires. The wiring layer (`afkd-app`) installs it as the
-/// chokepoint's confiner on Linux where `bwrap` is available.
+/// The bwrap confinement backend. Stateless, so one instance is shared across the
+/// spawning threads.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BwrapConfiner;
 
 impl Confiner for BwrapConfiner {
-    /// Translate the already-composed `policy` into its `bwrap` argv-prefix
-    /// [`LaunchPlan`] (ADR-0011 §6/§7).
-    ///
-    /// The mapping (each documented at its push site):
+    /// Translate the already composed `policy` into its `bwrap` argv prefix:
     ///
     /// | composed input | `bwrap` argv |
     /// |---|---|
-    /// | always | `bwrap --die-with-parent` |
-    /// | always | `--unshare-pid` |
-    /// | always | `--proc /proc --dev /dev` |
+    /// | always | `bwrap --die-with-parent --unshare-pid --proc /proc --dev /dev` |
     /// | `network None` / `Loopback` | `--unshare-net` |
-    /// | `network Host` | *(nothing — net not unshared)* |
     /// | `fs (P, ReadOnly)` | `--ro-bind P P` |
-    /// | `fs (P, ReadWrite)` | `--bind P P` |
-    /// | `fs (P, ReadWrite)` with `P` at or under `/dev` | `--dev-bind P P` |
-    /// | each host top-level usrmerge symlink over a bound RO root | `--symlink TARGET /<name>` |
-    /// | always (terminator) | `--` |
+    /// | `fs (P, ReadWrite)` | `--bind P P`, or `--dev-bind P P` at or under `/dev` |
+    /// | each host usrmerge symlink over a bound read-only root | `--symlink TARGET /<name>` |
+    /// | always | `--` |
     ///
-    /// The device row is `bind_flag`'s doing and its rationale lives there: a plain
-    /// `--bind` inside the synthesized `/dev` is remounted `nodev`, so a granted
-    /// node arrives as a file nothing can open.
-    ///
-    /// Deny-by-default (ADR-0011 §4.2): nothing is bound that is not an `fs` entry,
-    /// so a path absent from the composed grant is invisible to the child. The
-    /// structural dirs (working dir + granted dirs) are already in `fs`, forced
-    /// read-write by `afkd-sandbox::compose` (§4.3) — this backend binds whatever
-    /// `fs` says, never re-deriving them. After the binds it re-creates the host's
-    /// own top-level usrmerge symlinks over the bound paths (the single host probe;
-    /// see `usrmerge_links`/`usrmerge_symlink` and the crate docs) so a
-    /// `/usr`-only policy can exec on a merged-/usr host. The trailing `--` ends
-    /// `bwrap`'s own options so the chokepoint's appended `program ++ args` is never
-    /// mis-parsed.
-    ///
-    /// ## Why the pid namespace is always unshared (ADR-0011 §4.4 amendment)
-    ///
-    /// `--unshare-pid` is **mechanism, not policy**: no DSL key, no axis, no
-    /// `ResolvedPolicy` field, no opt-out — exactly like `--die-with-parent` and the
-    /// mandatory `/proc`+`/dev`. It buys two things `--die-with-parent` alone cannot:
-    ///
-    /// - **The whole tree dies with the step.** `--die-with-parent` is a single
-    ///   `prctl(PR_SET_PDEATHSIG, SIGKILL)` on the process `bwrap` is about to exec,
-    ///   and PDEATHSIG is **not** inherited across a fork — so on its own it reaches
-    ///   bwrap's own child and nothing below it, and a backgrounded/`setsid`'d
-    ///   grandchild simply reparents to the nearest subreaper and outlives the run.
-    ///   With the pid namespace, bwrap forks inside it: the parent becomes **pid 1**
-    ///   (it takes the PDEATHSIG against the outer monitor) and the command runs as
-    ///   pid 2. When the command exits the monitor exits, pid 1 is SIGKILLed, and the
-    ///   kernel then kills **every** remaining process in the namespace.
-    /// - **A genuinely private `/proc`.** bubblewrap's `--proc` mount branches on the
-    ///   pid namespace: while it is shared it **bind-mounts the host's procfs**, so a
-    ///   confined step could enumerate, inspect and (as the same uid) signal every
-    ///   process on the box. It is the unshared pid namespace that makes the mount a
-    ///   fresh, private `proc` listing only the sandbox's own processes.
-    ///
-    /// The cost is that pids inside a sandbox are **namespace-local** and every spawn
-    /// gets its own namespace, so a pid recorded in one step means nothing in another.
-    ///
-    /// ## Why `/proc` and `/dev` are always provided (ADR-0011 §4.2)
-    ///
-    /// `--proc /proc` mounts a `proc` and `--dev /dev` a minimal `devtmpfs` (just
-    /// `/dev/null`, `/dev/zero`, `/dev/random`, the tty, …) inside the sandbox.
-    /// Neither is policy-declared: `--dev` is synthesized by `bwrap` unconditionally,
-    /// and `--proc` is a fresh, private instance **because** the sandbox unshares the
-    /// pid namespace (see above — without that it would be the host's procfs), so
-    /// neither weakens deny-by-default: the child sees its *own* `/proc`, not the
-    /// host's processes. They are nonetheless mandatory for a **usable** sandbox:
-    /// without `/dev/null` even stdio redirection (`> /dev/null`, and the chokepoint's
-    /// own `Stdio::null()` on stdin) fails with "No such file or directory", and most
-    /// runtimes/tools read `/proc`. The live confinement test proved a process that
-    /// redirects to `/dev/null` cannot run without `--dev /dev`; these two lines are
-    /// the minimal fix, kept narrow on purpose.
+    /// Deny by default: nothing is bound that is not an `fs` entry.
     ///
     /// # Errors
     ///
-    /// Infallible for v1 (a composed policy always translates to a `bwrap` argv).
-    /// The fallible signature is the §5 contract: a future bwrap limitation it
-    /// cannot honor returns [`ConfinementError`] and the chokepoint fails the spawn
-    /// **closed**, never a silent under-confinement. The plan carries no env
-    /// additions: the argv prefix is the whole mechanism.
+    /// Infallible today; the fallible signature is the fail-closed contract, so a future
+    /// limitation returns [`ConfinementError`] rather than under-confining.
     fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
-        // The always-present prefix, in documented order:
-        // - `--die-with-parent` is one `prctl(PR_SET_PDEATHSIG, SIGKILL)` on the process
-        //   bwrap execs. PDEATHSIG is NOT inherited across a fork, so on its own it ties
-        //   only bwrap's own child to us — anything that child backgrounds, daemonizes or
-        //   `setsid`s survives us.
-        // - `--unshare-pid` is what makes the WHOLE tree die with the step: bwrap forks
-        //   into the new namespace, the parent becomes pid 1 (carrying the PDEATHSIG
-        //   above) and the command runs as pid 2; when the command exits the monitor
-        //   exits, pid 1 is killed, and the kernel tears down every process left in the
-        //   namespace. It is also what makes the `--proc` mount below *private*:
-        //   bubblewrap bind-mounts the HOST's procfs while the pid namespace is shared.
-        //   Mechanism, not policy — no DSL key, no axis, no opt-out (ADR-0011 §4.4
-        //   amendment). The cost is that pids inside a sandbox are namespace-local.
-        // - `--proc /proc` + `--dev /dev` give the child a **private, minimal** `/proc`
-        //   and `/dev` (ADR-0011 §4.2): `/dev` synthesized by bwrap and `/proc` private by
-        //   virtue of the pid namespace, NOT host bind-mounts, so deny-by-default holds
-        //   (the child sees its own proc/dev, not the host's). Mandatory for a *usable*
-        //   sandbox: without `/dev/null`, stdio redirection — including the chokepoint's
-        //   own null stdin — fails, and most tooling reads `/proc`. Proven necessary by
-        //   the live test; kept to these two mounts only.
+        // - `--die-with-parent` is a PDEATHSIG on bwrap's own child only; it is not inherited
+        //   across a fork, so a backgrounded or `setsid` grandchild would outlive us.
+        // - `--unshare-pid` makes the whole tree die with the step: bwrap's parent becomes
+        //   pid 1, and when it is killed the kernel tears down every process in the
+        //   namespace. It also makes `--proc` a private mount; with a shared pid namespace
+        //   bubblewrap bind-mounts the host's procfs, exposing every process on the box.
+        //   Mechanism, not policy, with no opt-out; pids become namespace-local.
+        // - `--proc /proc` and `--dev /dev` are private and minimal, so deny-by-default holds,
+        //   and mandatory: without `/dev/null` even the chokepoint's null stdin fails.
         let mut argv: Vec<String> = vec![
             BWRAP.to_string(),
             "--die-with-parent".to_string(),
@@ -198,19 +65,12 @@ impl Confiner for BwrapConfiner {
             "/dev".to_string(),
         ];
 
-        // Network (ADR-0011 §4.1): `None`/`Loopback` unshare the net namespace;
-        // `Host` deliberately does not, leaving full host network. `Loopback`'s relay
-        // plumbing is deferred (ADR-0008 §12), so for v1 it is namespace isolation —
-        // the same flag as `None`.
+        // `Loopback`'s relay is deferred, so for now it is the same isolation as `None`.
         if matches!(policy.network, NetworkMode::None | NetworkMode::Loopback) {
             argv.push("--unshare-net".to_string());
         }
 
-        // Filesystem, deny-by-default (ADR-0011 §4.2). The composed `fs` is the whole
-        // grant (sorted, one entry per visible path), already including the structural
-        // dirs forced read-write (§4.3): read-only entries are visible but not
-        // writable; read-write entries are writable. The flag is `bind_flag`'s call —
-        // the one place a read-write grant under `/dev` becomes a *device* bind.
+        // The composed `fs` is the whole grant, structural dirs included.
         for (path, mode) in &policy.fs {
             let p = path.to_string_lossy().into_owned();
             argv.push(bind_flag(path, *mode).to_string());
@@ -218,17 +78,8 @@ impl Confiner for BwrapConfiner {
             argv.push(p);
         }
 
-        // usrmerge reconstruction (host probe — see crate docs). AFTER the binds: on a
-        // merged-/usr host `/bin /lib /lib64 /sbin` are symlinks into `/usr`, but
-        // binding `/usr` does NOT recreate them, so a `/usr`-only policy leaves the
-        // child with no `/bin/sh` and no dynamic loader (`/lib64/ld-linux-*.so`) — every
-        // dynamically-linked exec fails with "No such file or directory". We re-add the
-        // host's own top-level symlinks with `--symlink`, layered over the already-bound
-        // paths (bwrap applies argv in order; the target must be bound first). This binds
-        // nothing — a recreated link only resolves to what an existing bind already
-        // exposed, at that bind's mode — so it cannot widen access. Emitted before the
-        // terminator. Fully additive and fail-tolerant: any probe error is skipped and
-        // never blocks the spawn or alters a policy bind (ADR-0011 §5, fail-closed).
+        // After the binds, since bwrap applies argv in order and a link's target must be
+        // bound first. Additive and fail-tolerant.
         let fs_map: BTreeMap<PathBuf, FsMode> = policy.fs.iter().cloned().collect();
         for (target, link) in usrmerge_links(&fs_map) {
             argv.push("--symlink".to_string());
@@ -236,8 +87,7 @@ impl Confiner for BwrapConfiner {
             argv.push(link.to_string_lossy().into_owned());
         }
 
-        // End bwrap's options: everything after `--` is the program to run, which the
-        // chokepoint appends (`program ++ args`).
+        // Everything after `--` is the program the chokepoint appends.
         argv.push("--".to_string());
         Ok(LaunchPlan {
             launcher: argv,
@@ -246,36 +96,24 @@ impl Confiner for BwrapConfiner {
     }
 }
 
-/// Probe the host's top-level (`/`, depth 1) directory and collect the
-/// `(target, link)` pairs to recreate as `bwrap --symlink TARGET LINK`, so a policy
-/// that binds a read-only system root (e.g. `/usr`) is usable on a merged-/usr host.
-///
-/// This is the **thin, failure-tolerant host shell** around the pure
-/// [`usrmerge_symlink`] predicate (which holds all the policy logic and does no
-/// I/O). It reads `/` once, and for each entry that is a symlink, reads its target
-/// and asks the predicate whether to emit it against `fs`. Every filesystem call is
-/// **fail-tolerant**: an unreadable entry, a `symlink_metadata`/`read_link` error,
-/// or an unreadable `/` is **skipped** — never propagated. This is purely additive
-/// convenience (ADR-0011 §5, fail-closed): failing to add a convenience link must
-/// never fail the spawn nor drop/alter a policy bind. It also **never widens** a
-/// grant: `--symlink` creates no mount, only a name resolving into an
-/// already-bound tree at that bind's existing mode.
+/// Probe the host's top level once and collect the `(target, link)` pairs to recreate
+/// with `bwrap --symlink`: the thin, fail-tolerant shell around [`usrmerge_symlink`].
+/// Every error is skipped, since a missing convenience link must never fail a spawn or
+/// alter a bind.
 fn usrmerge_links(fs: &BTreeMap<PathBuf, FsMode>) -> Vec<(PathBuf, PathBuf)> {
     let mut out = Vec::new();
     let Ok(read_dir) = std::fs::read_dir("/") else {
-        // Cannot probe `/` ⇒ emit nothing (fail-tolerant; binds are unaffected).
         return out;
     };
     for entry in read_dir.flatten() {
         let name = entry.file_name();
         let host_path = Path::new("/").join(&name);
-        // Only top-level symlinks are candidates; `symlink_metadata` does NOT follow.
         let is_symlink =
             std::fs::symlink_metadata(&host_path).is_ok_and(|m| m.file_type().is_symlink());
         if !is_symlink {
             continue;
         }
-        // Read the link target VERBATIM (preserving relative form, e.g. `usr/bin`).
+        // The target verbatim, keeping a relative form such as `usr/bin`.
         let Ok(target) = std::fs::read_link(&host_path) else {
             continue;
         };
@@ -286,38 +124,17 @@ fn usrmerge_links(fs: &BTreeMap<PathBuf, FsMode>) -> Vec<(PathBuf, PathBuf)> {
     out
 }
 
-/// The **pure**, I/O-free predicate: given a host top-level entry `name`, its
-/// readlink `target` (verbatim, possibly relative), and the composed policy `fs`,
-/// decide whether to recreate `/<name>` as a `bwrap --symlink`. Returns
-/// `Some((target_verbatim, /<name>))` to emit, or `None` to skip.
+/// The pure predicate: whether to recreate host top-level link `/<name>` → `target` as a
+/// `bwrap --symlink`, given the composed `fs`. A link mounts nothing, so these conditions
+/// are about never creating a dangling or misleading link. Recreate it only when:
 ///
-/// `bwrap --symlink TARGET LINK` creates a *symlink only* — it mounts nothing — so a
-/// recreated link can resolve **only** into a tree some explicit bind already
-/// exposed, at that bind's mode. It therefore cannot widen access; the conditions
-/// below are about not creating a *dangling* or *misleading* link, and staying
-/// conservative when the destination region is writable or volatile.
+/// 1. no `fs` key is `/<name>` or under it, so no explicit bind is shadowed or orphaned;
+/// 2. the target, made absolute and lexically normalized so `..` cannot fool
+///    `starts_with`, falls within a read-only grant; and
+/// 3. that grant is the target's most specific one with no read-write ancestor, and the
+///    target is not under `/proc`, `/dev`, `/sys`, `/run` or `/tmp`.
 ///
-/// Recreate `/<name>` iff **all** hold:
-/// 1. (the caller already established `/<name>` IS a host symlink);
-/// 2. `/<name>` is **not** already a key in `fs`, **and** no `fs` key is a strict
-///    descendant of `/<name>` — never shadow an explicit bind, nor orphan a bind
-///    mounted *under* the name we would recreate;
-/// 3. the target, resolved to an absolute path (relative targets are joined onto
-///    `/`) and then **lexically normalized** — `.` components dropped, `..`
-///    components folded by popping the preceding segment, a `..` that would escape
-///    above root rejected (⇒ skip) — is within (`==` or under) some `(P, ReadOnly)`
-///    entry of `fs`. We do **not** canonicalize against the disk or follow further;
-///    the normalization is purely lexical so the predicate's containment/volatile
-///    reasoning matches the kernel's, and so `..`/`.` cannot fool `starts_with`; **and**
-/// 4. that destination is **safe**: its **most-specific** covering grant is itself
-///    `ReadOnly` (so the region is not a writable store, and not a read-only
-///    carve-out island nested under a read-write parent), and the resolved target is
-///    not under a volatile/private mount (`/proc`, `/dev`, `/sys`, `/run`, `/tmp`).
-///
-/// On a merged host this yields `/bin->usr/bin`, `/lib->usr/lib`, `/lib64->usr/lib64`,
-/// `/sbin->usr/sbin` for a `read_only "/usr"` policy and **nothing** on a non-merged
-/// host (where `/bin` is a real directory, failing condition 1 at the shell). No
-/// tool/distro name is hardcoded — it is driven entirely by the host's own links.
+/// Driven entirely by the host's own links: nothing on a non-merged host.
 fn usrmerge_symlink(
     name: &OsStr,
     target: &Path,
@@ -325,20 +142,14 @@ fn usrmerge_symlink(
 ) -> Option<(PathBuf, PathBuf)> {
     let link = Path::new("/").join(name);
 
-    // (2) Never shadow an explicit policy bind for the same name, NOR a bind mounted
-    // *under* the name we would recreate: a `--symlink usr/bin /bin` over a host
-    // `/bin -> usr/bin` would orphan a real `/bin/foo` mountpoint (additivity
-    // violation). Skip on an exact key OR any strict descendant key.
+    // (1) An exact key or any strict descendant: a `--symlink` over `/bin` would orphan
+    // a real `/bin/foo` mountpoint.
     if fs.keys().any(|k| k == &link || k.starts_with(&link)) {
         return None;
     }
 
-    // Resolve the verbatim target to an absolute path WITHOUT following further:
-    // relative ⇒ join onto `/`; absolute ⇒ as-is. Then LEXICALLY normalize (fold
-    // `.`/`..`) so the predicate's containment/volatile reasoning matches the
-    // kernel's. (We keep the verbatim form for the emitted `--symlink` argument; this
-    // resolved+normalized form is only for the predicate.) A `..` escaping above root
-    // is never something we recreate.
+    // (2) Absolute, then lexically normalized; the emitted argument keeps the verbatim
+    // form. A `..` escaping root is never recreated.
     let absolute = if target.is_absolute() {
         target.to_path_buf()
     } else {
@@ -346,27 +157,21 @@ fn usrmerge_symlink(
     };
     let resolved = normalize_lexical(&absolute)?;
 
-    // (4) Never recreate links into volatile/private mounts: these are bwrap's own
-    // synthesized or transient trees, not stable RO host roots.
+    // (3) Never into bwrap's own synthesized or transient trees.
     const VOLATILE: [&str; 5] = ["/proc", "/dev", "/sys", "/run", "/tmp"];
     if VOLATILE.iter().any(|v| resolved.starts_with(v)) {
         return None;
     }
 
-    // (3)+(4): find the MOST-SPECIFIC grant covering the resolved target. The safe
-    // destination is one whose nearest enclosing grant is ReadOnly — that excludes
-    // both a target under a ReadWrite root and a ReadOnly carve-out nested under a
-    // ReadWrite parent (whose nearest grant for a deeper path could be the carve-out,
-    // but the carve-out's own region is a writable store). We pick the longest `P`
-    // (by component count) that is an ancestor-or-equal of `resolved`.
+    // The longest covering grant: a target under a read-write root, or under a read-only
+    // carve-out inside a read-write store, is not safe.
     let covering = fs
         .iter()
         .filter(|(p, _)| resolved.starts_with(p))
         .max_by_key(|(p, _)| p.components().count());
 
     match covering {
-        // The nearest covering grant is ReadOnly AND no strict ancestor of it in `fs`
-        // is ReadWrite (a RO root, not a sealed island inside a RW store) ⇒ safe.
+        // A read-only grant with no read-write ancestor: a root, not a sealed island.
         Some((p, FsMode::ReadOnly))
             if !fs
                 .iter()
@@ -374,33 +179,26 @@ fn usrmerge_symlink(
         {
             Some((target.to_path_buf(), link))
         }
-        // Covered by nothing, by a ReadWrite grant, or by a RO carve-out under a RW
-        // parent ⇒ conservatively skip.
+        // Conservatively skip everything else.
         _ => None,
     }
 }
 
-/// Lexically normalize an **absolute** path, folding `.` and `..` components
-/// **without** touching the filesystem (no symlink following, no canonicalization).
-/// `CurDir` (`.`) is dropped; `ParentDir` (`..`) pops the preceding `Normal`
-/// segment. The leading `RootDir` is the anchor. Returns `None` if a `..` would pop
-/// **above** root — a target escaping the filesystem root is never something
-/// [`usrmerge_symlink`] recreates. Used so the predicate's containment and volatile
-/// checks reason about the path the kernel would actually resolve, defeating a
-/// `..`/`.` that would otherwise fool lexical `starts_with`.
+/// Lexically normalize an absolute path without touching the filesystem: `.` dropped,
+/// `..` popping a segment. `None` if a `..` would pop above root.
 fn normalize_lexical(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     let mut out: Vec<&OsStr> = Vec::new();
     for comp in path.components() {
         match comp {
-            Component::RootDir => {} // the anchor; `out` empty ⇒ rooted at `/`
-            Component::CurDir => {}  // `.` ⇒ no-op
-            // Pop the last `Normal` segment; popping above root ⇒ reject (`?`).
+            Component::RootDir => {} // the anchor
+            Component::CurDir => {}  // no-op
+            // Popping above root rejects.
             Component::ParentDir => {
                 out.pop()?;
             }
             Component::Normal(seg) => out.push(seg),
-            // Prefixes don't occur on the unix absolute paths we handle; be safe.
+            // Prefixes do not occur on unix absolute paths.
             Component::Prefix(_) => return None,
         }
     }
@@ -411,51 +209,16 @@ fn normalize_lexical(path: &Path) -> Option<PathBuf> {
     Some(buf)
 }
 
-/// The **pure**, I/O-free bind flag for one composed `fs` entry:
+/// The bind flag for one composed `fs` entry: `--ro-bind` for read-only, `--dev-bind` for
+/// read-write at or under `/dev`, `--bind` otherwise.
 ///
-/// | mode | path | flag |
-/// |---|---|---|
-/// | [`FsMode::ReadOnly`] | any | `--ro-bind` |
-/// | [`FsMode::ReadWrite`] | at or under `/dev` | `--dev-bind` |
-/// | [`FsMode::ReadWrite`] | anything else | `--bind` |
-///
-/// **Why the device case exists.** The policy binds are emitted *after* the
-/// mandatory `--dev /dev`, so a granted node lands inside bwrap's synthesized
-/// `/dev` tmpfs — and bwrap remounts a plain `--bind` with `MS_NODEV`, on which the
-/// kernel refuses to open *any* device node. The grant is honored (the path is
-/// there, it is writable) but arrives as an unopenable file, which is why a config
-/// that hands a run the GPU node still rendered in software. `--dev-bind` is
-/// bwrap's own "bind, allowing device access", and the only bind that does not set
-/// that flag.
-///
-/// **Why only read-write.** bwrap has no read-only device bind; the pairing would
-/// be `--dev-bind` plus `--remount-ro`, and a read-only *mount* stops neither writes
-/// nor ioctls to a device node anyway — it would promise what it does not deliver.
-/// Device access is therefore what a `read_write` grant buys, and only that.
-///
-/// **Containment, not string prefix**: [`Path::starts_with`] compares components, so
-/// `/development` and `/dev-tools` do **not** match, while `/dev` itself does (it is
-/// reflexive). A `read_write "/dev"` wholesale is legal and dev-binds the *host*
-/// `/dev` over bwrap's own tmpfs — the policy binds come after `--dev`, so the later
-/// bind wins. That is an author asking for the host `/dev`, not an oversight. There
-/// are no carve-outs inside `/dev` either: a read-write `/dev/shm` or `/dev/pts`
-/// dev-binds too (a tmpfs of plain files, and a devpts mount that is *better* usable
-/// this way), and a special-case list would be one more thing to keep current.
-///
-/// Nothing is widened that the policy did not name: deny-by-default is untouched and
-/// the rule fires only on an explicit read-write grant, per path, by name.
-///
-/// **Two shapes set aside.** A `gpu none|host` **DSL key** would be platform-neutral
-/// but is a third axis in the algebra — an `ALLOWED_KEYS` entry, a mode enum
-/// with its own parse and meet, a `ResolvedPolicy` field, a `WideningAxis` variant
-/// with message and fix prose, both manuals' key tables, and the drift-guarded VS
-/// Code grammar — and it would *still* hard-code the device paths here, so `gpu host`
-/// would mean whatever that list happened to be: a config key whose meaning the
-/// config cannot state. A **stat-based rule** ("this path looks like a device node,
-/// so widen it") makes the widening depend on host state at spawn rather than on
-/// what the author wrote, and puts a host probe in an otherwise pure mapping. This
-/// rule is purely syntactic on the composed path, so a policy naming a node that does
-/// not exist on this host fails exactly as it fails today.
+/// A policy bind lands inside bwrap's synthesized `/dev`, and bwrap remounts a plain
+/// `--bind` `MS_NODEV`, so a granted device node would arrive unopenable; `--dev-bind` is
+/// the one bind that allows device access. Read-write only: a read-only mount stops
+/// neither writes nor ioctls to a device, so it would promise what it does not deliver.
+/// [`Path::starts_with`] compares components, so `/development` does not match. The rule
+/// is syntactic on the path the author named, never a host probe, so nothing is widened
+/// that the policy did not name.
 fn bind_flag(path: &Path, mode: FsMode) -> &'static str {
     match mode {
         FsMode::ReadOnly => "--ro-bind",

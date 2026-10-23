@@ -1,24 +1,9 @@
-//! The [`StepsRunner`] adapter bridging a trigger to the engine interpreter.
-//!
-//! A [`ServiceRunner`] owns one service's effectful seams (worker, command
-//! runner, filesystem, worktrees) plus its proc/agent registries and its
-//! `on_trigger` body. Each run derives a per-run context from the trigger's base
-//! context and runs the service's code once.
-//!
-//! How the per-run scratch directory is chosen depends on the trigger (its
-//! [`ScratchPolicy`]):
-//! - [`ScratchPolicy::PerRunSubdir`] (the keyless triggers — interval/daily/hourly/
-//!   fswatch/monthly and manual `t`): the base scratch is a shared *root*, so each run
-//!   mints a fresh per-run subdirectory under it named by the [`run_id`] grammar
-//!   (ADR-0050 §5) off the runner's naming clock — created here, along with the
-//!   `run.log` it holds, teed off the per-service sink: the effects this layer adds.
-//! - [`ScratchPolicy::CallerPrepared`] (the forge/card-board triggers): the trigger
-//!   has already prepared a per-unit-attempt scratch directory (named by the same §5
-//!   grammar) and written the task text into it — and opened its own `run.log` — so
-//!   the runner uses the base context verbatim.
-//!
-//! It implements an engine seam using engine types; no control-flow *logic*
-//! lives here, only the per-run setup the pure interpreter cannot do itself.
+//! The [`StepsRunner`] adapter bridging a trigger to the engine interpreter: a
+//! [`ServiceRunner`] owns one service's effectful seams and its code, and each run derives
+//! a per-run context and runs the code once. A keyless trigger's run mints its own scratch
+//! dir and `run.log` here ([`ScratchPolicy::PerRunSubdir`]); a plugin trigger prepares
+//! its own ([`ScratchPolicy::CallerPrepared`]). Only per-run setup lives here, no control
+//! flow.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -53,34 +38,26 @@ use crate::worktree::GitWorktrees;
 
 /// How [`ServiceRunner`] obtains each run's per-run scratch directory.
 pub enum ScratchPolicy {
-    /// Mint a fresh per-run subdirectory under the base scratch root, naming it
-    /// with the [`run_id`] grammar (ADR-0050 §5) off the runner's naming clock —
-    /// the keyless path (interval/daily/hourly/fswatch/monthly, and manual `t`).
+    /// Mint a fresh per-run subdirectory under the base scratch root, named by the
+    /// [`run_id`] grammar: the keyless triggers and the manual `t`.
     PerRunSubdir {
-        /// Whether this is the manual `t` trigger, so the name carries `-m` in the
-        /// attempt slot (ADR-0050 §6a). The other keyless triggers set `false` and
-        /// get the bare `<yymmdd>-<hhmmss>` case.
+        /// Whether this is the manual `t` trigger, whose name carries `-m`.
         manual: bool,
     },
-    /// Use the base context verbatim: the caller already prepared a unique
-    /// per-run scratch directory and its contents (the card-board trigger).
+    /// Use the base context verbatim: the caller already prepared the run's scratch dir.
     CallerPrepared,
 }
 
-/// The service's "program" handed to a [`ServiceRunner`]: the per-run body plus
-/// the proc/agent registries its code resolves names against. Grouped so the
-/// three values that always travel together into a runner stay together at the
-/// call site (and keep the constructors under the positional-argument limit).
+/// The service's program handed to a [`ServiceRunner`]: the run body plus the registries
+/// its code resolves names against, grouped because they always travel together.
 pub struct ServiceDef {
-    /// The `on_trigger` body run once per trigger run (ADR-0012 §2).
+    /// The run body, run once per trigger run.
     pub on_trigger: Body,
     /// The procs a call resolves by identity.
     pub workflows: Vec<Workflow>,
     /// The agents a send resolves by name.
     pub agents: Vec<Agent>,
-    /// The service-level `env { … }` baseline bindings (ADR-0023), merged onto
-    /// every run's context beneath any enclosing `with env.vars` scope. Empty for a
-    /// service with no `env` block.
+    /// The service-level `env` baseline, beneath any `with env.vars` scope.
     pub env: Vec<EnvBinding>,
 }
 
@@ -90,135 +67,68 @@ pub struct ServiceRunner {
     commands: ShellCommandRunner,
     fs: RealFileSystem,
     worktrees: GitWorktrees,
-    /// The shared child process-group adapter, doubling as the engine's
-    /// [`afkd_engine::process::ProcessGroups`] seam so the interpreter can cut
-    /// an over-running agent run short on its deadline (ADR-0006 OQ1).
+    /// The shared child process-group adapter, also the interpreter's
+    /// [`afkd_engine::process::ProcessGroups`] seam for cutting a send short on its deadline.
     process_groups: Arc<ChildProcessGroups>,
-    /// The clock seam handed to the interpreter (ADR-0009 §8). The real
-    /// [`SystemClock`] is stateless, so one shared instance serves every run; a
-    /// future `sleep` step waits on it. Slice-A plumbing: no current step reads
-    /// it.
+    /// The clock seam handed to the interpreter; stateless, so one serves every run.
     clock: SystemClock,
-    /// The wall reading `time.now` takes beside `clock` (lang-v2 §14.8), in the daemon's
-    /// own zone; stateless like `clock`.
+    /// The wall reading `time.now` takes, in the daemon's own zone.
     unix_clock: SystemWallClock,
     workflows: Vec<Workflow>,
     agents: Vec<Agent>,
-    /// The service's per-run body — the `on_trigger` block (ADR-0012 §2), run
-    /// once each time the trigger runs. The once-per-lifetime `init`/`cleanup`
-    /// bodies are handed to [`StepsRunner::run_body`] directly by the supervisor
-    /// and are not stored here.
+    /// The run body; `init`/`cleanup` reach [`StepsRunner::run_body`] directly.
     on_trigger: Body,
     scratch: ScratchPolicy,
-    /// Whether a **successful** keyless run keeps its per-run `<run-id>/` scratch dir
-    /// (the `persist_runs` service key). `true` by default (every run persists, today's
-    /// behaviour); `false` makes [`Self::run_once_facts`] delete the dir it minted once
-    /// the run ends in success, while a **faulted** run is always kept for debugging.
-    /// Read on every run — the wiring re-points it per service via
-    /// [`Self::with_persist_runs`]. Gated on the keyless [`ScratchPolicy::PerRunSubdir`]
-    /// path: the runner reaps only the dir it created itself (the vendor `CallerPrepared`
-    /// path mints and owns its own dir).
+    /// Whether a successful keyless run keeps the run dir it minted (`persist_runs`); a
+    /// faulted run is always kept. A `CallerPrepared` dir is its trigger's to reap.
     persist_runs: bool,
-    /// The **ephemeral** per-service scratch base a `persist_runs false` keyless service
-    /// mints its per-run `<run-id>/` under — the OS temp dir's
-    /// `<temp>/afkd/runs/<service>` (the pre-ADR-0050 anchor), so an opted-out service's
-    /// live scratch rides tmpfs and never lands on the persistent runs tree at all. Set
-    /// by the wiring via [`Self::with_ephemeral_scratch_root`] only for a `persist_runs
-    /// false` keyless service; `None` (the default, and every `persist_runs true` or
-    /// `CallerPrepared` service) ⇒ mint under `base.scratch_dir` as today. Read on the
-    /// [`ScratchPolicy::PerRunSubdir`] arm of [`Self::context_for`], and — being `Some`
-    /// — is also what makes [`Self::reap_run_dir`] *relocate* a faulted run onto the
-    /// persistent tree rather than leave it in volatile temp.
+    /// The ephemeral base a `persist_runs false` keyless service mints its run dirs under,
+    /// the OS temp dir's `afkd/runs/<service>`, so its live scratch never lands on the
+    /// persistent tree; `None` mints under `base.scratch_dir`. Being `Some` also makes
+    /// [`Self::reap_run_dir`] relocate a faulted run onto the persistent tree.
     ephemeral_scratch_root: Option<PathBuf>,
-    /// The named confinement policies a sandbox scope resolves against (ADR-0015 §2).
-    /// Assembled **key-blind** by the wiring (each entry pairs a top-level `sandbox`
-    /// name with its opaque [`SandboxPolicy`]); the interpreter looks a name up here
-    /// and pushes the attachment onto the run's confinement stack for the body's
-    /// dynamic extent. There is no per-service sandbox seed on the base context
-    /// (ADR-0015 §3): confinement is applied only by a body's own service sandbox
-    /// ([`Body::confined`]) or a `with sandbox(s)` scope in its code.
+    /// The named confinement policies a sandbox scope resolves against; the base context is
+    /// unsandboxed.
     sandboxes: Vec<(String, SandboxPolicy)>,
-    /// The **resolved** service-level environment baseline (ADR-0023): the `env`
-    /// block's literal bindings, computed once at construction. Merged onto every
-    /// run's context in [`Self::context_for`] (after the scratch-policy match, so it
-    /// reaches both the interval and the caller-prepared path), winning a
-    /// clash with a wiring-injected base var. Empty for a service with no `env`.
+    /// The resolved service-level `env` baseline, merged onto every run's context and winning
+    /// a clash with a wiring-injected base var.
     service_env: BTreeMap<String, String>,
-    /// The skill-preparation config the interpreter resolves/stages/grants an
-    /// agent's skills with (ADR-0017 §4/§8 Revision §2): the search roots and the
-    /// `kind → staging-subdir` map, assembled once config-wide by the wiring and
-    /// handed to every run's interpreter. Empty by default (no roots/kinds) ⇒
-    /// skill staging is a no-op, so a config that names no skills is unaffected.
+    /// The skill-preparation config every run's interpreter stages agents' skills with.
     skill_prep: SkillPrep,
-    /// The process-wide lane registry `daemon.reset_capacity` reads a lane's declared
-    /// capacity from (lang-v2 §11.3). Read **per run**, not snapshotted: the boot apply and
-    /// every accepted reload write the declared lanes onto it, and a reload that only edits
-    /// a lane's capacity leaves a running service's runner in place. Empty by default, so a
-    /// runner built without it (the `validate`/`doctor` build, tests) declares no lane.
+    /// The process-wide lane registry `daemon.reset_capacity` reads. Read per run, not
+    /// snapshotted, since a reload that only edits a capacity keeps this runner.
     queues: Arc<QueueRegistry>,
-    /// The seam a plugin action no trigger child serves runs through, one child per call
-    /// (lang-v2 §16.3). Injected by the wiring, which is where the plugins root and the
-    /// manifests are known; the default [`NoPluginCalls`] faults every call, so a runner
-    /// built without it never silently succeeds a call it could not have made.
+    /// The seam a plugin action no trigger child serves runs through; the default faults
+    /// every call.
     plugin_calls: Arc<dyn PluginCalls + Send + Sync>,
-    /// The per-run captured-output payload stamped onto every run's context
-    /// (ADR-0027): the service's capturing sink plus its rendered `[name]` prefix, so a
-    /// `run_agent` worker streams its child stdout/stderr into the same scrollback the
-    /// `run_cmd` path uses. `None` headless (the worker drains its pipes as before). Held
-    /// here — not on the base context — because [`Self::context_for`] rebuilds a fresh
-    /// context for the `PerRunSubdir` policy and would otherwise drop a base-stamped
-    /// value (the same reason `report`/`stop` are carried forward).
+    /// The captured-output payload stamped onto every run's context, so a send's child output
+    /// reaches the service's scrollback; `None` headless. Held here because the
+    /// `PerRunSubdir` arm rebuilds the context and would drop a base-stamped value.
     worker_capture: Option<afkd_engine::log::CapturedOutput>,
-    /// The per-run **narration** channel stamped onto every run's context (the
-    /// service-log overhaul): the service's stamped sink plus its rendered `[name]`
-    /// prefix, through which the interpreter frames its tagged step start/result
-    /// lines. Built **unconditionally** (both modes — the stamped sink reaches the
-    /// console headless and the scrollback interactive), so narration appears on both
-    /// surfaces. Held here — not on the base context — for the same `PerRunSubdir`
-    /// rebuild reason as `worker_capture`. Also handed to the worktree adapter (so its
-    /// real git commands narrate through the one channel) by [`Self::with_narration`].
+    /// The narration channel stamped onto every run's context, in both modes, and handed to
+    /// the worktree adapter so its git commands narrate through the same channel. Held here
+    /// for the same reason as `worker_capture`.
     narration: Option<afkd_engine::log::CapturedOutput>,
-    /// The civil-time clock the keyless `PerRunSubdir` run ids are minted against
-    /// (ADR-0050 §5): the same [`SystemLogClock`] the wiring stamps logs with, shared
-    /// so a run's dir name and its log stamps read the same instant. Defaults to a
-    /// fresh [`SystemLogClock`] so the many test call-sites need no new argument; the
-    /// wiring re-points it via [`Self::with_naming_clock`] to share the composition
-    /// root's clock.
+    /// The civil-time clock keyless run ids are minted against, shared with the log stamps
+    /// so a run's dir name and its stamps read one instant.
     naming_clock: Arc<dyn LogClock>,
-    /// The per-service file-log tee (ADR-0050 §3/§4) the keyless path installs its
-    /// per-run `run.log` into for the duration of each run. `Some` on the run path,
-    /// injected by the wiring via [`Self::with_run_log`]; `None` on the
-    /// `validate`/`doctor` build (no file log) and in the many tests that omit it.
+    /// The per-service file-log tee each keyless run installs its `run.log` into; `None` on
+    /// the `validate`/`doctor` build.
     run_log: Option<Arc<RunFileTee>>,
-    /// The per-service JSONL trace sink (ADR-0068) the keyless path arms with each run's
-    /// `trace.jsonl` file target, beside `run_log` and under the same gate. `Some` on the
-    /// run path (the wiring passes the same sink the service's
-    /// [`afkd_engine::trace::TraceHandle`] forwards to, via [`Self::with_trace_sink`]);
-    /// `None` on the `validate`/`doctor` build and in the tests that omit it. The runner
-    /// also writes each run's own beginning and end records on it (see [`Self::interpret`]).
+    /// The per-service JSONL trace sink each keyless run arms with its `trace.jsonl`, and the
+    /// runner writes the run's own beginning and end records on; `None` like `run_log`.
     trace_sink: Option<Arc<JsonlTraceSink>>,
-    /// The shared service → active-run-token registry the supervisor's Force arm reads
-    /// to SIGKILL a wedged service's in-flight child group (ADR-0026). `Some` on the run
-    /// path — the wiring hands every runner the **same** `Arc` the Supervisor reads
-    /// (minted by `build_first`), so a run registers its token here for the run's extent
-    /// via [`Self::install_active_run`]. `None` on the `validate`/`doctor` build and in
-    /// every test that omits it (no Supervisor, so registration would be inert): the
-    /// registration is then a no-op, leaving behaviour and all `ServiceRunner::new` call
-    /// sites unchanged.
+    /// The shared service → active-run-token registry `Force` reads, the same `Arc` the
+    /// supervisor holds; a run registers its token here for its extent. `None` makes
+    /// registration a no-op.
     active_runs: Option<Arc<ActiveRuns>>,
 }
 
 impl ServiceRunner {
-    /// Build a runner for one service, obtaining each run's scratch dir per `scratch`
-    /// (the keyless triggers use [`ScratchPolicy::PerRunSubdir`], the plugin trigger
-    /// [`ScratchPolicy::CallerPrepared`]).
-    ///
-    /// `repo` is the service's working location (the worktree base); `worker` is
-    /// a shared `Arc` so production injects one vendor-blind worker router across
-    /// every service (ADR-0006 §6) while tests inject a mock. The command runner,
-    /// filesystem, and worktree adapters are built over the shared `process_groups`,
-    /// which is also retained as the interpreter's process-group seam. `prefix` is the
-    /// human-readable `[name]` label stamped on the service's command output.
+    /// Build a runner for one service, obtaining each run's scratch dir per `scratch`.
+    /// `repo` is the worktree base, `worker` the shared worker router, and `prefix` the
+    /// `[name]` label stamped on the service's command output; the adapters are built over
+    /// the shared `process_groups`.
     pub fn new(
         worker: Arc<dyn Worker + Send + Sync>,
         process_groups: Arc<ChildProcessGroups>,
@@ -234,9 +144,7 @@ impl ServiceRunner {
             agents,
             env,
         } = def;
-        // Resolve the service `env` baseline once into its literal values (ADR-0023): each
-        // binding's value verbatim, a later binding winning a name clash (intra-block
-        // duplicates are already a load-time fault).
+        // A later binding would win a clash, but duplicates are a load-time fault anyway.
         let service_env = env.into_iter().map(|b| (b.name, b.value)).collect();
         Self {
             worker,
@@ -250,10 +158,7 @@ impl ServiceRunner {
             agents,
             on_trigger,
             scratch,
-            // Absent ⇒ keep every run, byte-for-byte today's behaviour; the wiring flips
-            // it via `with_persist_runs` for a service that opted out.
             persist_runs: true,
-            // Absent ⇒ mint every run under the base's (persistent) scratch dir, as today.
             ephemeral_scratch_root: None,
             sandboxes: Vec::new(),
             service_env,
@@ -269,89 +174,59 @@ impl ServiceRunner {
         }
     }
 
-    /// Set the named confinement policies a sandbox scope resolves against
-    /// (ADR-0015 §2). Assembled key-blind by the wiring; left empty when the
-    /// config defines no `sandbox`. The base context is always unsandboxed — a
-    /// policy is applied only by a sandbox scope around or inside a body's code.
+    /// Set the named confinement policies a sandbox scope resolves against.
     pub fn with_sandboxes(mut self, sandboxes: Vec<(String, SandboxPolicy)>) -> Self {
         self.sandboxes = sandboxes;
         self
     }
 
-    /// Set the skill-preparation config the interpreter uses to resolve, stage, and
-    /// grant an agent's skills (ADR-0017 §4/§8 Revision §2). Assembled once
-    /// config-wide by the wiring (the search roots + the `kind → staging-subdir`
-    /// map); left empty (no roots/kinds) when nothing names a skill, in which case
-    /// skill staging is a no-op.
+    /// Set the skill-preparation config the interpreter stages agents' skills with.
     pub fn with_skill_prep(mut self, skill_prep: SkillPrep) -> Self {
         self.skill_prep = skill_prep;
         self
     }
 
-    /// Set the lane registry `daemon.reset_capacity` restores a declared capacity from
-    /// (lang-v2 §11.3). The wiring passes the process-wide registry, and each run reads the
-    /// lanes it last applied; left empty otherwise, where every lane reads as undeclared.
+    /// Set the lane registry `daemon.reset_capacity` restores a declared capacity from.
     pub fn with_queues(mut self, queues: Arc<QueueRegistry>) -> Self {
         self.queues = queues;
         self
     }
 
-    /// Set the seam a plugin action outside its service's own trigger child runs through
-    /// (lang-v2 §16.3). Injected by the wiring, which knows the installed plugins; left as
-    /// the faulting default otherwise.
+    /// Set the seam a plugin action outside its service's own trigger child runs through.
     pub fn with_plugin_calls(mut self, plugin_calls: Arc<dyn PluginCalls + Send + Sync>) -> Self {
         self.plugin_calls = plugin_calls;
         self
     }
 
-    /// Set whether a **successful** keyless run keeps its per-run scratch dir (the
-    /// `persist_runs` service key). The default (unset ⇒ `true`) persists every run as
-    /// today; passing `false` makes [`Self::run_once_facts`] delete a successful run's
-    /// own `<run-id>/` dir at teardown while keeping a **faulted** one. The wiring passes
-    /// `service.persist_runs` here.
+    /// Set whether a successful keyless run keeps its run dir (`persist_runs`).
     pub fn with_persist_runs(mut self, persist_runs: bool) -> Self {
         self.persist_runs = persist_runs;
         self
     }
 
-    /// Point a `persist_runs false` keyless service's per-run scratch at the **ephemeral**
-    /// base `root` (`<temp>/afkd/runs/<service>`) instead of the persistent runs tree, so
-    /// the live scratch never lands under the central `<state dir>/runs/` at all. The wiring passes
-    /// `Some` only for a `persist_runs false` service on the keyless path; `None` (the
-    /// default) leaves every mint on `base.scratch_dir`, byte-for-byte today's behaviour.
-    /// A faulted run is then relocated from here onto the persistent tree by
-    /// [`Self::reap_run_dir`], so a failure stays debuggable where a human looks for it.
+    /// Point a `persist_runs false` keyless service's run dirs at the ephemeral base `root`;
+    /// a faulted run is later relocated onto the persistent tree by [`Self::reap_run_dir`].
     pub fn with_ephemeral_scratch_root(mut self, root: Option<PathBuf>) -> Self {
         self.ephemeral_scratch_root = root;
         self
     }
 
-    /// Route this service's `run_cmd` output through `sink` instead of the default
-    /// console [`StdioSink`](afkd_engine::log::StdioSink) (ADR-0027): the
-    /// interactive front-end installs a capturing sink so a child's stdout/stderr is
-    /// retained for the per-service log view and never reaches the alternate-screen
-    /// terminal. The headless `run` path leaves this unset, so output goes to the console.
+    /// Route this service's command output through `sink` instead of the console, so an
+    /// interactive front-end can keep it off its alternate screen.
     pub fn with_sink(mut self, sink: Arc<dyn afkd_engine::log::LogSink>) -> Self {
         self.commands = self.commands.with_sink(sink);
         self
     }
 
-    /// Divert this service's **verbatim** `run_cmd` child output through `sink`, leaving
-    /// the runner's `[RUN]`/`[OK]` narration on the `with_sink` sink (ADR-0059 firehose
-    /// split). The daemon wiring passes a file-only sink onto this run's `run.log`, so the
-    /// child firehose stays out of the journal while narration keeps riding stdout. Left
-    /// unset elsewhere, so child output follows the `with_sink` sink unchanged.
+    /// Divert this service's verbatim child output through `sink`, leaving the narration on
+    /// the [`Self::with_sink`] sink: the daemon keeps the child firehose out of the journal.
     pub fn with_output_sink(mut self, sink: Arc<dyn afkd_engine::log::LogSink>) -> Self {
         self.commands = self.commands.with_output_sink(sink);
         self
     }
 
-    /// Set the per-run captured-output payload stamped onto every run's context so a
-    /// `run_agent` worker streams its child stdout/stderr into the service's scrollback
-    /// (ADR-0027) — the `run_agent` sibling of [`Self::with_sink`]. Left `None` headless,
-    /// where the worker drains its pipes byte-for-byte as before. The interactive
-    /// front-end passes the same `Arc` sink it hands `with_sink`, so an agent's output
-    /// and a `run_cmd`'s output share one ring.
+    /// Set the captured-output payload a send's worker streams its child output through; the
+    /// same sink as [`Self::with_sink`], so both share one ring.
     pub fn with_worker_capture(
         mut self,
         capture: Option<afkd_engine::log::CapturedOutput>,
@@ -360,66 +235,41 @@ impl ServiceRunner {
         self
     }
 
-    /// Set the per-run narration channel (the service-log overhaul): stored for
-    /// [`Self::context_for`] to stamp onto every run's context **and** handed to the
-    /// worktree adapter, so the interpreter's tagged step lines and the adapter's
-    /// real git-command lines ride the one shared channel.
+    /// Set the narration channel, stamped onto every run's context and handed to the
+    /// worktree adapter.
     pub fn with_narration(mut self, narration: Option<afkd_engine::log::CapturedOutput>) -> Self {
         self.worktrees = self.worktrees.with_narration(narration.clone());
         self.narration = narration;
         self
     }
 
-    /// Qualify this service's worktree branch and dir with its own name, so two
-    /// services sharing a `work_dir` and running on the same second — thus minting the
-    /// SAME run token, since `RunKind::Interval`/`Manual` are not service-qualified —
-    /// can never mint the same branch/dir and reset or remove each other's live
-    /// checkout. The default (unset ⇒ `None`) keeps the un-namespaced
-    /// `afkd/run/<token>` shape; the production wiring passes `&service.name` here,
-    /// mirroring [`Self::with_narration`]. Uniqueness lives in the `<service>/<token>`
-    /// pair, matching the per-service scratch root and the lifecycle token precedent.
-    /// The service's identity is folded into its branch segment on the way in
-    /// (`afkd_lang::name_segment`, see `GitWorktrees::set_namespace`), so the caller
-    /// hands over the service's real name.
+    /// Qualify this service's worktree branch and dir with its own name: two keyless services
+    /// on one `work_dir` running in the same second mint the same run token, and would
+    /// otherwise reset or remove each other's checkout.
     pub fn with_worktree_namespace(mut self, name: impl Into<String>) -> Self {
         self.worktrees.set_namespace(Some(name.into()));
         self
     }
 
-    /// Set the civil-time clock the keyless `PerRunSubdir` run ids are minted
-    /// against (ADR-0050 §5). The wiring passes the SAME shared [`SystemLogClock`] it
-    /// stamps logs with, so a run's dir name and its log stamps read the one instant;
-    /// tests inject a fixed clock for a deterministic name. Left the default fresh
-    /// [`SystemLogClock`] unless set.
+    /// Set the civil-time clock keyless run ids are minted against.
     pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
         self.naming_clock = clock;
         self
     }
 
-    /// Set the per-service file-log tee (ADR-0050 §3/§4) the keyless path installs each
-    /// run's `run.log` into. The run wiring passes the same tee that **is** the
-    /// service's sink; left `None` (no file log) on the `validate`/`doctor` build.
+    /// Set the per-service file-log tee each keyless run installs its `run.log` into.
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
         self
     }
 
-    /// Set the per-service JSONL trace sink (ADR-0068) the keyless path arms with each
-    /// run's `trace.jsonl` target, beside [`Self::with_run_log`] and under the same
-    /// gate. The run wiring passes the same sink the service's
-    /// [`afkd_engine::trace::TraceHandle`] forwards to (so the interpreter's node events
-    /// reach the file it opens); left `None` (no trace file) on the `validate`/`doctor`
-    /// build.
+    /// Set the per-service JSONL trace sink each keyless run arms with its `trace.jsonl`.
     pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
         self.trace_sink = trace_sink;
         self
     }
 
-    /// Set the shared service → active-run-token registry a run registers its run token
-    /// into for the run's extent (ADR-0026), so the supervisor's Force arm can resolve
-    /// and SIGKILL a wedged service's in-flight child group. The run wiring passes the
-    /// **same** `Arc` it hands the Supervisor (minted by `build_first`); left `None` on the
-    /// `validate`/`doctor` build and in tests, where registration is a no-op.
+    /// Set the shared active-run registry a run registers its token into for its extent.
     pub fn with_active_runs(mut self, active_runs: Arc<ActiveRuns>) -> Self {
         self.active_runs = Some(active_runs);
         self
@@ -429,26 +279,20 @@ impl ServiceRunner {
     ///
     /// # Errors
     ///
-    /// A message naming the variable when the service's `work_dir` or an `env` value
-    /// references a run-injected var (`@{env:AFKD_SCRATCH_DIR}`, …) with no value in
-    /// this run's environment. The run faults before a single step runs — a
-    /// reference that validated at load is never used as its own literal text.
+    /// A message naming the variable when `work_dir` or an `env` value references a
+    /// run-injected var with no value in this run's environment: a reference never falls
+    /// through to its literal text.
     fn context_for(&self, base: &RunContext) -> Result<RunContext, String> {
         let mut ctx = match &self.scratch {
             ScratchPolicy::PerRunSubdir { manual } => {
-                // Mint the run id from the §5 grammar: the keyless case (no kind/id/
-                // attempt), or `-m` in the attempt slot for the manual `t` trigger. The
-                // same-second conflict rule stats the natural name under the resolved
-                // scratch root and inserts `-<ms>` only on a real collision (uniqueness
-                // now comes from the timestamp + this rule, not a monotonic counter).
+                // The same-second conflict rule stats the natural name and inserts `-<ms>` only
+                // on a real collision.
                 let kind = if *manual {
                     RunKind::Manual
                 } else {
                     RunKind::Interval
                 };
-                // A `persist_runs false` service mints under the ephemeral temp base
-                // instead of the base context's persistent one — resolved once, so the
-                // collision probe and the join can never disagree about the base.
+                // Resolved once, so the collision probe and the join agree about the base.
                 let scratch_base = self
                     .ephemeral_scratch_root
                     .as_deref()
@@ -458,95 +302,50 @@ impl ServiceRunner {
                 });
                 let token = RunToken::new(name);
                 let scratch = scratch_base.join(token.as_str());
-                // The one effect this layer adds: make the per-run scratch area
-                // exist before the steps (and the agent) reference it.
-                // Best-effort: a failure surfaces later as a missing-file fault
-                // in a step, not a panic here.
+                // Best-effort: a failure surfaces later as a missing-file fault in a step.
                 let _ = self.fs.create_dir_all(&scratch);
                 let mut ctx = RunContext::new(base.working_dir.clone(), scratch, token);
                 ctx.extra_env = base.extra_env.clone();
-                // The base context is unsandboxed (ADR-0015 §3): a policy is applied
-                // only by an `in_sandbox` scope the interpreter pushes per body.
-                // Carry the run's cooperative stop forward from the base the
-                // trigger stamped it onto (ADR-0009 §8), so the per-run context
-                // the interpreter sees can observe a graceful-shutdown flip.
+                // This arm builds a fresh context, so every seam the trigger and the
+                // `ReportingRunner` stamped on the base is carried forward; a dropped one would
+                // silently lose breadcrumbs, trace nodes, lifecycle commands or slot payloads.
                 ctx.stop = base.stop.clone();
-                // Carry the run's observer handle forward, exactly as the stop is
-                // (ADR-0024 §2f): this arm builds a FRESH RunContext, so without
-                // this the supervisor's ReportingRunner-stamped handle would be
-                // reset to the no-op default here — silently dropping every
-                // breadcrumb for the interval/daily/hourly/fswatch triggers.
                 ctx.report = base.report.clone();
-                // Carry the run's trace observer handle forward for the SAME reason as
-                // `report` above (ADR-0068 / ADR-0050 §3): this arm mints a FRESH
-                // RunContext, so without this the ReportingRunner-stamped per-service
-                // handle is reset to the no-op default here, silently dropping every
-                // trace node — and so `trace.jsonl` is never written — for the
-                // interval/daily/hourly/fswatch/monthly and manual `t` triggers.
                 ctx.trace.clone_from(&base.trace);
-                // Carry the write-side control handle and the service's identity
-                // forward for the same reason (ADR-0052 §5/§6): without them a
-                // lifecycle step under an interval/daily/hourly/fswatch trigger would
-                // hold the detached `ControlHandle::noop` and an unresolvable `self`,
-                // so `afkd_stop`/`afkd_trigger`/… would silently reach nothing.
                 ctx.control = base.control.clone();
                 ctx.service.clone_from(&base.service);
-                // Carry what the trigger passes its run slots (lang-v2 §12.6) for the
-                // same reason: without it an fswatch run's `changes` and a webhook run's
-                // `request` would never reach the slot that names them.
                 ctx.payload.clone_from(&base.payload);
                 ctx
             }
-            // The trigger already prepared (and populated) the scratch directory;
-            // its context is used verbatim (unsandboxed at the base, ADR-0015 §3).
+            // The trigger already prepared and populated the scratch directory.
             ScratchPolicy::CallerPrepared => base.clone(),
         };
-        // Merge the resolved service `env` baseline AFTER the match (ADR-0023, B1):
-        // both scratch policies route through here, so applying it post-match reaches
-        // the interval path AND the caller-prepared path — the exact services
-        // carrying the wiring-injected creds this feature composes with. The baseline
-        // wins a clash with the wiring-injected base var (deliberate shadowing, Q3);
-        // an enclosing `in_env` later wins over it (applied by the interpreter).
+        // After the match, so it reaches both scratch policies; it wins a clash with a
+        // wiring-injected base var, and an enclosing `env.vars` scope later wins over it.
         for (name, value) in &self.service_env {
             ctx.extra_env.insert(name.clone(), value.clone());
         }
-        // Advertise the per-run scratch dir to every child, for EVERY trigger kind
-        // (ADR-0050 §5): a post-match insert reaches the `PerRunSubdir` rebuild
-        // (interval/daily/hourly/monthly/fswatch/manual `t`) AND the `CallerPrepared`
-        // vendor path — the value is `ctx.scratch_dir` on both. Deliberately AFTER the
-        // service-`env` loop so afkd's real scratch path is AUTHORITATIVE: a user's
-        // `env { AFKD_SCRATCH_DIR "…" }` cannot repoint the agent at a directory afkd
-        // never created. Vendor triggers used to each insert this themselves; that is
-        // now dead weight — this one seam serves them all.
+        // Advertised to every child on both policies, and after the service `env`, so a
+        // user's `AFKD_SCRATCH_DIR` cannot repoint the agent at a directory afkd never
+        // created.
         ctx.extra_env.insert(
             ENV_SCRATCH_DIR.to_string(),
             ctx.scratch_dir.to_string_lossy().into_owned(),
         );
-        // Stamp the per-run captured-output payload AFTER the scratch-policy match
-        // (ADR-0027), so it reaches BOTH the `PerRunSubdir` rebuild — which mints a
-        // fresh `RunContext` that would otherwise drop a base-stamped field — and the
-        // `CallerPrepared` path. This is what lets a `run_agent` worker stream
-        // its child output into the service's scrollback. `None` headless.
+        // Stamped after the match so it survives the `PerRunSubdir` rebuild.
         ctx.captured_output.clone_from(&self.worker_capture);
-        // Stamp the per-run narration channel the SAME way and for the SAME
-        // carry-forward reason (the service-log overhaul): it must reach both scratch
-        // policies and survive the `PerRunSubdir` rebuild, so the interpreter's tagged
-        // step lines land on every trigger, not just the caller-prepared one.
         ctx.narration.clone_from(&self.narration);
-        // Late-bind the `@{run:KEY}` context references the config const pass left
-        // literal in the service `env` baseline — the context-level half of the rule the
-        // interpreter applies to a step's operands. Bound against the run's context map
-        // (`scratch_dir`/`name`), built from `ctx.scratch_dir` alone: a user's
-        // `env { AFKD_SCRATCH_DIR "…" }` binding therefore cannot repoint `@{run:…}`.
+        // Late-bind the `@{run:KEY}` references the const pass left in the `env` baseline,
+        // against a map built from `ctx.scratch_dir` alone, so a user's binding cannot
+        // repoint them.
         let context = ctx.run_context_map();
         for value in ctx.extra_env.values_mut() {
             if afkd_lang::has_context_ref(value) {
                 *value = afkd_lang::bind_run_context(value, &context)?;
             }
         }
-        // …and the same for `work_dir`, which is both the spawn cwd and the anchor every
-        // relative step path resolves against, so a literal here would misdirect the
-        // whole run rather than one step.
+        // `work_dir` too: it anchors every relative path, so a literal would misdirect the
+        // whole run.
         let raw_working_dir = ctx.working_dir.to_string_lossy().into_owned();
         if afkd_lang::has_context_ref(&raw_working_dir) {
             ctx.working_dir =
@@ -555,13 +354,9 @@ impl ServiceRunner {
         Ok(ctx)
     }
 
-    /// Open this run's `run.log` and arm its `trace.jsonl` inside its scratch dir for the
-    /// run's extent (ADR-0050 §3/§4, ADR-0068), returning the guard that clears both on
-    /// drop. Only the keyless `PerRunSubdir` path opens here (the vendor `CallerPrepared`
-    /// triggers own the open/close at their own dir-mint seam); either leg is a no-op when
-    /// its sink is unwired (the `validate`/`doctor` build) or the file cannot be created.
-    /// The files live *inside* the run dir (`<base scratch>/<name>/`), which
-    /// [`Self::context_for`] has already minted: one run, one directory.
+    /// Open this run's `run.log` and arm its `trace.jsonl` inside its run dir for the run's
+    /// extent, returning the guard that clears both on drop. Only the keyless path opens here;
+    /// a `CallerPrepared` trigger opens its own. Either leg is a no-op when unwired.
     fn run_files(&self, ctx: &RunContext) -> Option<RunFileLog<'_>> {
         if !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. }) {
             return None;
@@ -578,16 +373,10 @@ impl ServiceRunner {
         ))
     }
 
-    /// Interpret `body` under `ctx`, bracketed by the run's own records on the trace sink
-    /// (ADR-0068): [`JsonlTraceSink::run_began`] before the body, and
-    /// [`JsonlTraceSink::run_ended`] with its outcome and wall time once it returns,
-    /// whatever the outcome — so `afkd runs` can tell a run between two top-level steps
-    /// (every root closed) from one that has ended. They are written here, inside the
-    /// caller's armed window, because this is where the file is armed for the keyless
-    /// runs and the vendor `CallerPrepared` attempts alike (those arm the same sink before
-    /// calling in); on an idle sink both are no-ops. The outcome maps as
-    /// `ReportingRunner` maps a run (`Proceed`/`Break` ok, `Fault` failed), so the
-    /// recorded verdict and the live run counters agree.
+    /// Interpret `body` under `ctx`, bracketed by the run's `began` and `ended` records on
+    /// the trace sink, so `afkd runs` can tell a run between two top-level steps from one that
+    /// has ended. Written here because this is inside the armed window for both scratch
+    /// policies; the outcome maps as the `ReportingRunner`'s does, so the two agree.
     fn interpret(&self, body: &Body, ctx: &RunContext) -> RunFacts {
         let sink = self.trace_sink.as_deref();
         if let Some(sink) = sink {
@@ -621,16 +410,10 @@ impl ServiceRunner {
         facts
     }
 
-    /// Register this run's `(service, run_token)` in the shared [`ActiveRuns`] registry
-    /// for the run's extent (ADR-0026), returning a guard that deregisters on drop — the
-    /// `active_runs` sibling of [`Self::run_files`], and the
-    /// link that lets the supervisor's Force arm find and SIGKILL a wedged service's
-    /// in-flight child group. `None` (no registration) when no registry is wired (the
-    /// `validate`/`doctor` build, every test) or `ctx.service` is absent (no service to
-    /// key on — a bare `run_workflow`/`load`); the token registered is `ctx.run_token`,
-    /// the **same** one the child's process group is tracked under. The guard's `Drop`
-    /// clears the entry on a normal/faulting/panicking run — but a *wedge* never drops
-    /// it, so the token stays registered and Force can still reach the live group.
+    /// Register this run's `(service, run_token)` in the shared [`ActiveRuns`] registry for
+    /// the run's extent, the token its child's process group is tracked under. `None` when no
+    /// registry is wired or there is no service. A wedged run never drops the guard, so
+    /// `Force` can still reach the live group.
     fn install_active_run(&self, ctx: &RunContext) -> Option<ActiveRunGuard<'_>> {
         let active_runs = self.active_runs.as_ref()?;
         let service = ctx.service.as_ref()?;
@@ -642,26 +425,12 @@ impl ServiceRunner {
         })
     }
 
-    /// Dispose of a `persist_runs false` service's run dir at run end — the symmetric
-    /// bookend to the `create_dir_all` in [`Self::context_for`]. A no-op unless the
-    /// service opted out (`!persist_runs`) and this is the keyless
-    /// [`ScratchPolicy::PerRunSubdir`] path (so `run_dir` is the `<run-id>/` subdir the
-    /// runner itself minted — never the vendor's `CallerPrepared` dir: a plugin trigger's
-    /// `init`/`cleanup` runs in the base context, and reaping that would delete the
-    /// service's whole runs root). Applies to every body the runner executes — an
-    /// `on_trigger` run and an `init`/`cleanup` lifecycle body alike.
-    ///
-    /// The disposal itself is [`dispose_run_dir`], the one a plugin trigger's attempts go
-    /// through too: a [`Signal::Proceed`]/[`Signal::Break`] run is clean and deleted; a
-    /// faulted one is kept, and with an
-    /// [`ephemeral_scratch_root`](Self::with_ephemeral_scratch_root) — the dir is sitting
-    /// in volatile temp — moved onto `persistent_root` (the service's `runs_base` dir —
-    /// `runs_dir` when configured, else `<state dir>/runs/<service>`) as
-    /// `<persistent_root>/<run-id>`. With no ephemeral base (every unit-test runner) the dir
-    /// is already on the persistent tree and is simply kept in place.
-    ///
-    /// Called after the inner guard scope dropped the `run.log`/`trace.jsonl` handles, so
-    /// both transcripts are complete before they are copied or removed.
+    /// Dispose of a `persist_runs false` service's run dir at run end, through
+    /// [`dispose_run_dir`]: a clean run's dir is deleted, a faulted one kept, and moved from
+    /// an ephemeral base onto `persistent_root`. Only on the keyless path, where `run_dir` is
+    /// the dir this runner minted; a plugin trigger's `init`/`cleanup` run in its base context,
+    /// and reaping that would delete the service's whole runs root. Called after the guards
+    /// closed the transcripts, so both are complete.
     fn reap_run_dir(&self, outcome: &Signal, run_dir: &Path, persistent_root: &Path) {
         if self.persist_runs || !matches!(self.scratch, ScratchPolicy::PerRunSubdir { .. }) {
             return;
@@ -676,11 +445,8 @@ impl ServiceRunner {
     }
 }
 
-/// Deregisters this run's `(service, token)` from the shared [`ActiveRuns`] registry
-/// when dropped, so a run's token is cleared at run end even on an early return or panic
-/// (ADR-0026) — the `active_runs` sibling of [`RunFileLog`]. A *wedged* run
-/// never reaches its drop, deliberately leaving the token registered so Force can find
-/// the live child group to kill.
+/// Deregisters this run's `(service, token)` when dropped, even on an early return or
+/// panic. A wedged run never drops it, leaving the token for `Force`.
 struct ActiveRunGuard<'a> {
     active_runs: &'a ActiveRuns,
     service: String,
@@ -695,25 +461,17 @@ impl Drop for ActiveRunGuard<'_> {
 
 impl StepsRunner for ServiceRunner {
     fn run_once(&self, base: &RunContext) -> Signal {
-        // The per-run entry is the fact-collecting entry with the aggregate
-        // dropped: one interpreter, one context construction, the same
-        // `on_trigger` body.
         self.run_once_facts(base).outcome
     }
 
     fn run_once_facts(&self, base: &RunContext) -> RunFacts {
-        // `duration` stays ZERO here — the ReportingRunner wrapping this runner stamps the
-        // authoritative run span (ADR-0024).
+        // `duration` stays zero: the `ReportingRunner` stamps the authoritative span.
         self.run_in(base, &self.on_trigger)
     }
 
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
-        // Nothing to run ⇒ no run. Minting a §5 run dir and creating its `run.log` for
-        // a body with no code leaves a record of nothing that outnumbers the real runs
-        // (ADR-0050 §3): every arm and every stop of a service declaring no `init`/
-        // `cleanup` left one such dir each. `Proceed` is exactly what interpreting an
-        // empty body already returned, so ADR-0012 §5 (an empty `init` is success and
-        // gates nothing) is unchanged — this is observationally inert above the seam.
+        // Nothing to run, so no run: a run dir for an empty body is a record of nothing,
+        // and every arm and stop of a service with no `init`/`cleanup` would leave one.
         if body.is_empty() {
             return Signal::Proceed;
         }
@@ -722,43 +480,29 @@ impl StepsRunner for ServiceRunner {
 }
 
 impl ServiceRunner {
-    /// Run `body` once from `base` — the one path an `on_trigger` run and an `init`/
-    /// `cleanup` body share: derive the per-run context (same scratch policy, run-token
-    /// minting, and sandbox registry, so a lifecycle spawn is confined identically to an
-    /// `on_trigger` spawn — ADR-0015 §2/§3), open the run's files and register its token
-    /// for the body's extent, interpret, and dispose of the run dir. The run's
-    /// already-computed cost/turns/tokens ride out beside the terminal signal.
+    /// Run `body` once from `base`, the path a run and an `init`/`cleanup` body share, so a
+    /// lifecycle spawn is confined exactly as a run's: derive the context, open the run's
+    /// files and register its token for the body's extent, interpret, dispose of the run dir.
     fn run_in(&self, base: &RunContext, body: &Body) -> RunFacts {
         let ctx = match self.context_for(base) {
             Ok(ctx) => ctx,
-            // An unresolvable run-injected ref in `work_dir` / an `env` value: fault the
-            // whole run with the diagnostic, before any step runs.
+            // An unresolvable run-injected reference faults the run before any step.
             Err(msg) => return RunFacts::of(Signal::Fault(msg)),
         };
-        // The dir this run minted (`context_for` created it on the `PerRunSubdir` path):
-        // captured before the guard block so `reap_run_dir` can delete (or, faulted and
-        // ephemeral, relocate) it once the run ends, symmetric to that create.
+        // Captured before the guards so the reap can find it after they drop.
         let run_dir = ctx.scratch_dir.clone();
-        // Interpret inside an inner scope so the `run.log`/`trace.jsonl`/active-run guards
-        // drop — closing those files — BEFORE any `persist_runs false` reap removes the
-        // dir out from under them.
+        // An inner scope, so the guards close the files before a reap removes the dir.
         let facts = {
             let _run_files = self.run_files(&ctx);
-            // Register this run's run token so a Force on a wedged stop can resolve and
-            // SIGKILL its child group (ADR-0026); the guard deregisters on the way out, but a
-            // wedge never drops it — leaving the token for Force, by design.
+            // A wedge never drops this guard, leaving the token for `Force`.
             let _active_run = self.install_active_run(&ctx);
             self.interpret(body, &ctx)
         };
-        // Stamp the run's own identity: the last component of the dir this run used
-        // IS the §5 run id, on both scratch policies (`PerRunSubdir` minted it just
-        // above; `CallerPrepared` was handed the vendor's `<root>/<name>`). Read back
-        // rather than recomputed, so the same-second `-<ms>` collision rule is never
-        // applied twice and `@{run:name}` cannot disagree with the directory on disk.
+        // The dir's last component is the run id on both policies; read back rather than
+        // recomputed, so `@{run:name}` cannot disagree with the directory on disk.
         let facts = match run_dir.file_name().and_then(|name| name.to_str()) {
             Some(name) => facts.with_run_id(name),
-            // A scratch dir with no final component (`/`, `..`): leave it unstamped
-            // rather than invent a name.
+            // No final component (`/`, `..`): leave it unstamped rather than invent a name.
             None => facts,
         };
         self.reap_run_dir(&facts.outcome, &run_dir, &base.scratch_dir);

@@ -1,29 +1,8 @@
-//! The `webhook` doorbell trigger: run a service when an authenticated inbound
-//! request arrives (ADR-0055) — the inbound sibling of the poll-based triggers.
-//!
-//! Structurally this is [`WatchTrigger`](crate::watch::WatchTrigger) with the
-//! debounce machinery removed. It blocks on an injected
-//! [`WebhookSource`](crate::webhooksource::WebhookSource) (defined in engine,
-//! satisfied in `afkd-system` over a shared HTTP server, faked in tests) exactly the
-//! way `watch` blocks on an [`FsWatch`](crate::fswatch::FsWatch), and it reuses the
-//! same [`RunGate`] for the operator `[t]` forced run and keeps the same §4
-//! single-slot no-overlap rule. There is **no debounce**: each authenticated
-//! delivery is one run, and a delivery that lands mid-run waits in the source for
-//! the next beat, so — unlike `watch` — the loop needs no
-//! [`Clock`] and no quiet-window timer.
-//!
-//! **The request rides along.** A delivery carries the [`WebhookRequest`] that rang it,
-//! which the trigger stamps on the run's context as its [`Payload::Request`], so a v2
-//! `on_run(run, request)` reads it (lang-v2 §13.6); an operator forced run is passed the
-//! empty request. Authentication (the capability-URL `id`), the body's size cap and the
-//! secret's redaction from the path are done by the adapter before a delivery ever
-//! reaches this loop.
-//!
-//! A source that cannot **start** ([`DeliveryOutcome::Failed`] — the address cannot be
-//! bound) or that has **lost** its endpoint ends the drive with
-//! [`DriveOutcome::Faulted`], so the supervisor parks the service `Crashed` with the
-//! reason. The `Trigger::drive` contract requires it: draining instead would leave the
-//! service looking armed and healthy behind a doorbell nobody can ring.
+//! The `webhook` doorbell trigger (ADR-0055): the watch trigger without its debounce.
+//! Each authenticated delivery is one run, passed its request as [`Payload::Request`],
+//! and a delivery landing mid-run waits in the source for the next beat. A source that
+//! cannot bind, or lost its endpoint, faults the service rather than leaving it looking
+//! armed behind a doorbell nobody can ring.
 
 use crate::clock::Clock;
 use crate::context::RunContext;
@@ -34,20 +13,12 @@ use crate::sync::StopToken;
 use crate::trigger::{DriveOutcome, Trigger};
 use crate::webhooksource::{DeliveryOutcome, WebhookRequest, WebhookSource};
 
-/// Runs a service when an authenticated inbound request arrives (ADR-0055): *block on
-/// the source → run once → re-block*. A valid delivery runs `on_trigger` exactly as
-/// [`IntervalTrigger`](crate::trigger::IntervalTrigger) runs on a timer, passed the request
-/// that rang.
-///
-/// Owns the [`WebhookSource`] and the operator forced run [`RunGate`]. The drive loop
-/// is single-threaded and synchronous, so runs never overlap and the adapter's channel
-/// makes the single-slot rule (ADR-0016 §4) hold without a cross-thread slot — identical
-/// to `watch`, minus the debounce.
+/// Runs a service when an authenticated inbound request arrives: block on the source,
+/// run once, re-block.
 pub struct WebhookTrigger {
     source: Box<dyn WebhookSource + Send + Sync>,
     base: RunContext,
-    /// The operator run-now gate (`[t]`): a `request` wakes an idle trigger to run
-    /// once, disambiguated from a real stop by the run-scoped child token.
+    /// The operator run-now gate (`[t]`).
     gate: RunGate,
 }
 
@@ -71,33 +42,26 @@ impl WebhookTrigger {
 }
 
 impl Trigger for WebhookTrigger {
-    /// Run the webhook loop until `stop` is flipped (a [`DriveOutcome::Drained`]) or the
-    /// source loses its endpoint (a [`DriveOutcome::Faulted`]). Each authenticated
-    /// delivery runs once; a delivery buffered during an in-flight run is read on the
-    /// next beat and runs once more (ADR-0016 §4).
+    /// Run the webhook loop until `stop` is flipped or the source loses its endpoint.
     fn drive(
         &self,
         runner: &(dyn StepsRunner + Sync),
         _clock: &dyn Clock,
         stop: &StopToken,
     ) -> DriveOutcome {
-        // No clock: a webhook has no debounce timer, so the supervisor's `&dyn Clock`
-        // is unused (the doorbell runs on delivery, not on elapsed time).
+        // The supervisor's clock is unused: the doorbell runs on delivery, not on time.
         loop {
             if stop.is_stopped() {
-                // A real stop drains a still-pending forced run — a shutdown is not a run.
+                // A shutdown is not a run: drain a pending forced run.
                 self.gate.take();
                 return DriveOutcome::Drained;
             }
-            // An operator `[t]` forced run (set between beats or in the UI-gate race)
-            // runs once at the top of the beat, whatever the network does.
+            // A forced run runs at the top of the beat, whatever the network does.
             if self.gate.take() {
                 let _ = runner.run_once(&self.run_context(WebhookRequest::default(), stop));
                 continue;
             }
-            // Idle: block on the source under the gate's wake child so an operator run
-            // wakes it at once (the child is flipped by `request`), while a real stop
-            // still cascades in and drains.
+            // Idle: block under the gate's wake child, so an operator run wakes it at once.
             let wake = self.gate.begin_wait(stop);
             let outcome = self.source.next_delivery(&wake);
             self.gate.end_wait();
@@ -106,18 +70,14 @@ impl Trigger for WebhookTrigger {
                     let _ = runner.run_once(&self.run_context(request, stop));
                 }
                 DeliveryOutcome::Interrupted => {
-                    // Distinguish a forced run (the wake child flipped, but not the real
-                    // stop) from a real stop / the source draining: a run loops back so
-                    // the top-of-loop `take` runs it; anything else ends the loop.
+                    // The wake child flipped without the real stop: a forced run, which the top of
+                    // the loop takes.
                     let forced = wake.is_stopped() && !stop.is_stopped();
                     if !forced {
                         self.gate.take();
                         return DriveOutcome::Drained;
                     }
                 }
-                // The source has no endpoint — it could not bind, or the one it had died
-                // under it: fault the service rather than blocking forever on a doorbell
-                // nobody can ring.
                 DeliveryOutcome::Failed(reason) => {
                     self.gate.take();
                     return DriveOutcome::Faulted(reason);

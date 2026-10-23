@@ -1,57 +1,30 @@
-//! The workspace's synchronization primitives: the cooperative stop token shared
-//! between the supervisor and a service loop, the poison-recovering lock helpers
-//! every crate's guarded state takes its guard through, and the period a
-//! stop-flag loop polls at.
-//!
-//! This is concrete synchronization *implementation* (a `Mutex<bool>` + a
-//! `Condvar`, `lock()`, a `Duration`), not a seam the adapters implement, so it
-//! lives in its own leaf module rather than alongside the seam traits (ADR-0005
-//! decision 8 / the engine SoC critique N1). Both the real and the fake
-//! [`crate::clock::Clock`] build their interruptible wait on [`StopToken`], and
-//! every crate above — `system`, `forge` and `app` — takes its guards through
-//! [`lock`] here rather than keeping a copy.
+//! The workspace's synchronization primitives: the cooperative stop token shared between
+//! the supervisor and a service loop, the poison-recovering lock helpers every crate takes
+//! its guards through, and the period a stop-flag loop polls at.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::time::Duration;
 
 use crate::clock::WaitOutcome;
 
-// Note: `StopToken::child` is the public API ADR-0009 §8 needs —
-// a *scoped child* token that observes its parent (it is flipped, and its waiters
-// woken, the moment the parent is flipped) yet can also be flipped on its own.
-// An `in_parallel` runs its branches under a child stop so a flip on the run's
-// stop propagates into the branches, while the block can *also* flip the child
-// itself to cancel the remaining siblings on the first branch fault. The token
-// carries two levels — a drain's or a service stop's wind-down and an abandon's
-// cancel — and the child cascades each separately.
-
-/// A cooperative stop flag shared between the supervisor and a service loop.
+/// A cooperative stop flag shared between the supervisor and a service loop, with two
+/// levels because a service going down and one being abandoned ask for different things:
 ///
-/// It carries **two levels**, because a service going down and a service being
-/// abandoned ask for different things:
+/// - wind-down ([`StopToken::wind_down`], read by [`StopToken::is_stopped`]): take no new
+///   work. A drain, a service stop and a restart flip only this, so interruptible waits
+///   return early while the run in flight carries on to its end;
+/// - cancel ([`StopToken::stop`], read by [`StopToken::is_cancelled`]): abandon the work
+///   in hand. An abandon and `parallel`'s fail-fast flip it, and the evaluator ends the
+///   run at its next statement.
 ///
-/// - **Wind-down** ([`StopToken::wind_down`], read by [`StopToken::is_stopped`]):
-///   take no new work. A drain, a service stop and a restart flip only this. The
-///   trigger loop, its clock waits, the queue-lane wait, a claim commit point and
-///   the attempt loop read it, and so does every interruptible wait inside a run,
-///   so a `sleep` returns early on a drain or a stop while the run in flight
-///   carries on to its end.
-/// - **Cancel** ([`StopToken::stop`], read by [`StopToken::is_cancelled`]):
-///   abandon the work in hand. An abandon (`afkd stop --abandon`) flips it, and
-///   the wind-down with it, and so does `parallel`'s fail-fast on its branch
-///   child. The evaluator's per-statement check reads it, so only an abandon
-///   cuts a run at its next statement.
-///
-/// Either flip wakes any [`crate::clock::Clock::wait`] blocked on it immediately,
-/// without killing children. Cloning shares the same underlying flags.
+/// Either flip wakes a blocked wait at once, without killing children. Clones share flags.
 #[derive(Clone, Default)]
 pub struct StopToken {
     inner: Arc<StopInner>,
 }
 
 impl std::fmt::Debug for StopToken {
-    /// Report only the current flag values; the `Condvar` and `Arc` internals
-    /// are not meaningful to print.
+    /// Report only the current flag values.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = lock(&self.inner.state);
         f.debug_struct("StopToken")
@@ -63,27 +36,22 @@ impl std::fmt::Debug for StopToken {
 
 #[derive(Default)]
 struct StopInner {
-    /// The flags and the registered children, behind one lock so a flip reaches
-    /// this token and every child it has handed out atomically.
+    /// The flags and the registered children, behind one lock so a flip reaches this token
+    /// and every child atomically.
     state: Mutex<StopState>,
     woken: Condvar,
 }
 
 #[derive(Default)]
 struct StopState {
-    /// Whether this token is winding down: flipped by a wind-down or a cancel.
+    /// Whether this token is winding down, by a wind-down or a cancel.
     stopped: bool,
-    /// Whether this token is cancelled: flipped by a cancel only. Implies `stopped`.
+    /// Whether this token is cancelled; implies `stopped`.
     cancelled: bool,
-    /// Children linked to this token (ADR-0009 §8). A flip here flips each of
-    /// them at the same level and wakes their waiters, so a parent flip
-    /// propagates into every scoped child without a watcher thread. A cancelled
-    /// token drops its links (a later child is born cancelled); a token only
-    /// wound down keeps them, so a later cancel still reaches every child. The
-    /// link is **weak**: once a
-    /// child's `StopToken` handle(s) all drop, its `StopInner` is freed and the
-    /// `Weak` here no longer upgrades, so it is pruned (on the next registration
-    /// or cascade) and the list stays bounded to live children.
+    /// Children linked to this token, flipped at the same level with no watcher thread. A
+    /// cancelled token drops its links; a wound-down one keeps them so a later cancel still
+    /// reaches every child. Links are weak and pruned once a child drops, so the list stays
+    /// bounded to live children.
     children: Vec<Weak<StopInner>>,
 }
 
@@ -93,80 +61,51 @@ impl StopToken {
         Self::default()
     }
 
-    /// Cancel the token — an abandon, or a `parallel` sibling cancel — and wake
-    /// every waiter: both levels flip, so [`StopToken::is_stopped`] and
-    /// [`StopToken::is_cancelled`] both hold. Cascades into every linked child,
-    /// so a parent-stop propagates into each scoped child (ADR-0009 §8).
+    /// Cancel the token and wake every waiter: both levels flip, cascading into every child.
     pub fn stop(&self) {
         flip(&self.inner, true);
     }
 
-    /// Wind the token down — a daemon drain, or a service stop or restart — and
-    /// wake every waiter: only [`StopToken::is_stopped`] flips, so nothing new
-    /// starts and every interruptible wait returns early, while the code in
-    /// flight is not cancelled. Cascades into every linked child at the same
-    /// level, and keeps the links, so a later [`StopToken::stop`] still cancels
-    /// them.
+    /// Wind the token down and wake every waiter: only [`StopToken::is_stopped`] flips. It
+    /// cascades at the same level and keeps the links, so a later cancel still reaches them.
     pub fn wind_down(&self) {
         flip(&self.inner, false);
     }
 
-    /// Whether the token is winding down — by a wind-down or a cancel. The level a
-    /// reader wants when it decides whether to *start* something: a poll, a
-    /// claim, an attempt, a round, or another turn of an interruptible wait.
+    /// Whether the token is winding down, the level a reader checks before starting
+    /// something: a poll, a claim, an attempt, another wait.
     pub fn is_stopped(&self) -> bool {
         lock(&self.inner.state).stopped
     }
 
-    /// Whether the token is cancelled — by a cancel only, never by a wind-down.
-    /// The level a reader wants when it decides whether to *abandon* the work in
+    /// Whether the token is cancelled, the level a reader checks before abandoning work in
     /// hand: the evaluator's per-statement check and `parallel`'s launch loop.
     pub fn is_cancelled(&self) -> bool {
         lock(&self.inner.state).cancelled
     }
 
-    /// A **scoped child** of this token (ADR-0009 §8): a fresh token that flips —
-    /// and whose waiters wake — the moment *this* (parent) token is flipped, at
-    /// the same level, yet can also be flipped on its own (via
-    /// [`StopToken::stop`]) without touching the parent.
-    ///
-    /// An `in_parallel` runs each branch under a child of the run's stop: a flip
-    /// on the run's stop propagates into the branches (§4), and the block flips
-    /// the child itself to cooperatively cancel the remaining siblings on the
-    /// first branch fault (§4) — both observed through the same child token a
-    /// branch's interruptible `sleep`/wait blocks on.
-    ///
-    /// A child of a parent *already* cancelled is born cancelled and not linked.
-    /// A child of a parent only wound down is born wound down and **is** linked,
-    /// so the parent's later cancel still reaches it.
-    /// The link is **weak** and bounded to live children: when the returned
-    /// child's `StopToken` handle(s) all drop (e.g. when a parallel block's scope
-    /// ends), its `StopInner` is freed, so the dead weak link is pruned from the
-    /// parent here (and on cascade). The `children` list therefore never grows
-    /// past the count of currently-live children, even across a long-lived
-    /// parent that hands out many short-lived children.
+    /// A scoped child: it flips at the same level the moment this token does, yet can also
+    /// be flipped on its own. A `parallel` runs each branch under one, so it can cancel the
+    /// remaining siblings on the first fault. A child of a cancelled parent is born
+    /// cancelled and unlinked; of a wound-down parent, born wound down and linked.
     pub fn child(&self) -> StopToken {
         let child = StopToken::new();
         let mut state = lock(&self.inner.state);
         if state.cancelled {
-            // Parent already cancelled: start the child cancelled too. No link is
-            // kept — a born-cancelled child needs no cascade.
+            // A born-cancelled child needs no link.
             flip(&child.inner, true);
         } else {
             if state.stopped {
-                // Parent wound down: so is the child, and it stays linked below.
                 flip(&child.inner, false);
             }
-            // Prune links to children that have since dropped, then register.
             state.children.retain(|c| c.strong_count() > 0);
             state.children.push(Arc::downgrade(&child.inner));
         }
         child
     }
 
-    /// Block up to `dur`, returning [`WaitOutcome::Interrupted`] the moment the
-    /// token is flipped (or if it was already flipped). Real and fake clocks
-    /// build their interruptible wait on this.
+    /// Block up to `dur`, returning [`WaitOutcome::Interrupted`] the moment the token is
+    /// flipped, or at once if it already is.
     pub fn wait_timeout(&self, dur: Duration) -> WaitOutcome {
         let state = lock(&self.inner.state);
         if state.stopped {
@@ -185,10 +124,8 @@ impl StopToken {
     }
 }
 
-/// Flip one `StopInner`: set its wind-down flag (and its cancel flag when
-/// `cancel`), wake its waiters, and cascade into every child it has handed out
-/// (each of which cascades into its own children). Run under no held lock from
-/// the caller; takes each level's lock in turn.
+/// Flip one `StopInner` at the given level, wake its waiters, and cascade into its
+/// children; takes each level's lock in turn.
 fn flip(inner: &Arc<StopInner>, cancel: bool) {
     let children: Vec<Arc<StopInner>> = {
         let mut state = lock(&inner.state);
@@ -196,16 +133,13 @@ fn flip(inner: &Arc<StopInner>, cancel: bool) {
         state.cancelled |= cancel;
         inner.woken.notify_all();
         if state.cancelled {
-            // Take the children out: once cancelled, the parent need not keep the
-            // links (children created afterward are born cancelled, so no further
-            // cascade is needed), and dropping the weak refs here clears the list.
+            // Once cancelled the links are not needed: later children are born cancelled.
             std::mem::take(&mut state.children)
                 .iter()
                 .filter_map(Weak::upgrade)
                 .collect()
         } else {
-            // Only wound down: keep the live links, so a later cancel still
-            // reaches each child, and prune the dead ones.
+            // Only wound down: keep the live links, so a later cancel still reaches them.
             state.children.retain(|c| c.strong_count() > 0);
             state.children.iter().filter_map(Weak::upgrade).collect()
         }
@@ -215,31 +149,22 @@ fn flip(inner: &Arc<StopInner>, cancel: bool) {
     }
 }
 
-/// How long a stop-flag loop parks between checks, so a flipped [`StopToken`] or
-/// shutdown flag is honoured promptly without busy-spinning the CPU. The one
-/// number every such loop in the daemon shares — the control-wire accept loop, the
-/// webhook accept/delivery loops, and the filesystem watcher's drain.
+/// How long a stop-flag loop parks between checks: prompt without busy-spinning.
 pub const STOP_POLL: Duration = Duration::from_millis(50);
 
-/// Lock a mutex, recovering the guard even if a previous holder panicked.
-///
-/// Every caller's guarded state is plain data — a flag, a `Vec`, a recorded
-/// table — carrying no torn invariant, so recovering the guard is correct rather
-/// than a papered-over bug, and it keeps each
-/// `#![deny(clippy::unwrap_used, clippy::expect_used)]` crate free of
-/// `unwrap`/`expect` on a fallible path.
+/// Lock a mutex, recovering the guard even if a previous holder panicked. Every caller's
+/// guarded state is plain data with no torn invariant, so recovering is correct, and it
+/// keeps the `unwrap`-denying crates free of `expect` on a fallible path.
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Read-lock an `RwLock`, recovering the guard even if a previous holder panicked
-/// — the [`lock`] rule for the reader half of a shared table.
+/// Read-lock an `RwLock`, recovering the guard as [`lock`] does.
 pub fn read_lock<T>(m: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     m.read().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Write-lock an `RwLock`, recovering the guard even if a previous holder
-/// panicked — the [`lock`] rule for the writer half of a shared table.
+/// Write-lock an `RwLock`, recovering the guard as [`lock`] does.
 pub fn write_lock<T>(m: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     m.write().unwrap_or_else(|poisoned| poisoned.into_inner())
 }

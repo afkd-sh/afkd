@@ -1,9 +1,5 @@
-//! The command seam: running a shell command line in a run's context.
-//!
-//! The trait here is a boundary the pure engine calls but never satisfies
-//! itself: real process work lives in the effectful adapter crate. Keeping the
-//! definition here (and the implementation there) makes the dependency arrow
-//! physically prevent effectful code from leaking into the interpreter.
+//! The command seam: running a shell command line in a run's context. The pure engine
+//! calls it but never satisfies it; real process work lives in the adapter crate.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,11 +7,8 @@ use std::time::Duration;
 use crate::context::RunContext;
 use crate::trace::OutSize;
 
-/// The result of running a shell command through a [`CommandRunner`].
-///
-/// A plain value (rather than [`std::process::ExitStatus`]) so the interpreter's
-/// command and conditional branches are testable with no real process: a fake
-/// runner constructs the status it wants the step to observe.
+/// The result of running a shell command, a plain value so a fake runner can construct
+/// whatever status it wants the step to observe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandStatus {
     /// The exit code, or `None` when the process was terminated by a signal
@@ -61,11 +54,8 @@ impl CommandStatus {
         self.code == Some(0)
     }
 
-    /// Whether the process was terminated by a signal (no exit code). Lets the
-    /// interpreter close a signalled `$` line's node as
-    /// [`NodeStatus::Killed`](crate::trace::NodeStatus::Killed) rather than a plain
-    /// `Failed`, without exposing the private `code` — a purely additive read that
-    /// leaves [`succeeded`](CommandStatus::succeeded) untouched.
+    /// Whether the process was terminated by a signal, so a `$` line's node closes
+    /// [`Killed`](crate::trace::NodeStatus::Killed) rather than `Failed`.
     pub(crate) fn was_signalled(&self) -> bool {
         self.code.is_none()
     }
@@ -76,35 +66,28 @@ impl CommandStatus {
         self.timed_out
     }
 
-    /// The exit code, or `None` when the process was terminated by a signal — so a v2
-    /// `$` line's fault can name the status it exited with.
+    /// The exit code, or `None` when the process was terminated by a signal.
     pub(crate) fn exit_code(&self) -> Option<i32> {
         self.code
     }
 }
 
-/// The full result of an **awaited** `$` line: the terminal [`CommandStatus`], the
-/// engine-adapter-measured wall span, and the stdout+stderr line count of its output.
-/// Nests [`CommandStatus`] unchanged, so `ok()`/`code()`/`succeeded()` keep working.
-///
-/// A detached launch produces none of these — it is never awaited, its pipes are never
-/// drained — so it goes through [`CommandRunner::run_shell`], whose
-/// [`ShellEnd::Launched`] is the only fact it has.
+/// The full result of an awaited `$` line: its status, the adapter-measured wall span,
+/// and its output line count. A detached launch has none of these, so it goes through
+/// [`CommandRunner::run_shell`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CommandOutcome {
     /// The command's terminal status (exit code / signalled).
     pub status: CommandStatus,
-    /// The wall span the adapter measured across the awaited run — the same value
-    /// its `(exit 0, <dur>)` narration line reports.
+    /// The wall span the adapter measured across the awaited run.
     pub elapsed: Duration,
-    /// The command's output size: the stdout + stderr line count the drain threads
-    /// already saw (see [`OutSize::Lines`]).
+    /// The stdout + stderr line count the drain threads already saw.
     pub out: OutSize,
 }
 
 impl CommandOutcome {
-    /// A clean, instant, silent outcome — the mock/inline-double default and the
-    /// neutral value for the paths that measure nothing (timeout/disconnect).
+    /// A clean, instant, silent outcome: the mock default and the neutral value for paths
+    /// that measure nothing.
     pub fn ok() -> Self {
         Self {
             status: CommandStatus::ok(),
@@ -198,16 +181,14 @@ pub fn shell_quote(text: &str) -> String {
     quoted
 }
 
-/// What a v2 `sh(...)` call asks the runner to do (lang-v2 §14.1). The call's `env`
-/// is not here: the evaluator overlays it on the [`RunContext`] it passes, as `in_env`
-/// does, so it reaches the spawn exactly as every other environment layer does.
+/// What a v2 `sh(...)` call asks the runner to do. Its `env` is overlaid on the
+/// [`RunContext`] instead, so it reaches the spawn as every other environment layer does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellRequest {
     /// The command: a line, or a program and its arguments.
     pub cmd: ShellCommand,
-    /// Where the child starts when not the run's working dir. The adapter changes into
-    /// it inside the shell, so it is never granted to a sandbox the way the working dir
-    /// is.
+    /// Where the child starts when not the run's working dir. The adapter changes into it
+    /// inside the shell, so it is never granted to a sandbox as the working dir is.
     pub cwd: Option<PathBuf>,
     /// How long the call may run before its group gets SIGTERM, then SIGKILL.
     pub timeout: Option<Duration>,
@@ -263,25 +244,14 @@ impl ShellOutcome {
 }
 
 /// Runs a shell command line in the run's context.
-///
-/// The interpreter runs the command line verbatim and supplies the [`RunContext`]
-/// (working directory + `extra_env`); the adapter runs the line through a shell.
 pub trait CommandRunner {
-    /// Run `cmd` in `ctx`, returning its terminal status, measured duration, and
-    /// output line count as a [`CommandOutcome`]. With a `timeout`, the adapter stops
-    /// the call's own group once it expires (SIGTERM, then SIGKILL) and reports
-    /// [`CommandStatus::timed_out`].
+    /// Run `cmd` in `ctx`. With a `timeout`, the adapter stops the call's own group once it
+    /// expires and reports [`CommandStatus::timed_out`].
     fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome;
 
-    /// Run a v2 `sh(...)` call (lang-v2 §14.1) in `ctx`: through `/bin/sh` in its
-    /// own tracked group, streaming its output to the run log and, when asked,
-    /// capturing it; bounded by the request's timeout; or launched detached, through
-    /// the same tracked spawn chokepoint without waiting for it (ADR-0040): the child is
-    /// registered under the run token like every spawn (so `kill_all` can reap it) but
-    /// is never joined, and the adapter owns its one-line `[BG]`/`[ERR]` narration.
-    ///
-    /// Required rather than defaulted to [`run`](Self::run): a fallback would silently
-    /// drop the capture and the timeout.
+    /// Run a v2 `sh(...)` call in `ctx`, in its own tracked group, or launched detached:
+    /// registered under the run token so `kill_all` can reap it, but never joined. Required
+    /// rather than defaulted to `run`, which would silently drop the capture and timeout.
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome;
 }
 

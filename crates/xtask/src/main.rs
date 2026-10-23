@@ -1,14 +1,9 @@
-//! afkd build/dev automation, in the standard `cargo-xtask` style.
-//!
-//! This is an isolated build tool: it is NOT a dependency of any production
-//! crate, and it depends on no production crate. It only shells out to `cargo`
-//! and copies files around. Invoke it via the workspace alias:
+//! afkd build and dev automation, `cargo-xtask` style: an isolated tool that depends on
+//! no production crate and only shells out to `cargo` and copies files.
 //!
 //! ```text
 //! cargo xtask install
 //! ```
-//!
-//! New subcommands slot into the [`main`] dispatch `match`.
 
 use std::env;
 use std::ffi::OsString;
@@ -21,14 +16,12 @@ use std::process::{Command, ExitCode};
 const BIN_NAME: &str = "afkd";
 
 fn main() -> ExitCode {
-    // args[0] is the xtask binary itself; the subcommand is the first real arg.
     let args: Vec<String> = env::args().skip(1).collect();
     run(&args)
 }
 
-/// Dispatch parsed `args` to a subcommand and map its outcome to an exit code.
-/// Split out of `main` so the dispatch (including the usage branches) is
-/// unit-testable; `main` only supplies the real process arguments.
+/// Dispatch `args` to a subcommand and map its outcome to an exit code; split from `main`
+/// so the dispatch is testable.
 fn run(args: &[String]) -> ExitCode {
     match route(args) {
         Action::Install => match install() {
@@ -43,29 +36,21 @@ fn run(args: &[String]) -> ExitCode {
                 eprintln!("xtask: unknown subcommand `{cmd}`");
             }
             eprintln!("{}", usage());
-            // Missing subcommand is a usage error; unknown one likewise.
             ExitCode::FAILURE
         }
     }
 }
 
-/// The dispatch outcome of parsing the command-line arguments (everything after
-/// the xtask binary name itself).
+/// The dispatch outcome of parsing the command-line arguments.
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
     /// Run the `install` subcommand.
     Install,
-    /// Print usage and exit non-zero. `unknown` carries the offending
-    /// subcommand name (when one was given) so `main` can name it; a missing
-    /// subcommand leaves it `None`.
+    /// Print usage and exit non-zero, naming the unknown subcommand when one was given.
     Usage { unknown: Option<String> },
 }
 
-/// Route raw arguments to a dispatch [`Action`]. Pure: depends only on `args`,
-/// so it is unit-testable without touching the process environment.
-///
-/// `install` selects [`Action::Install`]; a missing subcommand or an
-/// unrecognised one yields [`Action::Usage`] (the latter naming the offender).
+/// Route raw arguments to a dispatch [`Action`].
 fn route(args: &[String]) -> Action {
     match args.first().map(String::as_str) {
         Some("install") => Action::Install,
@@ -76,56 +61,26 @@ fn route(args: &[String]) -> Action {
     }
 }
 
-/// One-line usage banner printed for missing/unknown subcommands.
+/// The usage banner printed for a missing or unknown subcommand.
 fn usage() -> &'static str {
     "usage: cargo xtask <command>\n\ncommands:\n  install    build the release `afkd` binary and copy it to ~/.local/bin/"
 }
 
-/// Build the release `afkd` binary and install it into the user's personal
-/// bin directory.
-///
-/// ## What it does
-/// 1. Runs `cargo build --release --bin afkd`, inheriting stdout/stderr so
-///    the build output streams live. A non-success exit aborts the install.
-/// 2. Locates the freshly built binary at `<target-dir>/release/afkd`.
-/// 3. Installs it at `~/.local/bin/afkd`, creating the directory if needed, by
-///    writing a sibling temp file and **atomically renaming** it over any existing
-///    copy (ADR-0049 §7 — see the rationale inline in [`install_core`]), with the
-///    executable bit set (`0o755`).
-/// 4. Prints a `source -> dest` confirmation, and warns (best-effort) if
-///    `~/.local/bin` is not on `$PATH`.
-///
-/// ## Where / why `~/.local/bin`
-/// `~/.local/bin` is the XDG / systemd convention for a user's own
-/// executables: it needs no root, it's per-user, and most modern distros add
-/// it to `$PATH` automatically. We install there (rather than `/usr/local/bin`)
-/// so a plain `cargo xtask install` never requires elevated privileges.
-///
-/// ## Target directory resolution
-/// Cargo places build artifacts under the workspace `target/` dir unless
-/// overridden by `CARGO_TARGET_DIR`. We honour that override; otherwise we
-/// derive the workspace root from this crate's own manifest dir
-/// (`<root>/crates/xtask`, so the root is two parents up) and use
-/// `<root>/target`. This is robust regardless of the caller's CWD.
-///
-/// Errors are returned as human-readable strings; `main` prints them and exits
-/// non-zero.
+/// Build the release `afkd` binary and install it into `~/.local/bin`, which needs no root
+/// and is on most distros' `$PATH`. The target dir honours `CARGO_TARGET_DIR`, else the
+/// workspace root's `target/`, whatever the caller's working directory.
 fn install() -> Result<(), String> {
     let workspace_root = workspace_root();
     let source = built_binary_path(&workspace_root);
     let dest_dir = install_dir()?;
 
-    // The real build, streaming cargo's own output. Isolated to this closure so
-    // `install_core` (and its tests) never spawn a process.
+    // The real build, kept out of `install_core` so its tests never spawn a process.
     let build = || run_cargo_build(&workspace_root);
 
     install_core(build, &source, &dest_dir, &dir_on_path)
 }
 
-/// Spawn the real `cargo build --release --bin afkd`, streaming cargo's own
-/// output, and report a non-success exit as an error. This is the single
-/// genuinely-untestable I/O line (the actual process spawn), isolated behind the
-/// `install_core` injection seam.
+/// Spawn the real `cargo build --release --bin afkd`, streaming cargo's output.
 fn run_cargo_build(workspace_root: &Path) -> Result<(), String> {
     let status = Command::new(cargo_bin())
         .current_dir(workspace_root)
@@ -138,32 +93,17 @@ fn run_cargo_build(workspace_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The orchestration of `install`, with its effects/paths injected so it can be
-/// driven against temp dirs without running a real `cargo build` or writing the
-/// real `~/.local/bin`. The real [`install`] resolves the live paths, supplies
-/// [`run_cargo_build`] and [`dir_on_path`], and calls this.
-///
-/// Parameters:
-/// - `build`: the build step, run first; a returned error aborts the install.
-/// - `source`: the freshly built binary to copy (must exist after `build`).
-/// - `dest_dir`: the install destination directory (e.g. `~/.local/bin`).
-/// - `on_path`: predicate telling whether `dest_dir` is on `$PATH`, used for the
-///   best-effort hint.
-///
-/// The install is **binary-only** (ADR-0020 §6): the bundled skills ship inside the
-/// binary and are sourced straight from the embed at run time (ADR-0062 amendment),
-/// not written to disk by the installer. `afkd unpack-skills` writes a copy into
-/// `~/.config/afkd/skills` on demand.
+/// The orchestration of `install`, its effects and paths injected so tests can run it
+/// against temp dirs. `build` runs first and aborts on error; `on_path` decides the
+/// `$PATH` hint. Binary only: the bundled skills ship inside the binary.
 fn install_core(
     mut build: impl FnMut() -> Result<(), String>,
     source: &Path,
     dest_dir: &Path,
     on_path: &dyn Fn(&Path) -> bool,
 ) -> Result<(), String> {
-    // 1. Build the release binary.
     build()?;
 
-    // 2. The built artifact must exist.
     if !source.is_file() {
         return Err(format!(
             "expected built binary at {} but it is missing",
@@ -171,19 +111,14 @@ fn install_core(
         ));
     }
 
-    // 3. Create dest dir and install the binary via write-temp + atomic rename.
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("failed to create {}: {e}", dest_dir.display()))?;
     let dest = dest_dir.join(BIN_NAME);
 
-    // Write to a sibling temp file in the dest directory, then atomically
-    // rename it over `dest` (ADR-0049 §7). This is what makes self-update work:
-    // the rename gives the installed binary a **fresh inode** (the directory
-    // watch sees a new file swapped in) and can't clobber the currently-running
-    // process (a live text image can't be `open(…, O_TRUNC)`ed — that is
-    // `ETXTBSY` — but its now-unlinked old inode survives until it exits). The
-    // temp name is a fixed sibling: a stale temp from a crashed prior run is
-    // simply overwritten by the next write, and the rename cleans it up.
+    // A sibling temp renamed over `dest` gives the binary a fresh inode, which is what
+    // makes self-update work: the running process's text image cannot be truncated
+    // (`ETXTBSY`), but its unlinked old inode survives until it exits. A stale temp from
+    // a crashed run is just overwritten.
     let temp = dest_dir.join(".afkd.new");
     fs::copy(source, &temp).map_err(|e| {
         format!(
@@ -193,10 +128,7 @@ fn install_core(
         )
     })?;
 
-    // Set the executable bit (0o755) on the temp file before the rename.
-    // fs::copy preserves perms from the source, which is already +x, but we set
-    // it explicitly so the result is correct even if the source perms are ever
-    // unusual.
+    // Explicit, so the result is executable even with unusual source perms.
     fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("failed to chmod {}: {e}", temp.display()))?;
 
@@ -210,7 +142,6 @@ fn install_core(
 
     println!("installed {} -> {}", source.display(), dest.display());
 
-    // 4. Best-effort PATH hint.
     if !on_path(dest_dir) {
         println!(
             "note: {} is not on your $PATH; add it to run `{BIN_NAME}` directly",
@@ -221,16 +152,12 @@ fn install_core(
     Ok(())
 }
 
-/// The `cargo` executable to invoke. Cargo sets `$CARGO` when it runs us;
-/// fall back to the bare name (resolved via `$PATH`) otherwise.
+/// The `cargo` executable to invoke: `$CARGO` when cargo runs us, else the bare name.
 fn cargo_bin() -> OsString {
     env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
 }
 
-/// The workspace root, derived from this crate's manifest dir.
-///
-/// `CARGO_MANIFEST_DIR` for xtask is `<root>/crates/xtask`, so the root is two
-/// directory levels up.
+/// The workspace root, two levels above this crate's manifest dir.
 fn workspace_root() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest_dir
@@ -241,9 +168,6 @@ fn workspace_root() -> PathBuf {
 }
 
 /// Path to the built release binary, honouring `CARGO_TARGET_DIR`.
-///
-/// Pure (depends only on its inputs + env), so it is unit-testable without
-/// touching the filesystem.
 fn built_binary_path(workspace_root: &Path) -> PathBuf {
     target_dir(workspace_root).join("release").join(BIN_NAME)
 }
@@ -257,15 +181,13 @@ fn target_dir(workspace_root: &Path) -> PathBuf {
     }
 }
 
-/// The install destination directory, `~/.local/bin`. Errors if `$HOME` is
-/// unset.
+/// The install destination, `~/.local/bin`; an error if `$HOME` is unset.
 fn install_dir() -> Result<PathBuf, String> {
     let home = env::var_os("HOME").ok_or("HOME is not set; cannot resolve ~/.local/bin")?;
     Ok(PathBuf::from(home).join(".local").join("bin"))
 }
 
-/// Whether `dir` appears as an entry in `$PATH`. Best-effort: a missing
-/// `$PATH` is treated as "not present" so we err toward showing the hint.
+/// Whether `dir` is an entry in `$PATH`; a missing `$PATH` errs toward showing the hint.
 fn dir_on_path(dir: &Path) -> bool {
     match env::var_os("PATH") {
         Some(path) => env::split_paths(&path).any(|p| p == dir),

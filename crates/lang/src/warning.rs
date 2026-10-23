@@ -1,30 +1,15 @@
-//! The configuration **warning** type: a non-fatal note a config load may carry.
-//!
-//! Mirrors [`crate::error`], but for faults that do **not** stop a load: a warning
-//! rides beside the lowered config, which still loads. Each variant carries the
-//! structured data a note is about, and words itself in two cells —
-//! [`ConfigWarning::card_body`] (what is wrong) and [`ConfigWarning::card_fix`] (what to
-//! type), the split ADR-0074 fixes for the whole `validate` surface — which the
-//! `Display` impl composes into the **canonical one-line message**, exactly as
-//! [`ConfigError`](crate::ConfigError) phrases a fault once: presentation layers only
-//! print those, they never re-phrase. The variants are legal-but-a-footgun spellings —
-//! a policy that cannot mean what it says, a definition that does nothing, a name the
-//! runtime will not find — each documented on itself; see [`ConfigWarning`] for the
-//! current set.
+//! The configuration warning type: a non-fatal note that rides beside a config that still
+//! loads. Each variant words itself in two cells, [`ConfigWarning::card_body`] (what is
+//! wrong) and [`ConfigWarning::card_fix`] (what to type), which `Display` composes into
+//! the one canonical line, so presentation layers only print and never re-phrase.
 
 use std::path::PathBuf;
 
 /// A non-fatal note surfaced by a successful configuration load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigWarning {
-    /// A worker `model` value not in the provider's recognized-model set.
-    /// Unlike an unknown `effort`/`permission_mode` (a hard [`crate::SettingsError`]),
-    /// this is **non-fatal**: the value still forwards to `--model` verbatim (the
-    /// runtime is the final judge of validity/access), so a brand-new model works
-    /// before the list is updated — it just earns this nudge, optionally with a "did
-    /// you mean …?" hint. Produced by the vendor crate, which knows the agent/model/line
-    /// but not the source path, so its `file` is stamped at the wiring seam (as the
-    /// config layer's own sandbox-`file` splice is), mirroring the other variants.
+    /// A worker `model` the provider does not recognise. Non-fatal: the value still forwards
+    /// verbatim, so a brand-new model works before the list catches up.
     UnknownModel {
         /// Name of the agent the unrecognized `model` was set on.
         agent: String,
@@ -32,47 +17,27 @@ pub enum ConfigWarning {
         model: String,
         /// Line the `model` setting appears on.
         line: usize,
-        /// The nearest recognized model, when one is close enough to suggest (`None`
-        /// when nothing plausibly matches — an honest "no guess").
+        /// The nearest recognised model, when one is close enough to suggest.
         suggestion: Option<String>,
-        /// The source file the setting was written in — **empty** as produced by the
-        /// vendor crate, stamped with the root config path at the wiring seam that owns
-        /// it ([`Self::with_source_file`]).
+        /// The source file, empty until stamped at the wiring seam
+        /// ([`Self::with_source_file`]).
         file: PathBuf,
     },
-    /// A `monthly` trigger's `day` list names a numeric day-of-month `> 28` (i.e.
-    /// `29`/`30`/`31`), which does not occur in every month (ADR-0048 §overshoot). This
-    /// is **non-fatal**: the value is accepted and the schedule simply runs only in
-    /// months where the day exists (no clamp, no shift), so `day 31` runs seven months a
-    /// year and silently skips the short ones. The nudge names the overshooting day(s),
-    /// the service, and which months are skipped. `last` never overshoots, so it never
-    /// produces this. Built by the app factory (which knows the service name via
-    /// `ServiceCtx`) with an **empty** `file`, stamped with the root config path at the
-    /// wiring seam (as [`ConfigWarning::UnknownModel`] is).
+    /// A `monthly` `day` list names a day past 28, which some months lack, so `day 31`
+    /// silently skips five months a year. Never clamped or shifted.
     MonthlyDayOvershoot {
         /// Name of the service whose `monthly` trigger overshoots.
         service: String,
-        /// The overshooting numeric days (`> 28`), sorted ascending.
+        /// The overshooting numeric days, sorted ascending.
         days: Vec<u8>,
         /// Line the `day` setting appears on.
         line: usize,
-        /// The source file the setting was written in — **empty** as produced by the
-        /// app factory, stamped with the root config path at the wiring seam that owns
-        /// it ([`Self::with_source_file`]).
+        /// The source file, empty until stamped at the wiring seam.
         file: PathBuf,
     },
-    /// A `monthly` trigger's `day` list names a **fifth** ordinal weekday (`fifth-mon`),
-    /// which does not occur in every month (ADR-0054 — the `day 31` rule one step on).
-    /// Non-fatal in exactly the same way: the token is accepted and the schedule runs
-    /// only in the months where that fifth weekday exists (no clamp, no shift).
-    ///
-    /// A sibling of [`ConfigWarning::MonthlyDayOvershoot`] rather than a widening of it:
-    /// which months a `fifth-mon` skips depends on the year, so its body names the
-    /// *weekday* rather than the fixed `Feb/Apr/Jun/Sep/Nov` set `day 31` can name.
-    /// `first`…`fourth-<wd>` always occur and `last-<wd>` always exists, so neither
-    /// produces this — which is exactly what the fix names (`day last-mon`). Built by the
-    /// app factory with an **empty** `file`, stamped at the wiring seam (as
-    /// [`ConfigWarning::MonthlyDayOvershoot`] is).
+    /// A `monthly` `day` list names a fifth ordinal weekday, which some months lack. Its own
+    /// variant because which months skip depends on the year, so it names the weekday instead
+    /// of a fixed month set.
     MonthlyOrdinalOvershoot {
         /// Name of the service whose `monthly` trigger overshoots.
         service: String,
@@ -80,111 +45,65 @@ pub enum ConfigWarning {
         tokens: Vec<String>,
         /// Line the `day` setting appears on.
         line: usize,
-        /// The source file the setting was written in — **empty** as produced by the
-        /// app factory, stamped with the root config path at the wiring seam that owns
-        /// it ([`Self::with_source_file`]).
+        /// The source file, empty until stamped at the wiring seam.
         file: PathBuf,
     },
-    /// A service declares `instances auto` behind a trigger that **claims no work**
-    /// (ADR-0047's `auto` amendment). Only a claim-bearing trigger — the forge/board
-    /// pollers, which take the next unclaimed unit off a shared queue — gains throughput
-    /// from a second copy; on an `interval`, `daily`, `hourly`, `monthly`, `fswatch`,
-    /// `webhook` or `manual` trigger, a minted copy runs its **own** schedule, so the pool
-    /// adds runs rather than capacity.
-    ///
-    /// **Non-fatal**: the mechanism is well-defined either way — the pool still grows
-    /// while every copy is busy and retires copies on their cool-down — so this is a
-    /// footgun, not a fault, and the config loads and runs. Built at the app's wiring
-    /// seam (which knows the built trigger's claim bit) with an **empty** `file`,
-    /// stamped with the root config path there (as [`ConfigWarning::MonthlyDayOvershoot`]
-    /// is).
+    /// A service declares `instances auto` behind a trigger that claims no work: each minted
+    /// copy runs its own schedule, so the pool adds runs rather than capacity. Non-fatal,
+    /// since the mechanism is well-defined either way.
     AutoInstancesWithoutClaims {
         /// Name of the service declaring `instances auto`.
         service: String,
-        /// The trigger kind as written (`interval`, `webhook`, …).
+        /// The trigger kind as written.
         kind: String,
-        /// Line of the service's authored block header — `Service` carries no
-        /// `instances` line, and the block header is what the operator edits.
+        /// Line of the service's block header, what the operator edits.
         line: usize,
-        /// The source file the service was written in — **empty** as produced by the
-        /// wiring seam, stamped with the root config path there
-        /// ([`Self::with_source_file`]).
+        /// The source file, empty until stamped at the wiring seam.
         file: PathBuf,
     },
-    /// A `webhook` trigger's `id` is short enough to be guessable (ADR-0055). The `id`
-    /// **is** the secret (a capability URL — possession of the unguessable path is the
-    /// authorization), so a short id is effectively an unauthenticated trigger anyone
-    /// who guesses the path can run. **Non-fatal**: the config still loads and the
-    /// trigger works — afkd generates no id and does not force a length, it only nudges.
-    /// Built by the app factory (which knows the service name via `ServiceCtx`) with an
-    /// **empty** `file`, stamped with the root config path at the wiring seam (as
-    /// [`ConfigWarning::MonthlyDayOvershoot`] is).
+    /// A `webhook` trigger's `id` is short enough to guess. The id is the capability URL's
+    /// secret, so a short one is close to an unauthenticated trigger; afkd only nudges.
     WeakWebhookId {
         /// Name of the service whose `webhook` trigger has a weak id.
         service: String,
-        /// The length (in characters) of the configured id.
+        /// The length of the configured id, in characters.
         id_len: usize,
         /// Line the `id` setting appears on.
         line: usize,
-        /// The source file the setting was written in — **empty** as produced by the
-        /// app factory, stamped with the root config path at the wiring seam that owns
-        /// it ([`Self::with_source_file`]).
+        /// The source file, empty until stamped at the wiring seam.
         file: PathBuf,
     },
-    /// A `keys { … }` binding **stole** a key already bound to a different action —
-    /// in an earlier block or the stock default (keybindings slice 1). The later
-    /// binding wins the key, the earlier action loses it, and by construction the
-    /// merged keymap holds no collision (last writer wins). **Non-fatal**: an override
-    /// is exactly what a `keys` block is for, so it warns rather than faults — but a
-    /// key silently changing action is worth a nudge naming both. Rebinding the *same*
-    /// action to a new key steals nothing (no warning). Emitted by [`crate::keymap`],
-    /// located at the winning binding's source file/line.
+    /// A `keys { … }` binding took a key already bound to a different action. Overriding is
+    /// what a `keys` block is for, but a key silently changing action is worth naming.
     KeySteal {
-        /// The stolen key, in DSL spelling (`ctrl-c`, `enter`).
+        /// The stolen key, as written (`ctrl-c`).
         key: String,
-        /// The action that **lost** the key.
+        /// The action that lost the key.
         loser: String,
-        /// The action that **won** the key.
+        /// The action that won the key.
         winner: String,
-        /// The scope the steal is in (`overview`, `output.tree`).
+        /// The scope the steal is in (`output.tree`).
         scope: String,
         /// Line of the winning binding.
         line: usize,
         /// The source file the winning `keys` block was written in.
         file: PathBuf,
     },
-    /// A `skills` name the **compiled-in bundled skills do not carry** (ADR-0017 §5,
-    /// ADR-0062 amendment). A name that resolves nowhere is silently dropped at run
-    /// time — nothing is staged, the agent simply has no helper and improvises — so
-    /// the static pass says what it can before the run.
-    ///
-    /// A **warning, never a fault**, and deliberately so: the static pass can prove a
-    /// name **is** bundled (the embed is a compiled-in static, no I/O), but it cannot
-    /// prove one is **absent** — a physical skills root
-    /// (`<service root>/.afkd/skills`, `~/.config/afkd/skills`) on the machine that will run
-    /// the config may legitimately supply it, and `validate` must never stat the live
-    /// filesystem. Hard-erroring here would reject configs that are correct on their
-    /// target host. `doctor` is the surface that *can* stat, and it fails hard.
-    ///
-    /// Produced by the wiring seam (which owns `include_dir!`, so it alone can ask the
-    /// embed) with an **empty** `file`, stamped there like
-    /// [`ConfigWarning::UnknownModel`]'s.
+    /// A `skills` name the compiled-in bundled skills do not carry. A warning, never a fault:
+    /// `validate` can prove a name bundled but not absent, since a skills root on the target
+    /// host may supply it and `validate` never stats the filesystem. `doctor` fails hard.
     UnbundledSkill {
         /// Name of the agent the skill was declared on.
         agent: String,
-        /// The skill name, verbatim as written (a relative path: `kanban` or
-        /// `kanban/commenting`).
+        /// The skill name as written.
         skill: String,
-        /// Line the declaration is located at: the `agent` header.
+        /// Line of the `agent` header.
         line: usize,
-        /// The source file the declaration was written in — **empty** as produced by
-        /// the wiring seam, stamped with the root config path there
-        /// ([`Self::with_source_file`]).
+        /// The source file, empty until stamped at the wiring seam.
         file: PathBuf,
     },
-    /// A warning the language pipeline (ADR-0083) reports: an unimported package, an
-    /// unresolved skill, a weak secret (lang-v2 §18.3). Carried already rendered, like
-    /// [`ConfigError::Lang`](crate::ConfigError::Lang), and displayed as its §18.1 headline.
+    /// A warning the language pipeline reports, carried already rendered and displayed as
+    /// its §18.1 headline.
     Lang {
         /// The file the warning is about, as read.
         file: PathBuf,
@@ -200,8 +119,7 @@ pub enum ConfigWarning {
 }
 
 impl ConfigWarning {
-    /// The `<file>:<line>` locating this warning in its actual source file — pure
-    /// data, the clickable location a rendering layer left-aligns into a column.
+    /// The `<file>:<line>` locating this warning.
     pub fn location(&self) -> String {
         match self {
             ConfigWarning::UnknownModel { file, line, .. }
@@ -217,12 +135,8 @@ impl ConfigWarning {
         }
     }
 
-    /// Stamp `source` as this warning's [`Self::location`] file. A warning produced
-    /// without knowing its source path (the vendor crate builds an
-    /// [`ConfigWarning::UnknownModel`] with an empty `file`) is completed at the one
-    /// wiring seam that owns the root config path — the same "file `None` at parse,
-    /// filled at splice" pattern the config layer uses for sandbox scopes. Sets `file`
-    /// on any variant, so the seam need not match on the variant.
+    /// Stamp `source` as this warning's file: a warning built without knowing its path is
+    /// completed at the one wiring seam that owns the root config path.
     pub fn with_source_file(mut self, source: PathBuf) -> Self {
         match &mut self {
             ConfigWarning::UnknownModel { file, .. }
@@ -238,13 +152,8 @@ impl ConfigWarning {
         self
     }
 
-    /// The **located-free** worded body for the unified findings card — the aligned
-    /// card the `validate` surface renders on **both** paths (with errors and without).
-    /// Phrased once here, so the renderer only measures/pads/prefixes.
-    ///
-    /// The body states the **fault**, its consequence included; what to type lives in
-    /// [`Self::card_fix`] (ADR-0074). Sentence case, unless the first token is something
-    /// the reader wrote or must type verbatim, which stands exactly as written.
+    /// The located-free body for the `validate` findings card: the fault and its
+    /// consequence. Sentence case, unless the first token is something the reader wrote.
     pub fn card_body(&self) -> String {
         match self {
             ConfigWarning::UnknownModel { agent, model, .. } => format!(
@@ -293,10 +202,8 @@ impl ConfigWarning {
                 "Key `{key}` moves from `{loser}` to `{winner}` in `{scope}` — \
                  the last binding wins"
             ),
-            // A namespaced name is the near-miss worth spelling out, and it belongs in the
-            // body: it reads like a child of the skill named by its first segment, and it
-            // is not one — it is a plain relative path a skills root must hold in full
-            // (ADR-0017 §5; the `/`→`-` flatten is staging-only, ADR-0021).
+            // A namespaced name reads like a child of its first segment's skill and is not
+            // one: a skills root must hold the whole relative path.
             ConfigWarning::UnbundledSkill { agent, skill, .. } => {
                 let prefix = format!("Skill `{skill}` in agent `{agent}` is not bundled");
                 match namespace_head(skill) {
@@ -307,33 +214,28 @@ impl ConfigWarning {
                     None => format!("{prefix} — nothing is staged and the agent improvises"),
                 }
             }
-            // v2's own wording (§18.1), which a card shows as the rendered block.
             ConfigWarning::Lang { message, .. } => message.clone(),
         }
     }
 
-    /// The `→ fix` hint for the unified findings card: **what to type**, in the
-    /// imperative (ADR-0074). Empty only for an [`ConfigWarning::UnknownModel`] with no
-    /// near match — an honest "no guess" — and the renderer then omits the `→` column.
+    /// The `→ fix` hint for the findings card, in the imperative; empty only when there is
+    /// no near match to suggest.
     pub fn card_fix(&self) -> String {
         match self {
             ConfigWarning::UnknownModel { suggestion, .. } => match suggestion {
                 Some(s) => format!("Did you mean `{s}`?"),
                 None => String::new(),
             },
-            // `last` is the one numeric spelling that never overshoots (ADR-0048), so the
-            // fix names what to write instead of only what the schedule loses.
+            // `last` is the one numeric spelling that never overshoots.
             ConfigWarning::MonthlyDayOvershoot { .. } => {
                 "Use `day last` to run on the final day of every month".to_string()
             }
-            // `last-<wd>` is the ordinal sibling of `day last`: every month has one
-            // (ADR-0054), so each overshooting token maps to its own always-present twin.
+            // Every month has a `last-<wd>`, the always-present twin.
             ConfigWarning::MonthlyOrdinalOvershoot { tokens, .. } => {
                 let joined = last_tokens(tokens).join(" ");
                 format!("Use `day {joined}` to run in every month")
             }
-            // The pool is only ever useful behind a claim-bearing trigger, so the fix
-            // is the count the operator meant: one copy, or a fixed N of them.
+            // A pool only helps a claim-bearing trigger, so the fix is the count meant.
             ConfigWarning::AutoInstancesWithoutClaims { .. } => {
                 "Drop `instances auto`, or set a fixed count".to_string()
             }
@@ -350,20 +252,14 @@ impl ConfigWarning {
     }
 }
 
-/// The **first segment** of a namespaced skill name (`kanban` of `kanban/commenting`),
-/// or `None` when the name is single-segment. Both separators count: the staging
-/// flatten maps `/` and `\` alike (ADR-0021), so both spellings are namespaced.
+/// The first segment of a namespaced skill name, or `None`; both separators count.
 fn namespace_head(skill: &str) -> Option<&str> {
     let head = skill.split(['/', '\\']).next().unwrap_or(skill);
     (head.len() < skill.len()).then_some(head)
 }
 
-/// The common-year (non-leap) month names shorter than the largest overshoot day —
-/// the months a `monthly` `day` list's overshoot is skipped in (ADR-0048 §skipped). A
-/// month lacks the configured day iff its length is `< max(days)`, so `max = 31`
-/// yields `Feb/Apr/Jun/Sep/Nov` and `max ∈ {29, 30}` yields `Feb` alone. Feb is judged
-/// on a non-leap basis — a `day 29` in a leap February does occur, but the nudge is
-/// conservatively phrased "skipped in Feb"; the runtime schedule is exact regardless.
+/// The non-leap month names shorter than the largest overshoot day: `Feb/Apr/Jun/Sep/Nov`
+/// for 31, `Feb` alone for 29 or 30. Conservative for a leap February.
 fn skipped_months(days: &[u8]) -> Vec<&'static str> {
     let max = days.iter().copied().max().unwrap_or(0);
     const MONTHS: [(&str, u8); 12] = [
@@ -387,11 +283,8 @@ fn skipped_months(days: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
-/// The long weekday names a `fifth-<wd>` token set overshoots on, in token order
-/// (`fifth-mon fifth-fri` ⇒ `Monday`, `Friday`). Which months hold a fifth Monday
-/// depends on the year (ADR-0054), so the body names the *weekday* rather than a fixed
-/// month set the way [`skipped_months`] does for `day 31`. A token whose suffix is not
-/// a known weekday keeps its own spelling — the wording never invents a name.
+/// The long weekday names a `fifth-<wd>` token set overshoots on, in token order; a token
+/// with an unknown suffix keeps its own spelling.
 fn fifth_weekday_names(tokens: &[String]) -> Vec<String> {
     const WEEKDAY_NAMES: [(&str, &str); 7] = [
         ("mon", "Monday"),
@@ -415,10 +308,7 @@ fn fifth_weekday_names(tokens: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The always-present twin of each overshooting ordinal token: `fifth-mon` ⇒
-/// `last-mon` (ADR-0054 — every month has a last Monday), so the fix can name the
-/// tokens to type in place of the ones that overshoot. A token with no `fifth-` prefix
-/// is passed through untouched.
+/// The always-present twin of each overshooting token, `fifth-mon` to `last-mon`.
 fn last_tokens(tokens: &[String]) -> Vec<String> {
     tokens
         .iter()
@@ -430,15 +320,9 @@ fn last_tokens(tokens: &[String]) -> Vec<String> {
 }
 
 impl std::fmt::Display for ConfigWarning {
-    /// The canonical one-line message every presentation layer prints: the
-    /// `<file>:<line>  <body>  → <fix>` shape the aligned card renders in columns,
-    /// composed from the same [`ConfigWarning::card_body`]/[`ConfigWarning::card_fix`]
-    /// the card reads — so the two surfaces cannot drift. The `  → …` tail is elided
-    /// when the fix is empty (an [`ConfigWarning::UnknownModel`] with no near match).
-    /// The `⚠` glyph is the rendering layer's to prepend; the wording is here.
-    ///
-    /// A [`ConfigWarning::Lang`] is the exception: it displays as its §18.1 headline,
-    /// `file:line:col: warning: message`, v2's one wording.
+    /// The canonical one-line message, `<file>:<line>  <body>  → <fix>`, composed from the
+    /// card's own cells so the two cannot drift; the arrow tail is elided with no fix. A
+    /// [`ConfigWarning::Lang`] displays as its §18.1 headline instead.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let ConfigWarning::Lang { rendered, .. } = self {
             return f.write_str(crate::error::headline(rendered));

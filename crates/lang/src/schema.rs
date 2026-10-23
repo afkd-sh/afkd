@@ -1,50 +1,10 @@
 //! Settings schemas (lang-v2 §4.3, §9.1, §10.1, §11.1, §12.1, §13, §16.3, §16.4, §17):
-//! what each settings body may hold, and the §18.2 "Settings" checks every body shares.
-//!
-//! A [`Schema`] lists a body's [`Key`]s: each has a [`ValueType`], and may be required,
-//! take a jitter range, carry a default, or be a code slot. The compiled-in schemas are
-//! the functions of this module, one per definition and trigger kind, transcribing the
-//! spec's tables; a plugin's come from its proto 2 manifest through [`Schemas`], which
-//! the app fills from the installed manifests and the tests fill with a double.
-//!
-//! `check_body` holds every rule that does not depend on where a body lives, so a
-//! rule has one wording in a definition, the `daemon` block, `top.afkd` and a plugin
-//! config file alike: unknown and duplicate keys, missing required keys, a value's
-//! shape and type, enum words, list vs single value, jitter, int ranges, paths, env
-//! var names, and a code slot's parentheses. What needs the rest of the program (lanes,
-//! the sandbox a service names, identities, the call graph, a slot's parameters) is the
-//! checker's.
-//! [`check_top`] checks `top.afkd` (§17.2) with it, and [`top_settings`] reads a
-//! checked `top.afkd` back as the client's settings.
-//!
-//! Decisions the spec leaves to the schema check:
-//! - **Enum words are syntactic.** Where a key or list item takes enum words, the value
-//!   is a bare name spelled as one of them; a name that also resolves (a constant
-//!   `high`) still counts as the word. A quoted `"high"`, or any other expression, is an
-//!   error. A bare word where the key takes none, and which names nothing, is an unknown
-//!   name, with the hint to quote it where a string fits.
-//! - **A list key takes a lone value** (§4.3): an item of its type is a list of one, judged
-//!   as an item, and a value that already is a list is that list. A list of bare words
-//!   takes only words, so there a lone value is always an item.
-//! - **String formats are not checked here**: `"HH:MM"`, `":MM"`, `between`'s two
-//!   items, IANA zones and `host:port` are typed only; lowering parses them.
-//! - **Absolute paths.** A known string not starting with `/` is an error, `"."`
-//!   included. fswatch `paths` may be relative, but not start with `~` (§13.5).
-//! - **Slot signatures (§12.6).** The base service owns `on_start()` and `on_stop()`,
-//!   which take nothing; the trigger kind owns its run slots and their parameters, a
-//!   compiled-in kind's `on_run` from [`trigger`] and a plugin's from its manifest.
-//!   [`service`] puts the two together.
-//! - **Values not known at load** (`??` over a constant) skip every
-//!   value check rather than guess.
-//! - **An enum default** is held as a [`Value::Str`] of its word.
-//! - **A user schema's body** (§5.11) is checked by the same rules: its value fields are
-//!   [`ValueType::Typed`] by their written type, a user enum's are its words, and its
-//!   slots are [`Timing::Called`], with the return types [`SlotSig::rets`] names.
-//! - **A password** ([`ValueType::Password`]) is never empty, and is `nil` only where
-//!   `nil` is written as the whole value: a `nil` anywhere else in it, or one an unset
-//!   variable or a constant gives at load, is an error, so no environment opens the
-//!   daemon's endpoint (§17.1). The error names the variable when the value reads it
-//!   itself.
+//! what each settings body may hold, and the §18.2 "Settings" checks every body shares. A
+//! [`Schema`] lists a body's [`Key`]s; the compiled-in schemas transcribe the spec's
+//! tables, and a plugin's come from its manifest through [`Schemas`]. `check_body` holds
+//! every rule that does not depend on where a body lives, so a rule has one wording in a
+//! definition, the `daemon` block, `top.afkd` and a plugin config alike; what needs the
+//! rest of the program is the checker's.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -64,7 +24,7 @@ use crate::types::{with_article, Type};
 pub const MAX_ICON_WIDTH: usize = 8;
 /// The longest `description`, in characters (§12.1).
 pub const MAX_DESCRIPTION_LEN: usize = 200;
-/// A webhook `secret` shorter than this warns (§13.6, v1's `is_weak_id`, ADR-0055).
+/// A webhook `secret` shorter than this warns (§13.6).
 pub const MIN_SECRET_LEN: usize = 32;
 
 /// The keys one settings body may hold.
@@ -458,8 +418,6 @@ pub trait Schemas {
     }
 }
 
-// --- The compiled-in schemas ----------------------------------------------------------
-
 fn str_value(text: &str) -> Value {
     Value::Str(text.into())
 }
@@ -741,8 +699,6 @@ pub fn top() -> Schema {
         ),
     ])
 }
-
-// --- The shared key-level check -------------------------------------------------------
 
 /// What [`check_body`] needs from where the body lives: how to type, evaluate and
 /// resolve its values, and where its diagnostics go.
@@ -1589,8 +1545,6 @@ fn is_env_name(name: &str) -> bool {
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
-
-// --- Settings files -------------------------------------------------------------------
 
 /// Checks `top.afkd` (§17.2) against its schema, reading `env.get(…)` from `env`.
 pub fn check_top(file: &SettingsFile, env: &dyn Fn(&str) -> Option<String>) -> Vec<Diagnostic> {

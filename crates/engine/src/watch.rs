@@ -1,59 +1,13 @@
-//! The `watch` filesystem trigger: pure glob/ignore/event filtering plus the
-//! trailing-debounce state machine, all engine-side and fakeable (ADR-0016 §3/§6).
+//! The `watch` filesystem trigger: pure glob/ignore/event filtering plus a
+//! trailing-debounce state machine over a dumb [`FsWatch`] source. A burst of matching
+//! events collapses to one run after `debounce` of quiet, and the run is passed the
+//! changed paths as [`Payload::Changes`].
 //!
-//! The [`FsWatch`] adapter is a **dumb source** of raw
-//! `(path, kind)` events; this module owns *all* policy:
-//!
-//! - [`WatchFilter`] matches each raw [`PathEvent`] against the configured `events`
-//!   (which [`EventKind`]s), `glob` (path filter, default everything at any depth),
-//!   and `ignore` (exclusions) — a pure function of the event and the config.
-//! - The [`WatchTrigger`]'s drive loop runs the **trailing-debounce** rule: each
-//!   *matching* event opens (or re-arms) a quiet window, and the service runs
-//!   **once** after `debounce` of quiet (a burst of saves collapses to one run).
-//!   The quiet timer is the existing monotonic [`Clock`] —
-//!   never the `WallClock` — so determinism and stop-responsiveness carry over.
-//!
-//! **The run is passed what changed.** Every event that passes the filter in the window
-//! that fires a run is collected, and the run's context carries the paths as its
-//! [`Payload::Changes`], so a v2 `on_run(run, changes)` reads them (lang-v2 §13.5): each
-//! relative to the service's work dir when under it, else absolute, de-duplicated and
-//! sorted. An operator forced run is passed none, and leaves an open window's paths for
-//! that window's run.
-//!
-//! A source that cannot **start** ([`WatchOutcome::Failed`] — an absent or
-//! unwatchable root at arm) ends the drive with [`DriveOutcome::Faulted`], so the
-//! supervisor parks the service `Crashed` with the reason. The `Trigger::drive`
-//! contract requires it: draining instead would leave the service looking armed and
-//! healthy while it can never run.
-//!
-//! **No real filesystem is needed to test any of this.** A fake `FsWatch` emitting
-//! scripted [`PathEvent`]s plus a `FakeClock` driving
-//! the debounce wait exercise the whole filter + debounce + single-slot path,
-//! exactly as `FakeClock` drives the interval trigger.
-//!
-//! ## How the debounce window is timed without a second seam
-//!
-//! [`FsWatch::next_events`] blocks until the
-//! next batch (or a stop), with no timeout in the ADR-fixed signature. To bound that
-//! block to the quiet window, the loop — while armed — watches `next_events` under a
-//! **debounce-scoped child** of the run's [`StopToken`] (`stop.child()`) and arms a
-//! one-shot `DebounceTimer` that waits `debounce` on the monotonic [`Clock`] and
-//! then flips that child. A `next_events` returning `Interrupted` is disambiguated by
-//! the real `stop`: a real-stop flip drains the loop; a child-only flip is the quiet
-//! window elapsing, which runs. Each matching batch re-arms a fresh timer (resets
-//! the window). The timer drives its wait on the **same injected `Clock`** the
-//! interval trigger uses, so the whole thing stays deterministic under `FakeClock`
-//! and a graceful shutdown cancels it promptly.
-//!
-//! ## §4 single-slot, no overlap — by construction, no cross-thread slot
-//!
-//! The drive loop is **single-threaded and synchronous**: `next_events → filter →
-//! debounce → run_once → next_events`. Events that arrive *during* a synchronous
-//! `run_once` are **buffered by the adapter's channel** and delivered on the next
-//! `next_events`, where they are drained, debounced, and collapsed to **one**
-//! follow-up run. Because the run is synchronous, no second run can start while
-//! one is in flight, and no event can be lost: the buffered events are still there
-//! to read after the run returns.
+//! [`FsWatch::next_events`] has no timeout, so while a window is open the loop blocks
+//! under a debounce-scoped child of the run's [`StopToken`] that a one-shot timer flips
+//! after `debounce` on the monotonic [`Clock`]; the real `stop` tells a quiet window from
+//! a shutdown. The loop is synchronous, so events arriving mid-run buffer in the adapter
+//! and collapse into one follow-up run, with no overlap and nothing lost.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -70,36 +24,27 @@ use crate::step::StepsRunner;
 use crate::sync::StopToken;
 use crate::trigger::DriveOutcome;
 
-/// A validated `watch` filter: which event kinds run, which path globs match, and
-/// which globs are ignored (ADR-0016 §3). All matching is pure and host-independent.
-///
-/// Defaults follow the DSL: `events` empty ⇒ every kind; `globs` empty ⇒ everything
-/// at any depth; `ignores` empty ⇒ nothing excluded. A raw event **passes** when its
-/// kind is allowed, its path matches some `glob`, and its path matches no `ignore`.
+/// A validated `watch` filter. A raw event passes when its kind is allowed, its path
+/// matches some `glob`, and it matches no `ignore`; empty `events` or `globs` allow
+/// everything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchFilter {
-    /// Allowed event kinds (empty ⇒ all of create/modify/delete).
+    /// Allowed event kinds; empty allows all of them.
     events: Vec<EventKind>,
-    /// Path globs that admit an event (empty ⇒ match everything, any depth).
+    /// Path globs that admit an event; empty matches everything at any depth.
     globs: Vec<String>,
     /// Path globs that exclude an event even if a `glob` admitted it.
     ignores: Vec<String>,
-    /// The watched roots the relative `glob`/`ignore` patterns are anchored at: an
-    /// event path is matched against the patterns after stripping the **longest**
-    /// of these roots that is a prefix of it, so a `*.md` pattern means "top-level
-    /// under the watched root" regardless of the absolute prefix the adapter
-    /// reports. These are the resolved `paths` entries the adapter itself watches.
-    ///
-    /// A root may name a **file**, in which case the event path *is* the root and
-    /// stripping leaves nothing; that event anchors on the root's own file name
-    /// instead, so `paths "docs" "README.md"` + `glob "**/*.md"` matches both halves.
+    /// The watched roots the relative patterns are anchored at: the longest root prefixing
+    /// an event path is stripped, so `*.md` means top level under the root. An event on a
+    /// file root anchors on that file's name, so a file root reads as it would under its
+    /// directory.
     roots: Vec<std::path::PathBuf>,
 }
 
 impl WatchFilter {
-    /// Build a filter from the allowed kinds, the admitting globs, the ignore
-    /// globs, and the watched `roots` the relative patterns are anchored at. Empty
-    /// `events` means every kind; empty `globs` means everything at any depth.
+    /// Build a filter from the allowed kinds, the admitting and ignore globs, and the
+    /// watched `roots` the patterns are anchored at.
     pub fn new(
         events: Vec<EventKind>,
         globs: Vec<String>,
@@ -114,21 +59,19 @@ impl WatchFilter {
         }
     }
 
-    /// Whether a raw [`PathEvent`] passes the filter: its kind is allowed, its path
-    /// matches some admitting `glob` (or there are none, ⇒ everything), and its path
-    /// matches no `ignore`.
+    /// Whether a raw [`PathEvent`] passes the filter.
     pub fn passes(&self, event: &PathEvent) -> bool {
         self.kind_allowed(event.kind)
             && self.path_admitted(&event.path)
             && !self.path_ignored(&event.path)
     }
 
-    /// Whether `kind` is in the allowed set (empty set ⇒ every kind).
+    /// Whether `kind` is in the allowed set.
     fn kind_allowed(&self, kind: EventKind) -> bool {
         self.events.is_empty() || self.events.contains(&kind)
     }
 
-    /// Whether the path matches an admitting glob (none configured ⇒ everything).
+    /// Whether the path matches an admitting glob.
     fn path_admitted(&self, path: &std::path::Path) -> bool {
         if self.globs.is_empty() {
             return true;
@@ -143,17 +86,9 @@ impl WatchFilter {
         self.ignores.iter().any(|g| glob_matches(g, &rel))
     }
 
-    /// The event path made relative to the most specific watched root (so `*.md`
-    /// anchors at the watched root, not the filesystem origin). Among `self.roots`,
-    /// the **longest** one that is a prefix of `path` is stripped, so an event under
-    /// a nested watched root (`/a/b` alongside `/a`) anchors at `/a/b`. A path
-    /// outside every watched root is matched by its own string form unchanged.
-    ///
-    /// An event **on** a watched root strips to the empty path, which matches no
-    /// pattern — the shape a root naming a *file* produces for every event about it.
-    /// Such an event anchors on the root's own `file_name()` instead (and on the
-    /// root's whole string form where it has none — `/`, or a root ending in `..`),
-    /// so a file root reads exactly as that file would under its directory root.
+    /// The event path relative to the longest watched root prefixing it, or its own string
+    /// form outside every root. An event on a root strips to empty and matches nothing, so
+    /// it anchors on the root's file name, or the root's whole form where it has none.
     fn relative(&self, path: &std::path::Path) -> String {
         self.roots
             .iter()
@@ -179,23 +114,16 @@ impl WatchFilter {
     }
 }
 
-/// Runs a service on filesystem change: *block on the source → filter → debounce a
-/// burst to one run → run once → re-evaluate* (ADR-0016 §3/§6).
-///
-/// Owns the [`FsWatch`] source and the pure [`WatchFilter`], plus the monotonic
-/// [`Clock`] used for the debounce quiet-window timer (an `Arc` so the one-shot
-/// timer thread can share it — the same clock the interval trigger waits on). The
-/// drive loop is single-threaded and synchronous, so runs never overlap and the
-/// adapter's buffer makes the single-slot rule (§4) hold without a cross-thread slot.
+/// Runs a service on filesystem change: block on the source, filter, debounce a burst to
+/// one run, run once (ADR-0016).
 pub struct WatchTrigger {
     source: Box<dyn FsWatch + Send + Sync>,
     filter: WatchFilter,
     debounce: Duration,
-    /// The monotonic clock the debounce timer waits on.
+    /// The monotonic clock the debounce timer thread waits on.
     clock: Arc<dyn Clock + Send + Sync>,
     base: RunContext,
-    /// The operator run-now gate (`[t]`): a `request` wakes an idle watch to run
-    /// once, disambiguated from a real stop by the run-scoped child token.
+    /// The operator run-now gate (`[t]`).
     gate: RunGate,
 }
 
@@ -203,9 +131,8 @@ impl WatchTrigger {
     /// The default quiet window when the config names none.
     pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(500);
 
-    /// A watch trigger over `source`, filtering with `filter`, collapsing bursts
-    /// over a `debounce` quiet window timed on `clock`, and building each run from
-    /// `base`.
+    /// A watch trigger over `source`, filtering with `filter`, collapsing bursts over a
+    /// `debounce` window timed on `clock`, building each run from `base`.
     pub fn new(
         source: Box<dyn FsWatch + Send + Sync>,
         filter: WatchFilter,
@@ -223,9 +150,8 @@ impl WatchTrigger {
         }
     }
 
-    /// Adds the path of each event in `batch` that passes the filter to `changes`, as
-    /// the run is passed it: relative to the service's work dir when under it, else as
-    /// the source reported it. Whether any passed.
+    /// Adds each passing event's path to `changes`, relative to the work dir when under it;
+    /// whether any passed.
     fn collect(&self, batch: &[PathEvent], changes: &mut BTreeSet<String>) -> bool {
         let mut any = false;
         for event in batch.iter().filter(|e| self.filter.passes(e)) {
@@ -249,40 +175,28 @@ impl WatchTrigger {
             .with_stop(stop.clone())
     }
 
-    /// Block on the source under a debounce-scoped child stop a one-shot timer flips
-    /// after `debounce` on the monotonic clock. Returns the source outcome; the
-    /// timer is joined before returning. A real-stop flip propagates into the child,
-    /// so the source returns `Interrupted` for *both* the quiet-timer and real-stop
-    /// cases — the caller disambiguates by reading the real `stop`.
+    /// Block on the source under a debounce-scoped child stop the timer flips. A real stop
+    /// propagates into the child too, so the caller disambiguates by reading `stop`.
     fn wait_armed(&self, stop: &StopToken) -> WatchOutcome {
         let child = stop.child();
         let timer = DebounceTimer::arm(Arc::clone(&self.clock), self.debounce, child.clone());
         let outcome = self.source.next_events(&child);
-        // Flip the child so a timer still waiting wakes and exits, then join it.
         child.stop();
         drop(timer);
         outcome
     }
 }
 
-/// A one-shot debounce timer: a thread that waits `debounce` on the monotonic
-/// [`Clock`] then flips a debounce-scoped child [`StopToken`], so a `next_events`
-/// blocked on that child returns `Interrupted` when the quiet window elapses.
-///
-/// Joining on drop keeps the loop from leaking a thread per debounce window. The
-/// wait reuses the interruptible [`Clock::wait`], so flipping the child early (a new
-/// matching batch, or a real stop) wakes the timer at once instead of waiting out
-/// the full window — and so a `FakeClock` script drives the window deterministically.
+/// A one-shot debounce timer: a thread that waits `debounce` then flips a child
+/// [`StopToken`]. Joined on drop, so no thread leaks per window; flipping the child early
+/// wakes it at once.
 struct DebounceTimer {
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl DebounceTimer {
-    /// Arm a one-shot timer that flips `child` after `debounce`, timing the wait on
-    /// the shared monotonic `clock`. A `Clock::wait` that elapses means the window
-    /// went quiet ⇒ flip the child so the blocked `next_events` returns
-    /// `Interrupted` = "run"; an interrupted wait means the child was already
-    /// flipped (a new batch or a real stop), so there is nothing to do.
+    /// Arm a timer that flips `child` after `debounce` on `clock`; an interrupted wait means
+    /// the child was already flipped, so there is nothing to do.
     fn arm(clock: Arc<dyn Clock + Send + Sync>, debounce: Duration, child: StopToken) -> Self {
         let handle = std::thread::Builder::new()
             .name("afkd-watch-debounce".into())
@@ -305,40 +219,26 @@ impl Drop for DebounceTimer {
 }
 
 impl crate::trigger::Trigger for WatchTrigger {
-    /// Run the watch loop until `stop` is flipped (ADR-0016 §6). Each batch of raw
-    /// events is filtered; a matching event opens (or re-arms) the debounce window;
-    /// the service runs once the window is quiet, coalescing further mid-run events
-    /// into one follow-up run.
-    ///
-    /// Returns [`DriveOutcome::Drained`] for every ordinary end, and
-    /// [`DriveOutcome::Faulted`] when the source reports it could not start
-    /// ([`WatchOutcome::Failed`]) — an unwatchable root is not something this loop can
-    /// recover from, so the supervisor parks the service `Crashed` with the reason
-    /// rather than leaving it armed and idle.
+    /// Run the watch loop until `stop` is flipped. A source that cannot start ends it
+    /// [`DriveOutcome::Faulted`], since the service could otherwise look armed and never run.
     fn drive(
         &self,
         runner: &(dyn StepsRunner + Sync),
         _clock: &dyn Clock,
         stop: &StopToken,
     ) -> DriveOutcome {
-        // `watch` waits on its own (owned) `Arc<Clock>` for the debounce timer
-        // thread (which needs a `Send` clock), so the supervisor's `&dyn Clock` is
-        // unused here. They are the same real `SystemClock` in production; tests wire
-        // a deterministic `FakeClock` into the trigger directly.
-        // `armed` is true while a debounce window is open: a matching event has
-        // arrived and we are waiting for quiet.
+        // The supervisor's `&dyn Clock` is unused: the timer thread needs the owned
+        // `Send` clock. `armed` is true while a debounce window is open.
         let mut armed = false;
-        // The paths of the open window's matching events, the run's `changes`.
+        // The open window's matching paths, the run's `changes`.
         let mut changes = BTreeSet::new();
         loop {
             if stop.is_stopped() {
-                // A real stop drains a still-pending forced run — a shutdown is not a run.
+                // A shutdown is not a run: drain a pending forced run.
                 self.gate.take();
                 return DriveOutcome::Drained;
             }
-            // An operator `[t]` forced run (set between beats, in the UI-gate race, or
-            // while a debounce window was open) runs once at the top of the beat and does
-            // not disturb the (possibly still-armed) window.
+            // A forced run runs at the top of the beat without disturbing an open window.
             if self.gate.take() {
                 let _ = runner.run_once(&self.run_context(Vec::new(), stop));
                 continue;
@@ -346,37 +246,29 @@ impl crate::trigger::Trigger for WatchTrigger {
             if armed {
                 let outcome = self.wait_armed(stop);
                 if stop.is_stopped() {
-                    // A real stop (propagated into the debounce child) drains the
-                    // loop — a shutdown is not a quiet-window run.
+                    // A real stop drains the loop; a shutdown is not a quiet-window run.
                     self.gate.take();
                     return DriveOutcome::Drained;
                 }
                 match outcome {
-                    // More events arrived before the window went quiet. A matching
-                    // one resets the window (stay armed, re-arm a fresh timer) and joins
-                    // its changes; a batch with no match leaves the window open (also
-                    // stay armed).
+                    // More events before the window went quiet: a matching one resets it.
                     WatchOutcome::Events(events) => {
                         self.collect(&events, &mut changes);
                     }
-                    // The quiet timer elapsed with no new event: run once.
                     WatchOutcome::Interrupted => {
                         armed = false;
                         let changes = std::mem::take(&mut changes).into_iter().collect();
                         let _ = runner.run_once(&self.run_context(changes, stop));
                     }
-                    // The source died mid-window: end the drive with the fault, and
-                    // do NOT treat the open window as quiet (a watcher that stopped
-                    // watching is not evidence the tree settled).
+                    // A watcher that stopped watching is not evidence the tree settled, so the
+                    // open window does not run.
                     WatchOutcome::Failed(reason) => {
                         self.gate.take();
                         return DriveOutcome::Faulted(reason);
                     }
                 }
             } else {
-                // Idle: block on the source under the gate's wake child so an operator
-                // run wakes it at once (the child is flipped by `request`), while a real
-                // stop still cascades in and drains.
+                // Idle: block under the gate's wake child, so an operator run wakes it at once.
                 let wake = self.gate.begin_wait(stop);
                 let outcome = self.source.next_events(&wake);
                 self.gate.end_wait();
@@ -385,22 +277,17 @@ impl crate::trigger::Trigger for WatchTrigger {
                         if self.collect(&events, &mut changes) {
                             armed = true;
                         }
-                        // A batch with no matching event leaves us idle (no window
-                        // opened): loop back and block again.
                     }
                     WatchOutcome::Interrupted => {
-                        // Distinguish a forced run (the wake child flipped, but not the
-                        // real stop) from a real stop / the source draining: a run loops
-                        // back so the top-of-loop `take` runs it; anything else ends the
-                        // loop.
+                        // The wake child flipped without the real stop: a forced run, which the
+                        // top of the loop takes.
                         let forced = wake.is_stopped() && !stop.is_stopped();
                         if !forced {
                             self.gate.take();
                             return DriveOutcome::Drained;
                         }
                     }
-                    // The source could not arm at all (an absent root, §9): fault the
-                    // service rather than looping on a source that will never speak.
+                    // A source that will never speak faults the service rather than looping.
                     WatchOutcome::Failed(reason) => {
                         self.gate.take();
                         return DriveOutcome::Faulted(reason);

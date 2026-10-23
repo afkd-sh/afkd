@@ -1,57 +1,19 @@
-//! The named cross-service mutual-exclusion lane (`queue NAME`): the slot itself, the
-//! process-wide registry that shares one slot per name, and the [`StepsRunner`]
-//! decorator that runs a service's bodies through it.
+//! The named cross-service mutual-exclusion lane (`queue NAME`): the slot, the
+//! process-wide registry sharing one slot per name, and the [`StepsRunner`] decorator
+//! that runs a service's runs through it.
 //!
-//! A queue is **`capacity` runs wide** — 1 unless the declaration says otherwise —
-//! and it covers a joined service's **runs**: every run of `run` holds the lane for its
-//! whole extent, so at most `capacity` of the services on one queue overlap in the
-//! work they do. A run that comes due on a full lane **waits** and runs when a holder
-//! finishes — announcing that wait as
-//! [`Reporter::queue_waiting`](crate::report::Reporter::queue_waiting), which the
-//! front-end renders as its own `Queued` state rather than as a run that has begun.
+//! A lane is `capacity` runs wide (1 by default). A run that comes due on a full lane
+//! waits, announced as [`Reporter::queue_waiting`](crate::report::Reporter::queue_waiting),
+//! and a freed slot goes to the highest [`QueuePriority`] waiting, ties by arrival.
+//! Nothing is preempted, a free lane is taken at any level, and priority is strict with
+//! no ageing. `init`/`cleanup` never take the lane: a service parked on `init` has not
+//! armed, and a `Restart` would hang for a lane-mate's run.
 //!
-//! When a slot frees it goes to the waiting run with the **highest**
-//! [`QueuePriority`] — the level its service wrote on its own `queue NAME { priority … }`
-//! reference — ties broken by **arrival order**, so lane-mates at one level are granted
-//! in the plain FIFO order they have always been. Three properties fall out of that and
-//! are deliberate: **nothing is preempted** (the level decides who goes next, never who
-//! is interrupted, so a `Low` run that takes an hour holds the lane for an hour); a
-//! **free** lane is taken by whoever asks, at any level; and priority is **strict**, so a
-//! `Low` service behind a lane-mate that is always ready at a higher level can wait
-//! indefinitely. There is no ageing rule — that is what asking for priority buys.
-//!
-//! A service's `init`/`cleanup` never take the lane, in either direction. The lane
-//! serializes jobs, not the brackets around them: a service parked on its `init` has
-//! not armed — its trigger is not watching, and an edit or a delivery in that window is
-//! gone — and a control `Restart`, which tears the service down through `cleanup` and
-//! back up through `init`, would hang for as long as a lane-mate's run. A lifecycle
-//! body therefore runs the moment the service thread reaches it, on a held lane exactly
-//! as on a free one, which is byte-for-byte an unqueued service's path.
-//!
-//! A **claim-bearing** (forge) trigger takes the same lane one level higher: its beat
-//! does irreversible remote work — the claim lock, the vendor's `on_claim` moves —
-//! before it ever reaches the runner, so it acquires before it polls and holds across
-//! its own run. The [`QueuedRunner`] beneath it then re-acquires on that same thread,
-//! which is why [`QueueSlot`] is **re-entrant per owning thread**: the decorator stays
-//! the unconditional backstop for every trigger kind without deadlocking against a
-//! trigger that already owns the lane.
-//!
-//! Nothing is ever dropped and no waiter limit is needed, because the depth is
-//! structural: a service is one thread with a synchronous drive loop and a single
-//! coalescing pending slot ([`crate::run`]), so it can have at most **one** thing
-//! waiting on the lane and the line never grows past *(services naming it) − 1*. That
-//! bound is also what a **paused** lane (`capacity 0`, which grants to nobody) banks:
-//! one run per member, not one per beat the pause covered, so an hourly member held for
-//! six hours runs **once** when the lane reopens. The
-//! ticket exists only to make the order fair, not to bound it — which is also why the
-//! grant scans the line rather than indexing it: at that length a scan is the honest
-//! implementation, and it is the same reason a fourth priority level would not pay.
-//!
-//! The lane is **process-local**: an in-memory `Arc`, not a file lock, so two daemons
-//! on one host share nothing.
-//!
-//! Shaped on [`crate::active_runs`]: a small, self-contained primitive plus the one
-//! decorator that uses it, both unit-tested here.
+//! A claim-bearing (forge) trigger acquires before it polls, because its beat does
+//! irreversible remote work, and the [`QueuedRunner`] beneath it re-acquires on the same
+//! thread, which is why [`QueueSlot`] is re-entrant per owning thread. The waiting line is
+//! bounded by structure: each service has at most one run waiting, so a paused lane banks
+//! one run per member. The lane is process-local.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
@@ -65,76 +27,52 @@ use crate::signal::Signal;
 use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken, STOP_POLL};
 
-/// One lane: a counted mutual-exclusion slot — `capacity` holders wide, 1 by default —
-/// with a priority waiting line.
-///
-/// Waiters take a ticket on arrival and win only as the **best** waiter — the highest
-/// [`QueuePriority`], then the lowest ticket — so the lane is granted by level and then
-/// in arrival order, rather than to whoever the OS happens to wake.
+/// One lane: a counted mutual-exclusion slot, `capacity` holders wide, with a priority
+/// waiting line granted by level and then arrival rather than OS wake order.
 pub struct QueueSlot {
-    /// The lane's resolved name, carried for the wait's announcement only — never a
-    /// lookup key (the registry owns the name → slot mapping).
+    /// The lane's resolved name, carried only for the wait's announcement.
     name: String,
     state: Mutex<SlotState>,
     woken: Condvar,
 }
 
 struct SlotState {
-    /// How many guards are currently out. Never decremented below zero; may briefly
-    /// **exceed** `capacity` after a narrowing, which admits nobody until it drains.
+    /// How many guards are out; may briefly exceed `capacity` after a narrowing, which
+    /// admits nobody until it drains.
     held: usize,
-    /// How many guards may be out at once — the lane's declared capacity. Not a
-    /// `Default`: a `usize` default of 0 would wedge the lane shut *by omission*, so
-    /// every construction path writes it ([`QueueSlot::with_capacity`]). A
-    /// **declared** 0 is the opposite — a pause the operator asked for, granting nothing
-    /// until the lane is widened.
+    /// How many guards may be out at once. Not a `Default`, since a default of 0 would
+    /// silently wedge the lane shut; a declared 0 is a pause the operator asked for.
     capacity: usize,
-    /// The threads the live guards belong to, empty when the lane is free. A second
-    /// acquire from a thread **already in this set** is a re-entry, not a waiter: it is
-    /// granted a no-op guard, takes no ticket, and leaves `held`/`holders` to the outer
-    /// guard.
-    ///
-    /// This exists for exactly one shape: a claim-bearing (forge) trigger takes the lane
-    /// above its poll and then runs through the [`QueuedRunner`] beneath it *inline, on
-    /// its own service thread*. It is not a general recursive lock — a runner that ever
-    /// handed a run to **another** thread would make that thread a genuine waiter on a
-    /// lane its own beat holds, and it would park until the stop.
-    ///
-    /// A **set** rather than one `Option`: past capacity 1 several threads hold the
-    /// lane at once, and one slot cannot answer "is this thread one of them". There is
-    /// still no depth counter — a re-entrant guard owns nothing, so only the outer guard
-    /// removes the thread.
+    /// The threads the live guards belong to. A second acquire from a thread already here is
+    /// a re-entry, granted a no-op guard with no ticket. This exists only for a forge trigger
+    /// that holds the lane above its poll and then runs through [`QueuedRunner`] inline on the
+    /// same thread; a runner that handed a run to another thread would park that thread until
+    /// the stop. A set, because past capacity 1 several threads hold the lane at once.
     holders: HashSet<ThreadId>,
-    /// The next ticket to hand out; monotonic for the lifetime of the slot.
+    /// The next ticket to hand out; monotonic for the slot's lifetime.
     next_ticket: u64,
-    /// The live waiters, in arrival order. One is removed when it wins the lane **or**
-    /// when its waiter abandons the wait on a flipped stop — an abandoned waiter left in
-    /// the line could wedge everyone behind it. Both removals go by **ticket id**, never
-    /// by position: the winner is not necessarily the front (see [`best_ticket`]).
+    /// The live waiters in arrival order, removed by ticket id when one wins or abandons on
+    /// a flipped stop, since the winner need not be at the front. An abandoned waiter left in
+    /// the line could wedge everyone behind it.
     waiting: VecDeque<Waiter>,
 }
 
 /// One caller parked on the lane: its arrival ticket and the level it waits at.
 #[derive(Clone, Copy, Debug)]
 struct Waiter {
-    /// The monotonic arrival ticket — the tie-break between equal levels, and the id
-    /// both removal paths address a waiter by.
+    /// The monotonic arrival ticket: the tie-break between equal levels and the removal id.
     ticket: u64,
     /// The level the caller's service wrote on its lane reference.
     priority: QueuePriority,
 }
 
 impl QueueSlot {
-    /// A free lane named `name`, one run wide — what a bare `queue NAME` buys.
+    /// A free lane named `name`, one run wide, as a bare `queue NAME` buys.
     pub fn new(name: impl Into<String>) -> Arc<Self> {
         Self::with_capacity(name, 1)
     }
 
-    /// A free lane named `name`, `capacity` runs wide — what the registry mints a
-    /// declared lane through. The capacity is written **verbatim**, `0` included: a declared
-    /// `0` is a **paused** lane, which grants nothing until it is widened, and that is the
-    /// point of it. [`QueueSlot::new`] still mints **1**, since a bare `queue NAME` names
-    /// no capacity and a default of 0 would be a pause nobody asked for.
+    /// A free lane named `name`, `capacity` runs wide; `0` is written verbatim, a paused lane.
     pub fn with_capacity(name: impl Into<String>, capacity: usize) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
@@ -149,44 +87,27 @@ impl QueueSlot {
         })
     }
 
-    /// The lane's name — the lane a queued run names on its `queue_waiting` event.
+    /// The lane's name.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// Take the lane at `priority`, **abandoning the wait** if `stop` flips first:
-    /// `Some(guard)` once this caller is the best waiter on a free lane, `None` when the
-    /// stop won.
+    /// Take the lane at `priority`, abandoning the wait if `stop` flips first: `Some(guard)`
+    /// once this caller is the best waiter on a free lane, `None` when the stop won.
     ///
-    /// This is the lane's **only** entry, so every wait it can produce is stop-aware.
-    /// The wait parks in [`STOP_POLL`] slices and re-checks the token on each wake, so a
-    /// `q`/SIGINT drains a daemon whose services are all blocked on one queue within the
-    /// normal grace.
-    ///
-    /// It is the **wait** the stop cuts, not the acquire: a free lane is taken at any
-    /// level even under an already-flipped token, so a queued service's uncontended run
-    /// behaves exactly like an unqueued one and the decorator adds no second reason to
-    /// skip a run the drive loop already decided to run.
-    ///
-    /// The level is an **argument** rather than a defaulted one: every caller states the
-    /// level it waits at, so none can silently inherit `Normal`. In production it always
-    /// comes off a [`Lane`], which carries the service's configured level for it.
+    /// The wait parks in [`STOP_POLL`] slices, so a drain is never held up by a queue. The
+    /// stop cuts the wait, not the acquire: a free lane is taken even under a flipped token,
+    /// so an uncontended queued run behaves exactly like an unqueued one.
     pub fn acquire(&self, priority: QueuePriority, stop: &StopToken) -> Option<QueueGuard<'_>> {
         self.acquire_notifying(priority, stop, || {})
     }
 
-    /// [`acquire`](Self::acquire), calling `on_wait` **once** if this caller actually has
-    /// to wait — the seam a forge beat narrates its pre-poll block through and the one
-    /// [`QueuedRunner`] announces a queued run on, so a wait is never silent.
+    /// [`acquire`](Self::acquire), calling `on_wait` once if this caller actually has to
+    /// wait, so a wait is never silent.
     ///
-    /// The decision to notify is taken inside the acquire's own critical section, off the
-    /// state the loop is looping on, so the harmful half of the race cannot happen: a
-    /// caller that waits always notifies. The harmless half is not ruled out — `on_wait`
-    /// runs with the state lock **dropped** (a notice must never run under the slot
-    /// mutex), so a lane freed in that window narrates a wait that turned out to be
-    /// microseconds. The line is true at the instant it was decided, and claims no more.
-    ///
-    /// A free lane and a re-entrant acquire both notify nothing: neither waited.
+    /// The decision is taken under the slot lock, so a caller that waits always notifies;
+    /// `on_wait` runs with the lock dropped, so a lane freed in that gap may narrate a wait
+    /// of microseconds. A free lane and a re-entrant acquire notify nothing.
     pub fn acquire_notifying(
         &self,
         priority: QueuePriority,
@@ -203,11 +124,8 @@ impl QueueSlot {
         loop {
             if is_next(&state, ticket) {
                 grant(&mut state, ticket, me);
-                // Past capacity 1 a grant can leave a slot free with the line still
-                // occupied — and the waiter that is now best may have parked as
-                // *not* best, with nothing left to wake it inside its `STOP_POLL`
-                // slice. Wake the line so the cascade runs at once rather than one
-                // 50 ms slice per grant.
+                // Past capacity 1 a grant can leave a slot free with waiters parked as not
+                // best and nothing to wake them; wake the line so the cascade runs at once.
                 let cascade = state.held < state.capacity && !state.waiting.is_empty();
                 drop(state);
                 if cascade {
@@ -216,15 +134,13 @@ impl QueueSlot {
                 return Some(QueueGuard::held(self, me));
             }
             if stop.is_stopped() {
-                // Drop this waiter and wake the line: someone else is now the best
-                // waiter, and nothing else will ever remove this one.
+                // Nothing else will ever remove this waiter, and someone else is now best.
                 state.waiting.retain(|w| w.ticket != ticket);
                 self.woken.notify_all();
                 return None;
             }
             if let Some(notify) = notify.take() {
-                // Announce the wait off the mutex, then re-read: the loop head decides
-                // afresh, so a lane freed in the gap is taken rather than waited on.
+                // Announce off the mutex, then let the loop head decide afresh.
                 drop(state);
                 notify();
                 state = lock(&self.state);
@@ -238,21 +154,13 @@ impl QueueSlot {
         }
     }
 
-    /// Take a **free** lane, for a test that needs it held while it asserts.
-    ///
-    /// A pure test seam with no production caller: it acquires under an already-flipped
-    /// stop, so a fixture that meets a *contended* lane panics on the spot instead of
-    /// parking on it. `pub` for the same reason [`waiting`](Self::waiting) is — the
-    /// forge spine's and the app's lane tests live outside this crate, where a
-    /// `pub(crate)` seam is invisible.
-    ///
-    /// The level is [`QueuePriority::Normal`] and does not matter: a free lane is taken
-    /// at any level, and a held one panics rather than queueing at either.
+    /// Take a free lane, for a test that needs it held while it asserts. `pub` because the
+    /// forge and app lane tests live outside this crate.
     ///
     /// # Panics
     ///
-    /// If the lane admits nothing — every slot held by other threads, or the lane
-    /// **paused** at `capacity 0`, which grants to nobody at all.
+    /// If the lane admits nothing: every slot held by other threads, or paused at
+    /// `capacity 0`.
     pub fn hold(&self) -> QueueGuard<'_> {
         let stop = StopToken::new();
         stop.stop();
@@ -265,60 +173,38 @@ impl QueueSlot {
         }
     }
 
-    /// How many callers are currently in the waiting line — an observation point for
-    /// the tests that need "the other service really *is* blocked on this lane" as a
-    /// fact rather than as a sleep. `pub` because the forge spine's own lane tests live
-    /// in `afkd-forge`, where a `pub(crate)` seam is invisible; nothing in the production
-    /// path reads it, and the lane's behaviour must never depend on it.
+    /// How many callers are in the waiting line, so a test can assert a service is blocked
+    /// as a fact rather than a sleep. No production path reads it.
     pub fn waiting(&self) -> usize {
         lock(&self.state).waiting.len()
     }
 
-    /// How many runs may hold this lane at once. `pub` for the same reason
-    /// [`waiting`](Self::waiting) is — the app's and the forge spine's lane tests live
-    /// outside this crate.
+    /// How many runs may hold this lane at once.
     pub fn capacity(&self) -> usize {
         lock(&self.state).capacity
     }
 
-    /// How many guards are currently out — the observation point a test needs for "the
-    /// lane really is full" as a fact rather than as a sleep. May exceed
-    /// [`capacity`](Self::capacity) while a narrowing drains.
+    /// How many guards are out; may exceed [`capacity`](Self::capacity) while a narrowing
+    /// drains.
     pub fn held(&self) -> usize {
         lock(&self.state).held
     }
 
-    /// Set how many runs may hold this lane at once and wake the line, so a **widen**
-    /// frees its waiters at once rather than one `STOP_POLL` slice later.
+    /// Set how many runs may hold this lane at once and wake the line, so a widen frees its
+    /// waiters at once.
     ///
-    /// **Narrowing never touches a live guard.** `held` may exceed the new `capacity`
-    /// until those guards drop, and [`is_next`]'s `held < capacity` admits nobody
-    /// meanwhile — so a narrowed lane runs its in-flight runs to their own end and simply
-    /// stops granting. That rule lives here, in the slot, so no front-end can re-implement
-    /// it wrongly.
-    ///
-    /// `0` is that narrowing taken to its limit — a **pause**. It is written verbatim,
-    /// not clamped: the live guards run to their own end, nothing new is admitted after
-    /// they drop, and a later widen releases the whole line at once.
+    /// Narrowing never touches a live guard: the in-flight runs end on their own and nothing
+    /// new is admitted meanwhile. `0` is a pause; a later widen releases the whole line.
     pub fn set_capacity(&self, capacity: usize) {
         lock(&self.state).capacity = capacity;
         self.woken.notify_all();
     }
 
-    /// Release one slot and wake the line. Called from [`QueueGuard::drop`] only.
+    /// Release one slot and wake the line; called from [`QueueGuard::drop`] only.
     ///
-    /// **`notify_all`, never `notify_one`:** one `Condvar` serves every waiter and the
-    /// wake condition is *per-ticket* (being the best waiter), so a `notify_one` may
-    /// wake a waiter that is not, which re-checks, fails, and parks again while the one
-    /// that would win is never woken. Every wait on this lane is
-    /// [`acquire`](Self::acquire)'s, which re-checks within a `STOP_POLL` slice, so that
-    /// is promptness and ordering hygiene rather than a hang guard — the same choice
-    /// [`crate::sync`]'s stop flip and the test doubles already make.
-    ///
-    /// The **granted** thread is released, not the dropping one: a guard may cross
-    /// threads, and removing `current().id()` would then leave the granting thread in
-    /// `holders` forever — a phantom holder every later acquire of that thread would
-    /// mistake for a re-entry.
+    /// `notify_all`, because the wake condition is per-ticket and a `notify_one` may wake a
+    /// waiter that is not best. The granted thread is released rather than the dropping one,
+    /// since a guard may cross threads and would otherwise leave a phantom holder.
     fn release(&self, thread: ThreadId) {
         {
             let mut state = lock(&self.state);
@@ -330,8 +216,7 @@ impl QueueSlot {
 }
 
 impl std::fmt::Debug for QueueSlot {
-    /// Report the lane's name and how full it is; the `Condvar` internals are not
-    /// meaningful to print.
+    /// Report the lane's name and how full it is.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = lock(&self.state);
         f.debug_struct("QueueSlot")
@@ -350,11 +235,8 @@ fn take_ticket(state: &mut SlotState, priority: QueuePriority) -> u64 {
     ticket
 }
 
-/// The ticket the lane would go to next: the **highest** priority waiting, ties broken
-/// by the **lowest** (earliest) ticket. `None` when nobody is waiting.
-///
-/// `max_by_key` keeps the *last* maximum, so the ticket half is reversed to make the
-/// earliest arrival win.
+/// The ticket the lane would go to next: the highest priority, then the earliest ticket.
+/// `max_by_key` keeps the last maximum, so the ticket half is reversed.
 fn best_ticket(state: &SlotState) -> Option<u64> {
     state
         .waiting
@@ -363,16 +245,13 @@ fn best_ticket(state: &SlotState) -> Option<u64> {
         .map(|w| w.ticket)
 }
 
-/// Whether `ticket` may take a slot now: it is the best waiter and the lane has room.
-///
-/// `held < capacity` is the whole of the counting, and it is also where a narrowing
-/// lands: while `held` still exceeds a lowered `capacity` this admits nobody.
+/// Whether `ticket` may take a slot now. While `held` exceeds a lowered `capacity` this
+/// admits nobody.
 fn is_next(state: &SlotState, ticket: u64) -> bool {
     state.held < state.capacity && best_ticket(state) == Some(ticket)
 }
 
-/// Hand a slot to `thread`: count it held, record the holder, and remove the **winning**
-/// ticket — by id, since the winner need not be at the front.
+/// Hand a slot to `thread`, removing the winning ticket by id.
 fn grant(state: &mut SlotState, ticket: u64, thread: ThreadId) {
     state.held += 1;
     state.holders.insert(thread);
@@ -381,14 +260,9 @@ fn grant(state: &mut SlotState, ticket: u64, thread: ThreadId) {
 
 /// One held slot, released on drop.
 pub struct QueueGuard<'a> {
-    /// The lane to release when this guard drops **and the thread it was granted to**, or
-    /// `None` for a **re-entrant** guard: one handed to a thread that already holds the
-    /// lane, which owns nothing and must release nothing. Only the outer guard's drop
-    /// frees the slot.
-    ///
-    /// The thread rides here rather than being read at drop time so a guard that crosses
-    /// threads still releases *its own* entry; that also keeps `QueueGuard` `Send`, which
-    /// a per-thread holder table would not.
+    /// The lane and the thread it was granted to, or `None` for a re-entrant guard, which
+    /// owns nothing. The thread rides here so a guard that crosses threads still releases its
+    /// own entry and stays `Send`.
     slot: Option<(&'a QueueSlot, ThreadId)>,
 }
 
@@ -414,18 +288,8 @@ impl Drop for QueueGuard<'_> {
     }
 }
 
-/// One service's **place on a lane**: the shared slot plus the level that service waits
-/// at — the runtime twin of [`afkd_lang::QueueRef`].
-///
-/// The value that threads a lane through every seam that used to carry a bare
-/// `Arc<QueueSlot>` ([`SupervisedService::queue`](crate::SupervisedService::queue), the
-/// forge trigger, [`QueuedRunner`]), so no seam can carry the slot without the level.
-/// Two services on one lane hold two `Lane`s over **one** `Arc`, differing only in the
-/// level each carries into its acquire — which is exactly what the exclusion needs and
-/// what the priority means.
-///
-/// `Clone` because the app hands the same lane to a claim-bearing trigger and to the
-/// service's runner; cloning shares the slot, it never mints a second one.
+/// One service's place on a lane: the shared slot plus the level it waits at, so no seam
+/// can carry the slot without the level. Cloning shares the slot.
 #[derive(Clone, Debug)]
 pub struct Lane {
     slot: Arc<QueueSlot>,
@@ -438,7 +302,7 @@ impl Lane {
         Self { slot, priority }
     }
 
-    /// The shared slot — the identity two lane-mates have in common.
+    /// The shared slot, the identity two lane-mates have in common.
     pub fn slot(&self) -> &Arc<QueueSlot> {
         &self.slot
     }
@@ -448,18 +312,17 @@ impl Lane {
         self.priority
     }
 
-    /// The lane's name — what a queued run announces its wait on.
+    /// The lane's name.
     pub fn name(&self) -> &str {
         self.slot.name()
     }
 
-    /// Take the lane at this service's own level ([`QueueSlot::acquire`]).
+    /// Take the lane at this service's own level.
     pub fn acquire(&self, stop: &StopToken) -> Option<QueueGuard<'_>> {
         self.slot.acquire(self.priority, stop)
     }
 
-    /// Take the lane at this service's own level, announcing a real wait
-    /// ([`QueueSlot::acquire_notifying`]).
+    /// Take the lane at this service's own level, announcing a real wait.
     pub fn acquire_notifying(
         &self,
         stop: &StopToken,
@@ -470,26 +333,20 @@ impl Lane {
 }
 
 impl From<Arc<QueueSlot>> for Lane {
-    /// A place on `slot` at the default level — the one a bare `queue NAME` buys.
+    /// A place on `slot` at the default level.
     fn from(slot: Arc<QueueSlot>) -> Self {
         Self::new(slot, QueuePriority::default())
     }
 }
 
-/// The process-wide name → lane registry: every service naming `heavy` shares one
-/// [`QueueSlot`].
-///
-/// Minted once at the composition root (beside [`ActiveRuns`](crate::active_runs)) and
-/// threaded into the boot build **and** every cold reload, so a reload re-derives the
-/// *same* slot rather than minting a second `heavy` and letting two generations run
-/// concurrently. Keyed on the **resolved** canonical name `validate` stamped onto the
-/// service, so a bare cross-namespace reference and its qualified spelling land on one
-/// lane.
+/// The process-wide name → lane registry. Minted once at the composition root and
+/// threaded into every cold reload, so a reload re-derives the same slot rather than
+/// letting two generations run at once. Keyed on the resolved canonical name.
 #[derive(Debug, Default)]
 pub struct QueueRegistry {
     slots: Mutex<HashMap<String, Arc<QueueSlot>>>,
     /// The lanes the last [`apply_capacity`](Self::apply_capacity) declared, which
-    /// `daemon.reset_capacity` restores a lane's capacity from. Empty until the first apply.
+    /// `daemon.reset_capacity` restores from.
     declared: Mutex<Vec<afkd_lang::Queue>>,
 }
 
@@ -499,14 +356,8 @@ impl QueueRegistry {
         Arc::new(Self::default())
     }
 
-    /// The lane named `name`, minting it on first use at capacity 1. The per-service
-    /// build path knows the name, not the number — [`apply_capacity`](Self::apply_capacity)
-    /// is what writes the declared capacity.
-    ///
-    /// Minting at 1 cannot leak a run past a lane declared **paused**, because the apply
-    /// lands before any service thread exists: the first build calls the per-service build
-    /// and then `apply_capacity` inside one function, and the daemon only constructs
-    /// and starts the supervisor from that function's `Ready`.
+    /// The lane named `name`, minted at capacity 1 on first use. That cannot leak a run past
+    /// a lane declared paused, because the apply lands before any service thread exists.
     pub fn slot(&self, name: &str) -> Arc<QueueSlot> {
         Arc::clone(
             lock(&self.slots)
@@ -515,31 +366,19 @@ impl QueueRegistry {
         )
     }
 
-    /// The lane named `name`, or `None` when nothing has minted it — the **non-minting**
-    /// twin of [`slot`](Self::slot).
-    ///
-    /// The seam a front-end needs in order to *refuse* an unknown lane rather than conjure
-    /// one: an operator verb naming a lane no service declares must answer "there is no
-    /// such lane", and `slot()` would silently create it (and then widen the phantom).
+    /// The lane named `name`, or `None`: the non-minting twin of [`slot`](Self::slot), so an
+    /// operator verb can refuse an unknown lane rather than conjure one.
     pub fn existing(&self, name: &str) -> Option<Arc<QueueSlot>> {
         lock(&self.slots).get(name).map(Arc::clone)
     }
 
-    /// Write each declared lane's `capacity` onto its slot, minting the slot when the
-    /// name has none yet.
-    ///
-    /// Called at the two **apply** points — the boot build and an accepted reload — never
-    /// inside a build, which may be for a reload that is later refused or that fails to
-    /// load. Because it writes **every** declared lane, a reload that drops a
-    /// `capacity 2` puts that lane back to 1; a lane no longer declared at all is left
-    /// alone, since nothing references it any more. The list itself is kept as the
-    /// [`declared`](Self::declared) lanes, so a run reads the capacities of the config that is
-    /// live now rather than the one its service was built under.
+    /// Write each declared lane's `capacity` onto its slot, minting it when needed. Called
+    /// only at boot and on an accepted reload, never inside a build that may be refused; a
+    /// reload that drops a `capacity 2` puts that lane back to 1.
     pub fn apply_capacity(&self, queues: &[afkd_lang::Queue]) {
         *lock(&self.declared) = queues.to_vec();
         // The slots are collected under the registry lock and retuned with it dropped:
-        // `set_capacity` notifies waiters, and a notice must never run under a lock a
-        // waking thread might want.
+        // Retuned with the registry lock dropped: `set_capacity` notifies waiters.
         let slots: Vec<(Arc<QueueSlot>, usize)> = {
             let mut map = lock(&self.slots);
             queues
@@ -557,44 +396,24 @@ impl QueueRegistry {
         }
     }
 
-    /// The lanes the last [`apply_capacity`](Self::apply_capacity) declared, empty
-    /// before any apply. A clone, so no caller holds the registry's lock across a run.
+    /// The lanes the last apply declared; a clone, so no caller holds the lock.
     pub fn declared(&self) -> Vec<afkd_lang::Queue> {
         lock(&self.declared).clone()
     }
 }
 
-/// A [`StepsRunner`] decorator that runs the service's **runs** through one
-/// [`QueueSlot`]; `init`/`cleanup` pass straight through (see
-/// [`run_body`](StepsRunner::run_body)).
+/// A [`StepsRunner`] decorator that runs the service's runs through one [`Lane`];
+/// `init`/`cleanup` pass straight through.
 ///
-/// Wired **outside** the `ReportingRunner` (`QueuedRunner { ReportingRunner {
-/// ServiceRunner } }`), deliberately: the wait is a state of its own
-/// (`Reporter::queue_waiting`, the front-end's `Queued` badge), and it can only be
-/// announced *before* the run if it happens above the bracket. Two consequences fall
-/// out of that order, and they are the point of it: the engine-measured run span
-/// **excludes** the wait, so a run that queued an hour still reports its body time; and
-/// a run whose wait the stop cuts short returns [`RunFacts::none`] without ever reaching
-/// the reporter, so a shutdown never logs a run that did not run.
-///
-/// Because the decorator is outermost, **both** of its run entries are live production
-/// paths: a keyless trigger's bare-signal run enters at `run_once` here and is funnelled
-/// into `run_once_facts` by the reporter beneath.
-///
-/// A claim-bearing (forge) trigger holds the lane from before its poll, so by the time
-/// its run reaches here the acquire is a re-entrant no-op that neither waits nor can be
-/// cut short. It announces nothing **because the beat above already announced both
-/// edges**: its pre-poll wait raises the `queue_waiting` (plus its narration), and the
-/// `Reporter::check_started` it raises the instant it wins the lane is that wait's close
-/// as well as the open of the vendor window that follows. The decorator stays the
-/// unconditional backstop for every trigger kind.
+/// Wired outside the `ReportingRunner` so the wait can be announced before the run: the
+/// run span then excludes the wait, and a run whose wait the stop cuts short returns
+/// [`RunFacts::none`] without reaching the reporter. A forge trigger already holds the
+/// lane, so its acquire here is a re-entrant no-op; its beat announced both edges.
 pub struct QueuedRunner {
     inner: Arc<dyn StepsRunner + Send + Sync>,
     lane: Lane,
-    /// The service's report handle. Carried rather than read off the context: sitting
-    /// *above* the `ReportingRunner` means the context reaching here has not been
-    /// stamped yet, so this is the same handle `build_retained` hands the reporter,
-    /// cloned.
+    /// The service's report handle, carried because the context reaching here is not yet
+    /// stamped.
     report: ReportHandle,
 }
 
@@ -612,11 +431,8 @@ impl QueuedRunner {
         }
     }
 
-    /// Take the lane for a run **at the service's configured level**, announcing the
-    /// wait **once** if it actually parks: the service is `Queued` for as long as this
-    /// call takes, and the `run_started` the reporter beneath emits on the way in is the
-    /// announcement's matching close. A free lane and a re-entrant (forge) acquire notify
-    /// nothing — neither waited.
+    /// Take the lane for a run at the service's level, announcing the wait once if it
+    /// actually parks; the reporter's `run_started` beneath is the matching close.
     fn acquire(&self, base: &RunContext) -> Option<QueueGuard<'_>> {
         self.lane
             .acquire_notifying(&base.stop, || self.report.queue_waiting(self.lane.name()))
@@ -625,14 +441,9 @@ impl QueuedRunner {
 
 impl StepsRunner for QueuedRunner {
     fn run_once(&self, base: &RunContext) -> Signal {
-        // NOT delegated to `self.run_once_facts` the way `ReportingRunner::run_once`
-        // does: `run_once` and `run_once_facts` are distinct **inner** entry points, so
-        // funnelling would silently re-route an inner runner's bare-signal run into its
-        // facts entry. (With the decorator outermost this is a live production path — a
-        // keyless trigger's bare-signal run enters here first, and the reporter beneath
-        // is what funnels it onward.)
+        // Not funnelled into `run_once_facts`: the two are distinct inner entry points,
+        // and a keyless trigger's bare-signal run enters here first.
         match self.acquire(base) {
-            // The stop cut the wait: nothing ran and nothing failed.
             None => Signal::Proceed,
             Some(_guard) => self.inner.run_once(base),
         }
@@ -646,12 +457,9 @@ impl StepsRunner for QueuedRunner {
     }
 
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
-        // Deliberately transparent: the lane serializes jobs, not the brackets around
-        // them. Gating `init` would park a service un-armed behind a lane-mate's run —
-        // trigger not yet watching, an edit in that window gone — and gating `cleanup`
-        // would make a control `Restart` hang for the length of that run, since it
-        // tears the service down through `cleanup` and back up through `init`. Empty or
-        // not, a lifecycle body runs the moment the service thread reaches it.
+        // The lane serializes jobs, not the brackets around them: gating `init` parks a
+        // service un-armed behind a lane-mate's run, and gating `cleanup` makes a
+        // `Restart` hang for it.
         self.inner.run_body(base, body)
     }
 }

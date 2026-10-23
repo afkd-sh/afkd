@@ -1,29 +1,9 @@
 //! The std collections (lang-v2 §3.4, §14): `core`, the packages afkd ships, and
-//! `vendor`, its compiled-in agent kinds. A file imports a std package by path as it
-//! imports a config package or a plugin, `import "core"`, `import "core:fs"` and
-//! `import "vendor:claude"`. Beyond the keywords and the prelude nothing is ambient,
-//! and no std name is reserved.
-//!
-//! [`PACKAGES`] is both collections. Each package binds one name in the file that imports
-//! it, its default or the import's `as` name; each schedule kind is a package of its own,
-//! `core:interval` to `core:manual`, whose kind is that name. A `vendor` package also provides its kind's procs, read off its name
-//! as a namespace's functions are: `claude.session_open` (§9.5). A file's [`StdBindings`]
-//! are the std imports it made. The resolver and the checker read every std name through
-//! the same four lookups here, a value's namespace ([`StdBindings::value_target`]), a
-//! service kind ([`StdBindings::service_kind`]), an agent kind
-//! ([`StdBindings::agent_kind`]) and a named type ([`StdBindings::std_type`]), so the two
-//! cannot disagree.
-//!
-//! **Missing imports.** A std name a file uses without its import is an error, but it still
-//! resolves as it did when it was ambient, so the checker types it: the lookup says so with
-//! a [`StdFix`], which the resolver reports as one error per file and missing import
-//! ([`std_fix_error`]). The old spellings resolve the same way, each an error naming its
-//! new spelling: `afkd.Run` is `core.Run`, the bare `Process_Result` is
-//! `core.Process_Result`, `afkd.Webhook_Request` is `webhook.Request` and
-//! `core.Claude_Reply` is `claude.Reply`.
-//! A name the file imports under another name has no fallback: `import "core:fs" as
-//! std_fs` leaves `fs` unknown. The retired `core.Agent` and `core.Reply` are not renamed:
-//! every agent and reply type names its kind.
+//! `vendor`, its compiled-in agent kinds, imported by path as any package is. Nothing
+//! beyond the keywords and the prelude is ambient. The resolver and the checker read every
+//! std name through the four lookups of [`StdBindings`], so the two cannot disagree. A std
+//! name used without its import, or an old spelling, still resolves so the checker can
+//! type it, and is reported once per file as a [`StdFix`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,8 +29,8 @@ pub struct StdPackage {
     pub agent: Option<&'static str>,
     /// The types it declares, written `<name>.<Type>`.
     pub types: &'static [&'static str],
-    /// Whether code reads functions or values off its name (§14): a namespace, which code
-    /// still resolves, as an error, where the file does not import it.
+    /// Whether code reads functions or values off its name, a namespace, which still
+    /// resolves, as an error, without its import.
     namespace: bool,
 }
 
@@ -120,8 +100,8 @@ const SCHEDULE_PACKAGES: [&str; 5] = [
     "core:manual",
 ];
 
-/// The retired import path whose five kinds are now [`SCHEDULE_PACKAGES`] (decision 156):
-/// its import is the [`schedule_split`] error.
+/// The retired import path whose five kinds are now [`SCHEDULE_PACKAGES`]; importing it
+/// is the [`schedule_split`] error.
 pub(crate) const SCHEDULE: &str = "core:schedule";
 
 /// The std package at import path `path`.
@@ -311,8 +291,7 @@ pub struct StdBindings {
     bound: BTreeMap<String, (&'static str, Span)>,
     /// The path of every std package the file imports, whatever name it is under.
     imported: BTreeSet<&'static str>,
-    /// Whether the file imports the retired `core:schedule`, whose error stands for the
-    /// imports of the schedule kinds it writes bare.
+    /// Whether the file imports the retired `core:schedule`.
     retired: bool,
 }
 
@@ -389,11 +368,9 @@ impl StdBindings {
         names
     }
 
-    /// The compiled-in service kind `service(name)` names in the file, by its canonical
-    /// name, and its fix when the file does not import it; `plugin` when the file imports
-    /// a plugin as `name`, which wins over a kind of a std package the file does not
-    /// import. Beside the retired `core:schedule`, the schedule kinds its error writes the
-    /// imports of resolve as imported.
+    /// The compiled-in service kind `service(name)` names in the file, and its fix when the
+    /// file does not import it; `plugin` when the file imports a plugin as `name`, which
+    /// wins. Beside `core:schedule`, the schedule kinds resolve as imported.
     pub(crate) fn service_kind(
         &self,
         name: &str,

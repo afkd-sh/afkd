@@ -1,35 +1,8 @@
 //! The checker's half of the settings checks (lang-v2 §9-§13, §16.3, §16.4, §17.1,
-//! §18.2, §18.3): which schema each body is checked against, and the rules that need
-//! the rest of the program.
-//!
-//! [`schema::check_body`] runs every body-local rule through [`CheckerCx`], which types
-//! values with the checker, evaluates them with [`Checker::load_value`] and walks code
-//! slots as code, with the parameters their signatures give (§12.6). What is left here
-//! needs more than one body: a plugin's kinds, looked up through the file's imports
-//! (§16.3); a service's lane and sandbox; which service reaches which proc and agent, for
-//! `session per_claim` (§9.4); and the companions' and providers' config files (§16.4).
-//!
-//! Decisions the spec leaves to the checker:
-//! - **Load-time values** for value checks are literals, negated literals, interpolated
-//!   strings, constants, `pkg.NAME`, `env.get(…)`, and a `??` whose left side is known.
-//!   Anything else is unknown, and its value checks are skipped.
-//! - **An agent used by a service** is one named anywhere in code the service's slots
-//!   reach. `session per_claim` on it under a service whose trigger claims nothing is an
-//!   error at the word, once.
-//! - **Plugin kinds** (§16.3): `K(leaf)` is the plugin's main kind of the role, and
-//!   `K(leaf.kind)` any other.
-//! - **An invalid agent `timeout`** is one that is not a duration, or is not above `0s`.
-//! - **Monthly warnings follow v1**: days 29 to 31, and `fifth_<mon…sun>`, but not
-//!   `fifth_weekday` or any `last` token (ADR-0078).
-//! - **A weak webhook `secret`** is a known one shorter than
-//!   [`MIN_SECRET_LEN`](schema::MIN_SECRET_LEN) characters (ADR-0055).
-//! - **`instances auto`** warns under a trigger that claims nothing, and on a lane of one
-//!   slot; a paused lane has its own warning only.
-//! - **A sandboxed `work_dir`** is judged only when it and every bind are known, a listed
-//!   `run.scratch_dir` aside (it is bound anyway): a path covers itself and what is under
-//!   it.
-//! - **An unresolved skill** is a known name no bundled or installed plugin skill has;
-//!   `afkd doctor` still looks in the project's and the config directory's skills.
+//! §18.2, §18.3): which schema each body is checked against, and the rules that need more
+//! than one body: a plugin's kinds through the file's imports, a service's lane and
+//! sandbox, which service reaches which agent for `session per_claim`, and the plugins'
+//! config files. Value checks judge only values known at load and skip the rest.
 
 use std::collections::{HashMap, HashSet};
 
@@ -377,8 +350,6 @@ fn is_word(expr: &Expr, word: &str) -> bool {
 }
 
 impl<'a> Checker<'a> {
-    // --- Bodies -----------------------------------------------------------------------
-
     /// Checks `body` against `schema` through [`CheckerCx`].
     fn body(
         &mut self,
@@ -1046,8 +1017,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    // --- Kinds (§4.2, §9.2, §13, §16.3) -----------------------------------------------
-
     /// Kind `kind` of an `agent(…)` or `service(…)` in `file`, with its schema: a
     /// std package's kind, or a kind of a provider plugin the file imports. `None` when the
     /// kind is not one, which is reported here or already by the resolver.
@@ -1225,8 +1194,6 @@ impl<'a> Checker<'a> {
         locals
     }
 
-    // --- Values -------------------------------------------------------------------------
-
     /// `expr`'s value, when known at load: literals, negated literals, interpolated
     /// strings, constants, `pkg.NAME`, `env.get(…)`, `nil` when it is unset, and a `??`
     /// whose left side is known.
@@ -1306,8 +1273,6 @@ impl<'a> Checker<'a> {
             .find(|(_, p)| p.files.iter().any(|f| f.id == file))
             .map(|(name, _)| name.as_str())
     }
-
-    // --- After the walk -----------------------------------------------------------------
 
     /// §9.4, §13.8: an agent whose `session` is `per_claim`, used by code a slot of a
     /// service whose trigger claims nothing reaches, directly or through other procs.

@@ -1,58 +1,9 @@
-//! The v2 lexer (lang-v2 §2, §7.11, §21.2 "Tokens").
-//!
-//! [`lex`] turns one file's text into [`Token`]s, each with the byte [`Span`] it came
-//! from, and collects every lexical error in the file rather than stopping at the
-//! first. A malformed literal or stray character still yields one token,
-//! [`TokenKind::Invalid`], so the parser sees one operand where the user wrote one and
-//! does not cascade a second error.
-//!
-//! Decisions the spec leaves to the lexer:
-//! - **Maximal munch.** The longest operator wins: `a<-1` is a send, `a < -1` a
-//!   comparison; `..<` beats `..`.
-//! - **Newlines (§2.3).** A `\n` becomes one [`TokenKind::Newline`] unless the
-//!   innermost open bracket is a `(` or `[`; a `{` inside parens makes newlines
-//!   significant again (a map literal's parser skips them). Runs of blank lines and
-//!   comment lines collapse into one `Newline`, and none leads the file. A block
-//!   comment that spans lines counts as a newline, so `a /*…*/ b` over two lines never
-//!   joins them. A closer pops back to its matching opener; bracket balance itself is
-//!   the parser's to report, with better context.
-//! - **Comments.** No token carries one, but [`Lexed::comments`] records every `//` and
-//!   `/* */` outside a string, a `$` line or a `#{…}`, and the parser keeps them in the
-//!   tree as [`Trivia`](crate::ast::Trivia).
-//! - **Keywords.** Only §2.5's Keywords row lexes as [`TokenKind::Kw`]. Definition
-//!   kinds, std namespaces and prelude names stay [`TokenKind::Ident`], since they
-//!   are also expression names (`daemon.set_capacity`, `sandbox(...)`); reserving them
-//!   is the resolver's job.
-//! - **`$` commands (§7.11).** A `$` that is the first thing on its line, or the
-//!   first thing after a `:=`, `=` or `return` that starts its own line (outside any
-//!   `(`/`[` and with no `{` or `;` before it on the line), takes the rest of the
-//!   line raw, `//`, `;` and `}` included, plus every line a trailing `\` continues.
-//!   A `$` anywhere else is an error, and is still taken raw so recovery reads what
-//!   the shell would have.
-//! - **Interpolation.** `#{…}` is lexed as a nested token run up to the `}` that
-//!   closes it, and must close on its own line. `##{` is a literal `#{` in all three
-//!   forms that interpolate: `"…"`, backtick strings and `$` lines.
-//! - **Interpolation depth.** The `#{` that opens level [`MAX_DEPTH`] is "nesting deeper
-//!   than [`MAX_DEPTH`]", the parser's error, once per file between the two. Every string
-//!   but an import's sits at least one parser level deep and the parser charges one level
-//!   per `#{`, so it would cross there too: no string it accepts is refused. That `#{` is
-//!   skipped to its `}` without lexing its inside, so the lexer recurses at most
-//!   [`MAX_DEPTH`] deep and the rest of the line lexes as written; one with no `}` on its
-//!   line is an unterminated interpolation, as any other is.
-//! - **Backtick strings (§2.6).** Indentation is compared byte for byte against the
-//!   closing fence's, so a tab where the fence has spaces is under-indented; a
-//!   whitespace-only line is an empty line. Blanks may trail an opening fence and
-//!   surround a closing one.
-//! - **Numbers.** Integers are `i64`, as are a duration's milliseconds, and floats a
-//!   finite [`Float`]: digits, `.`, digits. `_` sits between two digits, on either side of a float's `.`. `1.`, `1e5`,
-//!   `1.5s`, `0x1f` and a duration with a unit other than `d`, `h`, `m`, `s`, `ms` are
-//!   errors. A duration joins one or more number-and-unit parts with nothing between
-//!   them, units largest first and each once (`1h30m`); out of order, repeated or with
-//!   blanks inside (`30m1h`, `1h2h`, `1h 30m`) it is an error whose hint writes the
-//!   canonical spelling. A `.` then a letter after digits is a field, not a float (`svc.0.name`);
-//!   `.5` is the parser's to report, since only it knows an operand starts there.
-//! - **v1 habits** that are cheap to spot here get their own error: a `#` comment, a
-//!   `..` range, a `\` continuation off a `$` line.
+//! The v2 lexer (lang-v2 §2, §7.11, §21.2 "Tokens"). [`lex`] turns one file's text into
+//! [`Token`]s with byte [`Span`]s and collects every lexical error rather than stopping
+//! at the first. A malformed literal still yields one [`TokenKind::Invalid`], so the
+//! parser sees one operand where the user wrote one and nothing cascades. Comments become
+//! no token but are recorded for the parser's trivia; the decisions the spec leaves to
+//! the lexer are pinned by its tests.
 
 use std::cell::Cell;
 

@@ -1,68 +1,9 @@
-//! The proto 2 plugin manifest (ADR-0083, lang-v2 §16.2-§16.4): what a plugin provides to a
-//! v2 config, read into [`PluginSchema`], the checker's schema interface.
-//!
-//! The header (`name`, `version`, `proto`, `shape`, `source`, `exec`, `build`) is the app's
-//! plugin discovery's to read; the typed tables are read here:
-//!
-//! - `[[handle]]`: a handle type (lang-v2 §5.9), `name` and its read-only `[[handle.field]]`s,
-//!   each a `name` and a `type`. Every handle also has the fields `id` and `key`, strings:
-//!   the plugin's own id for the item and afkd's claim key, which a manifest does not
-//!   declare. A config writes the type `<leaf>.<name>`, `kanban.Card`.
-//! - `[[kind]]`: `name`, `role` (`trigger` or `worker`), `main = true` on at most one kind,
-//!   and `claims = true` on a trigger that takes one item per run (afkd's claim keys and
-//!   `session per_claim` apply). Its `[[kind.setting]]` tables are typed settings; its
-//!   `[[kind.slot]]` tables (triggers only) are its run slots, each a `name`, a `when` and
-//!   the `param` list it is passed, each param a `name` and a `type`; its `[[kind.reply]]`
-//!   tables (workers only) are reply fields. `on_run` is a slot with no `when`, and every
-//!   other slot runs `when = "pre"` or `"post"` the run.
-//! - `[[action]]` with typed `[[action.param]]`s, each returning the plugin's `<leaf>.Error?`,
-//!   `nil` when it worked; `[[withable]]` with params like an action, each returning
-//!   `afkd.Scope`.
-//! - `[[value]]` is read only to be refused: a plugin exposes no values.
-//! - `[config]` with `[[config.setting]]`s: a companion's or provider's config file schema.
-//!
-//! A setting is `name`, `type`, and optionally `values` (enum only), `jitter` (duration
-//! only), `required` and `default` (never both). A param takes the same keys but `jitter`,
-//! plus `named_only`, §8.1's `~`. A `type` is `int`, `float`, `bool`, `string`, `duration`,
-//! `enum`, `list[T]` (T a scalar or `enum`) or `map[T]` (T a scalar); a reply field's and a
-//! handle field's `type` takes the same grammar without `enum`. A param's
-//! `type` may also name a handle type the manifest declares, bare (`Card`). A slot param's
-//! `type` is `afkd.Run`, `afkd.Outcome` or a declared handle type. A duration default is
-//! written as a v2 duration literal in a string, `"30s"`; a float default is a TOML float,
-//! `1.5`, never an integer, as a float and an int never mix in a config.
-//!
-//! [`read`] also holds the rules that make a manifest one a v2 config can use. The app's
-//! discovery runs it, and install validates a staged tree through discovery, so each rule is an
-//! install refusal too:
-//! - the plugin's leaf is an identifier, not `_` and not a reserved word (§16.2);
-//! - every declared name is an identifier, not `_` and not a keyword, which the lexer would
-//!   read as the keyword, so no config could spell it; a param name is no reserved word at
-//!   all (§2.5);
-//! - at most one kind is main (§16.3);
-//! - a trigger kind declares no reserved service key (§12.1) as a setting or slot, and
-//!   declares `on_run`: the kind owns the signature of each of its run slots (§12.6);
-//! - a slot is passed exactly what afkd passes it, in order: the run, except a slot run
-//!   before the run, which none exists for yet; then the claimed item's handle when the
-//!   kind claims work; then the outcome when it runs after the run (§12.6, §13.8). So a
-//!   `"pre"` slot declares `(item)` on a claiming kind and `()` otherwise. Every slot of one
-//!   kind is passed the same handle type;
-//! - a slot or param names only a handle type the manifest declares, and a handle param
-//!   is its action's or withable's first, positional and required, with no `default`: the
-//!   item it acts on (§16.3);
-//! - a handle type is `Ada_Case`, as every type is (§2.4): `Card`, `Pull_Request`;
-//! - a handle type declares neither `id` nor `key`, which every handle has;
-//! - no handle type is named `Error`, which afkd provides for every plugin as its actions'
-//!   error type, `<leaf>.Error` (§5.4);
-//! - no handle type is named as a worker kind's agent or reply type, which afkd provides
-//!   for every worker kind (§9.3): `Agent` and `Reply` for the main kind, a config writing
-//!   `<leaf>.Agent` and `<leaf>.Reply`, and `Fast_Agent` and `Fast_Reply` for a kind
-//!   `fast`, written `<leaf>.Fast_Agent`;
-//! - a plugin's kinds, actions, withables and handle types share one namespace
-//!   (§16.3): a withable is used as `with leaf.name(…)` and an action as `leaf.name(…)`,
-//!   so the two read alike, and a handle type as `leaf.Name`;
-//! - a manifest declares no `[[value]]`: a plugin exposes no values (§16.3).
-//!
-//! It names no tracker: a plugin's vocabulary is its manifest's.
+//! The proto 2 plugin manifest (lang-v2 §16.2-§16.4, `docs/plugins.md`): its typed
+//! tables read into [`PluginSchema`], the checker's schema interface; the header is the
+//! app's discovery's. [`read`] also holds the rules that make a manifest usable by a
+//! config, so each is an install refusal too: every declared name must be spellable in a
+//! config, a trigger kind owns the signatures of its run slots, and a plugin's kinds,
+//! actions, withables and handle types share one namespace. It names no tracker.
 
 use std::collections::BTreeMap;
 

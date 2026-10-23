@@ -1,33 +1,12 @@
-//! The **mid-run watch**: re-reading a claimed unit while its own run is still in
-//! flight, so a human who speaks after the brief was written is heard by the agent
-//! already working on it.
+//! The mid-run watch: re-reading a claimed unit while its run is in flight, so a human
+//! who speaks after the brief was written is heard by the agent already working. A units
+//! half opens a [`UnitWatcher`]; [`run_watch`] polls it on a timer and pushes what it
+//! reports into the run's [`Inbox`] for the worker to deliver.
 //!
-//! Every brief this crate writes is a snapshot. The units half decides what a unit
-//! carries *at claim time*, the spine writes it into `task.md`,
-//! and the run then reads it once and works from it — for as long as the work takes,
-//! which for a real coding task is many minutes. Anything said inside that window is
-//! invisible to the run it is about. On a unit whose terminal lifecycle closes it,
-//! it is invisible for good.
-//!
-//! This module closes that window. A units half opens a [`UnitWatcher`] over its claimed
-//! unit; [`run_watch`] drives it on a timer for the extent of one attempt and pushes
-//! what it reports into the run's [`Inbox`], where the worker provider delivers it
-//! into the live conversation.
-//!
-//! **The tail is swept, not deferred.** The interval leaves a blind tail at the end of
-//! every run, and the last agent's stdin closes before the run does, so a message can
-//! be polled and still be heard by nobody. So the spine looks once more when the agents
-//! have stopped — [`Watch::end_with_sweep`], whatever the interval was — and counts
-//! what that read turns up together with whatever is still undrained in the inbox as
-//! [`Unheard`]. Unheard text earns the unit another round of the same run, with the
-//! text already restored into the fresh brief. Only what lands after the sweep waits
-//! for the unit's next run — and on a unit whose terminal lifecycle closes it there is
-//! no next run, which is the whole reason the sweep exists.
-//!
-//! **What it is not.** It does not decide anything: not whether the unit is eligible,
-//! not whether the run should stop, not what the agent does with what it hears. The
-//! watcher reports text; the agent is told, and the agent judges. Nor does it replace
-//! the claim-time delta.
+//! When the agents stop the spine sweeps once more, and what that turns up, plus whatever
+//! is still undrained, is [`Unheard`]: it earns the unit another round of the same run,
+//! since on a unit whose lifecycle closes it there is no next run. The watch decides
+//! nothing; it reports text and the agent judges.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -45,44 +24,29 @@ use afkd_lang::DurationSpec;
 use crate::claim::is_claim;
 use crate::drive::Diagnostics;
 
-/// A units half's live view of one claimed unit, polled while its run is in flight.
-///
-/// Implementations own a **cursor** (the newest thing they have already reported) and
-/// are responsible for never reporting the same thing twice: the spine polls on a
-/// timer and hands everything straight to an agent, so a watcher that re-reports its
-/// backlog would repeat itself into the conversation on every tick.
-///
-/// `&mut self` because advancing that cursor is the point. `Send` because the poll
-/// runs on its own thread beside the run.
+/// A units half's live view of one claimed unit. It owns a cursor and must never report
+/// the same thing twice, since everything goes straight to an agent on every tick.
 pub trait UnitWatcher: Send {
-    /// Everything said on the unit since the last call, oldest-first, already
-    /// rendered for an agent to read. Empty is the ordinary answer, and the one every
-    /// tick of a quiet unit gives.
-    ///
-    /// Network failures are the implementation's to swallow: a watch that cannot
-    /// reach the upstream reports nothing and is tried again next tick. A run must never
-    /// fail because the thing watching it did.
+    /// Everything said on the unit since the last call, oldest first, rendered for an agent.
+    /// A network failure reports nothing and is retried next tick: a run must never fail
+    /// because the thing watching it did.
     fn poll(&mut self) -> Vec<String>;
 
-    /// Everything said on the unit since the last poll, read once at the end of the
-    /// run — after the last agent has stopped, so nothing this returns was heard by
-    /// anyone. Defaults to [`poll`](Self::poll); a watcher that renders its findings
-    /// for an agent overrides it to say when they arrived.
+    /// Everything said since the last poll, read once after the last agent stopped, so
+    /// nothing it returns was heard. A watcher may override it to say when they arrived.
     fn sweep(&mut self) -> Vec<String> {
         self.poll()
     }
 }
 
-/// What reached afkd but no agent: the run is not finished after all, and the unit has
-/// earned another round of the same run.
+/// What reached afkd but no agent: the run is not finished, and the unit earns another
+/// round.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Unheard {
-    /// Comments the run-end sweep turned up — said after the last tick, or between it
-    /// and the moment the last agent stopped.
+    /// Comments the run-end sweep turned up.
     pub swept: usize,
-    /// Messages the polling thread queued that no agent ever drained: the pump closes
-    /// an agent's stdin at a quiet turn boundary, and what arrives after that sits in
-    /// the inbox until the run tears down.
+    /// Messages queued that no agent drained: an agent's stdin closes at a quiet turn
+    /// boundary, and what arrives after sits in the inbox.
     pub undrained: usize,
 }
 
@@ -93,26 +57,17 @@ impl Unheard {
     }
 }
 
-/// One attempt's watch, from the run's side: the [`Inbox`] to hand the run, and the
-/// handle that stops the polling thread.
-///
-/// The stop is **not optional and not deferred to `Drop`**: the thread holds a client
-/// and talks to the network, and a service that starts one per attempt and never ends
-/// them would accumulate pollers for the life of the daemon. [`Watch::end`] is called
-/// on every path out of the attempt.
+/// One attempt's watch, from the run's side: the [`Inbox`] to hand the run and the handle
+/// that stops the polling thread. [`Watch::end`] runs on every path out of the attempt,
+/// since a poller left running would talk to the network for the daemon's life.
 pub struct Watch {
     inbox: Inbox,
     stop: StopToken,
-    /// The **poke** handle: the same [`RunGate`] an operator `[t]` and an
-    /// `afkd_trigger` already ride, here waking the watch's own wait instead of a
-    /// drive loop's. It is what makes a webhook useful *during* a run — see
-    /// [`Watch::poke_handle`].
+    /// The poke handle, the [`RunGate`] a doorbell rings to wake this watch's wait.
     gate: Arc<RunGate>,
     thread: Option<std::thread::JoinHandle<()>>,
-    /// The watcher itself, **shared** with the polling thread rather than moved into
-    /// it, so [`end_with_sweep`](Self::end_with_sweep) still has something to ask once
-    /// the thread has joined. Uncontended by construction: the sweep runs after the
-    /// join, and nothing else holds this.
+    /// The watcher, shared with the polling thread rather than moved into it, so the sweep
+    /// can still ask it after the join.
     watcher: Arc<Mutex<Box<dyn UnitWatcher>>>,
 }
 
@@ -122,59 +77,31 @@ impl Watch {
         self.inbox.clone()
     }
 
-    /// Poll **now** rather than at the next tick — the doorbell path.
-    ///
-    /// The mechanism: the plugin trigger's [`run_now`](afkd_engine::trigger::Trigger::run_now)
-    /// — what an inbound `webhook`, an `afkd_trigger` step, and the operator's `[t]`
-    /// key all resolve to — already wakes an *idle* trigger to poll at once. On a
-    /// **busy** one that call could previously do nothing but queue one follow-up run
-    /// behind the run in flight. Routing it here as well means the same doorbell also
-    /// re-reads the unit the run is working on, so a comment posted through a
-    /// webhook-backed upstream reaches the agent in the time the HTTP request takes
-    /// rather than at the end of the watch interval.
-    ///
-    /// No payload is read and no new trust surface opens: the delivery says only
-    /// "something changed, look again", which is exactly what the doorbell already
-    /// meant.
-    ///
-    /// The capability is handed out as the watch's own [`RunGate`] rather than as the
-    /// whole [`Watch`], so whoever rings the doorbell — with
-    /// [`request`](RunGate::request) — can wake the watch and nothing else: not end it,
-    /// not read its inbox.
+    /// Poll now rather than at the next tick: the doorbell path. A `webhook`, an
+    /// `afkd_trigger` step and the `[t]` key reach a busy trigger's `run_now`, which also
+    /// rings this, so a comment reaches the agent in the time the request takes. No payload
+    /// is read: it means only "look again". Handed out as the gate alone, so a ringer can wake
+    /// the watch and nothing else.
     pub fn poke_handle(&self) -> Arc<RunGate> {
         Arc::clone(&self.gate)
     }
 
-    /// Stop the polling thread and wait for it to leave. Idempotent, and safe to call
-    /// on a watch whose thread has already ended.
-    ///
-    /// The plain teardown, kept for the path that cannot ask anything of the upstream: a
-    /// run that panicked. Every ordinary path takes
-    /// [`end_with_sweep`](Self::end_with_sweep) instead.
+    /// Stop the polling thread and wait for it; idempotent. The plain teardown, for a run
+    /// that panicked; every ordinary path takes [`end_with_sweep`](Self::end_with_sweep).
     pub fn end(mut self) {
         self.stop_thread();
     }
 
-    /// Stop the polling thread, then look once more regardless of the interval, and
-    /// report what nobody heard: what that last read turned up, plus whatever is still
-    /// sitting undelivered in the inbox.
-    ///
-    /// The read happens **after** the join, so it cannot race the polling thread and
-    /// cannot be raced by it: what it finds is by construction what arrived too late
-    /// for any agent. A sweep that cannot reach the upstream reports nothing —
-    /// [`CommentWatcher::poll`] swallows a failed fetch by contract — so a flaky
-    /// network ends the run exactly as it did before the sweep existed, rather than
-    /// holding a claim open.
-    ///
-    /// A stopped run sweeps nothing — the daemon is going down, and a network read
-    /// here would only delay it.
+    /// Stop the polling thread, look once more whatever the interval, and report what nobody
+    /// heard. The read follows the join, so it cannot race the thread. A sweep that cannot
+    /// reach the upstream reports nothing, so a flaky network ends the run as before; a
+    /// stopped run sweeps nothing, since the daemon is going down.
     pub fn end_with_sweep(mut self, stop: &StopToken) -> Unheard {
         self.stop_thread();
         if stop.is_stopped() {
             return Unheard::default();
         }
-        // Drain first: `undrained` is then strictly what the polling thread queued and
-        // no agent took. Both reads are after the join, so neither can move under us.
+        // Drain first, so `undrained` is strictly what no agent took.
         let undrained = self.inbox.drain().len();
         let swept = lock(&self.watcher).sweep().len();
         Unheard { swept, undrained }
@@ -189,20 +116,11 @@ impl Watch {
     }
 }
 
-/// Start watching one claimed unit: poll `watcher` on the `interval` cadence until
-/// the returned [`Watch`] is [ended](Watch::end) or `stop` trips, pushing everything
-/// it reports into an inbox for the run to read.
-///
-/// The interval is served by the stop token's own timed wait, not a bare sleep, so a
-/// run that finishes (or a daemon that shuts down) does not wait out a whole tick
-/// before the thread leaves. A [`DurationSpec::Range`] is **re-sampled before every
-/// wait**, not once for the watch: several units running at the same time would
-/// otherwise keep whatever offset their first draw gave them and stay in lockstep for
-/// the rest of their runs.
-///
-/// The **first poll happens after one interval, never immediately**: at t=0 the
-/// attempt has just written its brief from the same data this would read, so an
-/// immediate poll could only re-deliver what the agent is already looking at.
+/// Start watching one claimed unit: poll `watcher` every `interval` until the
+/// [`Watch`] ends or `stop` trips, pushing what it reports into an inbox. The wait is the
+/// stop token's, so a finished run need not wait out a tick, and a range is re-sampled
+/// before every wait so concurrent watches stay de-correlated. The first poll is after
+/// one interval: at t=0 the brief was just written from the same data.
 pub fn run_watch(
     watcher: Box<dyn UnitWatcher>,
     interval: DurationSpec,
@@ -210,25 +128,21 @@ pub fn run_watch(
     diag: &Diagnostics,
 ) -> Watch {
     let inbox = Inbox::attached();
-    // Shared with the thread rather than moved into it: the run-end sweep asks the same
-    // watcher, with the same cursor, once the thread has joined.
+    // Shared, so the run-end sweep asks the same cursor after the join.
     let watcher = Arc::new(Mutex::new(watcher));
-    // A child of the run's stop, so a daemon shutdown reaches this thread too and
-    // `end` can stop the watch alone without touching the run's token.
+    // A child of the run's stop, so a shutdown reaches the thread and `end` can stop it
+    // alone.
     let stop = stop.child();
     let gate = Arc::new(RunGate::new());
     let thread = {
         let (stop, diag, gate) = (stop.clone(), diag.clone(), Arc::clone(&gate));
         let (watcher, queue) = (Arc::clone(&watcher), inbox.clone());
         std::thread::spawn(move || loop {
-            // The same wait the drive loops use: it elapses on the interval, returns
-            // early on a `poke` (the doorbell), and drains on a stop. A range is
-            // re-sampled per wait so concurrent watches de-correlate.
+            // Elapses on the interval, returns early on a poke, drains on a stop.
             match wait_or_poke(&gate, jitter::sample(&interval), &stop) {
                 RunWait::Interrupted => return,
                 RunWait::Elapsed | RunWait::RunNow => {
-                    // The lock is released before the push, so the sweep after a join
-                    // never waits on a tick's delivery.
+                    // The lock is released before the push, so the sweep never waits on a delivery.
                     let messages = lock(&watcher).poll();
                     for message in messages {
                         diag.narrate(&format!(
@@ -250,22 +164,15 @@ pub fn run_watch(
     }
 }
 
-/// One comment as the watch sees it: the neutral shape every upstream's own
-/// comment maps onto at the fetch site.
-///
-/// An id may be a number or an opaque string, and an author's identity key may differ
-/// from the name it is shown under, so the one shape that fits every upstream carries a
-/// `String` id and separates the **identity** key from the **display** handle.
+/// One comment as the watch sees it, the neutral shape every upstream's comment maps to:
+/// a `String` id, and an identity key apart from the display handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchedComment {
-    /// The comment's stable identity, however the upstream spells it. The watch's
-    /// cursor is a set of these.
+    /// The comment's stable identity; the cursor is a set of these.
     pub id: String,
-    /// Who wrote it, as an **identity key** — the value that equals the claim
-    /// identity when afkd wrote it. Never shown.
+    /// Who wrote it, as the identity key that equals the claim identity when afkd wrote it.
     pub author: String,
-    /// Who wrote it, as a **display handle** — what the brief attributes the comment
-    /// to. Equal to `author` on an upstream whose login is both.
+    /// Who wrote it, as the display handle the brief attributes it to.
     pub author_name: String,
     /// The body, verbatim.
     pub body: String,
@@ -273,44 +180,30 @@ pub struct WatchedComment {
     pub at: SystemTime,
 }
 
-/// Fetch the unit's current comments. `None` is a failure to reach the upstream — never
-/// an empty thread — so the watch can tell "nothing new" from "could not look" and
-/// hold its cursor rather than lose a message.
+/// Fetch the unit's current comments. `None` is a failure to reach the upstream, never an
+/// empty thread, so the watch holds its cursor rather than lose a message.
 pub type FetchComments = Box<dyn FnMut() -> Option<Vec<WatchedComment>> + Send>;
 
-/// The shared [`UnitWatcher`]: re-read a unit's comments, deliver what is new, and
-/// record it in the attempt's brief. The plugin trigger's watch is this, plus a
-/// closure that fetches and maps the plugin's comments.
-///
-/// **The cursor is the set of comment ids seen, not a timestamp watermark.** The two
-/// differ exactly where it matters: afkd's own comments move a watermark forward, so
-/// a bot that speaks mid-run (an ask, a claim marker, a progress note) would swallow
-/// the human reply that follows it. Ids cannot be swallowed, and they also make the
-/// watch idempotent under an edit — a comment already delivered is not delivered
-/// again because someone fixed a typo in it.
+/// The shared [`UnitWatcher`]: re-read a unit's comments, deliver what is new, and record
+/// it in the attempt's brief. The cursor is the set of ids seen, not a timestamp: afkd's
+/// own mid-run comments would move a watermark past the human reply that follows, and ids
+/// also keep an edited comment from being delivered again.
 pub struct CommentWatcher {
     fetch: FetchComments,
-    /// The claim identity. afkd's own comments are never delivered back to it: an
-    /// agent that posts an ask mid-run must not read its own question as an
-    /// instruction.
+    /// The claim identity, whose comments are never delivered back, so an agent never reads
+    /// its own question as an instruction.
     me: String,
     /// This attempt's brief.
     brief: PathBuf,
-    /// What the **claim** remembers: the cursor this watcher advances, and everything
-    /// already delivered on the unit.
+    /// What the claim remembers: the cursor and everything already delivered.
     memory: ClaimMemory,
-    /// The sentence that heads a delivered message, naming the unit ("this work
-    /// item").
+    /// How a delivered message names the unit ("this work item").
     noun: &'static str,
 }
 
-/// The watch's cursor: which comments have been accounted for, and whether the
-/// baseline is established at all.
-///
-/// A claim that read no comments starts with an empty cursor on a unit that may
-/// already have a long thread; the first read then establishes the baseline instead of
-/// delivering the whole backlog as news — which is why "empty" and "unseeded" are two
-/// fields and not one.
+/// The watch's cursor. A claim that read no comments starts empty on a unit that may
+/// already have a long thread, so the first read establishes a baseline instead of
+/// delivering the backlog: "empty" and "unseeded" are two things.
 #[derive(Default)]
 pub struct WatchCursor {
     /// Every comment id already accounted for.
@@ -319,14 +212,9 @@ pub struct WatchCursor {
     seeded: bool,
 }
 
-/// What one claim remembers across its attempts: every message already delivered on
-/// the unit (restored into each fresh brief) and the watch's cursor, so a comment
-/// accounted for by one attempt is never re-reported by the next.
-///
-/// The cursor used to be per **watcher**, i.e. per attempt, which was harmless while a
-/// second attempt only happened after a fault. With the run-end sweep earning the unit
-/// another *round*, a per-attempt cursor would let round 2 re-report what round 1's
-/// sweep already found — and the rounds would then stop only at the cap.
+/// What one claim remembers across its attempts: every message delivered, restored into
+/// each fresh brief, and the cursor, shared so a round never re-reports what the previous
+/// round's sweep found, which would loop until the cap.
 #[derive(Clone, Default)]
 pub struct ClaimMemory {
     /// Every message delivered on this **unit**, across attempts.
@@ -335,59 +223,39 @@ pub struct ClaimMemory {
     pub cursor: Arc<Mutex<WatchCursor>>,
 }
 
-/// Everything a [`CommentWatcher`] needs that is *not* the upstream's own, bundled
-/// because these five travel together through a units half's `watch_unit` and
-/// pushed four of them past clippy's argument-count line individually.
-///
-/// The split is the same one the module draws everywhere else: the units half supplies
-/// the fetch (its client, its locator, its comment type), the spine supplies this.
+/// What a [`CommentWatcher`] needs that is not the upstream's own: the spine supplies
+/// this, the units half the fetch.
 pub struct WatchSpec<'a> {
-    /// The claim identity. afkd's own comments are never delivered back to it: an
-    /// agent that posts an ask mid-run must not read its own question as an
-    /// instruction.
+    /// The claim identity, whose comments are never delivered back.
     pub me: String,
     /// This attempt's scratch directory, whose brief each delivery is recorded in.
     pub scratch: &'a Path,
-    /// What the claim remembers — the delivery history and the cursor. The spine mints
-    /// one per **claim**, so a retry attempt can recover what an earlier one was told
-    /// and cannot be told it a second time (see [`CommentWatcher::new`]).
+    /// What the claim remembers, minted once per claim.
     pub memory: ClaimMemory,
-    /// How a delivered message names the unit; the plugin trigger passes its neutral
-    /// noun ("this work item").
+    /// How a delivered message names the unit.
     pub noun: &'static str,
 }
 
-/// When a **polled** message says its comments arrived: the run is still in flight and
-/// an agent is reading this as it works.
+/// When a polled message says its comments arrived: the run is still in flight.
 const WHILE_WORKING: &str = "while you were working";
 
-/// When a **swept** message says its comments arrived: after the last agent of the
-/// previous round stopped, so nobody has answered them — they are the next round's
-/// first news, restored into its brief.
+/// When a swept message says its comments arrived: after the previous round stopped, so
+/// nobody has answered them.
 const AFTER_ROUND: &str = "after the previous round finished";
 
 impl CommentWatcher {
-    /// A watcher over `fetch`, with the claim's cursor seeded from the ids the claim
-    /// already read (empty when it read none) and the rest supplied by the spine as a
-    /// [`WatchSpec`].
-    ///
-    /// The seeding is **only while the cursor is still empty**: the first watcher of a
-    /// claim establishes the baseline, and every later attempt of the same claim
-    /// inherits where its predecessors got to rather than resetting to claim time.
-    ///
-    /// Restores the memory's history into the attempt's brief on the way out, so a
-    /// **retry or a follow-up round** — which mints a fresh scratch and rewrites its
-    /// brief from claim-time data — does not silently un-learn what an earlier attempt
-    /// was told, or what the previous round's sweep turned up.
+    /// A watcher over `fetch`, its cursor seeded from the ids the claim already read only
+    /// while still empty, so later attempts inherit where earlier ones got to. Restores the
+    /// claim's history into the attempt's fresh brief, so a retry or a follow-up round does
+    /// not un-learn what an earlier attempt was told.
     pub fn new(
         fetch: FetchComments,
         seen: impl IntoIterator<Item = impl ToString>,
         spec: WatchSpec<'_>,
     ) -> Self {
         {
-            // `lock` rather than the best-effort `let Ok(..) else` the brief
-            // writes use: a silently skipped cursor here would re-deliver comments,
-            // which is worse than a missing line in a scratch file.
+            // `lock`, not best-effort: a skipped cursor would re-deliver comments, which is
+            // worse than a missing line in a scratch file.
             let mut cursor = lock(&spec.memory.cursor);
             if cursor.seen.is_empty() {
                 cursor
@@ -408,7 +276,6 @@ impl CommentWatcher {
     }
 
     /// Re-append everything already delivered on this unit to the attempt's brief.
-    /// A no-op on the first attempt, whose history is empty.
     fn restore_history(&self) {
         let Ok(history) = self.memory.history.lock() else {
             return;
@@ -418,20 +285,17 @@ impl CommentWatcher {
         }
     }
 
-    /// One read of the unit — the whole body of both [`poll`](UnitWatcher::poll) and
-    /// [`sweep`](UnitWatcher::sweep), which differ only in the `when` their header
-    /// says the comments arrived.
+    /// One read of the unit, the body of both `poll` and `sweep`, which differ only in `when`.
     fn read(&mut self, when: &str) -> Vec<String> {
-        // An upstream that cannot be reached this tick says nothing and holds its cursor:
-        // the run continues, and the next tick tries again. Never a fault — a run must
-        // not fail because the thing watching it did. The same swallow is what makes a
-        // sweep that cannot reach the upstream end the run as it did before.
+        // An unreachable upstream says nothing and holds its cursor.
         let Some(comments) = (self.fetch)() else {
             return Vec::new();
         };
 
         let fresh = {
             let mut cursor = lock(&self.memory.cursor);
+            // The first read of an unseeded watch establishes the baseline: what is already
+            // there belongs to the brief's world.
             if !cursor.seeded {
                 cursor.seen.extend(comments.iter().map(|c| c.id.clone()));
                 cursor.seeded = true;
@@ -443,15 +307,12 @@ impl CommentWatcher {
                 .filter(|c| {
                     !cursor.seen.contains(&c.id)
                         && c.author != self.me
-                        // A claim marker is the lock's bookkeeping, never conversation,
-                        // whoever authored it — a rival's carries a different identity
-                        // and would otherwise read as a human speaking.
+                        // A claim marker is the lock's bookkeeping, whoever wrote it; a rival's
+                        // would otherwise read as a human speaking.
                         && !is_claim(&c.body)
                 })
                 .collect();
-            // Everything this read saw is accounted for, including what was filtered
-            // out: a marker or afkd's own comment must not be reconsidered next tick,
-            // nor by the sweep.
+            // Everything this read saw is accounted for, filtered or not.
             let ids: Vec<String> = comments.iter().map(|c| c.id.clone()).collect();
             if fresh.is_empty() {
                 cursor.seen.extend(ids);
@@ -462,10 +323,8 @@ impl CommentWatcher {
             fresh
         };
 
-        // One message per read, not one per comment: two comments written in the same
-        // interval are one thing the human said, and splitting them into separate turns
-        // would make the agent answer the first without having read the second. A polled
-        // message and a swept one differ in the `when` clause and in nothing else.
+        // One message per read: two comments in one interval are one thing the human said,
+        // and splitting them would have the agent answer the first unread of the second.
         let message = format!(
             "A new comment arrived on {} {when}. Read it and take it \
              into account: it may change, narrow, or override what the task brief \
@@ -473,12 +332,8 @@ impl CommentWatcher {
             self.noun,
             comments_section(&fresh)
         );
-        // Record before delivering. The inbox hands this to exactly ONE agent, and a
-        // run is often several (an implementer, a reviewer, another implementer); the
-        // brief is what carries it to every agent after the one that received it, and
-        // into a retry attempt. On a sweep it is the *only* carrier — nobody is
-        // listening on the inbox any more — and the next round's brief is written from
-        // it.
+        // Record before delivering: the inbox hands this to one agent, and the brief carries
+        // it to every later agent and attempt. On a sweep it is the only carrier.
         if let Ok(mut history) = self.memory.history.lock() {
             history.push(message.clone());
         }
@@ -497,10 +352,8 @@ impl UnitWatcher for CommentWatcher {
     }
 }
 
-/// Render one read's new comments as the attributed section an agent reads: a
-/// `## New comments` rule, then one `**{author_name}:** {body}` paragraph per comment,
-/// in the order given. The author is a display handle, not an identity key — nothing
-/// routes or gates on it.
+/// Render one read's new comments as an attributed section: a `## New comments` rule,
+/// then `**{author_name}:** {body}` per comment.
 fn comments_section(comments: &[&WatchedComment]) -> String {
     let mut s = String::from("\n\n## New comments\n");
     for comment in comments {
@@ -513,12 +366,8 @@ fn comments_section(comments: &[&WatchedComment]) -> String {
     s
 }
 
-/// Append one delivered message to the attempt's brief, under a rule that marks it as
-/// having arrived mid-run so a reader can tell it from the claim-time task.
-///
-/// Best-effort, like every other scratch write on this path: a brief that cannot be
-/// appended to is not worth failing a run over, and the message still reached the
-/// agent the inbox handed it to.
+/// Append one delivered message to the brief under a rule marking it mid-run.
+/// Best-effort: the message still reached the agent the inbox handed it to.
 fn append_to_brief(brief: &Path, message: &str) {
     let Ok(mut file) = std::fs::OpenOptions::new()
         .append(true)

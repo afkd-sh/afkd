@@ -219,8 +219,7 @@ impl Frame {
     }
 }
 
-/// `<file>:<line>: <message>`, the shape every evaluator fault takes, as v1's `fail`
-/// does.
+/// `<file>:<line>: <message>`, the shape every evaluator fault takes.
 pub(crate) fn located(file: &std::path::Path, line: usize, message: impl fmt::Display) -> Fault {
     Fault {
         reason: format!("{}:{line}: {message}", file.display()),

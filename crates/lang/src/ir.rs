@@ -1,30 +1,9 @@
 //! A checked program as data (lang-v2 §4-§17, §19): what [`build`] returns once
-//! [`check`](crate::check()) finds no error, for [`lower()`](crate::lower()) to lower onto
-//! the runtime model and for the engine's v2 evaluator to run.
-//!
-//! The IR owns everything it holds, so it outlives the parsed [`Program`] it came from.
-//! Its declarative half is evaluated: every setting is the value it has at load. Its code
-//! half, the proc bodies and code slots, is the statement tree of the source with every
-//! name resolved: a local (a slot's parameters included), a value known at load, a
-//! definition by identity, a proc, a std function or a plugin's member. Nothing in code
-//! is evaluated early.
-//!
-//! Decisions the spec leaves to the IR:
-//! - **Settings are what was written**, in source order: a key left out is absent, not
-//!   filled with its default, so the consumer of each body owns its defaults, as it does
-//!   for v1's settings trees.
-//! - **Enum words stay words in settings.** A bare word a key's schema takes is a
-//!   [`SettingValue::Word`], never a string: `network none` is the word, not the text
-//!   `"none"`. The daemon's `password nil` is [`SettingValue::Value`] of [`Value::Nil`],
-//!   the one setting `nil` is a value of (§17.1). In code an enum value, `.top` or `Target.staging`, is its
-//!   member's name as a string (§5.2): the checker keeps enums and strings apart.
-//! - **Parentheses are gone**, and lines are 1-based, from the start of what they mark.
-//! - **`_ = v` is [`StmtKind::Discard`]**, and a destructuring's `_` is `None`: `_` is
-//!   never a local.
-//! - **A sandbox's listed scratch dir is dropped**: `run.scratch_dir` in `read_write` or
-//!   `read_only`, which every sandbox binds anyway (§10.1).
-//!
-//! [`Program`]: crate::Program
+//! [`check`](crate::check()) finds no error, for [`lower()`](crate::lower()) and the
+//! engine's evaluator. It owns everything it holds, so it outlives the parsed program.
+//! Settings are evaluated, as written, with no defaults filled, and enum words stay words;
+//! code is the source's statement tree with every name resolved and nothing evaluated
+//! early.
 
 use std::path::PathBuf;
 

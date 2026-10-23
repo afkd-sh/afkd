@@ -1,25 +1,8 @@
-//!
-//! Under `stream-json` the CLI emits one JSON object per line — assistant turns,
-//! tool calls, tool results, `system` housekeeping, and the terminal `result`
-//! envelope — instead of the single buffered envelope `--output-format json`
-//! produces. This module is the vendor-specific, **pure** half of streaming those
-//! events into the readable log:
-//!
-//! - [`decode_event`] renders one event line to zero, one, or many human-readable
-//!   lines through a typed [`Frame`] model. Recognized noise frames (`system`,
-//!   `result`, `rate_limit_event`, `thinking`) render **nothing**; a genuinely
-//!   unparseable line survives as raw text; everything else decodes to terse lines.
-//! - [`result_envelope`] locates the terminal `{"type":"result"}` line in the JSONL
-//!   stdout so the unchanged [`crate::worker::classify`] keeps its single-envelope
-//!   contract — even though that line no longer prints.
-//! - [`StreamState`] is the one **stateful** part: alongside the very same rendered
-//!   lines, it pairs each `tool_use` with its `tool_result` **by id** and emits the
-//!   trace events (ADR-0068) a run tree reconstructs the agent's tool subtree from. It
-//!   stays pure and sink-free — the drain owns the sink, clock, and id allocator.
-//!
-//! [`decode_event`]/[`result_envelope`] are total functions over `&str` and
-//! [`StreamState`] is pure state over hand-built stamps; all are unit-tested with no
-//! sink and no process. The effectful drain that calls them lives in [`crate::worker`].
+//! Pure `claude --output-format stream-json` event handling for the live service log
+//! (ADR-0035). [`decode_event`] renders one event line to readable lines, noise frames to
+//! none and an unparseable line raw; [`result_envelope`] locates the terminal `result`
+//! line for [`crate::worker::classify`]; [`StreamState`], the one stateful part, also
+//! pairs each `tool_use` with its `tool_result` into trace events. All sink-free.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,21 +14,16 @@ use serde_json::Value;
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
 
-/// One `stream-json` envelope. Internally tagged on `type`; the `#[serde(other)]`
-/// `Unknown` arm swallows a future frame type instead of dumping it. The noise
-/// frames (`System`/`Result`/`RateLimitEvent`) are empty **struct** variants, not
-/// unit variants: an internally-tagged map with extra fields (`subtype`, …) fails
-/// to deserialize into a unit variant, but a struct variant ignores them cleanly.
+/// One `stream-json` envelope, tagged on `type`; `Unknown` swallows a future frame type.
+/// The noise frames are empty struct variants because an internally tagged map with extra
+/// fields fails to deserialize into a unit variant.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Frame {
     Assistant {
         message: Message,
-        /// The id of the `Task` tool call whose sub-agent produced this frame, or
-        /// `None` for the top-level agent's own turns. It is the sub-agent nesting
-        /// edge: a `Task`'s child tool calls carry its `tool_use.id` here so the
-        /// correlator parents them under the `Task` node, not the agent (§2). Read
-        /// only by [`StreamState::correlate`]; the renderer ignores it.
+        /// The id of the `Task` tool call whose sub-agent produced this frame, or `None` for
+        /// the top-level agent: the nesting edge the correlator parents a child call on.
         #[serde(default)]
         parent_tool_use_id: Option<String>,
     },
@@ -68,9 +46,8 @@ struct Message {
     content: Vec<Block>,
 }
 
-/// One content block inside a `message`. Self-describing on its own `type`, so it
-/// renders identically under `assistant` or `user`. `thinking`/`redacted_thinking`
-/// and any `Unknown` block render nothing.
+/// One content block, self-describing on its own `type`; thinking and unknown blocks
+/// render nothing.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Block {
@@ -80,9 +57,8 @@ enum Block {
     Thinking {},
     RedactedThinking {},
     ToolUse {
-        /// The tool call's id — **the join key** the matching `tool_result` carries
-        /// back as `tool_use_id`, and the key a child frame's `parent_tool_use_id`
-        /// points at. Additive: the renderer never reads it.
+        /// The tool call's id: the join key its `tool_result` carries back, and the key a
+        /// child frame's `parent_tool_use_id` points at.
         #[serde(default)]
         id: String,
         name: String,
@@ -90,10 +66,10 @@ enum Block {
         input: Value,
     },
     ToolResult {
-        /// The id of the `tool_use` this result closes (the other half of the join).
+        /// The id of the `tool_use` this result closes.
         #[serde(default)]
         tool_use_id: String,
-        /// Whether the tool call faulted — the per-call status (`Failed` vs `Ok`).
+        /// Whether the tool call faulted.
         #[serde(default)]
         is_error: bool,
         content: ToolResultContent,
@@ -118,28 +94,19 @@ struct ContentPiece {
     text: Option<String>,
 }
 
-/// Render one `stream-json` event `line` to zero, one, or many readable lines.
-///
-/// An `assistant`/`user` frame walks **all** of `message.content`, projecting each
-/// block through [`render_block`]. Noise frames (`system`, `result`,
-/// `rate_limit_event`, unknown types, and `thinking`/`redacted_thinking` blocks)
-/// render **nothing** — they are provably empty and only burn the TUI ring
-/// (ADR-0035 amendment). Only a line that does not parse as JSON survives raw, as a
-/// genuine "we have no idea what this is" case. Returned strings carry no trailing
-/// newline; the drain frames each physical line itself.
+/// Render one `stream-json` event `line` to zero, one or many readable lines, without
+/// trailing newlines. Noise frames render nothing, since they only burn the TUI ring;
+/// only a line that is not JSON survives raw.
 pub(crate) fn decode_event(line: &str) -> Vec<String> {
     let trimmed = line.trim_end_matches(['\n', '\r']);
     match serde_json::from_str::<Frame>(trimmed) {
         Ok(frame) => render_frame(&frame),
-        // Unparseable (not JSON): keep the line raw so the event is never lost.
         Err(_) => vec![trimmed.to_string()],
     }
 }
 
-/// Render one parsed [`Frame`] to its readable lines — the pure projection half,
-/// shared by the stateless [`decode_event`] and the stateful [`StreamState::feed`] so
-/// both walk the frame identically off a single parse. An `assistant`/`user` frame
-/// walks all of `message.content`; every other frame renders nothing.
+/// Render one parsed [`Frame`] to its readable lines, shared by [`decode_event`] and
+/// [`StreamState::feed`] so both walk a frame alike.
 fn render_frame(frame: &Frame) -> Vec<String> {
     match frame {
         Frame::Assistant { message, .. } | Frame::User { message, .. } => {
@@ -163,10 +130,8 @@ fn render_block(block: &Block) -> Option<String> {
     }
 }
 
-/// Project a `tool_use` argument **per tool**, not per field: each known tool reads
-/// its own most-informative input key. An unrecognized tool — or a known one whose
-/// key is absent — falls through to [`default_arg`], which always yields a string,
-/// so the render is always a line and never a JSON dump.
+/// Project a `tool_use` argument per tool, each reading its most informative input key;
+/// anything else falls through to [`default_arg`], so the render is never a JSON dump.
 fn tool_arg(name: &str, input: &Value) -> String {
     let str_field = |key: &str| input.get(key).and_then(Value::as_str);
     match name {
@@ -214,34 +179,21 @@ fn flatten_result(content: &ToolResultContent) -> String {
     }
 }
 
-/// A stateful, pure correlator over a `stream-json` stream: alongside each line's
-/// rendered lines (unchanged from [`decode_event`]), it pairs every `tool_use` with
-/// its `tool_result` **by id** and emits the [`TraceEvent`]s an attached run tree
-/// (ADR-0068) reconstructs the agent's tool subtree from.
-///
-/// It stays **pure and sink-free** — no I/O, no process, no clock of its own — so it
-/// unit-tests with a hand-built [`StampTime`] and a fresh id allocator (ADR-0035 is
-/// otherwise stateless; this is the one place pairing needs state across lines). The
-/// effectful drain in [`crate::worker`] owns the sink, the clock, and the shared id
-/// allocator; it feeds lines in and forwards the emitted events.
-///
-/// **Vendor-blindness (ADR-0006 §3/§5).** All the projection knowledge lives here: the
-/// `id`/`tool_use_id`/`is_error`/`parent_tool_use_id` fields, which `input` key names a
-/// tool's `OUT`, and the per-tool line/diff shape. The engine's [`TraceEvent`] carries
-/// only plain enums and strings.
+/// A stateful, pure correlator over a `stream-json` stream: beside each line's rendered
+/// lines, it pairs every `tool_use` with its `tool_result` by id into the [`TraceEvent`]s
+/// a run tree rebuilds the agent's tool subtree from. The drain owns the sink, the clock
+/// and the id allocator; all the vendor projection knowledge stays here.
 pub(crate) struct StreamState {
-    /// The agent's own node — the default parent for a tool call, and the fallback when
-    /// a child frame names a `parent_tool_use_id` this stream never opened.
+    /// The agent's own node, the default parent, and the fallback for an unknown
+    /// `parent_tool_use_id`.
     parent: Option<u64>,
-    /// The **service's shared** id allocator, cloned from the run's `TraceHandle`, so a
-    /// tool node's id is drawn from the same sequence the interpreter's own nodes are —
-    /// otherwise ids would collide and break the client fold (ADR-0068 decision 3).
+    /// The service's shared id allocator, so tool node ids never collide with the
+    /// interpreter's.
     ids: Arc<AtomicU64>,
-    /// `tool_use.id` → node id, retained across the whole stream so a later child frame's
-    /// `parent_tool_use_id` resolves to the `Task` node even after it closed.
+    /// `tool_use.id` → node id, kept for the whole stream so a later child frame resolves its
+    /// `Task` parent even after it closed.
     node_of: HashMap<String, u64>,
-    /// `tool_use.id` → the pending close facts, removed when the matching result arrives.
-    /// A call with no result stays here (leaving the node open — §7).
+    /// `tool_use.id` → pending close facts; a call with no result leaves its node open.
     open: HashMap<String, Pending>,
 }
 
@@ -253,9 +205,8 @@ struct Pending {
     out: PendingOut,
 }
 
-/// How a pending tool call's `OUT` will be measured at close. `Edit`/`Write` size from
-/// the **call's** input (the strings are there at open); `Bash`/`Read` size from the
-/// **result** body's line count; any other tool reports no output of its own.
+/// How a pending tool call's `OUT` is measured: `Edit`/`Write` from the call's input,
+/// `Bash`/`Read` from the result's line count, anything else not at all.
 enum PendingOut {
     /// An edit's line delta, computed at open from the tool's input strings.
     Diff { added: u64, removed: u64 },
@@ -266,8 +217,7 @@ enum PendingOut {
 }
 
 impl StreamState {
-    /// A fresh correlator whose tool nodes parent onto `parent` (the agent's node) and
-    /// draw ids from `ids` (the service's shared allocator, cloned from the handle).
+    /// A fresh correlator parenting onto the agent's node and drawing ids from `ids`.
     pub(crate) fn new(parent: Option<u64>, ids: Arc<AtomicU64>) -> Self {
         Self {
             parent,
@@ -277,10 +227,8 @@ impl StreamState {
         }
     }
 
-    /// Feed one `stream-json` `line`, stamped `now`, and return both halves: the same
-    /// rendered lines [`decode_event`] would yield (byte-identical), and the trace events
-    /// this line correlated. A line that does not parse mirrors `decode_event`'s raw-line
-    /// fallback and correlates nothing.
+    /// Feed one `line`, stamped `now`, returning the same rendered lines [`decode_event`]
+    /// would and the trace events this line correlated.
     pub(crate) fn feed(&mut self, line: &str, now: StampTime) -> (Vec<String>, Vec<TraceEvent>) {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         match serde_json::from_str::<Frame>(trimmed) {
@@ -289,12 +237,8 @@ impl StreamState {
         }
     }
 
-    /// Walk a frame's blocks, opening a node per `tool_use` and closing the matching one
-    /// per `tool_result`. A `tool_use` draws an id, records its pending close, and emits
-    /// an [`TraceEvent::Opened`] parented to the frame's `parent_tool_use_id` node (a
-    /// `Task` sub-agent's calls nest under it — §6) or the agent otherwise. A
-    /// `tool_result` removes its pending entry and emits an [`TraceEvent::Closed`]; an
-    /// unknown `tool_use_id` is ignored.
+    /// Walk a frame's blocks, opening a node per `tool_use`, parented on its `Task` or the
+    /// agent, and closing the matching one per `tool_result`; an unknown id is ignored.
     fn correlate(&mut self, frame: &Frame, now: StampTime) -> Vec<TraceEvent> {
         let (message, parent_tool_use_id) = match frame {
             Frame::Assistant {
@@ -312,9 +256,7 @@ impl StreamState {
             match block {
                 Block::ToolUse { id, name, input } => {
                     let node_id = self.ids.fetch_add(1, Ordering::Relaxed);
-                    // Parent onto the `Task` node this frame descends from (its
-                    // `parent_tool_use_id`), falling back to the agent's own node when
-                    // there is none or it was never opened here.
+                    // The `Task` node this frame descends from, else the agent's own node.
                     let parent = parent_tool_use_id
                         .as_deref()
                         .and_then(|pid| self.node_of.get(pid).copied())
@@ -344,8 +286,7 @@ impl StreamState {
                     is_error,
                     content,
                 } => {
-                    // Pair by id, not by arrival order: an interleaved B-open/B-close
-                    // between A-open and A-close closes exactly B's node (§5).
+                    // Pair by id, not by arrival, so interleaved calls close their own nodes.
                     if let Some(pending) = self.open.remove(tool_use_id) {
                         let out = match pending.out {
                             PendingOut::Diff { added, removed } => {
@@ -379,9 +320,7 @@ impl StreamState {
     }
 }
 
-/// How a tool call's `OUT` will be sized at close, decided from its name + input at
-/// open. `Edit`/`Write` carry their strings in the call input, so the diff is known
-/// now; `Bash`/`Read` size from their result body; any other tool has no output size.
+/// How a tool call's `OUT` will be sized at close, decided from its name and input.
 fn pending_out(name: &str, input: &Value) -> PendingOut {
     let str_field = |key: &str| input.get(key).and_then(Value::as_str);
     match name {
@@ -403,31 +342,19 @@ fn line_count(field: Option<&str>) -> u64 {
     field.map_or(0, |s| s.lines().count() as u64)
 }
 
-/// Locate the terminal `{"type":"result"}` envelope in a `stream-json` `stdout`:
-/// the **last** line that parses as JSON with `type == "result"`, returned for the
-/// unchanged [`crate::worker::classify`] to read. `None` when the stream produced
-/// no result line (a run that never finished), which the caller maps to the same
-/// empty-input arm `classify` already treats as `NoReply`. The result line no
-/// longer prints to the log (ADR-0035 amendment), but the raw bytes it is scanned
-/// from are still accumulated, so this keeps working unchanged.
+/// The terminal `result` envelope in a `stream-json` stdout: the last line that parses
+/// with `type == "result"`. `None` when the run never finished, which `classify` maps to
+/// `NoReply` as it does empty input.
 pub(crate) fn result_envelope(stdout: &str) -> Option<&str> {
     stdout.lines().rev().find(|line| is_result_line(line))
 }
 
-/// Whether one `stream-json` line is a `{"type":"result"}` envelope — the same test
-/// [`result_envelope`] scans a whole stream with, factored out so the **live** drain
-/// can apply it per line as the bytes arrive.
-///
-/// A result marks the end of a *turn*, not necessarily of the run: under a streamed
-/// prompt ([`PromptDelivery::Streamed`](crate::args::PromptDelivery)) the CLI emits
-/// one and then waits for more input, so this is the signal that the agent has gone
-/// quiet and can be either spoken to again or released by closing its stdin.
+/// Whether one line is a `result` envelope, applied per line by the live drain. Under a
+/// streamed prompt a result ends a turn, not the run: the agent has gone quiet and can be
+/// spoken to again or released by closing its stdin.
 pub(crate) fn is_result_line(line: &str) -> bool {
-    // The byte prefilter is not a micro-optimisation: without it this parses a full
-    // JSON DOM for *every* line of the live stream, and the lines it costs most on are
-    // the big ones — a `tool_result` carrying a whole file read. A result envelope
-    // always spells this key, so a line lacking it cannot be one, and the parse below
-    // then runs about once per turn instead of once per event.
+    // The prefilter matters: without it every line, a whole file read included, would be
+    // parsed as a full JSON DOM, rather than about once per turn.
     if !line.contains(RESULT_TYPE_KEY) {
         return false;
     }
@@ -437,26 +364,15 @@ pub(crate) fn is_result_line(line: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The `"type":"result"` needle [`is_result_line`] prefilters on. Serialized JSON from
-/// the CLI carries no space around the colon; a line that somehow did would fail the
-/// prefilter and be treated as a non-result, which costs a turn boundary, never
-/// correctness of the run's outcome (that is read from the accumulated bytes by
-/// [`result_envelope`], which does not prefilter).
+/// The needle [`is_result_line`] prefilters on; the CLI writes no space around the colon.
+/// A miss would cost a turn boundary, never the run's outcome.
 const RESULT_TYPE_KEY: &str = "\"type\":\"result\"";
 
-/// How many background tasks the run had started and not yet seen end at its **last**
-/// `{"type":"result"}` line — the work claude kills the moment a headless run writes its
-/// final result. `0` when the stream has no result line (that run is already a
-/// `NoReply`, whose reason is the more useful one).
-///
-/// Keyed off the SDK's task message pair — `system/task_started` opens a task,
-/// `system/task_notification` closes it — and not the `background_tasks_changed`
-/// snapshot. Probed against claude 2.1.280: a backgrounded Bash call is started before
-/// the only result and notified (`stopped`, killed) after it, so it counts; a Monitor
-/// holds the session open and is notified between the first and a second result, so
-/// the last result sees nothing pending; a foreground command emits neither event.
-/// Under a streamed prompt (one result per turn) the same last-result rule applies.
-/// Any other `task_*` subtype (`task_updated`, `task_progress`) is ignored.
+/// How many background tasks the run started and had not seen end at its last `result`
+/// line, the work claude kills when a headless run writes its final result; `0` with no
+/// result line. Keyed off `task_started`/`task_notification` (claude 2.1.280): a
+/// backgrounded Bash call is started before the only result and ended after it, so it
+/// counts; a Monitor is ended before a second result, so it does not.
 pub(crate) fn pending_background_tasks(stdout: &str) -> usize {
     let mut pending = std::collections::BTreeSet::new();
     let mut at_last_result = 0;
@@ -465,7 +381,6 @@ pub(crate) fn pending_background_tasks(stdout: &str) -> usize {
             at_last_result = pending.len();
             continue;
         }
-        // Prefilter as `is_result_line` does: a big `tool_result` line is never parsed.
         if !line.contains(TASK_SUBTYPE_KEY) {
             continue;
         }
@@ -491,18 +406,12 @@ pub(crate) fn pending_background_tasks(stdout: &str) -> usize {
     at_last_result
 }
 
-/// The `"subtype":"task_` needle [`pending_background_tasks`] prefilters on, so the scan
-/// costs one parse per task event rather than one per `tool_result` line. Same
-/// no-space serialization assumption as [`RESULT_TYPE_KEY`].
+/// The needle [`pending_background_tasks`] prefilters on.
 const TASK_SUBTYPE_KEY: &str = "\"subtype\":\"task_";
 
-/// Encode one user message in the CLI's `stream-json` **input** framing: a single
-/// self-delimiting JSON line the CLI reads off stdin as a turn of conversation.
-///
-/// Built through `serde_json` rather than by formatting a template, so a message
-/// carrying quotes, newlines or non-ASCII (an issue comment is arbitrary human text)
-/// is escaped rather than corrupting the frame. The trailing newline is part of the
-/// value: the CLI reads line-delimited JSON, so a frame without it is never seen.
+/// Encode one user message in the CLI's `stream-json` input framing, one JSON line read
+/// off stdin. Built through `serde_json`, so arbitrary human text is escaped; the trailing
+/// newline is part of the value.
 pub(crate) fn user_message(text: &str) -> String {
     let frame = serde_json::json!({
         "type": "user",
@@ -514,10 +423,9 @@ pub(crate) fn user_message(text: &str) -> String {
     format!("{frame}\n")
 }
 
-/// The `stream-json` lines claude 2.1.280 printed in the background-task probes, reduced to their `system`/`result` frames. Shared by the
-/// [`pending_background_tasks`] unit test and the worker's stub test, so both read the
-/// *same* stream. No line carries a single quote: the worker test prints them through
-/// a shell `printf '%s\n' '…'`.
+/// The `stream-json` lines claude 2.1.280 printed in the background-task probes, shared
+/// by the unit test and the worker's stub test. No line carries a single quote, since the
+/// stub prints them through a shell `printf '%s\n' '…'`.
 #[cfg(test)]
 pub(crate) mod task_fixtures {
     /// The background-task snapshot as a backgrounded Bash call starts.

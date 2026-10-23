@@ -1,26 +1,8 @@
 //! The tree to text: each node as a [`Doc`], and the block printer that lays out the
-//! line-level items of a file, a settings body, a code block, a
-//! struct's fields or an enum's members.
-//!
-//! The block printer owns what sits between the line-level items: blank lines, at most
-//! one in a row, one between top-level declarations of different kinds and one around
-//! each code slot in a settings body; the
-//! comments on their own lines before an item or a closing `}`; and alignment runs,
-//! consecutive one-line items with no blank line or own-line comment between them,
-//! which align the values of settings, the `::` of constants and trailing comments.
-//! Each item's code is rendered at the block's indent before it is padded, so alignment
-//! never changes how a line wraps.
-//!
-//! Inside an item, a comment prints where it was attached: one leading a node before
-//! it, one trailing a node after it (a list item's after its comma), on its own line if
-//! it was written alone on one. Any comment breaks the comma lists around it, and a line
-//! comment the parentheses around it too. A comment trailing a node that ends where its
-//! item ends is the item's own, so it aligns with the run's.
-//!
-//! Literals the tree resolves, numbers, `"…"` strings, `$` lines and backtick strings,
-//! are copied from the source, so their spelling and value never change; a `$` line
-//! the formatter wrote in place of an `sh("…")` call has no source, and prints from its
-//! text.
+//! line-level items of a file or body and owns what sits between them: blank lines,
+//! own-line comments and alignment runs. Each item is rendered before it is padded, so
+//! alignment never changes how a line wraps, and literals are copied from the source so
+//! their spelling and value never change.
 
 use std::mem;
 
@@ -186,8 +168,6 @@ impl<'s> Printer<'s> {
         &self.src[span.start..span.end]
     }
 
-    // --- Blocks of lines ----------------------------------------------------------
-
     /// Lays out `entries` at `indent`, then the comments of `end`, as lines joined by
     /// line breaks, each indented, with no break after the last.
     fn lines(&self, mut entries: Vec<Entry<'_>>, end: &Trivia, indent: usize) -> String {
@@ -319,8 +299,6 @@ impl<'s> Printer<'s> {
         self.comments.get(at).is_some_and(|c| c.start < span.end)
     }
 
-    // --- Imports -----------------------------------------------------------------
-
     /// The file's header comments, and its imports, in order. The leading comments of
     /// the import written first, up to their last blank line, are the file's header and
     /// stay at the top; any others travel with their import.
@@ -358,8 +336,6 @@ impl<'s> Printer<'s> {
             .collect();
         (header, self.lines(entries, &Trivia::NONE, 0))
     }
-
-    // --- Items -------------------------------------------------------------------
 
     fn item<'t>(&mut self, item: &'t Item, blank: u32) -> Entry<'t> {
         match item {
@@ -491,8 +467,6 @@ impl<'s> Printer<'s> {
         Doc::Concat(docs)
     }
 
-    // --- Settings ----------------------------------------------------------------
-
     /// A settings body: on one line when the author wrote it on one, it holds one
     /// setting and no comment, and it fits; otherwise one setting per line.
     fn body(&mut self, body: &Body) -> Doc {
@@ -594,8 +568,6 @@ impl<'s> Printer<'s> {
         }
         Doc::Align(column, Box::new(Doc::group(Doc::Concat(docs))))
     }
-
-    // --- Statements --------------------------------------------------------------
 
     /// A code block: on one line when the author wrote it on one, it holds one
     /// statement and no comment, and it fits; otherwise one statement per line.
@@ -737,8 +709,6 @@ impl<'s> Printer<'s> {
         Doc::Concat(docs)
     }
 
-    // --- Short braces ------------------------------------------------------------
-
     /// Whether a code block takes the one-line form: written on one line with no
     /// comment, at most one statement, which is not a `$` command, and every block
     /// inside it the same. A block laid out over lines inside one that could break would
@@ -793,8 +763,6 @@ impl<'s> Printer<'s> {
                 None => true,
             }
     }
-
-    // --- Signatures --------------------------------------------------------------
 
     fn param(&mut self, param: &Param) -> ListItem {
         let mut text = String::new();
@@ -872,8 +840,6 @@ impl<'s> Printer<'s> {
             TypeKind::Error => self.slice(ty.span).to_string(),
         }
     }
-
-    // --- Expressions -------------------------------------------------------------
 
     fn expr(&mut self, expr: &Expr) -> Doc {
         let doc = self.expr_kind(expr);
@@ -1019,8 +985,6 @@ impl<'s> Printer<'s> {
             shift,
         }
     }
-
-    // --- Comments ----------------------------------------------------------------
 
     /// `doc` with the comments of the node spanning `span` around it.
     fn with_trivia(&mut self, span: Span, trivia: &Trivia, doc: Doc) -> Doc {

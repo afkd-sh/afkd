@@ -1,37 +1,12 @@
+//! Pure `codex exec --json` event handling for the live service log and the run tree.
+//! [`decode_event`] renders one event line, housekeeping to nothing and an unparseable
+//! line raw; [`terminal_event`], [`thread_id`] and [`final_message`] read the stream's
+//! terminal turn event, conversation id and last message; [`StreamState`] pairs each
+//! `item.started` with its `item.completed` by `item.id` into trace events.
 //!
-//! Under `--json` the CLI turns stdout into JSONL — one event object per line — while
-//! progress narration would otherwise land on stderr and only the final message on
-//! stdout. The documented stream is:
-//!
-//! ```jsonl
-//! {"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}
-//! {"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"in_progress"}}
-//! {"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"…"}}
-//! {"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":0}}
-//! ```
-//!
-//! This module is the vendor-specific, **pure** half of consuming it:
-//!
-//! - [`decode_event`] renders one event line to zero, one, or many readable lines.
-//!   Housekeeping frames render **nothing**; a genuinely unparseable line survives as
-//!   raw text.
-//! - [`terminal_event`] locates the terminal `turn.completed`/`turn.failed`/`error`
-//!   line so [`crate::worker::classify`] reads exactly one envelope,
-//!   [`thread_id`] reads the conversation id the session store remembers, and
-//!   [`final_message`] reads the agent's last message.
-//! - [`StreamState`] pairs each `item.started` with its `item.completed` **by
-//!   `item.id`** — the same join key claude's correlator uses for
-//!   `tool_use`/`tool_result` — and emits the resulting [`TraceEvent`]s.
-//!
-//! All of them are total over `&str` and unit-tested with no sink and no process; the
-//! effectful drain that calls them lives in [`crate::worker`].
-//!
-//! **Defensive reads.** Only the four documented lines above are confirmed. Every
-//! other field this module touches — an item's `status`, `exit_code`, and
-//! `aggregated_output` — is optional and read only when present: absence is never
-//! fabricated into a value (a completed item with no output closes `out: None`, not
-//! `Lines(0)`), so a field the real CLI spells differently degrades to "not shown"
-//! rather than to a wrong render.
+//! Only the documented `thread.started`, `item.started`, `item.completed` and
+//! `turn.completed` lines are confirmed; every other field is read only when present and
+//! never fabricated, so a field the CLI spells differently degrades to "not shown".
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,17 +18,14 @@ use serde_json::{Map, Value};
 use afkd_engine::logclock::StampTime;
 use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
 
-/// One `codex exec --json` event. Internally tagged on `type`, with the vendor's
-/// dotted names spelled out; the `#[serde(other)]` `Unknown` arm swallows a future
-/// event type instead of dumping it. The terminal frames are empty **struct**
-/// variants, not unit variants: an internally-tagged map with extra fields (`usage`,
-/// `message`, …) fails to deserialize into a unit variant but ignores them cleanly
-/// here.
+/// One `codex exec --json` event, tagged on `type`; `Unknown` swallows a future event.
+/// The terminal frames are empty struct variants because an internally tagged map with
+/// extra fields fails to deserialize into a unit variant.
 #[derive(Deserialize)]
 #[serde(tag = "type")]
 enum Frame {
-    /// The conversation's id, emitted once at the head of every run (cold or resumed)
-    /// because afkd always passes `--json`.
+    /// The conversation's id, emitted at the head of every run, since afkd always passes
+    /// `--json`.
     #[serde(rename = "thread.started")]
     ThreadStarted {
         #[serde(default)]
@@ -73,12 +45,9 @@ enum Frame {
     Unknown,
 }
 
-/// One item of a turn — a command execution, a file change, a web search, the agent's
-/// own message, its reasoning. `id` is the join key its `item.completed` carries back.
-///
-/// The three optional fields are the defensive reads named in the module doc; every
-/// remaining field lands in [`Item::fields`], which the per-type argument projection
-/// reads its own key out of (the analogue of claude's `tool_use.input`).
+/// One item of a turn, such as a command, a file change or the agent's message. `id` is
+/// the join key its `item.completed` carries back; the remaining fields land in
+/// [`Item::fields`] for the per-type argument projection.
 #[derive(Deserialize)]
 struct Item {
     #[serde(default)]
@@ -91,7 +60,7 @@ struct Item {
     /// A command execution's exit code, when reported.
     #[serde(default)]
     exit_code: Option<i64>,
-    /// An `agent_message`'s text — the one item body that is rendered verbatim.
+    /// An `agent_message`'s text, the one item body rendered verbatim.
     #[serde(default)]
     text: Option<String>,
     /// A command execution's combined output, when reported.
@@ -101,36 +70,26 @@ struct Item {
     fields: Map<String, Value>,
 }
 
-/// The item type carrying the agent's own prose — rendered verbatim on completion,
-/// and never a tool node.
+/// The item type carrying the agent's own prose, never a tool node.
 const AGENT_MESSAGE: &str = "agent_message";
 
-/// The item type carrying the model's private reasoning — claude's `thinking`
-/// analogue, and rendered nowhere.
+/// The item type carrying the model's private reasoning, rendered nowhere.
 const REASONING: &str = "reasoning";
 
-/// Render one `--json` event `line` to zero, one, or many readable lines.
-///
-/// A started item narrates itself (`tool: command_execution(bash -lc ls)`); a
-/// completed one adds `tool result: …` **only** when it actually carries
-/// `aggregated_output` — its start already narrated it, so absence renders nothing
-/// rather than an empty line. The agent's own message renders verbatim on completion,
-/// its reasoning renders nothing, and the thread/turn/error frames are housekeeping
-/// the engine's own `[OK]`/`[FAIL]` narration already covers. Only a line that does
-/// not parse as JSON survives raw. Returned strings carry no trailing newline; the
-/// drain frames each physical line itself.
+/// Render one `--json` event `line` to zero, one or many readable lines, without trailing
+/// newlines. A started item narrates itself; a completed one adds `tool result: …` only
+/// when it carries output. The agent's message renders verbatim, reasoning and the
+/// housekeeping frames nothing; only a line that is not JSON survives raw.
 pub(crate) fn decode_event(line: &str) -> Vec<String> {
     let trimmed = line.trim_end_matches(['\n', '\r']);
     match serde_json::from_str::<Frame>(trimmed) {
         Ok(frame) => render_frame(&frame),
-        // Unparseable (not JSON): keep the line raw so the event is never lost.
         Err(_) => vec![trimmed.to_string()],
     }
 }
 
-/// Render one parsed [`Frame`] to its readable lines — the pure projection half,
-/// shared by the stateless [`decode_event`] and the stateful [`StreamState::feed`] so
-/// both walk the frame identically off a single parse.
+/// Render one parsed [`Frame`] to its readable lines, shared by [`decode_event`] and
+/// [`StreamState::feed`].
 fn render_frame(frame: &Frame) -> Vec<String> {
     match frame {
         Frame::ItemStarted { item } => match item.kind.as_str() {
@@ -155,10 +114,8 @@ fn render_frame(frame: &Frame) -> Vec<String> {
     }
 }
 
-/// Project an item's argument **per item type**, not per field: each known type reads
-/// its own most-informative key. An unrecognized type — or a known one whose key is
-/// absent — falls through to [`default_arg`], which always yields a string, so a
-/// render is always a line and never a JSON dump.
+/// Project an item's argument per item type, each reading its most informative key;
+/// anything else falls through to [`default_arg`], so the render is never a JSON dump.
 fn tool_arg(item: &Item) -> String {
     let str_field = |key: &str| item.fields.get(key).and_then(Value::as_str);
     match item.kind.as_str() {
@@ -188,26 +145,15 @@ fn default_arg(fields: &Map<String, Value>) -> String {
         .map_or_else(|| "…".to_string(), ToString::to_string)
 }
 
-/// A stateful, pure correlator over a `--json` stream: alongside each line's rendered
-/// lines (byte-identical to [`decode_event`]), it pairs every `item.started` with its
-/// `item.completed` **by `item.id`** and emits the [`TraceEvent`]s an attached run
-/// tree (ADR-0068) reconstructs the agent's tool subtree from.
-///
-/// It stays **pure and sink-free** — no I/O, no process, no clock of its own — so it
-/// unit-tests with a hand-built [`StampTime`] and a fresh id allocator. The effectful
-/// drain in [`crate::worker`] owns the sink, the clock, and the shared id allocator.
-///
-/// Codex has no `parent_tool_use_id` analogue (no sub-agent nesting edge in the
-/// documented stream), so every item node parents onto the agent's own node.
+/// A stateful, pure correlator over a `--json` stream: beside each line's rendered lines,
+/// it pairs every `item.started` with its `item.completed` by id into [`TraceEvent`]s.
+/// Codex has no sub-agent nesting edge, so every node parents onto the agent's own.
 pub(crate) struct StreamState {
-    /// The agent's own node — the parent for every item node this stream opens.
+    /// The agent's own node, the parent of every item node.
     parent: Option<u64>,
-    /// The **service's shared** id allocator, cloned from the run's `TraceHandle`, so
-    /// an item node's id is drawn from the same sequence the interpreter's own nodes
-    /// are — otherwise ids would collide and break the client fold (ADR-0068).
+    /// The service's shared id allocator, so item ids never collide with the interpreter's.
     ids: Arc<AtomicU64>,
-    /// `item.id` → the pending close facts, removed when the completion arrives. An
-    /// item with no completion stays here, leaving its node open.
+    /// `item.id` → pending close facts; an item with no completion leaves its node open.
     open: HashMap<String, Pending>,
 }
 
@@ -218,8 +164,7 @@ struct Pending {
 }
 
 impl StreamState {
-    /// A fresh correlator whose item nodes parent onto `parent` (the agent's node) and
-    /// draw ids from `ids` (the service's shared allocator, cloned from the handle).
+    /// A fresh correlator parenting onto the agent's node and drawing ids from `ids`.
     pub(crate) fn new(parent: Option<u64>, ids: Arc<AtomicU64>) -> Self {
         Self {
             parent,
@@ -228,10 +173,8 @@ impl StreamState {
         }
     }
 
-    /// Feed one event `line`, stamped `now`, and return both halves: the same rendered
-    /// lines [`decode_event`] would yield, and the trace events this line correlated. A
-    /// line that does not parse mirrors `decode_event`'s raw-line fallback and
-    /// correlates nothing.
+    /// Feed one event `line`, stamped `now`, returning the same rendered lines
+    /// [`decode_event`] would and the trace events this line correlated.
     pub(crate) fn feed(&mut self, line: &str, now: StampTime) -> (Vec<String>, Vec<TraceEvent>) {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         match serde_json::from_str::<Frame>(trimmed) {
@@ -240,13 +183,11 @@ impl StreamState {
         }
     }
 
-    /// Open a node per started item and close the matching one per completion. The
-    /// agent's own message and its reasoning are not tool calls and open nothing; a
-    /// completion whose id was never opened here is ignored (no fabricated node).
+    /// Open a node per started tool item and close it on completion; a completion never
+    /// opened here is ignored.
     fn correlate(&mut self, frame: &Frame, now: StampTime) -> Vec<TraceEvent> {
         match frame {
-            // Only a **tool call** opens a node — anything but the agent's own message
-            // and its reasoning, which are prose rather than work.
+            // The agent's message and reasoning are prose, not work, and open nothing.
             Frame::ItemStarted { item }
                 if !matches!(item.kind.as_str(), AGENT_MESSAGE | REASONING) =>
             {
@@ -270,13 +211,11 @@ impl StreamState {
                 }]
             }
             Frame::ItemCompleted { item } => {
-                // Pair by id, not by arrival order: interleaved items (codex runs
-                // several at once) each close their own node.
+                // Pair by id: codex runs several items at once.
                 let Some(pending) = self.open.remove(&item.id) else {
                     return Vec::new();
                 };
-                // A failure is an explicit `failed` status or a non-zero exit code. Both
-                // are defensive reads — absent ⇒ `Ok`, never a fabricated failure.
+                // A `failed` status or a non-zero exit; absent is `Ok`, never a fabricated failure.
                 let failed = item.status.as_deref() == Some("failed")
                     || item.exit_code.is_some_and(|code| code != 0);
                 let status = match failed {
@@ -287,8 +226,7 @@ impl StreamState {
                     id: pending.node_id,
                     status,
                     elapsed_ms: now.millis_since(pending.started_at),
-                    // Sized from the output the item actually reported; a completion
-                    // with none reports no size rather than a fabricated zero.
+                    // Sized from the output reported; none reports no size, not zero.
                     out: item
                         .aggregated_output
                         .as_deref()
@@ -303,14 +241,11 @@ impl StreamState {
     }
 }
 
-/// The terminal event types a run ends on. `turn.completed` is the success; the other
-/// two are the failures [`crate::worker::classify`] maps to `NoReply`.
+/// The terminal event types a run ends on; only `turn.completed` is a success.
 const TERMINAL_TYPES: [&str; 3] = ["turn.completed", "turn.failed", "error"];
 
-/// Locate the terminal event in a `--json` `stdout`: the **last** line that parses as
-/// JSON with a [`TERMINAL_TYPES`] `type`, returned for [`crate::worker::classify`] to
-/// read. `None` when the stream produced none (a run that never finished), which the
-/// caller maps to the same empty-input arm `classify` already treats as `NoReply`.
+/// The terminal event in a `--json` stdout: the last line with a [`TERMINAL_TYPES`]
+/// `type`, or `None` when the run never finished.
 pub(crate) fn terminal_event(stdout: &str) -> Option<&str> {
     stdout.lines().rev().find(|line| {
         serde_json::from_str::<Value>(line.trim())
@@ -324,10 +259,8 @@ pub(crate) fn terminal_event(stdout: &str) -> Option<&str> {
     })
 }
 
-/// The conversation id in a `--json` `stdout`: the **first** `thread.started` line's
-/// `thread_id`. `None` when the run never started a conversation — which, since afkd
-/// passes `--json` on every launch, is what tells a pruned-rollout resume miss from a
-/// genuine empty reply (see [`crate::worker`]).
+/// The conversation id in a `--json` stdout, from the first `thread.started` line. `None`
+/// when no conversation started, which tells a resume miss from an empty reply.
 pub(crate) fn thread_id(stdout: &str) -> Option<String> {
     stdout
         .lines()
@@ -337,8 +270,7 @@ pub(crate) fn thread_id(stdout: &str) -> Option<String> {
         })
 }
 
-/// The agent's final message in a `--json` `stdout`: the text of the **last**
-/// completed `agent_message` item, verbatim. `None` when the run sent no message.
+/// The agent's final message: the text of the last completed `agent_message` item.
 pub(crate) fn final_message(stdout: &str) -> Option<String> {
     stdout
         .lines()

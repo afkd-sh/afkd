@@ -1,10 +1,5 @@
-//! The accumulating-load data model: a [`Finding`] (an error located in a concrete
-//! source file) and the [`LoadOutcome`] a collecting load returns.
-//!
-//! The load ([`crate::load_v2`]) gathers every fault rather than stopping at the first.
-//! Those faults need a `file` to render a `file:line` column (warnings already carry
-//! one); `Finding` is that seam — it pairs a `ConfigError` with the file it was found
-//! in.
+//! The collecting load's data model: a [`Finding`], an error located in its source file,
+//! and the [`LoadOutcome`] a load that gathers every fault returns.
 
 use std::path::PathBuf;
 
@@ -24,11 +19,8 @@ pub struct Finding {
 }
 
 impl Finding {
-    /// The `<file>:<line>` locating this finding — the clickable location a rendering
-    /// layer left-aligns into a column (mirroring
-    /// [`ConfigWarning::location`](crate::ConfigWarning::location)). For the
-    /// **path-located** variants ([`ConfigError::line`] is `None`) it renders the bare
-    /// path — their card message already carries the path, so a `:0` would be noise.
+    /// The `<file>:<line>` locating this finding; the bare path for a variant located by
+    /// path, whose message already names it.
     pub fn location(&self) -> String {
         match self.error.line() {
             Some(line) => format!("{}:{line}", self.file.display()),
@@ -37,23 +29,9 @@ impl Finding {
     }
 }
 
-/// Assert that one card cell obeys the `validate` prose convention (ADR-0074), naming
-/// the offending variant `tag` and `field` when it does not. The one predicate both the
-/// [`ConfigError`](crate::ConfigError) and [`ConfigWarning`] catalogue walks call, kept
-/// beside the card's own data seam the way the TUI colocates
-/// `legend::assert_title_case_labels` with the surface it guards.
-///
-/// The convention, in three rules:
-///
-/// - **Sentence case, with a literal exception.** The cell opens on a capital, unless
-///   its first character is something the reader wrote or must type verbatim — a
-///   backticked identifier, a `/`-rooted path, an `@{…}` reference, or a digit — which
-///   stands exactly as written.
-/// - **No trailing period.** These are card cells, not sentences.
-/// - **No contractions.** `isn't`/`aren't`/`can't` read as chat, not as a diagnostic.
-///
-/// An **empty** cell passes: an empty fix is legal by design (the renderer then omits
-/// the `→` column), and which variants rely on it is the catalogue tests' business.
+/// Assert that one card cell obeys the `validate` prose convention (ADR-0074): sentence
+/// case unless it opens on something the reader typed verbatim, no trailing period, no
+/// contractions. An empty cell passes: an empty fix is legal.
 #[cfg(test)]
 pub(crate) fn assert_card_prose(tag: &str, field: &str, text: &str) {
     let Some(first) = text.chars().next() else {
@@ -73,10 +51,8 @@ pub(crate) fn assert_card_prose(tag: &str, field: &str, text: &str) {
     );
 }
 
-/// The result of a **collecting** load: the config (present iff the load produced
-/// zero errors and thus lowered cleanly), every accumulated [`Finding`], the non-fatal
-/// [`ConfigWarning`]s the load raised, and whether a fatal fault cut the load short (so
-/// the count is not exhaustive — the verdict flags `stopped early`).
+/// The result of a collecting load: the config, present iff there were no errors, every
+/// [`Finding`], the warnings, and whether a fatal fault cut the load short.
 #[derive(Debug, Default)]
 pub struct LoadOutcome {
     /// The lowered config — `Some` **iff** `errors.is_empty()` (a clean lower).
@@ -88,11 +64,8 @@ pub struct LoadOutcome {
     /// Whether a fatal fault — a missing entry file, or one not named `.afkd` — cut the
     /// load short before anything was read (the count is not exhaustive).
     pub stopped_early: bool,
-    /// The config files the load read — the entry file's package first, the entry file
-    /// leading, then the imported packages'. A file that failed to read is never listed.
-    ///
-    /// **Empty when `stopped_early`**: nothing was read. A presentation layer must not
-    /// render it as full coverage.
+    /// The config files the load read, the entry file first. Empty when `stopped_early`, so a
+    /// presentation layer must not render it as full coverage.
     pub files: Vec<PathBuf>,
     /// Every `import "@scope/name"` of a plugin in every file the load read. Recorded even
     /// when the load has errors, since a file that imports a plugin still imports it.

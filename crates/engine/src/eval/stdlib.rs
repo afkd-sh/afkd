@@ -400,8 +400,8 @@ impl Evaluator<'_, '_> {
             &ctx.with_node(id),
         );
         let elapsed = self.seams.clock.now().saturating_duration_since(started);
-        // A bounded wait that ran out, or a quitting daemon refusing to start work
-        // (ADR-0026's 2026-10-07 amendment), is the caller's `daemon.Error`.
+        // A bounded wait that ran out, or a quitting daemon refusing to start work, is the
+        // caller's `daemon.Error`.
         let error = match outcome {
             Some(LifecycleOutcome::TimedOut) => {
                 Some(format!("timed out after {}", spelled(timeout)))

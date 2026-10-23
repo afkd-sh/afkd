@@ -1,35 +1,14 @@
-//! The **per-run codex home** — the one seam deciding where a staged skill goes.
+//! The per-run codex home. Codex discovers skills under `$CODEX_HOME/skills` and offers
+//! no flag to add a root, so each run gets `<scratch>/codex-home`, exactly where the
+//! engine already stages skills. [`prepare`] materializes it host-side before the spawn,
+//! and the worker sets `CODEX_HOME` before the task's own `env`, so a service can still
+//! override it. Should that root prove dead on a live binary, this module is the swap
+//! seam.
 //!
-//! Codex discovers skills from a fixed set of roots computed at start-up
-//! (`codex-rs/ext/skills/src/host_roots.rs`), and one of them is exactly what afkd
-//! needs: the User config layer contributes `<config folder>/skills`, i.e.
-//! **`$CODEX_HOME/skills`**. There is no flag or config key that *adds* a discovery
-//! root (`skills.config` only enables/disables already-discovered skills), so afkd
-//! points codex at a home of its own instead: each run gets
-//! `<scratch>/codex-home`, which is precisely where the engine already stages
-//! resolved skills (`<scratch>/<staging-subdir>/skills/<flat>`, ADR-0017 Revision §2)
-//! — no engine change.
-//!
-//! [`prepare`] materializes that home host-side before the spawn, exactly as the
-//! claude provider writes its plugin manifest before its own (ADR-0019 §2: afkd's own
-//! scratch, never the project tree), and [`crate::worker`] sets `CODEX_HOME` on the
-//! spawn spec **before** the task's `env { … }`, so a service can still override it.
-//!
-//! **This module is the swap seam.** The `$CODEX_HOME/skills` root is one of the
-//! three facts only a live `codex` can settle; if it turns out dead on the installed
-//! binary, the fallbacks (packaging the staged dir as a plugin on a local marketplace
-//! root, or linking it in as `.agents/skills` where the working dir is afkd's own
-//! worktree copy) are all "what [`prepare`] writes and what the spawn points at" —
-//! local, not a rewrite.
-//!
-//! **Two consequences, named where they bite.** A redirected home means the
-//! operator's personal `~/.codex/config.toml` does not apply to afkd's agents (the
-//! right default for a daemon). And auth has to reach the new home: an
-//! `OPENAI_API_KEY`/`CODEX_API_KEY` in the daemon's environment reaches the child
-//! unchanged (ADR-0023), while a saved CLI login is **symlinked** in — never copied,
-//! since codex refreshes a ChatGPT-plan token in place. That symlink puts a
-//! credential inside agent-reachable scratch (`crates/engine/src/worker.rs`), so
-//! prefer the key when the service is confined.
+//! A redirected home drops the operator's `~/.codex/config.toml`, the right default for a
+//! daemon. Auth must still reach it: an API key in the environment passes through, while
+//! a saved login is symlinked in, which puts a credential inside agent-reachable scratch,
+//! so prefer the key when the service is confined.
 
 use std::path::{Path, PathBuf};
 
@@ -37,8 +16,7 @@ use afkd_engine::worker::WorkerTask;
 
 use crate::SKILL_STAGING_SUBDIR;
 
-/// The environment variable naming codex's config home — where it reads
-/// `config.toml`, `auth.json`, `skills/` and its rollouts (default `~/.codex`).
+/// The environment variable naming codex's config home.
 pub(crate) const CODEX_HOME_ENV: &str = "CODEX_HOME";
 
 /// The saved-login credential file codex refreshes in place under its home.
@@ -47,12 +25,8 @@ const AUTH_FILE: &str = "auth.json";
 /// The inert marker config codex reads from its home.
 const CONFIG_FILE: &str = "config.toml";
 
-/// The body of the per-run [`CONFIG_FILE`]: a comment, nothing else.
-///
-/// It carries **no** setting the argv already states (one fact, one place) — its jobs
-/// are to materialize the home before the spawn and to tell an operator reading a
-/// run's scratch what the directory is. It is also the seam a future
-/// config-file-only setting would land in.
+/// The body of the per-run [`CONFIG_FILE`]: a comment only, carrying no setting the argv
+/// already states; it materializes the home and tells a reader what the directory is.
 const CONFIG_MARKER: &str = "\
 # Written by afkd for this run only (ADR-0019 §2).
 # This is the run's throwaway CODEX_HOME: `skills/` beneath it holds the skills the
@@ -60,17 +34,9 @@ const CONFIG_MARKER: &str = "\
 # apply. Every launch setting afkd owns is passed on the command line instead.
 ";
 
-/// This run's codex home: the directory `CODEX_HOME` is set to for the spawn.
-///
-/// It is `<scratch>/codex-home` either way — read from `task.skill_staging_dir` when
-/// the engine staged skills there (the engine already joined the provider's declared
-/// subdir onto scratch), else derived from `task.scratch_dir`. The second branch is
-/// load-bearing rather than defensive: `skill_staging_dir` is `None` whenever the
-/// agent resolved **no** skill, and a skill-less codex agent still needs a home of its
-/// own so it does not inherit the operator's.
-///
-/// `None` only when the task carries neither (a bare unit-test task) — the child then
-/// inherits the host's own `CODEX_HOME`, unchanged.
+/// This run's codex home, `<scratch>/codex-home`: from `task.skill_staging_dir`, else
+/// derived from `task.scratch_dir`, since a skill-less agent still needs a home of its own
+/// rather than the operator's. `None` only for a task carrying neither.
 pub(crate) fn codex_home(task: &WorkerTask) -> Option<PathBuf> {
     task.skill_staging_dir.clone().or_else(|| {
         task.scratch_dir
@@ -79,20 +45,10 @@ pub(crate) fn codex_home(task: &WorkerTask) -> Option<PathBuf> {
     })
 }
 
-/// Materialize `home` host-side before the spawn: create it, write the inert
-/// [`CONFIG_FILE`] marker, and link the host's saved login in when there is one.
-///
-/// Best-effort, exactly like the claude plugin manifest (ADR-0017 Revision policy):
-/// the caller logs a failure and proceeds — an agent that cannot reach its skills or
-/// its login still runs, and the CLI reports the auth problem itself.
-///
-/// The login is the host's own `auth.json` — under `$CODEX_HOME` when the daemon's
-/// environment sets one, else `~/.codex` — linked only when it exists and the run's
-/// home does not already carry one. A **symlink, never a copy**: codex rewrites
-/// `auth.json` in place when it refreshes a ChatGPT-plan token, and a copy would strand
-/// that refresh in a scratch dir the next run throws away. Silent on every failure — an
-/// API key in the environment is the other supported route, and codex reports a
-/// missing login itself.
+/// Materialize `home` before the spawn: create it, write the [`CONFIG_FILE`] marker, and
+/// link the host's saved login in. Best-effort: the caller logs a failure and the CLI
+/// reports any auth problem itself. A symlink, never a copy, since codex refreshes a
+/// ChatGPT-plan token in place and a copy would strand the refresh in thrown-away scratch.
 pub(crate) fn prepare(home: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(home)?;
     std::fs::write(home.join(CONFIG_FILE), CONFIG_MARKER)?;
@@ -104,8 +60,7 @@ pub(crate) fn prepare(home: &Path) -> std::io::Result<()> {
         },
     };
     let (source, link) = (host.join(AUTH_FILE), home.join(AUTH_FILE));
-    // `symlink_metadata`, not `exists`: a dangling link from an earlier attempt is
-    // still an entry in the way, and `symlink(2)` would fail on it anyway.
+    // A dangling link from an earlier attempt is still in the way.
     if source.is_file() && link.symlink_metadata().is_err() {
         let _ = std::os::unix::fs::symlink(source, link);
     }

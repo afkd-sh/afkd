@@ -1,56 +1,9 @@
-//! The types the checker gives expressions (lang-v2 §5.1), and how they relate.
-//!
-//! [`Type`] is the checked type, which is richer than the written one of
-//! [`ast::Type`]: it also covers `core.Scope`, which only `with` takes and no signature
-//! may name, and [`Type::Unknown`], the type of whatever is already reported or not
-//! typeable in this checker (a plugin's members, a setting's bare enum word). `Unknown`
-//! fits everywhere, so it only ever silences a report, never adds one.
-//! [`Type::Never`] is what `fail(…)` gives (§7.10).
-//!
-//! The runtime's own types live in `import "core"` (§5.1): [`Type::core`] maps the
-//! names, `Process_Result` among them. An agent kind owns its agent and reply types,
-//! `claude.Agent` and `claude.Reply` from `import "vendor:claude"`, or a plugin worker
-//! kind's `<leaf>.Agent` and `<leaf>.Reply` ([`AgentKind`]); a vendor kind also owns
-//! its session type, `claude.Session` ([`Type::Session`]). A package that can fail
-//! owns its error type,
-//! `fs.Error` or a plugin's `<leaf>.Error` ([`Type::Error`]). What a
-//! slot's parameters carry (§12.6, §14.7) is [`Type::Run`], [`Type::Outcome`],
-//! [`Type::WebhookRequest`] and a plugin's [`Type::Handle`], whose fields are `id`, `key`
-//! and the ones the plugin's manifest declares. `time.Time` from `import "core:time"` is a
-//! reading of the clock ([`Type::Time`]): it has no fields, compares, orders and interpolates.
-//!
-//! Decisions the spec leaves to the checker:
-//! - **Enums are nominal** (§5.2). A user enum's type is its declaration, by package and
-//!   name, and fits only itself: never `string`, nor a string an enum. afkd's and a
-//!   plugin's set of words is an enum without a name, equal to one of the same words. A
-//!   value's run-time form is its member's name, which only this check keeps apart from
-//!   a string.
-//! - **Collections are covariant.** `list[T]` fits `list[U]` when `T` fits `U`: values
-//!   are copied on assignment and call (§5.6), so nothing can write a wider item back.
-//! - **No subtyping.** Every agent and reply type names its kind (§9.3): an agent of
-//!   one kind fits no other kind's agent type, and a reply no other kind's reply type.
-//!   There is no kind-neutral agent or reply, so a value keeps its kind wherever it is
-//!   stored, and a send through a parameter or local has its kind's reply type.
-//! - **Structs are nominal** (§5.8). A struct type is its declaration, by package and
-//!   name: it fits only itself, never a map or a struct of the same shape. It prints
-//!   bare (`Repo`), as its own package writes it. Whether two values of one compare
-//!   depends on its fields, which the checker looks up.
-//! - **Schemas are nominal** (§5.11). A schema's type is its declaration, by package and
-//!   name, printed bare; its values are its instances, fixed at load. Two never compare
-//!   and one never interpolates: an instance is a named configuration, not data.
-//! - **Procs are structural** (§8.1). A proc type is its parameter and return types, in
-//!   order: the parameter names it writes are kept for messages and never count, so
-//!   `proc(dir: string) -> bool` and `proc(d: string) -> bool` are one type. There is no
-//!   variance between proc types: two fit when each part fits the other's both ways. A
-//!   proc value never compares and never interpolates: it is code, not data.
-//! - **Optionals fit one way** (§5.7). A `T` fits a `T?`, and a `T?` a `U?` when `T`
-//!   fits `U`; a `T?` never fits a plain `T`. `T?` of a `T?` is the same `T?`
-//!   ([`Type::optional`]), so a `map[T?]`'s read is no `T??`. An optional neither orders
-//!   nor interpolates: a check or `??` makes it a `T` first.
-//! - **`never` fits every type** (§7.10). A `fail(…)` never gives a value, so there is
-//!   none to get wrong: it fits whatever is expected, and where it meets another type
-//!   (two items, the sides of `??` or a comparison) the join is that type, so
-//!   `m[k] ?? fail()` is a plain `T`. Only `never` fits `never`, and no source writes it.
+//! The types the checker gives expressions (lang-v2 §5.1), and how they relate. [`Type`]
+//! is richer than the written type: it also has `core.Scope`, which only `with` takes,
+//! [`Type::Unknown`] for whatever is already reported, which fits everywhere so it only
+//! silences, and [`Type::Never`] for `fail(…)`. Enums, structs and schemas are nominal,
+//! procs structural, collections covariant since values are copied, and a `T` fits a
+//! `T?` but never the reverse.
 
 use std::fmt;
 use std::sync::Arc;

@@ -1,14 +1,6 @@
-//! The worker seam: the [`Worker`] trait, the task/outcome value types it
-//! exchanges with the orchestrator, and a [`WorkerError`].
-//!
-//! This module owns no process concerns: a `Worker` is handed a [`WorkerTask`]
-//! (a generic, vendor-blind value) and returns a [`RunOutcome`] classifying how
-//! the run ended. The real launcher that shells out to a worker CLI spawns
-//! processes and owns a process group, so it lives in a vendor provider crate
-//! (ADR-0005 decision 2 / ADR-0006 §3) — **not here**. This module keeps only
-//! the trait and the value types, so the pure seam stays free of
-//! `nix`/process dependencies and names no vendor. It is one of the engine's
-//! core seams (ADR-0006 §8.1/§9 fold the standalone worker crate in here).
+//! The worker seam: the [`Worker`] trait and the value types it exchanges with the
+//! interpreter. The real launchers spawn processes, so they live in vendor provider
+//! crates; this module keeps only the trait and its values, free of process concerns.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,21 +13,13 @@ use crate::log::CapturedOutput;
 use crate::sandbox::SandboxStack;
 use crate::trace::TraceHandle;
 
-/// One unit of work handed to a [`Worker`].
-///
-/// Built by the interpreter from a named agent and the prompt of the step that
-/// invokes it. It carries only generic run facts — never a vendor flag: the
-/// agent's name (which provider validated at construction time) and its
-/// `worker_kind` (which routes to that provider); the resolved prompt; the
-/// working directory; and the per-run facts an effectful launcher needs (the run
-/// token keying its process groups, the extra environment merged onto
-/// the child, the structural dirs a confining backend binds, and the scratch dir
-/// the agent must reach). The vendor settings travelled to the provider at
-/// construction, not through this task (ADR-0006 §5).
+/// One unit of work handed to a [`Worker`]: the agent, the resolved prompt and the
+/// per-run facts a launcher needs, never a vendor flag. The vendor settings reached the
+/// provider at construction, not through the task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerTask {
-    /// The name of the agent this unit of work runs (the provider validated it
-    /// at construction and keys its per-agent configuration by it).
+    /// The name of the agent this unit of work runs, which the provider keys its
+    /// configuration by.
     pub agent_name: String,
     /// The launcher kind routing this task to its worker provider.
     pub worker_kind: String,
@@ -43,112 +27,57 @@ pub struct WorkerTask {
     pub prompt: String,
     /// The directory the work runs in.
     pub working_dir: PathBuf,
-    /// The run token naming this run (string form; a launcher keys its
-    /// process groups by it). Inside a `parallel` branch it is the branch's derived
-    /// token, `<run>+<n>`, still prefixed by the run's name.
+    /// The run token, which a launcher keys its process groups by; a `parallel` branch's
+    /// derived `<run>+<n>` inside one.
     pub run_token: String,
-    /// Environment values merged on top of the child's environment (added
-    /// values win on a name clash) — credentials and the scratch-dir location.
+    /// Environment values merged on top of the child's environment, winning a name clash.
     pub extra_env: BTreeMap<String, String>,
-    /// The **structural** directories a confining backend binds read-write beyond
-    /// `working_dir` — a worktree body's backing store (ADR-0015 §5). Deliberately
-    /// **not** the scratch dir: a sandbox reaches scratch only by naming it
-    /// (ADR-0011 §4.3), so the bind set and the agent-reachable set are separate
-    /// seams ([`Self::scratch_dir`], [`Self::add_dir_paths`]).
+    /// The structural directories a confining backend binds read-write beyond
+    /// `working_dir`: a worktree body's backing store. Deliberately not the scratch dir,
+    /// which a sandbox reaches only by naming it.
     pub granted_dirs: Vec<PathBuf>,
-    /// The per-run scratch directory this run's `run.log`, task artifacts and staged
-    /// skills live under (ADR-0050). Carried apart from `granted_dirs` because it is
-    /// an **agent-reachability** fact, not a structural bind: a provider adds it to
-    /// the set of dirs it permits its CLI to touch (which must work on the common
-    /// *unconfined* run, where there is no policy at all), while a confining backend
-    /// binds it only when the sandbox policy names it. `None` when the launcher needs
-    /// no scratch reachability.
+    /// The per-run scratch directory, an agent-reachability fact rather than a bind: a
+    /// provider permits its CLI to touch it even on an unconfined run, while a confining
+    /// backend binds it only when the policy names it.
     pub scratch_dir: Option<PathBuf>,
-    /// **Read-only carve-outs** inside the read-write structural grant (ADR-0015
-    /// §6): subpaths of a `granted_dir` forced back to read-only — a read-only
-    /// island in a read-write region (e.g. a worktree backing store's escape-vector
-    /// carve-outs). Carried blindly; the worktree adapter decided the contents.
+    /// Subpaths of a `granted_dir` forced back to read-only, such as a worktree store's
+    /// escape vectors.
     pub read_only_carveouts: Vec<PathBuf>,
-    /// The directory, under the run's scratch, where the engine **staged this
-    /// agent's skills** for the worker (ADR-0017 Revision §2; `None` when the agent
-    /// named no resolvable skill). **Vendor-blind**: the engine knows only that it
-    /// staged the skills here — it does not name the vendor's plugin layout, manifest
-    /// (`plugin.json`), or launch flag (`--plugin-dir`). A skills-aware provider reads
-    /// this and points its CLI at the staged plugin (writing the manifest host-side
-    /// before the spawn); a provider with no skills concept ignores it. Under scratch,
-    /// so it is already read-write reachable and never lands in `.claude/` (ADR-0019
-    /// §2/§5).
+    /// Where the engine staged this agent's skills under scratch, or `None`. A skills-aware
+    /// provider points its CLI at it; the engine names no plugin layout or launch flag.
     pub skill_staging_dir: Option<PathBuf>,
-    /// The confinement **stack** applied to this task's spawn (ADR-0011 §7): the
-    /// containment chain of sandbox attachments, outermost → innermost. Carried as
-    /// **structural context** beside `working_dir`/`granted_dirs`, not as vendor
-    /// worker settings — the seam stays settings-free (ADR-0006 §5). Opaque here;
-    /// the spawn chokepoint hands it to the `afkd-sandbox` algebra (which
-    /// composes it) and a backend (which applies the result). An **empty** stack
-    /// means unsandboxed (the deliberate default, ADR-0011 §2).
+    /// The confinement stack applied to this task's spawn, outermost first; empty means
+    /// unsandboxed.
     pub sandbox: SandboxStack,
-    /// The **run context** map (`scratch_dir`/`name` → value) the sandbox composer
-    /// late-binds a deferred `@{run:KEY}` policy path against (ADR-0011 §4.3) — carried
-    /// from the run's
-    /// [`RunContext::run_context_map`](crate::context::RunContext::run_context_map). It
-    /// rides beside `sandbox` and apart from `extra_env`: a policy that names
-    /// `read_write "@{run:scratch_dir}"` resolves to this run's scratch dir from the
-    /// context, never from a child-env override. Empty ⇒ no deferral.
+    /// The run-context map a deferred `@{run:KEY}` policy path late-binds against, kept apart
+    /// from `extra_env` so a child-env override cannot move it.
     pub sandbox_context: BTreeMap<String, String>,
-    /// Where this run's captured stdout/stderr is streamed, plus the rendered
-    /// `[name]` prefix to stamp on each line (ADR-0027). `Some` only in the
-    /// interactive front-end (the wiring mints the capturing sink); `None` headless,
-    /// where the worker drains both pipes exactly as before — no sink writes, no
-    /// console stdout dump. Carried per-run because the worker is a single shared
-    /// `Arc<dyn Worker>` and so cannot hold a per-service sink as a field.
+    /// Where this run's stdout/stderr is streamed, with the service prefix; `None` headless.
+    /// Per-run because one shared worker cannot hold a per-service sink.
     pub log_capture: Option<CapturedOutput>,
-    /// The run's trace observer handle (ADR-0068), beside `log_capture` as the other
-    /// per-run seam a provider drives. A provider that decodes its child's events
-    /// (Claude's `stream-json`) uses this to project each tool call into a trace node —
-    /// drawing ids from the handle's shared allocator so they never collide with the
-    /// interpreter's own. `None` outside an instrumented run; carried per-run for the
-    /// same reason `log_capture` is (a single shared worker cannot hold a per-service
-    /// handle as a field).
+    /// The run's trace handle, which a provider decoding its child's events uses to project
+    /// each tool call into a node from the same id allocator.
     pub trace: Option<TraceHandle>,
-    /// The id of the **enclosing** trace node (the `run_agent` step's own `Agent` node)
-    /// that any tool node a provider projects should parent onto. `None` when `trace`
-    /// is `None`, or when the run has no current node.
+    /// The enclosing `Agent` node a projected tool node parents onto.
     pub trace_parent: Option<u64>,
-    /// The run's **inbox** (`crate::inbox`): a source of messages that arrive while
-    /// this agent is already running, for the provider to deliver into the live
-    /// conversation. Carried per-run beside `log_capture` and `trace` for the same
-    /// reason (one shared `Arc<dyn Worker>` cannot hold a per-service producer as a
-    /// field), and **vendor-blind**: the engine knows only that text may arrive: how a
-    /// provider hands it to its CLI mid-run, and whether it can at all, is the
-    /// provider's business. [Detached](crate::inbox::Inbox::detached) on every run
-    /// with no watching trigger, which is the pre-inbox behaviour.
+    /// The run's inbox, for a provider to deliver mid-run messages into the live
+    /// conversation if its CLI can.
     pub inbox: Inbox,
-    /// The run's **stable claim** (ADR-0067), carried per-run from
-    /// [`RunContext::claim`](crate::context::RunContext::claim). `None` outside a
-    /// claim-bearing run. Carried on the task for the same reason `log_capture` is —
-    /// the worker is a single shared `Arc<dyn Worker>` with no per-service field — read
-    /// by [`WorkerTask::session_key`], which both providers' `session` derivations
-    /// call, to resolve an `@{run:thread}` key.
+    /// The run's stable claim, which [`WorkerTask::session_key`] resolves an
+    /// `@{run:thread}` key against.
     pub claim: Option<String>,
-    /// The name of the **service** this run executes under (ADR-0067), carried per-run
-    /// from [`RunContext::service`](crate::context::RunContext::service). `None` outside
-    /// a supervised service (a bare `run_workflow`/`load`/`doctor`). A vendor-blind run
-    /// fact — the engine names no session id — read by both providers' `session`
-    /// derivations as the first component of the `<service>/<agent>/<key>` id input, so
-    /// two services grooming the same unit never share one conversation.
+    /// The service this run executes under, the first component of the
+    /// `<service>/<agent>/<key>` session input, so two services grooming one unit never share
+    /// a conversation.
     pub service_name: Option<String>,
-    /// The conversation key a v2 session value names (lang-v2 §9.5), already resolved:
-    /// it wins over the agent's `session` setting, and a provider folds it with the
-    /// service and agent names exactly as it folds a resolved setting key. `None` for a
-    /// plain send, which the setting governs.
+    /// The conversation key a session value names, which wins over the agent's `session`
+    /// setting; `None` for a plain send.
     pub session: Option<String>,
 }
 
 impl WorkerTask {
-    /// Build a task for the agent named `agent_name` of kind `worker_kind`, with
-    /// `prompt`, running in `working_dir`, and every per-run fact at its default — no
-    /// token, environment, grant, sandbox or seam; a caller sets the ones it has with
-    /// struct-update syntax.
+    /// Build a task for the agent `agent_name` of kind `worker_kind`, with every per-run
+    /// fact at its default; a caller sets the ones it has with struct-update syntax.
     pub fn new(
         agent_name: impl Into<String>,
         worker_kind: impl Into<String>,
@@ -178,16 +107,10 @@ impl WorkerTask {
         }
     }
 
-    /// The directories the **agent** is permitted to reach: the per-run scratch dir
-    /// first, then the structural [`Self::granted_dirs`]. A provider maps this onto
-    /// its CLI's reachability flag.
-    ///
-    /// Deliberately **wider** than the sandbox bind set (ADR-0011 §4.3): scratch is
-    /// where the task's artifacts and the staged skills live, and the flag must hold
-    /// on the unconfined run — which consults no policy — so scratch reachability
-    /// cannot follow the named bind. Under a sandbox that does not name scratch, the
-    /// agent is permitted a path its namespace lacks and the write fails; that is the
-    /// misconfiguration `afkd validate` warns about.
+    /// The directories the agent is permitted to reach: the scratch dir, then
+    /// [`Self::granted_dirs`]. Wider than the bind set, because the flag must hold on an
+    /// unconfined run; under a sandbox that does not name scratch the write fails, which
+    /// `afkd validate` warns about.
     pub fn add_dir_paths(&self) -> Vec<PathBuf> {
         self.scratch_dir
             .iter()
@@ -196,14 +119,10 @@ impl WorkerTask {
             .collect()
     }
 
-    /// The conversation key this run continues (ADR-0067): [`Self::session`] when the
-    /// task was sent on a session value, else the agent's `session` `setting` with every
-    /// `@{run:thread}` substituted by [`Self::claim`]. A constant key passes through
-    /// unchanged. `None` — a cold start — when there is no setting, or when the setting
-    /// names `@{run:thread}` but the run carries no claim: the keyless-gate makes that
-    /// unreachable in a valid config, but a key must never be built over an empty claim,
-    /// which would collide every claimless run onto one conversation. Each provider then
-    /// folds the key with the service and agent names its own way.
+    /// The conversation key this run continues: [`Self::session`], else the agent's setting
+    /// with `@{run:thread}` replaced by [`Self::claim`]. `None` on a cold start, and never a
+    /// key built over a missing claim, which would collide every claimless run onto one
+    /// conversation.
     pub fn session_key(&self, setting: Option<&str>) -> Option<String> {
         if let Some(key) = &self.session {
             return Some(key.clone());
@@ -216,35 +135,18 @@ impl WorkerTask {
     }
 }
 
-/// How a [`WorkerTask`] run ended, classified the way the step interpreter needs
-/// it (ADR-0005 decision 2).
-///
-/// Only [`RunOutcome::Finished`] lets a `run_agent` step proceed; every other
-/// variant faults with "the agent did not finish its run". Note that `Finished`
-/// confirms only that the run completed under its own power — it is **not** proof
-/// the task succeeded; a later gate step (e.g. a file-exists check) is the real
-/// success signal.
-///
-/// `Eq` is **not** derived: `Finished` carries a `cost: Option<f64>` parsed from the
-/// provider's result envelope for the `[OK]` narration line, and `f64` is not
-/// `Eq`. No `Eq`/`Hash` use of `RunOutcome` exists (only `assert_eq!`/`matches!`),
-/// so `PartialEq` suffices. Nor is it `Copy`: `Finished` owns the agent's final text.
+/// How a [`WorkerTask`] run ended. Only `Finished` lets a send succeed, and it means only
+/// that the run completed under its own power, not that the task succeeded.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunOutcome {
-    /// The run completed under its own power (provider-signalled success). Carries
-    /// the metadata the `[OK]` narration line and the dashboard's usage counter
-    /// show — the turn count, the run cost, and the total tokens consumed — each
-    /// `Some` only when the provider's envelope confirmed the field (the
-    /// envelope-verification rule); duration is measured at the narration site, not
-    /// carried here. It also carries what a v2 reply reads (lang-v2 §9.3): the
-    /// agent's final message and the conversation it ran in.
+    /// The run completed under its own power, with the usage its envelope confirmed and what
+    /// a reply reads.
     Finished {
         /// The number of agent turns, when the envelope reported it.
         turns: Option<u32>,
         /// The run cost in USD, when the envelope reported it.
         cost: Option<f64>,
-        /// The total tokens consumed (input + output + cache), when the envelope's
-        /// `usage` block reported it.
+        /// The total tokens consumed, input, output and cache, when reported.
         tokens: Option<u64>,
         /// The agent's final message, verbatim; empty when the provider reported none.
         text: String,
@@ -255,17 +157,14 @@ pub enum RunOutcome {
         /// empty for a compiled-in kind.
         fields: BTreeMap<String, Value>,
     },
-    /// The run stopped short of completion under a provider-specific bound
-    /// (e.g. a turn or budget limit) without faulting.
+    /// The run stopped short under a provider-specific bound, such as a turn limit.
     Unfinished,
-    /// The provider produced no usable reply (undecodable/absent result).
+    /// The provider produced no usable reply.
     NoReply,
-    /// The engine's per-agent deadline fired; the worker's process group was
-    /// killed and the run was cut short (ADR-0006 OQ1: timeout is
-    /// core-guaranteed, enforced by the engine, not the provider).
+    /// The engine's per-agent deadline fired and the worker's process group was killed.
     CutShort,
-    /// The run reported success but ended while work it had started in the
-    /// background was still pending; the provider killed that work with the run.
+    /// The run reported success with background work still pending, which the provider
+    /// killed with the run.
     Abandoned {
         /// How many background tasks were still pending at the final result.
         pending: u32,
@@ -273,10 +172,8 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
-    /// A metadata-agnostic [`RunOutcome::Finished`] (no turns, no cost, no tokens, no
-    /// text, no session, no reply fields) — the value the many call sites that only care *that* a run
-    /// finished (mocks, tests, the classify-success arm before it reads the envelope)
-    /// construct, so they need not spell the empty fields.
+    /// A [`RunOutcome::Finished`] with every field empty, for the call sites that only care
+    /// that a run finished.
     pub fn finished() -> Self {
         RunOutcome::Finished {
             turns: None,
@@ -292,39 +189,25 @@ impl RunOutcome {
 /// A fault raised while a [`Worker`] runs a task.
 #[derive(Debug, Error)]
 pub enum WorkerError {
-    /// A scripted test worker (`testutil::RecordingWorker`) ran out of scripted
-    /// outcomes.
+    /// A scripted test worker ran out of scripted outcomes.
     #[error("mock worker has no scripted outcome left for this task")]
     MockExhausted,
-    /// The provider routed for this task's `worker_kind` exists but cannot serve it on
-    /// this build. The `String` is the whole operator-facing sentence, composed by the
-    /// wiring layer that knows *which* provider and *why* — the engine names neither,
-    /// exactly as it names no vendor anywhere else.
+    /// The provider routed for this task exists but cannot serve it on this build. The
+    /// wiring composes the whole sentence; the engine names no vendor.
     #[error("{0}")]
     Unavailable(String),
 }
 
-/// Runs a [`WorkerTask`], producing a [`RunOutcome`] or a [`WorkerError`].
-///
-/// Synchronous and uncoloured: ADR-0005 decision 1 keeps the seam blocking
-/// (OS threads + channels coordinate concurrency above it), so this shape is
-/// unchanged from ADR-0001 — only the success type richened from a plain
-/// success flag to the [`RunOutcome`] classification.
-///
-/// A provider whose run-time launch needs a host tool *additionally* implements
-/// that standalone trait on its concrete worker type, and the wiring reads the
-/// declaration at construction time (storing it as data on the constructed graph
-/// node) — never through this seam and never by downcasting a `dyn Worker`. A
-/// worker with no host dependency simply does not implement `DeclaresHostNeeds`
-/// (silence by omission).
+/// Runs a [`WorkerTask`], producing a [`RunOutcome`] or a [`WorkerError`]. Synchronous:
+/// threads and channels coordinate concurrency above it. A worker that needs a host
+/// tool also implements [`DeclaresHostNeeds`](crate::readiness::DeclaresHostNeeds),
+/// read at construction, never through this seam.
 pub trait Worker {
     /// Run one unit of work.
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError>;
 
     /// The value each extra reply field of `worker_kind` reads on a send that did not
-    /// finish — every field a [`RunOutcome::Finished`] of that kind carries, at its
-    /// type's zero, as a failed reply's core fields are. Empty for a kind with none,
-    /// which is every compiled-in kind.
+    /// finish: its type's zero. Empty for every compiled-in kind.
     fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, Value> {
         let _ = worker_kind;
         BTreeMap::new()

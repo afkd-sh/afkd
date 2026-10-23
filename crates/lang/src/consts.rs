@@ -1,61 +1,10 @@
 //! Load-time values (lang-v2 §4.1, §5.7, §6, §19.2): the constant evaluator, which
-//! [`resolve`](crate::resolve()) drives.
-//!
-//! A constant evaluates to a [`Value`], known whole at load: run data reaches only
-//! code, as a slot's parameters (§14.7, §19.2). Constants are evaluated lazily and
-//! memoized, so one may read another declared after it, and a cycle is one error
-//! naming the chain.
-//!
-//! Decisions the spec leaves to the evaluator:
-//! - **Type errors are the checker's.** An operand of the wrong type (`"a" + 1`) makes
-//!   the constant fail without a message here, so one mistake is not reported twice.
-//!   Failures of the value itself are reported: overflow, division by zero, a missing
-//!   literal key of a constant map (`SITES["shop"]`), a list index out of
-//!   range.
-//! - **Every other missing value is `nil`** (§5.7): a key read through a computed key or
-//!   one taken from a name, or off a value that is not a constant (`SITES[name]`,
-//!   `SITES[KEY]`, a local's map), and an unset variable read with `env.get(name)`, the
-//!   one call a constant makes (§14.6). The checker types those reads `T?`. Parentheses
-//!   do not matter: `(SITES)["shop"]` is a missing literal key, as `SITES["shop"]` is.
-//! - **No cascades.** A failed constant has no value, and whatever reads it fails
-//!   silently.
-//! - **A value nests at most [`MAX_DEPTH`] deep** (§4.1), as its source does, measured
-//!   once per memoized value: a chain of constants that wrap one another is one error
-//!   at the constant that crosses it, which has no value, so nothing reads past it.
-//! - **A value holds at most 100,000 values and 4 MiB of text**
-//!   (§4.1), every string it owns counted, measured once per memoized value. Each
-//!   constant a value reads counts whole, before the read copies it, so a chain of
-//!   constants that each read the next twice is one error at the constant that crosses
-//!   the bound, and a reader past it builds nothing.
-//! - **A load's constants read at most 400,000 values and 16 MiB of text in all**
-//!   (§4.1), four times what one value holds, each read counted whole before it is
-//!   copied. Only the read that crosses the bound reports, at the constant that made
-//!   it, which has no value; every read after it fails silently, so many constants
-//!   that each read one large value are one error, not one per reader.
-//! - **`run` and `self` are not load-time names.** An unbound `run` is an unknown name
-//!   whose hint says a constant is read before any run, and `self` is valid only in a
-//!   service's own slots (§12.6).
-//! - **Both operands of `&&` and `||` are evaluated.** A constant has no effects, so
-//!   short-circuiting would only hide a wrong name on the right.
-//! - **A struct literal's fields are the checker's.** One with a field missing, unknown
-//!   or set twice has no value, silently, so its error is reported once, by the checker.
-//! - **An enum value is its member's name** (§5.2): `.staging` and `Target.staging` are
-//!   the string `staging`. Whether the member belongs to its enum is the checker's, so a
-//!   missing one has no value, silently.
-//! - **An instance is a value** (§5.11), evaluated as a constant is: every value field of
-//!   its schema, a written one as a settings body takes it (a bare word of an enum
-//!   field is its member, a lone value of a list field the list of it, a value that
-//!   already is a list that list, a map field's entry values each as its item type
-//!   takes them), one left out its default, evaluated once in the schema's file, or
-//!   `nil` for a `T?`. Its written slots are procs, by identity. What the settings check
-//!   reports leaves it with no value, silently.
-//! - **A proc is a value** (§8.1), by identity: a top-level or imported one's
-//!   ([`ProcRef::Named`]). A local proc's hidden identity is the IR builder's to give, so
-//!   a local constant holds one by place ([`ProcRef::Local`]), which the builder names.
-//!   One with a `~` parameter has no value, silently: the checker reports it.
-//! - **A local constant** (§4.4) is evaluated once, in its own block's scope, whichever
-//!   constant forces it; a top-level constant never sees a local definition. An unknown
-//!   name in one is the code walk's to report, which says what it cannot read.
+//! [`resolve`](crate::resolve()) drives. A constant evaluates to a [`Value`] known whole
+//! at load, lazily and memoized, so one may read another declared after it; a cycle is
+//! one error naming the chain. Type errors are left to the checker and a failed constant
+//! has no value, so nothing is reported twice. A value is bounded in depth and size, and
+//! a load's reads in total, each read counted before it is copied, so no constant can
+//! blow up memory; the other decisions the spec leaves here are pinned by its tests.
 
 mod entries;
 
@@ -284,8 +233,6 @@ fn entries_text(entries: &Entries, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str(" }")
 }
 
-// --- The evaluator's state ----------------------------------------------------------
-
 /// What a memoized evaluation is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Node<'p> {
@@ -473,8 +420,6 @@ struct Cx {
 
 const CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), operators, \
      interpolation, lists, maps and struct literals";
-
-// --- Forcing ------------------------------------------------------------------------
 
 impl<'p> Resolver<'p, '_> {
     /// Evaluates every constant, in package, file and source order.
@@ -777,8 +722,6 @@ impl<'p> Resolver<'p, '_> {
             }
         }
     }
-
-    // --- Evaluation (§4.1, §6) ----------------------------------------------------------
 
     /// Evaluates `expr`; `None` is an error, reported already or the checker's.
     fn eval(&mut self, cx: Cx, expr: &'p Expr) -> Option<Value> {

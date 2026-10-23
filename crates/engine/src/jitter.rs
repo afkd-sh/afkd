@@ -1,17 +1,7 @@
-//! The runtime entropy source for [`DurationSpec`] ranges (jittered intervals).
-//!
-//! A [`DurationSpec::sample`] is a pure `u64 → Duration` map; this module owns the
-//! one place a concrete `u64` is drawn, so `afkd-lang` and `validate` stay free
-//! of any RNG. Every consumer that turns a range into a wait — the built-in
-//! interval trigger and the vendor poll loops — routes through [`sample`], so
-//! repeating timers de-correlate: three `instances` of a service are threads in
-//! one process drawing from one shared stepped stream, so each gets a distinct
-//! draw and they stop running in lockstep.
-//!
-//! The generator is a non-cryptographic splitmix64 stepped by a process-global
-//! [`AtomicU64`], seeded once from the wall clock. It only needs to decorrelate
-//! concurrent timers; the small modulo bias in [`DurationSpec::sample`] is
-//! irrelevant at that job.
+//! The runtime entropy source for jittered [`DurationSpec`] ranges, the one place a draw
+//! is made so `afkd-lang` stays RNG-free. A process-global splitmix64 stream seeded from
+//! the wall clock: it only needs to de-correlate concurrent timers, such as a service's
+//! `instances`, so they stop running in lockstep.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -19,8 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use afkd_lang::DurationSpec;
 
-/// The splitmix64 gamma (the golden-ratio odd constant): every `fetch_add` steps
-/// the shared state by a full period, so successive draws don't collide.
+/// The splitmix64 gamma, the golden-ratio odd constant.
 const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// The process-global generator state, seeded once from the wall clock on first use.

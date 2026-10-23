@@ -1,26 +1,12 @@
-//! Per-service line prefixing: the small effectful sink that makes every console
-//! line a service produces self-identifying by stamping a `[service-name]` label
-//! on it, so concurrent output from several services under one headless `afkd` is
-//! attributable at a glance.
-//!
-//! This is the layer that already multiplexes per-service output (the command
-//! runner), so the *policy* (label rendering + alignment) and the *streaming
-//! effect* ([`drain_capturing`], draining a child pipe into the run's [`LogSink`],
-//! ADR-0027) live here rather than in the pure engine. The service name flows in
-//! as plain adapter data — a [`LinePrefix`] held by the
-//! [`crate::command::ShellCommandRunner`], built once at construction — with no new
-//! config DSL surface and no new field on the engine's `RunContext`.
+//! Per-service line prefixing: the `[service-name]` label that makes every line a
+//! service produces attributable, and [`drain_capturing`], the one loop that streams a
+//! child pipe into the run's [`LogSink`].
 
 use std::io::BufRead;
 
 use afkd_engine::log::{LogSink, LogStream};
 
-/// The fully-rendered prefix bytes for one service's output (e.g. `"[tg]      "`),
-/// prepended to every line that service emits.
-///
-/// Built once per service at runner-construction time and held thereafter, so the
-/// rendering (including the alignment padding) happens a single time rather than
-/// per line.
+/// The rendered prefix for one service's output, built once rather than per line.
 #[derive(Debug, Clone)]
 pub struct LinePrefix {
     /// The rendered prefix, ready to write verbatim ahead of each line's bytes.
@@ -28,15 +14,9 @@ pub struct LinePrefix {
 }
 
 impl LinePrefix {
-    /// Render an **aligned** prefix: `"[" + name + "]"`, right-padded with spaces so
-    /// the closing bracket sits in a fixed column of `name_field_width + 2` (the two
-    /// brackets), then one separating space. With `name_field_width` set to the
-    /// longest service name across the config, every service's message text starts in
-    /// the same column regardless of name length.
-    ///
-    /// Width is measured in bytes; service names are expected to be ASCII-ish
-    /// identifiers. A `name` longer than `name_field_width` simply gets no padding
-    /// (the label is never truncated).
+    /// Render an aligned prefix: `"[" + name + "]"` padded so every service's text starts in
+    /// the same column when `name_field_width` is the longest name, then one space. Width is
+    /// in bytes; a longer name is never truncated.
     pub fn aligned(name: &str, name_field_width: usize) -> Self {
         let pad = name_field_width.saturating_sub(name.len());
         let mut rendered = String::with_capacity(name.len() + pad + 3);
@@ -50,37 +30,28 @@ impl LinePrefix {
         Self { rendered }
     }
 
-    /// Render an un-padded prefix `"[name] "` — `aligned(name, name.len())`. Used by
-    /// single-service callers and unit tests where there is no cross-service column
-    /// to align to.
+    /// Render an un-padded prefix `"[name] "`, for a caller with no column to align to.
     pub fn plain(name: &str) -> Self {
         Self::aligned(name, name.len())
     }
 
-    /// A **truly empty** prefix — no `[service]` label, no separating space (ADR-0042).
-    /// The interactive TUI log view is already per-service and its header shows the
-    /// name, so its wiring drops the service segment; the `[source]` / narration tags
-    /// survive because they are appended *after* this empty prefix.
+    /// An empty prefix, no label and no space (ADR-0042): the TUI's per-service log view
+    /// already shows the name; the source and narration tags still follow it.
     pub fn empty() -> Self {
         Self {
             rendered: String::new(),
         }
     }
 
-    /// The rendered prefix bytes, prepended to each line by [`drain_capturing`] (the
-    /// streamed child output) and [`emit_line`] (the runner's own narration).
+    /// The rendered prefix bytes.
     pub fn as_bytes(&self) -> &[u8] {
         self.rendered.as_bytes()
     }
 }
 
-/// Render a streamed child line's **source tag** onto its service `prefix`: the
-/// `[<source>]` / `[<source>:err]` label that says *which* child produced the
-/// line and on which stream (the service-log overhaul).
-///
-/// This is the **one** place the source-tag form is rendered, shared by both
-/// runners (`run_cmd` and the worker). Pure: bytes in, bytes out, no sink and no
-/// process.
+/// Render a streamed child line's source tag onto its service `prefix`:
+/// `service_prefix ++ "[" ++ source ++ (":err" iff Stderr) ++ "] "`, in the column the
+/// narration tags use. The one place the form is rendered, shared by both runners.
 pub fn source_prefix(service_prefix: &[u8], source: &str, stream: LogStream) -> Vec<u8> {
     let suffix: &[u8] = match stream {
         LogStream::Stdout => b"] ",
@@ -94,22 +65,15 @@ pub fn source_prefix(service_prefix: &[u8], source: &str, stream: LogStream) -> 
     rendered
 }
 
-/// Emit a single already-built narration `line` through `sink` on `stream`, framed with
-/// `prefix` **byte-identically** to a child output line (ADR-0027). `line` carries its
-/// own trailing `\n`; the framing reuses [`assemble`], so a narration line and a child
-/// line are indistinguishable in how they wear the `[name]` prefix. Best-effort, like
-/// every other sink write — it never faults.
+/// Emit one already-built narration `line` through `sink`, framed with `prefix` exactly
+/// as a child output line is. Best-effort.
 pub fn emit_line(sink: &dyn LogSink, prefix: &[u8], stream: LogStream, line: &[u8]) {
     sink.write_line(stream, &assemble(prefix, line));
 }
 
-/// Assemble one output line: `prefix ++ chunk` in a single freshly-sized buffer (byte
-/// for byte, no synthesised newline). The **one** place a line is built, shared by
-/// [`drain_capturing`] and [`emit_line`] so the destinations can never drift in how they
-/// frame a line. A stamped transcript under the sink (`run.log`, the
-/// headless console) ends an unterminated record itself
-/// ([`StampingSink`](afkd_engine::log::StampingSink)), so the framing here, like the
-/// capture, stays the child's own bytes.
+/// Assemble one output line, `prefix ++ chunk`, byte for byte with no synthesised
+/// newline: the one place a line is built, so no destination frames one differently. A
+/// stamped transcript under the sink ends an unterminated record itself.
 fn assemble(prefix: &[u8], chunk: &[u8]) -> Vec<u8> {
     let mut line = Vec::with_capacity(prefix.len() + chunk.len());
     line.extend_from_slice(prefix);
@@ -117,25 +81,14 @@ fn assemble(prefix: &[u8], chunk: &[u8]) -> Vec<u8> {
     line
 }
 
-/// Drain `reader` line by line to EOF: when `sink` is `Some((sink, prefix))`, stream
-/// each line through it on `stream`, framed with `prefix` and tagged with the emitting
-/// trace `node` (ADR-0027, ADR-0068); when `capture`, also keep the child's bytes,
-/// unprefixed. The one framing loop every child pipe drains through — a `run_cmd`, a
-/// v2 `sh(...)` call (which hands its capture back as the result's `stdout`/`stderr`),
-/// and the workers (which hand theirs to `classify()`).
+/// Drain `reader` line by line to EOF: stream each line through `sink`, when given,
+/// framed with its prefix and tagged with `node`, and with `capture` also keep the
+/// child's bytes, unprefixed. The one loop every child pipe drains through.
 ///
-/// Operates on **bytes**: a line is everything up to and including the next `\n`
-/// (`read_until`), so non-UTF-8 output passes through losslessly, and a final chunk
-/// without a trailing newline is still framed verbatim — no newline is synthesised (a
-/// stamped sink ends the record, see [`assemble`]). Lines reach the sink as the child
-/// emits them, not once it exits. A `node` of `None` is the node-blind default
-/// (`write_line`).
-///
-/// Returns the **number of lines** read — free here, since the loop sees every line, so
-/// a caller can surface a node's output size with no second read; a final line with no
-/// trailing newline still counts — and the captured bytes (empty unless `capture`).
-/// Best-effort: EOF or a read error ends the drain and keeps what was already read. The
-/// sink itself never faults (its contract), so only a read error stops the loop.
+/// A line is everything through the next `\n`, so non-UTF-8 passes losslessly, and a
+/// final chunk without one is framed verbatim. Lines reach the sink as the child emits
+/// them. Returns the line count and the captured bytes; a read error ends the drain
+/// keeping what was read.
 pub fn drain_capturing(
     mut reader: impl BufRead,
     sink: Option<(&dyn LogSink, &[u8])>,

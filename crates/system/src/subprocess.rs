@@ -1,13 +1,7 @@
-//! The child process-group adapter [`ChildProcessGroups`] behind
-//! [`ProcessGroups`] (ADR-0005 decision 7).
-//!
-//! One [`ChildProcessGroups`] is shared (`Arc`) by every effectful adapter that
-//! spawns a child. Each child is put in its **own** process group (`setpgid`, via
-//! [`std::os::unix::process::CommandExt::process_group`]) and registered as
-//! `(run token, pgid)`; it is deregistered when reaped. It is the
-//! single mechanism behind both the per-agent deadline cut-short
-//! ([`ProcessGroups::kill_group`]) and the forced-shutdown kill-everything
-//! ([`ProcessGroups::kill_all`]), so no child is left orphaned.
+//! The child process-group adapter [`ChildProcessGroups`] behind [`ProcessGroups`]: every
+//! spawning adapter shares one, each child goes in its own process group registered as
+//! `(run token, pgid)`, and that record is the single mechanism behind both the deadline
+//! cut-short and the forced-shutdown kill, so no child outlives the daemon.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -26,96 +20,61 @@ use nix::errno::Errno;
 use nix::sys::signal::{killpg, Signal};
 pub use nix::unistd::Pid;
 
-/// Bound + backoff for the `ETXTBSY` exec retry at the spawn chokepoint. `execve`
-/// returns `ETXTBSY` ("text file busy") whenever *some* process holds a writable
-/// fd to the target executable, and a concurrent `fork()` transiently inherits any
-/// write fd we (or another thread) hold to a just-written binary until the forked
-/// child reaches its own `exec` — the classic write-then-exec TOCTOU. A brief
-/// bounded retry absorbs that window; the ~500 ms ceiling matches what cargo,
-/// rustup, and uv use for this same kernel race.
+/// Bound on the `ETXTBSY` exec retry at the spawn chokepoint. `execve` fails with it
+/// while any process holds a write fd to the binary, and a concurrent `fork()` briefly
+/// inherits one to a just-written binary until the child execs. About 500 ms of retry
+/// absorbs the window, as cargo, rustup and uv do for the same kernel race.
 const SPAWN_ETXTBSY_RETRIES: u32 = 50;
 const SPAWN_ETXTBSY_BACKOFF: Duration = Duration::from_millis(10);
 
-/// How a [`SpawnSpec`]'s child wires its standard streams. The chokepoint is the
-/// **one place a `Command` is born** (ADR-0008 §7, mechanism (b)): callers hand
-/// it the program+args+cwd+env+this intent, and it builds + configures the
-/// `Command`, so a confinement launcher prefix can never strand a caller's
-/// stdio. Each variant names its real call sites' stdio so the chokepoint
-/// reproduces it precisely.
+/// How a [`SpawnSpec`]'s child wires its standard streams. The chokepoint builds the
+/// `Command` from this intent, so a confinement launcher prefix can never strand a
+/// caller's stdio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnStdio {
-    /// Default (inherited) stdio: the child shares the parent's stdin/stdout/
-    /// stderr — the detached `run_cmd` path (ADR-0040), whose background child
-    /// nobody drains, so its output flows straight to the console.
+    /// Inherited stdio: a detached `sh` child nobody drains.
     Inherit,
-    /// Null stdin, piped stdout **and** stderr: the caller drains both pipes off
-    /// the returned [`Child`] — the worker launch (capturing the JSON envelope +
-    /// diagnostic stderr), the worktree `git` path (capturing git's stderr), and
-    /// the readiness probe (capturing the probed program's version output).
-    /// Stdin is `/dev/null` so an unattended child never blocks reading input.
+    /// Null stdin, piped stdout and stderr, drained by the caller after exit: the worker
+    /// launch, the worktree `git` path and the readiness probe. Null stdin, so an unattended
+    /// child never blocks on input.
     PipedCapture,
-    /// Piped stdout **and** stderr with stdin left **inherited** — the `run_cmd`
-    /// shell path's streaming-prefix wiring (see
-    /// [`crate::command::ShellCommandRunner`]). The caller streams each pipe
-    /// line-by-line through [`crate::prefix::drain_capturing`] into the run's
-    /// [`LogSink`](afkd_engine::log::LogSink), stamping a `[service]` label on
-    /// every line. Unlike [`SpawnStdio::PipedCapture`] the stream is consumed
-    /// incrementally (not
-    /// buffered to exit) and stdin is untouched, so the only change versus
-    /// [`SpawnStdio::Inherit`] is how stdout/stderr are presented.
+    /// Piped stdout and stderr streamed line by line into the run's
+    /// [`LogSink`](afkd_engine::log::LogSink), stdin inherited: the shell command path.
     PipedStreaming,
-    /// All three streams piped: like [`SpawnStdio::PipedCapture`] but with stdin a
-    /// **pipe the caller writes** rather than `/dev/null` — the worker launch when
-    /// the run carries an inbox, where the provider feeds its CLI further messages
-    /// mid-run and the child's exit is driven by that pipe closing rather than by
-    /// its own completion. A caller that takes this variant MUST close the stdin
-    /// handle: the child waits on EOF, so a dropped-but-unclosed pipe would hang it
-    /// past the run.
+    /// All three piped, stdin a pipe the caller writes: the worker launch when the run
+    /// carries an inbox. The caller must close stdin, since the child waits on EOF and would
+    /// otherwise hang past the run.
     PipedDuplex,
 }
 
-/// A spawn request handed to the chokepoint: everything needed to **build** the
-/// `Command` there (mechanism (b), ADR-0008 §7), so confinement can prepend a
-/// launcher to the program+args without a caller's stdio/env/cwd ever being lost
-/// in reconstruction. The chokepoint applies a [`LaunchPlan`] by exec'ing the
-/// plan's launcher with `program ++ args` as its trailing arguments.
+/// A spawn request handed to the chokepoint: everything needed to build the `Command`
+/// there, so confinement can prepend a launcher without losing a caller's stdio, env or
+/// cwd.
 pub struct SpawnSpec {
-    /// The program to exec (before any confinement launcher is prepended).
+    /// The program to exec, before any launcher is prepended.
     program: OsString,
     /// The program's arguments.
     args: Vec<OsString>,
-    /// The child's working directory, or `None` to inherit the parent's. Also the
-    /// primary **structural** dir a confining backend binds read-write (ADR-0008
-    /// §4): the worktree a step runs in is writable by construction, not by being
-    /// named in the policy.
+    /// The child's working directory, or `None` to inherit; also the primary structural dir
+    /// a confining backend binds read-write.
     cwd: Option<PathBuf>,
-    /// Extra **structural** directories granted to the spawn beyond `cwd` (e.g.
-    /// the run's scratch dir), carried so the chokepoint can hand them to the
-    /// confiner as [`SpawnDirs`] and a backend binds them read-write automatically
-    /// (ADR-0008 §4). Empty by default — the no-policy path never reads them.
+    /// Extra structural directories a confining backend binds read-write beyond `cwd`.
     granted_dirs: Vec<PathBuf>,
-    /// **Read-only carve-outs** inside the read-write structural grant (ADR-0015
-    /// §6): subpaths of a `granted_dir` to force read-only — a read-only island in a
-    /// read-write region (e.g. a worktree backing store's escape-vector carve-outs).
-    /// Carried to the chokepoint as part of [`SpawnDirs`]; empty by default.
+    /// Subpaths of a granted dir forced read-only.
     read_only_carveouts: Vec<PathBuf>,
-    /// Environment variables to add to the child's environment (each `(key,
-    /// value)` is set on top of the inherited environment).
+    /// Environment variables set on top of the inherited environment.
     env: BTreeMap<String, String>,
-    /// The **run context** (`scratch_dir`/`name` → value) the sandbox composer late-binds
-    /// a deferred `@{run:KEY}` policy path against (ADR-0011 §4.3). Distinct from `env`:
-    /// it is built from the run's `RunContext` (`run_context_map`), not the child
-    /// environment, so a user's `env { AFKD_SCRATCH_DIR "…" }` cannot move the sandbox
-    /// boundary. Empty by default — the no-policy path never reads it.
+    /// The run context a deferred `@{run:KEY}` policy path late-binds against, built from
+    /// the `RunContext` rather than the child env, so an `env` binding cannot move the
+    /// sandbox boundary.
     context: BTreeMap<String, String>,
     /// How the child wires its standard streams.
     stdio: SpawnStdio,
 }
 
 impl SpawnSpec {
-    /// A spec to run `program` with `args`, inheriting the parent's environment
-    /// and (by default) its stdio and working directory. Builders below refine
-    /// cwd/env/stdio per call site.
+    /// A spec to run `program`, inheriting the parent's environment, stdio and working
+    /// directory until refined.
     pub fn new(program: impl Into<OsString>) -> Self {
         Self {
             program: program.into(),
@@ -151,19 +110,13 @@ impl SpawnSpec {
         self
     }
 
-    /// Add the **structural** granted directories (ADR-0008 §4) a confining
-    /// backend binds read-write alongside the working dir — the engine-tracked
-    /// `granted_dirs` (e.g. the scratch dir). Purely structural context for the
-    /// confiner; the no-policy spawn path is unaffected.
+    /// Add the structural granted directories a confining backend binds read-write.
     pub fn granted_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.granted_dirs = dirs;
         self
     }
 
-    /// Add the **read-only carve-outs** (ADR-0015 §6) inside the read-write
-    /// structural grant — subpaths of a granted dir a confining backend forces
-    /// read-only even though their parent is read-write. Carried as structural
-    /// context for the confiner; the no-policy spawn path is unaffected.
+    /// Add the read-only carve-outs inside the read-write grant.
     pub fn read_only_carveouts(mut self, carveouts: Vec<PathBuf>) -> Self {
         self.read_only_carveouts = carveouts;
         self
@@ -187,28 +140,16 @@ impl SpawnSpec {
         self
     }
 
-    /// Set the **run context** (`scratch_dir`/`name` → value) the sandbox composer
-    /// late-binds a deferred `@{run:KEY}` policy path against (ADR-0011 §4.3). Handed the
-    /// run's `run_context_map`, so a named scratch dir resolves to this run's path
-    /// independently of any `env` override. Empty by default — no deferral.
+    /// Set the run context a deferred `@{run:KEY}` policy path late-binds against.
     pub fn sandbox_context(mut self, context: BTreeMap<String, String>) -> Self {
         self.context = context;
         self
     }
 
-    /// The spec's **structural** spawn dirs (ADR-0008 §4): the working dir and the
-    /// granted dirs a confining backend binds read-write regardless of the policy.
-    /// Built from `cwd`/`granted_dirs` so the chokepoint can hand them to the
-    /// [`Confiner`] alongside the (declared) policy — the policy declares only what
-    /// isn't derivable from these structural facts.
-    ///
-    /// Each path is made absolute against this process's current directory. A service
-    /// that sets no `work_dir` runs in afkd's own working directory, carried as `.`, and
-    /// a worktree copy under it as `./.afkd/…`; a confining backend binds each path
-    /// inside a fresh root, where a relative one names that root and not the directory
-    /// the spawn runs in (`bwrap --bind . .` mounts the host cwd over the sandbox's `/`).
-    /// Fails when the current directory cannot be read, so the spawn fails closed
-    /// (ADR-0011 §5) rather than binding a relative path.
+    /// The spec's structural spawn dirs for the confiner, each made absolute against this
+    /// process's current directory: a backend binds them inside a fresh root, where a
+    /// relative `.` would name that root rather than the spawn's directory. Fails when the
+    /// current directory cannot be read, so the spawn fails closed.
     fn spawn_dirs(&self) -> std::io::Result<SpawnDirs> {
         let absolute = |dirs: &[PathBuf]| -> std::io::Result<Vec<PathBuf>> {
             dirs.iter().map(std::path::absolute).collect()
@@ -216,27 +157,15 @@ impl SpawnSpec {
         let working_dir = self.cwd.as_ref().map(std::path::absolute).transpose()?;
         Ok(SpawnDirs::new(working_dir, absolute(&self.granted_dirs)?)
             .with_carveouts(absolute(&self.read_only_carveouts)?)
-            // The run context so the composer late-binds a deferred `@{run:KEY}` sandbox
-            // path (e.g. `read_write "@{run:scratch_dir}"`) to this run's actual value at
-            // spawn (ADR-0011 §4.3), not to a frozen load-time literal. Built from the
-            // `RunContext`, not the child `env`, so an override cannot move the boundary.
             .with_context(self.context.clone()))
     }
 
-    /// Build the real `Command` for this spec, applying `plan`'s launcher prefix:
-    /// the spawned program becomes `plan.launcher ++ [program] ++ args` and the
-    /// plan's env additions are folded into the child's environment. An identity
-    /// plan (an empty launcher) prepends nothing, so the default /
-    /// no-policy path builds exactly the `Command` the call site described — no
-    /// behavior change.
-    ///
-    /// This is the **one place a `Command` is born** (ADR-0008 §7): stdio, cwd,
-    /// and env are applied here from the spec, so a launcher prefix can never
-    /// strand them.
+    /// Build the `Command` for this spec with `plan`'s launcher prefix and env additions;
+    /// an identity plan builds exactly the `Command` the call site described. Stdio, cwd and
+    /// env are applied here, after the launcher, so it can never strand them.
     fn build(&self, plan: &LaunchPlan) -> Command {
-        // An empty launcher (the identity plan) prepends nothing; a non-empty one
-        // execs its first element, folding its remaining args + the original
-        // program+args after it (e.g. `<launcher> … -- program args…`).
+        // A non-empty launcher execs its first element with the rest, then the original
+        // program and args, after it.
         let mut command = match plan.launcher.split_first() {
             None => {
                 let mut c = Command::new(&self.program);
@@ -257,7 +186,7 @@ impl SpawnSpec {
         for (key, value) in &self.env {
             command.env(key, value);
         }
-        // The launcher's own env configuration (kept minimal in v1, often empty).
+        // The launcher's own environment.
         for (key, value) in &plan.env {
             command.env(key, value);
         }
@@ -270,9 +199,7 @@ impl SpawnSpec {
                     .stderr(Stdio::piped());
             }
             SpawnStdio::PipedStreaming => {
-                // stdin left inherited (untouched): the only change from
-                // `Inherit` is rewiring stdout/stderr so the caller can stream +
-                // prefix each line.
+                // Stdin left inherited; only stdout and stderr are rewired for streaming.
                 command.stdout(Stdio::piped()).stderr(Stdio::piped());
             }
             SpawnStdio::PipedDuplex => {
@@ -286,10 +213,8 @@ impl SpawnSpec {
     }
 }
 
-/// The escalation sequence sent to a group whose deadline fired: interrupt,
-/// interrupt again, terminate, then forcibly kill — pausing the per-gap
-/// [`GRACES`] grace after each (but the last), and stopping as soon as the group
-/// is gone.
+/// The escalation sent to a group whose deadline fired: interrupt, interrupt, terminate,
+/// kill, with a [`GRACES`] pause between each, stopping once the group is gone.
 const ESCALATION: [Signal; 4] = [
     Signal::SIGINT,
     Signal::SIGINT,
@@ -297,24 +222,19 @@ const ESCALATION: [Signal; 4] = [
     Signal::SIGKILL,
 ];
 
-/// The per-gap grace waited after each escalation signal before the next — one
-/// shorter than [`ESCALATION`] because nothing escalates past the final SIGKILL
-/// (a 4-signal ladder has 3 inter-signal gaps). A **generous 5 s after the first
-/// (polite) SIGINT** lets a well-behaved process flush/save and leave cleanly,
-/// then a **brisk 1 s** after the second SIGINT and after SIGTERM. Worst case is
-/// `5 + 1 + 1 = 7 s` from deadline to a dead tree (ADR-0037).
+/// The pause after each escalation signal: 5 s after the polite first SIGINT so a
+/// well-behaved process can save and leave, then 1 s each, so 7 s at worst.
 const GRACES: [Duration; 3] = [
     Duration::from_secs(5),
     Duration::from_secs(1),
     Duration::from_secs(1),
 ];
 
-/// The ladder a timed-out v2 `sh(...)` call's group gets (lang-v2 §14.1): SIGTERM,
-/// then SIGKILL once the grace has passed, stopping as soon as the group is gone.
+/// The ladder a timed-out `sh(...)` call's group gets: SIGTERM, then SIGKILL after the
+/// grace, stopping once the group is gone.
 const TERMINATE: [Signal; 2] = [Signal::SIGTERM, Signal::SIGKILL];
 
-/// How often the grace period polls for the group having gone, so escalation
-/// stops promptly rather than always idling out the full second.
+/// How often a grace polls for the group having gone, so escalation stops promptly.
 const POLL: Duration = Duration::from_millis(50);
 
 /// One tracked process group: the run that spawned it and its group id.
@@ -323,42 +243,28 @@ struct Group {
     pgid: Pid,
 }
 
-/// The child process-group adapter: a shared record of every live child group,
-/// plus the platform-selected confinement backend applied at the spawn chokepoint
-/// (ADR-0011 §6/§7).
+/// The child process-group adapter: every live child group, plus the confinement
+/// backend applied at the spawn chokepoint.
 #[derive(Default)]
 pub struct ChildProcessGroups {
     groups: Mutex<Vec<Group>>,
-    /// The groups launched **detached** (ADR-0040), each under the service whose body
-    /// launched it — what [`ProcessGroups::keeps_detached_alive`] answers from. A
-    /// detached child is never reaped by afkd, so an entry stays until a probe finds its
-    /// group gone and prunes it.
+    /// The groups launched detached, by service, for
+    /// [`ProcessGroups::keeps_detached_alive`]. afkd never reaps a detached child, so an
+    /// entry stays until a probe finds its group gone.
     detached: Mutex<Vec<(String, Pid)>>,
-    /// The platform-selected confinement backend consulted at the chokepoint
-    /// ([`ChildProcessGroups::spawn_in_group`]). Per spawn the chokepoint
-    /// **composes** the run's [`SandboxStack`] into a `ResolvedPolicy`
-    /// (`afkd_sandbox::compose`) and, when the result is `Some`, hands it to this
-    /// confiner for a [`LaunchPlan`]. `None` means **no backend installed**: an
-    /// unsandboxed spawn (empty stack / `compose → None`) still runs unchanged, but
-    /// a spawn whose stack composes to a real policy **fails closed** (ADR-0011 §5)
-    /// rather than run unconfined. The wiring (`afkd-app`) installs a backend on
-    /// platforms that have one.
+    /// The confinement backend, or `None`. Without one an unsandboxed spawn runs unchanged,
+    /// but a spawn whose stack composes to a real policy fails closed rather than run
+    /// unconfined.
     confiner: Option<Box<dyn Confiner>>,
 }
 
 impl ChildProcessGroups {
-    /// A fresh adapter with **no** confiner installed, shared as an `Arc` by every
-    /// adapter and the supervisor. An unsandboxed spawn (empty stack) runs
-    /// unchanged; a spawn whose stack composes to a real policy fails closed
-    /// (ADR-0011 §5) until the wiring installs a backend.
+    /// A fresh adapter with no confiner installed.
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
-    /// An adapter whose chokepoint applies `confiner` to every spawn whose stack
-    /// composes to a real policy (ADR-0011 §6/§7). The platform-selected backend is
-    /// installed here by the wiring layer (`afkd-app`); the default
-    /// [`ChildProcessGroups::new`] installs none.
+    /// An adapter whose chokepoint applies `confiner` to every spawn with a real policy.
     pub fn with_confiner(confiner: Box<dyn Confiner>) -> Arc<Self> {
         Arc::new(Self {
             confiner: Some(confiner),
@@ -366,19 +272,14 @@ impl ChildProcessGroups {
         })
     }
 
-    /// Whether a confinement backend is installed at this chokepoint (ADR-0028).
-    /// **Presence only** — it exposes no vendor type, so the chokepoint stays
-    /// vendor-blind. The cold-reload build path reconciles a reloaded run's confinement
-    /// *need* against this presence: a reload that newly requires confinement the
-    /// running chokepoint lacks is refused at reload time, because the confiner is baked
-    /// in at construction ([`new`](Self::new)/[`with_confiner`](Self::with_confiner)) and
-    /// cannot be hot-swapped onto a live supervisor (ADR-0011 §6/§7).
+    /// Whether a confinement backend is installed. The backend is baked in at construction,
+    /// so a reload that newly needs confinement this chokepoint lacks is refused.
     pub fn has_confiner(&self) -> bool {
         self.confiner.is_some()
     }
 
-    /// Record that `service` launched the group `pgid` detached (ADR-0040): a process it
-    /// keeps alive outside afkd, such as a bot, which a graceful quit stops last.
+    /// Record that `service` launched the group `pgid` detached, a process it keeps alive
+    /// outside afkd, which a graceful quit stops last.
     pub fn mark_detached(&self, service: &str, pgid: Pid) {
         lock(&self.detached).push((service.to_string(), pgid));
     }
@@ -388,99 +289,33 @@ impl ChildProcessGroups {
         lock(&self.groups).retain(|g| g.pgid != pgid);
     }
 
-    /// How many child groups are tracked right now — a read-only census.
-    ///
-    /// The one observable that makes "this adapter leaks no group" assertable from
-    /// outside this crate: a per-invocation child (a plugin action's call) must leave
-    /// the record exactly as it found it, on the clean path and every failing one, or the
-    /// daemon accumulates a row per run for its whole life. Exposes no pgid and no
-    /// token, so it is a count and not a handle.
+    /// How many child groups are tracked, so a test can assert a per-call child leaves the
+    /// record as it found it on every path; a count, not a handle.
     pub fn tracked_groups(&self) -> usize {
         lock(&self.groups).len()
     }
 
-    /// **The single process-spawn chokepoint** (ADR-0011 §7): build the child
-    /// `Command` from `spec`, confine it under the composed `sandbox` stack, put it
-    /// in its own process group, spawn it, register the child under `token`, and
-    /// hand the live child back for the caller to drive (wait, capture output, or
-    /// race a deadline against).
+    /// The single process-spawn chokepoint: build the child `Command` from `spec`, confine it
+    /// under the composed `sandbox` stack, put it in its own process group, spawn it, and
+    /// register it under `token`. Every tracked child is born here, so no spawn site can skip
+    /// group tracking or confinement, and a launcher prefix can never strand a caller's
+    /// stdio. Callers own reaping and the matching [`ChildProcessGroups::deregister`].
     ///
-    /// # The one place a child (and its `Command`) is born
+    /// The spawn and the record happen under one hold of the lock
+    /// [`ProcessGroups::kill_all`] takes, so a forced shutdown cannot fall between them and
+    /// miss a child. The lock is dropped only across an `ETXTBSY` backoff, when no child
+    /// exists.
     ///
-    /// Every tracked child in afkd is born here and nowhere else: the `run_cmd`
-    /// shell path calls this method **directly** (then drives its own wait +
-    /// per-line streaming/prefixing drain + [`ChildProcessGroups::deregister`] — see
-    /// [`crate::command::ShellCommandRunner`]), the worktree `git` path goes through
-    /// [`ChildProcessGroups::output_tracked`] (capturing git's stderr), and a worker
-    /// provider's own launch funnels through this one call too — each by handing it a
-    /// [`SpawnSpec`]. The `Command` itself
-    /// is **constructed here** from the spec (mechanism (b)): the
-    /// build-`Command` + confine + `process_group(0)` + spawn + record sequence
-    /// has exactly one home, so "child in its own group, recorded as
-    /// `(token, pgid)`" is impossible to violate by accident, a new spawn site
-    /// cannot quietly appear that skips group tracking, and — crucially — a
-    /// confinement launcher prefix can never strand a caller's stdio because the
-    /// caller never owns the `Command`; the spec carries the stdio intent
-    /// ([`SpawnStdio`]) and the chokepoint applies it after the launcher.
-    ///
-    /// Callers own reaping (and therefore the matching [`ChildProcessGroups::deregister`]
-    /// once the child is gone); the spec carries the program/args/cwd/env/stdio,
-    /// so this primitive owns the `Command`, the group placement, and the
-    /// bookkeeping — nothing about how the child is driven.
-    ///
-    /// # Spawn→register atomicity
-    ///
-    /// The spawn and the record happen under **one** hold of the same lock
-    /// [`ProcessGroups::kill_all`]/[`ProcessGroups::kill_group`] take, so a
-    /// forced shutdown can never interleave *between* spawning a child and
-    /// recording it and thereby miss it: a concurrent `kill_all` either runs
-    /// fully before the child is spawned, or blocks until it is recorded and
-    /// then kills it. This closes the spawn→register window cleanly rather than
-    /// leaving an orphan-on-forced-quit hole.
-    ///
-    /// The lock is dropped only across an `ETXTBSY` backoff (see
-    /// [`SPAWN_ETXTBSY_RETRIES`]), and only when **no** child is in flight — the
-    /// failed `execve` produced nothing to kill — so the successful spawn and its
-    /// record still happen under one hold and the guarantee is intact.
-    ///
-    /// # The confinement application point (ADR-0011 §6/§7)
-    ///
-    /// Because this is the sole chokepoint, it is the one place confinement is
-    /// applied. The chokepoint **composes** the run's [`SandboxStack`] with the
-    /// spec's structural [`SpawnDirs`] (`afkd_sandbox::compose`) into the
-    /// effective `ResolvedPolicy`, then routes (the §7 pattern):
-    ///
-    /// - `compose → None` (an **empty stack** ⇒ unsandboxed) → an identity plan;
-    ///   the `Command` is **exactly** what the spec described — byte-for-byte the
-    ///   current unconfined behavior, no regression.
-    /// - `compose → Some(rp)` with a backend installed → the backend's
-    ///   [`Confiner::confine`] turns `rp` into a [`LaunchPlan`], prefixed to the
-    ///   program+args before `process_group(0)` + spawn — so **every** confined
-    ///   process flows through one place and none can bypass it.
-    /// - `compose → Some(rp)` with **no backend** installed → the spawn **fails
-    ///   closed** (ADR-0011 §5): a sandboxed service on a platform with no backend
-    ///   never runs unconfined.
-    /// - A `PolicyError` from `compose` (a malformed policy that slipped past
-    ///   load-time validation) likewise **fails the spawn closed**.
-    ///
-    /// The structural dirs come from the spec, not the policy — `compose` folds the
-    /// working dir + granted dirs into the composed grant as read-write (ADR-0011
-    /// §4.3). The unsandboxed (empty-stack) path never builds them.
-    ///
-    /// The confine→group→spawn order keeps a confined child placed in its own
-    /// tracked group exactly as an unconfined one is, preserving the deadline-race
-    /// / kill-tree / spawn→register guarantees above.
+    /// An empty stack composes to `None` and spawns exactly as described; a real policy goes
+    /// through the backend's [`Confiner::confine`]; with no backend, or a malformed policy,
+    /// the spawn fails closed.
     pub fn spawn_in_group(
         &self,
         token: &str,
         spec: &SpawnSpec,
         sandbox: &SandboxStack,
     ) -> std::io::Result<(Child, Pid)> {
-        // Compose the opaque stack with the spec's structural dirs into the
-        // effective policy, then route per ADR-0011 §7. An empty stack composes to
-        // `None`: the plan is identity and the Command is exactly what the spec
-        // described — the unconfined path, byte-for-byte unchanged. It binds nothing,
-        // so it never reads the current directory the structural dirs resolve against.
+        // An empty stack binds nothing, so it never reads the current directory.
         let dirs = if sandbox.0.is_empty() {
             SpawnDirs::default()
         } else {
@@ -490,12 +325,10 @@ impl ChildProcessGroups {
             match compose(sandbox, &dirs).map_err(|err| std::io::Error::other(err.to_string()))? {
                 None => LaunchPlan::identity(),
                 Some(resolved) => match &self.confiner {
-                    // A backend is installed: translate the composed policy to a plan.
                     Some(confiner) => confiner
                         .confine(&resolved)
                         .map_err(|err| std::io::Error::other(err.to_string()))?,
-                    // No backend on this platform, but the policy needs confinement:
-                    // FAIL CLOSED (ADR-0011 §5) — never a silent unconfined fallback.
+                    // No backend, but the policy needs confinement: fail closed.
                     None => {
                         return Err(std::io::Error::other(
                             "sandbox confinement required but no backend is installed \
@@ -506,13 +339,9 @@ impl ChildProcessGroups {
             };
         let mut command = spec.build(&plan);
         command.process_group(0);
-        // Spawn under the groups lock so the child is registered atomically with its
-        // birth (see `# Spawn→register atomicity`). `execve` can transiently return
-        // `ETXTBSY` when a concurrent fork holds a writable fd to the target binary
-        // (the write-then-exec TOCTOU — see `SPAWN_ETXTBSY_RETRIES`); retry the exec
-        // a bounded number of times, dropping the lock across each backoff so a
-        // concurrent `kill_all` is never stalled by the wait. A failed exec produces
-        // no child, so nothing escapes tracking while the lock is briefly released.
+        // Spawn under the groups lock so the child is registered at its birth; on
+        // `ETXTBSY` retry, dropping the lock across each backoff so `kill_all` never
+        // stalls, which is safe because a failed exec produced no child.
         let mut attempts = 0;
         loop {
             let mut groups = lock(&self.groups);
@@ -538,16 +367,9 @@ impl ChildProcessGroups {
         }
     }
 
-    /// Build `spec`'s child in its own process group, register it under `token`, wait
-    /// for it capturing its output (reaping it), then deregister it — the worktree
-    /// adapter needs git's stderr to build a diagnostic on failure. The child is reaped
-    /// here, so a concurrent [`ChildProcessGroups::kill_all`] /
-    /// [`ProcessGroups::kill_group`] can see the group disappear.
-    /// The `spec`'s [`SpawnStdio`] selects the capture wiring; this owns the
-    /// `Command`, the process group, and registration. `sandbox` is the
-    /// confinement [`SandboxStack`] applied at the chokepoint (the worktree
-    /// adapter's own git spawns pass an **empty** stack — they are afkd's
-    /// infrastructure, not the confined agent workload).
+    /// Spawn `spec`'s child tracked, wait for it capturing its output, then deregister it:
+    /// the worktree adapter needs git's stderr. Its own git spawns pass an empty `sandbox`,
+    /// since they are afkd's infrastructure, not the confined workload.
     pub fn output_tracked(
         &self,
         token: &str,
@@ -560,19 +382,10 @@ impl ChildProcessGroups {
         output
     }
 
-    /// SIGKILL **one** group, by pgid — the caller-scoped sibling of the
-    /// token-scoped [`ProcessGroups::kill_group_now`]. Best-effort: a group already
-    /// gone errors and is ignored.
-    ///
-    /// Inherent rather than a `ProcessGroups` method, and precise rather than
-    /// token-scoped, because of what a run token actually covers: an `in_parallel`
-    /// fans its branches under the **one** `ctx.run_token`, so a step that tore its
-    /// own child down by token would SIGKILL whatever a sibling branch was running.
-    /// The caller that wants this is a per-invocation child of a single call (a
-    /// plugin action's call) that has already given its answer, or forfeited it, and
-    /// so has no side effect left to flush — the one condition that selects an
-    /// immediate kill over [`ProcessGroups::kill_group`]'s escalation ladder, which
-    /// would otherwise hold the step for seconds on a child that ignores SIGINT.
+    /// SIGKILL one group by pgid; a group already gone is ignored. Not token-scoped, because
+    /// `parallel` branches share a run token and a token kill would hit a sibling's child.
+    /// For a per-call child that has already answered and has nothing left to flush, so the
+    /// escalation ladder would only hold the step.
     pub fn kill_pgid_now(&self, pgid: Pid) {
         let _ = killpg(pgid, Signal::SIGKILL);
     }
@@ -589,30 +402,25 @@ impl ChildProcessGroups {
 }
 
 impl ProcessGroups for ChildProcessGroups {
-    /// Stop every group registered under `token` with the escalating signal
-    /// sequence — the per-agent deadline cut-short path the engine drives
-    /// (ADR-0006 OQ1: the engine owns the deadline race and calls this on
-    /// expiry; the worker provider only registers its group so this can reach it).
+    /// Stop every group under `token` with the escalating signal sequence: the per-agent
+    /// deadline path.
     fn kill_group(&self, token: &str) {
         for pgid in self.covered(token) {
             run_escalation(&RealOps(pgid), &ESCALATION, &GRACES);
         }
     }
 
-    /// SIGKILL every group registered under `token` immediately — the
-    /// operator-confirmed force-stop path (ADR-0026). Structurally [`Self::kill_all`]
-    /// filtered by `token`: no escalation grace, so a killed agent gets no window
-    /// to finish a side effect. Best-effort — a group already gone errors and is
-    /// ignored.
+    /// SIGKILL every group under `token` at once, with no grace in which a killed agent
+    /// could finish a side effect: the `Force` path.
     fn kill_group_now(&self, token: &str) {
         for pgid in self.covered(token) {
             let _ = killpg(pgid, Signal::SIGKILL);
         }
     }
 
-    /// SIGTERM, then SIGKILL after `grace`, every group under `token` — a cancelled
-    /// `parallel` branch's. The ladders run one thread per group, so a group that
-    /// ignores SIGTERM does not hold the others' signals back by its grace.
+    /// SIGTERM, then SIGKILL after `grace`, every group under `token`: a cancelled
+    /// `parallel` branch's. One thread per group, so a group ignoring SIGTERM does not delay
+    /// the others.
     fn terminate_group(&self, token: &str, grace: Duration) {
         let targets = self.covered(token);
         std::thread::scope(|scope| {
@@ -624,9 +432,7 @@ impl ProcessGroups for ChildProcessGroups {
 
     fn kill_all(&self) {
         for group in lock(&self.groups).iter() {
-            // Forced shutdown: a single SIGKILL to every tracked group so no
-            // child outlives the parent. Best-effort — a group already gone
-            // simply errors and is ignored.
+            // Forced shutdown: one SIGKILL to every group; a group already gone is ignored.
             let _ = killpg(group.pgid, Signal::SIGKILL);
         }
     }
@@ -641,10 +447,8 @@ impl ProcessGroups for ChildProcessGroups {
     }
 }
 
-/// The three operations the escalation driver needs, behind a seam so the
-/// per-gap grace policy and early-exit loop are testable without real signals,
-/// processes, or sleeps (ADR-0037). Production is [`RealOps`]; tests supply a fake
-/// that records the signals sent and the graces requested.
+/// The three operations the escalation driver needs, behind a seam so its grace policy
+/// is testable without real signals or sleeps.
 trait EscalationOps {
     /// Whether the group still has any process (the signal-0 probe in production).
     fn present(&self) -> bool;
@@ -654,10 +458,8 @@ trait EscalationOps {
     fn wait_until_gone(&self, grace: Duration) -> bool;
 }
 
-/// Escalate one group up the ladder `signals`: each signal in turn, the matching
-/// per-gap grace of `graces` after each (but the last), stopping the instant the group
-/// is gone. A pure driver over [`EscalationOps`] so the policy is testable;
-/// [`ProcessGroups::kill_group`] and [`terminate`] run it against the real operations.
+/// Escalate one group up the ladder `signals`, the matching grace of `graces` after each
+/// but the last, stopping the instant the group is gone.
 fn run_escalation(ops: &impl EscalationOps, signals: &[Signal], graces: &[Duration]) {
     for (i, signal) in signals.iter().enumerate() {
         if !ops.present() {
@@ -670,8 +472,7 @@ fn run_escalation(ops: &impl EscalationOps, signals: &[Signal], graces: &[Durati
                     return;
                 }
             }
-            // After the final SIGKILL: nothing escalates past it, so there is no
-            // gap to wait out (the 3-gaps framing that bounds the worst case).
+            // Nothing escalates past the final SIGKILL, so there is no gap to wait out.
             None => return,
         }
     }
@@ -683,8 +484,7 @@ pub(crate) fn terminate(pgid: Pid, grace: Duration) {
     run_escalation(&RealOps(pgid), &TERMINATE, &[grace]);
 }
 
-/// The production [`EscalationOps`]: real `killpg` signals and a polled wait over
-/// one group id.
+/// The production [`EscalationOps`]: real `killpg` signals and a polled wait.
 struct RealOps(Pid);
 
 impl EscalationOps for RealOps {
@@ -696,9 +496,7 @@ impl EscalationOps for RealOps {
         let _ = killpg(self.0, signal);
     }
 
-    /// Poll up to `grace` for the group to disappear; `true` if it did. The
-    /// [`POLL`] early-exit loop is preserved verbatim, so escalation stops promptly
-    /// rather than idling out the full grace.
+    /// Poll up to `grace` for the group to disappear; `true` if it did.
     fn wait_until_gone(&self, grace: Duration) -> bool {
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
@@ -711,10 +509,8 @@ impl EscalationOps for RealOps {
     }
 }
 
-/// Whether any process still exists in `pgid`'s group (signal 0 probe).
-///
-/// `ESRCH` means the group is gone; any other error (e.g. `EPERM`) means it
-/// still exists but we may not signal it, so it counts as present.
+/// Whether any process still exists in `pgid`'s group: `ESRCH` means gone, and any other
+/// error, such as `EPERM`, means present.
 fn group_present(pgid: Pid) -> bool {
     !matches!(killpg(pgid, None::<Signal>), Err(Errno::ESRCH))
 }

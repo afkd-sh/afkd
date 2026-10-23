@@ -1,16 +1,12 @@
-//! Dependency-free RFC-3339 / ISO-8601 decoding: the timestamp reader the plugin
-//! trigger decodes a comment's `at` with.
+//! Dependency-free RFC 3339 decoding, for a comment's `at`.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Parse an RFC-3339 / ISO-8601 timestamp into a [`SystemTime`], dependency-free.
-///
-/// Handles the forms an upstream emits: `2026-06-27T12:34:56Z`, a numeric offset
-/// `…+02:00`/`…-05:00`, and fractional seconds `…12:34:56.789Z`. Returns `None`
-/// for anything it cannot read, so a malformed timestamp degrades to a default
-/// rather than panicking. Only times at or after the Unix epoch are represented.
+/// Parse an RFC 3339 timestamp: `Z`, a numeric offset, or fractional seconds. `None` for
+/// anything unreadable, so a malformed timestamp degrades rather than panics; only times
+/// from the Unix epoch on are represented.
 pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
-    // Split date and time on the `T` (tolerate a space separator too).
+    // A space separator is tolerated too.
     let (date, rest) = s.split_once('T').or_else(|| s.split_once(' '))?;
     let mut d = date.splitn(3, '-');
     let year: i64 = d.next()?.parse().ok()?;
@@ -20,14 +16,13 @@ pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
         return None;
     }
 
-    // The time runs up to the timezone designator (`Z`, `+`, or `-`). A bare time
-    // with no designator is read as UTC.
+    // A bare time with no designator is UTC.
     let (time, offset_secs) = split_offset(rest)?;
     let mut t = time.splitn(3, ':');
     let hour: i64 = t.next()?.parse().ok()?;
     let minute: i64 = t.next()?.parse().ok()?;
     let sec_field = t.next().unwrap_or("0");
-    // Drop any fractional part — second granularity is all the watermark needs.
+    // Second granularity is all the watch needs.
     let second: i64 = sec_field.split('.').next()?.parse().ok()?;
     if hour > 23 || minute > 59 || second > 60 {
         return None;
@@ -41,9 +36,8 @@ pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
     Some(UNIX_EPOCH + Duration::from_secs(total as u64))
 }
 
-/// Split a time string from its trailing timezone designator, returning the bare
-/// `HH:MM:SS[.fff]` and the offset in seconds (positive east of UTC). A `Z` or an
-/// absent designator is zero offset.
+/// Split a time from its trailing timezone designator, returning the bare time and the
+/// offset in seconds east of UTC.
 fn split_offset(time_and_tz: &str) -> Option<(&str, i64)> {
     if let Some(stripped) = time_and_tz
         .strip_suffix('Z')
@@ -51,8 +45,7 @@ fn split_offset(time_and_tz: &str) -> Option<(&str, i64)> {
     {
         return Some((stripped, 0));
     }
-    // Scan from the seconds onward for a `+`/`-` introducing the offset (the
-    // date's hyphens are already consumed, so any `-` here is the tz sign).
+    // The date's hyphens are already consumed, so any `-` here is the tz sign.
     for (i, c) in time_and_tz.char_indices() {
         if (c == '+' || c == '-') && i > 0 {
             let (time, tz) = time_and_tz.split_at(i);
@@ -67,8 +60,7 @@ fn split_offset(time_and_tz: &str) -> Option<(&str, i64)> {
     Some((time_and_tz, 0))
 }
 
-/// Days since 1970-01-01 for a civil `(year, month, day)` (Howard Hinnant's
-/// `days_from_civil`, exact for the proleptic Gregorian calendar).
+/// Days since 1970-01-01 for a civil date (Howard Hinnant's `days_from_civil`).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;

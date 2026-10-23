@@ -1,16 +1,6 @@
-//! A duration *value* that may be a fixed duration or a `<dur>..<dur>` range
-//! sampled per read (ADR — jittered intervals).
-//!
-//! A plain `3m` is a [`DurationSpec::Fixed`]; `2m..3m` is a
-//! [`DurationSpec::Range`] whose [`DurationSpec::sample`] draws a fresh
-//! `Duration` in `[lo, hi]` each time it is read, so repeating timers stop
-//! running in lockstep. Both ends use the plain duration grammar
-//! ([`parse_duration`]).
-//!
-//! This module is **pure**: parsing is total, `sample` is a deterministic
-//! `u64 → Duration` map, and bounds checking is a predicate — the randomness
-//! source lives in the consuming crate (`afkd-engine`), never here, so
-//! `validate` stays deterministic.
+//! A duration value that may be fixed or a `<dur>..<dur>` range sampled per read, so
+//! repeating timers stop running in lockstep. Pure: the randomness lives in the engine,
+//! so `validate` stays deterministic.
 
 use std::time::Duration;
 
@@ -59,10 +49,8 @@ impl DurationSpec {
         }
     }
 
-    /// Whether the bounds are valid: a [`Self::Fixed`] always is; a [`Self::Range`]
-    /// requires `lo < hi` (an equal or inverted range is a config error). Ordering
-    /// is checked here, not in [`parse_duration_spec`], so a bad range still parses
-    /// as a `Range` and the reader can name the key/line.
+    /// Whether the bounds are valid: a range needs `lo < hi`. Checked here rather than at
+    /// parse, so a bad range still parses and the reader can name its key and line.
     pub(crate) fn bounds_ok(&self) -> bool {
         match self {
             Self::Fixed(_) => true,
@@ -80,13 +68,8 @@ pub(crate) fn parse_duration(s: &str) -> Option<Duration> {
         .map(Duration::from_millis)
 }
 
-/// Parse a duration value: a glued `<dur>..<dur>` range, else a plain `<dur>`.
-///
-/// Both ends of a range are parsed by [`parse_duration`]; either side unparseable
-/// (including a stray third `.` as in `2m...3m`) yields `None`, exactly as a plain
-/// duration typo does. Parsing is **lenient on ordering** — `3m..2m` parses to a
-/// `Range` and is rejected later by [`DurationSpec::bounds_ok`], so the reader can
-/// attach the key/line to the diagnostic.
+/// Parse a duration value: a glued `<dur>..<dur>` range, else a plain `<dur>`. Lenient on
+/// ordering, which [`DurationSpec::bounds_ok`] judges.
 pub(crate) fn parse_duration_spec(s: &str) -> Option<DurationSpec> {
     match s.split_once("..") {
         Some((lo, hi)) => Some(DurationSpec::Range {

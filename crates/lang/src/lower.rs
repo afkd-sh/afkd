@@ -1,39 +1,9 @@
-//!
-//! The declarative half maps onto today's types key for key, spelled the way v1's
-//! grammar spells the same config, so the providers read a lowered settings tree exactly
-//! as they read a parsed one: a list of one item is a scalar and of more a list, a
-//! duration is its largest whole unit (`30m`), and a jitter range is `lo..hi`. Code
-//! (proc bodies and the service slots) is carried whole as [`ir::Code`], which
-//! the engine's v2 evaluator runs. [`lower_top`] lowers the client's `top.afkd` (§17.2) the
-//! same way, onto the client's [`TopSetting`] and [`Keymap`].
-//!
-//! Decisions the spec leaves to the lowering:
-//! - **Identities are names.** A definition is named by its v2 identity (`afkd.develop`,
-//!   or bare in `package main`), and its namespace, a service's dashboard group, is its
-//!   package, or empty for `main`.
-//! - **Only what was written** goes into a trigger's, agent's or sandbox's settings
-//!   tree, in source order, as v1 keeps it; its provider owns the defaults. A typed
-//!   field of the model takes the §12.1 or §9.1 default when absent.
-//! - **An empty slot is no code**: a service slot or trigger hook with no statements
-//!   lowers to `None`, so it mints no run and the service's `sandbox` wraps nothing. A
-//!   proc keeps its code, because a call needs it.
-//! - **A trigger hook slot** (`on_claim`, `on_done`, …) is a [`TriggerHook`] on the
-//!   service, not a trigger setting. A slot afkd runs at no moment (a manifest may declare
-//!   any name) is an error here rather than a body that silently never runs.
-//! - **A plugin kind is spelled `<install>.<kind>`** (`@acme/kanban.card`): the key the
-//!   app registers it under, unambiguous across plugins sharing a leaf and never a v1
-//!   kind's spelling.
-//! - **A value the late binder would misread** is an error: text holding `@{run:`
-//!   literally.
-//! - **Every sandbox binds the run's scratch dir** read-write (§10.1): its policy gets the
-//!   `@{run:scratch_dir}` bind the runtime late-binds, after what was written, so a
-//!   service's sandbox and a `with sandbox(…)` alike reach `$AFKD_SCRATCH_DIR`.
-//! - **`session`** lowers to the key a worker keeps its conversation under (§9.4): none
-//!   for `none`, the claimed item's thread (`@{run:thread}`) for `per_claim`, and the
-//!   one key `shared` for `shared`, which the worker scopes by service and agent.
-//! - **Claude's spellings** are the one vendor table: `allow`/`deny` become
-//!   `allowed_tools`/`disallowed_tools`, and a `permission_mode` word its camelCase
-//!   (§20.2). It is scoped to worker kind `claude`, the only place config names it.
+//! Lowering a checked v2 program onto the runtime model (lang-v2 §20.2): [`lower`] turns
+//! the [`ir::Program`] a clean [`build`](crate::build()) returns into the [`Config`] the
+//! engine runs, and [`lower_top`] lowers the client's `top.afkd`. Declarative settings
+//! map onto the providers' settings trees key for key, in v1's spelling, so a provider
+//! reads a lowered tree as it reads a parsed one; code is carried whole as [`ir::Code`].
+//! Only what was written goes into a settings tree; its provider owns the defaults.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -121,13 +91,8 @@ const AGENT_TYPED: [&str; 2] = ["timeout", "skills"];
 /// An agent's deadline when it names none (§9.1).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-/// A service's `instances` operand as written (ADR-0047): a whole number, or the word
-/// `auto`.
-///
-/// The two spellings share one naming scheme ([`crate::model::instance_name`]) and
-/// differ only in *when* the copies exist: a `Fixed(n)` expands into n whole services at
-/// load, while `Auto` yields copy 0 alone and leaves the growing and retiring to the
-/// app's pool controller.
+/// A service's `instances` operand as written: a fixed count expands at load, while
+/// `auto` yields copy 0 alone and leaves the rest to the app's pool controller.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RawInstances {
     /// `instances N`: exactly N copies, materialized at load. The checker holds the count
@@ -137,10 +102,7 @@ enum RawInstances {
     Auto,
 }
 
-/// The two env vars baked onto each expanded instance copy's `env` baseline
-/// (ADR-0047 decision #5), following the `AFKD_*` naming convention. `AFKD_INSTANCE`
-/// is the 0-based index matching the visible `.<i>` name suffix; `AFKD_INSTANCE_COUNT`
-/// is the total count.
+/// The count each fixed-count copy carries beside its `AFKD_INSTANCE` index.
 const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 
 /// Lowers `program`, which `crate::build` built, onto the runtime model. `Err`
@@ -201,33 +163,14 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
     }
 }
 
-/// Materialize each lowered service into its `instances` copies (ADR-0047) — the
-/// final transformation on the clean-config path, after all validation ran over the
-/// single authored block.
+/// Materialize each lowered service into its `instances` copies, after all validation ran
+/// over the single authored block.
 ///
-/// `Fixed(1)` (or absent, the default) pushes the service unchanged, under its bare
-/// name; `Fixed(N >= 2)` pushes N byte-identical copies named by [`instance_name`] —
-/// `base.0, base.1 … base.(N-1)` (lang-v2 §12.5) — so an expanded name stays an ordinary
-/// identifier and a legal git ref and path segment once [`crate::name_segment`] folds
-/// it. Going from 1 to 2 renames the service (`base` becomes `base.0`), which reconcile
-/// treats as a drop and an add. Each copy carries two extra `env` bindings baked onto its
-/// baseline: `AFKD_INSTANCE = i` (matching the suffix) and `AFKD_INSTANCE_COUNT = N`
-/// (decision #5).
-///
-/// `Auto` pushes **copy 0 alone**, named `base.0` from the start (§12.5: "names are `.N`
-/// from the start") — the pool's further copies are minted at run time, through the same
-/// [`instance_name`] rule — with `AFKD_INSTANCE = 0` and, deliberately, **no**
-/// `AFKD_INSTANCE_COUNT`: the `hash % COUNT == INSTANCE` sharding that var exists for
-/// cannot be sound over a pool whose size changes, since a shard assigned to a copy that
-/// is not alive would never be worked. It is the one expansion that stamps
-/// [`Service::pool`], the single thing runtime learns about `instances`.
-///
-/// Every other field — `line`, `root`, `trigger`, `autostart`, `persist_runs`,
-/// `stop_on_error`, `sandbox`, `init`, `on_trigger`, `cleanup`, `group` — is cloned
-/// verbatim; the shared authored `line` keeps all copies going stale/reload together
-/// under reconcile (`[[effectivedef-includes-source-line]]`). Sizings come from
-/// `instances` (keyed by the authored name), defaulting to `Fixed(1)` for any service
-/// not present.
+/// `Fixed(1)` keeps the bare name; `Fixed(N)` pushes N copies named by
+/// [`instance_name`], each with `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT` on its
+/// baseline. `Auto` pushes copy 0 alone, stamped with [`Service::pool`], and no count: a
+/// `hash % COUNT` shard cannot be sound over a pool whose size changes. Every copy keeps
+/// the authored `line`, so all copies go stale on reload together.
 fn expand_instances(
     services: Vec<Service>,
     instances: &HashMap<String, RawInstances>,
@@ -238,16 +181,14 @@ fn expand_instances(
             .get(&svc.name)
             .copied()
             .unwrap_or(RawInstances::Fixed(1));
-        // The instance var every copy carries, copy 0 included; `AFKD_INSTANCE_COUNT` is
-        // fixed-only, so it is pushed per branch rather than here.
+        // `AFKD_INSTANCE_COUNT` is fixed-only, so it is pushed per branch.
         let instance_var = |index: usize| EnvBinding {
             name: ENV_INSTANCE.to_string(),
             value: index.to_string(),
             line: svc.line,
         };
         match sizing {
-            // `instances 1` / absent ⇒ byte-for-byte today's service (decision #3):
-            // no suffix, no injected vars.
+            // No suffix and no injected vars.
             RawInstances::Fixed(count) if count <= 1 => out.push(svc),
             RawInstances::Fixed(count) => {
                 for i in 0..count {
@@ -274,8 +215,8 @@ fn expand_instances(
     out
 }
 
-/// An installed companion's or provider's config file, its settings kept typed: they go
-/// to the plugin as JSON, not through a v1 settings tree.
+/// An installed plugin's config file, its settings kept typed: they go to the plugin as
+/// JSON, not through a settings tree.
 fn lower_plugin_config(config: &ir::PluginConfig) -> PluginConfig {
     PluginConfig {
         install: config.install.clone(),
@@ -406,8 +347,6 @@ impl Lowering {
             message: message.into(),
         });
     }
-
-    // --- Values -------------------------------------------------------------------------
 
     /// `value` as one v1 atom: text as it is, an int in decimal, a float as its `#{…}`
     /// text, a bool as `true`/`false`, a duration in its largest whole unit.
@@ -585,8 +524,6 @@ impl Lowering {
             }
         }
     }
-
-    // --- Definitions --------------------------------------------------------------------
 
     fn queue(&mut self, queue: &ir::Queue, order: usize) -> Queue {
         let origin = &queue.origin;
@@ -842,9 +779,8 @@ impl Lowering {
         (self.errors.len() == errors).then_some((lowered, sizing))
     }
 
-    /// A service's `env` map as its bindings. The map is keyed in byte order, not source
-    /// order, and nothing depends on it: each binding is its own variable, a key is
-    /// written once, and `StripSpans` sorts the bindings anyway.
+    /// A service's `env` map as its bindings; its byte order is immaterial, since
+    /// `StripSpans` sorts the bindings anyway.
     fn env(&mut self, at: At<'_>, value: &ir::SettingValue) -> Vec<EnvBinding> {
         let ir::SettingValue::Value(Value::Map(entries)) = value else {
             self.error(at, "env: expected a map");
@@ -882,9 +818,8 @@ impl Lowering {
                             line: setting.line,
                         });
                 }
-                // The checker lets a `nil` password through only when it is written as the
-                // value, so this is `password nil`: the endpoint is open (§17.1). v1 then
-                // keeps no `password` entry, so nothing downstream can mistake the sentinel.
+                // A `nil` password is `password nil`: the endpoint is open, and no `password`
+                // entry is kept, so nothing downstream can mistake the sentinel.
                 ("password", ir::SettingValue::Value(Value::Nil)) => {
                     password_none = true;
                 }

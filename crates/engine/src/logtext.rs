@@ -1,58 +1,31 @@
-//! Log-text hygiene: the **one** transform every surface that renders a captured log
-//! line runs over it, so a line's bytes can never be a write primitive on the reader's
-//! terminal.
-//!
-//! A log line is not always afkd's own text. A forge trigger narrates a work item's
-//! title (`[kanban] claimed card "<title>"`), a service's child streams whatever it
-//! prints, and both are attacker-influenced input on a public board or in a dependency's
-//! output. Rendering that verbatim hands the producer the terminal: ANSI escapes repaint
-//! the screen, `OSC` sets the window title (and, on terminals honouring `OSC 52`, the
-//! system clipboard), and a Unicode bidi override makes a title read as text it is not.
-//!
-//! This module lives in `engine` — below every consumer — because the transform has to be
-//! reachable from **both** ends of the [`LogSink`](crate::log::LogSink) seam: the default
-//! [`StdioSink`](crate::log::StdioSink) applies it on its way to the real console, and the
-//! front-end's capturing sinks (the tui crate's `ChannelLogSink`, the app crate's on-attach
-//! backfill and its served-backfill reader) apply it on their way to a ring. One function,
-//! so the console and the TUI cannot drift — asserted in `app::parity`.
+//! Log-text hygiene: the one transform every surface that renders a captured log line
+//! runs over it. A line may carry attacker-influenced text, a tracker title or a child's
+//! output, and rendered verbatim it would hand the producer the reader's terminal:
+//! escapes repaint the screen, `OSC 52` writes the clipboard, a bidi override makes a
+//! title read as something it is not. It lives here so both ends of the
+//! [`LogSink`](crate::log::LogSink) seam share it and cannot drift.
 
-/// Turn one already-trailing-trimmed logical line into printable, single-logical-line
-/// text so every surviving char is a renderable cell. A pure `&str → String` transform
-/// (one allocation), total over its input, so it preserves ADR-0027's best-effort,
-/// no-panic semantics:
+/// Turn one trailing-trimmed logical line into printable single-line text. Total and
+/// infallible:
 ///
-/// - **ANSI CSI/SGR**: an `ESC` (`\x1b`) followed by `[` opens a CSI; the whole sequence
-///   is dropped up to and including its final byte in `@`..=`~` (0x40–0x7E), covering SGR
-///   `…m` and every other CSI form. An unterminated CSI is dropped to end of line.
-/// - **Other escapes / lone `ESC`**: any other `\x1b` drops just the `ESC` byte (no
-///   OSC/DCS state machine); its payload, if any, is then handled per-char below. So
-///   `ESC ] 0 ; t BEL` leaves the inert printable residue `]0;t` — no escape reaches the
-///   terminal, which is the property that matters.
-/// - **Tab** (`\t`) becomes a single space.
-/// - **All other C0 controls** (0x00–0x1F) **and DEL** (0x7F) are dropped — this is where
-///   an *embedded* `\r` is neutralized in place, so `foo\rbar` renders as `foobar`.
-/// - **Unicode format characters** (`General_Category=Cf`, see [`is_format_char`]) are
-///   dropped: bidi overrides/embeddings (`U+202E` and its family), the zero-width
-///   characters and joiner, the BOM, and the tag block. These are invisible by
-///   construction, so a title carrying them can display as text that reads differently
-///   from what it is — the reason an operator cannot trust what a claim narration says.
-/// - Every other char — all printable Unicode, including multi-byte — passes unchanged.
+/// - an `ESC [` CSI is dropped up to its final byte in `@`..=`~`, or to end of line;
+/// - any other `ESC` drops just itself, leaving an inert printable residue such as
+///   `]0;t`;
+/// - a tab becomes a space;
+/// - every other C0 control and DEL is dropped, which neutralizes an embedded `\r`;
+/// - Unicode format characters ([`is_format_char`]) are dropped, the invisible ones that
+///   make a title display as text that reads differently from what it is;
+/// - everything else passes unchanged.
 ///
-/// **Public** because the live capture is not the only producer of ring text: the on-attach
-/// backfill reads a run's persisted `run.log` — raw child bytes, escapes and all — straight off
-/// disk, and must produce the *same* text the capture sink would have produced for the same
-/// source line. Sharing this one transform is what makes the paths byte-identical (asserted by
-/// the `app::parity` log-text assertions) and is what lets the tui ring's backfill↔live seam key
-/// its overlap on content at all.
+/// Public because the on-attach backfill reads raw `run.log` bytes and must produce the
+/// same text the live capture would, which lets the ring key its overlap on content.
 pub fn sanitize_log_line(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '\x1b' => {
-                // A CSI (`ESC [`) runs to its final byte in 0x40–0x7E; consume the
-                // whole sequence, including an unterminated one (to end of line). Any
-                // other escape drops just the `ESC`, leaving its payload to fall through.
+                // Any escape other than a CSI drops just the `ESC`.
                 if chars.peek() == Some(&'[') {
                     chars.next();
                     for p in chars.by_ref() {
@@ -63,7 +36,6 @@ pub fn sanitize_log_line(s: &str) -> String {
                 }
             }
             '\t' => out.push(' '),
-            // other C0 controls + DEL + the invisible `Cf` block: drop
             c if (c as u32) < 0x20 || c == '\x7f' || is_format_char(c) => {}
             c => out.push(c),
         }
@@ -71,17 +43,10 @@ pub fn sanitize_log_line(s: &str) -> String {
     out
 }
 
-/// Whether `c` is a Unicode **format character** (`General_Category=Cf`), per UCD 16.0.
-///
-/// A range table rather than a dependency: `engine` is the vendor-blind core and carries
-/// two dependencies on purpose, `char::is_control` covers `Cc` only, and `unicode-width`
-/// cannot separate `Cf` (0-width, must be dropped) from `Mn` (0-width, must be kept — a
-/// combining accent and `U+FE0F` VS16 are both `Mn`). ~20 documented ranges is the cheaper
-/// trade; the table is pinned by a per-range test.
-///
-/// Unassigned codepoints *inside* a range are matched too. Deliberate: an unassigned
-/// codepoint renders as nothing useful, and the ranges are the blocks Unicode assigns `Cf`
-/// from, so a later assignment lands already covered.
+/// Whether `c` is a Unicode format character (`General_Category=Cf`, UCD 16.0). A range
+/// table rather than a dependency: `char::is_control` covers only `Cc`, and
+/// `unicode-width` cannot tell `Cf`, which must go, from `Mn`, which must stay. Unassigned
+/// codepoints inside a range match too, so a later assignment lands already covered.
 pub(crate) fn is_format_char(c: char) -> bool {
     matches!(
         c as u32,
@@ -108,20 +73,10 @@ pub(crate) fn is_format_char(c: char) -> bool {
     )
 }
 
-/// The byte-level console adapter over [`sanitize_log_line`]: render one sink write's
-/// bytes as printable cells, keeping the line framing exactly as it arrived.
-///
-/// Splits on every `\n`, decodes each physical line lossily (non-UTF-8 child bytes become
-/// `U+FFFD`), sanitizes the body, and re-pushes the terminator — so a multi-line write
-/// stays multi-line, an unterminated tail stays unterminated, and an empty input yields an
-/// empty output. It builds **one** buffer, so [`StdioSink`](crate::log::StdioSink) still
-/// issues exactly one `write_all` per `write_line` and a line stays atomic against the
-/// other service threads sharing the handle.
-///
-/// This composes to exactly what the tui's `ChannelLogSink` produces for the same source
-/// line: that path trims a trailing `\n` then a trailing `\r` before sanitizing, this one
-/// strips the `\n` and lets the sanitizer drop the `\r` as a C0. Same input, same text —
-/// the byte-identity `app::parity` asserts across the two surfaces.
+/// The byte-level console adapter over [`sanitize_log_line`]: each physical line decoded
+/// lossily and sanitized, its terminator kept, so the framing is unchanged. One buffer, so
+/// [`StdioSink`](crate::log::StdioSink) still issues one `write_all` per line. It yields
+/// exactly the text the tui's capture sink produces for the same line.
 pub fn sanitize_console_bytes(line: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(line.len());
     for chunk in line.split_inclusive(|&b| b == b'\n') {

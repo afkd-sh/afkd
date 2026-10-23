@@ -1,18 +1,7 @@
-//! The real [`Worker`]: launch the `claude` CLI for an agent step, spawning it
-//! (without a shell) in its own tracked process group, streaming its `stream-json`
-//! events live into the service log, and classifying the terminal result envelope
-//! extracted from that stream (ADR-0005 decision 3, ADR-0035).
-//!
-//! The per-agent settings were validated and mapped at construction time
-//! ([`crate::settings`] / [`crate::args`]); this module owns only the thin
-//! effectful glue: spawn, drain both pipes, reap, classify. It does not own the
-//! deadline — the engine guarantees the timeout (ADR-0006 OQ1), racing every
-//! `Worker::run` and killing this worker's process group on expiry. The worker
-//! still registers its group — and, per ADR-0008 §7, it does so through the
-//! **same single spawn chokepoint** the shell-command path uses
-//! ([`ChildProcessGroups::spawn_in_group`]) so that kill reaches it and a future
-//! confinement composition (ADR-0011 §7) wraps this launch too. A *live* `claude`
-//! run is checked by hand, never CI.
+//! The real [`Worker`]: launch the `claude` CLI for an agent step through the one spawn
+//! chokepoint, stream its `stream-json` events live into the service log, and classify
+//! the terminal result envelope. The engine owns the deadline and kills this worker's
+//! tracked group on expiry. A live `claude` run is checked by hand, never in CI.
 
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -27,23 +16,19 @@ use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 use crate::args::{build_args, PromptDelivery};
 use crate::settings::ClaudeAgentConfig;
 
-/// The real worker: launches the `claude` CLI for each agent step, mapping each
-/// task to the per-agent configuration validated when the worker was built.
+/// The real worker: launches the `claude` CLI for each agent step with its validated
+/// per-agent configuration.
 pub struct ClaudeWorker {
     program: String,
     process_groups: Arc<ChildProcessGroups>,
-    /// Validated per-agent configuration, keyed by agent name. An agent absent
-    /// here (only in narrow tests; production registers every agent) runs with
-    /// the default configuration (no flags).
+    /// Validated per-agent configuration by agent name; an agent absent here runs with no
+    /// flags.
     configs: BTreeMap<String, ClaudeAgentConfig>,
 }
 
 impl ClaudeWorker {
-    /// A worker that runs `program` with the given per-agent configs, sharing
-    /// `process_groups`.
-    ///
-    /// Production runs `claude` ([`crate::build_worker`]); a test points the worker at
-    /// a stub binary without invoking the real CLI.
+    /// A worker that runs `program` with the given per-agent configs, so a test can point it
+    /// at a stub binary.
     pub fn with_program(
         program: impl Into<String>,
         process_groups: Arc<ChildProcessGroups>,
@@ -57,16 +42,9 @@ impl ClaudeWorker {
     }
 }
 
-/// Classify the terminal `claude` result envelope into a [`RunOutcome`], keyed
-/// defensively off `is_error` + `subtype`. Under `stream-json` the envelope is one
-/// line of the JSONL stdout; [`crate::stream::result_envelope`] locates it and feeds
-/// it here, so this keeps its single-envelope contract (ADR-0035).
-///
-/// A real success envelope looks like
-/// `{"type":"result","subtype":"success","is_error":false,"result":...,
-/// "num_turns":...,"terminal_reason":"completed"}`. The exact turn-limit subtype
-/// string is pinned by a live run; until then it is matched by a lower-cased
-/// containment test over `max_turns`/`max-turns`/`maxturns`.
+/// Classify the terminal `claude` result envelope into a [`RunOutcome`], keyed off
+/// `is_error` and `subtype`. The exact turn-limit subtype is matched loosely, over
+/// `max_turns`, `max-turns` and `maxturns`, until acceptance pins it.
 pub fn classify(stdout: &str) -> RunOutcome {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
@@ -79,13 +57,8 @@ pub fn classify(stdout: &str) -> RunOutcome {
     let subtype = value.get("subtype").and_then(serde_json::Value::as_str);
     match (is_error, subtype) {
         (Some(false), Some("success")) => {
-            // Parse the metadata the `[OK]` narration line and the dashboard's
-            // usage counter show, each only when its envelope field is actually
-            // present (the envelope-verification rule): `num_turns` is confirmed
-            // present in the known envelope, while `total_cost_usd` and the token
-            // `usage` block are read only when they appear. No duration field is
-            // read — duration is measured at the narration site. The `result` string
-            // is the agent's final message, a v2 `claude.Reply`'s text.
+            // Each field only when the envelope carries it: absence is unknown, never zero.
+            // Duration is measured at the narration site, not read here.
             let turns = value
                 .get("num_turns")
                 .and_then(serde_json::Value::as_u64)
@@ -109,18 +82,14 @@ pub fn classify(stdout: &str) -> RunOutcome {
             }
         }
         (Some(true), Some(sub)) if is_turn_limit(sub) => RunOutcome::Unfinished,
-        // Any other error subtype, permission denials, or a missing/garbled
-        // envelope: the run produced no usable reply.
+        // Any other error subtype, or a missing or garbled envelope: no usable reply.
         _ => RunOutcome::NoReply,
     }
 }
 
-/// Downgrade a [`RunOutcome::Finished`] to [`RunOutcome::Abandoned`] when `pending`
-/// background tasks were still open at the final result
-/// ([`crate::stream::pending_background_tasks`]): the envelope says success, but claude
-/// killed that work with the run. Every other outcome passes through untouched — a
-/// turn-limit or no-reply run is already a fault, and its own reason is the more useful
-/// one.
+/// Downgrade a success to [`RunOutcome::Abandoned`] when `pending` background tasks were
+/// still open at the final result, which claude killed with the run. Any other outcome is
+/// already a fault with a more useful reason.
 fn abandon_if_pending(outcome: RunOutcome, pending: usize) -> RunOutcome {
     match outcome {
         RunOutcome::Finished { .. } if pending > 0 => RunOutcome::Abandoned {
@@ -130,9 +99,8 @@ fn abandon_if_pending(outcome: RunOutcome, pending: usize) -> RunOutcome {
     }
 }
 
-/// Emit a bounded snippet of a worker's stderr when its run did not finish, so
-/// an acceptance failure has a diagnostic trail without dumping a chatty child's
-/// full (potentially multi-megabyte) stderr.
+/// Emit a bounded snippet of a worker's stderr when its run did not finish, a trail
+/// without dumping megabytes.
 fn log_stderr(agent: &str, stderr: &str) {
     const MAX: usize = 4096;
     let trimmed = stderr.trim();
@@ -154,12 +122,9 @@ fn log_stderr(agent: &str, stderr: &str) {
     }
 }
 
-/// Sum a success envelope's token `usage` block into one total, or `None` when no
-/// `usage` object is present (the envelope-verification rule — absence is reported
-/// as "unknown", never a fabricated `0`). The total folds the four token counts the
-/// CLI reports — `input_tokens` + `output_tokens` + `cache_creation_input_tokens` +
-/// `cache_read_input_tokens` — each best-effort (a missing/garbled subfield counts as
-/// `0`), so a future field the CLI adds never breaks the sum, it just is not counted.
+/// Sum a success envelope's `usage` block into one total, or `None` when it is absent,
+/// never a fabricated `0`. Each of the four counts is best-effort, so a field the CLI adds
+/// later never breaks the sum.
 fn total_tokens(usage: Option<&serde_json::Value>) -> Option<u64> {
     let usage = usage?;
     let field = |name: &str| {
@@ -182,31 +147,19 @@ fn is_turn_limit(subtype: &str) -> bool {
     s.contains("max_turns") || s.contains("max-turns") || s.contains("maxturns")
 }
 
-/// Drain a `stream-json` stdout `reader` to EOF, returning the raw child bytes, and
-/// — when `capture` is `Some` — decode each event line and stream the rendered,
-/// source-tagged result through the sink **as it arrives** (the live-streaming path;
-/// ADR-0035). When `trace` is `Some`, additionally pair each `tool_use` with its
-/// `tool_result` through a [`StreamState`](crate::stream::StreamState) and emit the
-/// resulting trace nodes onto the handle (ADR-0068), stamped from the handle's clock.
-///
-/// The returned `Vec<u8>` accumulates the untouched child bytes exactly as
-/// [`afkd_system::drain_capturing`] does, so `classify` / the diagnostic see the raw stream — the
-/// pure/effectful boundary (the bytes are never the decoder's rendered text). The
-/// rendered lines are streamed identically whether they come from the stateless
-/// [`crate::stream::decode_event`] (no trace) or the stateful `StreamState::feed`
-/// (trace): each is split on `\r\n`/`\r`/`\n` and each physical line is emitted through
-/// [`emit_rendered`] framed with `prefix`, so a multi-line decoded body wears the tag on
-/// every line. With **both** `capture` and `trace` `None` (headless) nothing is streamed
-/// or correlated — a byte-identical plain drain to EOF.
+/// Drain a `stream-json` stdout `reader` to EOF, returning the raw child bytes, which
+/// `classify` reads untouched. With `capture`, each event is decoded and its rendered,
+/// source-tagged lines stream through the sink as they arrive; with `trace`, a
+/// [`StreamState`](crate::stream::StreamState) pairs each `tool_use` with its
+/// `tool_result` as trace nodes. With neither, it is a plain drain.
 fn drain_decoding(
     mut reader: impl BufRead,
     capture: Option<(&dyn LogSink, &[u8])>,
     trace: Option<(&afkd_engine::trace::TraceHandle, Option<u64>)>,
     beat: Option<&crate::pump::TurnBeat>,
 ) -> Vec<u8> {
-    // When tracing, one `StreamState` correlates the whole stream, drawing ids from the
-    // handle's shared allocator (so tool node ids never collide with the interpreter's)
-    // and stamping opens/closes from its clock.
+    // Ids come from the handle's shared allocator, so tool nodes never collide with the
+    // interpreter's.
     let mut state = trace.map(|(handle, parent)| {
         let correlator = crate::stream::StreamState::new(parent, handle.id_source());
         (handle, handle.clock(), correlator)
@@ -217,20 +170,16 @@ fn drain_decoding(
         chunk.clear();
         match reader.read_until(b'\n', &mut chunk) {
             Ok(0) | Err(_) => {
-                // EOF: the child is exiting, so a pump still waiting for a turn
-                // boundary will never get one. Release it (`crate::pump`).
+                // EOF: a pump still waiting for a turn boundary will never get one; release it.
                 if let Some(beat) = beat {
                     beat.closed();
                 }
                 return acc;
             }
             Ok(_) => {
-                // Route the line through the stateful correlator when tracing (it must
-                // run to emit events, capture or not), else the stateless decoder — but
-                // only when a capture sink wants the rendered lines. With neither, the
-                // fully-headless path skips decoding entirely and just accumulates bytes.
-                // Decoded once for the whole arm: the correlator, the stateless
-                // decoder and the result scan below all read the same text.
+                // The correlator must run whenever tracing; the stateless decoder only when a
+                // sink wants rendered lines. Decoded once for the correlator, the decoder and the
+                // result scan alike.
                 let line = String::from_utf8_lossy(&chunk);
                 match &mut state {
                     Some((handle, clock, state)) => {
@@ -249,11 +198,9 @@ fn drain_decoding(
                         }
                     }
                 }
-                // Tick the pump's turn beat on each terminal `result` envelope: under a
-                // streamed prompt that is the boundary at which fresh input can reach
-                // the agent, and the one at which the pipe may be closed. Scanned here,
-                // on the live stream, rather than from the accumulated bytes, which are
-                // only whole once the run is over.
+                // Tick the pump's beat on each `result`: under a streamed prompt that is the
+                // boundary at which fresh input can reach the agent, and the pipe may close.
+                // Scanned live, since the accumulated bytes are whole only once the run is over.
                 if let Some(beat) = beat {
                     if crate::stream::is_result_line(&line) {
                         beat.turn_ended();
@@ -266,13 +213,9 @@ fn drain_decoding(
 }
 
 impl DeclaresHostNeeds for ClaudeWorker {
-    /// Declare the host need this provider's run-time launch has (ADR-0014 §3/§7):
-    /// the worker program (`claude`, or the test stub it was pointed at) must
-    /// **resolve on `PATH` and be runnable**. Named here in the vendor crate — the
-    /// core never spells `claude` — and probed with the benign `--version`-class
-    /// call (ADR-0014 §12: a present-but-unrunnable binary is the not-ready case
-    /// worth catching). OS-free: this only *names* the need; the system side
-    /// resolves and runs it.
+    /// The worker program must resolve on `PATH` and run, probed with a benign `--version`:
+    /// a present but unrunnable binary is the case worth catching. Named here, since the core
+    /// never spells `claude`.
     fn host_requirements(&self) -> Vec<HostRequirement> {
         vec![HostRequirement::Executable {
             program: self.program.clone(),
@@ -286,18 +229,10 @@ impl Worker for ClaudeWorker {
         let default = ClaudeAgentConfig::default();
         let cfg = self.configs.get(&task.agent_name).unwrap_or(&default);
 
-        // Skill plugin (ADR-0017 Revision §2): the engine staged this agent's skills,
-        // flat, under `task.skill_staging_dir` (a vendor-blind value — `None` when no
-        // skill resolved). A `--plugin-dir` plugin loads nothing without its manifest,
-        // so write `<dir>/.claude-plugin/plugin.json` HOST-SIDE before the spawn (this
-        // is afkd's own scratch, written unconfined, ADR-0019 §2). Best-effort: a
-        // manifest that cannot be written is logged and skipped — the agent still runs,
-        // just without the staged skills — never a fatal run failure (Revision policy).
-        // Two-phase staging is intentional (ADR-0017 Revision §2): the engine wrote the
-        // skill symlinks during the chokepoint step, the provider writes the manifest
-        // here at spawn. It is crash-safe because both phases write the SAME per-run
-        // scratch — a crash between them leaves only a torn scratch dir, never a half
-        // state in the project tree, and the next run gets a fresh scratch.
+        // A `--plugin-dir` plugin loads nothing without its manifest, so write it into the
+        // staged skills dir before the spawn, in afkd's own scratch. Best-effort: the agent
+        // still runs without the skills. Crash-safe, since both staging phases write the same
+        // per-run scratch and a torn one is never reused.
         if let Some(plugin_dir) = &task.skill_staging_dir {
             if let Err(err) = crate::plugin::write_manifest(plugin_dir) {
                 eprintln!(
@@ -307,18 +242,11 @@ impl Worker for ClaudeWorker {
                 );
             }
         }
-        // Session plan (ADR-0067): the key of the session value the task was sent on,
-        // else the `session "<key>"` setting resolved against this run's claim, folded
-        // into a deterministic id. `None` ⇒ a
-        // cold session (absent setting, or an `@{run:thread}` key on a claimless run —
-        // the defensive cold-start fallback). The resume-vs-create *decision* is made
-        // here (try resume first), while `build_args` stays a pure emitter of the
-        // decided flags.
+        // The session the task was sent on, else the `session` setting resolved against the
+        // claim; `None` is a cold start. The resume-or-create decision is made here.
         let session = plan_session(cfg, task);
-        // How the prompt reaches the CLI, decided once here and applied to both the
-        // resume attempt and any create respawn. An attached inbox is the whole
-        // condition: it means a producer exists that may have something to say
-        // mid-run, which is the only reason to pay for a launch that stays open.
+        // An attached inbox means a producer may speak mid-run, the only reason to pay for a
+        // launch that stays open.
         let delivery = match task.inbox.is_attached() {
             true => PromptDelivery::Streamed,
             false => PromptDelivery::Positional,
@@ -327,10 +255,8 @@ impl Worker for ClaudeWorker {
             build_args(
                 cfg,
                 &task.prompt,
-                // The AGENT-reachable set (`--add-dir`), deliberately not the sandbox
-                // bind set (ADR-0011 §4.3): it carries the scratch dir, which a policy
-                // must name to be bound, because `--add-dir` also has to hold on the
-                // unconfined run where there is no policy to consult.
+                // The agent-reachable set, not the bind set: it carries the scratch dir, since
+                // `--add-dir` must hold on an unconfined run too.
                 &task.add_dir_paths(),
                 task.skill_staging_dir.as_deref(),
                 session,
@@ -338,11 +264,8 @@ impl Worker for ClaudeWorker {
             )
         };
 
-        // Dispatch: a cold run is one spawn; a session run tries `--resume` first and,
-        // on a miss (the CLI fails at run-time with the not-found marker — a spawn
-        // *success* that classifies `NoReply`), respawns once under the SAME id in
-        // `--session-id` create mode. The miss costs milliseconds, not tokens: claude
-        // fails before any API call.
+        // A session run tries `--resume` first, and on a miss respawns once under the same
+        // id in create mode. The miss fails before any API call, so it costs no tokens.
         let collected = match &session {
             None => self.spawn_and_collect(task, mk_args(None), delivery),
             Some(resume) => {
@@ -360,13 +283,9 @@ impl Worker for ClaudeWorker {
             }
         };
 
-        // stderr is purely diagnostic — never fed to classify() — but on a non-finish
-        // it is the only clue to *why*. Surface a bounded snippet ONLY when no capture
-        // sink is installed (the headless path): with a sink the full stderr is already
-        // streamed line-by-line into the ring, so a raw `eprintln!` here would be both
-        // redundant and alternate-screen-corrupting (ADR-0027 OQ2). Logging lives HERE,
-        // not in `spawn_and_collect`, so an intermediate resume-miss is never logged as
-        // a failure — only the finalized outcome is.
+        // Stderr is the only clue to a non-finish. Log a snippet only headless: a sink
+        // already streams it, and an `eprintln!` would corrupt the alternate screen. Logged
+        // here, so a resume miss on the way is never reported as a failure.
         if !matches!(collected.outcome, RunOutcome::Finished { .. }) && task.log_capture.is_none() {
             log_stderr(&task.agent_name, &collected.stderr);
         }
@@ -384,49 +303,35 @@ impl Worker for ClaudeWorker {
     }
 }
 
-/// The outcome of one spawn plus the raw stderr the run drained. The stderr rides
-/// alongside the [`RunOutcome`] because a resume-miss and a genuine empty reply both
-/// classify [`RunOutcome::NoReply`] — only the stderr marker tells them apart (see
-/// [`is_resume_miss`]) — and because the caller (not the spawn) owns the headless
-/// diagnostic log.
+/// The outcome of one spawn plus its raw stderr: a resume miss and a genuine empty reply
+/// both classify `NoReply`, and only the stderr marker tells them apart.
 struct Collected {
     outcome: RunOutcome,
     stderr: String,
 }
 
-/// The `claude` run-time error a `--resume` prints when no conversation exists at the
-/// given id (measured against claude 2.1.168). Version-pinned: if the CLI reword it the
-/// fallback silently stops running and every run cold-starts under a fresh resume that
-/// keeps missing — but the id is stable, so the run still *works*, it just never
-/// resumes. It degrades to today's behaviour, never breaks a run.
+/// The error `--resume` prints when no conversation exists at the id (claude 2.1.168).
+/// Should the CLI reword it, every run just cold-starts: it never breaks a run.
 const RESUME_MISS: &str = "No conversation found with session ID";
 
-/// The switch that turns claude's background tasks off, set on every spawn. Probed
-/// against claude 2.1.280: it drops `run_in_background` from the Bash and Agent tools
-/// and turns off auto-backgrounding, so a Bash call that reaches its timeout is killed
-/// rather than moved to the background. A headless run cannot be woken after its final
-/// result, so anything it backgrounds dies with it — the run would read as finished
-/// with its work undone.
+/// Turns claude's background tasks off on every spawn (claude 2.1.280): a headless run
+/// cannot be woken after its final result, so anything it backgrounds would die with it
+/// and the run would read as finished with its work undone.
 const DISABLE_BACKGROUND_TASKS_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
 
-/// claude's ceiling on one foreground Bash call, set on every spawn. It defaults to
-/// 600000 (10 min) in 2.1.280; with backgrounding off, a longer gate would be killed at
-/// 10 min, so it is raised to the engine's 1 h default per-agent deadline, which stays the run's real bound.
+/// claude's ceiling on one foreground Bash call, raised from 10 min to the engine's
+/// default one-hour deadline, since with backgrounding off a longer gate would be killed.
 const BASH_MAX_TIMEOUT_ENV: (&str, &str) = ("BASH_MAX_TIMEOUT_MS", "3600000");
 
-/// Whether a collected outcome is a **resume miss** — the run produced no reply
-/// *and* its stderr carries the not-found marker. Precise on purpose: a bare
-/// `NoReply` (a genuine empty reply) is not a miss and must not trigger a respawn.
+/// Whether a collected outcome is a resume miss: no reply and the not-found marker. A
+/// bare `NoReply` must not trigger a respawn.
 fn is_resume_miss(c: &Collected) -> bool {
     matches!(c.outcome, RunOutcome::NoReply) && c.stderr.contains(RESUME_MISS)
 }
 
-/// Build this run's session plan (ADR-0067): the key of the session value the task was
-/// sent on (lang-v2 §9.5), taken as is, else the agent's `session` setting with its
-/// `@{run:thread}` resolved against the task's claim. Fold `<service>/<agent>/<key>` into
-/// the deterministic id, and return a `Resume` [`SessionArgs`](crate::args::SessionArgs)
-/// — the worker tries resume first. `None` for a plain send when the setting is absent,
-/// or when a `@{run:thread}` key has no claim (the cold-start fallback).
+/// Build this run's session plan: the session value's key, else the agent's `session`
+/// setting resolved against the claim, folded with the service and agent into a
+/// deterministic id to resume first. `None` is a cold start.
 fn plan_session(cfg: &ClaudeAgentConfig, task: &WorkerTask) -> Option<crate::args::SessionArgs> {
     let key = task.session_key(cfg.session.as_deref())?;
     let id = crate::session::session_id(task.service_name.as_deref(), &task.agent_name, &key);
@@ -438,61 +343,38 @@ fn plan_session(cfg: &ClaudeAgentConfig, task: &WorkerTask) -> Option<crate::arg
 }
 
 impl ClaudeWorker {
-    /// Spawn `args`, drain both pipes to EOF, reap, and classify — the whole
-    /// [`agent::launch`] → `classify` block, self-contained so the session dispatch can
-    /// call it twice (resume, then create on a miss). Nothing here borrows `&mut self`,
-    /// so a second call is cheap. It does **not** log the stderr diagnostic — that is
-    /// the caller's, applied to the finalized outcome only, so an intermediate
-    /// resume-miss is not logged as a failure.
+    /// Spawn `args`, drain, reap and classify, self-contained so the session dispatch can
+    /// call it twice. It does not log stderr; the caller logs the final outcome only.
     fn spawn_and_collect(
         &self,
         task: &WorkerTask,
         args: Vec<String>,
         delivery: PromptDelivery,
     ) -> Collected {
-        // The chokepoint builds the `Command` from this spec (ADR-0008 §7,
-        // mechanism (b)): we describe the program, args, working dir, env, and
-        // the capture stdio (null stdin, piped stdout+stderr) and let the one
-        // spawn site construct + confine the `Command`. Building it there means a
-        // confinement launcher prefix can never strand this launch's piped
-        // stdout/stderr or null stdin — they are reproduced after the prefix.
+        // The chokepoint builds and confines the `Command` from this spec, so a launcher
+        // prefix can never strand the piped stdio.
         let spec = SpawnSpec::new(&self.program)
             .args(args)
             .current_dir(&task.working_dir)
-            // Carry the engine-tracked granted dirs as STRUCTURAL spawn dirs
-            // (ADR-0008 §4): a confining backend binds them read-write alongside
-            // the working dir without their being named in the policy. They are
-            // structural context only — the no-policy spawn path ignores them.
-            // Note this is `granted_dirs`, NOT `add_dir_paths()`: the scratch dir is
-            // reachable to the agent but bound only when the policy names it.
+            // Structural dirs a confining backend binds read-write; not `add_dir_paths()`,
+            // since the scratch dir is bound only when the policy names it.
             .granted_dirs(task.granted_dirs.clone())
-            // Read-only carve-outs inside the granted dirs (ADR-0015 §6): a worktree
-            // backing store grants its dirs read-write but carves hooks/config
-            // read-only so a confined agent cannot plant a sandbox-escape vector.
+            // Read-only carve-outs, so a confined agent cannot plant a sandbox-escape hook.
             .read_only_carveouts(task.read_only_carveouts.clone())
-            // Background tasks off and the foreground Bash ceiling at one hour, so the
-            // agent cannot leave work behind its final result. Set BEFORE the task's own
-            // `env { … }`, because `envs` extends: a service naming either still wins.
+            // Before the task's own `env`, which therefore still wins.
             .envs([DISABLE_BACKGROUND_TASKS_ENV, BASH_MAX_TIMEOUT_ENV])
             .envs(task.extra_env.clone())
-            // The run context the composer late-binds a `@{run:scratch_dir}` policy path
-            // against (ADR-0011 §4.3), built from the run's `RunContext`, not this env.
+            // The run context a deferred `@{run:scratch_dir}` path late-binds against.
             .sandbox_context(task.sandbox_context.clone())
-            // A streamed prompt needs stdin to be a pipe afkd holds open and writes
-            // (`crate::pump`); every other launch keeps the null stdin an unattended
-            // child should have.
+            // A streamed prompt needs a stdin pipe afkd writes; otherwise null stdin.
             .stdio(match delivery {
                 PromptDelivery::Positional => SpawnStdio::PipedCapture,
                 PromptDelivery::Streamed => SpawnStdio::PipedDuplex,
             });
 
-        // The pump half of a streamed launch (`crate::pump`): it owns the child's
-        // stdin, writes the prompt as the opening message, relays whatever the run's
-        // inbox produces, and closes the pipe — which is what makes the child exit.
-        // `None` on the positional path, where stdin is `/dev/null` and there is
-        // nothing to drive. Its count is deliberately not logged: a raw `eprintln!`
-        // would corrupt the alternate screen under a capture sink (ADR-0027 OQ2), and
-        // the producer already narrates each delivery through the run's own sink.
+        // The pump owns the child's stdin: it writes the prompt, relays the inbox, and
+        // closes the pipe, which makes the child exit. Its count is not logged, since the
+        // producer already narrates each delivery.
         let (pump, drain_beat) = match delivery {
             PromptDelivery::Positional => (None, None),
             PromptDelivery::Streamed => {
@@ -503,20 +385,12 @@ impl ClaudeWorker {
                     Box::new(move |stdin| {
                         crate::pump::pump(stdin, &pump_beat, &inbox, &prompt);
                     });
-                // The drain ticks the beat only when a pump is listening; without one
-                // the scan is pure cost.
+                // Without a pump listening, the beat scan is pure cost.
                 (Some(pump), Some(beat))
             }
         };
-        // The **stdout** pipe is drained through `drain_decoding` (ADR-0035): it returns
-        // the complete raw JSONL bytes (fed to the result-envelope extractor +
-        // `classify`) and, when a capture sink is present, decodes each `stream-json`
-        // event and streams the rendered, source-tagged line live into the service's
-        // log; `claude`'s stderr is not stream-json, so the launch streams it verbatim.
-        // The trace seam (ADR-0068): when the run carries a trace handle, the drain
-        // projects each tool call into a node parented under this agent's node
-        // (`trace_parent`). `None` ⇒ no correlation (the headless/unit path,
-        // byte-identical drain).
+        // Stdout is decoded live into the log and, with a trace handle, projected into tool
+        // nodes under this agent's node; stderr is not stream-json, so it streams verbatim.
         let (trace, trace_parent) = (task.trace.clone(), task.trace_parent);
         let drained = agent::launch(
             &self.process_groups,
@@ -538,18 +412,14 @@ impl ClaudeWorker {
                 stderr: String::new(),
             };
         };
-        // Under `stream-json` the stdout is JSONL, not one envelope: locate the terminal
-        // `result` line and feed only that to the unchanged `classify` (a stream with no
-        // result line → `classify("")` → `NoReply`). A success with background work still
-        // pending at that line is abandoned instead.
+        // Under `stream-json` stdout is JSONL: feed only the terminal `result` line to
+        // `classify`.
         let stdout = String::from_utf8_lossy(&drained.stdout);
         let outcome = abandon_if_pending(
             classify(crate::stream::result_envelope(&stdout).unwrap_or("")),
             crate::stream::pending_background_tasks(&stdout),
         );
-        // Carry the raw stderr back to the caller: it decides whether this is a
-        // resume-miss worth respawning (its marker vs. a genuine empty reply) and whether
-        // to log the headless diagnostic — neither belongs to one spawn.
+        // The caller decides on a resume miss and on the headless diagnostic.
         Collected {
             outcome,
             stderr: drained.stderr,

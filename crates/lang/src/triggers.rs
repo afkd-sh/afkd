@@ -1,63 +1,37 @@
-//! Parse + validate the **core** host-native trigger settings (`fswatch`/`daily`/
-//! `hourly`/`monthly`) from the generic settings tree (ADR-0016 §3/§7, ADR-0048).
-//!
-//! These are core triggers, not vendor providers, so — like `interval`'s defaults —
-//! their settings grammar is owned by the config layer rather than a provider crate.
-//! This module reads the ADR-0007 generic [`SettingsTree`] through the typed
-//! accessors, validating the time-of-day (`"HH:MM"`), minute-past-the-hour (`":MM"`),
-//! `days`/`events` flag-list, and `fswatch` path/glob/duration formats, and returns plain typed values (minutes since
-//! midnight, a `0..=6` Monday-first weekday set, an optional window; for `fswatch` the
-//! relative path/glob/ignore string-lists, the event-kind set, and a debounce
-//! duration). It is **hermetic** (load-time, no I/O) and **names no tz library or
-//! file-watch library**: the zone name and the watched paths are carried through as
-//! opaque strings for the system adapter to resolve — in particular, **`fswatch` does
-//! not touch the filesystem here** (the absent-root check is an arm-time concern in
-//! the trigger wiring, not this hermetic validate; ADR-0016 §9, see the app layer).
-//!
-//! The tree comes from a program that checked clean, so `schema::trigger` has already
-//! refused an unknown or repeated key and any word outside the `days`/`events`/`day`
-//! vocabularies; this module checks only the string formats the schema leaves to it.
-//!
-//! The engine's schedule arithmetic / `watch` filter and the app's trigger factory
-//! consume these typed values; the config layer never reasons about run instants.
+//! Parse and validate the core host-native trigger settings (`fswatch`, `daily`,
+//! `hourly`, `monthly`, `webhook`) from the generic settings tree into plain typed values.
+//! Hermetic: zone names and watched paths stay opaque strings for the system adapter, and
+//! no file is touched, since an absent root is an arm-time fault. The schema has already
+//! refused unknown keys and words, so this checks only the string formats it leaves.
 
 use std::time::Duration;
 
 use crate::settings::{SettingsError, SettingsTree};
 
-/// The `interval` trigger's duration-typed keys, declared for the
-/// [`SettingsSchema`](crate::SettingsSchema) seam (ADR-0028 amendment). `interval` has no
-/// typed *reader* in this module — its `every` is read inline by the app's trigger
-/// factory — so the declaration is written out here, beside the other built-ins' key vocabulary.
+/// The `interval` trigger's duration-typed keys. It has no reader here, since the app's
+/// factory reads `every`, so the declaration sits beside the other built-ins'.
 pub const INTERVAL_DURATION_KEYS: &[&str] = &["every"];
 
 /// The `fswatch` trigger's duration-typed keys: the `debounce` window
 /// [`fswatch_config`] reads. The other four `fswatch` keys are path/glob/event lists.
 pub const FSWATCH_DURATION_KEYS: &[&str] = &["debounce"];
 
-/// The `events` flag-list tokens — the coarse event-kind vocabulary (ADR-0016 §3).
+/// The `events` flag-list tokens.
 pub(crate) const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
 
-/// The `days` flag-list tokens, in Monday-first order — the index in this list is
-/// the weekday's `0..=6` ordinal the engine maps to its `Weekday`.
+/// The `days` flag-list tokens, Monday first: the index is the weekday's ordinal.
 pub(crate) const WEEKDAY_TOKENS: &[&str] = &["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
-/// The **class** words a `monthly` `day` ordinal token's second half accepts beside a
-/// named weekday (ADR-0078): `weekday` = any of Mon–Fri. Deliberately its own list and
-/// **not** an entry in [`WEEKDAY_TOKENS`], which is also `daily`/`hourly`'s `days`
-/// vocabulary ([`parse_days`]) — `daily { days weekday }` stays a fault.
+/// The class words a `monthly` ordinal's second half accepts beside a named weekday.
+/// Not in [`WEEKDAY_TOKENS`], so `daily { days weekday }` stays a fault.
 pub(crate) const DAY_CLASS_TOKENS: &[&str] = &["weekday"];
 
-/// The ordinal half of a `monthly` `day` list's `<ordinal>-<weekday>` token, in the
-/// order [`OrdinalToken`] declares its variants (ADR-0054).
+/// The ordinal half of a `monthly` `<ordinal>-<weekday>` token, in [`OrdinalToken`]'s
+/// order.
 pub(crate) const ORDINAL_TOKENS: &[&str] = &["first", "second", "third", "fourth", "fifth", "last"];
 
-/// A validated `daily` trigger configuration (ADR-0016 §3): run at one or more
-/// times of day, on a set of weekdays, in a named zone.
-///
-/// All times are minutes since midnight (`0..=1439`); `days` is a Monday-first
-/// `0..=6` ordinal set (empty ⇒ every day, the engine applies the default); `tz` is
-/// the opaque zone name (empty ⇒ system-local).
+/// A validated `daily` trigger: times of day in minutes since midnight, on Monday-first
+/// weekday ordinals (empty is every day), in an opaque zone (empty is system-local).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DailyConfig {
     /// Target times of day, minutes since midnight. Always non-empty after validation.
@@ -68,8 +42,8 @@ pub struct DailyConfig {
     pub timezone: String,
 }
 
-/// A validated `hourly` trigger configuration (ADR-0016 §3): run at minute(s) past
-/// each hour, optionally within an active window, on a set of weekdays.
+/// A validated `hourly` trigger: minutes past each hour, optionally within an active
+/// window, on a set of weekdays.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HourlyConfig {
     /// Target minutes past the hour (`0..=59`). Always non-empty after validation.
@@ -82,48 +56,42 @@ pub struct HourlyConfig {
     pub timezone: String,
 }
 
-/// The ordinal half of an [`OrdinalDayToken`] — "the *first* Monday", "the *last*
-/// Friday" (ADR-0054). The declaration order **is** the [`Ord`] order
-/// (`First < … < Fifth < Last`), so a token set sorts chronologically-ish and
-/// de-duplicates.
+/// The ordinal half of an [`OrdinalDayToken`]; its declaration order is its [`Ord`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OrdinalToken {
-    /// `first-<wd>` — the 1st such weekday of the month.
+    /// The 1st such weekday of the month.
     First,
-    /// `second-<wd>` — the 2nd such weekday.
+    /// The 2nd such weekday.
     Second,
-    /// `third-<wd>` — the 3rd such weekday.
+    /// The 3rd such weekday.
     Third,
-    /// `fourth-<wd>` — the 4th such weekday.
+    /// The 4th such weekday.
     Fourth,
-    /// `fifth-<wd>` — the 5th such weekday; does **not** occur in every month.
+    /// The 5th such weekday, which does not occur in every month.
     Fifth,
-    /// `last-<wd>` — the final such weekday, whichever occurrence that is. Always exists.
+    /// The final such weekday, which always exists.
     Last,
 }
 
 impl OrdinalToken {
-    /// The ordinal word as written in the DSL — the index into [`ORDINAL_TOKENS`].
+    /// The ordinal word as written.
     fn token(self) -> &'static str {
         ORDINAL_TOKENS[self as usize]
     }
 }
 
-/// The second half of an `<ordinal>-<half>` `day` token: one named weekday, or the
-/// `weekday` class (Mon–Fri, ADR-0078). Declaration order **is** the [`Ord`] order, so a
-/// named-only `day` list sorts exactly as it did before the class existed.
+/// The second half of an `<ordinal>-<half>` token: one named weekday or the Mon–Fri
+/// class. Its declaration order keeps a named-only list sorting as before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DayTargetToken {
-    /// `mon`…`sun` — one weekday, as a Monday-first `0..=6` ordinal (the [`parse_days`]
-    /// encoding).
+    /// One weekday, as a Monday-first `0..=6` ordinal.
     Named(u8),
-    /// `weekday` — any of Mon–Fri, the business-day class.
+    /// Any of Mon–Fri.
     Business,
 }
 
 impl DayTargetToken {
-    /// The half's word as written in the DSL — the index into [`WEEKDAY_TOKENS`], or the
-    /// class word. The one place either spelling is rendered.
+    /// The half's word as written.
     fn token(self) -> &'static str {
         match self {
             DayTargetToken::Named(weekday) => WEEKDAY_TOKENS[usize::from(weekday)],
@@ -132,10 +100,8 @@ impl DayTargetToken {
     }
 }
 
-/// A `monthly` `day` list's **ordinal weekday** token: `first-mon`, `last-fri`
-/// (ADR-0054), or an ordinal of the `weekday` class — `first-weekday`, `last-weekday`
-/// (ADR-0078). A parsed DSL token the engine lowers to its own calendar type, exactly
-/// as [`EventKindToken`] is lowered to the engine's `EventKind`.
+/// A `monthly` `day` list's ordinal weekday token, `first-mon` or `last-weekday`, which
+/// the engine lowers to its own calendar type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OrdinalDayToken {
     /// Which occurrence within the month.
@@ -145,27 +111,14 @@ pub struct OrdinalDayToken {
 }
 
 impl OrdinalDayToken {
-    /// The canonical `first-mon` / `first-weekday` spelling — the one place the token is
-    /// rendered, reused by the overshoot warning.
+    /// The canonical `first-mon` spelling, the one place it is rendered.
     pub fn token(&self) -> String {
         format!("{}-{}", self.ordinal.token(), self.target.token())
     }
 }
 
-/// A validated `monthly` trigger configuration (ADR-0048, ADR-0054): run at one or
-/// more times of day, on a set of days-of-month, in a named zone. Mirrors
-/// [`DailyConfig`] with the weekday set swapped for a day-of-month list plus a `last`
-/// keyword and ordinal-weekday tokens.
-///
-/// `at` is minutes since midnight (`0..=1439`), always non-empty; `days` is the
-/// numeric day-of-month set (`1..=31`), sorted/de-duplicated; `last` records that the
-/// `last` keyword (⇒ the actual last day of each month) was present; `ordinals` holds
-/// the `<ordinal>-<weekday>` tokens — over a named weekday (`first-mon`, `last-fri`) or
-/// over the Mon–Fri `weekday` class (`first-weekday`, ADR-0078) — sorted/de-duplicated.
-/// The combined run set (`days` ∪ `last` ∪ `ordinals`) is always non-empty after
-/// validation. `day_line` is the source line of the `day` setting — carried so the app
-/// factory (which knows the service name) can build the overshoot warning at a usable
-/// `path:line`.
+/// A validated `monthly` trigger: times of day, on the union of numeric days, `last` and
+/// ordinal weekdays, in a zone. `day_line` lets the app place the overshoot warning.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MonthlyConfig {
     /// Target times of day, minutes since midnight. Always non-empty after validation.
@@ -183,27 +136,15 @@ pub struct MonthlyConfig {
 }
 
 impl MonthlyConfig {
-    /// The **overshooting** numeric days — those `> 28`, i.e. `29`/`30`/`31`, which do
-    /// not occur in every month (ADR-0048 §overshoot). The `28` threshold lives here
-    /// so the app factory that builds the warning does not re-encode it. `last` never
-    /// overshoots (it resolves to whatever the month's real last day is), so it is not
-    /// counted here.
+    /// The overshooting numeric days, `29` to `31`, which some months lack; the threshold
+    /// lives here so the app does not re-encode it.
     pub fn overshoot_days(&self) -> Vec<u8> {
         self.days.iter().copied().filter(|&d| d > 28).collect()
     }
 
-    /// The **overshooting** ordinal tokens, canonically spelled — those with a `fifth`
-    /// ordinal *over a named weekday*, which does not occur in every month (ADR-0054,
-    /// the `day 31` rule one step on). The `Fifth` threshold lives here beside
-    /// [`Self::overshoot_days`]'s `28`, so the app factory that builds the warning
-    /// re-encodes neither it nor the spelling. `first`…`fourth` always occur;
-    /// `last-<wd>` always exists.
-    ///
-    /// `fifth-weekday` is the **exception** and is excluded (ADR-0078): the shortest
-    /// possible month is 28 days = exactly four weeks = exactly 20 business days, and
-    /// every longer month holds at least that, so every class ordinal occurs in every
-    /// month. Warning on it would nudge the operator from `fifth-weekday` onto
-    /// `last-weekday` — a *different* schedule — to fix a problem that does not exist.
+    /// The overshooting ordinals, a `fifth` over a named weekday, canonically spelled.
+    /// `fifth-weekday` is excluded: even a 28-day month holds 20 business days, and warning
+    /// would nudge the operator onto `last-weekday`, a different schedule.
     pub fn overshoot_ordinals(&self) -> Vec<String> {
         self.ordinals
             .iter()
@@ -215,66 +156,48 @@ impl MonthlyConfig {
     }
 }
 
-/// The coarse event kinds a `fswatch` trigger runs on (ADR-0016 §3) — the
-/// `create`/`modify`/`delete` taxonomy the engine maps to its own `EventKind`.
-/// Opaque to config beyond the token set.
+/// The coarse event kinds a `fswatch` trigger runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKindToken {
-    /// `create` — a path appeared.
+    /// A path appeared.
     Create,
-    /// `modify` — a path's contents changed.
+    /// A path's contents changed.
     Modify,
-    /// `delete` — a path was removed.
+    /// A path was removed.
     Delete,
 }
 
-/// A validated `fswatch` trigger configuration (ADR-0016 §3): watch a set of paths,
-/// filter by event kind and path glob (default everything at any depth), exclude by
-/// ignore glob, and collapse a burst over a trailing `debounce` window.
-///
-/// All lists are carried as opaque strings (the config names no file-watch library);
-/// `events` empty ⇒ every kind; `glob` empty ⇒ everything; `debounce` defaults to
-/// [`WatchConfig::DEFAULT_DEBOUNCE`] when absent. The absent-root existence check is
-/// **not** done here (this validate is hermetic, ADR-0010): it is an arm-time concern
-/// the trigger wiring enforces (ADR-0016 §9).
+/// A validated `fswatch` trigger: paths, event kinds, admitting and ignore globs as
+/// opaque strings, and a trailing debounce window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchConfig {
-    /// Paths to watch. Required and non-empty. A **relative** entry is resolved
-    /// against the service root; an **absolute** one is used as written, whatever
-    /// `work_dir` says. An entry may name a directory or a single file. A leading
-    /// `~` is rejected here — afkd expands no tilde, and `@{env:HOME}/…` is the one
-    /// spelling for a path out of the environment (ADR-0056).
+    /// Paths to watch, non-empty: a relative entry resolves against the service root, an
+    /// absolute one is used as written. A leading `~` is refused, since afkd expands no
+    /// tilde.
     pub paths: Vec<String>,
-    /// Allowed event kinds (empty ⇒ all of create/modify/delete).
+    /// Allowed event kinds; empty allows all.
     pub events: Vec<EventKindToken>,
-    /// Admitting path globs (empty ⇒ everything, any depth).
+    /// Admitting path globs; empty matches everything.
     pub glob: Vec<String>,
-    /// Ignore path globs (exclude even an admitted event).
+    /// Ignore path globs, which exclude even an admitted event.
     pub ignore: Vec<String>,
-    /// The trailing-debounce quiet window (default [`WatchConfig::DEFAULT_DEBOUNCE`]).
+    /// The trailing-debounce quiet window.
     pub debounce: Duration,
 }
 
 impl WatchConfig {
-    /// The default debounce window when the config names none (ADR-0016 §3 example
-    /// uses `500ms`); kept here so the config default and the engine default agree.
+    /// The default debounce window, which the engine's default matches.
     pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(500);
 }
 
 /// Validate a `fswatch` trigger's settings into a [`WatchConfig`], or report the first
-/// bad setting (ADR-0016 §7). `paths` is required and non-empty (a watch over no
-/// path is a fault) and no entry may start with `~` ([`reject_leading_tilde`]);
-/// `events` is an optional flag-list of `create modify delete`; `glob`/`ignore` are
-/// optional string-lists; `debounce` is an optional duration (default `500ms`).
-/// **Hermetic**: no path is touched — the absent-root check lives at arm time
-/// (ADR-0016 §9), not in this load-time validate.
+/// bad setting. Hermetic: no path is touched.
 pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsError> {
     let paths = settings.list("paths");
     require_non_empty(&paths, "paths")?;
     reject_leading_tilde(&paths, setting_line(settings, "paths"))?;
-    // Presence, not shape: `opt_scalar` reads a list- or block-shaped `debounce` as
-    // absent, which would silently default a malformed value instead of faulting.
-    // Mirrors `settings.rs`'s `opt_u32`/`opt_duration_spec` idiom.
+    // Presence, not shape: `opt_scalar` would read a malformed `debounce` as absent and
+    // silently default it.
     let debounce = if settings.has("debounce") {
         settings.duration("debounce")?
     } else {
@@ -289,44 +212,30 @@ pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsEr
     })
 }
 
-/// A validated `webhook` trigger configuration (ADR-0055): a service runs when an
-/// authenticated inbound request for its `id` arrives.
-///
-/// The `id` is the **secret** (a capability URL): a request to the path carrying it
-/// runs the trigger, and it is compared constant-time by the system adapter. `listen`
-/// is the opaque `host:port` the shared server binds (config names no socket library —
-/// the default `127.0.0.1:8787` is applied by the adapter, not here). `id_line`/`listen_line`
-/// are carried so the app factory (which knows the service name) can attribute the
-/// weak-id warning and a bad-`listen` fault to a usable `path:line`.
+/// A validated `webhook` trigger. The `id` is the secret of a capability URL; `listen`
+/// is the opaque `host:port` whose default the adapter applies. The lines let the app
+/// place the weak-id warning and a bad-`listen` fault.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookConfig {
-    /// The capability-URL secret that routes and authenticates the request. Required,
-    /// non-empty.
+    /// The capability-URL secret, non-empty.
     pub id: String,
-    /// Source line of the `id` setting, for the weak-id warning's `location()`.
+    /// Source line of the `id` setting.
     pub id_line: usize,
-    /// The opaque `host:port` the shared server binds (`None` ⇒ the adapter's default).
+    /// The opaque `host:port` the shared server binds; `None` takes the adapter's default.
     pub listen: Option<String>,
-    /// Source line of the `listen` setting (`0` when absent), for a
-    /// bad-address fault's `location()`.
+    /// Source line of the `listen` setting, `0` when absent.
     pub listen_line: usize,
 }
 
 impl WebhookConfig {
-    /// Whether the configured `id` is short enough to nudge as weak (below the
-    /// checker's [`MIN_SECRET_LEN`](crate::schema::MIN_SECRET_LEN)). Counts Unicode
-    /// scalar values, not bytes, so a multi-byte id is judged by its visible length.
+    /// Whether the `id` is short enough to warn about, counting Unicode scalar values.
     pub fn is_weak_id(&self) -> bool {
         self.id.chars().count() < crate::schema::MIN_SECRET_LEN
     }
 }
 
-/// Validate a `webhook` trigger's settings into a [`WebhookConfig`], or report the first
-/// bad setting (ADR-0055). `id` is a **required** scalar and must be non-empty (an empty
-/// id would be an open door that any request runs); `listen` is an optional opaque
-/// `host:port` scalar the adapter parses. A short-but-non-empty id is **not** a fault —
-/// it still works — it earns the app factory's weak-id warning. **Hermetic**: no socket
-/// is touched (the bind and its default live in the system adapter).
+/// Validate a `webhook` trigger's settings into a [`WebhookConfig`]. An empty `id` would
+/// be an open door, so it faults; a short one only earns the weak-id warning.
 pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, SettingsError> {
     let id = settings
         .scalar("id")
@@ -356,8 +265,7 @@ pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, Settings
     })
 }
 
-/// Parse the optional `events` flag-list into [`EventKindToken`]s (absent ⇒ empty,
-/// meaning every kind), de-duplicated.
+/// Parse the optional `events` flag-list, de-duplicated; empty means every kind.
 fn parse_events(settings: &SettingsTree) -> Vec<EventKindToken> {
     let mut kinds = Vec::new();
     for tok in settings.list("events") {
@@ -375,10 +283,8 @@ fn parse_events(settings: &SettingsTree) -> Vec<EventKindToken> {
     kinds
 }
 
-/// Validate a `daily` trigger's settings into a [`DailyConfig`], or report the first
-/// bad setting (ADR-0016 §7). The `at` list is required and each entry must be a
-/// `"HH:MM"` time of day; `days` is an optional weekday flag-list; `timezone` is an
-/// optional opaque string.
+/// Validate a `daily` trigger's settings into a [`DailyConfig`], or report the first bad
+/// setting.
 pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsError> {
     let at = parse_times_of_day(settings, "at")?;
     require_non_empty(&at, "at")?;
@@ -392,10 +298,8 @@ pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsErro
     })
 }
 
-/// Validate an `hourly` trigger's settings into an [`HourlyConfig`], or report the
-/// first bad setting (ADR-0016 §7). The `at` list is required and each entry must be
-/// a `":MM"` minute past the hour; `between` is an optional `"HH:MM" "HH:MM"`
-/// window; `days`/`timezone` as for `daily`.
+/// Validate an `hourly` trigger's settings into an [`HourlyConfig`], or report the first
+/// bad setting.
 pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsError> {
     let at = parse_minutes_past_hour(settings, "at")?;
     require_non_empty(&at, "at")?;
@@ -410,13 +314,8 @@ pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsEr
     })
 }
 
-/// Validate a `monthly` trigger's settings into a [`MonthlyConfig`], or report the
-/// first bad setting (ADR-0048, ADR-0054). Mirrors [`daily_config`]: `at` is required
-/// and each entry must be a `"HH:MM"` time of day; `day` is a required list of
-/// days-of-month (`1..=31`, the `last` keyword, or an `<ordinal>-<weekday>` token);
-/// `timezone` is an optional opaque string. Both `at` and the combined day set are
-/// required and non-empty (a `monthly` with no run time, or no day-of-month, can never
-/// run — a fault, not a default).
+/// Validate a `monthly` trigger's settings into a [`MonthlyConfig`], or report the first
+/// bad setting. A `monthly` with no time or no day could never run, so both are required.
 pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, SettingsError> {
     let at = parse_times_of_day(settings, "at")?;
     require_non_empty(&at, "at")?;
@@ -425,8 +324,6 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
         last,
         ordinals,
     } = parse_days_of_month(settings);
-    // The combined run set (numerics ∪ `last` ∪ ordinals) must be non-empty, like
-    // `at`: a `monthly` with no day-of-month can never run.
     if days.is_empty() && !last && ordinals.is_empty() {
         return Err(bad(
             "day",
@@ -449,8 +346,7 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
     })
 }
 
-/// The three kinds of token a `monthly` `day` flag-list mixes, as parsed by
-/// [`parse_days_of_month`]. The run set is their union (ADR-0054).
+/// The three kinds of token a `monthly` `day` list mixes; the run set is their union.
 struct DayTokens {
     /// Numeric days-of-month, sorted and de-duplicated.
     days: Vec<u8>,
@@ -460,10 +356,8 @@ struct DayTokens {
     ordinals: Vec<OrdinalDayToken>,
 }
 
-/// Parse the required `day` flag-list into its numeric / `last` / ordinal-weekday
-/// parts. Each token is classified in order: the bare `last` keyword (⇒ set the flag),
-/// a `1..=31` integer, then an `<ordinal>-<weekday>` word (ADR-0054). Numerics and
-/// ordinals are de-duplicated and sorted, mirroring [`parse_days`].
+/// Parse the `day` flag-list into its numeric, `last` and ordinal parts, de-duplicated
+/// and sorted.
 fn parse_days_of_month(settings: &SettingsTree) -> DayTokens {
     let tokens = settings.list("day");
     let mut days: Vec<u8> = Vec::with_capacity(tokens.len());
@@ -496,12 +390,9 @@ fn parse_days_of_month(settings: &SettingsTree) -> DayTokens {
     }
 }
 
-/// Parse one canonical `<ordinal>-<half>` token (`first-mon`, `last-fri`,
-/// `first-weekday`) — the **only** accepted spelling: lowercase word ordinal, hyphen,
-/// then either a three-letter weekday abbreviation or the `weekday` class word, in that
-/// order (ADR-0054, ADR-0078). The weekday vocabulary is [`WEEKDAY_TOKENS`], shared with
-/// `daily`'s `days`, not a fork of it; the class vocabulary is [`DAY_CLASS_TOKENS`],
-/// which that key deliberately does **not** share.
+/// Parse one canonical `<ordinal>-<half>` token, the only accepted spelling. The weekday
+/// half shares [`WEEKDAY_TOKENS`] with `daily`; the class word is deliberately not
+/// shared.
 fn parse_ordinal_day(tok: &str) -> Option<OrdinalDayToken> {
     let (ord, half) = tok.split_once('-')?;
     let ordinal = match ORDINAL_TOKENS.iter().position(|o| *o == ord)? {
@@ -550,9 +441,8 @@ fn parse_minutes_past_hour(settings: &SettingsTree, key: &str) -> Result<Vec<u8>
         .collect()
 }
 
-/// Parse the optional `between "HH:MM" "HH:MM"` window into `[start, end)` minutes.
-/// Absent ⇒ `None`. A malformed time, the wrong number of bounds, or a non-ascending
-/// window (start >= end) is a fault.
+/// Parse the optional `between "HH:MM" "HH:MM"` window into `[start, end)` minutes; a
+/// malformed or non-ascending window is a fault.
 fn parse_between(settings: &SettingsTree) -> Result<Option<(u32, u32)>, SettingsError> {
     let items = settings.list("between");
     if items.is_empty() {
@@ -590,8 +480,7 @@ fn parse_between(settings: &SettingsTree) -> Result<Option<(u32, u32)>, Settings
     Ok(Some((start, end)))
 }
 
-/// Parse the optional `days` flag-list into Monday-first `0..=6` ordinals (absent ⇒
-/// empty, meaning every day), de-duplicated.
+/// Parse the optional `days` flag-list into Monday-first ordinals; empty means every day.
 fn parse_days(settings: &SettingsTree) -> Vec<u8> {
     let mut days = Vec::new();
     for tok in settings.list("days") {
@@ -607,17 +496,9 @@ fn parse_days(settings: &SettingsTree) -> Vec<u8> {
     days
 }
 
-/// Reject the first `paths` entry starting with `~`. afkd expands no tilde anywhere,
-/// so `~/.local/bin` is a literal directory named `~` under the service root and the
-/// watch can never arm — silently, since a relative `paths` entry is perfectly legal.
-/// `@{env:NAME}` (ADR-0056) is afkd's one spelling for a value out of the environment,
-/// and the substitution pass runs before this, so a substituted `@{env:HOME}/…` is an
-/// ordinary absolute path by the time it gets here.
-///
-/// Only a **leading** `~` faults: an interior one (`docs/backup~`) is an ordinary file
-/// name. The suggestion echoes the entry with `~` swapped for `@{env:HOME}` when the
-/// entry is `~` or `~/…`; a `~user/…` form names no path afkd could rewrite, so it
-/// gets the generic spelling.
+/// Reject the first `paths` entry starting with `~`. afkd expands no tilde, so such a
+/// watch could silently never arm; `@{env:HOME}` is the spelling, already substituted by
+/// now. Only a leading `~` faults, and the suggestion rewrites `~` and `~/…` only.
 fn reject_leading_tilde(paths: &[String], line: usize) -> Result<(), SettingsError> {
     let Some(entry) = paths.iter().find(|p| p.starts_with('~')) else {
         return Ok(());
@@ -636,8 +517,7 @@ fn reject_leading_tilde(paths: &[String], line: usize) -> Result<(), SettingsErr
     ))
 }
 
-/// Reject an empty required list (`at`/`paths`) — a `daily`/`hourly` with no run
-/// time, or a `fswatch` over no path, is a fault, not a default.
+/// Reject an empty required list: a trigger with no time or no path is a fault.
 fn require_non_empty<T>(list: &[T], key: &str) -> Result<(), SettingsError> {
     if list.is_empty() {
         Err(bad(
@@ -650,8 +530,7 @@ fn require_non_empty<T>(list: &[T], key: &str) -> Result<(), SettingsError> {
     }
 }
 
-/// Parse a `"HH:MM"` time of day into minutes since midnight (`0..=1439`), or `None`
-/// when malformed (wrong shape, non-numeric, or out of range).
+/// Parse a `"HH:MM"` time of day into minutes since midnight, or `None`.
 fn parse_hh_mm(s: &str) -> Option<u32> {
     let (h, m) = s.split_once(':')?;
     if h.len() != 2 || m.len() != 2 {

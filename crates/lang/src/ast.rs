@@ -1,19 +1,7 @@
-//! The v2 syntax tree (lang-v2 §3-§8, grammar sketch §21.1).
-//!
-//! [`parse`](crate::parse) builds one [`File`] per config file. The tree is purely
-//! syntactic: names are not resolved, types are not checked and settings are not
-//! matched against a schema; those are the checker's (lang-v2 §21.2). Every node keeps
-//! the byte [`Span`] it was parsed from, so a later phase can point a diagnostic at any
-//! of them.
-//!
-//! Where the parser met an error it still builds the node, with
-//! [`ExprKind::Error`] standing in for whatever could not be read, so the next phase
-//! can walk a partial tree and report its own errors alongside the parser's.
-//!
-//! The tree also keeps what the author wrote between the nodes, so a printer can give
-//! it back: every comment, and the count of blank lines before each line-level node.
-//! Each is [`Trivia`] on the node it belongs to, and on the closing `}` (or the end of
-//! the file) of the braces it ends; nothing past the parser reads it.
+//! The v2 syntax tree (lang-v2 §3-§8, grammar sketch §21.1): purely syntactic, every node
+//! keeping the byte [`Span`] it was parsed from. Where the parser met an error the node is
+//! still built, with [`ExprKind::Error`] standing in, and the comments and blank lines
+//! between nodes ride as [`Trivia`] for the printer.
 
 use std::mem;
 

@@ -1,39 +1,9 @@
 //! The package loader (lang-v2 §3, §16.6, §17): from an entry file to the packages it
-//! reaches.
-//!
-//! A package is one directory, named by its last path segment, and its files are the
-//! `.afkd` files directly in it (§3.1). [`load`] reads the entry file's directory as
-//! package `main` (§3.2), then follows every file's imports (§3.4): tree packages by
-//! their path from the config root, installed plugins by `@scope/name`, and conf packs,
-//! whose files are read from their install directory (§16.6). A std import, `core` or
-//! `core:fs`, reads nothing: the loader only checks that the collection has the
-//! package ([`collection`](crate::collection)). Nothing else is read
-//! (§3.3). The result is a [`Program`]: the syntax trees of the packages it reached,
-//! keyed by package, each installed companion's and provider's config file (§16.4), and
-//! every diagnostic, the parser's for the loaded files included, and a warning for each
-//! other `plugins/@scope/name.afkd`, which nothing reads. [`load_settings`] reads one
-//! settings-only file, such as `top.afkd` (§17.2).
-//!
-//! [`load_from`] reads the same tree from a [`Tree`]: the disk, which is what [`load`]
-//! reads, or a set of files held in memory, which is how a browser checks a doc example
-//! (`afkd_lang::fence`). Every file and directory the loader reads goes through it, so
-//! this module is the crate's only reach into the file system.
-//!
-//! Decisions the spec leaves to the loader:
-//! - **Which package keeps a name.** Imports are followed depth first, each package's
-//!   files in name order and each file's imports in source order, so a clash reads the
-//!   same on every load: the package loaded first keeps its name, and the later import
-//!   gets the error, naming both directories.
-//! - **A `package` line names nothing.** The parser reports one as an error, and the
-//!   file still joins the package its directory gives, so a line naming another package
-//!   is one error and not a cascade of unknown names.
-//! - **Cross-file locations** go into a label's text as `(path:line)`, since a
-//!   [`Label`](crate::Label)'s own location renders against the diagnostic's file.
-//! - **Nothing is fatal.** An unreadable file or directory is an error at its start,
-//!   and the load goes on.
-//! - **Hostile trees stay bounded.** A file past [`MAX_FILE_BYTES`] is refused before
-//!   more of it is read, and an import past [`MAX_IMPORT_DEPTH`] before its package is,
-//!   so neither a huge file nor a long import chain can exhaust memory or the stack.
+//! reaches. [`load`] reads the entry file's directory as package `main` and follows every
+//! file's imports, depth first in name and source order so a name clash reads the same on
+//! every load. Every file goes through a [`Tree`], the disk or memory for a browser, so
+//! this module is the crate's only reach into the file system. Nothing is fatal, and a
+//! hostile tree stays bounded by [`MAX_FILE_BYTES`] and [`MAX_IMPORT_DEPTH`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -516,8 +486,6 @@ impl<'a> Loader<'a> {
         }
     }
 
-    // --- Diagnostics and paths ----------------------------------------------------
-
     fn push(&mut self, file: FileId, diagnostic: Diagnostic) {
         self.diags.push(FileDiagnostic { file, diagnostic });
     }
@@ -558,8 +526,6 @@ impl<'a> Loader<'a> {
         self.sources.push(source);
         FileId(self.sources.len() - 1)
     }
-
-    // --- Reading ------------------------------------------------------------------
 
     /// Reads and parses one package file, or reports why it cannot be read.
     fn read(&mut self, path: &Path) -> Option<(FileId, Parsed)> {
@@ -604,8 +570,6 @@ impl<'a> Loader<'a> {
         files
     }
 
-    // --- Package main (§3.2) --------------------------------------------------------
-
     /// Reads the entry file into `main`; `false` when it cannot be read.
     fn entry(&mut self, entry: &Path) -> bool {
         let root = self.root.clone();
@@ -638,8 +602,6 @@ impl<'a> Loader<'a> {
         let main = self.tree.get_mut(MAIN).expect("the entry file made main");
         main.files.extend(files);
     }
-
-    // --- Imports (§3.4, §16.1, §16.6) ---------------------------------------------
 
     fn found(&self, node: &Node) -> &Found {
         match node {
@@ -984,8 +946,6 @@ impl<'a> Loader<'a> {
         );
         true
     }
-
-    // --- The result ---------------------------------------------------------------
 
     fn finish(mut self) -> Program {
         let tree = std::mem::take(&mut self.tree);

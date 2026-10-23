@@ -1,30 +1,8 @@
-//! What `afkd fmt` settles in the tree itself before it prints: the order of the
-//! imports, packages then plugins, each sorted by path, and the spellings lang-v2
-//! leaves to it (§8.1, §2.6, §7.11):
-//! - a parameter default prints as `name := value`, so `name: T = value` loses its type,
-//!   when the value's own syntax, or a constant declared at the top level of the same
-//!   file, gives exactly `T`. An annotation that says more than the value stays: an
-//!   enum's `.member` or `Name.member` default, an empty list or map, an int under
-//!   `float`, or a type only the checker knows (a constant of another file, `env.get(…)`),
-//!   which one file does not have. A `fail(…)` among list items or operands takes the
-//!   others' type, as the checker gives it (§7.10), and alone infers nothing. A
-//!   `name := value` is never given a type;
-//! - a quoted map key that is a plain identifier prints unquoted. A keyword is not one:
-//!   it lexes as the keyword, which no map key may be;
-//! - an `sh("…")` call becomes the `$` value that runs the same command (§7.11) when it
-//!   is the whole right side of a `:=`, `=` or a one-value `return`, and its one
-//!   argument is a plain `"…"` string a `$` line can spell. A bare statement stays a
-//!   call, since a `$` line fails the run where the call does not (§7.9). Options, a constant, a backtick string, an interpolation (which `sh`
-//!   inserts unquoted and a `$` line quotes), a comment inside the call, or any text a
-//!   `$` line reads differently keep the call. A comment trailing the statement moves to
-//!   the line above, since nothing may follow a `$` command on its line.
-//!
-//! - a setting's list of one item is that item (§4.3), as a list key reads a lone value
-//!   as a list of one: `match [ "**/*.md" ]` prints `match "**/*.md"`. A list or map item
-//!   keeps its brackets, since `key [ a ]` and `key { }` would read as something else,
-//!   and so does a list holding a comment, which has nowhere else to go.
-//!
-//! The interpolations of strings print as written, so nothing inside one is rewritten.
+//! What `afkd fmt` settles in the tree before it prints: the import order, and the
+//! spellings lang-v2 leaves to it (§8.1, §2.6, §7.11, §4.3). A default drops a type its
+//! value already gives, an identifier map key loses its quotes, an `sh("…")` assigned
+//! whole becomes the `$` value that runs the same command, and a setting's list of one
+//! becomes its item, each only where the result reads back the same.
 
 use std::collections::HashMap;
 

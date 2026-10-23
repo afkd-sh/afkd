@@ -1,20 +1,8 @@
-//! The configuration error type.
-//!
-//! Each variant carries the structured data a fault is about — line numbers,
-//! names, paths. The `thiserror` `#[error("…")]` attribute owns the **canonical
-//! one-line message**; the CLI's presentation layer (`render`) adds banner
-//! styling on top of that message rather than re-phrasing the fault. So the
-//! facts of a fault are phrased here, once, and only the styling lives in the
-//! front-end. A load ([`load_v2`](crate::load_v2)) accumulates a
-//! [`Finding`](crate::Finding) per fault.
-//!
-//! A config language v2 fault arrives as [`ConfigError::Lang`], already rendered. The
-//! other variants are the entry file's own faults and the ones the wiring layer and the
-//! keymap raise over a lowered config. Some "unknown name" faults also carry a
-//! **`suggestion`** — the nearest valid name for that context, when one is a plausible
-//! typo — computed where those names are known and carried here as data, which
-//! [`ConfigError::fix_note`] folds into a "did you mean …?" hint without re-deriving
-//! any name list.
+//! The configuration error type. Each variant carries the structured data a fault is
+//! about, and its `#[error]` is the one canonical line; presentation layers style it but
+//! never re-phrase it. A language fault arrives as [`ConfigError::Lang`], already
+//! rendered; the rest are the entry file's own faults and the ones the wiring layer and
+//! the keymap raise. A carried `suggestion` becomes the "did you mean …?" fix.
 
 use std::path::PathBuf;
 
@@ -23,51 +11,34 @@ use thiserror::Error;
 /// A fault detected while loading or validating a configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    /// The main configuration file could not be read (most commonly absent).
-    ///
-    /// A missing main file surfaces here as a
-    /// structured fault rather than through the generic error path.
+    /// The main configuration file could not be read, most commonly because it is absent.
     #[error("could not read main configuration file: {path}")]
     ReadMainConfig {
         /// Path that could not be read.
         path: PathBuf,
     },
 
-    /// The entry file's name does not end in `.afkd` (lang-v2 §2.1). A config is
-    /// written in config language v2 and its files end in `.afkd`, so an entry named
-    /// anything else, a v1 `afkd.conf` among them, is refused by name before it is read:
-    /// the load's one finding.
+    /// The entry file's name does not end in `.afkd`, so it is refused by name before it is
+    /// read.
     #[error("not a .afkd config file: {path}")]
     NotAfkdFile {
         /// The entry file that was refused.
         path: PathBuf,
     },
 
-    /// An installed plugin's `afkd-plugin.toml` could not be read, parsed, or believed
-    /// (ADR-0082 §9). Raised by the wiring layer's discovery walk over
-    /// `<config dir>/plugins`, **never** by the config language: the manifest is not
-    /// afkd's own DSL, so it carries no line — like [`Self::ReadMainConfig`] it locates
-    /// by path, and `problem` is the whole complaint (the parser's own, with
-    /// its line/column, or afkd's own refusal).
-    ///
-    /// A broken manifest is a *named* fault rather than a skipped directory: a config
-    /// whose meaning depends on what is installed must never quietly mean something
-    /// else because a manifest failed to load.
+    /// An installed plugin's `afkd-plugin.toml` could not be read, parsed or believed. Raised
+    /// by the wiring layer's discovery, located by path. A named fault rather than a skipped
+    /// directory, so a config never quietly means something else because a manifest failed.
     #[error("plugin manifest: {path}: {problem}")]
     PluginManifest {
-        /// The manifest file the fault is about — the location a `Finding` renders.
+        /// The manifest file the fault is about.
         path: PathBuf,
-        /// What is wrong with it, worded as one line by whoever refused it.
+        /// What is wrong with it, as one line.
         problem: String,
     },
 
-    /// A `worker` or `trigger` selector named a kind no registered provider
-    /// serves.
-    ///
-    /// Raised by the wiring layer's provider registry (ADR-0006 §6), not the
-    /// grammar: the core stores the kind as an opaque string and only the
-    /// vendor-aware app knows which kinds have a provider. One variant serves
-    /// both selectors — `role` (`worker` / `trigger`) distinguishes them.
+    /// A `worker` or `trigger` selector named a kind no registered provider serves. Raised
+    /// by the wiring layer's registry, since only it knows which kinds have a provider.
     #[error("unknown {role} kind: {kind} (line {line})")]
     UnknownKind {
         /// Which selector named the unknown kind (`worker` or `trigger`).
@@ -76,33 +47,26 @@ pub enum ConfigError {
         kind: String,
         /// Line on which the selector appears.
         line: usize,
-        /// The nearest registered kind for this `role`, when `kind` is a
-        /// plausible typo. Computed from the registry's registered kinds.
+        /// The nearest registered kind for this `role`, when `kind` is a plausible typo.
         suggestion: Option<String>,
     },
 
-    /// A vendor setting failed its provider's validation at wiring time.
-    ///
-    /// Vendor settings live in a generic settings tree the core never interprets
-    /// (ADR-0006 §4/§6); each provider validates its own at construction and
-    /// surfaces a bad one as this variant, so it gets the same structured banner
-    /// — with a source line — as a syntax fault, before any service runs.
+    /// A vendor setting failed its provider's validation at wiring time, reported with a
+    /// source line before any service runs.
     #[error("invalid {kind} setting `{key}`: {problem} (line {line})")]
     InvalidSetting {
         /// The provider kind whose setting is bad (the worker or trigger kind).
         kind: String,
         /// The offending setting key.
         key: String,
-        /// Line of the offending setting (`0` when the setting is absent).
+        /// Line of the offending setting, `0` when it is absent.
         line: usize,
-        /// Plain-language description of what is wrong (may include a hint).
+        /// What is wrong, in plain language.
         problem: String,
     },
 
-    /// A `keys { … }` block named a scope that no keymap scope declares (keybindings
-    /// slice 1): the top-level block names are `global`/`overview`/`output`/`info`/
-    /// `confirm`. A hard error rather than a silent no-op, mirroring
-    /// [`Self::KeyUnknownAction`]. Raised by [`crate::keymap`].
+    /// A `keys { … }` block named a scope no keymap scope declares. Raised by
+    /// [`crate::keymap`].
     #[error("unknown keys scope `{scope}` (line {line})")]
     KeyUnknownScope {
         /// The unrecognized scope block name.
@@ -111,10 +75,8 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A `keys` scope bound an action the scope does not define (keybindings slice 1):
-    /// e.g. `overview { service_strt s }`. The legal action set is the stock-default
-    /// table, so an unknown action is a hard error, never a silent no-op. Raised by
-    /// [`crate::keymap`].
+    /// A `keys` scope bound an action it does not define, such as
+    /// `overview { service_strt s }`. Raised by [`crate::keymap`].
     #[error("unknown keys action `{action}` in scope `{scope}` (line {line})")]
     KeyUnknownAction {
         /// The scope the unknown action was written in.
@@ -125,9 +87,8 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A `keys` binding value was not a recognized key token (keybindings slice 1):
-    /// not a named key (`up`/`enter`/…), a single printable char, or a `ctrl-<key>`
-    /// chord. A hard error. Raised by [`crate::keymap`].
+    /// A `keys` binding value was not a key token: a named key, one printable char, or a
+    /// `ctrl-<key>` chord. Raised by [`crate::keymap`].
     #[error("unknown key token `{token}` (line {line})")]
     KeyUnknownToken {
         /// The unrecognized key token, verbatim.
@@ -136,10 +97,8 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A `keys` binding value was a **sequence** — a quoted atom containing a space,
-    /// like `"g g"` (keybindings slice 1). Single-step bindings only this slice; a
-    /// sequence is a hard error, the door left open for a later slice. Raised by
-    /// [`crate::keymap`].
+    /// A `keys` binding value was a sequence, a quoted atom with a space like `"g g"`, which
+    /// is not supported. Raised by [`crate::keymap`].
     #[error("key sequences are not yet supported: `{atom}` (line {line})")]
     KeySequenceUnsupported {
         /// The space-containing atom that spelled a sequence.
@@ -148,13 +107,10 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A `keys` binding spelled a `ctrl-` chord with an uppercase letter (`ctrl-U`).
-    /// It reads as Ctrl+Shift+u, which no terminal encodes distinctly — Ctrl+u and
-    /// Ctrl+Shift+u go down the wire as the same single byte — so the chord is a value
-    /// no keystroke can construct, yet it renders as the working `Ctrl+U` in the footer.
-    /// A hard error rather than a silent normalization to `ctrl-u`: the author asked for
-    /// something afkd cannot see, and binding a *different* chord would hide that.
-    /// Raised by [`crate::keymap`].
+    /// A `keys` binding spelled a `ctrl-` chord uppercase (`ctrl-U`). No terminal sends
+    /// Ctrl+Shift+u apart from Ctrl+u, so no keystroke can match it; refused rather than
+    /// normalized, since binding a different chord would hide the mistake. Raised by
+    /// [`crate::keymap`].
     #[error("ctrl chord `{chord}` must spell its key lowercase (line {line})")]
     KeyCtrlUppercase {
         /// The offending atom, verbatim (`ctrl-U`).
@@ -163,33 +119,28 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// One physical key was bound to two different actions **in one `keys` block**,
-    /// in one dispatch scope (keybindings slice 1) — an author contradiction in one
-    /// place, so a hard error. A cross-*block* steal is a warning
-    /// ([`crate::ConfigWarning::KeySteal`]), not this. Raised by [`crate::keymap`].
+    /// One key was bound to two actions in one `keys` block and scope: an author
+    /// contradiction, unlike a cross-block steal, which only warns. Raised by
+    /// [`crate::keymap`].
     #[error(
         "key `{key}` is bound to both `{first}` and `{second}` in scope `{scope}` (line {line})"
     )]
     KeyCollision {
-        /// The key bound twice, in DSL spelling (`ctrl-c`, `enter`).
+        /// The key bound twice, as written (`ctrl-c`).
         key: String,
         /// The first action the key was bound to.
         first: String,
         /// The second (colliding) action.
         second: String,
-        /// The scope the collision is in (`overview`, `output.tree`).
+        /// The scope the collision is in (`output.tree`).
         scope: String,
         /// Line of the second binding.
         line: usize,
     },
 
-    /// A fault the language pipeline (ADR-0083) reports: a load, name, type or schema
-    /// error, or a construct the runtime model cannot hold (lang-v2 §18). Carried
-    /// **already rendered** — the §18.1 block and its JSON object —
-    /// because the source text a v2 diagnostic is rendered against lives in the loaded
-    /// program, which is gone once the load returns. `Display` is the §18.1 headline,
-    /// `file:line:col: error: message`, the one line a run-path or reload narration has
-    /// room for.
+    /// A fault the language pipeline reports (lang-v2 §18), carried already rendered because
+    /// the source text it renders against is gone once the load returns. `Display` is its
+    /// §18.1 headline.
     #[error("{}", headline(rendered))]
     Lang {
         /// The line the diagnostic starts on.
@@ -203,18 +154,14 @@ pub enum ConfigError {
     },
 }
 
-/// The first line of a rendered §18.1 diagnostic: its `file:line:col: severity: message`
-/// headline.
+/// The `file:line:col: severity: message` headline of a rendered §18.1 diagnostic.
 pub(crate) fn headline(rendered: &str) -> &str {
     rendered.lines().next().unwrap_or_default()
 }
 
 impl ConfigError {
-    /// Whether this fault is **fatal**: the entry file is missing or is not a `.afkd`
-    /// file, so nothing was read and the load's one finding is this one, with the
-    /// report flagged `stopped early`. Every other variant is **recoverable**: the
-    /// load keeps collecting. This is the single source of truth for the
-    /// fatal/recoverable split (the card's classification).
+    /// Whether this fault is fatal: the entry file is missing or not a `.afkd` file, so
+    /// nothing was read. Every other variant lets the load keep collecting.
     pub fn is_fatal(&self) -> bool {
         matches!(
             self,
@@ -222,10 +169,7 @@ impl ConfigError {
         )
     }
 
-    /// The source line this fault carries, or `None` for the **path-located**
-    /// variants (`ReadMainConfig`/`NotAfkdFile`/`PluginManifest`), which locate by path
-    /// not line — a [`Finding`](crate::Finding) then renders their location as the bare
-    /// path (their card message already carries it).
+    /// The source line this fault carries, or `None` for the variants located by path.
     pub fn line(&self) -> Option<usize> {
         match self {
             ConfigError::ReadMainConfig { .. }
@@ -243,12 +187,7 @@ impl ConfigError {
         }
     }
 
-    /// The **location-free** worded body for the aligned findings card, phrased
-    /// once here (mirroring [`ConfigWarning::deprecation_note`](crate::ConfigWarning)).
-    /// It drops the `(line N)` the [`Display`] one-liner carries — the line lives in
-    /// the card's `file:line` column instead — and re-words per the card's error
-    /// catalogue. [`Display`] itself is unchanged (the run-path banner keeps its
-    /// current strings).
+    /// The location-free body for the findings card; the line lives in its own column.
     pub fn card_message(&self) -> String {
         match self {
             ConfigError::ReadMainConfig { path } => {
@@ -284,15 +223,11 @@ impl ConfigError {
                 scope,
                 ..
             } => format!("Key `{key}` is bound to both `{first}` and `{second}` in `{scope}`"),
-            // v2's own wording (§18.1), which a card shows as the rendered block.
             ConfigError::Lang { message, .. } => message.clone(),
         }
     }
 
-    /// The `→ fix` hint for the aligned findings card, phrased once here (mirroring
-    /// [`ConfigWarning::fix_note`](crate::ConfigWarning)). Empty when a fault has no
-    /// actionable one-line fix (the renderer then omits the `→` column). A carried
-    /// `suggestion` becomes a "did you mean …?" in the fix column.
+    /// The `→ fix` hint for the findings card; empty when a fault has no one-line fix.
     pub fn fix_note(&self) -> String {
         match self {
             ConfigError::ReadMainConfig { .. } => "Create it, or pass a path".to_string(),

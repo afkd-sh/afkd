@@ -1,30 +1,8 @@
-//! The log-capture seam: a [`LogSink`] that generalises *where* a service's
-//! prefixed output lines go (ADR-0027).
-//!
-//! Today a child's stdout/stderr (and the supervisor's `init`/`cleanup`-fault
-//! diagnostics) stream straight to the real `stdout`/`stderr`. That is exactly
-//! wrong for the interactive TUI, which runs inside `ratatui`'s alternate screen:
-//! a single stray write corrupts the frame. This seam abstracts the destination so
-//! the **headless** path keeps writing the assembled line to the console (the default
-//! [`StdioSink`], which renders it as printable cells —
-//! [`logtext`](crate::logtext)), while the **interactive** path routes every line into
-//! a capture channel (the tui crate's `ChannelLogSink`) and **never** touches the
-//! terminal.
-//!
-//! ## DAG note — why this lives in `engine`, not `system`
-//!
-//! ADR-0027 nominates the `system` crate (beside `pump_prefixed`). But the
-//! supervisor's `init`/`cleanup`-fault diagnostics (`supervisor.rs`) also bypass
-//! capture and **must** route through the sink in interactive mode — and the
-//! supervisor lives in this OS-free `engine` crate, which cannot depend on `system`
-//! (the arrow points `engine ◀ system`). Defining the trait here is therefore the
-//! cleaner one-way DAG: **both** `system`'s `drain_capturing` and this crate's
-//! supervisor use it, and the front-end (`tui`/`app`) implements it — exactly the
-//! ownership shape of the [`Reporter`](crate::report::Reporter) seam (trait in the
-//! backend leaf, impl in the frontend). The seam itself is OS-free and vendor-blind:
-//! it names no TTY and no `std::process`; the default [`StdioSink`] is the only place
-//! the real console handles appear, and it is a `system`-free leaf so the engine
-//! stays pure.
+//! The log-capture seam: a [`LogSink`] that decides where a service's prefixed output
+//! lines go (ADR-0027). Headless writes them to the console; the interactive front-end
+//! captures them, since one stray write would corrupt its alternate screen. It lives
+//! here rather than in `system` because the OS-free supervisor routes its own fault
+//! diagnostics through it too.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -33,9 +11,7 @@ use crate::logclock::LogClock;
 use crate::logtext::{is_format_char, sanitize_console_bytes};
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceSink};
 
-/// Which standard stream a captured line belongs to. The default [`StdioSink`]
-/// maps these to the real `stdout`/`stderr`; a capturing sink may tag the line or
-/// ignore the distinction.
+/// Which standard stream a captured line belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogStream {
     /// The child's standard output.
@@ -44,62 +20,36 @@ pub enum LogStream {
     Stderr,
 }
 
-/// The destination of a service's prefixed output lines (ADR-0027).
+/// The destination of a service's prefixed output lines.
 ///
-/// Each call receives one **fully-prefixed** line — the `[service-name]` label has
-/// already been stamped (by [`crate::report`] callers or by `system`'s
-/// `drain_capturing`) — as raw bytes (so non-UTF-8 child output crosses the seam
-/// losslessly; what an implementation then does with it is its own contract — the
-/// console and ring sinks decode lossily to render, the file sinks keep the bytes),
-/// tagged with the [`LogStream`] it came from. Implementations **must
-/// not block or panic**: the engine calls this on a service's hot path (every output
-/// line) and never inspects a result, so a full/closed capture channel drops the line
-/// rather than stalling the run.
-///
-/// `Send + Sync` so one shared sink (`Arc`) fans out across every service thread, the
-/// same as the [`Reporter`](crate::report::Reporter) seam.
+/// Each call receives one fully prefixed line as raw bytes, so non-UTF-8 child output
+/// crosses the seam losslessly. Implementations must not block or panic: the engine calls
+/// this on a service's hot path and never inspects a result, so a full capture channel
+/// drops the line rather than stalling the run.
 pub trait LogSink: Send + Sync {
-    /// Emit one prefixed line `line` (raw bytes, including its trailing newline if the
-    /// source had one) on `stream`. Best-effort: never block, never panic.
+    /// Emit one prefixed line (raw bytes, with its trailing newline if the source had one)
+    /// on `stream`. Best-effort: never block, never panic.
     fn write_line(&self, stream: LogStream, line: &[u8]);
 
-    /// Emit one prefixed line tagged with the trace `node` that produced it (ADR-0068):
-    /// the node-aware sibling of [`write_line`](Self::write_line), so an attached observer
-    /// can scope a line's body under the run-tree leaf that emitted it. The default is
-    /// **node-blind** — it drops the tag and forwards to [`write_line`](Self::write_line) —
-    /// so a terminal/file/JSON sink (which records no node) needs no change. Only the sinks
-    /// that mint a wire/ring line (the tui crate's `ChannelLogSink` and the app crate's
-    /// `BroadcastLogSink`), and the one decorator above them on the tagged path
-    /// ([`RunFileTee`]), override it to carry the tag through. Best-effort, same contract as
-    /// `write_line`.
+    /// Emit one prefixed line tagged with the trace `node` that produced it, so an observer
+    /// can scope it under its run-tree leaf. The default drops the tag; only the sinks that
+    /// mint a wire or ring line, and [`RunFileTee`] above them, carry it through.
     fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
         let _ = node;
         self.write_line(stream, line);
     }
 }
 
-/// The default sink: write each prefixed line to the real `stdout`/`stderr`, rendered
-/// as **printable cells** (ADR-0027, amended).
-///
-/// This is the headless `afkd` path: it locks the matching console handle and
-/// writes the line with a single `write_all`, so a line stays atomic against other
-/// threads sharing the handle — exactly the contract `pump_prefixed` had when it
-/// wrote to a `stdout().lock()` directly. The seam still hands this sink the *assembled*
-/// line; what changed with the amendment is the last step, [`sanitize_console_bytes`]:
-/// a log line is attacker-influenced input (a forge trigger narrates a tracker title,
-/// a child prints whatever it likes), so escape sequences, C0/DEL controls and Unicode
-/// format characters are neutralized here rather than handed to the operator's
-/// terminal. The line framing — one `write_all`, every `\n` where it was — is unchanged,
-/// and the raw bytes are still preserved on disk by `run.log`.
+/// The default sink: write each prefixed line to the real `stdout`/`stderr` as printable
+/// cells, in one `write_all` so a line stays atomic against other threads. A log line is
+/// attacker-influenced input, so escapes and controls are neutralized here
+/// ([`sanitize_console_bytes`]); `run.log` keeps the raw bytes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StdioSink;
 
 impl LogSink for StdioSink {
     fn write_line(&self, stream: LogStream, line: &[u8]) {
-        // Render to printable cells first (total and infallible), then one `write_all`
-        // per line under the locked handle: line-atomic against concurrent services,
-        // exactly as the pre-seam direct-to-stdout path. A write error is ignored — a
-        // broken console is not the run's concern, and the seam must never fault a run.
+        // A write error is ignored: a broken console must never fault a run.
         let out = sanitize_console_bytes(line);
         match stream {
             LogStream::Stdout => {
@@ -114,32 +64,16 @@ impl LogSink for StdioSink {
     }
 }
 
-/// The default shared sink: an `Arc<StdioSink>` as an `Arc<dyn LogSink>`, so the
-/// headless construction paths and the [`Supervisor`](crate::supervisor::Supervisor)
-/// default both reach the same printable-cell console behaviour without naming the
-/// concrete type.
+/// The default shared sink: an `Arc<StdioSink>` as an `Arc<dyn LogSink>`.
 pub fn stdio_sink() -> Arc<dyn LogSink> {
     Arc::new(StdioSink)
 }
 
-/// A structured sink (ADR-0059): emit **one JSON object per line** to real `stdout`,
-/// for `journald`/Loki ingestion under `afkd --log-format=json`. Every record —
-/// whatever the origin stream — goes to `stdout` so the output is a single
-/// newline-delimited JSON stream; the original stream is carried in the `stream`
-/// field. The record is `{"ts","service","stream","message"}`, where `ts` is a local
-/// ISO-8601 stamp read from the shared [`LogClock`], `service` is captured at
-/// construction (so a per-service sink tags every line), and `message` is the line
-/// with its trailing newline trimmed (the `[TAG]` narration marker stays inline;
-/// the `[service]` label is dropped upstream since it is a field here).
-///
-/// Best-effort like every sink: never blocks, never panics; a write error is dropped.
-///
-/// The record bytes are handed to an inner [`LogSink`] (default [`StdioSink`], so the
-/// `--log-format=json` console stream is byte-identical to the old direct-to-stdout
-/// path). [`with_sink`](Self::with_sink) swaps the destination for a file, so afkd's own
-/// `daemon.log` can carry the same one-object-per-line records (ADR-0065) — the origin
-/// stream still rides the `stream` field, and every record is emitted on
-/// [`LogStream::Stdout`] to the inner sink so a JSON stream stays a single sequence.
+/// A structured sink (ADR-0059): one JSON object per line, `{"ts","service","stream",
+/// "message"}`, for `afkd --log-format=json`. Every record goes to the inner sink on
+/// [`LogStream::Stdout`] so the output is one newline-delimited stream; the origin
+/// stream rides the `stream` field. [`with_sink`](Self::with_sink) points it at a file,
+/// as `daemon.log` does.
 pub struct JsonSink {
     service: String,
     clock: Arc<dyn LogClock>,
@@ -147,15 +81,13 @@ pub struct JsonSink {
 }
 
 impl JsonSink {
-    /// A JSON sink tagging every emitted line with `service`, stamping `ts` from `clock`,
-    /// writing each record to the real `stdout` (the default `--log-format=json` stream).
+    /// A JSON sink tagging every line with `service`, stamping `ts` from `clock`, writing to
+    /// the real `stdout`.
     pub fn new(service: impl Into<String>, clock: Arc<dyn LogClock>) -> Self {
         Self::with_sink(service, clock, Arc::new(StdioSink))
     }
 
-    /// A JSON sink writing each record to `inner` rather than the real `stdout` — the file
-    /// destination `daemon.log` uses (ADR-0065). Otherwise identical to [`new`](Self::new):
-    /// same four-field record, same `service` tag, same per-line `ts` stamp.
+    /// A JSON sink writing each record to `inner` rather than the real `stdout`.
     pub fn with_sink(
         service: impl Into<String>,
         clock: Arc<dyn LogClock>,
@@ -168,13 +100,10 @@ impl JsonSink {
         }
     }
 
-    /// Build the one-line JSON record (including its trailing `\n`) for `line` — the
-    /// pure formatter `write_line` emits, split out so the field layout and escaping
-    /// are unit-testable without capturing process stdout.
+    /// Build the one-line JSON record, trailing `\n` included, for `line`.
     fn record(&self, stream: LogStream, line: &[u8]) -> String {
         let t = self.clock.now_local();
-        // A full-year ISO-8601 local stamp to the millisecond (Loki/journald prefer it
-        // to the compact `yymmdd` console form): `2026-07-11T17:15:23.753`.
+        // A full-year stamp, which Loki and journald prefer to the compact console form.
         let ts = format!(
             "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}",
             t.year, t.month, t.day, t.hour, t.minute, t.second, t.millis
@@ -183,8 +112,7 @@ impl JsonSink {
             LogStream::Stdout => "stdout",
             LogStream::Stderr => "stderr",
         };
-        // Non-UTF-8 child bytes pass through lossily; drop exactly one trailing newline
-        // (the record is itself newline-delimited).
+        // Drop exactly one trailing newline: the record is itself newline-delimited.
         let msg = String::from_utf8_lossy(line);
         let msg = msg.strip_suffix('\n').unwrap_or(&msg);
         let mut out = String::with_capacity(msg.len() + self.service.len() + 64);
@@ -203,29 +131,17 @@ impl JsonSink {
 
 impl LogSink for JsonSink {
     fn write_line(&self, stream: LogStream, line: &[u8]) {
-        // Every record — whatever the origin stream — is emitted on `Stdout` to the inner
-        // sink so the output is a single newline-delimited JSON stream (the origin rides
-        // the `stream` field). The default `StdioSink` routes that to the real stdout,
-        // byte-identical to the pre-seam direct write; a file inner (`daemon.log`) writes
-        // it there instead.
         self.inner
             .write_line(LogStream::Stdout, self.record(stream, line).as_bytes());
     }
 }
 
-/// Append `s` to `out` as a JSON string literal (surrounding quotes + minimal
-/// escaping): `"`, `\`, the C0 control chars, `DEL`, the Unicode format characters
-/// ([`is_format_char`]), and the JSON-mandated short escapes. Enough to keep every log
-/// line valid JSON without pulling a serializer into the vendor-blind engine core.
+/// Append `s` to `out` as a JSON string literal, escaping `"`, `\`, C0 controls, `DEL`
+/// and the Unicode format characters, so the engine needs no serializer.
 ///
-/// A JSON record is a **machine** stream, so the classes the render surfaces *drop*
-/// ([`sanitize_log_line`](crate::logtext::sanitize_log_line)) are escaped here instead:
-/// losslessness plus validity is this format's contract, and an escaped `\u202e`
-/// in a record is inert text wherever it is read. Escaping exactly that set is also what keeps
-/// `sanitize_console_bytes(record) == record` — so the `--log-format json` console
-/// stream is unaffected by the console sanitizer above, and the `daemon.log` tee's two
-/// branches stay byte-identical on that format (asserted by
-/// `sanitizing_a_json_record_is_a_no_op`).
+/// The render surfaces drop the format characters; a machine stream escapes them
+/// instead, which keeps it lossless and also makes `sanitize_console_bytes(record) ==
+/// record`, so the console sanitizer never alters a JSON record.
 fn push_json_string(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
@@ -236,11 +152,8 @@ fn push_json_string(out: &mut String, s: &str) {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if (c as u32) < 0x20 || c == '\x7f' || is_format_char(c) => {
-                // JSON has no six-digit escape, and the `Cf` set reaches beyond the BMP
-                // (the tag block, the musical-notation controls): a supplementary
-                // codepoint must be emitted as a **surrogate pair**, else a strict
-                // parser reads `1` as `U+E004` followed by a literal `1`.
-                // `encode_utf16` yields one unit for a BMP char and two above it.
+                // JSON has no six-digit escape and the `Cf` set reaches beyond the BMP, so a
+                // supplementary codepoint must be a surrogate pair.
                 let mut units = [0u16; 2];
                 for unit in c.encode_utf16(&mut units) {
                     out.push_str(&format!("\\u{unit:04x}"));
@@ -252,39 +165,16 @@ fn push_json_string(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// The run-trace seam's JSONL writer (ADR-0068 / ADR-0050 §3): the concrete
-/// [`TraceSink`](crate::trace::TraceSink) that projects a run's node tree into the
-/// run's `trace.jsonl`, **one [`TraceEvent`](crate::trace::TraceEvent) per line**. It is
-/// the trace sibling of [`RunFileTee`]'s file half — the dir-minting seam (system's
-/// `ServiceRunner`, forge's attempt) mints the per-run `File` (this crate owns no
-/// `std::fs`) and re-points the sink each run through [`RunFileLog`]:
-/// [`install`](Self::install) arms this run's file target and [`clear`](Self::clear)
-/// detaches it at run end. Because services run serially, the
-/// interior-mutable "current destination" has a clean single-writer lifetime.
+/// The run-trace JSONL writer (ADR-0068): projects a run's node tree into its
+/// `trace.jsonl`, one [`TraceEvent`](crate::trace::TraceEvent) per line. The dir-minting
+/// seam re-points it each run through [`RunFileLog`], since this crate owns no `std::fs`.
 ///
-/// `install` does not open the file; it stores a factory closure the sink calls **once**,
-/// on the first emitted event. A run that opens no node therefore leaves no empty
-/// `trace.jsonl` behind. A factory that fails (an unwritable scratch dir) drops that
-/// event and every later one this run — no retry storm — and never faults the run.
-///
-/// **Serializer-free (ADR-0059).** Each event is rendered to JSON by hand, reusing
-/// [`push_json_string`], so the engine core stays free of a serializer and
-/// [`crate::trace`] names none.
-///
-/// **Run records.** Beside its node events the file carries the run's own beginning and
-/// end, written by the service runner through [`run_began`](Self::run_began) and
-/// [`run_ended`](Self::run_ended): `{"ev":"began"}` and
-/// `{"ev":"ended","outcome":"ok","elapsed_ms":N}`. They settle the run's verdict for
-/// `afkd runs` — an unsandboxed body opens one root per top-level step, so "every root
-/// closed" cannot tell a run between two steps from one that has ended. They are not
-/// [`TraceEvent`](crate::trace::TraceEvent)s, so they never reach the wire or a tree, and
-/// a reader that predates them drops them as an unknown `ev`. The beginning rides the
-/// lazy open — it is written as the line before the first node — so a run that opens no
-/// node still leaves no file.
-///
-/// Best-effort throughout, like every sink: a poisoned lock or a write/flush error drops
-/// the line rather than panicking, and the writer is flushed per line so a killed run
-/// keeps the lines it already emitted (mirroring [`RunFile`]).
+/// The file opens lazily on the first event, so a run that opens no node leaves no
+/// file; a failed open drops the run's events and never faults it. Beside its node events
+/// the file carries `{"ev":"began"}` and `{"ev":"ended",…}` records, which settle the
+/// run's verdict for `afkd runs`: an unsandboxed body opens one root per top-level step,
+/// so "every root closed" cannot tell a run between steps from an ended one. Every line is
+/// flushed, so a killed run keeps what it emitted.
 pub struct JsonlTraceSink {
     current: Mutex<TraceDest>,
 }
@@ -298,9 +188,8 @@ type TraceOpen = Box<dyn FnOnce() -> Option<Box<dyn Write + Send>> + Send>;
 enum TraceDest {
     /// Between runs (and after a failed open): every event drops.
     Idle,
-    /// Armed by `install`, not yet opened: the factory mints the file on the first event
-    /// (the lazy-open decision). `began` is set once the run has begun, so the open
-    /// writes the `began` record ahead of that event.
+    /// Armed by `install`, not yet opened. `began` is set once the run has begun, so the
+    /// open writes the `began` record ahead of the first event.
     Pending { open: TraceOpen, began: bool },
     /// This run's open writer, receiving one JSON line per event.
     Open(Box<dyn Write + Send>),
@@ -314,17 +203,14 @@ impl JsonlTraceSink {
         }
     }
 
-    /// Arm this run's file target: `open` is called **once**, on the first emitted event,
-    /// to mint the writer (lazy open). A poisoned lock is recovered — dropping a stale
-    /// destination is harmless.
+    /// Arm this run's file target: `open` is called once, on the first emitted event.
     pub fn install(&self, open: TraceOpen) {
         *self.current.lock().unwrap_or_else(|p| p.into_inner()) =
             TraceDest::Pending { open, began: false };
     }
 
-    /// Record that this run's body has begun. On an armed, unopened file the record waits
-    /// for the lazy open and is written as the line before the first node; on an open file
-    /// it is written now; an idle sink drops it. A poisoned lock drops it, as `emit` does.
+    /// Record that this run's body has begun; on an unopened file it waits for the lazy
+    /// open. An idle sink drops it.
     pub fn run_began(&self) {
         let Ok(mut dest) = self.current.lock() else {
             return;
@@ -336,8 +222,7 @@ impl JsonlTraceSink {
         }
     }
 
-    /// Record that this run's body has returned, with its outcome and its wall time. Only
-    /// an open file takes it: a run that traced nothing has no file, and nothing to settle.
+    /// Record that this run's body has returned; only an open file takes it.
     pub fn run_ended(&self, ok: bool, elapsed_ms: u64) {
         let Ok(mut dest) = self.current.lock() else {
             return;
@@ -347,9 +232,7 @@ impl JsonlTraceSink {
         }
     }
 
-    /// Detach this run's destination (dropping any open writer, closing the handle), so
-    /// later events drop until the next `install`. Called at run end via the seam's RAII
-    /// guard.
+    /// Detach this run's destination, so later events drop until the next `install`.
     pub fn clear(&self) {
         *self.current.lock().unwrap_or_else(|p| p.into_inner()) = TraceDest::Idle;
     }
@@ -363,13 +246,11 @@ impl Default for JsonlTraceSink {
 
 impl TraceSink for JsonlTraceSink {
     fn emit(&self, ev: TraceEvent) {
-        // Best-effort: a poisoned lock drops the event rather than faulting the run.
         let Ok(mut dest) = self.current.lock() else {
             return;
         };
-        // Open lazily on the first event: mint the writer from the stored factory. A
-        // failed create leaves `Idle`, so this event and every later one this run drop
-        // (no retry storm) — an unwritable scratch dir is not a run failure.
+        // A failed create leaves `Idle`, so every later event this run drops with no retry
+        // storm.
         if matches!(&*dest, TraceDest::Pending { .. }) {
             let TraceDest::Pending { open, began } = std::mem::replace(&mut *dest, TraceDest::Idle)
             else {
@@ -390,26 +271,23 @@ impl TraceSink for JsonlTraceSink {
 }
 
 /// Append one JSON line in a single write and flush it, so a killed run keeps the lines
-/// it emitted; any write error is dropped (a broken file never faults a run).
+/// it emitted.
 fn write_jsonl_line(writer: &mut Box<dyn Write + Send>, mut line: String) {
     line.push('\n');
     let _ = writer.write_all(line.as_bytes());
     let _ = writer.flush();
 }
 
-/// The run's beginning record (see [`JsonlTraceSink`]'s run records).
+/// The run's beginning record.
 const RUN_BEGAN: &str = "{\"ev\":\"began\"}";
 
-/// Render the run's end record — its outcome (`ok` or `failed`) and wall time — as a
-/// single-line JSON object, hand-rolled like [`render_event`].
+/// Render the run's end record, its outcome and wall time, as one JSON line.
 fn render_run_ended(ok: bool, elapsed_ms: u64) -> String {
     let outcome = if ok { "ok" } else { "failed" };
     format!("{{\"ev\":\"ended\",\"outcome\":\"{outcome}\",\"elapsed_ms\":{elapsed_ms}}}")
 }
 
-/// Render one [`TraceEvent`] as a single-line JSON object (no trailing newline),
-/// hand-rolled so the engine stays serializer-free (ADR-0059). Field order is fixed for
-/// stable, greppable output; `label`/`detail` route through [`push_json_string`].
+/// Render one [`TraceEvent`] as a single-line JSON object, with a fixed field order.
 fn render_event(ev: &TraceEvent) -> String {
     let mut out = String::new();
     match ev {
@@ -428,7 +306,6 @@ fn render_event(ev: &TraceEvent) -> String {
             out.push_str(",\"detail\":");
             push_json_string(&mut out, &node.detail);
             out.push_str(",\"at\":");
-            // The fixed 19-byte civil stamp is pure ASCII; render it as a JSON string.
             push_json_string(&mut out, &String::from_utf8_lossy(&at.format()));
             out.push('}');
         }
@@ -468,8 +345,7 @@ fn render_event(ev: &TraceEvent) -> String {
     out
 }
 
-/// The lowercase wire name of a [`NodeKind`] — the vendor-blind vocabulary the wire and
-/// `trace.jsonl` share (ADR-0068 decision 2).
+/// The lowercase wire name of a [`NodeKind`], shared by the wire and `trace.jsonl`.
 fn node_kind_str(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Workflow => "workflow",
@@ -487,8 +363,8 @@ fn node_kind_str(kind: NodeKind) -> &'static str {
     }
 }
 
-/// The lowercase wire name of a terminal [`NodeStatus`] (`Running` is the transient
-/// pre-close status; rendered for match totality, never emitted at close).
+/// The lowercase wire name of a terminal [`NodeStatus`]; `Running` is never emitted at
+/// close.
 fn node_status_str(status: NodeStatus) -> &'static str {
     match status {
         NodeStatus::Ok => "ok",
@@ -524,8 +400,7 @@ fn push_out_size(out: &mut String, size: &Option<OutSize>) {
     }
 }
 
-/// Render an optional number as `null` or its decimal. An agent cost is bounded USD
-/// (never NaN/Inf), so the default `f64` formatting is valid JSON.
+/// Render an optional number as `null` or its decimal; an agent cost is never NaN/Inf.
 fn push_opt(out: &mut String, v: Option<impl std::fmt::Display>) {
     match v {
         Some(n) => out.push_str(&n.to_string()),
@@ -533,50 +408,27 @@ fn push_opt(out: &mut String, v: Option<impl std::fmt::Display>) {
     }
 }
 
-/// The boundary decorator that stamps every line with a `yymmdd hh:mm:ss.sss`
-/// timestamp (the card's log-timestamp feature).
+/// The boundary decorator that stamps every physical line with a `yymmdd hh:mm:ss.sss`
+/// timestamp. The wiring wraps each service's sink before it fans out, so every line is
+/// stamped exactly once on every surface.
 ///
-/// It wraps an inner [`LogSink`] plus a [`LogClock`] and is the **single shared
-/// site** both surfaces pass through: the wiring wraps the one sink it mints per
-/// service *before* the `Arc` fans out to every consumer (command runner, worker
-/// capture, trigger diagnostics, supervisor fault path, skill-prepare diagnostics),
-/// so every `write_line` — on the headless [`StdioSink`] and the interactive
-/// `ChannelLogSink` alike — is stamped exactly once, with no per-surface render
-/// path and no change to the emit sites.
-///
-/// The stamp is read **per physical line, at emit**: a `write_line` decomposes its
-/// bytes on every interior `\n` and, for each physical line, reads the clock once,
-/// renders the fixed 19-byte stamp, prepends it at the head of that line's bytes, and
-/// calls the inner sink once. So the clock read, the inner call, and the line-buffer
-/// allocation are each **per physical line** (a single-line write does exactly one of
-/// each, byte-identical to the pre-split path). The `[u8; 19]` stamp is allocation-free;
-/// each physical line costs one additional line-buffer allocation, of the same order as
-/// the line assembly already does (on the `[name]`-prefixed paths `assemble` allocates
-/// one `Vec`, this then allocates one more). Two small allocations per physical line stay
-/// well within the cheap bar. Best-effort is preserved: the clock read is infallible and
-/// the inner sink keeps its drop-on-full / never-block behaviour.
-///
-/// Every record this sink emits **ends in `\n`**, even when the bytes it was handed did
-/// not (a child's last line written with no newline, e.g. `printf '%s' x`). The
-/// destinations under it — a run's `run.log`, the headless console, `daemon.log` — are
-/// line-oriented byte transcripts, so an open last line would take the next record's
-/// stamp onto its own line. The record sinks (the TUI ring's `ChannelLogSink`, the
-/// broadcast wire, [`JsonSink`]) sit beside or above it, never under it: each keeps one
-/// entry per physical line already, so they see the caller's bytes untouched, and so
-/// does any `sh(…)` capture upstream.
+/// Every record ends in `\n`, even when the caller's bytes did not: the destinations
+/// under it are line-oriented transcripts, where an open last line would swallow the next
+/// record's stamp. The record sinks sit beside or above it, so they see the caller's
+/// bytes untouched.
 pub struct StampingSink {
     clock: Arc<dyn LogClock>,
     inner: Arc<dyn LogSink>,
 }
 
 impl StampingSink {
-    /// Wrap `inner` so each emitted line is prefixed with the civil-time stamp read
-    /// from `clock`.
+    /// Wrap `inner` so each emitted line is prefixed with a stamp read from `clock`.
     pub fn new(clock: Arc<dyn LogClock>, inner: Arc<dyn LogSink>) -> Self {
         Self { clock, inner }
     }
 
-    /// Prepending at the head keys the stamp to the line *start*, not its newline.
+    /// Read the clock once and forward `stamp ++ ' ' ++ chunk ++ '\n'` in one call, adding
+    /// the `\n` only when `chunk` lacks its own.
     fn stamp_one(&self, stream: LogStream, chunk: &[u8]) {
         let stamp = self.clock.now_local().format();
         let mut out = Vec::with_capacity(stamp.len() + 1 + chunk.len() + 1);
@@ -592,15 +444,10 @@ impl StampingSink {
 
 impl LogSink for StampingSink {
     fn write_line(&self, stream: LogStream, line: &[u8]) {
-        // The universal capture-boundary guarantee: decompose `line` on every
-        // interior `\n` and stamp **each physical line** separately, so the ring (and
-        // the headless console) can never receive an embedded newline — whatever the
-        // caller handed us. `split_inclusive` preserves each line's own terminator, so
-        // a single-line write is byte-identical to the pre-split path. A final partial
-        // line (no trailing `\n`) is still stamped, and `stamp_one` ends its record.
+        // Stamp each physical line separately, so no consumer ever receives an embedded
+        // newline whatever the caller handed us.
         if line.is_empty() {
-            // `split_inclusive` yields nothing for an empty slice; preserve the prior
-            // behaviour (one stamped empty record) so the change is a pure superset.
+            // `split_inclusive` yields nothing for an empty slice; keep one stamped empty record.
             self.stamp_one(stream, b"");
             return;
         }
@@ -610,17 +457,13 @@ impl LogSink for StampingSink {
     }
 }
 
-/// The tee's file half: the **current run's** writer, or none between runs. A
-/// [`LogSink`] so the file branch can be composed under a [`StampingSink`] like any
-/// other destination; the bytes it receives are written through verbatim.
+/// The tee's file half: the current run's writer, or none between runs.
 struct RunFile(Mutex<Option<Box<dyn Write + Send>>>);
 
 impl LogSink for RunFile {
     fn write_line(&self, _stream: LogStream, line: &[u8]) {
-        // The stream distinction is not recorded: a run's `.log` is the interleaved
-        // transcript both surfaces show. Best-effort — a poisoned lock or a
-        // write/flush error drops the line, never faulting a run. Flushed per line so
-        // a run's transcript is on disk the moment it is emitted (a run may be killed).
+        // The stream is not recorded: a run's log is the interleaved transcript. Flushed per
+        // line, since a run may be killed.
         if let Ok(mut guard) = self.0.lock() {
             if let Some(writer) = guard.as_mut() {
                 let _ = writer.write_all(line);
@@ -630,46 +473,24 @@ impl LogSink for RunFile {
     }
 }
 
-/// A per-service tee that fans every line to the service's `primary` sink **and**,
-/// when one is installed, to the **current run's** file (ADR-0050 §4, as amended).
+/// A per-service tee that fans every line to the service's `primary` sink and, while a
+/// run is installed, to that run's `run.log` (ADR-0050).
 ///
-/// The sink minted at wiring is per *service*, but the file log is per *run*: so the
-/// tee **is** the service's sink and its file handle is **re-pointed each run** at the
-/// exact seam that mints the per-run scratch dir — [`install`](Self::install) opens the
-/// run's `run.log`, [`clear`](Self::clear) closes it at run end. Because services
-/// run serially, the interior-mutable "current file" has a clean single-writer
-/// lifetime.
-///
-/// The two branches want **different framing**, so the stamp lives *inside* the file
-/// half rather than above the fan-out point: the `primary` (the TUI's `ChannelLogSink`,
-/// the only live run surface since ADR-0024 removed headless) receives the line
-/// **byte-for-byte** — it renders its own time
-/// stamp from the structured `StampTime` it attaches, so a shared outer [`StampingSink`]
-/// would double-stamp it — while the file branch passes through its own `StampingSink`,
-/// so a `.log` line carries the `yymmdd hh:mm:ss.sss` prefix ADR-0050 promised, split
-/// per physical line.
-///
-/// The `File` itself is created by the dir-minting seam (system's `ServiceRunner`,
-/// forge's attempt — which own `std::fs`) and installed through [`RunFileLog`]; this
-/// decorator only takes a `Box<dyn Write + Send>`, keeping the engine free of
-/// `std::fs::File`. Best-effort throughout: a write/flush error is ignored (a broken
-/// file never faults a run), and a poisoned lock drops the line rather than panicking —
-/// the same contract every other sink honours.
+/// The stamp lives inside the file half rather than above the fan-out: the primary
+/// renders its own stamp from the structured time it attaches, so a shared outer
+/// [`StampingSink`] would double-stamp it. The `File` is minted by the dir-minting seam
+/// and installed through [`RunFileLog`], keeping the engine free of `std::fs`.
 pub struct RunFileTee {
     primary: Arc<dyn LogSink>,
     file: Arc<RunFile>,
-    /// The file branch's stamping decorator over `file` — the only owner of the
-    /// `yymmdd hh:mm:ss.sss` prefix on this path. Held as an `Arc<dyn LogSink>` so it
-    /// can be handed out by [`file_sink`](Self::file_sink) as a standalone file-only
-    /// sink onto *this* run's `run.log`.
+    /// The file branch's stamping decorator over `file`, also handed out by
+    /// [`file_sink`](Self::file_sink).
     stamped_file: Arc<dyn LogSink>,
 }
 
 impl RunFileTee {
-    /// Wrap `primary` (the service's real destination) with a tee whose per-run file
-    /// starts empty — installed per run by [`install`](Self::install) — and whose file
-    /// branch stamps each line against `clock`. Argument order mirrors
-    /// [`StampingSink::new`].
+    /// Wrap `primary` with a tee whose per-run file starts empty and whose file branch
+    /// stamps each line against `clock`.
     pub fn new(clock: Arc<dyn LogClock>, primary: Arc<dyn LogSink>) -> Self {
         let file = Arc::new(RunFile(Mutex::new(None)));
         Self {
@@ -682,26 +503,19 @@ impl RunFileTee {
         }
     }
 
-    /// A file-only handle onto **this run's** stamped `run.log`: the tee's own file
-    /// branch, shared, that writes to the same `RunFile` but **never** touches
-    /// `primary` (stdout/journald). The composition root hands this to the verbatim
-    /// child-output paths under a daemon so the agent firehose lands only in `run.log`
-    /// (ADR-0059) while afkd's own records keep riding the tee to the journal. Because
-    /// it is the very same `stamped_file`/`RunFile` the tee writes, record and child
-    /// lines still interleave byte-for-byte into the one `run.log`.
+    /// A file-only handle onto this run's stamped `run.log` that never touches `primary`, so
+    /// the agent firehose under a daemon lands only in `run.log` while it still interleaves
+    /// with afkd's own records there.
     pub fn file_sink(&self) -> Arc<dyn LogSink> {
         Arc::clone(&self.stamped_file)
     }
 
-    /// Point the tee at this run's file `writer`, so every subsequent line is also
-    /// written to it until [`clear`](Self::clear). A poisoned lock is recovered
-    /// (best-effort), since dropping a stale writer is harmless.
+    /// Point the tee at this run's file `writer` until [`clear`](Self::clear).
     pub fn install(&self, writer: Box<dyn Write + Send>) {
         *self.file.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(writer);
     }
 
-    /// Drop the current run's file writer (closing the handle), so lines fan only to
-    /// the primary sink again. Called at run end via the seam's RAII guard.
+    /// Drop the current run's file writer, so lines fan only to the primary sink again.
     pub fn clear(&self) {
         *self.file.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
@@ -709,47 +523,33 @@ impl RunFileTee {
 
 impl LogSink for RunFileTee {
     fn write_line(&self, stream: LogStream, line: &[u8]) {
-        // Always the primary destination first (the TUI ring), byte-for-byte: the tee
-        // is transparent on that branch.
+        // The primary gets the line byte for byte.
         self.primary.write_line(stream, line);
-        // Then the stamped copy for this run's file, if one is installed. Between runs
-        // no file is installed and the stamped half renders one line buffer that
-        // `RunFile` drops — cheap, and the idle state emits almost nothing. Only this
-        // copy has an unterminated last line ended (`StampingSink`): the primary stores
-        // one entry per physical line, so a missing `\n` cannot merge two of its records.
+        // Only the file copy has an unterminated last line ended: the primary stores one
+        // entry per physical line, so a missing `\n` cannot merge two of its records.
         self.stamped_file.write_line(stream, line);
     }
 
     fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
-        // The one decorator above a minting sink on the interactive child path (ADR-0068):
-        // carry the node tag through to the `primary` (the TUI's `ChannelLogSink`, which
-        // mints a tagged ring line), while the file copy stays node-blind — `run.log` is a
+        // Carry the node tag to the primary, which mints a tagged ring line; `run.log` is a
         // flat transcript that records no node.
         self.primary.write_line_tagged(stream, line, node);
         self.stamped_file.write_line(stream, line);
     }
 }
 
-/// The per-run transcript afkd writes inside each run's directory (ADR-0050 §3, as
-/// amended): a fixed name, since the dir already carries the timestamp, kind/id, and
-/// attempt. Reserved — no agent artifact may claim it.
+/// The per-run transcript afkd writes inside each run's directory; reserved, so no agent
+/// artifact may claim it.
 pub const RUN_LOG_FILE: &str = "run.log";
 
-/// The per-run trace transcript afkd writes beside [`RUN_LOG_FILE`] inside each run's
-/// directory (ADR-0068): one JSON line per trace event, a fixed name since the dir already
-/// carries the timestamp/kind/id. Reserved — no agent artifact may claim it.
+/// The per-run trace transcript beside [`RUN_LOG_FILE`], one JSON line per trace event;
+/// reserved.
 pub const TRACE_FILE: &str = "trace.jsonl";
 
-/// A per-run file guard (ADR-0050 §3/§4, ADR-0068): [`open`](Self::open) installs the
-/// run's [`RUN_LOG_FILE`] into the per-service tee and arms its [`TRACE_FILE`] on the
-/// per-service trace sink; [`Drop`] clears both, so the handles are closed at run end even
-/// on a fault. Each leg is a no-op when its sink is unwired (the `validate`/`doctor`
-/// build, which never runs) or the file cannot be created (best-effort — a run is never
-/// faulted by a missing transcript).
-///
-/// The files themselves are created by the dir-minting seam (system's `ServiceRunner`,
-/// forge's attempt), which owns `std::fs` and hands in an opener; this guard only receives
-/// writers, keeping the engine free of `std::fs`.
+/// A per-run file guard: [`open`](Self::open) installs the run's [`RUN_LOG_FILE`] into the
+/// tee and arms its [`TRACE_FILE`] on the trace sink, and [`Drop`] clears both even on a
+/// fault. Each leg is a no-op when its sink is unwired or the file cannot be created; a
+/// run is never faulted by a missing transcript.
 pub struct RunFileLog<'a> {
     tee: Option<&'a RunFileTee>,
     trace: Option<&'a JsonlTraceSink>,
@@ -757,9 +557,7 @@ pub struct RunFileLog<'a> {
 
 impl<'a> RunFileLog<'a> {
     /// Install this run's `run.log` into `tee` and arm its `trace.jsonl` on `trace`, for
-    /// whichever sinks are wired. `create` maps a file name inside the run dir to its
-    /// writer. `run.log` opens eagerly; the trace file is opened **lazily** by the sink on
-    /// the first emitted node, so a run that opens no node leaves no empty `trace.jsonl`.
+    /// whichever sinks are wired; `create` maps a file name in the run dir to its writer.
     pub fn open(
         tee: Option<&'a Arc<RunFileTee>>,
         trace: Option<&'a Arc<JsonlTraceSink>>,
@@ -788,46 +586,23 @@ impl Drop for RunFileLog<'_> {
     }
 }
 
-/// Where a run's captured child output goes plus the rendered service prefix to
-/// stamp on each line (ADR-0027). Carried **per-run** to a worker so its
-/// stdout/stderr lines land in the service's scrollback, byte-aligned with the
-/// `run_cmd` path: the worker streams each child line through `sink` after framing it
-/// with `prefix` (the very bytes the `run_cmd` path uses), so the two share one ring.
-///
-/// It is exactly the per-service `{sink, prefix}` pair, so it also serves as the
-/// per-service **narration** carrier: the interpreter (via `RunContext::narration`)
-/// and the worktree adapter frame their tagged `[ RUN ]`/`[ OK  ]`/… lines through
-/// [`CapturedOutput::emit`] onto this same sink, so a service's narration shares the
-/// one ring with its child output. The name reads child-output-centric for
-/// historical reasons; it is reused rather than introducing a parallel `{sink,
-/// prefix}` type, to avoid churn across worker/service/app.
-///
-/// `Some` only in the interactive front-end for the child-output role (the wiring
-/// mints the capturing sink); `None` headless, where the worker behaves exactly as
-/// before this seam — it never touches a sink and the console stays byte-for-byte
-/// unchanged. The narration role carries it in **both** modes (the per-service
-/// stamped sink reaches the console headless), so narration appears on both surfaces.
+/// A service's log sink plus the rendered `[name]` prefix to stamp on each line. It
+/// carries a worker's captured child output into the service's scrollback, framed as the
+/// `run_cmd` path frames it, and the interpreter's tagged narration lines through
+/// [`emit`](Self::emit).
 #[derive(Clone)]
 pub struct CapturedOutput {
-    /// The destination for the run's captured stdout/stderr lines (the same `Arc` the
-    /// `run_cmd` path writes to, so all of a service's output shares one ring).
+    /// The destination for the run's captured stdout/stderr lines.
     pub sink: Arc<dyn LogSink>,
-    /// The rendered `[name]` prefix bytes stamped ahead of each captured line, so a
-    /// worker's lines align with the `run_cmd` lines in the shared per-service ring.
+    /// The rendered `[name]` prefix bytes stamped ahead of each captured line.
     pub prefix: Arc<[u8]>,
-    /// The trace node these captured lines belong to (ADR-0068), stamped through
-    /// [`write_line_tagged`](LogSink::write_line_tagged) so an attached observer can scope
-    /// the body under the emitting node. `None` for the per-service narration carrier (a
-    /// container/narration line carries no leaf node); the `run_agent` worker capture is
-    /// tagged with its agent node where it is cloned onto the task (via
-    /// [`with_node`](Self::with_node)).
+    /// The trace node these lines belong to, or `None` for narration; a `run_agent` capture
+    /// is tagged with its agent node via [`with_node`](Self::with_node).
     pub node: Option<u64>,
 }
 
 impl CapturedOutput {
-    /// A copy of this capture tagged with trace `node` (ADR-0068): the interpreter clones
-    /// the per-service capture onto a `run_agent` task carrying the agent's own node, so the
-    /// streamed agent output is scoped under that node. `..self.clone()` keeps `sink`/`prefix`.
+    /// A copy of this capture tagged with trace `node`.
     pub fn with_node(&self, node: Option<u64>) -> Self {
         Self {
             node,
@@ -835,37 +610,23 @@ impl CapturedOutput {
         }
     }
 
-    /// Frame `text` with the service `prefix` and emit it on `stream` through `sink` —
-    /// the **one** framing site the engine uses for tagged narration, byte-identical to
-    /// `system`'s `prefix::assemble` (`prefix ++ text`). `text` is decomposed on every
-    /// interior `\n` and emitted as **one line per physical line**, each wearing the full
-    /// `[name]` prefix; a single-line `text` is one line. A trailing newline is appended
-    /// when the final physical line lacks one, so a narration line and a child line are
-    /// indistinguishable in how they wear the `[name]` prefix. Best-effort, like every
-    /// other sink write — it never blocks or panics.
+    /// Frame `text` with the service `prefix` and emit it on `stream`, one line per physical
+    /// line, each wearing the full prefix and the last terminated. Best-effort.
     pub fn emit(&self, stream: LogStream, text: &str) {
-        // Decompose `text` on interior `\n` and frame **each physical line** with the
-        // service `prefix` (mirroring the child drain), so a multi-line narration line
-        // does not leave bare, prefix-less interior lines after the capture-boundary
-        // split — every physical line wears the full `[name]` prefix. A single-line
-        // `text` yields one chunk, byte-identical to the pre-split framing.
-        // `split_inclusive` yields nothing for an empty `text`; preserve the prior
-        // behaviour (one terminated, prefix-only line) so the change is a pure superset.
+        // `split_inclusive` yields nothing for an empty `text`; keep one terminated,
+        // prefix-only line.
         if text.is_empty() {
             self.frame_one(stream, "", true);
             return;
         }
         let mut chunks = text.split_inclusive('\n').peekable();
         while let Some(chunk) = chunks.next() {
-            // Supply the trailing newline only on the final chunk when it lacks one,
-            // exactly as the pre-split single-line path did.
             self.frame_one(stream, chunk, chunks.peek().is_none());
         }
     }
 
-    /// Frame one physical `chunk` as `prefix ++ chunk` and emit it on `stream`,
-    /// appending a trailing `\n` when this is the `last` chunk and it lacks one — so a
-    /// narration line is always terminated, indistinguishable from a child line.
+    /// Frame one physical `chunk` as `prefix ++ chunk` and emit it, terminating the `last`
+    /// chunk.
     fn frame_one(&self, stream: LogStream, chunk: &str, last: bool) {
         let mut line = Vec::with_capacity(self.prefix.len() + chunk.len() + 1);
         line.extend_from_slice(&self.prefix);
@@ -878,19 +639,15 @@ impl CapturedOutput {
 }
 
 impl std::fmt::Debug for CapturedOutput {
-    /// A placeholder for the `sink` (an `Arc<dyn LogSink>`, which is not `Debug`),
-    /// the same hand-impl `RunContext` uses — it lets `WorkerTask` keep its derived
-    /// `Debug`.
+    /// A placeholder for the `sink`, which is not `Debug`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("<captured-output>")
     }
 }
 
 impl PartialEq for CapturedOutput {
-    /// Compare by sink **identity** (`Arc::ptr_eq`) plus prefix bytes. This exists
-    /// **only** to keep the `WorkerTask` derive and the test double compilable — no
-    /// production path equates two tasks by `log_capture`, so the ptr-eq is a
-    /// structural compile-time convenience, not a value compare.
+    /// Compare by sink identity plus prefix bytes, only so the `WorkerTask` derive and the
+    /// test double compile; no production path equates two captures.
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.sink, &other.sink) && self.prefix == other.prefix
     }

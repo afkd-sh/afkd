@@ -1,30 +1,16 @@
-//! The real [`LogClock`] adapter: system-local civil time to the millisecond over
-//! the OS clock and jiff's bundled IANA database.
-//!
-//! This is the log-line stamping counterpart of [`SystemWallClock`](crate::wallclock).
-//! The engine defines the [`LogClock`] port; this adapter answers "what is the
-//! system-local civil time *now*, to the millisecond?" by reading the real clock
-//! ([`jiff::Timestamp::now`]) and projecting it into the system zone.
-//!
-//! The system [`TimeZone`] is resolved **once at construction** and cached, so each
-//! per-line read is a cheap clock read + projection with **no per-line zone-database
-//! resolution** — the hot-path constraint the stamp feature requires.
-//!
-//! The pure projection (a [`jiff::Timestamp`] + a resolved [`TimeZone`] → a
-//! [`StampTime`]) is factored out so it is unit-tested against a fixed instant and a
-//! fixed zone, with no dependence on the real wall clock.
+//! The real [`LogClock`] adapter: system-local civil time to the millisecond over the OS
+//! clock and jiff, the zone resolved once at construction so a per-line read does no
+//! zone-database lookup.
 
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
 use afkd_engine::logclock::{LogClock, StampTime};
 
-/// A [`LogClock`] reading the real OS clock and projecting into the system-local
-/// zone (resolved once at construction).
+/// A [`LogClock`] reading the real OS clock in the system-local zone.
 #[derive(Debug, Clone)]
 pub struct SystemLogClock {
-    /// The system-local zone, resolved once so each `now_local` is a cheap read with
-    /// no per-line zone-database lookup.
+    /// The system-local zone, resolved once.
     zone: TimeZone,
 }
 
@@ -49,9 +35,8 @@ impl LogClock for SystemLogClock {
     }
 }
 
-/// Project a [`Timestamp`] into `zone` as the engine's [`StampTime`] — the pure
-/// half, unit-testable with a fixed instant and zone (no real clock). The
-/// sub-second part is truncated to whole milliseconds.
+/// Project a [`Timestamp`] into `zone` as a [`StampTime`], sub-seconds truncated to
+/// whole milliseconds.
 fn parts_at(now: Timestamp, zone: &TimeZone) -> StampTime {
     let z = now.to_zoned(zone.clone());
     StampTime {
@@ -61,7 +46,6 @@ fn parts_at(now: Timestamp, zone: &TimeZone) -> StampTime {
         hour: z.hour() as u8,
         minute: z.minute() as u8,
         second: z.second() as u8,
-        // Truncate nanoseconds to whole milliseconds (`123_456_789ns` ⇒ `123`).
         millis: (z.subsec_nanosecond() / 1_000_000) as u16,
     }
 }

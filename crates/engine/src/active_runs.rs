@@ -1,29 +1,15 @@
-//! The service → active-run-token registry the supervisor reads to force-kill a
-//! wedged service's in-flight child group.
-//!
-//! A run's child process group is tracked (in the effectful adapter's
-//! [`ChildProcessGroups`](crate::process::ProcessGroups)) under the run's
-//! per-run token — but that token is minted deep on the system side and never
-//! reaches the supervisor, so a `ServiceControl::Force` has no way to name the
-//! group it must cut. This registry is that missing link: the run path registers
-//! `(service, token)` for the exact extent of a run (via an RAII guard whose
-//! lifetime is the run body), and the supervisor's Force arm looks the service
-//! up here to resolve the live token(s) and SIGKILL them through the same
-//! `ProcessGroups` registry `kill_all` reaps (ADR-0026).
-//!
-//! It is deliberately *not* a second child-tracking mechanism: it records only
-//! the token string, so the supervisor can address the one registry that already
-//! holds every group. A wedged run never drops its guard, so its token stays
-//! registered — precisely the case Force must reach.
+//! The service → active-run-token registry `Force` reads to kill a wedged service's
+//! in-flight child group. The run's token is minted deep in the system side and never
+//! reaches the supervisor, so the run path registers it here for the run's extent. A
+//! wedged run never drops its guard, which is exactly the case `Force` must reach.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::sync::lock;
 
-/// The shared service → active-run-token registry. Written by the run path (one
-/// entry per live run) and read by the supervisor's Force arm. `Send + Sync`,
-/// shared as an `Arc` from the single production mint point (`build_first`).
+/// The shared service → active-run-token registry, written by the run path and read by
+/// `Force`.
 #[derive(Debug, Default)]
 pub struct ActiveRuns {
     inner: Mutex<HashMap<String, Vec<String>>>,
@@ -35,10 +21,8 @@ impl ActiveRuns {
         Arc::new(Self::default())
     }
 
-    /// Record that `service` has a live run tracked under `token`. A service can
-    /// hold more than one live token at once (an `init`/`cleanup` body and an
-    /// `on_trigger` run never overlap on today's single-threaded drive, but the
-    /// registry is a `Vec` so a future overlap is not silently lost).
+    /// Record that `service` has a live run tracked under `token`. A `Vec`, so an overlap a
+    /// future drive might allow is not silently lost.
     pub fn register(&self, service: &str, token: &str) {
         lock(&self.inner)
             .entry(service.to_string())
@@ -46,10 +30,8 @@ impl ActiveRuns {
             .push(token.to_string());
     }
 
-    /// Drop the first registration matching `(service, token)` — the run ended
-    /// (normally, faulting, or panicking; a *wedge* never reaches here, which is
-    /// why Force still finds the token). Removing the whole service entry when it
-    /// empties keeps the map from accreting dead keys.
+    /// Drop the first registration matching `(service, token)`, and the service's entry once
+    /// empty.
     pub fn deregister(&self, service: &str, token: &str) {
         let mut inner = lock(&self.inner);
         let Some(tokens) = inner.get_mut(service) else {
@@ -63,8 +45,7 @@ impl ActiveRuns {
         }
     }
 
-    /// The tokens of `service`'s live runs, in registration order. Empty when the
-    /// service has nothing in flight (so Force cuts no group).
+    /// The tokens of `service`'s live runs, in registration order.
     pub fn tokens_for(&self, service: &str) -> Vec<String> {
         lock(&self.inner).get(service).cloned().unwrap_or_default()
     }

@@ -1,42 +1,19 @@
-//! The single source of truth for the **format** of a service log's tagged
-//! narration lines (the overhaul of the `ShellCommandRunner`'s inline start/exit
-//! prints into a column of `[RUN]`/`[OK]`/`[ERR]`/`[SIG]` start/result lines).
-//!
-//! Three sites emit narration into the per-service log ring — the interpreter
-//! (every non-spawning step), the `ShellCommandRunner` (`run_cmd` start/exit), and
-//! the `GitWorktrees` adapter (the real worktree git commands) — and each owns the
-//! spawn it narrates around, so the format cannot live with any one of them without
-//! the other two drifting. It lives here, in the `engine` leaf both `system`
-//! adapters and the interpreter depend on, so all three render a byte-identical
-//! tag column and duration form.
-//!
-//! This module is **format only**: it holds no sink, names no step, and measures
-//! no time — the emit sites measure their own durations (the interpreter through
-//! its [`Clock`](crate::clock::Clock) seam, the adapters with `Instant`) and pass
-//! the result here to render.
+//! The format of a service log's tagged narration lines. The interpreter, the shell
+//! command runner and the worktree adapter each narrate around their own spawns, so the
+//! format lives here, below all three, to keep the tag column and duration form
+//! byte-identical. Format only: no sink, and no time measured.
 
 use std::time::Duration;
 
-/// Render a step/boundary `label` as its **natural-width** `[...]` tag, e.g.
-/// `tag("RUN")` → `"[RUN]"`, `tag("OK")` → `"[OK]"`, `tag("fail")` → `"[fail]"`.
-///
-/// No padding and no alignment column (ADR-0042): the bracket closes immediately
-/// after the label, so the tag is exactly `label.len() + 2` columns wide. Reclaiming
-/// the old width-5 padding (`[ RUN ]`) returns those columns to the message. This is
-/// a **single shared source**, so the unpadding necessarily reaches the headless
-/// narration stream too (ADR-0042 §"Headless vs TUI split") — accepted and owned.
+/// Render `label` as its natural-width tag, `[RUN]`, `[OK]`, with no padding (ADR-0042).
 pub fn tag(label: &str) -> String {
     format!("[{label}]")
 }
 
-/// Render a measured span by magnitude, so a result line reads naturally at any
-/// scale: `<1s` as whole milliseconds (`"5ms"`, `0` → `"0ms"`), `<60s` as seconds
-/// to two decimals (`"7.23s"`), `<60m` as `"{m}m{s}s"` (`"2m48s"`), else `"{h}h{m}m"`
-/// (`"1h3m"`). The chosen unit is the largest that keeps the leading number small.
+/// Render a measured span by magnitude: `5ms`, `7.23s`, `2m48s`, `1h3m`.
 pub fn format_duration(d: Duration) -> String {
     let secs = d.as_secs();
     if secs == 0 {
-        // Sub-second: whole milliseconds (0 included → "0ms").
         return format!("{}ms", d.as_millis());
     }
     if secs < 60 {
@@ -48,9 +25,8 @@ pub fn format_duration(d: Duration) -> String {
     format!("{}h{}m", secs / 3600, (secs % 3600) / 60)
 }
 
-/// The conventional name of POSIX signal `sig` (e.g. `15` → `"SIGTERM"`), so a
-/// signalled exit names the **real** signal rather than fabricating one. An
-/// unmapped number falls back to `"SIG{n}"` — still truthful, never invented.
+/// The conventional name of POSIX signal `sig`, `SIGTERM`, or `SIG{n}` when unmapped, so
+/// a signalled exit names the real signal.
 pub fn signal_name(sig: i32) -> String {
     match sig {
         1 => "SIGHUP".to_string(),

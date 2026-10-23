@@ -1,26 +1,9 @@
-//! The **session key → codex thread id** map, `~/.local/state/afkd/codex-sessions.json`.
-//!
-//! Codex mints its own conversation ids and, unlike claude, cannot be told one — so
-//! resuming a conversation across runs means afkd remembering the id it saw. That
-//! map is the provider's business, as ADR-0067 anticipated for exactly this worker
-//! (`docs/adr/0067-reusable-agent-sessions.md:92-97`); it is **not** an amendment to
-//! claude's "no key→uuid map is ever persisted", which describes claude's own
-//! derivation and stays true.
-//!
-//! The file sits beside the daemon's other per-home state — `lock`, `status.json`,
-//! `claims.json` (ADR-0059 §7) — and the one-daemon-per-home run lock makes it
-//! single-writer, exactly as the claim journal already assumes.
-//!
-//! **Uncached, read-modify-write.** Unlike [`FileClaimJournal`], this holds no
-//! in-memory map: a config reload builds a *new* router and hence a new store, so a
-//! cached map could clobber a concurrent run's entry with a stale snapshot. The file
-//! is tiny and touched at most twice per run, so re-reading costs nothing.
-//!
-//! [`FileClaimJournal`]: https://docs.rs/afkd-app
-//!
-//! Every fault degrades to "cold": a missing, unreadable or garbled file reads as an
-//! empty map, and a write that fails is dropped. A lost entry costs one cold start,
-//! never a failed run.
+//! The session key → codex thread id map, `codex-sessions.json` in the afkd home. Codex
+//! mints its own conversation ids and cannot be told one, so resuming means remembering
+//! the id it reported. The one-daemon-per-home lock makes it single-writer. It is
+//! uncached, read-modify-write: a reload builds a new store, so a cached map could
+//! clobber a concurrent run's entry, and the file is tiny. Every fault degrades to a cold
+//! start, never a failed run.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -28,13 +11,11 @@ use std::sync::Mutex;
 
 /// The key → thread-id map backing an agent's `session` setting.
 pub struct SessionStore {
-    /// The JSON file the map persists to; `None` on a build with no resolvable afkd
-    /// home (and on the hermetic `validate`/`doctor` build, which never runs) —
-    /// every lookup then misses and nothing is ever written.
+    /// The JSON file the map persists to; `None` on a home-less build, where every lookup
+    /// misses and nothing is written.
     path: Option<PathBuf>,
-    /// Serializes the read-modify-write in [`record`](SessionStore::record) against
-    /// this process's other runs, so two services recording at once do not lose an
-    /// entry between the read and the write.
+    /// Serializes the read-modify-write against this process's other runs, so two services
+    /// recording at once lose no entry.
     write: Mutex<()>,
 }
 
@@ -52,11 +33,8 @@ impl SessionStore {
         read_map(self.path.as_deref()?).remove(key)
     }
 
-    /// Record `thread_id` under `key`, best-effort.
-    ///
-    /// Read-modify-write under the store's mutex, then an atomic write (sibling temp
-    /// file + rename) so a concurrent reader never sees a half-written file. Recording
-    /// the id a resume already carried is idempotent.
+    /// Record `thread_id` under `key`, best-effort, read-modify-write under the mutex then
+    /// written atomically.
     pub(crate) fn record(&self, key: &str, thread_id: &str) {
         let Some(path) = self.path.as_deref() else {
             return;
@@ -79,13 +57,8 @@ fn read_map(path: &Path) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-/// Write `map` to `path` atomically (sibling temp file + rename), best-effort — every
-/// error is dropped, since the worst case is one cold start.
-///
-/// A deliberate local copy of the app's `write_atomic_json`, which is `pub(crate)` to
-/// `afkd-app` and out of reach from a vendor crate; the six lines are cheaper than
-/// widening a wiring-crate API to a provider. Pretty-printed with a trailing newline,
-/// like `claims.json`, so an operator can `cat` it.
+/// Write `map` to `path` atomically, best-effort, pretty-printed so an operator can `cat`
+/// it. A local copy of the app's `write_atomic_json`, which a vendor crate cannot reach.
 fn write_map(path: &Path, map: &BTreeMap<String, String>) {
     let Ok(mut body) = serde_json::to_string_pretty(map) else {
         return;

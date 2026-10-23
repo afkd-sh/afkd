@@ -60,8 +60,6 @@ impl<'t> Tree<'t> {
         }
     }
 
-    // --- Collect ------------------------------------------------------------------
-
     fn node(&mut self, span: Span, trivia: &'t mut Trivia) {
         self.nodes.push(Slot { span, trivia });
     }
@@ -284,8 +282,6 @@ impl<'t> Tree<'t> {
             | ExprKind::Error => {}
         }
     }
-
-    // --- Attach -------------------------------------------------------------------
 
     /// Stores the blank-line counts, then puts each comment on its node, or on `root`,
     /// the `end` of the whole file.

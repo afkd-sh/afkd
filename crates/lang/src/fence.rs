@@ -1,17 +1,9 @@
-//!
-//! A doc fence declares its [`Shape`] in-band, by a `<!-- validate: … -->` line above it
-//! (the manuals test reads the directives; `docs/configuration.md` documents them). A
-//! complete block is a whole `daemon.afkd`, its std imports included; a `decl` block is
-//! top-level declarations and a `steps` block the statements of one slot, each checked
-//! inside a [`Frame`] that brings the std imports and the definitions it refers to; `file PATH` blocks form one package tree; a `companion`
-//! block is the [`COMPANION`]'s config file; a `top` block is the client's `top.afkd`.
-//!
-//! [`check`] runs the language's own pipeline over a block (load, resolve, check, and
-//! build when that is clean) with every file held in memory ([`Tree::Memory`]), so it
-//! touches no file system and runs in a browser. It is a subset of `afkd validate`:
-//! the lowering, the app's wiring checks and the `keys` of a `top.afkd` are not run
-//! here, so a block they would refuse can still check clean. Every block the
-//! docs ship validates, so for those the two agree, and the manuals test holds that.
+//! Checking one code block of the docs, as the manuals test and the site's checker both
+//! do: the [`Shape`] a block declares in its `<!-- validate: … -->` line, the [`Frame`] a
+//! partial block is checked inside, the stand-in plugins, and the check itself, with every
+//! diagnostic mapped back into the block's text. It runs the language pipeline over files
+//! held in memory, so it runs in a browser, and is a subset of `afkd validate`: lowering
+//! and the app's wiring checks are not run.
 
 mod scan;
 mod stand_in;
@@ -142,14 +134,10 @@ pub fn tree_path_fault(path: &str) -> Option<&'static str> {
     }
 }
 
-/// The exact text a block of one shape is checked as, and where the block sits in it.
-///
-/// A complete block is its own text; a `decl` block follows the [`frame_imports`] and the
-/// [`frame_definitions`] it references, and a `steps` block sits in the `on_run(run)` slot
-/// of a service after them. Every frame line sits on its own line, so a one-line block never ends up sharing
-/// a line with one — which the parser would reject for a missing `;`, a failure about the
-/// frame rather than about the block. A `file`, `companion` or `top` block is a whole
-/// file, so it is its own text too.
+/// The exact text a block of one shape is checked as, and where the block sits in it. A
+/// `decl` block follows the frame's imports and the definitions it references, and a
+/// `steps` block sits in a service's `on_run(run)` slot; every frame line is its own
+/// line, so a one-line block never fails for a `;` the frame caused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     /// The text checked.
@@ -202,12 +190,9 @@ impl Frame {
         Span::new(at(span.start), at(span.end))
     }
 
-    /// `diagnostic`, about the frame's text, as one about the block's: its span mapped by
-    /// [`Frame::to_block`], and a label pointing outside the block, at a definition the
-    /// frame brought, without its location rather than naming a line the reader never sees.
-    /// The same goes for a `(daemon.afkd:LINE)` the resolver wrote into a label's text
-    /// (a did-you-mean names where its candidate is declared): a frame line in the block
-    /// becomes the block's, and one outside it is dropped.
+    /// `diagnostic`, about the frame's text, as one about the block's. A label or a
+    /// `(daemon.afkd:LINE)` pointing at a frame line outside the block loses its location
+    /// rather than naming a line the reader never sees.
     pub fn diagnostic(&self, diagnostic: &Diagnostic) -> Diagnostic {
         let mut mapped = diagnostic.clone();
         mapped.span = self.to_block(diagnostic.span);
@@ -254,21 +239,11 @@ impl Frame {
     }
 }
 
-/// `block` of `shape` in `afkd fmt`'s style: what the printer makes of it inside the frame
-/// it is formatted in, with only the block's own lines handed back.
-///
-/// A complete, `decl` or `file` block is formatted as a package file, and a `companion` or
-/// `top` block as a settings file, as `afkd fmt` formats the file each one is. A `decl`
-/// block is formatted alone, without the [`frame_definitions`] [`Frame`] brings: the printer
-/// only parses, so they change nothing, and its import hoisting would interleave them with
-/// the block. `afkd fmt` picks the settings printer for a `file` path that is a `top.afkd` or
-/// a plugin's config file; this takes no path, so a `file` block is always a package file.
-///
-/// A `steps` block is formatted in the slot [`Frame`] checks it in, each line indented to
-/// the slot's indent first, so a `$` line's continuation, which the printer copies as
-/// written, comes back as written; then the frame is cut off and the indent taken back. A
-/// blank block is `Ok("")`. A syntax error is [`FormatError::Syntax`], with its spans in
-/// the framed text.
+/// `block` of `shape` in `afkd fmt`'s style, only the block's own lines handed back. A
+/// `decl` block is formatted alone, since the printer only parses and its import hoisting
+/// would interleave the frame's definitions. A `steps` block is formatted in its slot,
+/// indented first so a `$` line's continuation comes back as written. A blank block is
+/// `Ok("")`; a syntax error is [`FormatError::Syntax`], spanned in the framed text.
 pub fn format_block(shape: Shape, block: &str) -> Result<String, FormatError> {
     match shape {
         Shape::Complete | Shape::Decl | Shape::File => printer::format(block),

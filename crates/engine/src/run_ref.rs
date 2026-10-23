@@ -1,49 +1,26 @@
-//! The `@{run:…}` reference form's engine half (ADR-0064/0067): the run-context keys
-//! rendered from a run's scratch dir, and the pre-run `thread` key the app's load-time
-//! keyless-gate check looks for.
-//!
-//! `@{run:KEY}` is a **second reserved namespace** beside `@{env:NAME}`
-//! (ADR-0056). The config core (`afkd-lang`) owns the context key set
-//! ([`afkd_lang::CONTEXT_KEYS`]) and late-binds it against the map this module builds
-//! ([`context_map`]), so the syntax and the key set are agreed in one place.
+//! The `@{run:…}` reference form's engine half (ADR-0067): the context keys rendered from
+//! a run's scratch dir, and the pre-run `thread` key the app's keyless-gate check looks
+//! for. `afkd-lang` owns the context key set and late-binds against [`context_map`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use afkd_lang::CONTEXT_KEYS;
 
-/// The **pre-run** run facts a `@{run:KEY}` reference may name in a session `key` — the
-/// one-key set legal *before* a run, in a claim-bearing context. Consumed by the app's
-/// load-time keyless-gate check via [`mentions_pre_run`].
-///
-/// One `@{run:…}` namespace, two key sets split by **where the value lives**, each
-/// with its own position and legality (ADR-0064/0067):
-///
-/// - the **context** set ([`CONTEXT_KEYS`]: `scratch_dir`, `name`) — live throughout
-///   `init`/`run`/`cleanup`, legal at every position that late-binds (a step operand, a
-///   sandbox path, `work_dir`, an `env` value), rendered by [`render_context`];
-/// - the **pre-run** set (`thread`, here) — legal only in a session `key`.
+/// The pre-run keys a `@{run:KEY}` may name, legal only in a session `key` and only in a
+/// claim-bearing context; the context keys, by contrast, are live throughout a run.
 pub(crate) const PRE_RUN_KEYS: [&str; 1] = ["thread"];
 
-/// The spelled-out reference to [`PRE_RUN_KEYS`]`[0]`, the form a session `key`
-/// substitutes the run's claim for
-/// ([`WorkerTask::session_key`](crate::worker::WorkerTask::session_key)).
+/// The spelled-out `@{run:thread}`, which a session `key` substitutes the run's claim for.
 pub(crate) const THREAD_REF: &str = "@{run:thread}";
 
-/// The `@{run:` opener a genuine reference starts with (the `run:` namespace inside
-/// the const pass's `@{…}` interpolation form).
+/// The `@{run:` opener a genuine reference starts with.
 const OPENER: &str = "@{run:";
 
-/// Render one **context** key ([`CONTEXT_KEYS`]) from a run's `scratch_dir`, for the
-/// late bind that runs throughout `init`/`run`/`cleanup`: `scratch_dir` → the per-run
-/// scratch directory at full resolution, `name` → its last path component (the run's
-/// name, the SAME leaf `RunFacts::run_id` reads back off the run dir). An unknown key,
-/// or a scratch dir with no final component (`/`, `..`), is `None`.
-///
-/// It takes the scratch dir rather than the whole
-/// [`RunContext`](crate::context::RunContext) because that is the only field a context
-/// key reads — which is what lets the dry-run stand-in ([`probe_context`]) render
-/// through this same per-key renderer instead of a second, forgettable list.
+/// Render one context key from a run's `scratch_dir`: `scratch_dir` itself, or `name`,
+/// its last component, the same leaf `RunFacts::run_id` reads. `None` for an unknown key
+/// or a dir with no final component. Taking only the scratch dir lets [`probe_context`]
+/// render through this same function.
 fn render_context(key: &str, scratch_dir: &Path) -> Option<String> {
     match key {
         "scratch_dir" => Some(scratch_dir.to_string_lossy().into_owned()),
@@ -55,14 +32,9 @@ fn render_context(key: &str, scratch_dir: &Path) -> Option<String> {
     }
 }
 
-/// Build the `key → value` bind map for every [`CONTEXT_KEYS`] key from one
-/// `scratch_dir` — the **one** place a context bind map is built, whether it is a live
-/// run's (via
-/// [`RunContext::run_context_map`](crate::context::RunContext::run_context_map)) or the
-/// dry-run stand-in ([`probe_context`]). Iterating the key set through the single
-/// per-key renderer [`render_context`] is what makes the map **total**: a key added to
-/// `CONTEXT_KEYS` tomorrow takes its value here from the same renderer that gives it its
-/// live one, so it cannot be bound in one place and forgotten in the other.
+/// The `key → value` bind map for every context key, the one place it is built, for a
+/// live run and the dry-run stand-in alike, so a new key cannot be bound in one and
+/// forgotten in the other.
 pub fn context_map(scratch_dir: &Path) -> BTreeMap<String, String> {
     CONTEXT_KEYS
         .iter()
@@ -70,42 +42,29 @@ pub fn context_map(scratch_dir: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The leaf of the stand-in scratch dir [`probe_context`] renders from — shaped like a
-/// run directory's leaf, so `@{run:name}` renders it exactly as a live run's name.
+/// The leaf of the stand-in scratch dir, shaped like a run directory's leaf.
 const PROBE_SCRATCH_LEAF: &str = "afkd-doctor-probe";
 
-/// The stand-in run context a **dry-run** composition binds `@{run:KEY}` against
-/// (ADR-0014 §7): the confinement probe asks whether this host can confine this *shape*
-/// of policy, and that needs a path, not the run's path. The dir is **never created** —
-/// `doctor` writes nothing (ADR-0014 §4) — and this builds a `PathBuf`, touching no
-/// filesystem.
-///
-/// Fixed, not derived from the config's own runs dir: the verdict must depend on the
-/// policy and the host, not on where a run would land, or the same config could answer
-/// differently on two machines for a reason the report cannot explain.
+/// The stand-in run context a dry-run composition binds `@{run:KEY}` against: the probe
+/// needs a path, not the run's. Never created, since `doctor` writes nothing, and fixed so
+/// the verdict depends only on the policy and the host.
 pub fn probe_context() -> BTreeMap<String, String> {
     context_map(&probe_scratch_dir())
 }
 
-/// The stand-in scratch dir itself (`$TMPDIR/afkd-doctor-probe`). Private: a caller
-/// wants the bound map, not the path — the path reaches the composer only through
-/// [`probe_context`].
+/// The stand-in scratch dir itself, `$TMPDIR/afkd-doctor-probe`.
 fn probe_scratch_dir() -> PathBuf {
     std::env::temp_dir().join(PROBE_SCRATCH_LEAF)
 }
 
-/// Whether `text` mentions any **pre-run** run fact ([`PRE_RUN_KEYS`], i.e.
-/// `@{run:thread}`) — the single source of truth the app's load-time keyless-gate
-/// check calls, so "is this a pre-run reference" is decided here rather than
-/// re-implemented as a raw string scan.
+/// Whether `text` mentions a pre-run key, `@{run:thread}`.
 pub fn mentions_pre_run(text: &str) -> bool {
     refs(text)
         .iter()
         .any(|k| PRE_RUN_KEYS.contains(&k.as_str()))
 }
 
-/// Yield each genuine `@{run:KEY}` reference's key in order — the `@{run:` opener up
-/// to the first `}`. An unterminated opener yields nothing (it is literal text).
+/// Each genuine `@{run:KEY}` reference's key, in order; an unterminated opener is literal.
 fn refs(text: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let mut rest = text;

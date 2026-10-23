@@ -1,26 +1,7 @@
-//!
-//! It transcribes the grammar's rules in the grammar's precedence order:
-//! - comments and a line-1 `#!` are the aside;
-//! - strings and backtick strings, with their escapes, are strings, and a `##{` escape on
-//!   a `$` line too;
-//! - numbers, durations and `true`/`false`/`nil` are literals;
-//! - a `#{…}` interpolation (a string inside it a string again) and the raw rest of a
-//!   `$` line are deferred;
-//! - the three marks where a value moves — `:=`, `<-` and the `$` that opens a command
-//!   line — are the operator;
-//! - keywords, `self`, `::`, `??`, `?`, `->`, `~` and the definition kinds `agent`,
-//!   `sandbox`, `queue`, `service`, `daemon` are structure;
-//! - identity is a name being declared (`name ::` at the start of a line), the kind
-//!   argument of `service(…)`/`agent(…)`, the schema an instance fills in
-//!   (`staging :: deploy.Target {`), the std package names `core`, `fs`, `git`,
-//!   `env`, `daemon.`, `time.`, `strconv.` and `json.`, the prelude's `sh`, `len`, `delete_key`,
-//!   `has_key`, `contains`, `int`, `float` and `sandbox(`, a plugin import's path, and
-//!   every `UPPER_SNAKE` and `Ada_Case` word;
-//! - everything else is plain: the theme's ink.
-//!
-//! Like the grammar, a word is painted by its spelling and the character after it, not by
-//! what the parser would make of it, so a settings key spelled `service` paints as the
-//! definition kind on both surfaces.
+//! Highlighting: every byte of a source in one of the seven [`Role`]s the site paints code
+//! in, for the site's editor, which has no grammar engine. It transcribes the TextMate
+//! grammar of `tools/vscode-afkd` in that grammar's precedence order, painting a word by
+//! its spelling and the character after it, as the grammar does, so both surfaces agree.
 
 use crate::diag::Span;
 use crate::lexer::{lex, Keyword, Segment, Token, TokenKind};

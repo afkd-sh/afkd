@@ -1,50 +1,18 @@
-//! The real [`WallClock`] adapter: civil time over the OS clock and an IANA tz
-//! database (ADR-0016 §5/§7).
-//!
-//! This and [`logclock`](crate::logclock) are the **only two** places in the system
-//! that name a timezone library. The
-//! engine defines the [`WallClock`] port and the `daily`/`hourly` schedule
-//! arithmetic; this adapter answers the one question the engine cannot — "what civil
-//! date-time is it in IANA zone `tz`?" — by reading the real clock
-//! ([`jiff::Timestamp::now`]) and projecting it into the named zone
-//! ([`jiff::tz::TimeZone`]).
-//!
-//! The chosen library is **jiff**, with its default features: on Unix it reads the
-//! host's IANA database (`/usr/share/zoneinfo`), and it bundles a copy only on Windows
-//! and wasm (`tzdb-bundle-platform`). It honours `TZ`/system-local when the config
-//! names no zone. The same database lists the names a `timezone` setting is judged
-//! against at load ([`zone_names`]), so a loaded config names no zone it does not know;
-//! an empty or unknown name still falls back to the system-local zone, as the
-//! defensive default (a host with no database judges no name at load).
-//!
-//! The pure projection (a [`jiff::Timestamp`] + a resolved [`jiff::tz::TimeZone`] →
-//! a [`CivilTime`]) is factored out so it is unit-tested against a fixed instant and
-//! a fixed zone, with no dependence on the real wall clock.
-//!
-//! The instant *source* is likewise a seam: [`now_instant`] normally reads the real
-//! clock, but honours the [`FAKE_NOW_ENV`] override (see its doc) so an e2e test can
-//! pin the binary's civil "now" without real wall time passing.
-//!
-//! The same adapter is the engine's [`UnixClock`]: `time.now`'s wall reading (lang-v2
-//! §14.8), the instant's whole seconds and its RFC 3339 text in the system zone
-//! (`TZ`, else the host's), rendered here so the engine renders no date. The override
-//! pins that reading too.
+//! The real [`WallClock`] and [`UnixClock`] adapter over `jiff`, one of the two places
+//! afkd names a timezone library. On Unix jiff reads the host's IANA database, which also
+//! lists the names a `timezone` setting is judged against at load; an empty or unknown
+//! name falls back to the system-local zone. The pure projections are tested against a
+//! fixed instant, and [`FAKE_NOW_ENV`] lets an e2e test pin the binary's "now".
 
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
 use afkd_engine::wallclock::{CivilTime, UnixClock, UnixTime, WallClock, Weekday};
 
-/// The environment variable that overrides the wall-clock instant. This is a
-/// **test affordance**, not a user-facing feature: it exists solely so the
-/// `daily` end-to-end test (`crates/cli/tests/e2e_run.rs`) can pin the
-/// spawned binary's civil "now" at/just-before a scheduled boundary, making a
-/// scheduled run deterministic and fast without waiting real wall-clock hours.
-///
-/// It stays an ordinary env read (never `#[cfg(test)]`) so the normally-built
-/// binary the e2e harness spawns honours it — the precedent is the binary already
-/// reading `AFKD_HOME`/`NO_COLOR`. A missing/empty/unparseable value falls back to
-/// the real clock (fail-safe: an errant value never panics the running binary).
+/// The environment variable that overrides the wall-clock instant: a test affordance so
+/// an e2e test can pin a spawned binary's "now" at a scheduled boundary. An ordinary env
+/// read rather than `#[cfg(test)]`, since the harness spawns the normal binary; an
+/// unparseable value falls back to the real clock.
 const FAKE_NOW_ENV: &str = "AFKD_FAKE_NOW";
 
 /// A [`WallClock`] reading the real OS clock and resolving zones against jiff's
@@ -64,28 +32,18 @@ impl UnixClock for SystemWallClock {
     }
 }
 
-/// The instant source for [`SystemWallClock`] — the **thin impure shell** around
-/// the pure [`fake_now`] decision. Reads the [`FAKE_NOW_ENV`] override and, when it
-/// carries a valid instant, returns that; otherwise reads the real clock. The read
-/// happens per `civil_now` call (once per drive-loop wake — negligible), keeping
-/// the adapter a stateless ZST.
+/// The instant source: the [`FAKE_NOW_ENV`] override when it holds a valid instant, else
+/// the real clock.
 fn now_instant() -> Timestamp {
     fake_now(std::env::var(FAKE_NOW_ENV).ok().as_deref()).unwrap_or_else(Timestamp::now)
 }
 
-/// The **pure core** of the instant override (mirrors the
-/// `select_confiner`/`decide_confiner` split in `app/src/confinement.rs`): map the
-/// raw [`FAKE_NOW_ENV`] value to an optional pinned instant. `None`/empty/unparseable
-/// ⇒ `None` (use the real clock); a valid RFC-3339 instant ⇒ `Some(ts)` (jiff's
-/// [`Timestamp`]`: FromStr`, exactly the form the `ts(..)` test helper parses). Kept
-/// pure — it reads no process env itself — so it is unit-testable without ever
-/// touching a process-global variable.
+/// The pure core of the override: a valid RFC 3339 instant, or `None` for the real clock.
 fn fake_now(value: Option<&str>) -> Option<Timestamp> {
     value?.parse().ok()
 }
 
-/// Every zone name the database [`resolve_zone`] reads knows, sorted — the names a
-/// `timezone` setting is judged against at load. Empty on a host with no database.
+/// Every zone name the database knows, sorted; empty on a host with no database.
 pub fn zone_names() -> Vec<String> {
     let mut names: Vec<String> = jiff::tz::db()
         .available()
@@ -95,10 +53,8 @@ pub fn zone_names() -> Vec<String> {
     names
 }
 
-/// Resolve an IANA zone name to a [`TimeZone`], falling back to the system-local
-/// zone for an empty name (the DSL default) or an unknown name (a zone the
-/// database does not carry — better to run in local time than to panic at a missing
-/// zone file). This is the sole tz-library use; the engine/config name no zone API.
+/// Resolve an IANA zone name, falling back to the system-local zone for an empty or
+/// unknown one: better to run in local time than to fail on a missing zone file.
 fn resolve_zone(tz: &str) -> TimeZone {
     if tz.is_empty() {
         return TimeZone::system();
@@ -106,8 +62,7 @@ fn resolve_zone(tz: &str) -> TimeZone {
     TimeZone::get(tz).unwrap_or_else(|_| TimeZone::system())
 }
 
-/// Project a [`Timestamp`] into a zone as the engine's [`CivilTime`] — the pure
-/// half, unit-testable with a fixed instant and zone (no real clock).
+/// Project a [`Timestamp`] into a zone as the engine's [`CivilTime`].
 fn civil_at(now: Timestamp, zone: &TimeZone) -> CivilTime {
     let z = now.to_zoned(zone.clone());
     CivilTime {
@@ -121,9 +76,8 @@ fn civil_at(now: Timestamp, zone: &TimeZone) -> CivilTime {
     }
 }
 
-/// An instant as `time.now`'s wall reading in `zone` — the pure half of
-/// [`UnixClock::unix_now`]. Sub-seconds are dropped, never rounded, so the text and
-/// the seconds name the same second; the offset is always numeric, `+00:00` in UTC.
+/// An instant as `time.now`'s wall reading in `zone`. Sub-seconds are dropped, never
+/// rounded, so the text and the seconds name one second; the offset is always numeric.
 fn unix_at(now: Timestamp, zone: &TimeZone) -> UnixTime {
     UnixTime {
         seconds: now.as_second(),
@@ -134,8 +88,7 @@ fn unix_at(now: Timestamp, zone: &TimeZone) -> UnixTime {
     }
 }
 
-/// Map jiff's [`jiff::civil::Weekday`] (via its Monday-zero offset) to the engine's
-/// [`Weekday`]. The offset is `0..=6` Mon→Sun, the same order the engine uses.
+/// Map jiff's Monday-first weekday to the engine's [`Weekday`].
 fn weekday_of(w: jiff::civil::Weekday) -> Weekday {
     match w.to_monday_zero_offset() {
         0 => Weekday::Mon,
@@ -144,7 +97,7 @@ fn weekday_of(w: jiff::civil::Weekday) -> Weekday {
         3 => Weekday::Thu,
         4 => Weekday::Fri,
         5 => Weekday::Sat,
-        // jiff's offset is total over 0..=6; 6 is the only remaining value (Sun).
+        // jiff's offset is total over 0..=6, so 6 is Sunday.
         _ => Weekday::Sun,
     }
 }

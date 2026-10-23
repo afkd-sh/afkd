@@ -14,25 +14,17 @@ use crate::trace::{NodeKind, NodeStatus};
 /// A trace node's `kind`, `label` and `detail`, known before its leaf runs.
 pub(super) type Node = (NodeKind, String, String);
 
-/// The result of running a leaf: the control-flow [`Signal`] plus the **aggregate agent
-/// usage** observed in its dynamic extent — the cost, turns and tokens its node closes
-/// with.
-///
-/// Only a send contributes a non-zero value (its `Finished` envelope cost/turns/tokens,
-/// else the neutral zero/`None`); a scope passes its body's through. Turns/tokens use the
-/// `Option`-aware present-only merge ([`add_opt`]) the dashboard already applies — this
-/// is arithmetic on the values the envelope produced, not a new measurement.
+/// The result of running a leaf: its control-flow [`Signal`] plus the agent usage
+/// observed under it, which its node closes with. Only a send contributes; a scope
+/// passes its body's through.
 pub(super) struct Flow {
     pub(super) signal: Signal,
     pub(super) usage: Usage,
-    /// The trace node status the leaf wants its [`TraceEvent::Closed`](crate::trace::TraceEvent::Closed)
-    /// to carry, when it is not derivable from [`signal`](Flow::signal). `None` ⇒ the
-    /// open/close bracket derives it (`Proceed`/`Break` ⇒ `Ok`, `Fault` ⇒ `Failed`);
-    /// `Some` overrides it — a send cut short on its deadline closes `Killed`.
+    /// The node status to close with when the signal cannot express it, as `Killed` for a
+    /// send cut short; `None` derives it from the signal.
     pub(super) node_status: Option<NodeStatus>,
-    /// The exact span a **self-timing** leaf already measured for its narration line
-    /// (ADR-0068: "feed the same value to `Closed`"), so the bracket reuses it rather than
-    /// reading the clock a second time. `None` ⇒ the bracket measures the span itself.
+    /// The span a self-timing leaf already measured for its narration line, so the node
+    /// closes with the same value; `None` measures it in the bracket.
     pub(super) node_elapsed: Option<Duration>,
 }
 
@@ -52,15 +44,13 @@ impl Flow {
         }
     }
 
-    /// Carry `dur` as this leaf's already-measured node span, so the open/close bracket
-    /// closes the node with the exact value the narration used (no second clock read).
+    /// Carry `dur` as this leaf's already-measured node span.
     pub(super) fn timed(mut self, dur: Duration) -> Self {
         self.node_elapsed = Some(dur);
         self
     }
 
-    /// Override the node status the bracket would otherwise derive from the signal — the
-    /// `Killed` case the signal alone cannot express.
+    /// Override the node status the bracket would derive from the signal.
     pub(super) fn status(mut self, status: NodeStatus) -> Self {
         self.node_status = Some(status);
         self
@@ -75,8 +65,7 @@ impl Flow {
     }
 }
 
-/// The trace node status a leaf's terminal [`Signal`] implies, when the leaf does not
-/// override it (ADR-0068): a `Proceed`/`Break` succeeded, a `Fault` failed.
+/// The node status a leaf's terminal [`Signal`] implies.
 fn status_of(signal: &Signal) -> NodeStatus {
     match signal {
         Signal::Proceed | Signal::Break => NodeStatus::Ok,
@@ -84,9 +73,8 @@ fn status_of(signal: &Signal) -> NodeStatus {
     }
 }
 
-/// Map a summed subtree cost to the `Closed` event's `Option<f64>`: a zero cost (no agent
-/// ran under this node) is `None`, so the tree's `OUT` column is left **blank** rather than
-/// fabricating a `$0.00` (a genuine `Some(0.0)` cost would still render `$0.00`).
+/// A summed subtree cost as the `Closed` cost: zero, no agent ran, is `None`, so the
+/// tree leaves the cell blank rather than inventing `$0.00`.
 fn opt_cost(cost: f64) -> Option<f64> {
     if cost > 0.0 {
         Some(cost)
@@ -95,12 +83,8 @@ fn opt_cost(cost: f64) -> Option<f64> {
     }
 }
 
-/// The `Option`-aware present-only sum used to fold agent turns/tokens up the tree:
-/// two present values add (with `add`, a saturating add, so a runaway count can never
-/// overflow); a present and an absent yields the present one; two absent stay absent.
-/// This mirrors the dashboard's "add only the confirmed values" rule (the
-/// envelope-verification contract) exactly — so a run's aggregate is `Some` only when at
-/// least one contributing agent confirmed the field.
+/// The present-only sum turns and tokens fold up the tree with: two present values add,
+/// one present stays, two absent stay absent. `add` saturates.
 pub(super) fn add_opt<T>(a: Option<T>, b: Option<T>, add: fn(T, T) -> T) -> Option<T> {
     match (a, b) {
         (Some(a), Some(b)) => Some(add(a, b)),
@@ -109,18 +93,9 @@ pub(super) fn add_opt<T>(a: Option<T>, b: Option<T>, add: fn(T, T) -> T) -> Opti
 }
 
 impl Interpreter<'_> {
-    /// Runs `body`, **bracketing** it with the trace node `node` when there is one:
-    /// [`opened`](crate::trace::TraceHandle::opened) before the body, one
-    /// [`closed`](crate::trace::TraceHandle::closed) after — the single close site, so
-    /// the many early returns inside a leaf (esp. a send's five arms) each need no
-    /// `Closed` of their own. A leaf with no node runs straight through.
-    ///
-    /// The node's parent is the context's current node; the body runs under a child
-    /// context whose current node is the freshly-opened id, so anything it opens parents
-    /// onto this node. The span is the leaf's own measurement when it carried one
-    /// (`node_elapsed`), else the bracket's `Clock` span; the status is the leaf's
-    /// override (`node_status`) when set, else [`status_of`] the terminal signal. The
-    /// cost/turns/tokens come straight off the [`Flow`].
+    /// Runs `body` bracketed by the trace node `node` when there is one: opened before, and
+    /// closed once after, so a leaf's early returns need no close of their own. The body runs
+    /// under a context whose current node is the new one, so anything it opens parents here.
     pub(super) fn traced(
         &self,
         node: Option<Node>,
@@ -153,12 +128,8 @@ impl Interpreter<'_> {
         (flow, elapsed)
     }
 
-    /// Emit one afkd-narrated line into the run's per-service narration channel (the
-    /// service-log overhaul): the aligned `tag_label` tag followed by `text`. A no-op
-    /// when the context carries no narration channel (the headless-default / unit-test
-    /// case). All afkd narration rides `LogStream::Stderr` (the convention shared with
-    /// the command runner and the supervisor fault path) and wears **no** indentation
-    /// — nesting is conveyed by tags alone.
+    /// Emit one afkd-narrated line, the aligned tag then `text`, on the run's narration
+    /// channel; a no-op without one. Narration rides stderr and is never indented.
     pub(super) fn narrate(&self, ctx: &RunContext, tag_label: &str, text: &str) {
         if let Some(narration) = &ctx.narration {
             narration.emit(

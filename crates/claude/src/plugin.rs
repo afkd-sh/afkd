@@ -1,45 +1,28 @@
-//! Write the `claude` **plugin manifest** for a staged skills plugin
-//! (ADR-0017 Revision §2/§4/§8).
-//!
-//! The engine stages an agent's resolved skills, flat, under a scratch plugin dir
-//! (vendor-blind) and hands that dir to this provider. A `--plugin-dir` plugin only
-//! loads skills when it carries a manifest at `<plugin>/.claude-plugin/plugin.json`
-//! (a manifest-less dir loads zero skills — empirically required, Revision "Empirical
-//! basis"). So before the spawn the provider writes that manifest **host-side**
-//! (afkd writes it unconfined; it is afkd's own scratch, ADR-0019 §2). This is
-//! the one place the vendor plugin literals — `.claude-plugin`, `plugin.json` — live
-//! beside the `--plugin-dir` flag in [`crate::args`]; the engine names none of them.
+//! Write the `claude` plugin manifest for a staged skills plugin: a `--plugin-dir`
+//! plugin without `.claude-plugin/plugin.json` loads no skills. Written host-side before
+//! the spawn, into afkd's own scratch; the engine names none of these literals.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The plugin-metadata subdirectory the `claude` CLI reads a plugin's manifest from
-/// (vendor literal): `<plugin-dir>/.claude-plugin/plugin.json`.
+/// The subdirectory the `claude` CLI reads a plugin's manifest from.
 const PLUGIN_META_DIR: &str = ".claude-plugin";
 
-/// The plugin manifest filename the `claude` CLI requires for a `--plugin-dir`
-/// plugin to load any skills (vendor literal).
+/// The manifest filename a `--plugin-dir` plugin needs to load any skills.
 const PLUGIN_MANIFEST: &str = "plugin.json";
 
-/// The plugin name afkd gives the staged skills plugin. Skills are addressed
-/// `<plugin>:<skill>` by the CLI; a headless `-p` worker auto-surfaces a skill by
-/// its `description`, so the name is cosmetic but must be a stable identifier.
+/// The name afkd gives the staged skills plugin. A headless worker surfaces a skill by its
+/// `description`, so the name is cosmetic but must stay stable.
 pub(crate) const PLUGIN_NAME: &str = "afkd-skills";
 
-/// The path to a staged plugin's manifest file:
-/// `<plugin_dir>/.claude-plugin/plugin.json`.
+/// The path to a staged plugin's manifest file.
 pub(crate) fn manifest_path(plugin_dir: &Path) -> PathBuf {
     plugin_dir.join(PLUGIN_META_DIR).join(PLUGIN_MANIFEST)
 }
 
-/// Write the plugin manifest into `plugin_dir` so the CLI loads the staged skills
-/// (ADR-0017 Revision §2). Creates the `.claude-plugin/` parent. The body is minimal by
-/// design: a `--plugin-dir` plugin needs only a `name` to load; the skills themselves
-/// are discovered from the flat `skills/` dir the engine staged into. Host-side and
-/// unconfined: this writes only under the run's own scratch (ADR-0019 §2).
-///
-/// Best-effort by the same policy as skill staging (Revision "What does NOT
-/// change"): the caller logs and proceeds on failure rather than faulting the run.
+/// Write the plugin manifest into `plugin_dir`, creating `.claude-plugin/`. Minimal: the
+/// plugin needs only a `name`, and the skills are found in the staged `skills/` dir. The
+/// caller logs a failure and proceeds.
 pub(crate) fn write_manifest(plugin_dir: &Path) -> io::Result<()> {
     let path = manifest_path(plugin_dir);
     if let Some(parent) = path.parent() {

@@ -1,22 +1,9 @@
-//! Loading a config language v2 tree (ADR-0083, lang-v2 §21.3) into the one
-//! [`LoadOutcome`] every surface renders.
-//!
-//! [`load_v2`] runs the language's pipeline over the entry file (load, resolve, check,
-//! then build) and [`lower`](crate::lower()) over the result, turning each diagnostic into
-//! a [`Finding`] or [`ConfigWarning`] that carries its §18.1 rendering, since the source
-//! text it is rendered against is gone once the load returns. [`load_top`] reads the
-//! client's `top.afkd` (§17.2).
-//!
-//! Decisions the spec leaves to this seam:
-//! - **Every error, one pass.** Load, resolve and check each report what they find, and
-//!   all of it comes back together, ordered by file and position; `build` and the
-//!   lowering run only over a program that checked clean, so a model that cannot hold a
-//!   construct is reported only once nothing else is wrong. Past the entry pre-checks the
-//!   load never stops early: a missing entry or one not named `.afkd` is the one finding,
-//!   with `stopped_early` set. Findings stay complete here; only the printed card caps how
-//!   many it shows per file.
-//! - **A lowering error renders in §18.1 shape too.** It knows its file and line, not a
-//!   column, so it points at that line's first non-blank character.
+//! Loading a v2 tree (lang-v2 §21.3) into the one [`LoadOutcome`] every surface renders.
+//! [`load_v2`] runs the pipeline over the entry file and lowers the result, every finding
+//! carrying its §18.1 rendering, since the source text is gone once the load returns.
+//! Load, resolve and check report together; build and lowering run only over a clean
+//! program, so a construct the model cannot hold is reported only once nothing else is
+//! wrong. [`load_top`] reads the client's `top.afkd`.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -51,10 +38,10 @@ pub struct V2Options<'a> {
 /// `main`'s first (the entry file leading), then the other packages by name, and `imports`
 /// every plugin import those files write, errors or not.
 ///
-/// Two pre-checks run before anything is read. An `entry` that is not a file is
-/// [`ConfigError::ReadMainConfig`], and one whose name does not end in `.afkd` (§2.1),
-/// a v1 `afkd.conf` among them, is [`ConfigError::NotAfkdFile`]. Either is the load's one
-/// finding, with `stopped_early` set and no files or imports.
+/// Two pre-checks run before anything is read: an `entry` that is not a file is
+/// [`ConfigError::ReadMainConfig`], and one not named `.afkd` is
+/// [`ConfigError::NotAfkdFile`]. Either is the load's one finding, with `stopped_early`
+/// set.
 ///
 /// ```
 /// use afkd_lang::{load_v2, PluginSchema, Schemas, V2Options};
@@ -225,9 +212,7 @@ fn rendered_error(diagnostic: &Diagnostic, source: &SourceFile) -> ConfigError {
 }
 
 /// How a loaded program's files are named in findings: the entry file's directory joined
-/// with the path its diagnostics print, so every file of one load is spelled the same way
-/// — the entry file exactly as it was given, the rest beside it — and a card sorts and
-/// counts them consistently.
+/// with each printed path, so one load spells every file the same way.
 struct Paths<'a> {
     entry: &'a Path,
     program: &'a Program,

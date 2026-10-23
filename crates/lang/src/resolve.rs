@@ -1,75 +1,10 @@
 //! Name resolution (lang-v2 §2.4, §2.5, §3.5, §7.2, §7.3, §16.1, §16.2): the §18.2
-//! "Names" checks, and the driver of the load-time evaluation in
-//! [`consts`](crate::consts).
-//!
-//! [`resolve`] runs over a loaded [`Program`] in four steps:
-//! 1. **File scopes.** Each file's imports bind names in that file only: a package
-//!    under its path's last segment or `as` name, a plugin under its leaf or `as` name,
-//!    a std package under its default or `as` name (§3.4, §16.2).
-//! 2. **Top-level tables.** Every package's declarations across its files, and every
-//!    file's declared names in their case (§2.4, [`naming`](crate::naming)).
-//! 3. **Evaluation.** Every constant, lazily and memoized, so a constant may read
-//!    another declared after it.
-//! 4. **The code walk.** Every definition, proc and `daemon` block, with a scope stack
-//!    for parameters, locals and loop variables (§3.5, §7.2, §7.3).
-//!
-//! Decisions the spec leaves to the resolver:
-//! - **Enum words.** In a setting a bare word is a schema enum value where the schema
-//!   can take one: the setting's whole value, an item of a list that is its whole
-//!   value, or an entry value of a map that is (`effort high`, `days [ mon ]`,
-//!   `by { web: canary }`). There an unresolved name is left to the schema check. In
-//!   code an enum value is written `.word`, but an unresolved bare name that is a whole
-//!   argument of a std or plugin call is left to the checker too, which knows the
-//!   parameter and reports it with its `.word` spelling
-//!   (`kanban.move_to(card, "Review", at=top)`). Anywhere else it is an error.
-//! - **Dotted first segment.** A top-level name of the current package is a first
-//!   segment too, ahead of imports, std packages and plugins, since `sites.blog` and
-//!   `shared.develop` need it (§6.5). A top-level name equal to a name imported in one
-//!   of the package's files is an error, and so is one name bound by two imports of a
-//!   file, so the order never decides anything.
-//! - **Std names without their import** (§3.4) resolve last but for the prelude, as
-//!   they did when they were ambient, and are an error once per file and missing import: the
-//!   lookups are [`collection`](crate::collection)'s, which the checker reads too. A
-//!   name the file declares, imports or binds as a local wins over one.
-//! - **Shadowing** (§7.2) covers parameters, locals and `for` bindings alike: none may
-//!   reuse a visible local, parameter or loop variable, a top-level name of the package,
-//!   or a name imported in the file.
-//! - **`env.get(name)` is read when it is evaluated** (§14.6), and is `nil` when unset;
-//!   it and `env.vars(…)` are functions, not reads. `env.NAME` is the checker's error.
-//! - **There is no `run` namespace** (§14.7). Run data is a run slot's first parameter,
-//!   so `run` is a name like any other, and an unbound one is an unknown name whose hint
-//!   says where run data comes from: a slot's parameter in code, and nowhere in a setting
-//!   or constant, which are read at load. The one exception is a sandbox's
-//!   `read_write` or `read_only` item that is exactly `run.scratch_dir`, which only
-//!   warns: every sandbox binds the scratch dir already (§10.1).
-//! - **`sleep` is `time.sleep`** (§14.8). A bare `sleep` that names nothing is one error
-//!   whose hint writes the call over, with the call's own arguments, under the name the
-//!   file reads `core:time` by, and with the import when the file lacks it.
-//! - **`self` is lexical** (§12.6): valid in a service's own slots, and an error in a
-//!   proc, a constant or a setting.
-//! - **Slot parameters** are declared like a proc's; `_` skips one. A slot written
-//!   without parentheses is the checker's to report, with the kind's parameters, so an
-//!   unknown name inside it is not reported here: the parameters it lacks would be.
-//! - **Named types** (`core.Run`, `fs.Error`, `kanban.Card`, `Repo`, `shared.Repo`) name
-//!   a type of a std package, a handle type of a plugin the file imports, or a struct
-//!   (§5.8) or enum (§5.2) of the file's package or of a package it imports; anything
-//!   else is an unknown type.
-//! - **Schemas and instances** (§5.11) are top-level only. An instance's header names a
-//!   schema, and nothing else; its settings are walked as a definition's, its code
-//!   slots as procs, since code calls them: `self` is an error there. An instance's
-//!   fields are never assigned, through the instance's name or anything else.
-//! - **Enum members** are each declared once, and no two differ only in case; a
-//!   `.member` is the checker's, which knows its enum.
-//! - **Local definitions** (§4.4) are scoped here alone. A block that declares any
-//!   opens a scope, which every name of the block sees from its start, nested blocks
-//!   included; each use that binds to one is recorded by where it is written, and the
-//!   checker and the IR builder read that map, so no later phase scopes anything. A
-//!   local definition is walked as a top-level one is, with none of its code's names
-//!   visible: a local, parameter or loop variable it reads is an error naming why. Its
-//!   constants are evaluated at their statement.
-//! - **No cascades.** A failed import still binds its name, to nothing, and a failed
-//!   constant has no value, so neither reports again where it is used. Diagnostics are
-//!   deduplicated.
+//! "Names" checks, and the driver of the load-time evaluation in [`consts`](crate::consts).
+//! [`resolve`] binds each file's imports, builds every package's top-level table,
+//! evaluates the constants lazily so one may read another declared after it, then walks
+//! the code with a scope stack. A failed import still binds its name, to nothing, so
+//! nothing cascades; the decisions the spec leaves to the resolver are pinned by its
+//! tests.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -325,8 +260,6 @@ pub fn resolve<'p>(program: &'p Program, opts: &ResolveOptions) -> Resolved<'p> 
     resolver.walk_all();
     resolver.finish()
 }
-
-// --- The resolver's state -----------------------------------------------------------
 
 /// One top-level name of a package.
 pub(crate) struct Top<'p> {
@@ -613,8 +546,6 @@ impl<'p, 'o> Resolver<'p, 'o> {
         }
     }
 
-    // --- Diagnostics ------------------------------------------------------------------
-
     pub(crate) fn push(&mut self, file: FileId, diagnostic: Diagnostic) {
         self.diags.push(FileDiagnostic { file, diagnostic });
     }
@@ -667,8 +598,6 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 .hint("give the value a name to read it"),
         );
     }
-
-    // --- Step 1: file scopes (§3.4, §16.1, §16.2) -------------------------------------
 
     fn bind_imports(&mut self, file: &'p LoadedFile) {
         let id = file.id;
@@ -948,8 +877,6 @@ impl<'p, 'o> Resolver<'p, 'o> {
         }
     }
 
-    // --- Step 2: top-level tables (§2.4, §2.5, §4) -------------------------------------
-
     fn build_tables(&mut self) {
         let program = self.program;
         for (pkg, package) in &program.packages {
@@ -1056,8 +983,6 @@ impl<'p, 'o> Resolver<'p, 'o> {
             self.push(file, case_only(ident.span, name, other, note));
         }
     }
-
-    // --- Lookup (§3.5) ----------------------------------------------------------------
 
     /// What `name` names in `file`, locals aside: a local definition in scope, innermost
     /// first, then the package's top level, the file's imported packages, its plugins,
@@ -1307,8 +1232,6 @@ impl<'p> Resolver<'p, '_> {
                 .hint(format!("name one of its members, as in {name}.<name>")),
         );
     }
-
-    // --- Step 4: the code walk (§3.5, §7.2, §7.3) -------------------------------------
 
     fn walk_all(&mut self) {
         let program = self.program;
@@ -2561,8 +2484,6 @@ impl<'p> Resolver<'p, '_> {
         self.push(file, diag);
     }
 
-    // --- The result -------------------------------------------------------------------
-
     fn finish(mut self) -> Resolved<'p> {
         for ((file, _), (span, fix)) in std::mem::take(&mut self.std_fixes) {
             self.push(file, collection::std_fix_error(span, &fix));
@@ -2624,8 +2545,6 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 }
-
-// --- Helpers --------------------------------------------------------------------------
 
 /// `struct "Repo" is a type, not a value`, at `span` where `shown`, declared as `decl`,
 /// is read as one.

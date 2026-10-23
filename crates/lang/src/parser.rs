@@ -1,111 +1,9 @@
-//! The v2 parser (lang-v2 §3-§8, grammar sketch §21.1).
-//!
-//! [`parse`] lexes one file and parses its tokens into a [`File`], reporting every
-//! syntax error in the file rather than stopping at the first (§18.1). On an error it
-//! skips to the next terminator or closing brace and carries on, and the nodes around
-//! the error are still built, with [`ExprKind::Error`] where a value could not be read.
-//!
-//! Decisions the spec leaves to the parser:
-//! - **Separators (§2.3, §2.6).** Two statements, settings or declarations on one line
-//!   need a `;` between them, and items of a list, map, argument list or parameter
-//!   list need a `,`. A bracketed list spans lines when a line break sits between two
-//!   of its own pieces (the brackets, the items and the commas), not inside an item;
-//!   the line break a backtick string's closing fence must end its line with is the
-//!   string's own too, so `sh(` a backtick string `)` needs no trailing comma. A list
-//!   that spans lines ends every item with `,`, and a list on one line ends without
-//!   one. Empty lists are exempt. A setting's value may be a bare comma list, `a, b`,
-//!   read as the list `[ a, b ]` (§4.3), where a line ending in `,` carries the list onto
-//!   the next; code, constants and literals keep their brackets.
-//! - **Settings bodies (§4.3)** are read without the schema. After `key {`, a map
-//!   entry (`IDENT :` or `STRING :`, but not a typed local) makes the braces a map
-//!   literal, and `IDENT` then a value on the same line (a name, literal, `{`, `-` or
-//!   `!`) makes them a nested body. `IDENT [` looks past the matching `]`: a `(`, `.`,
-//!   `[`, `<-` or assignment there makes a statement through an index (`build[repo]()`),
-//!   anything else a nested body whose first value is a list (`quit [ "ctrl-q" ]`).
-//!   Everything else, empty braces included, is a code block. The checker matches the
-//!   result against the key's schema.
-//! - **Code slots (§12.6)** are `key(params) { … }`: a key followed by `(` is a slot
-//!   when the parentheses cannot hold an expression (`()`, a name then `,`, `:` or `{`)
-//!   or when a `{` follows them, so `key (expr)` still reads as a value. A slot without
-//!   parentheses reads as a code block, which the checker reports with the kind's
-//!   parameters.
-//! - **Struct literals (§5.8).** After a name or a dotted name, a `{` on the same line
-//!   starts a literal when the first thing inside it is `IDENT :` that is not a typed
-//!   local, or when it is `}` and the `{` touches the name (`Repo{}`, so an empty
-//!   literal reports its missing fields). Anything else keeps its meaning, so `if ok {`,
-//!   `for r in repos {` and `if r == Repo{ path: p } {` need no parentheses.
-//! - **Schemas and instances (§5.11).** `Name :: schema { … }` declares a schema, its
-//!   fields read as a struct's are, each with an optional `= default`, and a field
-//!   whose whole type is `proc(params) -> T` a code slot, never optional, so
-//!   `(proc() -> T)?` there is reported as `proc()?` is. After `name ::`, a
-//!   name or dotted name and a `{` on its line that does not open a struct literal by
-//!   the rule above declare an instance, `staging :: Target { host "x" }`, its braces a
-//!   settings body: so `Target{ host: "x" }` stays a literal, for the checker to report,
-//!   and `Target { }`, spaced, is an empty instance.
-//! - **Typed locals (§7.2).** `name: T = value` declares a local of type `T`. Inside
-//!   braces, an `IDENT :` whose line reaches an `=` outside any brackets, before a `,`,
-//!   `;` or `}`, is one, so the braces are a block: no map entry or struct field holds a
-//!   bare `=`. `name: T` with no value is an error, and only a plain name takes a type.
-//! - **Enums (§5.2).** `Name :: enum { a, b }` declares one, its members read as a
-//!   struct's fields are, and an empty one is reported. A `.` where an operand starts,
-//!   followed by a name touching it, is an enum value whose type its context gives:
-//!   `.staging`.
-//! - **Type names.** A bare word in a type position other than a primitive, `list` and
-//!   `map` is a named type (a struct or an enum) for the resolver to judge; only the
-//!   lowercase spellings of built-in types (`agent`, `sandbox`, …) are reported here,
-//!   with their `core.` spelling, or their kind's for an agent or a reply. A set of
-//!   strings, `"a" | "b"`, is read and reported with the enum to declare in its place.
-//!   A `?` after a type makes it optional (`T?`); a second one, or `??` right after a
-//!   type, is one error and the type still reads as `T?`. A `?` anywhere else is
-//!   reported with the `??` and `T?` it may have meant.
-//! - **Proc types (§5.1, §8.1)** go wherever a type goes. A return arrow after one
-//!   belongs to it, so `proc() -> proc(x: int) -> bool` returns a proc, and `?` binds to
-//!   the nearest type: `proc() -> bool?` returns a `bool?`, and an optional proc that
-//!   returns something is written `(proc() -> bool)?`. A type in parentheses is the type
-//!   itself, so `-> (T)?` returns a `T?`; a `?` after a list of several return types is
-//!   one error, its marks eaten, so nothing reads it as an optional proc.
-//! - **Comparisons never chain (§6.1).** `a < b < c` is one error spanning the chain;
-//!   the chain still folds left so nothing cascades. Every other level associates
-//!   left to right, `??` included.
-//! - **`else`** must follow `}` on the same line (§7.4). One on the next line is
-//!   reported and still attached, so the branch is not lost.
-//! - **Other languages' keywords** get one error each, with a hint writing the v2 form:
-//!   `let`, `var` or `const` then a name (a local `x := v` in a block, where it is read
-//!   as one; a constant `X :: v` at the top level, where it is dropped), `fn`, `def`,
-//!   `function` or `func` then a name at the top level, `while` then a condition, and
-//!   `elif` or `elsif` then a condition after an `if`'s block, read as `else if`. Each
-//!   needs a shape no v2 code has, a word right before a name or value, so a local
-//!   named `while` keeps working.
-//! - **Nesting** deeper than [`MAX_DEPTH`] levels of brackets, blocks, bodies,
-//!   `else if`s, operator chains and `#{…}` interpolations is one error, so neither the
-//!   parser's recursion nor the tree's recursive `Drop` can run a thread's stack out.
-//!   The lexer stops a `#{…}` at the same bound, and the two report one error per file
-//!   between them.
-//! - **Broken lists.** An item of a bracketed list that does not read is skipped to its
-//!   `,` and the list reads on. A list or map literal that broke is an `Error`, as a
-//!   broken `( )` is, so the checker never takes it for an empty or partial literal. An
-//!   argument whose value does not read keeps its place, an `Error` standing in, and a
-//!   parameter whose type or default does not read keeps its name, untyped (a slot's
-//!   parameter typed `Error`), so a call is not also missing it and the body still
-//!   knows it. A struct literal's field, a struct's or schema's field and a return type
-//!   in parentheses whose part after the name does not read keep their place the same
-//!   way, an `Error` standing in, so a literal, an instance or a `return` is not also
-//!   missing them or naming an unknown one. Where the skip runs past the list's own
-//!   closer, as when a `$` command takes the `)`, the item is dropped and the list ends
-//!   there.
-//! - **A queue's `slots N`** is an error whose hint writes `capacity N`, the key it was
-//!   renamed to (§11.1). It still reads as `capacity N`, so nothing past the parser
-//!   sees the old key or reports it again, and `afkd fmt` refuses the file.
-//! - **Settings files** (`top.afkd`, `plugins/@scope/name.afkd`; §16.4, §17.2) go
-//!   through [`parse_settings`], which reads top-level `key value` lines as a body
-//!   does and reports a `package` line, an import, a declaration or a code block with
-//!   statements in it, at any depth.
-//! - **Trivia.** Once the tree is built, a last pass puts every comment and the blank
-//!   lines between nodes on the node they belong to, as [`Trivia`](crate::ast::Trivia)
-//!   documents; nothing about the parse itself depends on them.
-//! - **No double reports.** A token the lexer already rejected is never reported
-//!   again, and nor is anything starting inside a lexical error's span, such as the
-//!   inside of an unterminated `#{`.
+//! The v2 parser (lang-v2 §3-§8, grammar sketch §21.1). [`parse`] lexes one file and
+//! parses it into a [`File`], reporting every syntax error rather than stopping at the
+//! first (§18.1): on an error it skips to the next terminator or closing brace, and the
+//! nodes around the error are still built, with [`ExprKind::Error`] where a value could
+//! not be read, so nothing cascades. The decisions the spec leaves to the parser are
+//! pinned by its tests.
 
 use crate::ast::{
     Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue, DefKind, Definition, Else,
@@ -121,16 +19,13 @@ use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
 use crate::trivia;
 
-/// How deep brackets, blocks, bodies, operator chains and interpolations may nest, and
-/// a constant's value and its type (consts.rs). A tree this deep takes the whole load,
-/// parse to IR, about 4 MiB of stack in a debug build, parsing alone 2–3 MiB, and under
-/// 1 MiB optimized: inside [`LOAD_STACK`].
+/// How deep brackets, blocks, bodies, operator chains and interpolations may nest, and a
+/// constant's value and type. A tree this deep takes about 4 MiB of stack to load in a
+/// debug build and under 1 MiB optimized: inside [`LOAD_STACK`].
 pub const MAX_DEPTH: usize = 256;
 
-/// The stack a thread that loads a config gets: the main thread's default. A tree
-/// nested [`MAX_DEPTH`] deep needs more than a default 2 MiB thread has in a debug
-/// build. A constant chain of any length costs no stack per link, so nothing else
-/// grows it.
+/// The stack a thread that loads a config gets: a tree nested [`MAX_DEPTH`] deep needs
+/// more than a default 2 MiB thread has in a debug build.
 pub const LOAD_STACK: usize = 8 << 20;
 
 /// "nesting deeper than [`MAX_DEPTH`]" at `span`; the lexer reports a `#{…}` nested
@@ -444,8 +339,6 @@ impl<'s> Parser<'s> {
         }
     }
 
-    // --- Tokens -------------------------------------------------------------------
-
     /// The index of the `n`th token from here, stepping over line breaks inside a
     /// map; `Eof` once past the end.
     fn index(&self, n: usize) -> usize {
@@ -549,8 +442,6 @@ impl<'s> Parser<'s> {
     fn since(&self, start: usize) -> Span {
         Span::new(start, self.last_end.max(start))
     }
-
-    // --- Errors and recovery ------------------------------------------------------
 
     /// How a message names `token`.
     fn describe(&self, token: &Token) -> String {
@@ -779,8 +670,6 @@ impl<'s> Parser<'s> {
     fn leave(&mut self) {
         self.depth -= 1;
     }
-
-    // --- File and declarations ----------------------------------------------------
 
     fn file(&mut self) -> File {
         let mut imports = Vec::new();
@@ -1671,8 +1560,6 @@ impl<'s> Parser<'s> {
         })
     }
 
-    // --- Braced lists of lines ----------------------------------------------------
-
     /// The lines of a `{ … }` whose `{` (at `open`) is consumed: each one read by
     /// `line` and terminated, recovering to the next line after an error, up to the
     /// closing `}`; and whether that `}` came before the end of the file.
@@ -1956,8 +1843,6 @@ impl<'s> Parser<'s> {
         }
         None
     }
-
-    // --- Statements ---------------------------------------------------------------
 
     /// A code block `{ statements }`.
     fn block(&mut self) -> PResult<Block> {
@@ -2380,8 +2265,6 @@ impl<'s> Parser<'s> {
         Ok(StmtKind::Parallel { max, body })
     }
 
-    // --- Other languages' habits ----------------------------------------------------
-
     /// Reports the word at `span`, another language's keyword, with `hint` writing its
     /// v2 form.
     fn foreign_keyword(&mut self, span: Span, hint: String) {
@@ -2516,8 +2399,6 @@ impl<'s> Parser<'s> {
         );
         Bail
     }
-
-    // --- Expressions --------------------------------------------------------------
 
     fn expr(&mut self) -> PResult<Expr> {
         self.enter()?;

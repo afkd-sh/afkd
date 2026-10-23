@@ -1,20 +1,14 @@
-//! The **claim marker**: the prefix that marks a comment on a unit as a claim, the
-//! predicate that recognizes one, and the cadence a held claim is renewed at.
-//!
-//! The plugin writes the claim comment, decides which contender *wins* a race over
-//! its own comment ids, and decides when a claim has gone stale. What afkd needs is
-//! to *recognise* a claim, so the comment watch can filter a rival's claim out of the
-//! follow-ups it folds into a run, and to pace the renewals of the claim a run holds.
-//! Nothing here reaches the network or the clock.
+//! The claim marker: the prefix that marks a comment as a claim, so the comment watch can
+//! filter a rival's claim out of the follow-ups, and the cadence a held claim is renewed
+//! at. The plugin decides races and staleness.
 
 use std::time::Duration;
 
-/// Marker prefix on a claim comment (the lightweight lock).
+/// Marker prefix on a claim comment.
 pub const CLAIM_MARKER: &str = "[afkd-claim]";
 
-/// How often the spine asks the plugin to re-assert the claim a run holds
-/// ([`ForgeUnits::renew_claim`](crate::drive::ForgeUnits::renew_claim)), so a rival
-/// reads it as still live however long the run takes. Not a DSL knob.
+/// How often the spine asks the plugin to re-assert the claim a run holds, so a rival
+/// reads it as still live however long the run takes.
 pub const CLAIM_RENEW: Duration = Duration::from_secs(300);
 
 /// Whether a comment's text is a claim comment.

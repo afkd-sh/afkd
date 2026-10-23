@@ -1,21 +1,6 @@
-//! The step-runner seam: the interpreter entry a trigger runs once per cycle,
-//! plus the arbitrary-body entry the supervisor brackets a drive with.
-//!
-//! A [`StepsRunner`] runs one pass of a service's `on_trigger` code slot — not a
-//! proc. [`StepsRunner::run_once`] is what a [`crate::trigger::Trigger`] runs each
-//! cycle; an implementation builds a fresh per-run context and runs the service's
-//! `on_trigger` [`Body`], returning the run's top-level [`Signal`].
-//!
-//! [`StepsRunner::run_body`] runs an **arbitrary** body once through the same
-//! interpreter and the same per-run context construction (working dir, scratch,
-//! run token, **and the same sandbox policy registry**, ADR-0015 §2). It is
-//! what the supervisor uses to run a service's `init` and `cleanup` bodies around
-//! `trigger.drive(...)` (ADR-0012 §4): the lifecycle wrap is the engine's
-//! bracket, run through the *same* runner that runs `on_trigger`, so no trigger
-//! provider learns anything and the `Trigger`/drive seam is unchanged. `run_once`
-//! is then just `run_body` over the service's stored `on_trigger` body. The base
-//! context is unsandboxed (ADR-0015 §3): a policy is applied only by a body's own
-//! service sandbox ([`Body::confined`]) or a `with sandbox(s)` scope inside its code.
+//! The step-runner seam: the interpreter entry a trigger runs once per cycle, plus the
+//! arbitrary-body entry the supervisor runs `init` and `cleanup` through, so the
+//! lifecycle bracket reuses the same runner and no trigger learns of it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,48 +11,29 @@ use crate::action::PostRun;
 use crate::context::RunContext;
 use crate::signal::Signal;
 
-/// The already-computed facts a single run produced, surfaced to a vendor's
-/// terminal lifecycle dispatch (`on_done`/`on_fail`) so a post-run action can be
-/// handed what the run actually did (the prerequisite for the `@{run:…}` seam).
-///
-/// Every field is a value the engine **already** computes and today drops on the
-/// floor: the run's terminal control-flow [`Signal`], the run's wall-clock span
-/// (the one authoritative duration the [`crate::supervisor::ReportingRunner`]
-/// brackets and hands `run_ok`/`run_failed`, ADR-0024), and the run's summed
-/// agent usage — cost/turns/tokens, the same aggregation the interpreter's
-/// `run_workflow …: finished (<dur>, $<cost>)` line reports. No new measurement is
-/// taken here.
-///
-/// It names no vendor concept — only [`Signal`], [`Duration`], and scalars — so
-/// the seam stays vendor-blind (ADR-0006): the engine hands it *out* and learns
-/// nothing back about the comment/issue/card the vendor is grooming.
+/// The facts a single run produced, handed to a post-run hook: its terminal [`Signal`],
+/// its authoritative span, its summed agent usage and its run dir's name. All already
+/// computed elsewhere; nothing is measured here.
 #[derive(Debug, Clone)]
 pub struct RunFacts {
-    /// The run's terminal control-flow signal — both the outcome and the
-    /// clean/fail discriminator (via [`succeeded`](RunFacts::succeeded)).
+    /// The run's terminal control-flow signal.
     pub outcome: Signal,
-    /// The run's wall-clock duration, stamped at the `ReportingRunner` bracket
-    /// (the one authoritative span, ADR-0024); [`Duration::ZERO`] until stamped.
+    /// The run's wall-clock duration, stamped at the `ReportingRunner` bracket;
+    /// [`Duration::ZERO`] until stamped.
     pub duration: Duration,
-    /// The summed agent cost in USD across the run's `run_agent` steps.
+    /// The summed agent cost in USD across the run's sends.
     pub cost: f64,
-    /// The summed turn count across the run's agents — `Some` only when every
-    /// contributing envelope confirmed it (the present-only merge rule).
+    /// The summed turn count, `Some` only when every contributing envelope confirmed it.
     pub turns: Option<u32>,
     /// The summed token count across the run's agents, merged the same way.
     pub tokens: Option<u64>,
-    /// The name of the run directory this run wrote under `.afkd/runs/<service>/`
-    /// — the run's own identity (§5's `<yymmdd>-<hhmmss>[-<ms>]` plus its kind
-    /// suffix), stamped by the `ServiceRunner` from the directory it actually used
-    /// rather than recomputed; `None` until stamped.
+    /// The name of the run directory this run wrote, stamped from the directory actually
+    /// used rather than recomputed; `None` until stamped.
     pub run_id: Option<String>,
 }
 
 impl RunFacts {
-    /// Facts carrying only a terminal `outcome`: no duration ([`Duration::ZERO`]),
-    /// zero cost, no confirmed turns/tokens. The interpreter builds this (folding
-    /// its aggregated cost/turns/tokens on top) and the `ReportingRunner` stamps
-    /// the duration later; the trait default wraps a bare `run_once` signal with it.
+    /// Facts carrying only a terminal `outcome`, everything else zero or absent.
     pub fn of(outcome: Signal) -> Self {
         RunFacts {
             outcome,
@@ -79,24 +45,18 @@ impl RunFacts {
         }
     }
 
-    /// The neutral "no run happened" value: a [`Signal::Proceed`] outcome with
-    /// zeroed facts. Passed to the pre-run `on_claim` dispatch (no run has run at
-    /// claim time) and by unit-test callers that dispatch actions directly.
+    /// The "no run happened" value, passed to the pre-run `on_claim` dispatch.
     pub fn none() -> Self {
         RunFacts::of(Signal::Proceed)
     }
 
-    /// Whether the run's outcome is a success ([`Signal::Proceed`]/[`Signal::Break`])
-    /// rather than a fault — the exact clean/fail discriminator every vendor drive
-    /// loop already derives from the terminal signal.
+    /// Whether the run's outcome is a success rather than a fault.
     pub fn succeeded(&self) -> bool {
         !matches!(self.outcome, Signal::Fault(_))
     }
 
-    /// What a post-run hook's context carries of these facts for its `outcome`
-    /// parameter (lang-v2 §12.6, §13.8), `ok` the hook's verdict. When not ok, the error
-    /// is the run's fault, or `failed` for a run judged failed with none — a bare `fail`'s
-    /// spelling.
+    /// The facts a post-run hook's `outcome` parameter is made of, `ok` the hook's verdict.
+    /// When not ok, the error is the run's fault, or `failed` when it has none.
     pub fn post_run(&self, ok: bool) -> PostRun {
         let error = match (&self.outcome, ok) {
             (_, true) => String::new(),
@@ -110,15 +70,13 @@ impl RunFacts {
         }
     }
 
-    /// Stamp the run's measured wall-clock span onto these facts (the
-    /// `ReportingRunner` bracket, ADR-0024).
+    /// Stamp the run's measured wall-clock span onto these facts.
     pub(crate) fn with_duration(mut self, duration: Duration) -> Self {
         self.duration = duration;
         self
     }
 
-    /// Stamp the name of the run directory this run used onto these facts (the
-    /// `ServiceRunner` seam, which owns the dir it minted/was handed).
+    /// Stamp the name of the run directory this run used onto these facts.
     pub fn with_run_id(mut self, name: impl Into<String>) -> Self {
         self.run_id = Some(name.into());
         self
@@ -126,11 +84,8 @@ impl RunFacts {
 }
 
 /// A body a runner runs: a code slot's code, or none for a slot not written, and the
-/// sandbox its service confines it to (`sandbox NAME`, lang-v2 §12.1).
-///
-/// The sandbox is the body's, not its code's: the [`crate::eval::Interpreter`] runs
-/// the code inside the sandbox's node and `[sbox]` pair, so a fault the code's record
-/// does not name is recorded inside that node, before `[sbox] leave`.
+/// sandbox its service confines it to. The sandbox is the body's, so a fault the code's
+/// record does not name is recorded inside the sandbox's node.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Body {
     code: Option<Arc<ir::Code>>,
@@ -146,15 +101,9 @@ impl Body {
         }
     }
 
-    /// This body confined to the sandbox named `sandbox`, when it names one: the
-    /// outermost scope its code runs in, so a `with sandbox(s)` inside still only
-    /// narrows, by the meet.
-    ///
-    /// An empty body stays empty and unconfined. Confining nothing is not free: the
-    /// interpreter would enter and leave a scope nothing spawns in, narrating an
-    /// `[sbox]` pair into a `run.log` and opening a `sandbox` node into a
-    /// `trace.jsonl` — a whole run dir recording nothing. Left empty, the `run_body`
-    /// guard sees it as empty and mints no run at all.
+    /// This body confined to the sandbox named `sandbox`, the outermost scope its code runs
+    /// in. An empty body stays unconfined: confining nothing would mint a whole run dir that
+    /// records only an `[sbox]` pair.
     pub fn confined(mut self, sandbox: Option<&str>) -> Self {
         if self.code.is_some() {
             self.sandbox = sandbox.map(str::to_string);
@@ -178,47 +127,22 @@ impl Body {
     }
 }
 
-/// The interpreter entry a [`crate::trigger::Trigger`] runs once per cycle (the
-/// service's `on_trigger` body), plus the [`run_body`](StepsRunner::run_body)
-/// entry the supervisor uses to run a service's `init`/`cleanup` bodies once each
-/// around the drive loop.
-///
-/// An implementation builds a fresh per-run context from `base` and runs the
-/// requested body, returning the run's top-level [`Signal`]. The two entries
-/// build that context identically and resolve sandboxes against the same
-/// policy registry, so an `init`/`cleanup` spawn is confined exactly as an
-/// `on_trigger` spawn is (ADR-0015 §2).
+/// The interpreter entry a trigger runs once per cycle, plus the
+/// [`run_body`](StepsRunner::run_body) entry for `init`/`cleanup`. Both build the per-run
+/// context identically, so a lifecycle spawn is confined exactly as a run's is.
 pub trait StepsRunner {
-    /// Run the service's `on_trigger` body once against a context derived from
-    /// `base`. This is the per-run entry a trigger calls each cycle.
+    /// Run the service's `on_trigger` body once against a context derived from `base`.
     fn run_once(&self, base: &RunContext) -> Signal;
 
-    /// Run the service's `on_trigger` body once as [`run_once`](StepsRunner::run_once)
-    /// does, returning the [`RunFacts`] the run produced — its terminal outcome
-    /// plus the already-computed aggregate (cost/turns/tokens, and, at the
-    /// `ReportingRunner`, the stamped run duration) — rather than the bare
-    /// [`Signal`]. The vendor drive loops call this so a run's facts reach the
-    /// terminal lifecycle dispatch.
-    ///
-    /// The two production runners override it (the interpreter folds the aggregate;
-    /// the `ReportingRunner` stamps the authoritative run span). The default wraps
-    /// [`run_once`](StepsRunner::run_once)'s signal with zeroed facts
-    /// ([`RunFacts::of`]), so a test double that only scripts a `Signal` — and
-    /// every interval/webhook caller that only wants the signal — needs no change.
+    /// [`run_once`](StepsRunner::run_once), returning the run's [`RunFacts`] rather than the
+    /// bare signal, so a run's facts reach the post-run hooks. The default wraps the signal
+    /// with zeroed facts, so a test double that scripts only a `Signal` needs nothing more.
     fn run_once_facts(&self, base: &RunContext) -> RunFacts {
         RunFacts::of(self.run_once(base))
     }
 
-    /// Run an arbitrary `body` (an `init` or `cleanup` slot, ADR-0012 §4)
-    /// once against a context derived from `base` exactly as
-    /// [`run_once`](StepsRunner::run_once) derives it — same working dir, scratch
-    /// policy, run-token minting, and **sandbox policy registry** (ADR-0015
-    /// §2). This is the seam the supervisor's lifecycle bracket runs
-    /// `init`/`cleanup` through, so they reuse the interpreter wholesale without
-    /// any trigger involvement.
-    ///
-    /// An **empty** body is an immediate [`Signal::Proceed`] — a service with no
-    /// `init`/`cleanup` (the default) behaves exactly as before.
+    /// Run an arbitrary `body` once against a context derived from `base` exactly as
+    /// `run_once` derives it; an empty body is an immediate [`Signal::Proceed`].
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal;
 }
 

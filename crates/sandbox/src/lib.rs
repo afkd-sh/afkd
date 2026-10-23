@@ -1,43 +1,13 @@
-//! afkd **sandbox policy algebra** (ADR-0011): the vendor-blind layer that owns
-//! the composition *law* — the canonical [`ResolvedPolicy`], the [`compose`]
-//! function (validate the intent keys, take the per-axis meet, force the
-//! structural dirs read-write), and the [`Confiner`] port that consumes a
-//! resolved policy.
+//! afkd's sandbox policy algebra (ADR-0011): the canonical [`ResolvedPolicy`], [`compose`]
+//! (validate the intent keys, take the per-axis meet, force the structural dirs
+//! read-write), and the [`Confiner`] port backends implement. The only key-aware code
+//! below `system`, it names no isolation backend and does no I/O, so the spawn chokepoint
+//! and the offline `validate` share one definition of the law.
 //!
-//! This crate is the **only** key-aware code below `system` (ADR-0011 §6). It is:
-//!
-//! - **key-aware** — it interprets the intent keys `network`, `read_only`,
-//!   `read_write` (and rejects anything else, including `enforcement`, which
-//!   ADR-0011 §5 removed from the DSL). `config`/`engine` stay key-blind: they carry
-//!   an opaque [`afkd_lang::SettingsTree`] / [`SandboxStack`] and read nothing.
-//! - **tool-blind** — it names **no** isolation backend. Mechanism backends (one
-//!   per platform launcher) implement [`Confiner`] and translate an
-//!   *already-composed, already-validated* [`ResolvedPolicy`] into their launcher.
-//! - **pure** — no I/O, no process, no network. [`compose`] is a total function of
-//!   its inputs, so the runtime spawn chokepoint (`afkd-system`) and the offline
-//!   `validate` path (ADR-0010) share exactly one definition of the law.
-//!
-//! ## The invariant (ADR-0011 §2)
-//!
-//! > Every sandbox attachment is a **ceiling** for everything nested inside it. The
-//! > effective policy at a spawn is the **meet** (most-restrictive composition) of
-//! > every attachment in its containment chain. Composition can only restrict; it
-//! > never widens.
-//!
-//! The meet is **per-axis** ([`NetworkMode`], the filesystem grant), commutative
-//! and associative, so it is well-defined at any depth and **independent of chain
-//! order** — the [`SandboxStack`]'s order is for diagnostics only.
-//!
-//! ## Runtime wiring
-//!
-//! The runtime spawn chokepoint (`afkd-system`) calls [`compose`] per spawn and
-//! hands the [`ResolvedPolicy`] to the platform-selected [`Confiner`]; the offline
-//! well-formedness check ([`validate`], dirs-free) is reused by the wiring's
-//! hermetic `build_services` and by ADR-0010's `validate` path. The stack carries
-//! one attachment per enclosing `in_sandbox` scope (ADR-0015 §2 — the service
-//! `sandbox NAME` property is sugar for an outermost one), so a lone scope reduces
-//! the meet to a validating no-op while nested scopes compose for real; [`compose`]
-//! forces the structural dirs (§4.3) either way.
+//! The invariant: every sandbox attachment is a ceiling for everything nested inside it,
+//! and the effective policy at a spawn is the meet of every attachment in its chain, so
+//! composition can only restrict, never widen. The meet is per axis, commutative and
+//! associative, so the stack's order serves only diagnostics.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![warn(missing_docs)]
@@ -49,60 +19,44 @@ use std::path::{Path, PathBuf};
 use afkd_engine::sandbox::{SandboxStack, SpawnDirs};
 use afkd_lang::{SettingsTree, SettingsValue};
 
-// Re-export the OS-free confinement data types the port deals in, so a backend
-// depending on `afkd-sandbox` gets them (and the [`Confiner`] port) from one place.
-// They live in `engine` (OS-free carriage, ADR-0011 §7).
+// Re-exported so a backend gets the port's data types from one place.
 pub use afkd_engine::sandbox::{ConfinementError, LaunchPlan};
 
-/// The `network` intent key (ADR-0011 §4.1).
+/// The `network` intent key.
 const KEY_NETWORK: &str = "network";
-/// The `read_only` intent key (ADR-0011 §4.2): a list of paths to bind read-only.
+/// The `read_only` intent key: a list of paths to bind read-only.
 const KEY_READ_ONLY: &str = "read_only";
-/// The `read_write` intent key (ADR-0011 §4.2): a list of paths to bind read-write.
+/// The `read_write` intent key: a list of paths to bind read-write.
 const KEY_READ_WRITE: &str = "read_write";
 
-/// The intent keys an attachment may declare (ADR-0011 §4). Anything else is an
-/// unknown-key [`PolicyError`] — including `enforcement`, which ADR-0011 §5
-/// **removed** from the DSL, so it is just another unknown key here.
+/// The intent keys an attachment may declare; anything else is an unknown-key
+/// [`PolicyError`].
 const ALLOWED_KEYS: &[&str] = &[KEY_NETWORK, KEY_READ_ONLY, KEY_READ_WRITE];
 
-/// The intent keys an attachment may declare **more than once**: the two fs grants
-/// (ADR-0011 §4.2), which are declaration lists a level accumulates in source order.
-/// `network` is a single mode (§4.1), so a second `network` line is a fault — it can
-/// only ever have meant an override, and silently keeping the first would leave the
-/// tighter of the two unapplied.
+/// The intent keys an attachment may declare more than once: the two fs grants, which
+/// accumulate. A second `network` is a fault, since keeping the first would silently drop
+/// the tighter of the two.
 const REPEATABLE_KEYS: &[&str] = &[KEY_READ_ONLY, KEY_READ_WRITE];
 
-/// The `network` values accepted, in privilege order (ADR-0011 §4.1).
+/// The `network` values accepted, in privilege order.
 const NETWORK_VALUES: [&str; 3] = ["none", "loopback", "host"];
 
-// ---------------------------------------------------------------------------
-// Axis: network (§4.1)
-// ---------------------------------------------------------------------------
-
-/// The coarse **network** privilege of a composed policy (ADR-0011 §4.1).
-///
-/// A **total order** in increasing privilege: `None < Loopback < Host`. The
-/// derived [`Ord`] *is* the privilege order, so the per-axis meet is simply
-/// [`Ord::min`] — the variant declaration order below is therefore load-bearing
-/// and must not be reordered.
+/// The network privilege of a composed policy, a total order `None < Loopback < Host`.
+/// The derived [`Ord`] is the privilege order, so the meet is [`Ord::min`] and the variant
+/// order must not change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum NetworkMode {
-    /// No network at all — the most restrictive mode and the **secure default**
-    /// when no level in the chain sets the `network` axis (ADR-0011 §4.1).
+    /// No network at all: the most restrictive mode and the default when no level sets it.
     #[default]
     None,
-    /// An isolated loopback namespace only (more restrictive than full host
-    /// network, less than `None`).
+    /// An isolated loopback namespace only.
     Loopback,
-    /// Full host network — the most privileged mode.
+    /// Full host network.
     Host,
 }
 
 impl NetworkMode {
-    /// Parse a `network` value into a [`NetworkMode`], or a [`PolicyError`] for an
-    /// unrecognized one (ADR-0011 §4.1). `line` points the diagnostic at the
-    /// offending source line.
+    /// Parse a `network` value, or a [`PolicyError`] at `line` for an unrecognized one.
     fn parse(value: &str, line: usize) -> Result<Self, PolicyError> {
         match value {
             "none" => Ok(NetworkMode::None),
@@ -119,17 +73,10 @@ impl NetworkMode {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Axis: filesystem (§4.2)
-// ---------------------------------------------------------------------------
-
-/// The **per-path** filesystem privilege of a composed policy (ADR-0011 §4.2).
-///
-/// A total order in increasing privilege `ReadOnly < ReadWrite`, with **absent**
-/// (a path not present in [`ResolvedPolicy::fs`]) standing in for the bottom
-/// element "none" / invisible. The derived [`Ord`] is that order, so the per-path
-/// meet of two *present* modes is [`Ord::min`]; the meet with an absent mode is
-/// "none" (the path drops out entirely). The variant order is load-bearing.
+/// The per-path filesystem privilege of a composed policy, `ReadOnly < ReadWrite`, with a
+/// path absent from [`ResolvedPolicy::fs`] as the invisible bottom. The meet of two
+/// present modes is [`Ord::min`], with an absent one the path drops out; the variant
+/// order must not change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FsMode {
     /// Visible but not writable (`read_only`).
@@ -138,57 +85,27 @@ pub enum FsMode {
     ReadWrite,
 }
 
-// ---------------------------------------------------------------------------
-// The resolved, composed policy (§7)
-// ---------------------------------------------------------------------------
-
-/// A composed, validated, **canonical** policy — the output of [`compose`]
-/// (ADR-0011 §7).
-///
-/// Deny-by-default is *implicit*: any path **not** present in [`fs`](Self::fs) is
-/// invisible to the spawn (mode "none"). `fs` is the normalized composed grant and
-/// **already includes** the structural dirs forced to [`FsMode::ReadWrite`]
-/// (ADR-0011 §4.3). [`network`](Self::network) is always concrete — the secure
-/// default [`NetworkMode::None`] when no level set the axis.
-///
-/// ## Canonical form
-///
-/// `fs` is sorted by path (a [`BTreeMap`] under the hood, collected to a `Vec` for
-/// a stable public shape) with **one entry per declared path** — no duplicate
-/// paths, deterministic order. The *semantics* are the pointwise meet of the
-/// per-level access functions (ADR-0011 §4.2); the entry set is the union of the
-/// declared prefixes whose composed mode is not "none" (plus the forced structural
-/// dirs). How overlapping subtree bindings normalize is this crate's detail
-/// (ADR-0011 §12); the meet of access functions is exact.
+/// A composed, validated, canonical policy, the output of [`compose`]. Deny by default:
+/// any path absent from [`fs`](Self::fs) is invisible. `fs` already includes the
+/// structural dirs forced read-write, sorted by path with one entry per path, and
+/// `network` is always concrete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedPolicy {
-    /// The composed network privilege — always concrete (ADR-0011 §4.1).
+    /// The composed network privilege.
     pub network: NetworkMode,
-    /// The normalized composed filesystem grant: `(path, mode)` sorted by path,
-    /// one entry per visible path. Any path absent here is invisible
-    /// (deny-by-default). Includes the structural dirs forced read-write
-    /// (ADR-0011 §4.3).
+    /// The composed filesystem grant, `(path, mode)` sorted by path; any path absent is
+    /// invisible.
     pub fs: Vec<(PathBuf, FsMode)>,
 }
 
-// ---------------------------------------------------------------------------
-// Validation error (§6)
-// ---------------------------------------------------------------------------
-
-/// An attachment that failed **intent validation** (ADR-0011 §6): an unknown key
-/// (including the removed `enforcement`, §5), a bad `network` value, or a
-/// non-string path entry.
-///
-/// This is the **offline / load-time** failure class — policy well-formedness,
-/// shared by every backend and by the ADR-0010 offline `validate` path. It is
-/// distinct from a backend's *mechanism* failure ([`ConfinementError`], §5/§6),
-/// which is raised at launch time when a well-formed policy cannot be honored on
-/// this platform.
+/// An attachment that failed intent validation: an unknown key, a bad `network` value or
+/// a non-string path. The offline, load-time failure class, distinct from a backend's
+/// [`ConfinementError`] when a well-formed policy cannot be honoured on this platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyError {
     /// Human-readable description of what is malformed.
     message: String,
-    /// Source line the fault is about (`0` when not attributable to a line).
+    /// Source line the fault is about, `0` when there is none.
     line: usize,
 }
 
@@ -228,67 +145,34 @@ impl std::fmt::Display for PolicyError {
 
 impl std::error::Error for PolicyError {}
 
-// ---------------------------------------------------------------------------
-// The confinement port (§6)
-// ---------------------------------------------------------------------------
-
-/// The OS-free **confinement port** — it lives beside the [`ResolvedPolicy`] it
-/// consumes, not in the key-blind `engine` (ADR-0011 §6).
-///
-/// A mechanism backend (one per platform launcher) implements this to translate
-/// an already-composed, already-validated [`ResolvedPolicy`] into a [`LaunchPlan`].
-/// It is **fallible**: a backend that cannot honor the policy on this platform
-/// returns [`ConfinementError`] and the chokepoint fails the spawn **closed**
-/// (ADR-0011 §5) — never a silent under-confinement. There is **no** `enforcement`
-/// parameter: fail-closed is the contract invariant, not a setting (ADR-0011 §5).
-///
-/// `Send + Sync` so one confiner can be shared (`Arc`) across the spawning
-/// threads, like every other engine port.
-///
-/// The per-platform mechanism backend crates implement this; the chokepoint
-/// ([`afkd_system::ChildProcessGroups`](https://docs.rs/afkd-system)) holds an
-/// `Option<Box<dyn Confiner>>` and applies the plan, failing the spawn **closed**
-/// if a composed policy needs confinement but no backend is installed (§5).
+/// The OS-free confinement port a per-platform backend implements, turning a composed
+/// [`ResolvedPolicy`] into a [`LaunchPlan`]. Fallible: a backend that cannot honour the
+/// policy returns [`ConfinementError`] and the chokepoint fails the spawn closed, never
+/// under-confining. Fail-closed is the contract, not a setting.
 pub trait Confiner: Send + Sync {
-    /// Produce the [`LaunchPlan`] for a spawn under the composed `policy`, or a
-    /// [`ConfinementError`] if this backend cannot honor it on this platform
-    /// (a closed spawn). The structural dirs are already part of `policy.fs`
-    /// (forced read-write, ADR-0011 §4.3), so the port needs no separate dirs
-    /// argument.
+    /// Produce the [`LaunchPlan`] for a spawn under `policy`, or a [`ConfinementError`] when
+    /// this backend cannot honour it. The structural dirs are already in `policy.fs`.
     fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError>;
 }
 
-// ---------------------------------------------------------------------------
-// compose (§7) — validate + per-axis meet + structural-dir forcing
-// ---------------------------------------------------------------------------
-
-/// Compose a containment [`SandboxStack`] into one effective [`ResolvedPolicy`]
-/// (ADR-0011 §7): validate every attachment's intent keys, take the per-axis meet
-/// (§4), then force the structural [`SpawnDirs`] to read-write (§4.3).
-///
-/// - **Empty stack ⇒ `Ok(None)`** — no sandbox anywhere in the chain ⇒ unsandboxed
-///   (the deliberate default, ADR-0011 §2). The structural dirs are *not* forced in
-///   this case: with no sandbox there is nothing to deny, so nothing to re-grant.
-/// - Otherwise `Ok(Some(rp))` with the composed network + fs.
-///
-/// Pure — no I/O, no process, no network — so the runtime chokepoint and the
-/// offline ADR-0010 `validate` share one definition of the law.
+/// Compose a containment [`SandboxStack`] into one [`ResolvedPolicy`]: validate every
+/// attachment's intent keys, take the per-axis meet, then force the structural
+/// [`SpawnDirs`] read-write. An empty stack is `Ok(None)`, unsandboxed, with nothing
+/// forced, since with nothing denied there is nothing to re-grant.
 ///
 /// # Errors
 ///
-/// Returns a [`PolicyError`] (offline, load-time) if any attachment declares an
-/// unknown key (including the removed `enforcement`, §5) or a bad `network` value.
+/// A [`PolicyError`] if any attachment declares an unknown key or a bad `network` value.
 pub fn compose(
     stack: &SandboxStack,
     dirs: &SpawnDirs,
 ) -> Result<Option<ResolvedPolicy>, PolicyError> {
-    // Empty stack ⇒ unsandboxed. No meet, no forcing (ADR-0011 §2).
+    // Empty stack: unsandboxed.
     if stack.0.is_empty() {
         return Ok(None);
     }
 
-    // Validate + lift each attachment to its per-axis contribution. (Validation
-    // is the same intent check [`validate`] exposes offline — shared, one law.)
+    // The same intent check [`validate`] exposes offline: one law.
     let levels: Vec<LevelPolicy> = stack
         .0
         .iter()
@@ -298,14 +182,11 @@ pub fn compose(
     let network = meet_network(&levels);
     let mut fs = meet_fs(&levels);
 
-    // §4.3: BEFORE forcing the structural dirs, late-bind any deferred `@{run:KEY}`
-    // path against the run's context map. A `read_write "@{run:scratch_dir}"` reaches
-    // here as a literal `PathBuf` key (the config const pass left it `Reserved`); rewrite
-    // it to the real path, keeping the meet's mode. Fails closed on a missing key.
+    // Before forcing the structural dirs, late-bind a deferred `@{run:KEY}` path the meet
+    // keyed on its literal, keeping its mode; a missing key fails closed.
     resolve_deferred_context_paths(&mut fs, &dirs.context)?;
 
-    // §4.3: AFTER the fs meet, force the structural dirs to ReadWrite, overriding
-    // whatever the meet produced for those paths. Never narrowable, at every level.
+    // After the meet, the structural dirs are forced read-write, never narrowable.
     force_structural_dirs(&mut fs, dirs);
 
     Ok(Some(ResolvedPolicy {
@@ -314,23 +195,14 @@ pub fn compose(
     }))
 }
 
-/// Validate every attachment's **intent keys** in `stack` without computing the
-/// meet or needing any [`SpawnDirs`] (ADR-0011 §6) — the offline, hermetic
-/// well-formedness check.
-///
-/// This is the load-time check the wiring runs in `build_services` (ADR-0010
-/// hermeticity: no spawn, no probe) and that the offline `validate` path reuses,
-/// so a malformed policy (an unknown key — including the removed `enforcement`,
-/// §5 — a bad `network` value, or a non-string path) fails at **load** with a
-/// source line, not at first spawn. [`compose`] performs the same per-level
-/// validation internally before taking the meet, so the law is defined once.
-///
-/// An **empty** stack is trivially well-formed (`Ok(())`): no sandbox anywhere
-/// ⇒ nothing to validate (it composes to unsandboxed).
+/// Validate every attachment's intent keys in `stack` without the meet or any
+/// [`SpawnDirs`]: the offline check the wiring and `validate` run, so a malformed policy
+/// fails at load with a source line rather than at first spawn. An empty stack is
+/// well-formed.
 ///
 /// # Errors
 ///
-/// Returns the first [`PolicyError`] any attachment raises (offline, load-time).
+/// The first [`PolicyError`] any attachment raises.
 pub fn validate(stack: &SandboxStack) -> Result<(), PolicyError> {
     for attachment in &stack.0 {
         LevelPolicy::validate(attachment.policy())?;
@@ -338,17 +210,9 @@ pub fn validate(stack: &SandboxStack) -> Result<(), PolicyError> {
     Ok(())
 }
 
-/// Whether any attachment in `stack` **declares** a `@{run:KEY}` reference — the
-/// question `doctor`'s confinement dry-run asks to decide whether its row should say
-/// the run paths were checked against a stand-in context (ADR-0014 §7).
-///
-/// Deliberately **key-blind**: it scans every value in each attachment's settings tree
-/// with [`afkd_lang::has_context_ref`] and names no intent key, so it cannot fall out
-/// of step with which keys may carry a deferred path. It also reads the **declaration**,
-/// not a composed grant — a reference the meet later eliminates was still named, and the
-/// answer stays independent of any [`SpawnDirs`] the caller would have to invent.
-///
-/// Pure, like everything else here: no I/O, no binding, no resolution.
+/// Whether any attachment in `stack` declares a `@{run:KEY}` reference, for `doctor`'s
+/// dry-run to say its run paths were checked against a stand-in. Key-blind, over every
+/// value, and over the declarations rather than a composed grant.
 pub fn names_run_path(stack: &SandboxStack) -> bool {
     stack
         .0
@@ -356,9 +220,7 @@ pub fn names_run_path(stack: &SandboxStack) -> bool {
         .any(|attachment| tree_names_run_path(attachment.policy()))
 }
 
-/// Whether any value anywhere in `tree` carries a `@{run:KEY}` reference — the recursive
-/// half of [`names_run_path`]. A sandbox body has no nested block today; the recursion
-/// keeps the query total rather than anticipating a shape.
+/// Whether any value anywhere in `tree` carries a `@{run:KEY}` reference.
 fn tree_names_run_path(tree: &SettingsTree) -> bool {
     tree.entries().iter().any(|entry| {
         let in_value = match &entry.value {
@@ -372,36 +234,28 @@ fn tree_names_run_path(tree: &SettingsTree) -> bool {
     })
 }
 
-/// One attachment, validated and lifted to its per-axis contribution (ADR-0011
-/// §4). Each axis records whether the level **set** it: an unset axis is ⊤ ("no
-/// opinion") and is ignored by the meet so it *inherits* rather than clobbers.
+/// One attachment, validated and lifted to its per-axis contribution. An axis the level
+/// did not set is ⊤ and ignored by the meet, so it inherits rather than clobbers.
 struct LevelPolicy {
     /// The level's `network` mode, or `None` if it did not set the axis.
     network: Option<NetworkMode>,
-    /// The level's resolved fs grant as declared prefix entries (most-specific
-    /// wins within the level), or `None` if the level set **no** fs line (the
-    /// axis is unset and inherits). An empty-but-`Some` map cannot occur — a
-    /// level is "set" on fs iff it declared ≥1 line.
+    /// The level's declared fs prefixes, or `None` if it set no fs line, so it inherits.
     fs: Option<Vec<(PathBuf, FsMode)>>,
 }
 
 impl LevelPolicy {
-    /// Validate an attachment's opaque tree and lift it (ADR-0011 §4).
+    /// Validate an attachment's opaque tree and lift it.
     fn validate(tree: &SettingsTree) -> Result<Self, PolicyError> {
-        // Unknown keys (incl. the removed `enforcement`, §5) and a repeated
-        // single-valued key are load-time faults.
         tree.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)
             .map_err(|e| PolicyError::new(e.problem, e.line))?;
 
-        // network: present ⇒ parse ∈ {none,loopback,host}; absent ⇒ axis unset.
         let network = match find_scalar(tree, KEY_NETWORK)? {
             Some((value, line)) => Some(NetworkMode::parse(value, line)?),
             None => None,
         };
 
-        // fs: gather the level's read_only/read_write declarations in source
-        // order. A level is SET on fs iff it declared ≥1 line; within the level
-        // the most-specific declared prefix wins, which `resolve_level_fs` folds.
+        // A level sets fs iff it declared a line; within it the most specific declared prefix
+        // wins.
         let ro = string_list(tree, KEY_READ_ONLY)?;
         let rw = string_list(tree, KEY_READ_WRITE)?;
         let fs = if ro.is_empty() && rw.is_empty() {
@@ -414,8 +268,8 @@ impl LevelPolicy {
     }
 }
 
-/// Read a key's scalar value + line, or `None` if the key is absent. Errors if the
-/// key is present but is not a single string (a non-string / list value, §6).
+/// A key's scalar value and line, or `None` if absent; an error if it is not a single
+/// string.
 fn find_scalar<'t>(
     tree: &'t SettingsTree,
     key: &str,
@@ -432,20 +286,14 @@ fn find_scalar<'t>(
     }
 }
 
-/// Read a path-list key (`read_only`/`read_write`) as a list of string paths
-/// (ADR-0011 §4.2). A lone scalar reads as a one-element list; an absent key as an
-/// empty list; a key written on **several lines** as the concatenation of those
-/// lines, in source order (`SettingsTree::list`). A present-but-value-less entry (a
-/// bare flag / block-only) is a non-string-path fault (§6) — reported at the key's
-/// first occurrence, and only when **no** occurrence of the key carries a usable
-/// value, since a value-less line beside a valued one simply contributes nothing.
+/// A path-list key as string paths, a lone scalar as one, several lines concatenated in
+/// source order. A value-less entry is a fault only when no occurrence carries a value.
 fn string_list(tree: &SettingsTree, key: &str) -> Result<Vec<String>, PolicyError> {
     match tree.entries().iter().find(|e| e.key == key) {
         None => Ok(Vec::new()),
         Some(entry) => {
             let list = tree.list(key);
             if list.is_empty() {
-                // The key is present but carries no usable string value.
                 Err(PolicyError::new(
                     format!("setting `{key}` expects one or more path values"),
                     entry.line,
@@ -457,22 +305,13 @@ fn string_list(tree: &SettingsTree, key: &str) -> Result<Vec<String>, PolicyErro
     }
 }
 
-/// Resolve **one level's** fs grant: apply the read_only/read_write declarations in
-/// source order so the **most-specific declared prefix wins** (ADR-0011 §4.2:
-/// `read_write "/a"` then `read_only "/a/b"` ⇒ `/a/b` is ro). The level's grant is
-/// the resulting per-declared-path map; paths it never declares are "none" under
-/// this level's access function.
-///
-/// Implementation: insert each declaration into a map keyed by path. A later
-/// declaration of the **same** path overrides an earlier one (last wins for an
-/// exact path). Distinct paths (incl. nested ones like `/a` and `/a/b`) are both
-/// kept as declared prefixes — the *access function* (`level_access`) does the
-/// most-specific-prefix lookup, so nesting is handled at evaluation time.
+/// Resolve one level's fs grant: each declaration by path, a later one of the same exact
+/// path winning. Nested paths are both kept; [`level_access`] picks the most specific
+/// prefix at evaluation, so `read_write "/a"` then `read_only "/a/b"` makes `/a/b`
+/// read-only.
 fn resolve_level_fs(read_only: &[String], read_write: &[String]) -> Vec<(PathBuf, FsMode)> {
     let mut map: BTreeMap<PathBuf, FsMode> = BTreeMap::new();
-    // Source order across both lists is what "most specific wins" relies on; we
-    // preserve the documented intent by letting read_write and read_only entries
-    // for the *same exact path* resolve last-wins. Different paths coexist.
+    // Same exact path resolves last-wins; different paths coexist.
     for p in read_only {
         map.insert(PathBuf::from(p), FsMode::ReadOnly);
     }
@@ -482,9 +321,8 @@ fn resolve_level_fs(read_only: &[String], read_write: &[String]) -> Vec<(PathBuf
     map.into_iter().collect()
 }
 
-/// The network meet (ADR-0011 §4.1): **min** over the levels that SET the axis; the
-/// secure default [`NetworkMode::None`] when no level set it. [`NetworkMode`]'s
-/// [`Ord`] is the privilege order, so `min` is the meet directly.
+/// The network meet: the min over the levels that set the axis, else
+/// [`NetworkMode::None`].
 fn meet_network(levels: &[LevelPolicy]) -> NetworkMode {
     levels
         .iter()
@@ -493,36 +331,20 @@ fn meet_network(levels: &[LevelPolicy]) -> NetworkMode {
         .unwrap_or(NetworkMode::None)
 }
 
-/// The filesystem meet (ADR-0011 §4.2, Model A): the **pointwise meet** of the
-/// per-level access functions over the levels that SET the fs axis.
-///
-/// Algorithm:
-/// 1. Collect the **set** levels (those with ≥1 fs line). A level unset on fs is
-///    ⊤ and inherits — it is ignored here (it does not clamp anything).
-/// 2. If **no** level set fs ⇒ the secure default: an empty grant (only the
-///    structural dirs, forced later, are visible — ADR-0011 §4.2 / §4.3).
-/// 3. Otherwise the candidate paths are the **union of every declared prefix**
-///    across the set levels. At each candidate path P the composed mode is the
-///    `min` over the set levels of that level's access at P (`level_access`),
-///    where "absent under a level" = "none" = the path drops out (an `Option`
-///    `None` poisons the meet to none). Keep P iff the composed mode is not none.
-///
-/// This is faithful to the §4.2 table: `min(rw, rw)=rw`, `min(ro, rw)=ro`,
-/// disjoint grants → each path is none under the other level → both gone.
+/// The filesystem meet: the pointwise meet of the access functions of the levels that set
+/// the axis. With none set the grant is empty, leaving only the structural dirs. Otherwise
+/// each declared prefix of any level is a candidate, kept at the min of every level's
+/// access there, where "none" under any level drops it: disjoint grants leave nothing.
 fn meet_fs(levels: &[LevelPolicy]) -> BTreeMap<PathBuf, FsMode> {
     let set: Vec<&[(PathBuf, FsMode)]> = levels.iter().filter_map(|l| l.fs.as_deref()).collect();
 
-    // Candidate paths: the union of every declared prefix across the set levels. No
-    // level set fs ⇒ no candidate ⇒ the secure default, an empty grant (structural dirs
-    // added afterwards).
+    // The union of every declared prefix across the levels that set fs.
     let candidates: BTreeSet<&PathBuf> = set
         .iter()
         .flat_map(|grant| grant.iter().map(|(path, _)| path))
         .collect();
 
-    // Pointwise meet at each candidate path across ALL set levels, folded from ⊤
-    // (read-write). A level granting "none" at `path` (`None`) collapses the meet to
-    // none; the path drops out entirely (the §4.2 disjoint footgun).
+    // Folded from ⊤; a level with no access drops the path entirely.
     candidates
         .into_iter()
         .filter_map(|path| {
@@ -535,49 +357,32 @@ fn meet_fs(levels: &[LevelPolicy]) -> BTreeMap<PathBuf, FsMode> {
         .collect()
 }
 
-/// One level's **access function** evaluated at `path` (ADR-0011 §4.2): the mode of
-/// the **most-specific declared prefix** of `path` in this level's grant, or `None`
-/// ("none" / invisible) if no declared prefix covers it.
-///
-/// "Most specific" = the longest declared prefix that is an ancestor-or-equal of
-/// `path`. This is what makes `read_write "/a"; read_only "/a/b"` give `/a/b` ro
-/// while `/a` stays rw under *this* level.
+/// One level's access function at `path`: the mode of its longest declared prefix that is
+/// an ancestor-or-equal of `path`, or `None` if none covers it.
 fn level_access(grant: &[(PathBuf, FsMode)], path: &Path) -> Option<FsMode> {
     grant
         .iter()
-        // A declared prefix covers `path` when it is an ancestor-or-equal of it,
-        // component-wise (ADR-0011 §4.2 prefix semantics).
+        // Component-wise prefix semantics.
         .filter(|(prefix, _)| path.starts_with(prefix))
-        // Longest matching prefix wins (most specific); tie-break is impossible
-        // since paths in a level's grant are distinct.
+        // The longest prefix wins; paths in one level are distinct, so no tie.
         .max_by_key(|(prefix, _)| prefix.components().count())
         .map(|(_, mode)| *mode)
 }
 
-/// Late-bind any deferred `@{run:KEY}` path in the composed `fs` map against the run's
-/// context map (ADR-0011 §4.3): a `read_only`/`read_write` path naming a context key
-/// (`@{run:scratch_dir}`, …) survives the config const pass as a literal (`Reserved`), so
-/// the meet keys it on that literal `PathBuf`; here we rewrite that key to the resolved
-/// path, preserving its [`FsMode`]. A path carrying **no** ref is untouched, so the common
-/// (and empty-`context`) case is byte-for-byte unchanged. Ancestor-before-descendant
-/// order is re-established by the `BTreeMap` on re-insert.
-///
-/// The interpolation itself is [`afkd_lang::bind_run_context`] — the **one**
-/// implementation, shared with the interpreter's step operands and the runner's
-/// `work_dir`/`env` binding, so the composer and those surfaces cannot drift on what a
-/// deferred reference resolves to. The map is built from the run's `RunContext`, not its
-/// child env, so an `env { AFKD_SCRATCH_DIR "…" }` binding cannot move the boundary.
+/// Late-bind each deferred `@{run:KEY}` path in the composed `fs` against the run's
+/// context map, keeping its mode, through [`afkd_lang::bind_run_context`], the one
+/// implementation every surface shares. The map comes from the `RunContext`, so an `env`
+/// binding cannot move the boundary.
 ///
 /// # Errors
 ///
-/// A [`PolicyError`] (line `0` — the spawn-time context, not a source line) if a
-/// referenced key is absent from `context`: a named-but-unresolvable scratch dir **fails
-/// closed** rather than binding a literal `@{run:…}` path.
+/// A [`PolicyError`] at line `0` when a referenced key is absent: an unresolvable scratch
+/// dir fails closed rather than binding a literal `@{run:…}` path.
 fn resolve_deferred_context_paths(
     fs: &mut BTreeMap<PathBuf, FsMode>,
     context: &BTreeMap<String, String>,
 ) -> Result<(), PolicyError> {
-    // Collect the deferred keys first so we can mutate the map without iterating it.
+    // Collected first, so the map can be mutated.
     let deferred: Vec<PathBuf> = fs
         .keys()
         .filter(|p| afkd_lang::has_context_ref(&p.to_string_lossy()))
@@ -594,25 +399,12 @@ fn resolve_deferred_context_paths(
     Ok(())
 }
 
-/// Force the structural dirs to [`FsMode::ReadWrite`] in the composed grant
-/// (ADR-0011 §4.3), then force the read-only carve-outs to [`FsMode::ReadOnly`]
-/// inside them (ADR-0015 §6).
-///
-/// The spawn's `working_dir` (if any) and each `granted_dir` are **always**
-/// read-write at every level, never narrowable by the meet. This runs **after** the
-/// meet and **overrides** whatever it produced for those paths — even if the meet
-/// made them "none" (absent).
-///
-/// The `read_only_carveouts` are subpaths of a structural read-write dir that must
-/// be **read-only** (e.g. a worktree backing store's escape-vector carve-outs,
-/// ADR-0015 §6: a confined agent must not write the dirs whose contents afkd runs
-/// **unconfined**). They are forced **after** the read-write dirs, so a carve-out
-/// inside a read-write parent ends up read-only. The composed grant is canonically
-/// sorted ancestor-before-descendant (a [`BTreeMap`] of paths), so a backend that
-/// renders binds in that order with later-bind-wins semantics produces the carve-out
-/// as a read-only island inside its read-write parent — the security property
-/// (proven by the live escape test). The carry is **generic**: this layer names no
-/// VCS path; the worktree adapter chose the carve-outs (ADR-0015 §6).
+/// Force the structural dirs read-write in the composed grant, overriding the meet even
+/// where it made them invisible, then force the read-only carve-outs inside them. The
+/// carve-outs come after, and the grant sorts ancestor before descendant, so a backend
+/// binding in order with later-bind-wins renders each one a read-only island in its
+/// read-write parent: a confined agent cannot write what afkd runs unconfined. Which
+/// paths are carved is the worktree adapter's call.
 fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
     if let Some(working_dir) = &dirs.working_dir {
         fs.insert(working_dir.clone(), FsMode::ReadWrite);
@@ -620,10 +412,7 @@ fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
     for granted in &dirs.granted_dirs {
         fs.insert(granted.clone(), FsMode::ReadWrite);
     }
-    // AFTER the read-write structural dirs: carve sub-islands back to read-only.
-    // Order matters — a carve-out inserted after its read-write parent wins for its
-    // exact path, and the canonical sort emits it after the parent so the backend's
-    // later bind renders it read-only over the read-write region (ADR-0015 §6).
+    // After the read-write dirs, so each carve-out wins for its exact path.
     for carveout in &dirs.read_only_carveouts {
         fs.insert(carveout.clone(), FsMode::ReadOnly);
     }

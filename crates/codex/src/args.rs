@@ -1,54 +1,19 @@
-//! Map a validated [`CodexAgentConfig`] + a run's prompt onto the `codex` argument
-//! vector.
-//!
-//! Pure: a total function over already-validated settings, unit-tested with no
-//! process. Validation (a recognized effort, unknown keys) happened in
-//! [`crate::settings::validate`] at construction time, so this just emits flags.
-//!
-//! This is the **one** place the codex CLI's spelling lives, which is deliberate: the
-//! flags below are read from the vendor's 0.147.0 documentation and source rather than
-//! from a live binary, so a correction once the CLI is installed is a one-line diff
-//! here against the exact-vector expectations in this module's tests.
+//! Map a validated [`CodexAgentConfig`] and a run's prompt onto the `codex` argument
+//! vector. The one place the CLI's spelling lives: the flags come from the vendor's
+//! 0.147.0 docs and source, not a live binary, so a correction is a one-line diff here.
 
 use crate::settings::CodexAgentConfig;
 
-/// Build the `codex` argument vector for a run, continuing the thread id `resume` when
-/// it is `Some`.
+/// Build the `codex` argument vector for a run, continuing thread `resume` when `Some`:
+/// `codex exec [resume <id>] --json --sandbox danger-full-access -c approval_policy=never
+/// --skip-git-repo-check [--model <m>] [-c model_reasoning_effort=<e>] -- <prompt>`.
 ///
-/// ```text
-/// codex exec [resume <thread-id>]
-///            --json
-///            --sandbox danger-full-access
-///            -c approval_policy=never
-///            --skip-git-repo-check
-///            [--model <model>]
-///            [-c model_reasoning_effort=<effort>]
-///            -- <prompt>
-/// ```
-///
-/// `exec` is the non-interactive run mode. `--json` makes stdout a JSONL event stream
-/// (without it, progress goes to stderr and only the final message to stdout), and it
-/// is passed on **every** run — that is what guarantees a `thread.started` line, which
-/// [`crate::worker`] both records as the session's thread id and uses to tell a
-/// resume-miss from a genuine empty reply.
-///
-/// The three fixed posture flags hand codex's *own* sandbox and approval gates off to
-/// afkd (ADR-0011/ADR-0013 §6): `exec` defaults to `--sandbox read-only`,
-/// which would silently stop every codex agent from editing anything, and there is no
-/// human to answer an approval prompt in an unattended run. `--skip-git-repo-check`
-/// is required because codex refuses to run outside a git repository and afkd runs
-/// agents wherever the service's `work_dir` points. **The OS sandbox stays the
-/// boundary** — these switches only stop codex from imposing a second, narrower one
-/// inside it.
-///
-/// There is no reachability flag: codex has no `--add-dir` analogue, and under
-/// `danger-full-access` it imposes no path restriction of its own, so agent reach is
-/// the OS sandbox alone (ADR-0011 §4.3). `session` is not a flag either — it resolves
-/// to the `resume` positional through the provider's key → thread-id map.
-///
-/// Codex mints its own ids and has no `--session-id`, so there is no "create under a
-/// chosen id" mode to carry — a cold launch is simply `None`, and the resume-vs-cold
-/// *decision* lives in [`crate::worker`] so `build_args` stays a pure emitter.
+/// `--json` on every run guarantees the `thread.started` line the worker records and
+/// tells a resume miss by. The posture flags hand codex's own sandbox and approvals to
+/// afkd: `exec` defaults to a read-only sandbox that would stop every edit, nobody can
+/// answer an approval prompt, and codex refuses to run outside a git repository. The OS
+/// sandbox stays the boundary, and with no `--add-dir` analogue it is the agent's only
+/// reach limit.
 pub(crate) fn build_args(
     cfg: &CodexAgentConfig,
     prompt: &str,
@@ -56,8 +21,7 @@ pub(crate) fn build_args(
 ) -> Vec<String> {
     let mut args = vec!["exec".to_string()];
 
-    // The resume id is a **positional of the `exec` subcommand**
-    // (`codex exec resume <SESSION_ID> "<prompt>"`), so it precedes every option.
+    // The resume id is a positional of `exec`, so it precedes every option.
     if let Some(thread_id) = resume {
         args.push("resume".to_string());
         args.push(thread_id.to_string());
@@ -70,26 +34,21 @@ pub(crate) fn build_args(
     args.push("approval_policy=never".to_string());
     args.push("--skip-git-repo-check".to_string());
 
-    // The model name passes through verbatim — the CLI accepts an open set, so there
-    // is nothing to validate against (and afkd keeps no codex model catalog).
+    // The CLI accepts an open set of models, so it passes through verbatim.
     if let Some(model) = &cfg.model {
         args.push("--model".to_string());
         args.push(model.clone());
     }
-    // Effort has no flag of its own: it is a config override, whose value parses as
-    // TOML and falls back to a literal string — a bare level word is the latter.
+    // A config override whose value falls back to a literal string, as a bare word does.
     if let Some(effort) = &cfg.effort {
         args.push("-c".to_string());
         args.push(format!("model_reasoning_effort={effort}"));
     }
 
-    // A literal `--` ends option parsing before the prompt positional, so a prompt
-    // beginning with `-` can never be read as a flag (the same terminator the claude
-    // path emits, for the same reason).
+    // A literal `--` ends option parsing, so a prompt beginning with `-` is never a flag.
     args.push("--".to_string());
 
-    // The prompt is the final positional argument, passed verbatim — safe unescaped
-    // because we spawn without a shell.
+    // Verbatim, safe unescaped because no shell is involved.
     args.push(prompt.to_string());
     args
 }

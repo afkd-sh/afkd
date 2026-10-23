@@ -1,77 +1,19 @@
-//! The real [`WebhookSource`] adapter: a shared inbound HTTP doorbell over a hand-rolled
-//! blocking accept loop (ADR-0055, amended 2026-09-08 and 2026-09-30).
+//! The real [`WebhookSource`] adapter: one shared inbound HTTP doorbell over a hand-rolled
+//! blocking accept loop (ADR-0055), the only place afkd binds an inbound socket. It
+//! authenticates each request and rings the matching id's doorbell with the request, its
+//! id redacted and its body capped at [`MAX_BODY`]; the engine owns the run policy.
 //!
-//! This is the **only** place in the system that binds an inbound socket. The engine
-//! defines the [`WebhookSource`] port and owns the run policy (run once per delivery —
-//! [`afkd_engine::webhook`]); this adapter is the **dumb source**: it binds one
-//! port (`127.0.0.1:8787` by default, or whatever `listen` names — bound as-is),
-//! authenticates each request against the registered ids, and rings the
-//! doorbell of the matching id with the request that rang it: its method, its path with
-//! the id redacted, its headers, and a body of at most [`MAX_BODY`] bytes, which a v2
-//! `on_run(run, request)` is passed (lang-v2 §13.6).
+//! The id is the secret of a capability URL, matched in constant time; a non-match is a
+//! uniform `404`, and the body is read before the id is matched, so neither the answer nor
+//! its timing is an id oracle. Each id retains only its latest request and a one-deep
+//! ring, so a burst during an hours-long run costs one request and runs once.
 //!
-//! ## One request per id, however many arrive (the latest wins)
-//!
-//! A run can take hours, and an id may be rung any number of times meanwhile — a busy
-//! repo, a forge's retry storm, a leaked secret. So what an id retains is bounded **at
-//! dispatch**, not where it is consumed: its [`Doorbell`] holds one latest request, which
-//! each authenticated request overwrites, and a one-deep ring. A burst therefore costs one
-//! request (≤ [`MAX_BODY`] of body plus a head of ≤ [`MAX_HEAD`]) and runs once, with the
-//! last request of the burst.
-//!
-//! ## One shared server, many ids (the deviation from `watch`)
-//!
-//! Unlike the filesystem [`SystemFsWatch`](crate::fswatch::SystemFsWatch), where each
-//! trigger owns an independent source, a webhook needs a **single** bound TCP port that
-//! many triggers register their secret id against — a supervisor thread per trigger
-//! cannot each bind the same port. So the [`WebhookRegistry`] owns the one socket and its
-//! accept thread; each trigger gets a channel-backed [`WebhookRegistration`] handle keyed
-//! by its id. New ids can register at any time (cold reload adds them to the shared
-//! routing table the running accept thread reads), and an id already registered is
-//! **joined, not replaced**: a reload rebuilds every trigger before it decides which
-//! builds to keep, so one id is briefly held twice (see [`Route`]).
-//!
-//! ## Authentication = capability URL, the id IS the secret
-//!
-//! A request to `/hook/<id>` is authenticated iff `<id>` **constant-time** matches a
-//! registered id ([`ct_eq`]). afkd generates no id and stores no separate token — the
-//! unguessable path *is* the authorization. A non-match is a uniform `404` (so the
-//! endpoint is not an id-existence oracle) and never reaches the engine. The body is read
-//! **before** the id is matched, for a right and a wrong id alike, so how long the server
-//! waits on a body says nothing about the id either; and the id never leaves this module
-//! — the path the engine sees reads `/hook/***`.
-//!
-//! ## Why the loop is hand-rolled, and what it bounds
-//!
-//! The endpoint used to run on `tiny_http`, which exposed no per-connection read timeout
-//! and cloned each accepted socket through an `unwrap` — so at the process fd ceiling it
-//! **panicked its own accept thread** and the doorbell went permanently deaf while the
-//! services it fed still read `armed`. This loop is the control plane's shape instead
-//! ([`crate::webhook`] ↔ `afkd_app::host`), and it bounds all three:
-//!
-//! - **A half-sent request is evicted.** Every connection is served under one
-//!   [`REQUEST_READ_TIMEOUT`] budget for its *whole* life, re-armed with the remaining
-//!   time before each read — so a peer dribbling one byte at a time is evicted at the
-//!   deadline, not at the deadline times the byte count.
-//! - **An accept error is classified, not fatal.** Only a listener that is gone ends the
-//!   loop ([`accept_is_fatal`]); `EMFILE` at the fd ceiling backs off one `STOP_POLL` and
-//!   keeps accepting, so the endpoint answers again the moment the pressure passes.
-//! - **A death is visible.** The loop records why it stopped, and
-//!   [`WebhookServer::death`] also reports a loop thread that vanished without a word (a
-//!   panic) — so the liveness signal does not depend on a clean exit.
-//!
-//! ## Lazy bind + fault park (ADR-0016 §6/§9 parity with `watch`)
-//!
-//! The socket is bound on the **first** [`WebhookSource::next_delivery`] — the arm point,
-//! reached only under the supervisor's drive loop, never by hermetic `validate`. A bind
-//! failure, and a live endpoint that later dies, both end the delivery with
-//! [`DeliveryOutcome::Failed`], which the engine's `WebhookTrigger` turns into a
-//! `DriveOutcome::Faulted`: the supervisor parks those services `Crashed` with the reason
-//! and a restart retries, exactly as [`LazyFsWatch`](crate::fswatch::LazyFsWatch)'s arm
-//! failure does. A doorbell nobody can ring never reads as `armed`.
-//!
-//! Each `next_delivery` blocks on its channel in short polls so a flipped [`StopToken`]
-//! drains promptly; the same poll is what notices a dead endpoint.
+//! The loop is hand-rolled so it can bound what a library would not: each connection gets
+//! one [`REQUEST_READ_TIMEOUT`] budget for its whole life, so a dribbling peer is evicted;
+//! only a gone listener ends the loop, so `EMFILE` at the fd ceiling just backs off; and
+//! [`WebhookServer::death`] reports a thread that vanished without a word. The socket binds
+//! lazily on the first delivery wait, never under `validate`, and a bind failure or a dead
+//! endpoint faults the service rather than leave it looking armed.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -89,96 +31,61 @@ use afkd_engine::secret::ct_eq;
 use afkd_engine::sync::{lock, read_lock, write_lock, StopToken, STOP_POLL};
 use afkd_engine::webhooksource::{DeliveryOutcome, WebhookRequest, WebhookSource};
 
-/// The largest request body the server will accept (64 KiB). The body is read into the
-/// delivery, bounded by this cap, and never into a decision: a client must not tie up a
-/// handler or the daemon's memory with an unbounded upload — an over-cap `Content-Length`
-/// is rejected `413` before the id is even matched, so the cap is not an id oracle either.
+/// The largest request body accepted, 64 KiB. An over-cap `Content-Length` is refused
+/// `413` before the id is matched, so the cap is no id oracle either.
 const MAX_BODY: usize = 64 * 1024;
 
-/// The largest request head (request line + headers) the server will read (16 KiB).
-/// A head over the cap earns the same uniform `404` as a wrong id — an oversized id must
-/// not be distinguishable from a merely wrong one — rather than a silent close.
+/// The largest request head read, 16 KiB. Over it earns the same uniform `404` as a
+/// wrong id, so an oversized id is indistinguishable from a wrong one.
 const MAX_HEAD: usize = 16 * 1024;
 
-/// How long one connection has, in total, to deliver a complete request head and its
-/// declared body. This is a
-/// **whole-connection deadline**, not a per-read timeout: the socket's read timeout is
-/// re-armed with the *remaining* budget before every read, so a peer dribbling a byte at
-/// a time is evicted at the deadline rather than living forever behind a timeout that
-/// keeps being reset. Mirrors the control plane's `HANDSHAKE_READ_TIMEOUT` — a real
-/// client's request head is sub-millisecond on loopback and well under a second over any
-/// live link, so 2s is generous for a forge and prompt for a slowloris.
+/// How long one connection has, in total, to deliver its head and declared body. A
+/// whole-connection deadline, re-armed with the remaining time before every read, so a
+/// peer dribbling a byte at a time is still evicted at it. A real head is sub-millisecond
+/// on loopback, so 2s is generous for a forge and prompt for a slowloris.
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// One id's route: its [`Doorbell`] — the channel the accept thread rings and the latest
-/// request it carries — plus how many live [`WebhookRegistration`]s hold the id.
-///
-/// The refcount exists because a cold reload rebuilds **every** service's trigger before it
-/// decides which of those builds to keep, so the same id is legitimately held twice for the
-/// length of a reload: once by the running instance and once by a fresh build that is about
-/// to be dropped (an unchanged service) or staged (a changed one). Keying the table on a
-/// single sender made that second `register` evict the first: the running trigger's
-/// receiver disconnected (it drained and stopped) and the throwaway build's `drop` then took
-/// the id out of the table altogether, so every request 404'd until the daemon restarted.
-/// The entry is therefore created once per id and removed only when the last holder drops,
-/// and the doorbell is **shared** rather than re-minted: whichever registration is armed
-/// consumes it, and a delivery is never routed into a channel nobody reads.
+/// One id's route: its shared [`Doorbell`] and how many live registrations hold the id. A
+/// cold reload rebuilds every trigger before deciding which builds to keep, so an id is
+/// briefly held twice; the entry lives until its last holder drops, so a throwaway build
+/// can neither evict the running trigger nor take the id out of the table.
 struct Route {
-    /// Rings [`Doorbell::rx`]: a one-deep channel, so a ring already pending is the whole
-    /// backlog.
+    /// Rings [`Doorbell::rx`], a one-deep channel, so a pending ring is the whole backlog.
     tx: SyncSender<()>,
-    /// Shared with every live registration of this id, so a reload's throwaway build
-    /// cannot orphan the doorbell the running trigger is blocked on.
+    /// Shared with every live registration of this id.
     bell: Arc<Doorbell>,
     holders: usize,
 }
 
-/// What one id retains between its requests and the run they start: the latest request,
-/// and the receiving end of its one-deep ring.
-///
-/// [`dispatch`] **overwrites** `latest` and then rings; a ring that finds the channel full
-/// is already pending, so it is dropped — the pending ring will deliver this request. The
-/// consumer takes `latest` only **after** it received a ring. So a ring never outruns its
-/// request (the request is written first), and a request is never stranded: either its
-/// ring is still pending, or a later wake already took it. A wake that finds `latest`
-/// empty is spurious — its request went out with the wake before — and waits again.
+/// What one id retains between its requests and the run they start: the latest request
+/// and the receiving end of its one-deep ring. [`dispatch`] writes the request before it
+/// rings, and a full channel means a ring is already pending, so a ring never outruns its
+/// request and no request is stranded. A wake that finds `latest` empty is spurious.
 struct Doorbell {
     /// The request of the latest authenticated delivery not yet taken.
     latest: Mutex<Option<WebhookRequest>>,
-    /// The ring, behind a `Mutex` so the handle is `Sync` (the supervisor holds the trigger
-    /// across a scoped thread).
+    /// The ring, behind a `Mutex` so the handle is `Sync`.
     rx: Mutex<Receiver<()>>,
 }
 
-/// The shared id → doorbell routing table, shared between the [`WebhookRegistry`]
-/// (which inserts/removes ids) and the accept thread (which reads it to dispatch).
+/// The shared id → route table: the registry writes it and the accept thread reads it.
 type Routes = Arc<RwLock<HashMap<String, Route>>>;
 
-/// The process-shared webhook doorbell registry: an id→channel routing table plus the
-/// lazily-bound accept loop. Binds **one** server on first arm (ADR-0055).
-///
-/// Held behind an `Arc` so each [`WebhookRegistration`] can retain it (to RAII-unregister
-/// its id on drop) and the app layer can retain it (one per address, shared by every
-/// trigger that names it).
+/// The process-shared webhook registry: the id routing table plus the lazily bound accept
+/// loop, one per address.
 pub struct WebhookRegistry {
-    /// The single address the shared server binds — the default `127.0.0.1:8787` is
-    /// resolved by the app layer, but a `listen` may name any `host:port`; this is the
-    /// parsed result, bound as-is.
+    /// The address the shared server binds, as `listen` names it.
     addr: SocketAddr,
-    /// The id → doorbell-channel map, matched constant-time by the accept thread.
+    /// The id → route table, matched constant-time by the accept thread.
     routes: Routes,
-    /// The bound server, built on first `arm` and rebuilt if the endpoint dies, so an
-    /// operator restart brings the doorbell back. `None` = not yet armed, or the last
-    /// arm failed: a failed bind is deliberately **not** cached, mirroring
-    /// [`LazyFsWatch`](crate::fswatch::LazyFsWatch) — the failure faults the service, and
-    /// the restart that follows must get a fresh attempt rather than a stale verdict.
+    /// The bound server, built on first arm and rebuilt if the endpoint dies. A failed bind
+    /// is not cached, so the restart after the fault gets a fresh attempt.
     server: Mutex<Option<Arc<WebhookServer>>>,
 }
 
 impl WebhookRegistry {
-    /// A registry that will bind `addr` on first arm. The socket is **not** bound now (so
-    /// hermetic `validate` stays socket-free); it is built on the first
-    /// [`WebhookSource::next_delivery`].
+    /// A registry that will bind `addr` on its first arm; nothing binds now, so `validate`
+    /// stays socket-free.
     pub fn new(addr: SocketAddr) -> Arc<Self> {
         Arc::new(Self {
             addr,
@@ -187,14 +94,9 @@ impl WebhookRegistry {
         })
     }
 
-    /// Register `id` and return the [`WebhookSource`] a webhook trigger blocks on. Mints
-    /// `id`'s [`Route`] and its [`Doorbell`] on the first registration (so the accept thread, whether
-    /// already running or bound later, can reach it) or joins the existing one, and hands
-    /// back a handle that releases its hold on `id` on drop.
-    ///
-    /// Registering an id that is **already** registered joins its doorbell instead of
-    /// replacing it: a reload holds the same id twice (see [`Route`]), and evicting the live
-    /// sender there disconnected the running trigger.
+    /// Register `id` and return the [`WebhookSource`] a webhook trigger blocks on, joining an
+    /// existing route rather than replacing it (see [`Route`]). The handle releases its hold
+    /// on drop.
     pub fn register(self: &Arc<Self>, id: &str) -> Box<dyn WebhookSource + Send + Sync> {
         let bell = {
             let mut routes = write_lock(&self.routes);
@@ -219,10 +121,7 @@ impl WebhookRegistry {
         })
     }
 
-    /// Release one hold on `id`, removing it from the routing table (a request for it then
-    /// 404s) only when the **last** holder drops. Called from
-    /// [`WebhookRegistration::drop`] so a reloaded-away trigger stops matching while a
-    /// reload's throwaway rebuild of a still-running one does not.
+    /// Release one hold on `id`, removing it from the table only when the last holder drops.
     fn unregister(&self, id: &str) {
         let mut routes = write_lock(&self.routes);
         if let Some(route) = routes.get_mut(id) {
@@ -233,11 +132,9 @@ impl WebhookRegistry {
         }
     }
 
-    /// Build (once) and return the shared server, or the reason it cannot be built. A
-    /// held server that reports [`WebhookServer::death`] is discarded and rebound — the
-    /// accept loop drops its listener **before** it records the death, so a rebind can
-    /// never race a listening fd that is still open. Takes the build lock only for the
-    /// build/clone: the accept loop runs on its own thread, never under this lock.
+    /// Build once and return the shared server, or why it cannot be built. A dead server is
+    /// discarded and rebound; the loop drops its listener before it records the death, so a
+    /// rebind never races an open listening fd.
     fn arm(&self) -> Result<Arc<WebhookServer>, String> {
         let mut held = lock(&self.server);
         if held.as_ref().is_some_and(|server| server.death().is_some()) {
@@ -252,20 +149,17 @@ impl WebhookRegistry {
     }
 }
 
-/// A registration handle bound to one id on the shared server — the [`WebhookSource`] a
-/// webhook trigger blocks on. Holds its id's [`Doorbell`] and a clone of the shared
-/// registry (to lazily arm the server and to RAII-unregister on drop).
+/// A registration bound to one id on the shared server, the [`WebhookSource`] a trigger
+/// blocks on.
 pub(crate) struct WebhookRegistration {
     id: String,
-    /// This id's doorbell, `Arc`-shared with any sibling registration of the same id (see
-    /// [`Route`]).
+    /// This id's doorbell, shared with any sibling registration.
     bell: Arc<Doorbell>,
     registry: Arc<WebhookRegistry>,
 }
 
 impl WebhookRegistration {
-    /// The `Failed` outcome for an endpoint that has gone, as one standalone operator
-    /// sentence — it reaches the service sink and the `crashed` alarm verbatim.
+    /// The `Failed` outcome for an endpoint that has gone, as one standalone sentence.
     fn lost(&self, cause: &str) -> DeliveryOutcome {
         DeliveryOutcome::Failed(format!(
             "webhook: the endpoint on {} stopped: {cause}",
@@ -276,9 +170,8 @@ impl WebhookRegistration {
 
 impl WebhookSource for WebhookRegistration {
     fn next_delivery(&self, stop: &StopToken) -> DeliveryOutcome {
-        // Bind the shared server on the first call — the arm point, reached only by `run`
-        // (never by hermetic `validate`). A bind that fails faults this service instead of
-        // draining it: a door that never opened must not leave the service reading `armed`.
+        // Bind on the first call; a bind that fails faults this service, since a door that
+        // never opened must not leave it reading `armed`.
         let server = match self.registry.arm() {
             Ok(server) => server,
             Err(e) => {
@@ -292,9 +185,8 @@ impl WebhookSource for WebhookRegistration {
             if stop.is_stopped() {
                 return DeliveryOutcome::Interrupted;
             }
-            // Contended only when two *armed* triggers share one id (a config that declares
-            // the same id twice): a reload's second holder never reads. Poison-tolerant like
-            // `lock`, but back off rather than block, so a wait never parks past `stop`.
+            // Contended only when two armed triggers share one id; back off rather than block,
+            // so a wait never parks past `stop`.
             let rx = match self.bell.rx.try_lock() {
                 Ok(guard) => Some(guard),
                 Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
@@ -307,23 +199,20 @@ impl WebhookSource for WebhookRegistration {
                 stop.wait_timeout(STOP_POLL);
                 continue;
             };
-            // Block until the next authenticated request rings this id's doorbell, waking
-            // every STOP_POLL to re-check stop and the endpoint's liveness.
+            // Wake every STOP_POLL to re-check stop and the endpoint's liveness.
             match rx.recv_timeout(STOP_POLL) {
-                // A burst during an in-flight run left one ring and its last request, so
-                // it is one `Delivered` (the single-slot rule, ADR-0016 §4). An empty slot
-                // is a spurious ring (see [`Doorbell`]): wait for the next.
+                // A burst left one ring and its last request; an empty slot is a spurious ring.
                 Ok(()) => match lock(&self.bell.latest).take() {
                     Some(request) => return DeliveryOutcome::Delivered(request),
                     None => continue,
                 },
-                // The doorbell is quiet: only now ask whether it still exists, so a
-                // delivery that landed just before the endpoint died is still delivered.
+                // Only ask about liveness when quiet, so a delivery that landed just before the
+                // endpoint died is still delivered.
                 Err(RecvTimeoutError::Timeout) => match server.death() {
                     Some(cause) => return self.lost(&cause),
                     None => continue,
                 },
-                // The server dropped its sender (shutdown): drain like a stop.
+                // The server dropped its sender: drain like a stop.
                 Err(RecvTimeoutError::Disconnected) => return DeliveryOutcome::Interrupted,
             }
         }
@@ -336,33 +225,24 @@ impl Drop for WebhookRegistration {
     }
 }
 
-/// A listener the [`accept_loop`] can accept a connection from — the seam that lets a test
-/// drive the loop over an exact sequence of accept errors with no real fd pressure, the
-/// same shape the control plane's `AcceptStream` draws.
+/// A listener the [`accept_loop`] accepts from, so a test can script accept errors.
 trait AcceptConn {
     /// Accept one connection, or the accept error.
     fn accept_conn(&self) -> io::Result<TcpStream>;
 }
 
-/// The production listener. It must already be **non-blocking** ([`WebhookServer::bind`]
-/// sets it): the loop's stop flag is polled between accepts, so a blocking `accept` would
-/// park the thread past a shutdown.
+/// The production listener, already non-blocking, so a blocking `accept` cannot park the
+/// thread past a shutdown.
 impl AcceptConn for TcpListener {
     fn accept_conn(&self) -> io::Result<TcpStream> {
         self.accept().map(|(stream, _)| stream)
     }
 }
 
-/// Whether an `accept` error ends the loop. Fatal is the closed set — the listener is
-/// gone, or was never one; everything else is a stumble the loop must survive, because a
-/// silent, permanent loss of the doorbell is worse than a 50ms retry cadence.
-/// `ENOBUFS` shares `ErrorKind::Uncategorized` with the fatal `EBADF`/`ENOTSOCK`/`EFAULT`,
-/// so `kind()` cannot tell a stumble from a dead listener — which is why this reads the errno.
-///
-/// Deliberately a twin of the control plane's `afkd_app::host::accept_is_fatal` rather
-/// than a shared helper: `afkd-app` depends on `afkd-system`, so the dependency cannot run
-/// the other way, and hoisting it down here would refactor the control plane's own loop.
-/// The two errno sets are asserted separately, in each crate's tests.
+/// Whether an `accept` error ends the loop: only a listener that is gone, since losing the
+/// doorbell for good is worse than a 50ms retry. Reads the errno because `ENOBUFS` shares
+/// its `ErrorKind` with the fatal ones. A twin of the control plane's, since `afkd-app`
+/// depends on this crate and not the reverse.
 fn accept_is_fatal(err: &io::Error) -> bool {
     matches!(
         err.raw_os_error(),
@@ -370,18 +250,13 @@ fn accept_is_fatal(err: &io::Error) -> bool {
     )
 }
 
-/// The bound listener + its accept thread. Owned by the [`WebhookRegistry`]; dropping it
-/// stops the accept loop and joins the thread.
+/// The bound listener and its accept thread; dropping it stops and joins the loop.
 struct WebhookServer {
     /// Flipped to stop the accept loop; the loop polls it every `STOP_POLL`.
     stop: Arc<AtomicBool>,
-    /// Why the accept loop stopped, written by the loop itself just before it exits (and
-    /// after it has dropped the listener). Empty while it is serving.
+    /// Why the accept loop stopped, written just before it exits, after the listener is gone.
     death: Arc<Mutex<Option<String>>>,
-    /// How many connection handlers are live — incremented on the accept thread the moment
-    /// a connection exists, decremented only once its socket has been dropped, so it is a
-    /// true thread *and* fd gauge. Only the eviction tests read it back; production hands
-    /// the loop its own clone and never asks.
+    /// How many connection handlers are live, an fd gauge as well as a thread gauge.
     #[cfg(test)]
     live: Arc<AtomicUsize>,
     /// The accept thread handle, joined on [`Self::shutdown`]/drop.
@@ -389,23 +264,17 @@ struct WebhookServer {
 }
 
 impl WebhookServer {
-    /// Bind `addr` and spawn the accept thread routing authenticated requests into
-    /// `routes`. A bind failure (port in use, permission) — or a thread the OS refuses to
-    /// spawn — is returned as a string so the registry can fault the services that depend
-    /// on it (never crash the supervisor).
+    /// Bind `addr` and spawn the accept thread; a bind or spawn failure is returned as a
+    /// string so the registry can fault the services, never crash the supervisor.
     fn bind(addr: SocketAddr, routes: Routes) -> Result<Self, String> {
         let listener = TcpListener::bind(addr).map_err(|e| e.to_string())?;
-        // Non-blocking, so the loop's stop flag is honoured between accepts.
+        // Non-blocking, so the stop flag is honoured between accepts.
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         Self::from_listener(listener, routes, REQUEST_READ_TIMEOUT)
     }
 
-    /// Spawn the accept thread over an already-bound listener, routing authenticated
-    /// requests into `routes` and serving each connection under a `budget`. Split out of
-    /// [`bind`](Self::bind) so a test can hand the *same* accept path a listener it
-    /// already holds open (avoiding the bind-and-drop port race) or a scripted one that
-    /// answers with the accept errors an fd ceiling produces, with no change to the
-    /// production bind.
+    /// Spawn the accept thread over an already-bound listener, each connection served under
+    /// `budget`, so a test can hand in a listener it holds or a scripted one.
     fn from_listener<L>(listener: L, routes: Routes, budget: Duration) -> Result<Self, String>
     where
         L: AcceptConn + Send + 'static,
@@ -437,20 +306,15 @@ impl WebhookServer {
         })
     }
 
-    /// `None` while the endpoint is serving; `Some(cause)` once it is gone.
-    ///
-    /// The recorded cause is the ordinary answer, but the second branch is the one that
-    /// matters: an accept thread that **vanished without speaking** — the panic the old
-    /// `tiny_http` accept loop took at the fd ceiling — is reported too, so the liveness
-    /// signal never depends on the loop exiting cleanly. A deliberate stop is not a death:
-    /// both the flag and a handle already taken by [`shutdown`](Self::shutdown) say so.
+    /// `None` while serving, `Some(cause)` once gone, including an accept thread that vanished
+    /// without recording a cause, so liveness never depends on a clean exit. A deliberate stop
+    /// is not a death.
     fn death(&self) -> Option<String> {
         if self.stop.load(Ordering::SeqCst) {
             return None;
         }
         let handle = lock(&self.handle);
-        // Taken by `shutdown`: a stop already joined this loop, so there is nothing to
-        // report and nothing left to ask.
+        // Taken by `shutdown`: a stop already joined the loop.
         let handle = handle.as_ref()?;
         if let Some(cause) = lock(&self.death).clone() {
             return Some(cause);
@@ -475,17 +339,10 @@ impl Drop for WebhookServer {
     }
 }
 
-/// The accept loop: on a non-blocking listener, hand each accepted connection to a
-/// detached handler, waking every `STOP_POLL` to honour the stop flag. Runs on its own
-/// thread and contains no `unwrap`, `expect` or indexing — nothing here may panic the
-/// thread the doorbell depends on.
-///
-/// Only a listener that is gone ends the loop ([`accept_is_fatal`]): every other accept
-/// error — `EMFILE` at the process fd ceiling above all — backs off one `STOP_POLL` and
-/// keeps accepting, because the pending connection waits in the listen backlog and the
-/// endpoint answers again the moment the pressure passes. The exit drops the listener
-/// **first** and only then records the cause, so an observer that rebinds on a death can
-/// never race a listening fd that is still open.
+/// The accept loop: hand each connection to a detached handler, waking every `STOP_POLL`
+/// for the stop flag. Nothing here may panic. Only a gone listener ends it; any other
+/// error backs off and keeps accepting, the pending connection waiting in the backlog.
+/// The exit drops the listener before recording the cause.
 fn accept_loop<L: AcceptConn>(
     listener: L,
     routes: &Routes,
@@ -496,16 +353,13 @@ fn accept_loop<L: AcceptConn>(
 ) {
     let cause = loop {
         if stop.load(Ordering::SeqCst) {
-            // A deliberate stop is not a death: leave the slot empty.
             return;
         }
         match listener.accept_conn() {
             Ok(stream) => {
                 let routes = Arc::clone(routes);
-                // Counted here, on the accept thread, so a connection is on the gauge from
-                // the moment its fd exists rather than from whenever its handler is
-                // scheduled. If the spawn fails, the closure — and with it the guard and
-                // the stream — is dropped, which closes the fd and drops the count again.
+                // Counted on the accept thread, from the moment the fd exists; a failed spawn
+                // drops the closure, closing the fd and the count together.
                 let gauge = ConnGauge::hold(Arc::clone(live));
                 let _ = std::thread::Builder::new()
                     .name("afkd-webhook-conn".into())
@@ -514,12 +368,9 @@ fn accept_loop<L: AcceptConn>(
                         serve_connection(stream, &routes, budget);
                     });
             }
-            // No connection this window: loop and re-check the stop flag.
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(STOP_POLL),
-            // The listener itself is gone: the one thing that ends the loop.
             Err(e) if accept_is_fatal(&e) => break e.to_string(),
-            // Everything else — including an error carrying no errno at all — is transient:
-            // back off one `STOP_POLL` and keep accepting.
+            // Everything else is transient.
             Err(_) => std::thread::sleep(STOP_POLL),
         }
     };
@@ -527,9 +378,8 @@ fn accept_loop<L: AcceptConn>(
     *lock(death) = Some(cause);
 }
 
-/// Holds one connection's slot on the live gauge for as long as it exists. The handler
-/// declares it **before** the stream is consumed, so the socket's fd is closed before the
-/// count falls — which is what makes the gauge an fd assertion and not merely a thread one.
+/// Holds one connection's slot on the live gauge. Declared before the stream is
+/// consumed, so the fd closes before the count falls.
 struct ConnGauge(Arc<AtomicUsize>);
 
 impl ConnGauge {
@@ -545,8 +395,8 @@ impl Drop for ConnGauge {
     }
 }
 
-/// The remaining-time clock one connection is served under: a single deadline for its
-/// **whole** life, re-armed on the socket before every read and before the response.
+/// The single deadline one connection is served under, re-armed before every read and
+/// before the response.
 struct Deadline {
     at: Instant,
 }
@@ -571,33 +421,28 @@ impl Deadline {
             .is_some_and(|left| stream.set_read_timeout(Some(left)).is_ok())
     }
 
-    /// The same for the write half, so a peer that never drains its receive window cannot
-    /// park a handler on a 70-byte response.
+    /// The same for the write half, so a peer that never drains cannot park a handler.
     fn arm_write(&self, stream: &TcpStream) -> bool {
         self.remaining()
             .is_some_and(|left| stream.set_write_timeout(Some(left)).is_ok())
     }
 }
 
-/// Serve one connection: read its head and body under `budget`, answer, and close. Exactly
-/// one request per connection (the response says `Connection: close`), which is what makes
-/// the budget a bound on the connection's whole life.
+/// Serve one connection: read its head and body under `budget`, answer, and close. One
+/// request per connection, which makes the budget bound its whole life.
 fn serve_connection(stream: TcpStream, routes: &Routes, budget: Duration) {
-    // A read timeout is meaningless on a non-blocking socket. Linux does not inherit
-    // `O_NONBLOCK` across `accept`, but say so rather than depend on it.
+    // Linux does not inherit `O_NONBLOCK` across `accept`, but do not depend on it.
     if stream.set_nonblocking(false).is_err() {
         return;
     }
     let deadline = Deadline::new(budget);
     let mut reader = BufReader::new(stream);
-    // A head that never completes gets no response at all and the socket is closed. That
-    // silence IS the eviction: a half-sent request costs a peer a bounded thread and two
-    // fds, not an unbounded one.
+    // A head that never completes gets no response: that silence is the eviction.
     let Some(head) = read_head(&mut reader, &deadline) else {
         return;
     };
     let status = match head {
-        // A body that never completes is the same eviction as a head that never does.
+        // A body that never completes is the same eviction.
         Head::Complete(lines) => match classify(&lines, &mut reader, &deadline, routes) {
             Some(status) => status,
             None => return,
@@ -615,8 +460,7 @@ fn serve_connection(stream: TcpStream, routes: &Routes, budget: Duration) {
 enum Head {
     /// The request line and its headers, `\r\n` stripped, blank terminator dropped.
     Complete(Vec<String>),
-    /// Over [`MAX_HEAD`], or with no request line at all: answer the uniform `404` rather
-    /// than closing silently, so an oversized id is indistinguishable from a wrong one.
+    /// Over [`MAX_HEAD`] or with no request line: the uniform `404`, not a silent close.
     Rejected,
 }
 
@@ -624,7 +468,7 @@ enum Head {
 enum LineRead {
     /// A complete `\n`-terminated line was appended.
     Line,
-    /// The peer stopped speaking — EOF, a reset, or the budget ran out. No response.
+    /// The peer stopped speaking: EOF, a reset, or the budget ran out.
     Gone,
     /// The head crossed [`MAX_HEAD`] without ending.
     TooLong,
@@ -646,8 +490,7 @@ fn read_head(reader: &mut BufReader<TcpStream>, deadline: &Deadline) -> Option<H
             .trim_end_matches(['\r', '\n'])
             .to_string();
         if line.is_empty() {
-            // The blank line ends the head. A head that is *only* that blank line has no
-            // request line to dispatch on.
+            // A head that is only the blank line has no request line.
             return Some(if lines.is_empty() {
                 Head::Rejected
             } else {
@@ -658,11 +501,9 @@ fn read_head(reader: &mut BufReader<TcpStream>, deadline: &Deadline) -> Option<H
     }
 }
 
-/// Append one `\n`-terminated line to `raw`, re-arming the socket's read timeout with the
-/// **remaining** budget before every fill. Reading through `fill_buf` rather than
-/// `read_until` is what makes the deadline hold for a dribbling peer: `read_until` would
-/// re-serve the same timeout to each of its internal reads, so a byte every
-/// `timeout - ε` would never expire it.
+/// Append one `\n`-terminated line to `raw`, re-arming the read timeout with the
+/// remaining budget before every fill. `read_until` would re-serve the same timeout to
+/// each internal read, so a byte every `timeout - ε` would never expire it.
 fn read_head_line(
     reader: &mut BufReader<TcpStream>,
     deadline: &Deadline,
@@ -688,10 +529,9 @@ fn read_head_line(
     }
 }
 
-/// Fill `reader`'s buffer, re-arming the socket's read timeout with the connection's
-/// **remaining** budget first and retrying an interrupted read. `false` when the budget
-/// is spent, the read failed (a timeout, a reset, or a dead peer: all the same eviction),
-/// or the peer reached EOF; otherwise [`BufReader::buffer`] holds at least one byte.
+/// Fill `reader`'s buffer, re-arming the read timeout with the remaining budget and
+/// retrying an interrupted read. `false` on a spent budget, a failed read or EOF, which
+/// are all the same eviction.
 fn fill(reader: &mut BufReader<TcpStream>, deadline: &Deadline) -> bool {
     loop {
         if !deadline.arm_read(reader.get_ref()) {
@@ -709,14 +549,14 @@ fn fill(reader: &mut BufReader<TcpStream>, deadline: &Deadline) -> bool {
 enum Length {
     /// Within [`MAX_BODY`]: this many bytes, 0 when absent.
     Bounded(usize),
-    /// Over [`MAX_BODY`] — a `413`, decided before the id is looked at.
+    /// Over [`MAX_BODY`]: a `413`, decided before the id is looked at.
     Over,
     /// Present but not a number: a body that cannot be measured cannot be bounded.
     Unparseable,
 }
 
-/// The declared body length's verdict. Header names are matched case-insensitively, and
-/// the **first** `Content-Length` decides.
+/// The declared body length's verdict; names match case-insensitively and the first
+/// `Content-Length` decides.
 fn content_length(headers: &[String]) -> Length {
     for header in headers {
         let Some((name, value)) = header.split_once(':') else {
@@ -735,16 +575,10 @@ fn content_length(headers: &[String]) -> Length {
 }
 
 /// Authenticate one request and decide its status, reading its body from `reader`. A
-/// `POST`/`GET` to `/hook/<id>` whose `<id>` constant-time matches a registered id rings
-/// that doorbell with the request and answers `200`; every other request — wrong method,
-/// malformed path, or an unknown id — gets a uniform `404` (so the endpoint is not an
-/// id-existence oracle); an oversize declared body is rejected `413` **before** the id is
-/// matched (see [`MAX_BODY`]), so the cap is not an oracle either.
-///
-/// The declared body is read after the `/hook/` prefix is stripped and **before** the id is
-/// matched, for every request that got that far, so whether the server waits on a body
-/// does not depend on the id. `None` when the peer stopped before its body was complete:
-/// no response, as for a half-sent head.
+/// `POST`/`GET` to `/hook/<id>` whose id matches rings that doorbell and answers `200`;
+/// anything else is a uniform `404`, and an oversize body a `413` before the id is matched.
+/// The body is read before the id is matched, so waiting on it says nothing about the id.
+/// `None` when the peer stopped before its body was complete.
 fn classify(
     head: &[String],
     reader: &mut BufReader<TcpStream>,
@@ -766,8 +600,7 @@ fn classify(
     if !matches!(method, "GET" | "POST") {
         return Some(404);
     }
-    // Strip any query string, then take the id after the `/hook/` prefix. Nothing is
-    // percent-decoded: the id is matched exactly as it was sent.
+    // Nothing is percent-decoded: the id is matched exactly as sent.
     let (path, query) = match target.split_once('?') {
         Some((path, query)) => (path, Some(query)),
         None => (target, None),
@@ -789,9 +622,8 @@ fn classify(
     })
 }
 
-/// Read exactly `length` body bytes, re-arming the read timeout with the connection's
-/// **remaining** budget before every fill, as the head is read. `None` when the peer stopped
-/// short: EOF, a reset, or the budget ran out.
+/// Read exactly `length` body bytes under the remaining budget, as the head is read;
+/// `None` when the peer stopped short.
 fn read_body(
     reader: &mut BufReader<TcpStream>,
     deadline: &Deadline,
@@ -810,9 +642,8 @@ fn read_body(
     Some(body)
 }
 
-/// The request's headers as a request value carries them: by lower-cased name, each value
-/// trimmed, a repeated header's values joined with `", "` in the order sent. A line with no
-/// `:` is not a header and is skipped.
+/// The request's headers by lower-cased name, each value trimmed, repeats joined with
+/// `", "` in order; a line with no `:` is skipped.
 fn header_map(headers: &[String]) -> BTreeMap<String, String> {
     let mut map: BTreeMap<String, String> = BTreeMap::new();
     for header in headers {
@@ -830,8 +661,7 @@ fn header_map(headers: &[String]) -> BTreeMap<String, String> {
     map
 }
 
-/// Write the whole response: a status line, an empty entity, and `Connection: close` —
-/// the doorbell answers one request per connection and never keeps it alive.
+/// Write the whole response with `Connection: close`: one request per connection.
 fn write_status(stream: &mut TcpStream, status: u16) -> io::Result<()> {
     let reason = match status {
         200 => "OK",
@@ -845,16 +675,10 @@ fn write_status(stream: &mut TcpStream, status: u16) -> io::Result<()> {
     stream.flush()
 }
 
-/// Close the connection the way nginx and Apache do: shut the write half, then read and
-/// **discard** whatever is still arriving until EOF, [`MAX_BODY`] bytes, or the deadline.
-///
-/// Closing a socket that still has unread data in its receive queue makes Linux send an
-/// RST, which destroys the response we just wrote — for exactly the clients that matter, a
-/// forge posting a JSON body. What is left to discard is what arrives **past** the declared
-/// body — a peer that sent more than its `Content-Length`, a chunked body nobody decodes,
-/// or the body of a request refused before it was read. The discard runs strictly
-/// **after** the response is written and the write half is closed, so none of it can reach
-/// a decision, be matched, logged, or influence the status.
+/// Close the connection as nginx and Apache do: shut the write half, then discard what
+/// still arrives until EOF, [`MAX_BODY`] or the deadline. Closing with unread data makes
+/// Linux send an RST that destroys the response just written, for exactly the forge
+/// posting a body. The discard comes after the response, so none of it reaches a decision.
 fn lingering_close(stream: TcpStream, deadline: &Deadline) {
     let _ = stream.shutdown(Shutdown::Write);
     let mut scratch = [0u8; 4096];
@@ -870,20 +694,15 @@ fn lingering_close(stream: TcpStream, deadline: &Deadline) {
     }
 }
 
-/// Ring the doorbell of the registered id that constant-time matches `candidate` with
-/// `request`, returning whether one did. The match is [`ct_eq`], not a `HashMap` lookup,
-/// so a near-miss cannot be recovered byte-by-byte through a timing oracle.
-///
-/// The request **replaces** any the id still holds, and a ring already pending is the
-/// ring for it (see [`Doorbell`]): however many arrive while a run is in flight, the id
-/// retains one request and one ring.
+/// Ring the doorbell of the registered id that matches `candidate`, by [`ct_eq`] rather
+/// than a map lookup so a near-miss leaks nothing through timing. The request replaces any
+/// the id still holds; a pending ring is the ring for it.
 fn dispatch(routes: &Routes, candidate: &str, request: WebhookRequest) -> bool {
     let map = read_lock(routes);
     for (id, route) in map.iter() {
         if ct_eq(id.as_bytes(), candidate.as_bytes()) {
             *lock(&route.bell.latest) = Some(request);
-            // A receiver gone (the trigger dropped) is harmless — the id would have been
-            // unregistered; treat it as "not delivered".
+            // A gone receiver is harmless: the id would have been unregistered.
             return match route.tx.try_send(()) {
                 Ok(()) | Err(TrySendError::Full(())) => true,
                 Err(TrySendError::Disconnected(())) => false,

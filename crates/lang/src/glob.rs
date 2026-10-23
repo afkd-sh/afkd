@@ -1,19 +1,6 @@
-//! A small, dependency-free glob matcher: the **one** pattern dialect the DSL has.
-//!
-//! The `fswatch` trigger's `match`/`ignore` path filter (ADR-0016 §3) matches a
-//! `/`-separated relative path with it. The grammar is the familiar shell-glob subset:
-//!
-//! - `?` — any single character except the path separator `/`.
-//! - `*` — any run of characters except `/` (a single path segment).
-//! - `**` — any run of characters *including* `/` (spans path segments); a `**/`
-//!   prefix or `/**/` also matches **zero** segments, so `**/*.md` matches both
-//!   `a.md` and `x/y/a.md`.
-//!
-//! Watch globs use that depth axis (`*.md` = top level, `**/*.md` = any depth), which
-//! is the one reason `watch` has no `recursive` key (§3).
-//!
-//! It is pure and OS-free — it never touches the filesystem, only strings — so its
-//! caller stays unit-testable with no real tree.
+//! A small, dependency-free glob matcher, the one pattern dialect the DSL has, for the
+//! `fswatch` path filter: `?` and `*` stay within a segment, `**` spans segments and a
+//! `**/` also matches none, so `*.md` is the top level and `**/*.md` any depth.
 
 /// Whether `path` (a `/`-separated relative path) matches the shell-style `pattern`.
 ///

@@ -1,22 +1,8 @@
-//! A generic, vendor-blind settings tree (ADR-0006 §4, revised by ADR-0007 §3).
-//!
-//! The core stores a [`SettingsTree`] per agent and per trigger and **never
-//! interprets it**. An entry follows the uniform grammar `entry := KEY value?
-//! block?`: it carries an optional inline [`SettingsValue`] (a [scalar] or a
-//! space-separated [list]) **and** an optional nested block, as two separate
-//! parts (ADR-0007 §2.3) — so a flag is "no value and no block", and
-//! `move_to "Done" { at top }` is a scalar value beside a block, with no magic
-//! `to` key folded in. Each provider (a separate crate) reads whichever parts it
-//! wants through the typed accessors below, validating and defaulting at
-//! construction time and pointing diagnostics at the right source line via
-//! [`SettingsError`].
-//!
-//! [scalar]: SettingsValue::Scalar
-//! [list]: SettingsValue::List
-//!
-//! This module is pure: it parses no tokens and performs no I/O. The tree is
-//! built by the lowering ([`crate::lower()`]) alongside the typed model; the
-//! accessors here are the read side the providers use.
+//! A generic, vendor-blind settings tree the core stores per agent and trigger and never
+//! interprets. An entry is `KEY value? block?`, its inline value and nested block
+//! independent, so `move_to "Done" { at top }` keeps both. Each provider reads the parts
+//! it wants through the typed accessors here, pointing a [`SettingsError`] at the
+//! source line.
 
 use std::time::Duration;
 
@@ -25,37 +11,30 @@ use afkd_lang_derive::StripSpans;
 use crate::duration::{parse_duration, parse_duration_spec, DurationSpec};
 use crate::suggest;
 
-/// An ordered settings block: entries in source order (order can be meaningful,
-/// e.g. a lifecycle sequence), each tagged with its source line for diagnostics.
+/// An ordered settings block: entries in source order, which can be meaningful, each
+/// with its source line.
 #[derive(Debug, Clone, Default, PartialEq, Eq, StripSpans)]
 pub struct SettingsTree {
     /// The block's entries, in the order they appeared in the source.
     entries: Vec<SettingsEntry>,
 }
 
-/// One `KEY value? block?` statement inside a [`SettingsTree`] (ADR-0007 §3).
-///
-/// The inline value and the nested block are independent parts: either, both, or
-/// neither may be present. `value: None, block: None` is a bare flag; a value
-/// beside a block (`move_to "Done" { at top }`) keeps both, with no fold.
+/// One `KEY value? block?` statement; `value: None, block: None` is a bare flag.
 #[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub struct SettingsEntry {
-    /// The setting key (the leading word of the statement).
+    /// The setting key.
     #[strip_spans(keep)]
     pub key: String,
-    /// Source line the key appears on (for diagnostics).
+    /// Source line the key appears on.
     #[strip_spans(span)]
     pub line: usize,
-    /// The inline value, if any (`None` ⇒ no inline value).
+    /// The inline value, if any.
     pub value: Option<SettingsValue>,
-    /// The nested block, if any (`None` ⇒ no nested block).
+    /// The nested block, if any.
     pub block: Option<SettingsTree>,
 }
 
-/// The inline value carried by a [`SettingsEntry`]: one atom is a scalar, many
-/// space-separated atoms are a list (ADR-0007 §2.1/§3). The flag ("no value") and
-/// the block are no longer value variants — they live on [`SettingsEntry`] as
-/// `value: None` and the `block` field.
+/// The inline value of a [`SettingsEntry`]: one atom is a scalar, many are a list.
 #[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
 pub enum SettingsValue {
     /// A key with one inline atom: `board "https://…"`, `model opus`.
@@ -65,25 +44,20 @@ pub enum SettingsValue {
     List(#[strip_spans(keep)] Vec<String>),
 }
 
-/// A provider-validation fault against a [`SettingsTree`]: a bad or missing
-/// setting, naming the key, its source line, and a plain-language problem.
-///
-/// Providers surface these at construction time; the wiring layer maps them into
-/// a user-facing configuration error (ADR-0006 §6, a later slice).
+/// A provider-validation fault against a [`SettingsTree`]: the key, its source line and
+/// a plain-language problem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsError {
     /// The setting key the fault is about.
     pub key: String,
-    /// Source line of the offending setting (`0` when the setting is absent).
+    /// Source line of the offending setting, `0` when it is absent.
     pub line: usize,
     /// Plain-language description of what is wrong.
     pub problem: String,
 }
 
 impl SettingsTree {
-    /// Build a tree from its entries, in source order. Used by the grammar while
-    /// it parses each agent/trigger block, and by providers (and their tests)
-    /// that assemble a tree directly.
+    /// Build a tree from its entries, in source order.
     pub fn from_entries(entries: Vec<SettingsEntry>) -> Self {
         SettingsTree { entries }
     }
@@ -93,9 +67,7 @@ impl SettingsTree {
         &self.entries
     }
 
-    /// The block's entries, mutably — used by the span-stripping pass
-    /// ([`crate::semantic`]) and duration canonicalization ([`crate::canon`]).
-    /// Crate-internal: the public read surface stays [`Self::entries`].
+    /// The block's entries, mutably, for the span-stripping and canonicalization passes.
     pub(crate) fn entries_mut(&mut self) -> &mut [SettingsEntry] {
         &mut self.entries
     }
@@ -124,8 +96,7 @@ impl SettingsTree {
         })
     }
 
-    /// The scalar value of a required setting, or an error if it is absent or not
-    /// a single value.
+    /// The scalar value of a required setting, or an error if absent or not a single value.
     pub fn scalar(&self, key: &str) -> Result<&str, SettingsError> {
         let entry = self.require(key)?;
         match &entry.value {
@@ -138,8 +109,7 @@ impl SettingsTree {
         }
     }
 
-    /// The scalar value of an optional setting, or `None` when it is absent or is
-    /// not a single value.
+    /// The scalar value of an optional setting, or `None` when absent or not a single value.
     pub fn opt_scalar(&self, key: &str) -> Option<&str> {
         match self.find(key) {
             Some(SettingsEntry {
@@ -150,9 +120,8 @@ impl SettingsTree {
         }
     }
 
-    /// The scalar value of an optional setting that, when present, must be one of
-    /// `allowed`: a value outside it is a [`SettingsError`] reading `` `{value}` {problem} ``
-    /// at the setting's line.
+    /// The scalar value of an optional setting that must be one of `allowed`; anything else
+    /// is a [`SettingsError`] reading `` `{value}` {problem} ``.
     pub fn opt_member(
         &self,
         key: &str,
@@ -206,14 +175,9 @@ impl SettingsTree {
         }
     }
 
-    /// A required setting parsed as a [`DurationSpec`]: a plain `30s`/`5m`/`1h`, or
-    /// a `2m..3m` range sampled per read (jittered intervals). A range is accepted
-    /// only on the keys read through this method (`every`, `poll_interval`) — a
-    /// plain-[`Self::duration`] key still rejects a range as "not a duration".
-    ///
-    /// A range whose bounds fail [`DurationSpec::bounds_ok`] (`lo == hi` or
-    /// `lo > hi`) is a [`SettingsError`] naming the key and line, so `validate`
-    /// surfaces it without ever sampling.
+    /// A required setting parsed as a [`DurationSpec`]: a plain duration, or a `2m..3m`
+    /// range sampled per read. Only keys read through here accept a range, and a range with
+    /// `lo >= hi` faults so `validate` reports it without sampling.
     pub fn duration_spec(&self, key: &str) -> Result<DurationSpec, SettingsError> {
         let entry = self.require(key)?;
         match &entry.value {
@@ -244,9 +208,8 @@ impl SettingsTree {
         }
     }
 
-    /// An optional [`DurationSpec`] setting: `default` when the key is absent, else
-    /// parsed by [`Self::duration_spec`] (erroring when present but unparseable or
-    /// out-of-bounds).
+    /// An optional [`DurationSpec`] setting: `default` when absent, else
+    /// [`Self::duration_spec`].
     pub fn opt_duration_spec(
         &self,
         key: &str,
@@ -259,48 +222,30 @@ impl SettingsTree {
         }
     }
 
-    /// The list value of a setting: **every** occurrence of `key`, concatenated in
-    /// source order. A list key may therefore be written on several lines —
-    /// `read_write "/a"` then `read_write "/b"` reads exactly as
-    /// `read_write "/a" "/b"` — for every block that carries one.
+    /// Every occurrence of `key`, concatenated in source order, so a list may span several
+    /// lines; a scalar contributes itself and a value-less entry nothing.
     ///
-    /// A genuine [`SettingsValue::List`] contributes its items; a lone
-    /// [`SettingsValue::Scalar`] contributes itself; anything else (a value-less
-    /// flag/block-only entry) contributes nothing, and an absent key yields an
-    /// empty list.
-    ///
-    /// The scalar accessors stay **first-wins** ([`Self::find`]), which is sound
-    /// rather than lossy: a block that reached them declared its cardinality at
-    /// [`Self::reject_unknown`], so a key repeated there is one the block reads as a
-    /// sequence — anything else already faulted at load.
+    /// The scalar accessors stay first-wins, which is sound: [`Self::reject_unknown`] already
+    /// faulted any repeat of a key the block does not read as a sequence.
     pub fn list(&self, key: &str) -> Vec<String> {
         let mut out = Vec::new();
         for entry in self.entries.iter().filter(|e| e.key == key) {
             match &entry.value {
                 Some(SettingsValue::List(items)) => out.extend(items.iter().cloned()),
                 Some(SettingsValue::Scalar(s)) => out.push(s.clone()),
-                // A value-less flag / block-only entry contributes nothing.
                 None => {}
             }
         }
         out
     }
 
-    /// The nested block of a setting, if the key carries one. Returned regardless
-    /// of any value beside it (ADR-0007 §3), so `move_to "Done" { at top }` yields
-    /// both a [`Self::scalar`] and this block.
+    /// The nested block of a setting, regardless of any value beside it.
     pub fn block(&self, key: &str) -> Option<&SettingsTree> {
         self.find(key).and_then(|e| e.block.as_ref())
     }
 
-    /// A command-step boolean prop (ADR-0033 §3): absent ⇒ `false`; a present
-    /// scalar parsed by the shared [`parse_bool`]; a bad value or a non-scalar
-    /// shape ⇒ a "not a boolean" [`SettingsError`].
-    ///
-    /// This is the engine read side of a `force`/`recurse`/`create_parents` prop.
-    /// The grammar already validated every stored value with [`parse_bool`], so a
-    /// tree the grammar produced never trips the error arms here — they guard a
-    /// directly-assembled tree (and document the contract).
+    /// A boolean prop: absent is `false`, a scalar is parsed by [`parse_bool`], anything else
+    /// is a "not a boolean" [`SettingsError`].
     pub fn bool(&self, key: &str) -> Result<bool, SettingsError> {
         match self.find(key) {
             None => Ok(false),
@@ -322,15 +267,12 @@ impl SettingsTree {
         }
     }
 
-    /// Whether the tree carries an entry named `key`, of any shape. It backs the
-    /// `opt_*` readers below — "is the key present at all?" — and the providers'
-    /// presence checks (e.g. a value-less `author_me` flag).
+    /// Whether the tree carries an entry named `key`, of any shape.
     pub fn has(&self, key: &str) -> bool {
         self.find(key).is_some()
     }
 
-    /// An optional `u32` setting: `default` when the key is absent, else parsed by
-    /// [`Self::u32`] (erroring when present but not a non-negative integer).
+    /// An optional `u32` setting: `default` when absent, else [`Self::u32`].
     pub fn opt_u32(&self, key: &str, default: u32) -> Result<u32, SettingsError> {
         if self.has(key) {
             self.u32(key)
@@ -339,30 +281,16 @@ impl SettingsTree {
         }
     }
 
-    /// The source line `key`'s entry appears on, or `0` when the key is absent —
-    /// the line a provider attaches to a diagnostic about that setting.
+    /// The source line `key`'s entry appears on, or `0` when absent.
     pub fn line_of(&self, key: &str) -> usize {
         self.find(key).map_or(0, |e| e.line)
     }
 
-    /// Reject any key not in `allowed`, with a "did you mean …?" hint — the
-    /// ADR-0004 §3 strictness, relocated from the grammar to provider validation.
-    /// Reuses the crate's `suggest::nearest` helper so providers inherit the same
-    /// typo diagnostics the grammar gives core keys.
-    ///
-    /// Then reject any key written **more than once** that is not in `repeatable`:
-    /// a block declares its cardinality beside its vocabulary, because the scalar
-    /// accessors are first-wins ([`Self::find`]) and would otherwise drop the
-    /// repeat in silence. `repeatable` is the keys this block reads as a
-    /// **sequence** — through [`list`](Self::list), or every key of a forge lifecycle body, where each entry is one action.
-    ///
-    /// It is deliberately *not* "every key that goes through `list`": `hourly`'s
-    /// `between` is read as a list but is a two-bound *window*, so a second
-    /// `between` line can never compose a legal one and wants this fault by name
-    /// rather than a downstream complaint about four times.
-    ///
-    /// Both passes report the first fault in source order, the unknown-key pass
-    /// first — so a repeated *unknown* key reads as "unknown setting".
+    /// Reject any key not in `allowed`, with a "did you mean …?" hint, then any key written
+    /// more than once that is not in `repeatable`, since the scalar accessors are first-wins
+    /// and would drop the repeat silently. `repeatable` is what the block reads as a
+    /// sequence, which is not every listed key: `hourly`'s `between` is a two-bound window. The
+    /// first fault in source order is reported, unknown keys first.
     pub fn reject_unknown(
         &self,
         allowed: &[&str],
@@ -384,8 +312,7 @@ impl SettingsTree {
                 });
             }
         }
-        // A block holds a handful of entries, so a linear scan of what we have seen
-        // matches the `allowed.contains` style above and allocates no map.
+        // A block holds a handful of entries, so a linear scan allocates no map.
         let mut seen: Vec<(&str, usize)> = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
             let key = entry.key.as_str();
@@ -408,15 +335,8 @@ impl SettingsTree {
     }
 }
 
-/// Parse a command-step boolean prop value (ADR-0033 §3): the single shared
-/// parser every `force`/`recurse`/`create_parents` prop reads through.
-///
-/// `yes`/`true`/`1`/`on` ⇒ `true`; `no`/`false`/`0`/`off` ⇒ `false`; any other
-/// token ⇒ `None` (a "not a boolean" load error at the grammar, [`Self::bool`]
-/// at read time). Deliberately small and case-sensitive — the DSL's tokens are
-/// lowercase bare words, as strict as the duration literals `parse_duration` reads.
-///
-/// [`Self::bool`]: SettingsTree::bool
+/// Parse a boolean prop value: `yes`/`true`/`1`/`on` or `no`/`false`/`0`/`off`, else
+/// `None`. Case-sensitive, as strict as the duration literals.
 pub(crate) fn parse_bool(s: &str) -> Option<bool> {
     match s {
         "yes" | "true" | "1" | "on" => Some(true),

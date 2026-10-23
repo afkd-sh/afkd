@@ -1,9 +1,5 @@
-//! The real [`Clock`] adapter: an interruptible wait built on the engine's
-//! [`StopToken`].
-//!
-//! The stop token already provides a `Condvar`-backed interruptible wait, so the
-//! real clock is a thin delegation — flipping a service's token wakes its
-//! pending interval wait at once during a graceful shutdown.
+//! The real [`Clock`] adapter: a thin delegation to the [`StopToken`]'s interruptible
+//! wait.
 
 use std::time::{Duration, Instant};
 

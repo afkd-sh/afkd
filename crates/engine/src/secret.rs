@@ -1,25 +1,9 @@
-//! The workspace's one constant-time secret compare.
-//!
-//! Two authentication paths present a caller-supplied string against a secret
-//! afkd holds: the control wire's TCP password (ADR-0055 §6, `app::host`) and the
-//! webhook capability id, where the unguessable `/hook/<id>` path *is* the
-//! authorization (ADR-0055, `system::webhook`). Both need the same compare, and
-//! this is concrete primitive *implementation*, not a seam the adapters implement
-//! — so it lives in its own leaf module beside [`crate::sync`] (ADR-0005
-//! decision 8) rather than being copied per caller.
-//!
-//! One owner matters more here than it does for a lock helper: two copies can
-//! silently drift, and an edit that makes one of them short-circuit on the first
-//! differing byte is a timing leak that no caller's authentication test catches.
+//! The workspace's one constant-time secret compare, for the control wire's TCP password
+//! and the webhook capability id. One owner, because a copy edited to short-circuit on
+//! the first differing byte is a timing leak no authentication test catches.
 
-/// Constant-time byte-slice equality.
-///
-/// Returns `false` immediately on a length mismatch — the *length* is not the
-/// secret (a password's and a capability id's length are not what an attacker
-/// must guess), which is what makes the early return sound. Otherwise it XORs
-/// every byte and tests the accumulator **once**, so the comparison time does not
-/// depend on *where* two equal-length inputs first differ. Never short-circuits
-/// on a differing byte.
+/// Constant-time byte-slice equality. A length mismatch returns at once, since the length
+/// is not the secret; otherwise every byte is compared and the accumulator tested once.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

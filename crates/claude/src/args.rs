@@ -1,73 +1,50 @@
-//! Map a validated [`ClaudeAgentConfig`] + a run's prompt/granted-dirs onto the
-//! `claude` argument vector (ADR-0005 decision 3).
-//!
-//! Pure: a total function over already-validated settings, unit-tested with no
-//! process. Validation (recognized effort/permission, unknown keys) happened in
-//! [`crate::settings::validate`] at construction time, so this just emits flags.
+//! Map a validated [`ClaudeAgentConfig`] and a run's prompt and dirs onto the `claude`
+//! argument vector: a pure total function, since validation already happened.
 
 use std::path::Path;
 
 use crate::settings::ClaudeAgentConfig;
 
-/// Whether a session launch **resumes** an existing conversation or **creates** a
-/// new one under a chosen id (ADR-0067). The decision — try resume, cold-start on a
-/// miss — lives in [`crate::worker`]; `build_args` only emits the flags the decided
-/// mode names, staying a pure total function.
+/// Whether a session launch resumes an existing conversation or creates one under a
+/// chosen id; the worker decides, and `build_args` only emits the flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionMode {
     /// Continue the conversation at `id` (`--resume <id>`), keeping the same id.
     Resume,
-    /// Mint a new conversation at `id` (`--session-id <id>`), labelled `name`
-    /// (`-n <name>`) so it is findable in claude's `/resume` picker.
+    /// Mint a new conversation at `id` (`--session-id <id>`), labelled `name` so it is
+    /// findable in claude's `/resume` picker.
     Create,
 }
 
-/// A decided session launch: the [`SessionMode`], the deterministic session `id`
-/// (`crate::session`), and the human-readable `name` (the resolved session key) that
-/// labels a freshly-minted session. Built by the worker; consumed by [`build_args`].
+/// A decided session launch: its mode, the deterministic id and the display name a new
+/// session is labelled with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionArgs {
     /// Resume an existing conversation or create a new one.
     pub mode: SessionMode,
-    /// The session id — a valid uuid — passed to `--resume`/`--session-id`.
+    /// The session id, a valid uuid.
     pub id: String,
     /// The session's display name, set with `-n` only on the create path.
     pub name: String,
 }
 
-/// How the run's prompt reaches the CLI, and with it whether the CLI can be spoken
-/// to again after it starts.
-///
-/// The two modes are exclusive: `--input-format stream-json` reads every user
-/// message off stdin, so a positional prompt has nowhere to go and the terminator
-/// that protects it is not emitted either.
+/// How the run's prompt reaches the CLI, and with it whether the CLI can be spoken to
+/// again after it starts. Exclusive: `--input-format stream-json` reads every message
+/// off stdin, so a positional prompt has nowhere to go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromptDelivery {
-    /// The prompt is the trailing positional argument, after a `--` terminator, and
-    /// the CLI's stdin is closed to it. The launch is a monologue: what the run was
-    /// told at spawn is everything it will ever hear. Every run without an attached
-    /// [`Inbox`](afkd_engine::inbox::Inbox) takes this path, unchanged.
+    /// The prompt is the trailing positional argument, after `--`, and the launch is a
+    /// monologue. Every run without an attached inbox takes this path.
     Positional,
-    /// The prompt is delivered as the first message on stdin, in the CLI's
-    /// `stream-json` input framing (`--input-format stream-json`), and the pipe stays
-    /// open. Further messages written to it are queued into the same conversation and
-    /// picked up at the running turn's next tool boundary; the session ends when the
-    /// pipe closes, not when the agent first falls silent. Taken only when the run
-    /// carries an inbox, so a producer exists to write those messages.
+    /// The prompt is the first stdin message in `stream-json` framing and the pipe stays
+    /// open, so further messages join the conversation at the next tool boundary; the session
+    /// ends when the pipe closes. Only for a run with an inbox.
     Streamed,
 }
 
-/// Build the `claude` argument vector for a run.
-///
-/// `max_turns` is deliberately absent: `claude` 2.1.168 has no `--max-turns`
-/// flag, so the setting left the DSL entirely (ADR-0006 §7); the turn bound is
-/// left to the result subtype (`Unfinished`) plus the engine's core-guaranteed
-/// deadline.
-///
-/// `session` is the already-decided [`SessionArgs`] (`None` ⇒ a cold session, the
-/// unchanged pre-ADR-0067 vector). Its flags sit among the options, before the `--`
-/// terminator — a `Resume` emits `--resume <id>`, a `Create` emits
-/// `-n <name> --session-id <id>` (the `-n` label accompanies the *mint* only).
+/// Build the `claude` argument vector for a run. There is no `--max-turns` flag, so the
+/// turn bound is the result subtype plus the engine's deadline. The session flags sit
+/// among the options before `--`; only a create carries the `-n` label.
 pub(crate) fn build_args(
     cfg: &ClaudeAgentConfig,
     prompt: &str,
@@ -76,11 +53,8 @@ pub(crate) fn build_args(
     session: Option<&SessionArgs>,
     delivery: PromptDelivery,
 ) -> Vec<String> {
-    // `stream-json` emits one JSON event per line as the run proceeds (so the worker
-    // can stream them live into the service log), while the terminal `result`
-    // envelope still drives the `RunOutcome`. The installed CLI rejects
-    // `--print --output-format stream-json` unless `--verbose` rides along, so the
-    // companion flag is a fixed part of the group (ADR-0035).
+    // One JSON event per line, streamed live into the log; the CLI rejects
+    // `--print --output-format stream-json` without `--verbose`.
     let mut args = vec![
         "-p".to_string(),
         "--output-format".to_string(),
@@ -88,28 +62,21 @@ pub(crate) fn build_args(
         "--verbose".to_string(),
     ];
 
-    // The input side of the same framing, emitted only for a `Streamed` prompt: it
-    // makes the CLI read user messages off stdin for as long as the pipe is open,
-    // which is what lets afkd speak to a run it has already started. Absent, the CLI
-    // takes the one positional prompt below and never reads stdin at all.
+    // The input side of the framing, only for a streamed prompt: it is what lets afkd
+    // speak to a run already started.
     if delivery == PromptDelivery::Streamed {
         args.push("--input-format".to_string());
         args.push("stream-json".to_string());
     }
 
-    // Point the CLI at the staged skills plugin (ADR-0017 Revision §2): the engine
-    // staged this agent's resolved skills, flat, under `<dir>/skills/` and the
-    // provider wrote `<dir>/.claude-plugin/plugin.json` host-side before the spawn
-    // (see `crate::plugin`). `--plugin-dir` is the one mechanism that loads skills
-    // from an arbitrary dir without writing into `.claude/`. Omitted entirely when
-    // the agent staged no skill, so a skill-less agent gets no `--plugin-dir`.
+    // The staged skills plugin, its manifest already written: `--plugin-dir` loads skills
+    // from a dir without writing into `.claude/`. Omitted with no skill staged.
     if let Some(dir) = skill_staging_dir {
         args.push("--plugin-dir".to_string());
         args.push(dir.to_string_lossy().into_owned());
     }
 
-    // The model name passes through verbatim — the CLI accepts an open set, so
-    // there is nothing to validate against.
+    // The CLI accepts an open set of models, so it passes through verbatim.
     if let Some(model) = &cfg.model {
         args.push("--model".to_string());
         args.push(model.clone());
@@ -123,18 +90,12 @@ pub(crate) fn build_args(
         args.push(mode.clone());
     }
 
-    // Tool-permission flags (ADR-0013). Each is a variadic flag (`--tools
-    // <names…>`); an unset list omits the flag entirely. List entries forward
-    // VERBATIM — `allowed_tools`/`disallowed_tools` carry Claude's rule grammar
-    // (`Bash(git *)`), which afkd never parses (ADR-0013 §4).
+    // Each is variadic; an empty list omits the flag. Entries forward verbatim.
     push_list_flag(&mut args, "--tools", &cfg.tools);
     push_list_flag(&mut args, "--allowed-tools", &cfg.allowed_tools);
     push_list_flag(&mut args, "--disallowed-tools", &cfg.disallowed_tools);
 
-    // The session flags (ADR-0067), among the options before the `--`. `--resume`
-    // continues an existing conversation keeping its id; `--session-id` mints a new
-    // one, and only the mint carries the `-n` display label (a resume already has
-    // its name). The resume-vs-create decision was made in the worker.
+    // Among the options before `--`; only the mint carries the `-n` label.
     if let Some(session) = session {
         match session.mode {
             SessionMode::Resume => {
@@ -150,40 +111,25 @@ pub(crate) fn build_args(
         }
     }
 
-    // One `--add-dir` per agent-reachable directory: the per-run scratch dir (where
-    // the run's artifacts and staged skills live) plus any worktree backing store.
-    // This is the AGENT-permission surface, not the sandbox bind set — it must hold
-    // on an unconfined run too, so scratch rides here unconditionally even though a
-    // confining backend binds it only when the policy names it (ADR-0011 §4.3).
+    // The agent-permission surface, not the sandbox bind set: it must hold on an
+    // unconfined run too, so scratch rides here unconditionally.
     for dir in add_dirs {
         args.push("--add-dir".to_string());
         args.push(dir.to_string_lossy().into_owned());
     }
 
-    // A literal `--` ends option parsing before the prompt positional. Without
-    // it, the variadic `--add-dir <directories...>` (and any other variadic
-    // flag) would swallow the prompt as one more directory, leaving claude with
-    // no prompt — it then errors "Input must be provided either through stdin or
-    // as a prompt argument when using --print". The `--` makes the prompt
-    // unambiguously positional regardless of what precedes it.
-    // …but only on the positional path. Under `--input-format stream-json` the CLI
-    // rejects a positional prompt (input must come from stdin), so neither the
-    // terminator nor the prompt is emitted and the caller writes the prompt as the
-    // first stdin message instead.
+    // A literal `--` ends option parsing, or the variadic `--add-dir` would swallow the
+    // prompt as one more directory. Only on the positional path: under
+    // `--input-format stream-json` the CLI rejects a positional prompt.
     if delivery == PromptDelivery::Positional {
         args.push("--".to_string());
-        // The prompt is the final positional argument, passed verbatim — safe
-        // unescaped because we spawn without a shell.
+        // Verbatim, safe unescaped because no shell is involved.
         args.push(prompt.to_string());
     }
     args
 }
 
 /// Append a variadic `<flag> <value…>` group, or nothing when the list is empty.
-///
-/// The flag name appears once, followed by each list entry verbatim — the
-/// variadic spelling the `claude` CLI uses for `--tools`/`--allowed-tools`/
-/// `--disallowed-tools` (ADR-0013 §1). An empty list emits no flag at all.
 fn push_list_flag(args: &mut Vec<String>, flag: &str, values: &[String]) {
     if values.is_empty() {
         return;
