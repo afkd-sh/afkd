@@ -1,36 +1,13 @@
-//! Orchestration the binary drives, with no terminal styling.
+//! Orchestration the binary drives, with no terminal styling: config loading, the run
+//! mode's plan and refusals, and the [`Outcome`] the binary maps to exit codes.
 //!
-//! This crate wraps configuration loading ([`load`]), exposes an iterator-based
-//! [`service_plan`] of the descriptive lines the run mode prints, implements the
-//! run-mode refusal path ([`plan_run`]), and defines the [`Outcome`] enum the
-//! binary maps to process exit codes — so exit policy is testable without a
-//! process.
+//! The façade the binary talks to and the one vendor-aware composition root (ADR-0006):
+//! it holds the provider registry, validates every agent and trigger through its provider
+//! at wiring time, and builds the services the engine supervises. It only wires.
 //!
-//! **`afkd-app` is the deliberate façade the binary talks to, and the one
-//! vendor-aware composition root** (ADR-0006 §6). It is the single place the CLI
-//! reaches the domain (the binary depends only on this crate and reaches config
-//! types through the [`afkd_lang`] re-export), and the single place that
-//! names Claude: it holds the **provider registry** mapping a
-//! `worker_kind`/`trigger_kind` to its provider, validates every agent and
-//! trigger through that provider at wiring time (a bad vendor setting becomes a
-//! [`ConfigError::InvalidSetting`], surfaced through the same banner as a syntax
-//! fault, before any service runs), builds a vendor-blind **worker router** plus
-//! one supervised service per service, and runs the engine
-//! [`Supervisor`](afkd_engine::supervisor::Supervisor). It only wires — no engine
-//! control-flow logic lives here.
-//!
-//! **A new vendor in 3 steps** — and *none* of them touches `config` or `engine`
-//! (the one-way DAG physically forbids it):
-//! 1. **Write a provider crate** implementing [`afkd_engine::worker::Worker`]
-//!    (a worker) or [`afkd_engine::trigger::Trigger`] (a trigger). It owns all
-//!    of that vendor's vocabulary, validates its own slice of the generic
-//!    [`SettingsTree`], and exposes a `WORKER_KIND` / `TRIGGER_KIND` token.
-//! 2. **Depend on it here** — one path line in this crate's `Cargo.toml`.
-//! 3. **Register it** — one `insert` in `ProviderRegistry::builtin`, mapping its
-//!    kind token to its factory.
-//!
-//! That is the whole change; the core never learns the vendor exists, and the
-//! `worker_kind`/`trigger_kind` it stored as an opaque string now resolves.
+//! A new vendor is a provider crate implementing [`afkd_engine::worker::Worker`] or
+//! [`afkd_engine::trigger::Trigger`], one `Cargo.toml` line here, and one insert in
+//! `ProviderRegistry::builtin`; neither `config` nor `engine` learns it exists.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![warn(missing_docs)]
@@ -73,93 +50,56 @@ mod unpack;
 pub use unpack::{unpack_skills, UnpackReport, UnpackSkillsError};
 
 mod fmt;
-// The `afkd fmt` command: the canonical printer over files, directories and
-// stdin. The CLI only routes and renders the report.
 pub use fmt::{format_paths, format_text, FmtFault, FmtFile, FmtOutcome, FmtReport, STDIN_NAME};
 
 mod paths;
 pub use paths::{default_config_path, DefaultConfigPathError, Family};
-// afkd's directory vocabulary moved to the sibling `paths` module; the staying caller
-// (`skill_prep_for`) and `mod tests` keep naming this one by bare name. The three
-// per-family resolvers are reached as `paths::config_dir()` etc., so the family a call
-// site belongs to is visible where it is used.
+// Reached as `paths::config_dir()` etc., so a call site's family is visible where used.
 use paths::SKILLS_SUBDIR_LEAF;
 
 mod plugins;
-// The installed-plugin tier (ADR-0082). Only the registry's discovery constructors, the
-// install verbs and `installed_plugins` walk it; every build function takes a
-// `&ProviderRegistry` instead, so nothing on a build path ever walks the plugins root.
+// Only the registry's discovery constructors, the install verbs and `installed_plugins`
+// walk the plugins root; every build function takes a `&ProviderRegistry` instead.
 pub use plugins::{installed_plugins, PluginsReport};
 
-// Realistic proto 2 manifests (ADR-0083) for the tests of discovery, install and the load.
+// Realistic proto 2 manifests for the discovery, install and load tests.
 #[cfg(test)]
 mod manifest_v2;
 
 mod fetch;
-// The three source legs `install`/`update` resolve a plugin through (ADR-0082 §11) — a
-// local copy, a `git clone`, a streamed `.tar.gz`. Reached only by `install`; nothing here
-// is part of the crate's public API.
 
 mod pluginindex;
-// The names-not-code index `install` resolves a bare name through (ADR-0082 §11). Reached
-// only by `install`, and only for a word that is neither a URL nor a path that exists —
-// `update` never comes back here.
 pub use pluginindex::IndexFault;
 
 mod install;
-// The three operator verbs that write the plugins root (ADR-0082 §10), beside the tier that
-// reads it. Mirrors `unpack`: the whole fetch/validate/place/remove concern lives there and
-// the CLI only routes and renders.
 pub use install::{
     install_plugin, uninstall_plugin, update_plugins, InstallProgress, InstallReport, PluginUpdate,
     PluginVerbError, UninstallReport, UpdateOutcome, UpdateReport,
 };
 
 mod selfuninstall;
-// `afkd self-uninstall`: the survey of what afkd left on this machine and the removal of
-// each item of it. Every path, git and systemd rule lives there; the CLI asks and renders.
 pub use selfuninstall::{
     remove_item, stop_daemon, survey_self_uninstall, sweep_state_dir, Item, ItemKind, Removal,
     StopRefusal, Survey,
 };
 
 mod pluginworker;
-// The worker half of the plugin provider protocol (ADR-0082 §5), beside the tier that
-// discovers the manifest declaring it. Reached only by `factories`, which constructs it
-// for a manifest-declared `worker` kind; nothing here is part of the crate's public API.
 
 mod plugintrigger;
-// The trigger half of the same protocol (ADR-0082 §6): the `hello`/`poll`/`finish`
-// exchange with one long-lived child, as a `ForgeUnits` half over the vendor-blind
-// unit-drive spine. Reached only by `factories`, exactly as the worker half is.
 
 mod pluginaction;
-// Plugin actions typed against the manifest (lang-v2 §16.3): the binding half
-// of the `call` request. Reached by `plugintrigger` and `plugincall`, its two wires.
 
 mod plugincall;
-// A plugin action no trigger child serves, run in a child of its own for that one call
-// (lang-v2 §16.3). Reached by the wiring below, which injects it as the engine's
-// `PluginCalls` seam, and hands it the providers' settings table it reads at each call.
+// Injected as the engine's `PluginCalls` seam.
 use plugincall::ProviderSettings;
 
 mod companion;
-// The companion half of ADR-0082: the daemon runs one child per installed companion,
-// keeps it alive, and ends it on the way down. Reached only by `headless`, which owns the
-// lifetime, and by `factories`, which folds the registry and the config into its specs.
 
 mod factories;
-// The vendor factory-wiring concern moved to the sibling `factories` module; the
-// staying callers (`build_services`, `build_service`) and `mod tests` keep naming
-// its items by bare name. Nothing here is part of the crate's public API.
 pub use factories::ProviderRegistry;
 use factories::{build_worker_router, BuiltTrigger, ServiceCtx, TriggerProvision};
 
 mod reconcile;
-// The ADR-0028 reload reconcile model moved to the sibling `reconcile` module; the
-// reload path reaches it through `headless`, and the only caller left here is the
-// keyless gate (`claim_ref_errors`), which borrows its reachability walk so
-// validation and drift read the same references.
 use reconcile::{collect_reachable_refs, ReachableRefs};
 
 mod confinement;
@@ -173,12 +113,8 @@ pub(crate) use daemonlog::DaemonLog;
 mod headless;
 pub use headless::run_headless;
 
-/// The daemon's run-time lookup a graceful quit orders the services by (ADR-0026's
-/// 2026-10-07 amendment): the run corpus and the status model's last run.
 mod runtimes;
 
-/// The `instances auto` pool controller (ADR-0047's `auto` amendment): the reporter
-/// decorator that grows and retires a service's elastic pool while the daemon runs.
 mod autoscale;
 
 mod atomic;
@@ -203,65 +139,42 @@ mod host;
 mod top;
 pub use top::{run_top, trace_to_engine};
 
-/// The dial the one-shot CLI verbs below share: target, password redial, reader thread.
 mod client;
 
-/// The one-shot control client (ADR-0079 §2a): `afkd start|stop|restart|run <service>` and
-/// `afkd stop --abandon <service>`, sending one operator verb over the same control wire the dashboard uses.
 mod control;
 pub use control::{run_control, ControlVerb};
 
-/// The `afkd status` read (ADR-0079 §2b): the local snapshot file, or the status document
-/// the daemon an `@host[:port]` target names serves over that same control wire.
 mod statusclient;
 pub use statusclient::{query_status, StatusAnswer};
 
-/// The one-shot `afkd reload` (ADR-0079 §2a amendment): the sixth operator verb, asking a
-/// daemon to re-read its own config and reporting — with an exit code — whether it is live.
 mod reloadclient;
 pub use reloadclient::run_reload;
 
-/// The run-corpus listing (ADR-0079 §2d): which runs a daemon has on disk and how each went,
-/// folded off the same reader the tree backfill and the activity seed run on.
 mod runs;
 pub use runs::{render_runs, RunRow, RunsError, RunsReport, RUNS_LIMIT};
 
 mod runsclient;
 pub use runsclient::{query_runs, RunsAnswer};
 
-/// The `afkd @host doctor` read (ADR-0079 §2f): the readiness pass a daemon runs on its own
-/// host, against the config it loaded, asked over the control wire. Remote-only — a local
-/// `doctor` never comes through here, which is what keeps its output byte-identical.
 mod doctorclient;
 pub use doctorclient::{query_doctor, DoctorAnswer};
 
-/// The `validate` findings card, composed: the rows and the verdict's inputs, one step before
-/// any byte is written — which is also the form a remote `validate` puts on the wire.
 mod card;
 pub use card::{
     card_lines, card_rows, checked_files_lines, invalid_verdict, more_errors_line, valid_verdict,
     validate_card, CardLine, CardRow, ValidateCard, MAX_ERRORS_PER_FILE,
 };
 
-/// The `afkd @host validate` read (ADR-0079 §2g): the dry run a reload is not — the daemon
-/// re-reads the config on **its own** disk and serves the findings card, applying nothing.
-/// Remote-only, like `doctor`: a local `validate` never comes through here.
 mod validateclient;
 pub use validateclient::{query_validate, ValidateAnswer};
 
-/// The one-shot `afkd queue` (ADR-0079 §2e): the seventh operator verb, reading a daemon's
-/// queue lanes off its attach snapshot and setting one lane's capacity over the control wire —
-/// the scripted twin of the dashboard's `+`/`-`.
 mod queueclient;
 pub use queueclient::run_queue;
 
 mod tracefile;
 pub use tracefile::{render_run_tree, TraceReadError, TRACE_RENDER_WIDTH};
 
-/// The on-attach run backfill: a local `afkd top` seeds each service's tree/peek/log from its
-/// latest persisted run on disk (ADR-0068/ADR-0063).
 mod backfill;
-/// The `run.log` tail reader — the log sibling of [`tracefile`], read on a local attach.
 mod logfile;
 
 pub mod proto;
@@ -269,135 +182,80 @@ pub mod proto;
 pub use afkd_engine::worker;
 pub use afkd_lang;
 
-// The host-readiness report types (ADR-0014 §8) the CLI renders. Re-exported from
-// the system side so the binary reaches them through this one façade, the same way
-// it reaches every other domain type (ADR-0006 §6).
+// Re-exported so the binary reaches the readiness types through this one façade.
 pub use afkd_system::{ProbeFinding, ProbeOutcome, ReadinessReport};
 
-// --- ADR-0044: skill host-executable doctor probe ------------------------------
-
-/// The skill frontmatter key naming a skill's required host executables (ADR-0044),
-/// duplicated here (a local call-site constant, like the bootstrap's `SKILL.md`
-/// marker) so a malformed value maps onto the config's own `InvalidSetting` banner
-/// under the right key label.
+/// The skill frontmatter key naming a skill's required host executables, a
+/// local constant so a malformed value maps onto `InvalidSetting` under the right key.
 const SKILL_REQUIRES_EXECUTABLES_KEY: &str = "requires-executables";
 
-/// The benign probe arguments a skill-declared executable is verified with
-/// (ADR-0044): `python3`/`git` are resolve-and-run checked via `--version`, reusing
-/// the existing [`HostRequirement::Executable`] semantics — no version floor.
+/// The argument a skill-declared executable is probed with; no version floor.
 const SKILL_PROBE_ARG: &str = "--version";
 
-/// The default worker kind used when an agent names none. Sourced from the Claude
-/// provider so the core stores no vendor token (ADR-0006 §6, superseding
-/// ADR-0004 §7).
+/// The worker kind an agent naming none gets, sourced from the Claude provider so the
+/// core stores no vendor token.
 pub const DEFAULT_WORKER_KIND: &str = afkd_claude::WORKER_KIND;
 
-/// The relative skills subdir under the **project root** — search root 1
-/// (ADR-0017 §5): a project-local directory afkd **searches** for named skills
-/// if it is present. Whether the project commits anything there is the project's
-/// choice; this is not afkd-owned, required, or written — afkd only reads it
-/// (ADR-0019 §4, consistent with §2's read/write split). A call-site constant so
-/// the spelling lives in one place rather than being repeated inline.
+/// The project-local skills directory afkd searches if present (search root 1); afkd
+/// only reads it.
 const PROJECT_SKILLS_SUBDIR: &str = ".afkd/skills";
 
-/// The `.afkd/runs` leaf appended to the **project root** — the anchor-less fallback
-/// of [`runs_base`] (ADR-0050 §2/§6b), used only when an explicit `[PATH]` config is
-/// loaded with no `$AFKD_HOME`/`$XDG_*`/`$HOME` set at all, so runs stay functional
-/// rather than scattering into the CWD. A named peer of `.afkd/worktrees/`
-/// ([`afkd_system::WORKTREE_DIR`], ADR-0019), covered by the same `.afkd/` ignore
-/// line, and part of that *project*-relative namespace — deliberately **not** shared
-/// with the default anchor's [`paths::RUNS_LEAF`], which moved to afkd's data
-/// directory with the rest of afkd's own files (ADR-0075). The two spell different
-/// roots; giving them one constant is what let them drift together before.
+/// The project-relative runs fallback of [`runs_base`], used only when no home anchor is
+/// set, so runs do not scatter into the CWD. Deliberately not [`paths::RUNS_LEAF`]: the
+/// two spell different roots, and one constant let them drift together before.
 const PROJECT_RUNS_SUBDIR: &str = ".afkd/runs";
 
-/// The `afkd/runs` leaf appended to the **OS temp dir** for a `persist_runs false`
-/// service's *ephemeral* per-service scratch base — the pre-ADR-0050 anchor, restored
-/// for the opt-out only (see [`ephemeral_scratch_root`]). Deliberately un-dotted and
-/// distinct from [`PROJECT_RUNS_SUBDIR`]: nothing under temp is a project tree, so there is no
-/// `.afkd/` ignore line to align with.
+/// The temp-dir leaf for a `persist_runs false` service's ephemeral scratch base
+/// ([`ephemeral_scratch_root`]). Un-dotted: nothing under temp is a project tree.
 const TEMP_RUNS_SUBDIR: &str = "afkd/runs";
 
-/// The built-in interval trigger's kind (registered against
-/// [`engine::IntervalTrigger`](afkd_engine::trigger::IntervalTrigger) so even
-/// the built-in is wired uniformly through the registry — no special case).
+/// The built-in interval trigger's kind, wired through the registry like any other.
 const INTERVAL_KIND: &str = "interval";
 
-/// The built-in `daily` wall-clock trigger's kind (ADR-0016 §2). Core, not a
-/// vendor — registered next to [`INTERVAL_KIND`].
+/// The built-in `daily` trigger's kind.
 const DAILY_KIND: &str = "daily";
 
-/// The built-in `hourly` wall-clock trigger's kind (ADR-0016 §2). Core, not a
-/// vendor — registered next to [`INTERVAL_KIND`].
+/// The built-in `hourly` trigger's kind.
 const HOURLY_KIND: &str = "hourly";
 
-/// The built-in `monthly` wall-clock trigger's kind (ADR-0048). Core, not a
-/// vendor — registered next to [`INTERVAL_KIND`].
+/// The built-in `monthly` trigger's kind.
 const MONTHLY_KIND: &str = "monthly";
 
-/// The built-in `fswatch` filesystem trigger's kind (ADR-0016 §2/§6). Core, not a
-/// vendor — registered next to [`INTERVAL_KIND`]. The watch *library* lives only in
-/// `afkd-system`; this name matches the engine-native `FsWatch` seam.
+/// The built-in `fswatch` trigger's kind; the watch library lives only in `afkd-system`.
 const FSWATCH_KIND: &str = "fswatch";
 
-/// The built-in `webhook` doorbell trigger's kind (ADR-0055): a service that runs when an
-/// authenticated inbound request for its secret `id` arrives. Core, not a vendor —
-/// registered next to [`INTERVAL_KIND`]. The HTTP *server* lives only in `afkd-system`
-/// (over its own accept loop); this name is the engine-native `webhook`.
+/// The built-in `webhook` trigger's kind: a run per authenticated request for its `id`.
 const WEBHOOK_KIND: &str = "webhook";
 
-/// The built-in `manual` trigger's kind: a service with **no native trigger source** that
-/// runs **only** on the operator's `t` key (no schedule, no poll). Core, not a vendor —
-/// registered next to [`INTERVAL_KIND`]. Its factory sets `built.manual`, which the
-/// run-naming layer reads to stamp the on-demand `-m` signal (ADR-0050 §6a).
+/// The built-in `manual` trigger's kind: runs only on the operator's `t`. Its factory sets
+/// `built.manual`, which stamps the run name's `-m`.
 const MANUAL_KIND: &str = "manual";
 
-/// Load and validate the configuration rooted at `path` from the filesystem.
-///
-/// A missing or unreadable main file surfaces as a structured
-/// [`ConfigError::ReadMainConfig`] (ADR-0002/0003), not as a generic error.
-///
-/// The run path's chokepoint (`cli::run_mode → load`): it pairs the shared
-/// `configload::strict` body with [`emit_config_warnings`], so any non-fatal
-/// [`ConfigWarning`] the load raises is printed to stderr **here** as a plain
-/// per-warning line. The other surfaces load through the same body but choose their own
-/// presentation: both `validate` and `doctor` **return** their warnings for the CLI to
-/// present — `validate` *cards* them, `doctor` prints them as one block ahead of the host
-/// section — [`build_reload`] prints them to the daemon's stderr and hands them out for
-/// the reload frame, and the client verbs read through [`load_quiet`], which drops them.
-/// The warning is non-fatal by construction: it rides only the `Ok` path, then the
-/// `Config` is returned unchanged.
-///
-/// `providers` carries the installed plugins a config language v2 file's imports resolve
-/// against (ADR-0083); like every build function, the load never discovers them itself.
+/// Load and validate the configuration rooted at `path`, printing any non-fatal warning
+/// to stderr: the run path's chokepoint. The other surfaces share `configload::strict`
+/// but present warnings their own way. `providers` carries the installed plugins imports
+/// resolve against; the load never discovers them itself.
 pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Config, ConfigError> {
     let (config, warnings) = configload::strict(path.as_ref(), providers)?;
     emit_config_warnings(&warnings);
     Ok(config)
 }
 
-/// The client verbs' best-effort read for the client defaults — the `top.afkd` beside the
-/// entry file, read whether or not a `daemon.afkd` exists (lang-v2 §17.2). `None` when that does not load, so the defaults
-/// apply. Warnings are dropped: they belong to the config commands and the run, not to
-/// every verb.
+/// The client verbs' best-effort read of the client defaults (`top.afkd`), `None` when it
+/// does not load. Warnings are dropped: they belong to the config commands.
 pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
     configload::client(path.as_ref()).config
 }
 
-/// Emit each non-fatal [`ConfigWarning`] to stderr, one line apiece, using the same
-/// plain-`eprintln!` stderr idiom as the app's other operator notices (`notify`, a
-/// [`FirstBuild::Refused`] refusal). The canonical wording lives in the config layer
-/// ([`ConfigWarning`]'s `Display`); the app only prints it.
+/// Print each non-fatal [`ConfigWarning`] to stderr, one line apiece.
 fn emit_config_warnings(warnings: &[ConfigWarning]) {
     for warning in warnings {
         eprintln!("{warning}");
     }
 }
 
-/// Stamp `problem` with the `path:line` of `key` in a wiring-layer block's `settings`,
-/// falling back to the block's own `block_line` when the key is absent (`line_of` returns
-/// 0 for a missing key), so the stamp always points somewhere real. The one stamp the
-/// opaque blocks the wiring layer reads (`bind`, `top`) share.
+/// Stamp `problem` with the `path:line` of `key` in a wiring-layer block (`bind`, `top`),
+/// falling back to the block's own line when the key is absent.
 pub(crate) fn setting_stamp(
     config_path: &Path,
     settings: &SettingsTree,
@@ -412,47 +270,17 @@ pub(crate) fn setting_stamp(
     format!("{}:{line}: {problem}", config_path.display())
 }
 
-/// Load and validate the configuration at `path` through **both** layers — the
-/// load-time check ([`afkd_lang::load_v2`]: load → resolve → check → build →
-/// lower) and the wire-time construction (`build_services`: the worker
-/// router and per-service trigger providers, plus the hermetic sandbox-policy
-/// check) — then **discard** the built runtime and return.
+/// Load and validate the configuration at `path` through both layers, the load-time check
+/// and the wiring (`build_services`), then discard the built runtime: the run path minus
+/// the supervisor, so a fault start-up would hit is caught here first.
 ///
-/// This is the run path **minus the supervisor** (ADR-0010): it reuses the exact
-/// construction [`run_headless`] reaches (`build_services`), so the two stay in
-/// lock-step and a fault the binary would hit at start-up is caught here first —
-/// `UnknownKind`, `InvalidSetting`, a bad sandbox key, a missing trigger — all
-/// surfaced as a structured [`ConfigError`].
+/// Hermetic by contract: no network, spawn, credential or mutation. It holds because every
+/// factory is pure at construction and confinement selection lives in `build_first`, never
+/// reached here; the skill-executable collection only reads manifests.
 ///
-/// **Hermetic by contract** (ADR-0010 §Hermeticity): this does no network, no
-/// process spawn, no credential requirement, and no filesystem mutation. It holds
-/// because every provider factory is pure at construction (it validates and
-/// stores settings, deferring all I/O to run-time) and because confinement
-/// selection — the one part of the run that probes the environment — is **not**
-/// reached: it lives in `build_first`, never in `build_services`, so `validate` builds
-/// over a plain (unconfined) [`ChildProcessGroups`] adapter that is constructed
-/// and dropped without ever spawning. The build-time skill-executable collection
-/// (ADR-0044) **reads** each service's resolved skill manifests to fold their
-/// declared host executables into the requirements — read-only (no spawn, no
-/// network, no mutation, no staging), so the "no mutation" contract still holds
-/// (config load already reads the tree).
-///
-/// The supervisor is never started; the built services are dropped on return.
-///
-/// Named `validate` to mirror the `validate` command word, paired with
-/// [`run_headless`] as the two public command backends (ADR-0010).
-///
-/// `providers` is the registry the build wires against (ADR-0082): every caller passes
-/// one explicitly — [`ProviderRegistry::installed_strict`] at a process entry point, or
-/// [`ProviderRegistry::builtin`] for a compiled-in-only build — so no build function
-/// reads the plugins root itself and a build is never steered by what happens to be
-/// installed on the machine the test runs on.
-///
-/// Returns the non-fatal [`ConfigWarning`]s the load raised (currently deprecated
-/// `service`-key spellings) **without emitting them** — the CLI's `validate` surface
-/// *cards* them (glyph, `path:line` column alignment, and a verdict/caveat summary),
-/// so emitting here too would double-print. Callers that only care whether the config
-/// is well-formed can discard the `Ok` value.
+/// `providers` is passed explicitly by every caller, so no build reads the plugins root
+/// and a test is never steered by what is installed. Returns the warnings without
+/// emitting them, since the CLI cards them.
 pub fn validate(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
@@ -461,45 +289,27 @@ pub fn validate(
     Ok(warnings)
 }
 
-/// The accumulating result the CLI's `validate` command renders: every located
-/// [`Finding`] (errors) and [`ConfigWarning`] the load raised, plus whether a fatal
-/// bail cut the scan short (so the verdict flags `stopped early` and the count is not
-/// exhaustive).
+/// The accumulating result the CLI's `validate` renders.
 pub struct ValidationReport {
     /// Every accumulated fault, located in its source file, in discovery order.
     pub errors: Vec<Finding>,
     /// Non-fatal warnings the load raised, in discovery order.
     pub warnings: Vec<ConfigWarning>,
-    /// Whether a fatal fault cut the scan short before EOF.
+    /// Whether a fatal fault cut the scan short, so the count is not exhaustive.
     pub stopped_early: bool,
-    /// The config files the load read — the root and its `include` closure, in discovery
-    /// order. **Not exhaustive when `stopped_early`** (see [`LoadOutcome::files`]), so a
-    /// caller must not present it as full coverage of the closure.
+    /// The config files the load read, the root and its `include` closure. Not
+    /// exhaustive when `stopped_early`.
     pub files: Vec<PathBuf>,
 }
 
-/// The `validate` **surface** (the sibling of [`validate`], called **only** by the
-/// CLI's `validate` command): load the config in collecting mode, and — only when the
-/// config layer is otherwise clean — run the wiring pass in accumulating mode too,
-/// returning every finding for the CLI to render as one aligned card.
-///
-/// The layering is deliberate: config-layer faults and wiring-layer faults are never
-/// mixed in one run. Wiring is reached only on a config that lowered cleanly (a wiring
-/// fault on a structurally-broken config is noise the user cannot act on until the
-/// structure is fixed), and a fatal/parse bail returns immediately without wiring.
-/// Unlike [`validate`], a missing main file is a *finding* here (not the run-path
-/// banner), so `validate` can render it as the same aligned card.
-///
-/// `providers` carries the same contract [`validate`]'s does. This surface does **not**
-/// report the manifest faults discovery raised: its caller holds them already (they came
-/// back from [`ProviderRegistry::installed`]) and splices them ahead of these errors, so
-/// reporting them here too would double-card them.
+/// The `validate` surface: load in collecting mode and, only on a config that lowered
+/// cleanly, run the wiring pass too, so a wiring fault on a broken structure is never
+/// noise. Unlike [`validate`], a missing main file is a finding.
 pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> ValidationReport {
     let path = path.as_ref();
     let outcome: LoadOutcome = configload::collecting(path, providers);
 
-    // Config-layer faults (parse + semantic), or a fatal bail: return them; the wiring
-    // pass is not attempted over an incomplete config.
+    // The wiring pass is not attempted over an incomplete config.
     if !outcome.errors.is_empty() || outcome.stopped_early || outcome.config.is_none() {
         return ValidationReport {
             errors: outcome.errors,
@@ -509,14 +319,10 @@ pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> 
         };
     }
 
-    // The config lowered cleanly ⇒ run the wiring pass, accumulating its own faults and
-    // the worker warnings (an unrecognized `model`), each already stamped with `path`.
     let config = outcome.config.unwrap_or_default();
     let (errors, mut worker_warnings) = collect_wiring_errors(providers, &config, path);
-    // The checker already raises each of these in the §18.1 shape, at the file and span
-    // that wrote it (an unresolved skill, a monthly day some months lack, an `instances
-    // auto` behind a kind that claims nothing); the wiring pass's own row would say it
-    // twice, at the root file.
+    // The checker already raises these at the file and span that wrote them; the wiring
+    // pass's row would say it twice, at the root file.
     worker_warnings.retain(|w| {
         !matches!(
             w,
@@ -536,20 +342,10 @@ pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> 
     }
 }
 
-/// The whole **local `validate` surface**, discovery included (ADR-0082): find what is
-/// installed under this host's config directory, validate the config at `path` against it,
-/// and splice the manifest faults ahead of the config's own.
-///
-/// This exists so the four surfaces that ask the question — the CLI's `validate`, its
-/// `doctor` gate, its run-path gate, and the daemon's `validate` **answer** — cannot drift
-/// into asking it differently. A local card and an `@host` card are then byte-identical by
-/// construction rather than by assertion, which is the same argument
-/// [`validate_card`](crate::validate_card) makes one layer up.
-///
-/// The registry is returned beside the report because the caller usually needs it next:
-/// `doctor` builds the graph through it, and the run path hands it to `build_first`. A
-/// caller that wants an explicitly compiled-in-only build calls [`validate_report`] with
-/// [`ProviderRegistry::builtin`] instead.
+/// The whole local `validate` surface, discovery included: the four surfaces that ask
+/// (CLI `validate`, its `doctor` and run-path gates, the daemon's answer) go through it,
+/// so a local card and an `@host` card are byte-identical by construction. The registry
+/// comes back for the caller's next step.
 pub fn validate_report_installed(path: impl AsRef<Path>) -> (ValidationReport, ProviderRegistry) {
     let (providers, manifest_faults) = ProviderRegistry::installed();
     let mut report = validate_report(path, &providers);
@@ -557,34 +353,16 @@ pub fn validate_report_installed(path: impl AsRef<Path>) -> (ValidationReport, P
     (report, providers)
 }
 
-/// Splice the manifest faults [`ProviderRegistry::installed`] accumulated **ahead** of a
-/// [`ValidationReport`]'s own errors (ADR-0082 §9).
-///
-/// Ahead, because the ordering is the diagnosis: the plugin tier is part of the
-/// environment the config is read *in*, so "this manifest is broken" precedes "this config
-/// names a kind nobody provides" — the second is very often a consequence of the first.
-///
-/// Private to the crate: [`validate_report_installed`] is the one caller, which is what
-/// makes the ordering one decision rather than four.
+/// Splice the manifest faults ahead of a report's own errors: a broken manifest often
+/// explains the config's "no provider for this kind" that follows it.
 pub(crate) fn splice_manifest_faults(report: &mut ValidationReport, faults: Vec<Finding>) {
     report.errors.splice(0..0, faults);
 }
 
-/// Accumulate the **wiring-layer** faults of an otherwise-clean [`Config`]: the
-/// shared worker router, each defined sandbox policy, and the **per-service trigger**
-/// build (where a trigger `UnknownKind` and a provider `InvalidSetting` — incl. the
-/// missing required setting of a plugin kind — surface).
-/// Each fault is caught and collected so several surface together (AC H); the shared
-/// [`build_worker_router`] is driven first-`Err` (D4 — a deliberate narrowing over the
-/// one router; no AC forces two independent worker faults). Findings are stamped with
-/// the root config path.
-///
-/// Also returns the non-fatal [`ConfigWarning`]s raised here: the worker build's
-/// (an unrecognized `model`), the trigger factories' (a `monthly` overshoot), and the
-/// unbundled-`skills` notes ([`collect_unbundled_skill_warnings`]). This is the one
-/// seam that both **produces** them and knows the root config `path`, so it stamps
-/// that path onto each here — a warning cannot leave unstamped. `validate_report`
-/// merges them into the report's warnings for every CLI surface to present.
+/// Accumulate the wiring-layer faults of an otherwise-clean [`Config`]: the worker router
+/// (first-`Err`), each sandbox policy, and each service's trigger, independently so several
+/// surface together. Also returns the wiring's warnings, stamped here with the root
+/// config path, the one seam that knows it.
 fn collect_wiring_errors(
     providers: &ProviderRegistry,
     config: &Config,
@@ -593,13 +371,11 @@ fn collect_wiring_errors(
     let mut errors: Vec<ConfigError> = Vec::new();
     let mut warnings: Vec<ConfigWarning> = Vec::new();
     let agents = resolved_agents(config);
-    // A plain, unconfined chokepoint: construction never spawns (ADR-0010).
+    // Construction never spawns.
     let process_groups = ChildProcessGroups::new();
     let roster: Arc<[String]> = service_roster(config).into();
 
-    // The shared worker router is first-`Err` (D4): its one failure is one finding. On
-    // success it yields the worker warnings — stamp each with the root config `path`
-    // (the vendor crate left `file` empty) so it renders a usable `path:line`.
+    // The vendor crate left each warning's `file` empty.
     match build_worker_router(providers, &agents, &process_groups) {
         Ok((_router, _reqs, worker_warnings)) => warnings.extend(
             worker_warnings
@@ -608,16 +384,12 @@ fn collect_wiring_errors(
         ),
         Err(e) => errors.push(e),
     }
-    // Each defined sandbox policy's load-time well-formedness (ADR-0011 §6).
     if let Err(err) = checked_sandbox_registry(config) {
         errors.push(err);
     }
-    // The per-service trigger build — where a provider `InvalidSetting` (e.g. a
-    // plugin kind missing a required setting) surfaces. Each service is independent, so
-    // one bad trigger does not mask another.
+    // Each service independently, so one bad trigger does not mask another.
     for service in &config.services {
-        // A minimal, never-emitting context: this pass constructs each trigger only to
-        // read its faults and warnings, never runs it.
+        // Never-emitting: each trigger is constructed only to read its faults.
         let ctx = ServiceCtx {
             root: service.root.clone(),
             scratch_root: scratch_root(config, service),
@@ -625,48 +397,34 @@ fn collect_wiring_errors(
             service_roster: Arc::clone(&roster),
             sink: stdio_sink(),
             report: afkd_engine::report::ReportHandle::noop(),
-            // A default naming clock and no file-log tee (ADR-0050).
             naming_clock: Arc::new(afkd_engine::logclock::EpochLogClock),
             run_log: None,
             trace_sink: None,
-            // Hermetic: a `webhook` trigger here uses a detached source and never binds a
-            // socket (ADR-0055) — the same never-run posture as `run_log: None`.
+            // Hermetic: a `webhook` here never binds a socket.
             webhook_bind: false,
-            // No lane either: nothing here ever polls, claims or runs, so a claim-bearing
-            // trigger has nothing to serialize against.
+            // Nothing here claims, so there is nothing to serialize against.
             queue: None,
-            // Built exactly as the run path builds it, so the trigger `validate` constructs
-            // is the one a run would; nothing here ever mints a dir under it.
+            // As the run path builds it; nothing here mints a dir under it.
             ephemeral_scratch_root: (!service.persist_runs)
                 .then(|| ephemeral_scratch_root(&std::env::temp_dir(), service)),
         };
         match build_trigger(providers, service, &ctx, &process_groups) {
             Ok(built) => {
-                // Stamp each trigger warning with the root config `path` (the factory left
-                // `file` empty), exactly as the worker warnings are stamped above, so a
-                // `monthly` overshoot renders a usable `path:line` (ADR-0048).
+                // The factory left `file` empty, as the worker's did.
                 warnings.extend(
                     built
                         .warnings
                         .into_iter()
                         .map(|w| w.with_source_file(path.to_path_buf())),
                 );
-                // The keyless-gate join (ADR-0067): a `@{run:thread}` in a worker setting
-                // of an agent this service can run is a hard fault when the trigger claims
-                // no unit — a keyless service has no claim. Only run it for a claim-less
-                // trigger; under a claim-bearing one the reference is legal here.
+                // A `@{run:thread}` an agent of a claim-less service could run is a hard
+                // fault: a keyless service has no claim.
                 if !built.provides_claim {
                     errors.extend(claim_ref_errors(config, service, &service.trigger.kind));
                 }
-                // ADR-0047's `auto` amendment: an elastic pool only buys throughput
-                // behind a **claim-bearing** trigger, where a second copy takes the next
-                // unclaimed unit off a shared queue. `provides_claim` is that
-                // declaration — set at each factory site and documented as "this trigger
-                // claims a unit" — so the warning reads it rather than carrying a second
-                // kind→bool table that could silently disagree with it. Non-fatal: a
-                // copy behind a scheduler runs its own schedule, which is well-defined,
-                // just not what the operator wanted. Named as authored — `bosse`, not
-                // the pool's copy 0 `bosse.0` — since that is the block the operator edits.
+                // An elastic pool only buys throughput behind a claim-bearing trigger; read
+                // off `provides_claim` rather than a second kind table. Non-fatal, and named
+                // as authored (`bosse`, not `bosse.0`), the block the operator edits.
                 if service.pool == Some(PoolSpec::Auto) && !built.provides_claim {
                     warnings.push(
                         ConfigWarning::AutoInstancesWithoutClaims {
@@ -685,12 +443,8 @@ fn collect_wiring_errors(
         }
     }
 
-    // Each declared `skills` name neither the compiled-in embed nor an installed plugin
-    // carries (ADR-0017 §5, ADR-0082 amendment) — a note, not a fault: only `doctor` may
-    // stat the physical roots that could still supply it. Stamped with the root config
-    // `path` like the warnings above (the collector, being hermetic, knows no path).
-    // Hermetic itself: it reads the lowered config, the compiled-in embed, and the plugin
-    // inventory the carried registry already holds — never the filesystem.
+    // A declared skill neither the embed nor a plugin carries is a note, not a fault:
+    // only `doctor` may stat the roots that could still supply it.
     warnings.extend(
         collect_unbundled_skill_warnings(config, &providers.plugins.skill_names())
             .into_iter()
@@ -707,13 +461,9 @@ fn collect_wiring_errors(
     (findings, warnings)
 }
 
-/// Build one service's trigger provider over `ctx` — the fault-bearing per-service wiring
-/// step `validate`'s accumulating pass and the run path's [`build_service`] share, so the
-/// two cannot drift: look the kind up (an unknown one is [`ConfigError::UnknownKind`]) and
-/// construct it from its settings (a bad setting is [`ConfigError::InvalidSetting`]),
-/// **returning the whole [`BuiltTrigger`]** — its non-fatal [`ConfigWarning`]s (today a
-/// `monthly` overshoot, ADR-0048) with an empty `file` for the caller to stamp, plus its
-/// `provides_claim` capability flag the keyless-gate check reads.
+/// Build one service's trigger provider over `ctx`, shared by `validate`'s pass and
+/// [`build_service`] so the two cannot drift. The warnings come back with an empty `file`
+/// for the caller to stamp.
 fn build_trigger(
     providers: &ProviderRegistry,
     service: &Service,
@@ -734,11 +484,8 @@ fn build_trigger(
         TriggerProvision::Builtin(factory) => {
             factory(&service.trigger.settings, ctx, process_groups)
         }
-        // A plugin-provided kind validates its block against the manifest and constructs
-        // its trigger without spawning anything (ADR-0082 §6): the child is started at the
-        // first poll of an arming, so `doctor` — which builds through this same path —
-        // stays hermetic, and a plugin that cannot run is the *drive*-time fault rather
-        // than a config error.
+        // Constructed without spawning: the child starts at an arming's first poll, so
+        // `doctor`, building through here, stays hermetic.
         TriggerProvision::Plugin(decl) => factories::plugin_trigger_factory(
             decl,
             &service.trigger.settings,
@@ -749,18 +496,10 @@ fn build_trigger(
     }
 }
 
-/// The keyless-gate join (ADR-0067): every `@{run:thread}` reference in a worker
-/// setting of an agent `service` can actually run, when `service`'s trigger claims no
-/// unit (`kind` is one of the seven keyless kinds). Such a reference names a claimed
-/// unit that a keyless service does not have, so it is a hard `path:line` fault — one
-/// per offending atom.
-///
-/// The reachable agents come from the same walk [`crate::reconcile::effective_def`]
-/// makes over `[init, on_trigger, cleanup]`, v2 slots and hooks included, and the procs
-/// they reach; the reference is detected beside the
-/// `@{run:…}` grammar via [`run_ref::mentions_pre_run`], never a raw string scan. The
-/// const pass leaves
-/// `@{run:…}` literal, so the reference survives verbatim into `agent.settings`.
+/// The keyless-gate join: one `path:line` fault per `@{run:thread}` in a worker
+/// setting of an agent a claim-less `service` can run, since it names a unit the service
+/// does not have. The reachable agents come from [`crate::reconcile::effective_def`]'s walk
+/// and the reference from [`run_ref::mentions_pre_run`], never a raw string scan.
 fn claim_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<ConfigError> {
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
@@ -777,11 +516,8 @@ fn claim_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<Confi
     errors
 }
 
-/// Walk `settings` (recursing into any nested block, defensively — worker settings are
-/// flat today) for a `@{run:thread}` reference in any scalar or list atom, pushing one
-/// [`ConfigError::InvalidSetting`] per offender. `kind` is the claim-less trigger kind,
-/// folded into the message; the error's own `kind` is the **worker** kind (this is an
-/// invalid worker setting).
+/// Push one [`ConfigError::InvalidSetting`] per `@{run:thread}` atom in `settings`; the
+/// error's `kind` is the worker kind, `kind` the trigger's, folded into the message.
 fn collect_claim_refs(
     settings: &SettingsTree,
     agent: &Agent,
@@ -812,53 +548,25 @@ fn collect_claim_refs(
     }
 }
 
-/// The shared front-half both [`validate`] and [`doctor`] drive: load the config
-/// (via `configload::strict`, **without** emitting warnings) and construct it through
-/// `build_services`, returning the built services paired with the load's non-fatal
-/// [`ConfigWarning`]s (or the structured [`ConfigError`] the first failing layer
-/// raises).
-///
-/// Factored out so `validate` and `doctor` reuse the ADR-0010 load + construct
-/// path **verbatim** — there is one construction path, not two copies that could
-/// drift, and `doctor` builds the graph exactly **once**. This front-half does not
-/// emit: `validate` cards the returned warnings, while `doctor` **discards** them here
-/// and prints its warning block from the CLI's own up-front `validate_report` gate
-/// instead (so nothing double-prints). `validate` discards the services; `doctor` walks
-/// the returned graph reading each node's stored host-readiness requirement data
-/// (ADR-0014 §3/§7) before the construction is dropped.
-///
-/// **Hermetic by contract** (ADR-0010 §Hermeticity): no network, no process
-/// spawn, no credential requirement, no filesystem mutation. It holds because
-/// every provider factory is pure at construction (it validates and stores
-/// settings, deferring all I/O to run-time) and because confinement selection —
-/// the one part of the run that probes the environment — is **not** reached: it
-/// lives in `build_first`, never in `build_services`, so this builds over a plain
-/// (unconfined) [`ChildProcessGroups`] adapter that is constructed and dropped
-/// without ever spawning. `build_services`'s ADR-0044 skill-executable collection
-/// **reads** the resolved skill manifests (read-only — no spawn, no network, no
-/// mutation, no staging) at build time, so `doctor` sees the declared host
-/// executables while the hermeticity contract is preserved.
+/// The front half [`validate`] and [`doctor`] share, so there is one construction path
+/// and `doctor` builds once: load without emitting and build the services. Hermetic, as
+/// [`validate`] says.
 fn load_and_build(
     providers: &ProviderRegistry,
     path: impl AsRef<Path>,
 ) -> Result<(Vec<SupervisedService>, Vec<ConfigWarning>), ConfigError> {
-    // Load **without** emitting warnings: `validate` returns them for the CLI to card
-    // and `doctor` emits them itself, so this shared front-half must not print (a
-    // `load` here would double-print on both surfaces).
+    // Without emitting: both surfaces present the warnings themselves.
     let (config, warnings) = configload::strict(path.as_ref(), providers)?;
-    // A plain, unconfined chokepoint: construction never spawns, so no backend is
-    // needed or probed (confiner selection is a RUN-time concern, ADR-0010/0011).
+    // Construction never spawns, so no confiner is needed or probed.
     let process_groups = ChildProcessGroups::new();
-    // Drive both validation layers and return the built services with the warnings.
     let services = build_services(
         providers,
         &config,
         &process_groups,
         &ActiveRuns::new(),
-        // A throwaway registry: this build constructs and drops, so no lane is ever
-        // taken (exactly like the throwaway `ActiveRuns` above).
+        // Throwaway registries: this build constructs and drops, so nothing is taken or
+        // called.
         &QueueRegistry::new(),
-        // And a throwaway settings table, for the same reason: no call is ever made.
         &ProviderSettings::new(BTreeMap::new()),
         None,
         None,
@@ -867,51 +575,19 @@ fn load_and_build(
     Ok((services, warnings))
 }
 
-/// Host-readiness diagnosis (ADR-0014): `doctor` is **`validate` plus a readiness
-/// pass** — it answers the question `validate` deliberately cannot, *"can this
-/// host actually run this config?"* (ADR-0014 §2).
-///
-/// `doctor(config, &ProviderRegistry::builtin()) = load(config)? → build_services(config)? → probe(host)? → report`
-/// versus `validate(config, &ProviderRegistry::builtin()) = load(config)? → build_services(config)? → drop`
-/// (ADR-0014 §2). It reuses `validate`'s exact load + construct front-half
-/// (`load_and_build`) — a config that fails to construct **short-circuits**
-/// through the existing [`ConfigError`] path (exit 1) and the host is never
-/// probed, because the set of probes is undefined until construction succeeds
-/// and readiness is meaningless for a config that is not well-formed
-/// (ADR-0014 §3).
-///
-/// It then selects the platform confinement backend (`probe_confiner`) and drives
-/// the system-side probe executor ([`afkd_system::probe_host`]) against the real
-/// machine, returning a structured [`ReadinessReport`] (host-ready ⇒ exit 0,
-/// not-ready/indeterminate ⇒ exit 3, ADR-0014 §6/§8). Collect-all: every probe runs
-/// and every gap is reported in one pass.
-///
-/// The return type carries that verdict (reshaped from Slice A's `()`); a config
-/// that fails to construct still short-circuits through the [`ConfigError`] path
-/// (exit 1) and the host is **never** probed (ADR-0014 §3) — the set of probes is
-/// undefined until construction succeeds.
-///
-/// `providers` carries the same contract [`validate`]'s does; a plugin trigger's declared
-/// host requirements reach the probe set through it, read from the manifest as data — the
-/// plugin's own executable is never spawned to ask (ADR-0082 §8).
+/// Host-readiness diagnosis: `validate` plus a readiness pass, answering "can
+/// this host run this config?". A config that fails to construct short-circuits through
+/// [`ConfigError`] and the host is never probed, since the probe set is undefined until
+/// construction succeeds. Collect-all: every probe runs. A plugin's host requirements come
+/// from its manifest as data; its executable is never spawned to ask.
 pub fn doctor(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
 ) -> Result<ReadinessReport, ConfigError> {
-    // Front-half: construct the config exactly ONCE via the shared `validate` path
-    // (`load_and_build`). An invalid config short-circuits here with the structured
-    // ConfigError and the host is never probed (ADR-0014 §3). Then walk the built
-    // graph, reading each node's stored host-requirement DATA (gathered at build
-    // time from the standalone `DeclaresHostNeeds` impls + composed sandbox stacks).
     let (services, _warnings) = load_and_build(providers, path)?;
-    // `doctor` no longer emits warnings here: the CLI prints ALL validation warnings
-    // (config-layer + worker) as one block ahead of the host section, sourced from the
-    // up-front `validate_report` gate it already ran. Emitting here would interleave a
-    // config-layer warning mid-probe and double-print it, so this stays silent.
+    // The CLI prints every warning as one block from its up-front `validate_report`, so
+    // emitting here would double-print mid-probe.
     let requirements = gather_host_requirements(&services);
-    // Readiness pass: select the platform backend the sandbox probe dry-runs
-    // against, then drive the system-side executor over every declaration. A fresh
-    // unconfined chokepoint serves the executable probes' benign spawns.
     let confiner = probe_confiner();
     let process_groups = ChildProcessGroups::new();
     Ok(probe_host(
@@ -921,17 +597,9 @@ pub fn doctor(
     ))
 }
 
-///
-/// This is a pure, OS-free walk over `SupervisedService::host_requirements` — the
-/// data each node captured at build time from its worker's standalone
-/// [`DeclaresHostNeeds`](afkd_engine::readiness::DeclaresHostNeeds) declaration
-/// and its composed **sandbox** stack. `doctor` reads it generically, naming no
-/// construct by kind and downcasting no `dyn Worker`: a node with no host need
-/// carries an empty list (its constructs simply did not implement the trait). A
-/// **built-in** trigger (interval, webhook) contributes nothing — its only dependency is
-/// the network, out of scope (ADR-0014 §4) — while a **plugin** trigger contributes
-/// whatever its manifest declares (ADR-0082), read as data at build time like every
-/// other node's.
+/// Collect every built node's stored host requirements, de-duplicated so a probe runs
+/// once. A pure walk naming no construct by kind; a built-in trigger contributes nothing,
+/// a plugin trigger whatever its manifest declares.
 fn gather_host_requirements(services: &[SupervisedService]) -> Vec<HostRequirement> {
     let mut requirements: Vec<HostRequirement> = Vec::new();
     for service in services {
@@ -944,13 +612,8 @@ fn gather_host_requirements(services: &[SupervisedService]) -> Vec<HostRequireme
     requirements
 }
 
-/// The platform confinement backend the sandbox readiness probe dry-runs against
-/// (ADR-0014 §7), or `None` when this platform has no backend. Reuses the existing
-/// ADR-0011 §6/§8 platform selection ([`bwrap_available`]) — the **same** decision
-/// `run` makes — so `doctor` surfaces, ahead of time, the precise fail-closed
-/// condition `run` would otherwise hit at the spawn chokepoint (ADR-0014 §7). It
-/// names a backend only here, the one vendor-aware composition root, exactly as
-/// [`select_confiner`] does.
+/// The backend the sandbox probe dry-runs against, by the same selection `run` makes, so
+/// `doctor` surfaces the fail-closed condition ahead of time.
 fn probe_confiner() -> Option<Box<dyn Confiner>> {
     if bwrap_available() {
         Some(Box::new(afkd_bwrap::BwrapConfiner))
@@ -964,15 +627,13 @@ fn probe_confiner() -> Option<Box<dyn Confiner>> {
 pub struct ServiceDescription {
     /// The service's name.
     pub name: String,
-    /// The kind of trigger that runs the service (`interval` / `webhook` / …),
-    /// read from the generic trigger shell.
+    /// The service's trigger kind.
     pub trigger_kind: String,
     /// The working location the service runs in.
     pub working_location: PathBuf,
 }
 
-/// Iterate the configured services as descriptive lines, lazily (no pre-built
-/// `Vec`), in configuration order.
+/// Iterate the configured services as descriptive lines, in configuration order.
 pub fn service_plan(config: &Config) -> impl Iterator<Item = ServiceDescription> + '_ {
     config.services.iter().map(|svc| ServiceDescription {
         name: svc.name.clone(),
@@ -982,19 +643,15 @@ pub fn service_plan(config: &Config) -> impl Iterator<Item = ServiceDescription>
 }
 
 /// What the run mode should do for a loaded configuration.
-///
-/// The concurrent supervisor that drives `Worker`s is out of scope for this
-/// slice; this models only the deterministic decision the binary renders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunPlan {
     /// No runnable service is configured: the run mode refuses (a failure).
     NoService,
-    /// Services to describe (and, in a later slice, supervise concurrently).
+    /// Services to describe.
     Describe(Vec<ServiceDescription>),
 }
 
-/// Decide the run-mode plan: refuse when no service is configured, otherwise
-/// describe the services to run.
+/// Decide the run-mode plan: refuse when no service is configured.
 pub fn plan_run(config: &Config) -> RunPlan {
     let services: Vec<ServiceDescription> = service_plan(config).collect();
     if services.is_empty() {
@@ -1004,73 +661,46 @@ pub fn plan_run(config: &Config) -> RunPlan {
     }
 }
 
-/// A borrowed per-service log-sink factory (ADR-0027): given a service name, mint that
-/// service's [`LogSink`](afkd_engine::log::LogSink) in place of the console default.
-/// Threaded through the service-build path, but **no caller passes `Some` today**: the
-/// capturing in-process front-end it was introduced for is gone (ADR-0060 [D3]), leaving
-/// the supervised headless run and the hermetic `validate`/`doctor` build, both of which
-/// pass `None` and so leave every service on the console `StdioSink` — which
-/// `validate`/`doctor` construct and drop without ever emitting.
+/// A per-service log-sink factory in place of the console default. No caller passes `Some`
+/// since the in-process front-end went.
 pub(crate) type SinkFor<'a> = &'a dyn Fn(&str) -> Arc<dyn afkd_engine::log::LogSink>;
 
-/// How a **headless** run renders each service's log line (ADR-0059). Chosen by the
-/// `--log-format` flag and threaded to the sink construction. Inert on the hermetic
-/// `validate`/`doctor` build, which constructs its sinks and drops them without ever
-/// emitting (a `Some` [`SinkFor`] factory would also win over it, but no caller passes
-/// one).
+/// How a headless run renders each service's log line (`--log-format`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LogFormat {
-    /// The human-readable console stream `yymmdd hh:mm:ss.sss [service] [TAG] msg`
-    /// (the default) — the console the `StdioSink` produces, rendered as printable cells.
+    /// The console stream `yymmdd hh:mm:ss.sss [service] [TAG] msg` (the default).
     #[default]
     Console,
-    /// One JSON object per line on stdout — `{"ts","service","stream","message"}` —
-    /// for journald/Loki ingestion. The `[service]` label is dropped from the message
-    /// (it is a field); tags stay inline in `message`.
+    /// One JSON object per line on stdout, for journald/Loki; `[service]` becomes a field.
     Json,
 }
 
-/// The first-build outcome (ADR-0028): the selected chokepoint paired with the
-/// constructed services (so [`run_headless`] can retain a recipe map for cold reload),
-/// or a fail-closed refusal message.
+/// The first-build outcome: the chokepoint and services, kept so [`run_headless`] can
+/// retain a recipe map for cold reload, or a fail-closed refusal.
 pub(crate) enum FirstBuild {
     /// The chokepoint and the services were built.
     Ready {
-        /// The shared process-group chokepoint the supervisor spawns through — the
-        /// **same** Arc a later cold reload builds against and a forced `kill_all` runs
-        /// on (so reloaded children never outlive a `Q`).
+        /// The process-group chokepoint, the same Arc a cold reload builds against and a
+        /// forced `kill_all` runs on, so reloaded children never outlive a `Q`.
         process_groups: Arc<ChildProcessGroups>,
-        /// The shared service → active-run-token registry the supervisor's Force arm
-        /// reads to SIGKILL a wedged service's in-flight child group (ADR-0026). Minted
-        /// here — the single production mint point, exactly as `process_groups` is — and
-        /// handed BOTH to every built service (which registers its runs into it) AND to
-        /// the Supervisor (which reads it), so the write and read sides are the same Arc.
-        /// A cold reload builds a reload-added service against this **same** retained Arc.
+        /// The service → active-run registry the supervisor's Force arm reads to SIGKILL a
+        /// wedged child: one mint point, so the write and read sides share it.
         active_runs: Arc<ActiveRuns>,
-        /// The shared queue registry (`queue NAME`) every built service resolves its
-        /// lane out of. Minted here — the single production mint point, exactly as
-        /// `active_runs` is — and returned so a **cold reload** builds against the same
-        /// one: a second registry would mint a second `heavy`, and the two generations
-        /// would run concurrently on what the operator wrote as one lane.
+        /// The queue registry every service resolves its lane from, shared with every cold
+        /// reload: a second registry would run two generations on one lane.
         queues: Arc<QueueRegistry>,
-        /// The shared table of the providers' settings files every built service's
-        /// per-call children are sent (lang-v2 §16.4). Minted here, as `queues` is, and
-        /// returned so every cold reload builds against the same one, and an applied
-        /// reload swaps what it holds.
+        /// The providers' settings table per-call children are sent, shared with every
+        /// cold reload; an applied reload swaps what it holds.
         provider_settings: Arc<ProviderSettings>,
         /// The constructed services (one supervised loop per service).
         services: Vec<SupervisedService>,
     },
-    /// A declared sandbox cannot be honored on this host (ADR-0011 §5).
+    /// A declared sandbox cannot be honored on this host.
     Refused(String),
 }
 
-/// Select the chokepoint for `config` and construct its services through it
-/// (ADR-0028), returning **both** so [`run_headless`] can keep a recipe map for
-/// cold reload. This is the chokepoint-selection + `build_services` core that
-/// [`run_headless`] reaches at start-up (with a real console sink) and that the
-/// hermetic `validate`/`doctor` build reaches with a `None` sink, factored so the
-/// reload retention and the start-up build cannot drift.
+/// Select the chokepoint for `config` and build its services through it, the start-up
+/// core of [`run_headless`], factored so reload retention and start-up cannot drift.
 pub(crate) fn build_first(
     providers: &ProviderRegistry,
     config: &Config,
@@ -1079,20 +709,15 @@ pub(crate) fn build_first(
     format: LogFormat,
 ) -> Result<FirstBuild, ConfigError> {
     let process_groups = match select_confiner(config) {
-        // No sandbox declared anywhere ⇒ the chokepoint needs no backend.
         ConfinerSelection::Unconfined => ChildProcessGroups::new(),
-        // A backend was selected: install it so every policy-carrying spawn is
-        // confined (one stateless confiner serves all).
+        // One stateless confiner serves every policy-carrying spawn.
         ConfinerSelection::Confiner(confiner) => ChildProcessGroups::with_confiner(confiner),
         ConfinerSelection::Refused(why) => return Ok(FirstBuild::Refused(why.message())),
     };
-    // Mint the shared active-run registry the same way (and place) as the chokepoint: one
-    // production mint point, handed to every runner below and returned for the Supervisor.
+    // One production mint point, as for the chokepoint.
     let active_runs = ActiveRuns::new();
-    // And the queue registry, for the same reason and in the same place: one lane per
-    // name for the whole process, boot and every later reload alike.
+    // One lane per name for the whole process, boot and every reload alike.
     let queues = QueueRegistry::new();
-    // And the providers' settings table: one for the process, which a reload swaps.
     let provider_settings = ProviderSettings::new(factories::provider_settings(providers, config));
     let services = build_services(
         providers,
@@ -1105,11 +730,8 @@ pub(crate) fn build_first(
         reporter,
         format,
     )?;
-    // Write each declared lane's capacity, at the **apply** point rather than inside
-    // `build_services`: a build may be for a reload that is later refused, and moving a
-    // live lane for one would be a half-applied config. The registry above is minted in
-    // this very function, so the hermetic `validate`/`doctor` build sharing this path
-    // writes a throwaway.
+    // At the apply point, not inside `build_services`: a refused reload must not move a
+    // live lane.
     queues.apply_capacity(&config.queues);
     Ok(FirstBuild::Ready {
         process_groups,
@@ -1120,75 +742,38 @@ pub(crate) fn build_first(
     })
 }
 
-// --- ADR-0028 cold reload: the reload build path -----------------------------
-
-/// The outcome of a cold-reload build (ADR-0028): either the freshly loaded
-/// [`Config`] paired with its confined + log-wired services (the start-up build path
-/// reused verbatim), or a **refusal** the daemon narrates (`{why} - previous config
-/// still active`, also broadcast to attached clients) while keeping the last-good
-/// config-of-record untouched.
+/// The outcome of a cold-reload build: the new config and its services, or a refusal the
+/// daemon narrates while the last-good config stays untouched.
 pub(crate) enum ReloadBuild {
-    /// The reload loaded and constructed: the new config-of-record plus the built
-    /// services (to be reconciled against the running set and inserted/restarted).
+    /// The reload loaded and constructed.
     Ready {
-        /// The freshly loaded config (the new config-of-record). Boxed to keep the
-        /// enum's variants size-balanced — `Config` is large, `Refused` is a bare
-        /// `String` — so the whole `ReloadBuild` isn't sized to the big variant.
+        /// The new config-of-record, boxed so `ReloadBuild` is not sized to it.
         config: Box<Config>,
-        /// The constructed services, built against the **retained** chokepoint.
+        /// The services, built against the retained chokepoint.
         services: Vec<SupervisedService>,
-        /// The loaded config's non-fatal warnings, already printed to the daemon's own
-        /// stderr and handed out here for the reload frame, so the client that asked
-        /// reports the daemon's file rather than its own.
+        /// The warnings, already printed to the daemon's stderr, for the reload frame, so
+        /// the asker reports the daemon's file rather than its own.
         warnings: Vec<ConfigWarning>,
     },
-    /// The reload cannot be honored — an unhonorable sandbox on this host, or a reload
-    /// that newly needs confinement the running chokepoint lacks (ADR-0011 §6/§7). The
-    /// message is surfaced as a footer flash; nothing running is touched (keep-last-good).
+    /// The reload cannot be honored; nothing running is touched.
     Refused(String),
 }
 
-/// The reload-time message when a reload **newly requires** sandbox confinement that
-/// the running chokepoint was not started with (ADR-0028, Feedback #1).
+/// The refusal when a reload newly needs confinement the running chokepoint lacks: the
+/// confiner is baked in at construction, so rather than half-apply (every run failing
+/// closed at spawn), the reload fails closed now.
 const RELOAD_NEEDS_CONFINER: &str =
     "this reload now requires sandbox confinement, but afkd was started without a \
      confiner installed; restart afkd to adopt it (a confiner cannot be hot-swapped \
      onto a running supervisor - keeping the previous configuration)";
 
-/// Build a cold reload (ADR-0028): load the config at `path`, **reconcile its
-/// confinement need against the running chokepoint**, and — when honorable — construct
-/// the services through the **same** `build_services` start-up path
-/// (`validate`/`run`/`run_headless` all reach), against the **retained** chokepoint
-/// `process_groups`.
-///
-/// **Why the retained chokepoint, not a fresh one:** a forced shutdown calls `kill_all`
-/// on the chokepoint passed to `Supervisor::run`. Reloaded services must spawn through
-/// that **same** chokepoint or their children would survive a `Q`, so the reload builds
-/// against the retained `Arc`. The **same** argument holds for `active_runs` (ADR-0026):
-/// a reload-added/replaced service must register its runs into the **same** long-lived
-/// registry the Supervisor's Force arm reads, or a force-stop of that service would find
-/// no token and fail to kill its child — so the retained `active_runs` Arc threads through
-/// here too, exactly as `process_groups` does — and so does the retained `queues`
-/// registry, or a cold reload would mint a second lane per name and let a reloaded
-/// service run alongside the very service it declared it must never overlap. The retained
-/// `provider_settings` table is threaded the same way; the reload's own settings are written
-/// into it only once the reload is applied, never here.
-///
-/// **The confiner-presence guard (Feedback #1):** the chokepoint's confiner is baked in
-/// at construction. `select_confiner` on the new config is reconciled against
-/// [`ChildProcessGroups::has_confiner`]:
-/// - `Refused(why)` → [`ReloadBuild::Refused`] (an unhonorable sandbox on this host).
-/// - `Confiner(_)` but the chokepoint has **no** confiner installed → refuse at reload
-///   time (a confiner cannot be hot-swapped, [`RELOAD_NEEDS_CONFINER`]).
-/// - `Unconfined`, or `Confiner(_)` with a confiner installed → honorable; build.
-///
-/// The freshly-selected confiner is inspected for presence only and dropped — every
-/// spawn still goes through the retained chokepoint (confiner-*kind* hot-swap is out of
-/// scope for Phase 1).
-///
-/// The load's non-fatal warnings print to the daemon's own stderr (daemon.log) on every
-/// arm, as the run path's [`load`] does, and ride [`ReloadBuild::Ready`] out to the
-/// reload frame.
+/// Build a cold reload: load the config at `path`, reconcile its confinement
+/// need against the running chokepoint, and build through the start-up path against the
+/// retained `process_groups`, `active_runs` and `queues`: a reloaded service must spawn
+/// where `kill_all` reaches, register where Force reads, and share its lanes, or it would
+/// survive a `Q`, dodge a force-stop, or overlap the service it must not. The reload's
+/// provider settings are written into the retained table only once applied. The warnings
+/// print to the daemon's stderr on every arm.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_reload(
     providers: &ProviderRegistry,
@@ -1204,16 +789,12 @@ pub(crate) fn build_reload(
     let (config, warnings) = configload::strict(path.as_ref(), providers)?;
     emit_config_warnings(&warnings);
     match select_confiner(&config) {
-        // An unhonorable sandbox on this host: refuse, keep last-good.
         ConfinerSelection::Refused(why) => Ok(ReloadBuild::Refused(why.message())),
-        // The reload now needs a confiner the running chokepoint was not started with:
-        // refuse at reload time rather than half-apply (Feedback #1).
+        // Refuse rather than half-apply: a confiner cannot be hot-swapped.
         ConfinerSelection::Confiner(_) if !process_groups.has_confiner() => {
             Ok(ReloadBuild::Refused(RELOAD_NEEDS_CONFINER.to_string()))
         }
-        // Honorable: unconfined (empty policy composes to identity on any chokepoint),
-        // or confinement that the installed confiner can enforce. Build through the
-        // shared start-up path so the reload gate and the start-up gate cannot drift.
+        // An empty policy composes to identity on any chokepoint.
         ConfinerSelection::Unconfined | ConfinerSelection::Confiner(_) => {
             let services = build_services(
                 providers,
@@ -1235,13 +816,8 @@ pub(crate) fn build_reload(
     }
 }
 
-// --- The provider registry: the one vendor-aware composition point ----------
-
-/// The agent shells the providers validate and the interpreter runs against: every
-/// defined agent, its `worker_kind` defaulted.
-///
-/// An empty `worker_kind` becomes [`DEFAULT_WORKER_KIND`] here, so the router routes
-/// by a concrete kind and the core stores no vendor default.
+/// Every defined agent, an empty `worker_kind` defaulted to [`DEFAULT_WORKER_KIND`], so
+/// the core stores no vendor default.
 fn resolved_agents(config: &Config) -> Vec<Agent> {
     let mut agents = config.agents.clone();
     for agent in &mut agents {
@@ -1252,45 +828,16 @@ fn resolved_agents(config: &Config) -> Vec<Agent> {
     agents
 }
 
-/// Whether the compiled-in embed carries a skill named `name` — the app-side
-/// membership predicate for the **static** pass (the app owns `include_dir!`, so it
-/// is the one layer that can answer this at all).
-///
-/// Hermetic by construction: the embed is a compiled-in static, so this touches no
-/// filesystem — which is what lets `validate`, whose whole contract is
-/// config-only, ask it. It is the same question
-/// [`SkillPrep::is_bundled`](afkd_engine::skills::SkillPrep::is_bundled) answers on
-/// the resolution path, over the same [`bootstrap::embedded_skills`] provider.
+/// Whether the compiled-in embed carries a skill named `name`: hermetic, so `validate`
+/// may ask it.
 fn is_bundled_skill(name: &str) -> bool {
     bootstrap::embedded_skills().contains(name)
 }
 
-/// Every declared `skills` name neither the compiled-in embed nor an **installed plugin**
-/// carries, as [`ConfigWarning::UnbundledSkill`] notes with an unstamped `file`
-/// (ADR-0017 §5, ADR-0082 amendment).
-///
-/// A name that resolves nowhere is silently dropped at run time — nothing is staged,
-/// and the agent improvises without the helper it was configured with — so the static
-/// pass says what it can before the run. It **warns** rather than faults because it
-/// can only prove a name IS bundled: a physical skills root on the target host may
-/// legitimately supply an unbundled one, and rejecting that config would be wrong
-/// (`doctor`, which may stat, is the surface that decides). See
-/// [`ConfigWarning::UnbundledSkill`].
-///
-/// `plugin_skills` is every `<plugin>/<skill>` name the installed plugins supply, and a
-/// name in it raises no note: with plugins in play the note would otherwise fire on every
-/// **correct** plugin-skill name, which trains an operator to ignore it. The inventory is
-/// exact, so a name whose plugin is not installed still warns, and so does a leaf the
-/// installed plugin does not carry — a typo in either half is caught, and `doctor` still
-/// fails both.
-///
-/// **Pure — and the signature is the guarantee.** It takes no [`FileSystem`] and no
-/// root, so it *cannot* stat: `validate` stays config-only however this evolves. The
-/// plugin inventory is data **already in hand** — discovery walked the plugins root when
-/// the registry was built, exactly as `validate` reads its kinds from it today.
-///
-/// The source is each `agent` definition's own `skills`, located at the agent's header
-/// line.
+/// Every declared `skills` name neither the embed nor an installed plugin carries, as
+/// unstamped [`ConfigWarning::UnbundledSkill`] notes: such a name is silently dropped at
+/// run time. A warning, not a fault, since a physical root on the target may supply it and
+/// only `doctor` may stat. Takes no [`FileSystem`], so it cannot stat.
 fn collect_unbundled_skill_warnings(
     config: &Config,
     plugin_skills: &[String],
@@ -1307,8 +854,7 @@ fn collect_unbundled_skill_warnings(
                 line: agent.line,
                 file: PathBuf::new(),
             };
-            // The same name written twice in one definition is one note: dedupe by the
-            // whole warning, so nothing that differs in agent or line is collapsed.
+            // One note per name per definition.
             if !warnings.contains(&warning) {
                 warnings.push(warning);
             }
@@ -1317,13 +863,8 @@ fn collect_unbundled_skill_warnings(
     warnings
 }
 
-/// Assemble one [`SupervisedService`] per service in `config`, validating every
-/// agent and trigger through its provider.
-///
-/// Each service's trigger is looked up by its generic `kind` and built from its
-/// settings (an unknown kind ⇒ [`ConfigError::UnknownKind`]); its
-/// [`ServiceRunner`] injects the shared worker router and the system adapters,
-/// using the scratch policy the trigger provider declares.
+/// Assemble one [`SupervisedService`] per service in `config`, validating every agent and
+/// trigger through its provider.
 #[allow(clippy::too_many_arguments)]
 fn build_services(
     providers: &ProviderRegistry,
@@ -1350,21 +891,9 @@ fn build_services(
     )
 }
 
-/// [`build_services`] with a selector: `only` names the single service to build (an
-/// `instances auto` mint's copy), `None` builds them all.
-///
-/// The one thing the selector narrows is **which** services are built — so a mint does
-/// not re-run every *other* service's trigger factory (a `webhook` re-registering its id
-/// against the shared bind registry, an `fswatch` re-opening its watches). What each
-/// build *knows* is not narrowed: `config` stays the config of record, so the
-/// config-wide facts every `build_service` derives from the service list — the service
-/// roster a tracker plugin's park-owner gate tests a marker against, and the `[name]` console
-/// column's width — still see the whole daemon. A copy built against a config holding
-/// only itself cannot tell a sibling's parked card from an abandoned one, and pads its
-/// label to its own name instead of the daemon's.
-///
-/// A selector matching nothing builds nothing (`Ok(vec![])`); it is the caller's to
-/// refuse.
+/// [`build_services`] narrowed to the one service `only` names (an `instances auto` mint),
+/// so a mint does not re-run every other trigger factory. `config` stays the config of
+/// record, so the roster and the console column width still see the whole daemon.
 #[allow(clippy::too_many_arguments)]
 fn build_selected(
     providers: &ProviderRegistry,
@@ -1379,28 +908,17 @@ fn build_selected(
     format: LogFormat,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
     let agents = resolved_agents(config);
-    // The router is shared by every service; its providers' host requirements are
-    // therefore config-wide and stamped onto each built service node (ADR-0014 §7).
-    // The worker warnings it also computes (an unrecognized `model`) are **dropped**
-    // here on purpose: they are surfaced from the up-front `validate_report`, and this
-    // construct path has no root config path to stamp them with — re-surfacing them
-    // would double-emit on run/doctor. The library `validate()`/`doctor()` therefore do
-    // not carry the worker warning; the CLI surfaces are the contract.
+    // The router's host requirements are config-wide. Its warnings are dropped: they
+    // surface from the up-front `validate_report`, and this path has no root to stamp.
     let (router, worker_requirements, _worker_warnings) =
         build_worker_router(providers, &agents, process_groups)?;
 
-    // The name→policy registry, validated and built ONCE here and threaded into every
-    // `build_service` — so the per-service walk resolves `in_sandbox` names against this
-    // shared registry instead of rebuilding it per service (O(services × sandboxes) →
-    // built once).
+    // Built once, not per service.
     let registry = checked_sandbox_registry(config)?;
 
     let name_width = name_width(config);
 
-    // The real filesystem the per-service build reads skill manifests through
-    // (ADR-0044): constructed once and shared, mirroring how the engine's resolution
-    // takes a `&dyn FileSystem`. Read-only at build time — no staging, no mutation —
-    // so the ADR-0010 hermeticity contract holds.
+    // Read-only at build time, so hermeticity holds.
     let fs = afkd_system::RealFileSystem;
     let shared = ConfigWiring {
         providers,
@@ -1419,9 +937,7 @@ fn build_selected(
         sink_for,
         reporter,
         format,
-        // The one place the real system log clock is named (beside the trigger
-        // providers' `SystemWallClock`): resolved once here, shared by every
-        // service's stamping sink.
+        // The one place the real system log clock is named.
         stamp_clock: Arc::new(SystemLogClock::new()),
     };
     let mut services = Vec::with_capacity(config.services.len());
@@ -1435,13 +951,8 @@ fn build_selected(
     Ok(services)
 }
 
-/// The config-wide wiring `build_services` assembles **once** and every
-/// per-service [`build_service`] call reads identically: the provider registry,
-/// the whole config, the resolved agents, the shared worker router and its
-/// config-wide host requirements, the prebuilt name→policy sandbox registry, and
-/// the shared process-groups chokepoint. Grouped so the per-service builder takes
-/// the shared context plus the one `service` it is building, rather than threading
-/// each shared input as a separate argument.
+/// The config-wide wiring `build_services` assembles once and every [`build_service`]
+/// call reads.
 struct ConfigWiring<'a> {
     providers: &'a ProviderRegistry,
     config: &'a Config,
@@ -1450,67 +961,37 @@ struct ConfigWiring<'a> {
     worker_requirements: &'a [HostRequirement],
     registry: &'a [(String, SandboxPolicy)],
     process_groups: &'a Arc<ChildProcessGroups>,
-    /// The shared service → active-run-token registry every built [`ServiceRunner`]
-    /// registers its runs into (ADR-0026), so the supervisor's Force arm can resolve
-    /// and SIGKILL a wedged service's in-flight child group. The **same** `Arc` the
-    /// Supervisor reads (minted by `build_first`); a throwaway on the hermetic
-    /// `validate`/`doctor` build, where no run executes so registration is inert.
+    /// The service → active-run registry every runner registers into, the same Arc the
+    /// supervisor's Force arm reads.
     active_runs: &'a Arc<ActiveRuns>,
-    /// The shared `queue NAME` registry each built service resolves its lane out of
-    /// (the **same** `Arc` across boot and every cold reload, minted by `build_first`).
-    /// Keyed on the resolved canonical name `validate` stamped onto the service, so a
-    /// bare cross-namespace reference and its qualified spelling get the same slot. A
-    /// throwaway on the hermetic `validate`/`doctor` build, where nothing runs.
+    /// The `queue NAME` registry, the same Arc across boot and every reload, keyed on the
+    /// resolved canonical name.
     queues: &'a Arc<QueueRegistry>,
-    /// The providers' settings files, which each built service's per-call children are
-    /// sent (lang-v2 §16.4): the **same** `Arc` across boot, every cold reload and every
-    /// `instances auto` mint, minted by `build_first`. A throwaway on the hermetic
-    /// `validate`/`doctor` build, where no call is made.
+    /// The providers' settings table, the same Arc across boot, every reload and every
+    /// mint.
     provider_settings: &'a Arc<ProviderSettings>,
-    /// The real filesystem seam the per-service build reads skill manifests through
-    /// (ADR-0044): each service resolves its agents' skills and folds their declared
-    /// executables into its host requirements at build time, **read-only** (no
-    /// staging, no mutation), so `doctor` sees them. Borrowed for the whole build,
-    /// the same way the engine's resolution takes a `&dyn FileSystem`.
+    /// The filesystem the build reads skill manifests through, read-only.
     fs: &'a dyn afkd_engine::filesystem::FileSystem,
-    /// The column the per-service `[name]` console labels align to: the longest
-    /// service name across the config, so each built service's [`LinePrefix`] pads
-    /// to a common width.
+    /// The column the `[name]` console labels align to.
     name_width: usize,
     /// The daemon's [`service_roster`], computed once for the whole build.
     roster: Arc<[String]>,
-    /// The optional per-service log-sink factory (ADR-0027): `Some(f)` would mint a
-    /// sink per service name, but no caller passes one (see [`SinkFor`]); every build —
-    /// the supervised headless run and the hermetic `validate`/`doctor` construct-and-drop
-    /// alike — passes `None` and so leaves every service on the default console
-    /// [`StdioSink`](afkd_engine::log::StdioSink), wrapped in the `yymmdd hh:mm:ss.sss`
-    /// stamping decorator so the service's console stream is timestamp-prefixed (the
-    /// inner `StdioSink` bytes are unchanged; the emitted line is not). A supplied
-    /// factory's sink would instead be taken **unwrapped** — a capturing surface stamps
-    /// from its own structured time rather than a baked date string (ADR-0042). Borrowed
-    /// for the duration of the build.
+    /// The per-service log-sink factory; no caller passes one (see [`SinkFor`]).
     sink_for: Option<SinkFor<'a>>,
-    /// Binds the **same** `Arc<dyn Reporter>` the supervisor binds, so events land on the
-    /// right card with no double-counting.
+    /// The run observer: `Some` mints each trigger a report handle bound to the same
+    /// reporter the supervisor binds, so its diagnostics land on the right card; `None`
+    /// on the hermetic build.
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
-    /// The headless log format (ADR-0059): `Console` (the default `[name]`-prefixed
-    /// stamped stream) or `Json` (one object per line). Consulted only on the
-    /// `None`-`sink_for` build, i.e. every build there is (see [`SinkFor`]); on the
-    /// hermetic `validate`/`doctor` one nothing is ever emitted, so the choice is inert.
+    /// The headless log format; inert on the hermetic build, which never emits.
     format: LogFormat,
-    /// The civil-time clock every service's log sink is stamped against (the
-    /// `yymmdd hh:mm:ss.sss` log-timestamp feature). Built once at the composition
-    /// root over the real [`SystemLogClock`] (system zone resolved once) and shared
-    /// across services, so each per-service sink wraps the same cheap clock.
+    /// The civil-time clock every log sink stamps against, built once over the real
+    /// [`SystemLogClock`].
     stamp_clock: Arc<dyn afkd_engine::logclock::LogClock>,
 }
 
-/// The width the `[service-name]` console labels align to: the longest service name
-/// across the **whole** config, so every per-service prefix pads its closing bracket to
-/// the same column (message text starts in a fixed column regardless of name length). A
-/// plain `usize` carried as data — no global state in the engine. Computed off the
-/// config of record even when only one service is being built ([`build_selected`]), so a
-/// pool's minted copy lines up with the siblings it was minted beside.
+/// The width the `[service-name]` console labels align to: the longest name in the whole
+/// config, even when [`build_selected`] builds one copy, so a mint lines up with its
+/// siblings.
 fn name_width(config: &Config) -> usize {
     config
         .services
@@ -1520,13 +1001,8 @@ fn name_width(config: &Config) -> usize {
         .unwrap_or(0)
 }
 
-/// The per-surface line prefix (ADR-0042/0059): a surface that carries the service name
-/// out-of-band renders a truly empty prefix (the `[service]` segment is dropped — today
-/// the **JSON** stream, which carries it as a field, and a capturing [`SinkFor`] would
-/// too if any caller passed one), while the plain **console** path (and the hermetic
-/// `validate`/`doctor` build) keeps the aligned `[service]` label padded to the
-/// config-wide `width`. A small pure seam so the per-surface choice is
-/// unit-testable without exercising the whole `build_service`.
+/// The line prefix: empty where the name travels out of band (the JSON stream), else the
+/// `[service]` label padded to the config-wide `width`.
 fn service_prefix(drop_service_label: bool, name: &str, width: usize) -> LinePrefix {
     if drop_service_label {
         LinePrefix::empty()
@@ -1535,16 +1011,10 @@ fn service_prefix(drop_service_label: bool, name: &str, width: usize) -> LinePre
     }
 }
 
-/// Where a run's **verbatim** child output goes — the `run_agent` decoded stream and
-/// the `run_cmd` stdout/stderr drains (ADR-0059 firehose split). `to_stdout` ⇒ the tee
-/// itself (stdout + `run.log`): a by-hand foreground run whose stdout is a terminal,
-/// which must still print child output to that terminal. Otherwise ⇒ the tee's
-/// file-only branch ([`RunFileTee::file_sink`], `run.log` only): a daemon, whose stdout
-/// is a journald pipe, keeps the agent firehose out of the journal while afkd's own
-/// records keep riding the tee to it. Either way `run.log` stays byte-for-byte complete
-/// — both handles write the same `RunFile`. Pure, so the tty gate's two outcomes are
-/// unit-testable; only the one `is_terminal()` call at the wiring site is process-global
-/// (the treatment `run_headless` and `cli/render.rs` already give such tty facts).
+/// Where a run's verbatim child output goes (the agent stream, the `run_cmd` drains): by
+/// hand on a terminal, the whole tee, so it still prints; under a daemon, the tee's
+/// file-only half, keeping the firehose out of the journal. `run.log` is complete either
+/// way. Pure, so the tty gate is testable.
 fn child_output_sink(
     tee: &Arc<afkd_engine::log::RunFileTee>,
     to_stdout: bool,
@@ -1556,8 +1026,8 @@ fn child_output_sink(
     }
 }
 
-/// Build one supervised service: look up + construct its trigger provider, then
-/// wrap it in a [`ServiceRunner`] over the shared router.
+/// Build one supervised service: its trigger provider wrapped in a [`ServiceRunner`] over
+/// the shared router.
 fn build_service(
     shared: &ConfigWiring,
     service: &Service,
@@ -1581,41 +1051,16 @@ fn build_service(
         format,
         stamp_clock,
     } = shared;
-    // The service's log sink (ADR-0027), minted ONCE here so the same `Arc` reaches
-    // every consumer: the trigger (its drive-path diagnostics, e.g. a failed watch
-    // arm), the command runner, and the supervisor's init/cleanup fault path. The
-    // `sink_for` would build a capturing sink, but no caller passes one (see `SinkFor`),
-    // so every build takes the `None` arm: the default console `StdioSink`. Minting one
-    // sink — not one per consumer — keeps a service's whole output (child stdout/stderr,
-    // trigger faults, lifecycle faults) flowing through the one seam.
-    // The per-surface divergence lives here (ADR-0042 §"Where the divergence lives"):
-    //  - **`Some(sink_for)`** (no caller today): the minted sink is taken as-is, **not**
-    //    wrapped in `StampingSink` — a capturing surface stamps from its own structured
-    //    time rather than a baked `yymmdd hh:mm:ss.sss` string.
-    //  - **`None` sink**: the console `StdioSink` wrapped in the stamping decorator (the
-    //    date + `[service]` label are unchanged), or the `JsonSink` under
-    //    `--log-format=json`. This is the supervised headless run, and the branch
-    //    `validate`/`doctor` construct and drop without emitting.
-    // Three build shapes, decoupled (ADR-0059 untangled the old `interactive` bool):
-    //  - `tui`     — a capturing factory was supplied (`sink_for` is `Some`); dead today.
-    //  - `running` — an actual supervised run: the reporter is bound only then, so
-    //    `reporter.is_some()` is the run-vs-hermetic signal. Drives webhook binding and
-    //    (with `tui`) the run-log tee — NOT the surface.
-    //  - `json`    — the headless structured stream (`--log-format=json`).
+    // The service's log sink, minted once so the trigger, the command runner and the
+    // supervisor's fault path share one seam. No caller passes `sink_for` (see `SinkFor`).
+    // `running` (a reporter is bound) is the run-vs-hermetic signal: it drives webhook
+    // binding and the run-log tee, not the surface.
     let tui = sink_for.is_some();
     let running = reporter.is_some();
     let json = !tui && matches!(format, LogFormat::Json);
-    // The `[service]` label is dropped on JSON (the name is a field) and on a capturing
-    // `sink_for` surface (which would carry it out-of-band); the plain console keeps the
-    // aligned label.
     let drop_service_label = tui || json;
-    // The per-run file-log tee (ADR-0050 §4) rides the **run path**, so every supervised
-    // run writes its `run.log` regardless of observation surface; `running`
-    // (`reporter.is_some()`) is the run-vs-hermetic signal, not the surface. On each run
-    // branch the tee's `primary` is the service's real destination (a supplied `sink_for`
-    // sink, or — today, always — the post-tap console/JSON base) and its own inner
-    // `StampingSink` stamps the raw line independently into `run.log`. The hermetic
-    // `validate`/`doctor` build runs tee-less.
+    // Every supervised run writes its `run.log` whatever the surface; the hermetic build
+    // runs tee-less.
     let (sink, run_log): (
         Arc<dyn afkd_engine::log::LogSink>,
         Option<Arc<afkd_engine::log::RunFileTee>>,
@@ -1630,16 +1075,9 @@ fn build_service(
                 Some(tee),
             )
         }
-        // Headless / hermetic: JSON emits one object per line (its own `ts` field, so no
-        // outer `StampingSink`); Console keeps the `yymmdd hh:mm:ss.sss`-stamped
-        // `StdioSink` (which renders the line printable). The base sink is then wrapped with
-        // the log-broadcast tap (ADR-0063): when the headless daemon has installed its
-        // registry, the same per-service line fans out to attached `afkd top` clients;
-        // otherwise (a `Some(make)` build never reaches here, and `validate`/`doctor`
-        // leave the global unset) the tap returns the base sink unchanged. The tap sits
-        // ABOVE the `StampingSink`/`JsonSink`, so the wire line carries the
-        // `[name]`-prefixed text WITHOUT the console date stamp — the client renders its
-        // own stamp.
+        // JSON carries its own `ts`, so no outer `StampingSink`. The broadcast tap sits
+        // above the stamping, so the wire line carries no console date: the client stamps
+        // its own. Without a daemon registry the tap is a pass-through.
         None => {
             let base: Arc<dyn afkd_engine::log::LogSink> = match format {
                 LogFormat::Json => Arc::new(afkd_engine::log::JsonSink::new(
@@ -1652,12 +1090,8 @@ fn build_service(
                 )),
             };
             let tapped = crate::host::tap_log_broadcast(&service.name, base);
-            // An actual headless run wraps the tapped base in the same `RunFileTee` the
-            // `Some(make)` arm above uses, so `run.log` is written regardless of surface: the
-            // tap still sees the raw `[name]` line first (broadcast wire, ADR-0063), then
-            // the console/JSON base renders, then the tee's own `StampingSink` writes the
-            // stamped copy to `run.log`. The hermetic `validate`/`doctor` build
-            // (`reporter` is `None`) stays tee-less and never touches the filesystem.
+            // The tap sees the raw `[name]` line first, then the base renders, then the
+            // tee's own `StampingSink` writes the stamped copy to `run.log`.
             if running {
                 let tee = Arc::new(afkd_engine::log::RunFileTee::new(
                     Arc::clone(stamp_clock),
@@ -1673,54 +1107,31 @@ fn build_service(
         }
     };
 
-    // The **verbatim child-output** sink (ADR-0059 firehose split): the `run_agent`
-    // decoded stream and the `run_cmd` drains route here, while afkd's own records
-    // (narration, faults, trigger diagnostics) keep riding `sink` (the tee → stdout +
-    // `run.log`). Under a daemon (stdout is not a terminal) the child branch is the
-    // tee's file-only half, so the agent firehose lands in `run.log` ONLY and stays out
-    // of the journal; by hand (stdout IS a terminal) it stays the whole tee, so
-    // child output still prints to the terminal exactly as before. The tee-less
-    // `validate`/`doctor` build never runs, so it just reuses the base `sink`.
+    // afkd's own records keep riding `sink`; the child output goes where
+    // `child_output_sink` decides. The tee-less hermetic build reuses `sink`.
     let child_sink: Arc<dyn afkd_engine::log::LogSink> = match &run_log {
         Some(tee) => {
             let to_stdout = std::io::stdout().is_terminal();
             let base = child_output_sink(tee, to_stdout);
             if to_stdout {
-                // By-hand foreground run: the whole tee (terminal + `run.log`), as today —
-                // no daemon registry to fan to.
+                // By hand: the whole tee, with no daemon registry to fan to.
                 base
             } else {
-                // Under a daemon the child branch is the tee's file-only half (ADR-0059:
-                // firehose off the journal). Tap it with the log broadcast (ADR-0068), so an
-                // attached `afkd top` client receives each child line as a `Frame::Log`
-                // tagged with its node — the tree-body feature — while `base` (the file half)
-                // still excludes the console `base`, so the journal decision is preserved.
-                // The `None`-registry path (validate/doctor never reach here; no daemon) is a
-                // transparent pass-through.
+                // Tapped so an attached client gets each child line tagged with its node,
+                // while the file half still keeps it off the journal.
                 crate::host::tap_log_broadcast(&service.name, base)
             }
         }
         None => Arc::clone(&sink),
     };
 
-    // The per-service run-trace seam (ADR-0068), gated EXACTLY as `run.log` above: a real
-    // supervised run (`run_log.is_some()`) mints a `JsonlTraceSink` and a per-service
-    // `TraceHandle` over it; the hermetic `validate`/`doctor` build keeps the zero-cost
-    // no-op handle and no sink. The handle stamps `Opened.at` from the SAME `stamp_clock`
-    // the `run.log` tee stamps with, so a node's time and its transcript lines read one
-    // instant, and it mints one per-service monotonic id source (shared across
-    // `in_parallel` branch clones), as `supervisor.rs` promises. The sink itself is armed
-    // with each run's `trace.jsonl` target by the runner's `PerRunSubdir` path (beside
-    // the `run.log` install), so a run that writes a `run.log` writes a `trace.jsonl`.
+    // Gated exactly as `run.log`: a real run mints a `JsonlTraceSink` and a per-service
+    // handle (one monotonic id source across `in_parallel` clones), stamped from the same
+    // clock as the tee so a node and its transcript lines read one instant.
     let (trace_sink, trace) = match &run_log {
         Some(_) => {
             let sink = Arc::new(afkd_engine::log::JsonlTraceSink::new());
-            // Fan the handle's events through the wire broadcast BEFORE the file sink
-            // (ADR-0068): under a headless daemon the tap wraps `sink` in a
-            // `BroadcastTraceSink` that forwards to the `JsonlTraceSink` first (so
-            // `trace.jsonl` is byte-for-byte unchanged) and then fans each frame to every
-            // attached `afkd top` client; under `validate`/`doctor` the global registry is
-            // unset and the tap is a pass-through — the wiring is unchanged.
+            // The broadcast forwards to the file sink first, so `trace.jsonl` is unchanged.
             let handle_sink = crate::host::tap_trace_broadcast(
                 &service.name,
                 Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
@@ -1735,26 +1146,16 @@ fn build_service(
         None => (None, TraceHandle::noop()),
     };
 
-    // The per-service report handle (ADR-0024), bound to the SAME observer Arc and
-    // service name the supervisor binds for run events — so a trigger's own non-run
-    // diagnostics land on the right card without double-counting runs. The no-op handle
-    // is used by the `None`-reporter build (`validate`/`doctor`), where the trigger's
-    // diagnostics would stay on the console via its default `StdioSink`.
+    // Bound to the same reporter the supervisor binds, so trigger diagnostics land on the
+    // right card without double-counting runs.
     let report = match reporter {
         Some(r) => afkd_engine::report::ReportHandle::new(Arc::clone(r), &service.name),
         None => afkd_engine::report::ReportHandle::noop(),
     };
 
-    // The service's mutual-exclusion lane, resolved BEFORE the trigger is built: the
-    // engine is handed the lane, never a name. `validate` stamped the **canonical
-    // qualified** name, so a bare cross-namespace reference and its qualified spelling
-    // are the same string and therefore the same `Arc`; and because the registry is the
-    // retained one, a cold reload re-derives that same slot rather than minting a rival
-    // lane. The registry is keyed on the name ALONE, so two lane-mates at different
-    // levels still share one slot — the level rides beside it on this service's own
-    // `Lane`. That `Lane` rides the ctx into the claim-bearing trigger factories below
-    // (which take the lane above their poll, at this level) and the `SupervisedService`
-    // at the end (which gates every runner entry on it).
+    // Resolved before the trigger is built: the engine is handed a lane, never a name.
+    // Keyed on the canonical name alone, so spellings and levels share one slot, and the
+    // retained registry hands a reload that same slot.
     let queue = service
         .queue
         .as_ref()
@@ -1767,51 +1168,26 @@ fn build_service(
         service_roster: Arc::clone(roster),
         sink: Arc::clone(&sink),
         report,
-        // The naming clock + file-log tee the vendor `CallerPrepared` triggers mint
-        // their per-run dir names and open their `run.log` with (ADR-0050): the same
-        // shared clock the sink stamps with, and the run path's tee (`Some` on any
-        // supervised run; `None` only on the `validate`/`doctor` build).
+        // The shared stamp clock and the run path's tee; `None` only on the hermetic build.
         naming_clock: Arc::clone(stamp_clock),
         run_log: run_log.clone(),
-        // The per-run trace sink the vendor `CallerPrepared` triggers arm each run's
-        // `trace.jsonl` on (ADR-0068). The SAME `Arc<JsonlTraceSink>` the service's
-        // `TraceHandle` fans events to (minted just above) and the same one moved into the
-        // keyless runner's `.with_trace_sink` below: only one seam runs per service, so
-        // whichever path runs arms/clears the one shared sink. `None` on the
-        // `validate`/`doctor` build.
+        // The same sink the trace handle fans to and the keyless runner arms: only one
+        // seam runs per service.
         trace_sink: trace_sink.clone(),
-        // A `webhook` trigger binds its shared server only on an actual run
-        // (ADR-0055/0059). `running` (`reporter.is_some()`) is
-        // that signal; the hermetic `validate`/`doctor` build reaches here with no
-        // reporter and must not bind. (Previously keyed off `interactive`, which wrongly
-        // left a headless webhook trigger unbound.)
+        // Only an actual run binds the webhook server.
         webhook_bind: running,
-        // The lane resolved just above, for the claim-bearing triggers that must hold it
-        // across their poll and claim rather than only across the run beneath them.
+        // For the claim-bearing triggers, which hold it across poll and claim.
         queue: queue.clone(),
-        // A `persist_runs false` plugin trigger's live scratch base: the same temp base
-        // the keyless runner below gets through `.with_ephemeral_scratch_root`, so both
-        // paths put a live run at `<temp>/afkd/runs/<service>/<run-id>/`.
+        // The same temp base the keyless runner gets, so both put a live run in one place.
         ephemeral_scratch_root: (!service.persist_runs)
             .then(|| ephemeral_scratch_root(&std::env::temp_dir(), service)),
     };
-    // The run path ignores `built.warnings` (a `monthly` overshoot, ADR-0048): the
-    // overshoot is surfaced up-front by `validate_report`, so re-emitting it on run/
-    // doctor would double-print — the same documented drop `build_services` applies to
-    // the worker warnings.
+    // `built.warnings` surfaced up-front from `validate_report`; re-emitting would
+    // double-print.
     let built = build_trigger(providers, service, &ctx, process_groups)?;
 
-    // The named confinement policies the engine resolves `in_sandbox NAME` scopes
-    // against (ADR-0015 §2) — the shared, prebuilt registry (one construction for
-    // the whole config, threaded in by `build_services`): key-blind (each pairs a
-    // name with its opaque policy tree). The runner hands it to the interpreter,
-    // which pushes a named policy onto the run's confinement stack for an
-    // `in_sandbox` body's dynamic extent. There is no per-service seed (ADR-0015 §3).
-
-    // A config with no sandbox scope declares no confinement requirement (no probe); a
-    // config that uses one declares a sandbox readiness probe — without naming any
-    // construct by kind. `doctor` walks the built graph reading this field; the
-    // supervisor ignores it.
+    // One `Confinable` requirement per distinct sandbox policy this service's reachable
+    // bodies apply; `doctor` reads it, the supervisor ignores it.
     let mut host_requirements: Vec<HostRequirement> = worker_requirements.to_vec();
     for (name, stack) in confinable_stacks(config, service, registry) {
         let req = HostRequirement::Confinable { name, stack };
@@ -1820,30 +1196,15 @@ fn build_service(
         }
     }
 
-    // The skill-preparation config this service resolves/stages its agents' skills
-    // with (ADR-0017 §4/§8): computed once here so it drives BOTH the build-time
-    // skill-executable collection below and the runner's `with_skill_prep` (its final
-    // use, below). Its search roots depend on `service.root`, which is why collection
-    // lives per-service in `build_service` rather than hoisted config-wide.
+    // Per service, since its search roots depend on `service.root`.
     let skill_prep = skill_prep_for(service, providers);
 
-    // Declare one `Skill` requirement per DECLARED skill name (ADR-0017 §5): the name
-    // must resolve to a source on this host, or nothing is staged and the agent runs
-    // without the helper it was configured with — silently, since staging is
-    // best-effort. It iterates each agent's `skills` rather than `skill_prep.resolve`
-    // precisely because `resolve` DROPS the unresolvable names this exists to catch.
-    // `*agents` is `resolved_agents(config)`, so a call-site `worker { skills … }`
-    // override rides along as its own agent variant and its typos are caught too.
-    // Both inputs are I/O-free (path joins and a compiled-in membership test), so the
-    // build stays as hermetic as it is today; the system side does the statting.
+    // One `Skill` requirement per declared name, iterating `skills` rather than
+    // `resolve`, which drops the unresolvable names this exists to catch. I/O-free.
     for agent in *agents {
         for skill in &agent.skills {
-            // The two physical roots COINCIDE when the service's `work_dir` is afkd's
-            // config directory (both resolve to `<config dir>/skills`) — a layout the
-            // shipped default config itself produces.
-            // Dedupe so the not-ready reason names each tier once instead of listing the
-            // same path twice. Resolution is unaffected: first-hit-wins cannot notice an
-            // exact duplicate being removed.
+            // The two physical roots coincide when `work_dir` is afkd's config directory,
+            // so dedupe to name each tier once.
             let mut candidates: Vec<PathBuf> = Vec::new();
             for dir in skill_prep.candidate_dirs(skill) {
                 let manifest = afkd_engine::skills::SkillPrep::manifest_in(&dir);
@@ -1862,23 +1223,12 @@ fn build_service(
         }
     }
 
-    // Fold each skill-declared executable into this service's host requirements
-    // (ADR-0044): resolve every config agent's base skills through the SAME
-    // `SkillPrep` the runner stages with, read each resolved skill's
-    // `requires-executables` frontmatter, and add an `Executable` probe (verified
-    // with `--version`) per program — DEDUPED BY PROGRAM, so the `python3` shared
-    // across several skills collapses to one requirement. This is READ-ONLY: it
-    // resolves and reads manifests, never links or stages, so `validate`/`doctor`
-    // (which reach this via `build_services`) stay hermetic. `doctor` unions +
-    // dedupes across every service, so attributing all agents' skill executables to
-    // each service yields the correct config-wide verdict. A malformed manifest is a
-    // hard load fault (strict-prop), mapped onto the config's own `InvalidSetting` so
-    // it fails cleanly rather than silently mis-declaring.
+    // Each resolved skill's `requires-executables` as an `Executable` probe, deduped by
+    // program. Read-only, so the hermetic build stays hermetic; a malformed manifest maps
+    // onto `InvalidSetting`.
     for agent in *agents {
         for resolved in skill_prep.resolve(&agent.skills, *fs) {
-            // Read the skill's `requires-executables` through the source it resolved to
-            // (physical root from disk, or the bundled embed's manifest — ADR-0062
-            // amendment), so a bundled skill's host needs still surface for doctor/run.
+            // Through the source it resolved to, so a bundled skill's needs surface too.
             let programs = skill_prep
                 .skill_executables(&resolved, *fs)
                 .map_err(|err| ConfigError::InvalidSetting {
@@ -1901,46 +1251,28 @@ fn build_service(
         }
     }
 
-    // The service's line prefix. The console build keeps the `[name]` label aligned to
-    // the config-wide column so every service's message text starts in the same place;
-    // the JSON build (like a capturing `sink_for` surface) drops the `[service]` segment
-    // entirely, carrying the name out-of-band instead (ADR-0042). The `[source]`/narration
-    // tags survive either way — they are appended *after* this prefix.
+    // The `[source]` and narration tags are appended after this prefix either way.
     let prefix = service_prefix(drop_service_label, &service.name, *name_width);
 
-    // The per-run captured-output payload for a `run_agent` worker (ADR-0027): the
-    // **child-output** sink (`child_sink`, the verbatim branch) plus the service's
-    // rendered prefix bytes, so an agent's decoded turn-by-turn output streams into the
-    // very ring the `run_cmd` drains use, byte-aligned. Built **unconditionally** (both
-    // branches, like `narration` below): the supervised run streams it to `run.log` (and,
-    // by hand, the terminal) and out to attached clients — so a headless `run_agent`
-    // narrates its progress live instead
-    // of sitting silent from `[RUN]` to `[OK]` (ADR-0058), but under a daemon the
-    // firehose stays off the journal (ADR-0059). The hermetic `validate`/`doctor` build
-    // constructs and drops it without ever running, so the unconditional `Some` is inert
-    // there (its `child_sink` is just the base `sink`).
+    // The agent's decoded output on the child-output sink, byte-aligned with the
+    // `run_cmd` drains, so a headless `run_agent` narrates live rather than sitting
+    // silent from `[RUN]` to `[OK]`.
     let captured_output = Some(afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&child_sink),
         prefix: Arc::from(prefix.as_bytes()),
-        // The per-service capture carries no node; the interpreter stamps each `run_agent`'s
-        // own node onto the clone it hands the worker task (ADR-0068).
+        // The interpreter stamps each `run_agent`'s own node onto the clone it hands over.
         node: None,
     });
 
-    // The per-service NARRATION channel (the service-log overhaul) — the same `Arc`
-    // sink plus the service's prefix, built **unconditionally** (both branches), like
-    // `captured_output` above: the stamped sink is the console `StdioSink` (or the
-    // `JsonSink`), so the interpreter's tagged step lines reach the console under a bare
-    // `afkd`, its `run.log`, and every attached client alike.
+    // The narration channel, built unconditionally like `captured_output`, so the tagged
+    // step lines reach the console, `run.log` and every client alike.
     let narration = afkd_engine::log::CapturedOutput {
         sink: Arc::clone(&sink),
         prefix: Arc::from(prefix.as_bytes()),
         node: None,
     };
 
-    // The service's "program" (body + the registries its code resolves names
-    // against), grouped so the always-together values travel as one. The `env`
-    // baseline rides along (ADR-0023).
+    // The service's program: its bodies and the registries its code resolves against.
     let def = ServiceDef {
         on_trigger: wrap_service_sandbox(&service.sandbox, &service.on_trigger),
         workflows: config.workflows.clone(),
@@ -1951,9 +1283,7 @@ fn build_service(
     let scratch = if built.prepares_scratch {
         ScratchPolicy::CallerPrepared
     } else {
-        // The keyless path (interval/daily/hourly/watch/monthly and the `manual` `t`): the
-        // on-demand signal (ADR-0050 §6a) rides `built.manual` set by the `manual` factory,
-        // so the naming layer emits `-m` for an on-demand run and nothing for the others.
+        // The keyless path: `built.manual` makes the naming layer emit `-m`.
         ScratchPolicy::PerRunSubdir {
             manual: built.manual,
         }
@@ -1967,111 +1297,67 @@ fn build_service(
         prefix,
     )
     .with_sandboxes(registry.to_vec())
-    // Inject the skill-preparation config (ADR-0017 §4/§8 Revision §2): the search
-    // roots + the providers' `kind → staging-subdir` declarations, the same way the
-    // sandbox registry is injected. A config that names no skills is unaffected
-    // (resolution finds nothing, stages nothing). Reuses the `skill_prep` built above
-    // for the ADR-0044 executable collection — one construction, two consumers.
+    // Built once above, shared with the executable collection.
     .with_skill_prep(skill_prep)
-    // Hand `daemon.reset_capacity` the same lane registry the boot and every accepted
-    // reload apply the declared capacities to, so a reload's new capacity is the one a reset
-    // restores.
+    // The same registry boot and every accepted reload apply capacities to, so a reset
+    // restores the latest declared one.
     .with_queues(Arc::clone(queues))
-    // Inject the seam a plugin action no trigger child serves runs through (lang-v2
-    // §16.3), beside the skill config and for the same reason: the plugins root is the
-    // wiring's knowledge, not the engine's. It spawns nothing until such a call actually
-    // runs.
+    // The plugins root is the wiring's knowledge, not the engine's. Spawns nothing until
+    // such a call runs.
     .with_plugin_calls(Arc::new(plugincall::PluginCallAdapter::new(
         providers,
         Arc::clone(provider_settings),
         Arc::clone(process_groups),
     )))
-    // Honour the service's `persist_runs` opt-out (default `true`): with `false`, a
-    // successful keyless run deletes its own run dir at teardown, keeping a faulted one.
-    // A run-time-teardown concern that lives only on the runner (unrelated to the
-    // `SupervisedService.autostart` boot flag).
+    // With `false`, a successful keyless run deletes its own run dir; a faulted one stays.
     .with_persist_runs(service.persist_runs)
-    // …and, for that same opt-out, move its LIVE scratch off the persistent tree
-    // entirely: an opted-out keyless service mints each run under the OS temp dir, so
-    // `<state dir>/runs/<service>/` is never created for it (a faulted run is relocated
-    // back onto the persistent tree by the runner's teardown). Only the keyless path — a
-    // `CallerPrepared` plugin trigger mints its own per-attempt dir, and the trigger does
-    // both itself, through the same functions (`ServiceCtx::ephemeral_scratch_root`,
-    // `afkd_system::fs::dispose_run_dir`).
+    // …and an opted-out keyless service mints its live scratch under the temp dir, so
+    // `<state dir>/runs/<service>/` is never created for it. A `CallerPrepared` plugin
+    // trigger does both itself, through the same functions.
     .with_ephemeral_scratch_root(
         (!service.persist_runs && !built.prepares_scratch)
             .then(|| ephemeral_scratch_root(&std::env::temp_dir(), service)),
     );
 
-    // The base context the supervisor's `init`/`cleanup` runs (ADR-0012 §2/§4)
-    // derive from — built the SAME way the trigger's base is (the service root as
-    // working dir, the service scratch root). The base is unsandboxed (ADR-0015 §3);
-    // an `in_sandbox` scope inside a lifecycle body pushes its policy per the §2 rule.
+    // The base `init`/`cleanup` derive from, built as the trigger's is; unsandboxed.
     let lifecycle_base = RunContext::new(
         service.root.clone(),
         scratch_root(config, service),
         RunToken::new(format!("{}-lifecycle", service.name)),
     );
 
-    // Route the command runner's prefixed `run_cmd` output through the SAME sink minted
-    // above (ADR-0027). One sink per service (not one per consumer): the runner, the
-    // supervisor fault path, and the trigger drive path all share this `Arc`, so a
-    // service's whole output lands in one stream. The base is the default console
-    // `StdioSink`, but this `sink` is the stamping decorator wrapping it, so the service's
-    // `run_cmd` output is timestamp-prefixed (only the inner `StdioSink` bytes are
-    // unchanged).
+    // One sink per service, shared with the supervisor fault path and the trigger.
     let runner = runner
         .with_sink(Arc::clone(&sink))
-        // Divert the runner's **verbatim** `run_cmd` child drains to the child-output
-        // sink (ADR-0059): under a daemon that is the tee's file-only branch, so the
-        // firehose lands in `run.log` only while the `[RUN]`/`[OK]` narration keeps
-        // riding `sink` to the journal; by hand it is the whole tee (terminal + file).
+        // The verbatim drains, off the journal under a daemon; the `[RUN]`/`[OK]`
+        // narration keeps riding `sink`.
         .with_output_sink(Arc::clone(&child_sink))
-        // Stamp the per-run captured-output payload so a `run_agent` worker streams
-        // its decoded output into the same console stream as `run_cmd` (ADR-0027/0058),
-        // so a headless agent run is not silent. The streamed lines share the same
-        // timestamp-prefixed sink (only the inner `StdioSink` bytes are unchanged).
+        // So a headless agent run is not silent.
         .with_worker_capture(captured_output)
-        // Stamp the per-service narration channel (the service-log overhaul), shared
-        // with the worktree adapter, so the interpreter's tagged step start/result
-        // lines and the real git-command lines ride the one stamped sink.
+        // Shared with the worktree adapter, so step lines and git-command lines ride one
+        // stamped sink.
         .with_narration(Some(narration))
-        // Qualify the two repo-global worktree namespaces (branch + dir) with this
-        // service's name so two services sharing a `work_dir` and running the same
-        // second — thus minting the SAME run token (Interval/Manual are not service-
-        // qualified) — can never reset or remove each other's live checkout. This is
-        // the single per-service builder used by both boot and reload, so one line
-        // covers every worktree-minting path (mirrors the per-service scratch root).
+        // Two services sharing a `work_dir` in the same second mint the same run token
+        // (Interval/Manual are not service-qualified), so the worktree branch and dir are
+        // qualified by service name. Boot and reload both build here.
         .with_worktree_namespace(&service.name)
-        // The keyless run-id clock + file-log tee (ADR-0050): the same shared clock
-        // the sink stamps with (so a run's dir name and its log stamps read one
-        // instant), and the run path's tee the `PerRunSubdir` arm installs each run's
-        // `run.log` into (`None` only on the `validate`/`doctor` build).
+        // The same clock the sink stamps with, so a run's dir name and its log stamps read
+        // one instant.
         .with_naming_clock(Arc::clone(stamp_clock))
         .with_run_log(run_log)
-        // Arm the run-trace seam under the same gate as `run.log` (ADR-0068): the keyless
-        // `PerRunSubdir` path opens each run's `trace.jsonl` on this sink beside the
-        // `run.log`, lazily on the first node; `None` on the `validate`/`doctor` build.
+        // Opened lazily on the first node, beside `run.log`.
         .with_trace_sink(trace_sink)
-        // Register every run's run token in the shared registry the supervisor's Force
-        // arm reads (ADR-0026), so a force-stop can SIGKILL a wedged service's in-flight
-        // child group. The **same** `Arc` the Supervisor is handed (via `build_first`);
-        // inert on the `validate`/`doctor` build (a throwaway registry, no run executes).
+        // So a force-stop can SIGKILL a wedged service's in-flight child group.
         .with_active_runs(Arc::clone(active_runs));
 
     Ok(SupervisedService {
         name: service.name.clone(),
-        // ADR-0043: carry the validated boot-arming flag onto the recipe. Read only at
-        // boot (`arm_all`); the reload recipe carries it too but it is not consulted on
-        // reload.
+        // Read only at boot.
         autostart: service.autostart,
-        // The per-service run-fault policy: carried onto the recipe so the retained
-        // `ReportingRunner` stops the service on its first faulted run. Unlike
-        // `autostart` it outlives boot — a re-armed service still carries it.
+        // Unlike `autostart`, it outlives boot.
         stop_on_error: service.stop_on_error,
-        // `keep_runs always` keeps every run's record, which a graceful quit reads its
-        // typical run time from; `on_fail` keeps only failures, so the quit reads that
-        // service's last run in memory instead (ADR-0026's 2026-10-07 amendment).
+        // `on_fail` keeps only failures, so a graceful quit reads this service's last run
+        // from memory instead.
         keeps_runs: service.persist_runs,
         trigger: built.trigger,
         runner: Arc::new(runner),
@@ -2081,35 +1367,22 @@ fn build_service(
         lifecycle_base,
         host_requirements,
         sink,
-        // The per-service run-trace handle (ADR-0068): a real handle over the
-        // `JsonlTraceSink` on any supervised run (so a run's node tree is written to
-        // `trace.jsonl`), or the zero-cost no-op handle on the `validate`/`doctor` build
-        // (`run_log`/`trace_sink` are `None`). The supervisor's `ReportingRunner::stamp`
-        // puts this onto every run/lifecycle context.
+        // The no-op handle on the hermetic build.
         trace,
-        // The service's mutual-exclusion lane (resolved above the ctx, so the trigger
-        // factories get the same `Arc`): every **run** is gated on it, while
-        // `init`/`cleanup` pass through un-gated. For a claim-bearing trigger the lane is
-        // already in hand by then, and the acquire beneath is the re-entrant no-op.
+        // Every run is gated on it; `init`/`cleanup` pass through. A claim-bearing
+        // trigger already holds it, so the acquire beneath is a re-entrant no-op.
         queue,
     })
 }
 
-/// Desugar the service-level `sandbox NAME` property (ADR-0015 §2) for one lifecycle
-/// slot: `None` ⇒ the slot's code unconfined (byte-for-byte today's service);
-/// `Some(name)` ⇒ the code confined to `name` as its **outermost** scope, unless the slot
-/// has no code, in which case there is nothing to confine and it stays empty
-/// ([`Body::confined`]). This is the one place the property becomes runtime confinement —
-/// at construction — so nothing downstream learns a new concept: `init`, `run`,
-/// `cleanup` and every hook each pass through here identically, and the confinement
-/// composes via the meet with any inner `with sandbox(s)` (the property is the outermost
-/// scope, so nesting still only narrows — never widens).
+/// Desugar the service-level `sandbox NAME` for one slot: the code confined to `name` as
+/// its outermost scope, so an inner `with sandbox` still only narrows. The one place the
+/// property becomes runtime confinement.
 fn wrap_service_sandbox(sandbox: &Option<String>, code: &Option<Arc<ir::Code>>) -> Body {
     Body::new(code.clone()).confined(sandbox.as_deref())
 }
 
-/// `service`'s trigger hooks (lang-v2 §13.8), each named by its slot and confined by the
-/// service's `sandbox` exactly as `init` and `cleanup` are.
+/// `service`'s trigger hooks, each named by its slot and confined as `init` is.
 fn service_hooks(service: &Service) -> Vec<(String, Body)> {
     service
         .hooks
@@ -2121,19 +1394,9 @@ fn service_hooks(service: &Service) -> Vec<(String, Body)> {
         .collect()
 }
 
-/// The central base every service's run tree hangs under, before the per-service
-/// segment (ADR-0050 §2/§6b). A pure seam — the env read (`paths::state_dir()`) lives
-/// in [`scratch_root`], so this stays deterministically testable:
-/// 1. An explicit `runs_dir "<path>"` directive wins, used **verbatim** (already
-///    const-substituted, so `@{HOME}` is resolved) — every service's runs relocate
-///    wholesale under it.
-/// 2. Otherwise afkd's state directory's `runs` (the default, ADR-0075 corrected):
-///    runs collect under one central `<state dir>/runs/` instead of scattering across
-///    each service's `work_dir`.
-/// 3. With **no** anchor at all (an explicit `[PATH]` config with `$AFKD_HOME`,
-///    `$XDG_STATE_HOME` and `$HOME` all unset — never hit on the default-config path,
-///    which faults `HomeUnset` first), fall back to the project-relative
-///    `service_root/.afkd/runs` (ADR-0019) so runs stay functional.
+/// The central base every service's run tree hangs under: an explicit `runs_dir`
+/// verbatim, else `<state dir>/runs`, else, with no anchor at all, the project-relative
+/// `service_root/.afkd/runs`. Pure; the env read is [`scratch_root`]'s.
 fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> PathBuf {
     if let Some(setting) = &config.runs_dir {
         PathBuf::from(&setting.value)
@@ -2144,33 +1407,17 @@ fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> Path
     }
 }
 
-/// The per-service scratch root (the per-run/per-attempt subdir is created beneath
-/// it): `<runs-base>/<service>` (ADR-0050 §2/§6b), where the base is the central,
-/// configurable [`runs_base`] — **not** the disposable per-run worktree copy (§2) —
-/// so a finished run's scratch dir — `run.log` included — persists on disk to be
-/// inspected, and the per-service segment keeps two services sharing a base from
-/// colliding on an identical run id (§6b). The segment is the service's identity as
-/// [`afkd_lang::name_segment`] folds it.
-///
-/// A `persist_runs false` service mints its **live** scratch under
-/// [`ephemeral_scratch_root`] instead, and this stays the destination its *faulted* (or,
-/// on a plugin trigger, *parked*) runs are relocated onto — the persistent place a human
-/// looks for a failure.
+/// The per-service scratch root `<runs-base>/<service>`, where a finished run's dir
+/// persists to be inspected. A `persist_runs false` service mints live scratch under
+/// [`ephemeral_scratch_root`] and relocates its faulted runs here.
 fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
     runs_base(config, paths::state_dir().as_deref(), &service.root)
         .join(name_segment(&service.name))
 }
 
-/// Every service this daemon runs, as a claim-bearing trigger needs to see them: the
-/// **fully-qualified** names with their instance suffixes stripped
-/// ([`afkd_lang::instance_base`], the repo's one read-side naming rule), de-duplicated
-/// and in config order — so a pool's base and its copies collapse to the one service they
-/// are (ADR-0047 decision #8).
-///
-/// The roster answers exactly one question, for exactly one caller: a tracker plugin's
-/// park owner marker naming a service *absent* from it is orphaned — renamed, deleted, or
-/// moved to another config — and its card falls free to whoever can take it, rather than being
-/// stranded forever waiting on a service that will never poll again.
+/// Every service this daemon runs, instance suffixes stripped and de-duplicated in config
+/// order, so a pool is one service. A tracker plugin's park owner marker naming a service
+/// absent from it is orphaned, and its card falls free.
 fn service_roster(config: &Config) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     config
@@ -2182,86 +1429,33 @@ fn service_roster(config: &Config) -> Vec<String> {
         .collect()
 }
 
-/// The **ephemeral** per-service scratch base a `persist_runs false` service's runs — a
-/// keyless run and a plugin trigger's attempt alike — are minted under:
-/// `<temp>/afkd/runs/<service>` — the pre-ADR-0050 anchor, so an opted-out service's live
-/// scratch rides the temp dir's tmpfs and `<state dir>/runs/` is never created for it at
-/// all. `temp` is a parameter, not an `env::temp_dir()` read
-/// (the same pure-seam convention `runs_base` and `tracefile` follow — the env read lives
-/// in the one caller), so this is deterministically testable.
-///
-/// A `runs_dir` directive does **not** enter here: it repoints the *persistent* base, and
-/// an opted-out service's live scratch is not persistent. `runs_dir` still governs where
-/// a kept opted-out run is relocated to, via [`scratch_root`]. The service segment is
-/// [`afkd_lang::name_segment`]'s encoding, as on the persistent side.
+/// The ephemeral scratch base a `persist_runs false` service's runs are minted under,
+/// `<temp>/afkd/runs/<service>`, so its live scratch rides tmpfs. `runs_dir` does not enter:
+/// it repoints the persistent base. `temp` is a parameter, so this is testable.
 fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf {
     ephemeral_runs_base(temp).join(name_segment(&service.name))
 }
 
-/// The shared parent of every [`ephemeral_scratch_root`], `<temp>/afkd/runs`: the one
-/// spelling `self-uninstall` reads to find this home's temp trees by service name.
+/// The shared parent of every [`ephemeral_scratch_root`], which `self-uninstall` reads.
 pub(crate) fn ephemeral_runs_base(temp: &Path) -> std::path::PathBuf {
     temp.join(TEMP_RUNS_SUBDIR)
 }
 
-/// Assemble the skill-preparation config the engine resolves/stages/grants an
-/// agent's skills with (ADR-0017 §4/§8, Revision §2): the **search roots** (in
-/// precedence order) and the **`kind → staging-subdir` map** declared by each worker
-/// provider, injected into the interpreter the same way the sandbox registry is.
-///
-/// The two **physical** roots are the ADR-0017 §5 spellings behind the call-site
-/// constants ([`PROJECT_SKILLS_SUBDIR`], [`SKILLS_SUBDIR_LEAF`]), resolved per
-/// service, in precedence order (project → user; an earlier root of the same name
-/// shadows a later):
-/// 1. `<service root>/.afkd/skills` — a project-local dir afkd *searches* (not
-///    afkd-owned committed content — ADR-0019 §4).
-/// 2. `<config dir>/skills` — the user's tier, machine-local, where the config dir is
-///    [`paths::config_dir`]'s (`~/.config/afkd` by default; ADR-0075). The
-///    bootstrap does **not** create it (ADR-0062 §13) — it exists only once the user
-///    (or `afkd unpack-skills`) puts something there, and an absent root is simply
-///    skipped, exactly like root 1. Overrides dropped here win over the bundled
-///    default. Omitted if no anchor is set at all.
-///
-/// Beneath the two, a **third physical tier**: each installed plugin's own `skills`
-/// directory, paired with the plugin's name (ADR-0082 amendment), so a config reaches a
-/// plugin-supplied skill as `<plugin>/<skill>` — `inbox/triage`, or
-/// `@examples/web_ui/board-tour` for a scoped plugin. It sits **below** the two roots
-/// above, so an operator dropping `<config dir>/skills/inbox/triage` shadows the plugin's
-/// copy, and **above** the embed, because an installed plugin is the operator's choice
-/// while the embed is afkd's default. The pairs come from the carried
-/// [`ProviderRegistry`], never a fresh walk.
-///
-/// Beneath all three, the compiled-in bundled skills are attached as the
-/// **lowest-precedence virtual root** (ADR-0062 amendment):
-/// [`bootstrap::embedded_skills`] is consulted only after the physical roots miss, so an
-/// override always shadows a bundled skill, and a resolved bundled skill is extracted from
-/// the embed into scratch (no persistent `skills_system` tier).
-///
-/// The staging-subdir map reads each provider's standalone declaration (the
-/// ADR-0014 pattern): the claude provider declares a scratch-relative plugin dir
-/// ([`afkd_claude::skill_staging_subdir`]) and the codex provider its
-/// scratch-relative config home ([`afkd_codex::skill_staging_subdir`]); a worker kind
-/// with no skills concept declares nothing, so its agents' skill staging is a no-op
-/// (which is exactly why a registered kind must appear here). The app is the one
-/// place that names a vendor declaration, exactly as it is the one place that names
-/// a vendor provider. The engine stages each resolved skill flat under
-/// `<scratch>/<staging-subdir>/skills/<flat>` — never under `working_dir` or
-/// `.claude/` (ADR-0019 §2/§5).
+/// Assemble the skill-preparation config the engine resolves and stages skills with, in
+/// precedence order: `<service root>/.afkd/skills`, `<config dir>/skills`, each installed
+/// plugin's `skills` (as `<plugin>/<skill>`), then the compiled-in embed. An earlier root
+/// shadows a later; an absent one is skipped. The staging-subdir map reads each worker
+/// provider's declaration, so a kind with no skills concept stages nothing.
 fn skill_prep_for(
     service: &Service,
     providers: &ProviderRegistry,
 ) -> afkd_engine::skills::SkillPrep {
     let mut roots: Vec<PathBuf> = vec![service.root.join(PROJECT_SKILLS_SUBDIR)];
     if let Some(config_dir) = paths::config_dir() {
-        // Root 2 (user tier): precedence project → user, so a project-local skill
-        // shadows a user one. Anchor-derived, so omitted with no anchor.
+        // Anchor-derived, so omitted with no anchor.
         roots.push(config_dir.join(SKILLS_SUBDIR_LEAF));
     }
     let mut staging_subdirs: HashMap<String, PathBuf> = HashMap::new();
-    // The vendor providers' skill-staging declarations (ADR-0017 Revision §2): the
-    // claude provider declares its scratch-relative plugin subdir and the codex
-    // provider its scratch-relative config home (whose `skills/` is codex's own
-    // discovery root); a kind that declares none is simply absent.
     staging_subdirs.insert(
         afkd_claude::WORKER_KIND.to_string(),
         afkd_claude::skill_staging_subdir().to_path_buf(),
@@ -2270,25 +1464,14 @@ fn skill_prep_for(
         afkd_codex::WORKER_KIND.to_string(),
         afkd_codex::skill_staging_subdir().to_path_buf(),
     );
-    // Attach the compiled-in bundled skills as the lowest-precedence virtual root
-    // (ADR-0062 amendment): the app owns `include_dir!`, the engine stays embed-blind.
-    // Between the two, the installed plugins' own `skills` directories (ADR-0082
-    // amendment): the app owns the plugins root, the engine only learns that a name's
-    // first segment maps to a directory.
+    // The app owns `include_dir!` and the plugins root; the engine stays blind to both.
     afkd_engine::skills::SkillPrep::new(roots, staging_subdirs)
         .with_plugin_roots(providers.plugins.skill_roots())
         .with_bundled(bootstrap::embedded_skills())
 }
 
-/// The [`sandbox_registry`] for `config`, after the load-time well-formedness check of
-/// every defined sandbox policy (ADR-0011 §6), run HERMETICALLY (ADR-0010):
-/// `afkd_sandbox::validate` checks each policy's intent keys offline — no spawn, no
-/// probe — so a malformed policy (unknown key incl. the removed `enforcement`, bad
-/// `network`, non-string path) fails HERE with a source line, not at first spawn.
-/// ADR-0015: a policy is no longer attached per-service, so every *defined* sandbox is
-/// validated up front (whether or not an `in_sandbox` step uses it), as one stack of
-/// attachments. The one check both `validate`'s accumulating pass and the run path's
-/// build take.
+/// The [`sandbox_registry`] for `config`, after a hermetic check of every defined policy,
+/// so a malformed one fails here with a source line, not at first spawn.
 fn checked_sandbox_registry(config: &Config) -> Result<Vec<(String, SandboxPolicy)>, ConfigError> {
     let registry = sandbox_registry(&config.sandboxes);
     let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
@@ -2301,13 +1484,8 @@ fn checked_sandbox_registry(config: &Config) -> Result<Vec<(String, SandboxPolic
     Ok(registry)
 }
 
-/// Assemble the **name → opaque policy** registry the engine resolves an
-/// `in_sandbox NAME` scope against (ADR-0015 §2) — **key-blind**: each entry pairs
-/// a top-level `sandbox` name with its policy tree moved whole into an opaque
-/// [`SandboxPolicy`]. The app reads **no** intent key; the `afkd-sandbox`
-/// algebra interprets the keys when the chokepoint composes the stack (ADR-0011
-/// §6). The registry holds every *defined* sandbox; an unused one is simply never
-/// looked up at run time.
+/// The name → opaque policy registry `in_sandbox NAME` resolves against, key-blind: the
+/// `afkd-sandbox` algebra interprets the keys when the chokepoint composes the stack.
 pub(crate) fn sandbox_registry(sandboxes: &[Sandbox]) -> Vec<(String, SandboxPolicy)> {
     sandboxes
         .iter()
@@ -2315,31 +1493,10 @@ pub(crate) fn sandbox_registry(sandboxes: &[Sandbox]) -> Vec<(String, SandboxPol
         .collect()
 }
 
-/// The distinct confinement [`SandboxStack`]s a `service` **actually applies** via its
-/// own `sandbox` or `with sandbox(…)` scopes in its reachable code (ADR-0015 §2), each
-/// as a single-element stack the platform backend must be able to confine on this host
-/// (ADR-0014 §7). This is the doctor-only readiness gathering: it walks the
-/// constructed graph — the service's `init`/`on_trigger`/`cleanup` and hooks, plus every
-/// proc they reach — with the drift walk
-/// [`collect_reachable_refs`], resolves each named policy through `registry`, and
-/// yields one stack per distinct policy used.
-///
-/// The walk reads **every** sandbox a body or reached proc names, not only a literal
-/// `with sandbox(NAME)`: `sandbox(…)` takes a value, so a
-/// proc that confines with its parameter is handed the sandbox at a call site, and
-/// confinement selection fails *open* on an under-report (ADR-0011 §5).
-///
-/// A service with no sandbox anywhere yields **nothing** (no probe); one that
-/// uses a sandbox yields a sandbox readiness probe. No construct is named by
-/// kind: the walk dispatches on IR shape, exactly as the reload's reachability walk does.
-/// Each named policy resolves through the *opaque* registry — no
-/// intent key is read here (that is the `afkd-sandbox` algebra's job, ADR-0011
-/// §6); the system-side probe asks the backend for a dry-run.
-///
-/// Each yielded stack is paired with the sandbox name that selected it, so the
-/// policy name rides the `Confinable` requirement through to `doctor` (which names
-/// each sandbox check by its policy). Callers that only need a yes/no
-/// ([`uses_in_sandbox`]) just test emptiness.
+/// The distinct sandbox stacks a `service` actually applies, each paired with its policy
+/// name, for `doctor`'s readiness probes. Walks every sandbox a body or reached proc names,
+/// not only a literal `with sandbox(NAME)`: a proc may confine with its parameter, and
+/// confinement selection fails open on an under-report.
 pub(crate) fn confinable_stacks(
     config: &Config,
     service: &Service,
@@ -2348,10 +1505,7 @@ pub(crate) fn confinable_stacks(
     let mut names: Vec<String> = Vec::new();
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
-    // The whole-service `sandbox NAME` property is the outermost scope around every
-    // slot (ADR-0015 §2). A service confined *only* via the property still applies that
-    // policy, so `doctor` must probe it too — fold the name in as if a top-level
-    // `with sandbox(s)` referenced it.
+    // A service confined only via the property still applies the policy, so fold it in.
     if let Some(name) = &service.sandbox {
         names.push(name.clone());
     }
@@ -2374,18 +1528,9 @@ pub(crate) fn confinable_stacks(
         .collect()
 }
 
-/// Whether a `service` **applies** any sandbox — i.e. it names its own `sandbox`, or its
-/// reachable code names one, referencing a defined policy (ADR-0015 §2). The run-time
-/// confiner selection (fail-closed) and the doctor gathering share this one
-/// key-blind reachability fact, so a service is "sandboxed" by the same definition
-/// in both. `registry`-resolved names are filtered, so a sandbox reference to an
-/// undefined name (already a load-time fault) does not count here.
-///
-/// Takes the **prebuilt** name→policy registry so the caller computes it **once**
-/// (via [`sandbox_registry`]) and reuses it across every service, rather than
-/// rebuilding it per service — `select_confiner` walks all services, so building
-/// the registry inside this per-service call would be O(services × sandboxes)
-/// registry constructions for no behavioral difference.
+/// Whether a `service` applies any sandbox: the one reachability fact confiner selection
+/// and `doctor` share. Undefined names do not count. Takes the prebuilt registry so the
+/// caller builds it once.
 pub(crate) fn uses_in_sandbox(
     config: &Config,
     service: &Service,
@@ -2394,22 +1539,17 @@ pub(crate) fn uses_in_sandbox(
     !confinable_stacks(config, service, registry).is_empty()
 }
 
-/// The exit intent of a completed invocation, mapped by the binary to a process
-/// exit code (ADR-0003). Kept here so exit policy is unit-testable.
+/// The exit intent of a completed invocation, which the binary maps to an exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// A mode ran and succeeded (version/help printed, or run wound down cleanly).
-    /// The `afkd_quit` step drains the daemon and exits through here (exit 0); the
-    /// process manager (`Restart=always`) relaunches it into the new binary.
+    /// A mode ran and succeeded. `afkd_quit` exits through here, and the process
+    /// manager relaunches the new binary.
     Success,
-    /// A mode ran but failed, config could not load, or an unexpected error
-    /// reached the top boundary.
+    /// A mode ran but failed, or config could not load.
     Failure,
     /// No mode was named (usage shown), or unrecognized words were given.
     Usage,
-    /// `doctor` ran on a valid config but the host is **not ready** (≥1 readiness
-    /// probe failed or was indeterminate, ADR-0014 §6/§8) — exit 3, distinct from
-    /// a config fault (exit 1): the config is fine, the box is not provisioned.
+    /// `doctor` ran on a valid config but the host is not ready.
     NotReady,
     /// A second keyboard interrupt forced an immediate quit during run mode.
     Interrupted,
@@ -2422,27 +1562,17 @@ impl Outcome {
             Outcome::Success => 0,
             Outcome::Failure => 1,
             Outcome::Usage => 2,
-            // Config valid but host not ready (ADR-0014 §8) — deliberately distinct
-            // from 1 (config invalid) so automation routes the two to their owners.
+            // Distinct from 1 so automation routes config and host faults to their owners.
             Outcome::NotReady => 3,
             Outcome::Interrupted => 130,
         }
     }
 }
 
-/// A held single-instance lock: an advisory exclusive `flock` on the run-lock file
-/// `~/.local/state/afkd/lock`, released when this guard is dropped (or the
-/// process exits and its fds close — so a crash releases it too). The file also
-/// carries the holder's **pid**, written on acquire, so a rival's refusal and
-/// `afkd status` can name the running process.
-///
-/// The lock keys on afkd's **state directory** (ADR-0059, per the operator's choice;
-/// ADR-0075): only one `afkd` supervises a given `~/.local/state/afkd` at a time,
-/// whatever config it loads, so a second `afkd` on that directory refuses. It guards
-/// the headless daemon path in
-/// particular: unattended there is no TUI to reveal a running supervisor, two would
-/// double-run every trigger and race the same forge claim, and the per-home status
-/// snapshot + claim journal (ADR-0059) assume a single writer.
+/// A held single-instance lock: an advisory `flock` on `<state dir>/lock`, released on
+/// drop or exit, so a crash releases it too. The file carries the holder's pid. One
+/// `afkd` per state directory, whatever config it loads: two would double-run every
+/// trigger, race the same claim, and break the single-writer status and journals.
 #[derive(Debug)]
 pub struct InstanceLock {
     _file: std::fs::File,
@@ -2451,19 +1581,16 @@ pub struct InstanceLock {
 /// Why an [`InstanceLock`] could not be acquired.
 #[derive(Debug)]
 pub enum InstanceLockError {
-    /// Another `afkd` already holds the run-lock — a supervisor is already running on
-    /// this state directory. Carries the lock path and the holder's pid (if it could
-    /// be read) for the operator message.
+    /// Another `afkd` already holds the run-lock.
     AlreadyRunning {
         /// The run-lock path the rival holds.
         path: PathBuf,
-        /// The holder's pid, read from the lock file (`None` if unreadable/blank).
+        /// The holder's pid, `None` if unreadable.
         pid: Option<u32>,
     },
-    /// No anchor is set (neither `$AFKD_HOME`, nor `$XDG_STATE_HOME`, nor `$HOME`), so
-    /// afkd's state directory — and with it the run-lock path — cannot be formed.
+    /// No anchor is set, so the state directory cannot be formed.
     HomeUnset,
-    /// The lock file could not be created or locked (a permissions / I/O fault).
+    /// The lock file could not be created or locked.
     Io(std::io::Error),
 }
 
@@ -2494,25 +1621,15 @@ impl std::fmt::Display for InstanceLockError {
 
 impl std::error::Error for InstanceLockError {}
 
-/// Acquire the single-instance run-lock (ADR-0058/0059). Locks
-/// `~/.local/state/afkd/lock` with an advisory `flock` held for the process lifetime, and
-/// writes this process's pid into it. A crash releases the `flock` (the kernel
-/// closes the fd), so there is nothing to clean up on the next start; the stale pid
-/// bytes are harmless (the `flock`, not the bytes, is the source of truth).
-///
-/// Returns the held [`InstanceLock`] (keep it alive for the whole run), or
-/// [`InstanceLockError::AlreadyRunning`] — carrying the running pid — when another
-/// `afkd` holds it.
+/// Acquire the single-instance run-lock for the process lifetime and stamp this pid. The
+/// `flock`, not the pid bytes, is the truth, so a crash leaves nothing to clean up.
 pub fn acquire_instance_lock() -> Result<InstanceLock, InstanceLockError> {
     let state = paths::state_dir().ok_or(InstanceLockError::HomeUnset)?;
     acquire_instance_lock_at(&state)
 }
 
-/// The env-free core of [`acquire_instance_lock`]: lock `<state dir>/lock`. Split so
-/// the lock semantics are unit-testable against a temp directory without mutating the
-/// process environment. Its `create_dir_all` is also what brings afkd's state
-/// directory into existence before the socket binds and the first `status.json` lands
-/// (ADR-0075) — nothing else creates that family.
+/// The env-free core of [`acquire_instance_lock`]. Its `create_dir_all` is what brings
+/// the state directory into existence; nothing else creates that family.
 fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockError> {
     use std::io::Write;
 
@@ -2527,9 +1644,7 @@ fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockErr
         .map_err(InstanceLockError::Io)?;
     match file.try_lock() {
         Ok(()) => {
-            // We hold the lock: stamp our pid so a rival's refusal and `afkd status`
-            // can name us. Truncate-then-write (best-effort — a write fault does not
-            // void the lock we already hold).
+            // Best-effort: a write fault does not void the lock already held.
             let _ = file.set_len(0);
             let _ = (&file).write_all(format!("{}\n", std::process::id()).as_bytes());
             let _ = (&file).flush();
@@ -2543,11 +1658,8 @@ fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockErr
     }
 }
 
-/// The pid of the `afkd` currently supervising this state directory, or `None` if none is
-/// running (ADR-0059) — the liveness probe `afkd status` uses. Opens the run-lock
-/// **non-destructively** and tries the `flock`: if it acquires (then immediately
-/// releases), no daemon holds it → `None`; if it would block, a daemon is live →
-/// `Some(pid)` read from the file. A missing lock file / unset home is also `None`.
+/// The pid of the `afkd` supervising this state directory, or `None`: probes the `flock`
+/// non-destructively, reading the pid only when contended.
 pub fn running_instance_pid() -> Option<u32> {
     running_instance_pid_at(&paths::state_dir()?)
 }
@@ -2560,38 +1672,31 @@ fn running_instance_pid_at(home: &Path) -> Option<u32> {
         .open(&lock_path)
         .ok()?;
     match file.try_lock() {
-        // We got the lock ⇒ nobody holds it ⇒ not running. Release at once (drop).
         Ok(()) => {
             let _ = file.unlock();
             None
         }
-        // Contended ⇒ a live daemon holds it; read its stamped pid.
         Err(std::fs::TryLockError::WouldBlock) => read_lock_pid(&lock_path),
         Err(std::fs::TryLockError::Error(_)) => None,
     }
 }
 
-/// Read the pid stamped in the run-lock file (best-effort; `None` on any fault or a
-/// blank/garbled file).
+/// Read the pid stamped in the run-lock file, `None` on any fault.
 pub(crate) fn read_lock_pid(lock_path: &Path) -> Option<u32> {
     std::fs::read_to_string(lock_path).ok()?.trim().parse().ok()
 }
 
-/// The status-snapshot path, `~/.local/state/afkd/status.json` (ADR-0059/0075).
+/// The status-snapshot path, `<state dir>/status.json`.
 pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
     state_path(paths::STATUS_FILENAME)
 }
 
-/// The control-socket path, `~/.local/state/afkd/sock` (ADR-0060 §4, amended by
-/// ADR-0075). `pub` so the `afkd top` client card can resolve the same default local
-/// endpoint the daemon binds.
+/// The control-socket path, `<state dir>/sock`, the default local endpoint.
 pub fn socket_path() -> Result<PathBuf, DefaultConfigPathError> {
     state_path(paths::SOCKET_FILENAME)
 }
 
-/// The state file `leaf` under afkd's state directory (ADR-0059/0075) — the status
-/// snapshot, the socket, the claim and due journals, the codex session map — or the
-/// structured `HomeUnset` fault naming the state family.
+/// The state file `leaf` under afkd's state directory, or `HomeUnset`.
 pub(crate) fn state_path(leaf: &str) -> Result<PathBuf, DefaultConfigPathError> {
     paths::state_dir()
         .map(|state| state.join(leaf))
@@ -2600,14 +1705,11 @@ pub(crate) fn state_path(leaf: &str) -> Result<PathBuf, DefaultConfigPathError> 
         })
 }
 
-// The surface-parity guardrails (see the module docs): peek↔tree label parity and
-// backfill↔live tree parity over one shared adversarial fixture. A sibling test module
-// because it is the specification of a cross-surface invariant, not of this file.
+// The cross-surface parity guardrails: peek↔tree labels and backfill↔live trees.
 #[cfg(test)]
 mod parity;
 
-// Loading a config from text in a unit test: v2 through a temp dir, and the one named
-// way left to load v1 text.
+// Loading a config from text in a unit test.
 #[cfg(test)]
 mod testconfig;
 

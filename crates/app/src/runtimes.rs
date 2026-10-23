@@ -1,9 +1,5 @@
-//! The daemon's [`RunTimes`]: where a graceful quit reads how long each service
-//! typically runs (ADR-0026's 2026-10-07 amendment), from what the daemon already has.
-//!
-//! Nothing new is stored. The recorded half is the run corpus `afkd runs` lists — the
-//! same [`run_listing`] over the same `<state dir>/runs/<segment>` dirs — and the
-//! in-memory half is the last run time the status model already folds for `afkd status`.
+//! The daemon's [`RunTimes`]: how long each service typically runs, for a graceful quit,
+//! read from the run corpus `afkd runs` lists and the status model's last run time.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,8 +13,7 @@ use crate::headless::HeadlessReporter;
 
 /// The [`RunTimes`] a headless daemon hands its supervisor.
 pub(crate) struct DaemonRunTimes {
-    /// The run corpus base, `<state dir>/runs` — `None` when the home could not be
-    /// resolved, which leaves only the in-memory times.
+    /// The run corpus base; `None` when the home did not resolve.
     runs_base: Option<PathBuf>,
     /// The reporter whose status model holds each service's last run.
     reporter: Arc<HeadlessReporter>,
@@ -35,9 +30,8 @@ impl DaemonRunTimes {
 }
 
 impl RunTimes for DaemonRunTimes {
-    /// The elapsed times of the finished runs among `service`'s newest `n` run dirs,
-    /// newest first: exactly the rows `afkd runs` prints with a time. A run still in
-    /// flight, or one a killed daemon left unclosed, has no time and is skipped.
+    /// The elapsed times of the finished runs among `service`'s newest `n` run dirs, newest
+    /// first; an unfinished run has no time and is skipped.
     fn recorded(&self, service: &str, n: usize) -> Vec<Duration> {
         let Some(base) = &self.runs_base else {
             return Vec::new();

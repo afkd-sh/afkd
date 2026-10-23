@@ -1,33 +1,9 @@
-//! The daemon's own always-on transcript: `~/.local/state/afkd/daemon.log`, rotated on each start
-//! (ADR-0065).
-//!
-//! Everything that happens *outside* a run — the daemon starting, what loaded, which
-//! services armed, the socket binding, signals, config reloads, daemon-level service
-//! lifecycle, control commands, client attach/detach, and **above all the exit** — is
-//! recorded here, so a daemon that dies overnight leaves evidence of why. Per-run detail
-//! stays in the per-run `run.log` (ADR-0050); this file is the process's own story.
-//!
-//! It rides the existing [`LogSink`] seam rather than a new logging framework: each event
-//! is one line through a [`FileSink`] wrapped by the format the `--log-format` flag chose —
-//! [`StampingSink`] (`console`, the `yymmdd hh:mm:ss.sss` stamp) or [`JsonSink`] (`json`,
-//! one `{"ts","service":"afkd","stream","message"}` object per line). That is the rule this
-//! settles: **afkd's own records honor `--log-format`; child output is passed through
-//! as-is** (which is why `run.log` keeps ignoring the flag — it is verbatim agent/command
-//! stdout, not a record stream).
-//!
-//! Each formatted record is **teed** to two byte destinations (ADR-0065): `daemon.log`
-//! **and** real stdout, so the daemon's story also reaches the journal — where systemd's
-//! retention and rotation outlive `daemon.log`'s own two-life rotation (the current life
-//! and one `.old`, discarded on the next start). The tee sits *below* the formatter, so a
-//! journal line and a file line are byte-identical after `--log-format` framing.
-//!
-//! Best-effort throughout, matching the status-file / control-socket posture, and the tee
-//! only *improves* it: an unwritable state dir degrades the **file** branch to absent, but
-//! the record still reaches stdout, so the daemon's story is no longer lost — never
-//! faulting the run. Only a wholly unresolvable home (no `$AFKD_HOME`/`$HOME`, so there is
-//! nowhere even to anchor stdout's meaning) leaves a permanent no-op log
-//! ([`disabled`](DaemonLog::disabled)). A single writer (the run holds the per-home lock),
-//! so no cross-process contention.
+//! The daemon's own always-on transcript, `daemon.log`, rotated on each start: everything
+//! outside a run, above all the exit, so a daemon that dies overnight leaves evidence. Each
+//! record rides the [`LogSink`] seam, formatted by `--log-format` (afkd's own records honor
+//! the flag; child output in `run.log` never does), then teed byte for byte to stdout for the
+//! journal, whose retention outlives the file's two lives. Best-effort: an unwritable state
+//! dir loses only the file branch, and only an unresolvable home disables the log.
 
 use std::fs;
 use std::io::Write;
@@ -41,18 +17,13 @@ use afkd_engine::logclock::LogClock;
 use crate::paths::{DAEMON_LOG_FILENAME, DAEMON_LOG_OLD_FILENAME};
 use crate::LogFormat;
 
-/// The daemon log's byte destination: the open `daemon.log` behind a mutex, so the one
-/// shared `Arc<DaemonLog>` can be written from every daemon thread. A [`LogSink`] so it
-/// composes under a [`StampingSink`]/[`JsonSink`] like any other destination; the stream
-/// distinction is not recorded (the daemon log is one interleaved transcript). Mirrors
-/// engine's private `RunFile`, kept app-side since this file lives here.
+/// The `daemon.log` destination behind a mutex, writable from every daemon thread. The
+/// stream is not recorded: it is one interleaved transcript.
 struct FileSink(Mutex<Box<dyn Write + Send>>);
 
 impl LogSink for FileSink {
     fn write_line(&self, _stream: LogStream, line: &[u8]) {
-        // Best-effort — a poisoned lock or a write/flush error drops the line, never
-        // faults the daemon. Flushed per line so the transcript is on disk the instant it
-        // is emitted (the daemon may be killed between events).
+        // Best-effort; flushed per line, since the daemon may be killed between events.
         if let Ok(mut writer) = self.0.lock() {
             let _ = writer.write_all(line);
             let _ = writer.flush();
@@ -60,28 +31,19 @@ impl LogSink for FileSink {
     }
 }
 
-/// The daemon log's fan-out (ADR-0065): each already-formatted record goes to the journal
-/// (real stdout) **and** to `daemon.log`, byte-for-byte the same bytes on both branches.
-/// It sits *below* the [`StampingSink`]/[`JsonSink`] formatter, so the framing is applied
-/// once and the two branches never drift.
-///
-/// Unlike engine's [`RunFileTee`](afkd_engine::log::RunFileTee) — which tees *different*
-/// framing (its file half owns an inner `StampingSink`) and re-points its file per run —
-/// both branches here carry the identical `line` and the file handle is fixed for the
-/// process's life. Best-effort: the inner sinks never block or panic, and the file branch
-/// is simply absent when the state dir could not be opened (then the record still reaches
-/// stdout).
+/// The fan-out below the formatter: each formatted record goes to the journal and to
+/// `daemon.log`, so the two never drift. Unlike the engine's `RunFileTee`, both branches carry
+/// the identical line and the file is fixed for the process's life.
 struct DaemonTee {
-    /// The journal branch: real stdout (`stdio_sink`), where systemd captures the record.
+    /// The journal branch, real stdout.
     journal: Arc<dyn LogSink>,
-    /// The file branch: the rotated `daemon.log`, or `None` on a best-effort file degrade.
+    /// The file branch, or `None` when the file could not be opened.
     file: Option<Arc<dyn LogSink>>,
 }
 
 impl LogSink for DaemonTee {
     fn write_line(&self, stream: LogStream, line: &[u8]) {
-        // The journal first — the durable branch (systemd retention), mirroring
-        // `RunFileTee`'s primary-first order — then the file copy if one is open.
+        // The journal first: the durable branch.
         self.journal.write_line(stream, line);
         if let Some(file) = &self.file {
             file.write_line(stream, line);
@@ -89,36 +51,25 @@ impl LogSink for DaemonTee {
     }
 }
 
-/// The daemon log (ADR-0065): a format-appropriate sink teeing every record to the journal
-/// (stdout) and, when open, `daemon.log`; or `None` when the home is wholly unresolvable
-/// (then every method is a silent no-op).
+/// The daemon log, or a silent no-op when the home is wholly unresolvable.
 pub(crate) struct DaemonLog {
-    /// The sink each event is written through, or `None` on a best-effort degrade (only an
-    /// unresolvable home; a mere file fault still tees to stdout).
+    /// The sink every event goes through; `None` only for an unresolvable home.
     sink: Option<Arc<dyn LogSink>>,
 }
 
 impl DaemonLog {
-    /// Rotate `<home>/daemon.log` to `daemon.log.old`, open a fresh one, and build the
-    /// `--log-format`-appropriate sink teeing every record to the journal (stdout) **and**
-    /// that file. A filesystem fault degrades the *file* branch to absent (stdout-only),
-    /// not the whole log, so the daemon's story still reaches the journal.
+    /// Rotate `daemon.log` to `daemon.log.old`, open a fresh one, and tee every record to it
+    /// and the journal. A file fault leaves the journal branch alone.
     pub(crate) fn start(home: &Path, format: LogFormat, clock: Arc<dyn LogClock>) -> Self {
         let file =
             Self::open(home).map(|file| Arc::new(FileSink(Mutex::new(file))) as Arc<dyn LogSink>);
         Self::over(file, stdio_sink(), format, clock)
     }
 
-    /// Build a live log over an explicit `(file, journal)` destination pair: wrap them in
-    /// the [`DaemonTee`], then the `--log-format`-appropriate formatter above the fan-out,
-    /// so both branches receive the identical formatted line. What each branch then *writes*
-    /// can differ under `Console`: the journal branch ends at a [`StdioSink`], which renders
-    /// the line as printable cells, while the file branch keeps the raw bytes — the file is
-    /// the forensic copy, the terminal the one that must be safe. Under `Json` the two stay
-    /// byte-identical, because a JSON record already escapes everything the console sink
-    /// would drop (`engine::log`'s `sanitizing_a_json_record_is_a_no_op`). The seam that lets tests
-    /// inject fake byte destinations and assert the fan-out without capturing process
-    /// stdout.
+    /// A live log over an explicit `(file, journal)` pair, the formatter above the fan-out.
+    /// Under `Console` the journal's [`StdioSink`] renders printable cells while the file keeps
+    /// the raw bytes, the forensic copy; under `Json` they stay identical, since a JSON record
+    /// already escapes everything. Tests inject fake destinations here.
     fn over(
         file: Option<Arc<dyn LogSink>>,
         journal: Arc<dyn LogSink>,
@@ -135,32 +86,24 @@ impl DaemonLog {
         Self { sink: Some(sink) }
     }
 
-    /// A permanently no-op daemon log — the degrade when the home cannot be resolved at
-    /// all (no `$AFKD_HOME`/`$HOME`), so there is nowhere to anchor the file. Every method
-    /// is a silent no-op, matching the best-effort posture.
+    /// A permanently no-op log, for a home that cannot be resolved.
     pub(crate) fn disabled() -> Self {
         Self { sink: None }
     }
 
-    /// Rotate the current log to `.old` and open a fresh, truncated `daemon.log`, returning
-    /// its writer — or `None` on any fault (the home is unwritable / cannot be created).
-    /// A missing current log makes the rotate a no-op; an existing `.old` is overwritten.
+    /// Rotate the current log to `.old` and open a fresh one, or `None` on any fault.
     fn open(home: &Path) -> Option<Box<dyn Write + Send>> {
-        // The home is normally already present (the run lock lives here), but create it
-        // best-effort so a first start still logs.
+        // Created best-effort, so a first start still logs.
         let _ = fs::create_dir_all(home);
         let current = home.join(DAEMON_LOG_FILENAME);
-        // Rotate this life's predecessor aside (ignore a missing source — the first ever
-        // start has no previous log).
+        // The first start ever has no predecessor to rotate.
         let _ = fs::rename(&current, home.join(DAEMON_LOG_OLD_FILENAME));
         fs::File::create(&current)
             .ok()
             .map(|f| Box::new(f) as Box<dyn Write + Send>)
     }
 
-    /// The one emit primitive: write `msg` as a single line through the sink (no-op when
-    /// the log degraded to `None`). The sink supplies the framing — the `yymmdd
-    /// hh:mm:ss.sss` stamp (console) or the JSON record (json).
+    /// Write `msg` as one line through the sink, which supplies the framing.
     fn event(&self, msg: &str) {
         if let Some(sink) = &self.sink {
             sink.write_line(LogStream::Stdout, format!("{msg}\n").as_bytes());
@@ -184,16 +127,13 @@ impl DaemonLog {
         ));
     }
 
-    /// The control socket bound at `path` (`afkd top` can attach).
+    /// The control socket bound at `path`.
     pub(crate) fn socket_bound(&self, path: &Path) {
         self.event(&format!("socket bound: path={}", path.display()));
     }
 
-    /// The optional TCP endpoint bound at `addr`, and whether it is `open` — i.e. the
-    /// `bind` block opted out of its password with `password none` (ADR-0060 §6
-    /// amendment) and anyone who can reach the address can attach. The machine-readable
-    /// half of the startup narration, so the operator record says which of the two an
-    /// endpoint was.
+    /// The optional TCP endpoint bound at `addr`, and whether it is `open`, opted out of its
+    /// password, so the record says which.
     pub(crate) fn tcp_bound(&self, addr: SocketAddr, open: bool) {
         self.event(&format!(
             "tcp endpoint bound: addr={addr} auth={}",
@@ -201,30 +141,24 @@ impl DaemonLog {
         ));
     }
 
-    /// The control socket could not be bound (degraded to no socket) — `afkd top` cannot
-    /// attach.
+    /// The control socket could not be bound, so `afkd top` cannot attach.
     pub(crate) fn socket_unavailable(&self, err: &str) {
         self.event(&format!("socket unavailable: {err}"));
     }
 
-    /// A shutdown/reload signal arrived, named (`SIGINT`/`SIGTERM`/`SIGHUP`).
+    /// A shutdown or reload signal arrived.
     pub(crate) fn signal(&self, name: &str) {
         self.event(&format!("signal: {name}"));
     }
 
-    /// A config reload's outcome (the same text the operator sees on stderr).
+    /// A config reload's outcome, as the operator sees it on stderr.
     pub(crate) fn reload(&self, msg: &str) {
         self.event(&format!("reload: {msg}"));
     }
 
-    /// A daemon-level service lifecycle transition: `verb` is
-    /// armed/stopped/crashed/error/queued, with an optional `detail` (the crash/error
-    /// reason, or the lane a `queued` service is parked on). `queued` is the one
-    /// per-**beat** verb here — outside ADR-0065's daemon-level capture set, and
-    /// deliberately: "why did this service do nothing for ten minutes" is exactly what the
-    /// transcript is read to answer, and only a genuinely contended lane ever emits it.
-    /// Its close is silent: a line every time a lane frees would be noise, and the one
-    /// above already named the wait.
+    /// A daemon-level service transition: armed, stopped, crashed, error or queued, with an
+    /// optional detail. `queued` is the one per-beat verb, logged because "why did this do
+    /// nothing for ten minutes" is what the transcript is read for; its close is silent.
     pub(crate) fn service(&self, name: &str, verb: &str, detail: Option<&str>) {
         match detail {
             Some(detail) => self.event(&format!("service {name}: {verb} ({detail})")),
@@ -232,10 +166,8 @@ impl DaemonLog {
         }
     }
 
-    /// A companion plugin's lifecycle, and its own output. `verb` is
-    /// started/stopped/restarting/exited/parked/`start failed`/`not started` for the
-    /// lifecycle half, and `out`/`err` for a line the child wrote — one verb for both,
-    /// because a companion has no service and this log **is** its sink (ADR-0082 §7).
+    /// A companion's lifecycle, and its own output (`out`/`err`): a companion has no service,
+    /// so this log is its sink.
     pub(crate) fn companion(&self, name: &str, verb: &str, detail: Option<&str>) {
         match detail {
             Some(detail) => self.event(&format!("companion {name}: {verb} ({detail})")),
@@ -243,8 +175,7 @@ impl DaemonLog {
         }
     }
 
-    /// A client attach/detach/refusal on the control socket. `id` is the registered client
-    /// id when known (a refusal happens pre-registration, so it carries `None`).
+    /// A client attach, detach or refusal; a refusal comes before registration, so no `id`.
     pub(crate) fn client(&self, id: Option<u64>, verb: &str, detail: Option<&str>) {
         let who = match id {
             Some(id) => format!("client #{id}"),
@@ -256,10 +187,8 @@ impl DaemonLog {
         }
     }
 
-    /// The health of an inbound accept loop: `endpoint` is the loop (`uds`/`tcp`), `verb` is
-    /// deferred/recovered/stopped/dropped, `detail` the OS error behind it. Edge-triggered
-    /// at the call site (one `deferred` per run of transient errors, one `recovered` when it
-    /// clears), so an fd storm cannot flood the transcript.
+    /// The health of an accept loop. Edge-triggered by the caller, so an fd storm cannot flood
+    /// the transcript.
     pub(crate) fn accept(&self, endpoint: &str, verb: &str, detail: Option<&str>) {
         match detail {
             Some(detail) => self.event(&format!("accept {endpoint}: {verb} ({detail})")),
@@ -267,45 +196,34 @@ impl DaemonLog {
         }
     }
 
-    /// A control command acted on, naming the client that sent it (ADR-0065 §"which client
-    /// sent them").
+    /// A control command acted on, naming the client that sent it.
     pub(crate) fn control(&self, client_id: u64, command: &str) {
         self.event(&format!("control from client #{client_id}: {command}"));
     }
 
-    /// A control command acted on that **no client sent**: a service body ran an
-    /// `afkd_queue` step (ADR-0052 §11). The [`control`](Self::control) twin for the one
-    /// control verb with a service behind it instead of a connection — a lane that is
-    /// mysteriously narrow the next morning must be explicable, and "a service body did
-    /// it" is the answer that is hardest to guess and cheapest to log.
+    /// A control command no client sent: a service body's `afkd_queue` step. A lane that is
+    /// mysteriously narrow the next morning must be explicable.
     pub(crate) fn control_from_service(&self, service: &str, command: &str) {
         self.event(&format!("control from service {service}: {command}"));
     }
 
-    /// The exit, always: the drain's reason and the process exit code. The headline record
-    /// — "the daemon exited and left nothing behind" is the failure this file exists to
-    /// make impossible.
+    /// The exit, always: the drain's reason and the exit code.
     pub(crate) fn exit(&self, reason: &str, code: u8) {
         self.event(&format!("exited: reason={reason} code={code}"));
     }
 
-    /// A cgroup straggler SIGKILLed at final exit (ADR-0058): a process still pinned in
-    /// the daemon's own cgroup after every drain completed (a leaked e2e test daemon, a
-    /// watchdog-orphaned tool). Logged so a leak is visible in the transcript rather than
-    /// vanishing silently at the moment it would otherwise have stalled the next restart.
+    /// A cgroup straggler SIGKILLed at final exit, logged so a leak is visible.
     pub(crate) fn swept(&self, pid: i32) {
         self.event(&format!("swept cgroup straggler at exit: pid={pid}"));
     }
 
-    /// A panic reached the hook: its formatted message (a panicking daemon must not die
-    /// silently).
+    /// A panic reached the hook.
     pub(crate) fn panic(&self, info: &str) {
         self.event(&format!("panic: {info}"));
     }
 }
 
-/// Comma-join `names`, or `(none)` when empty — a stable rendering for the armed/parked
-/// lists that stays greppable in both the console and JSON forms.
+/// Comma-join `names`, or `(none)`, greppable in both forms.
 fn join_or_none(names: &[&str]) -> String {
     if names.is_empty() {
         "(none)".to_string()

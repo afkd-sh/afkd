@@ -1,21 +1,7 @@
-//! The live progress `afkd install` and `afkd update` draw on a terminal's stderr.
-//!
-//! `afkd-app` hands over each step as data ([`InstallProgress`]); this module owns every
-//! word of it. A step prints a **header** once, whole, and under it at most one short,
-//! indented **live line** that is redrawn in place while the step runs — a bar where the
-//! server stated a size, else a spinner beside an elapsed time or a byte count. The next
-//! header, the report or the fault freezes the live line at its final form first, so
-//! nothing is ever written onto the end of it.
-//!
-//! The wording is pure ([`header_line`], [`bar_cells`], [`live_line`] and the formatters),
-//! the way `render`'s report lines are, so tests pin it without a terminal. Only
-//! [`Progress`] writes, and the CLI builds one only when stderr is a terminal: a pipe gets
-//! nothing from here at all.
-//!
-//! **The live line never wraps.** It is redrawn with a bare `\r` and padded to the previous
-//! draw's width — no `ESC[K`, so `TERM=dumb` renders it — and a wrapped line cannot be
-//! redrawn that way. So it holds no URL (that is the header's) and stays under 60 columns
-//! at the tarball cap, which is why no terminal width is ever read.
+//! The live progress `afkd install` and `afkd update` draw on a terminal's stderr: a header
+//! per step and under it at most one live line, redrawn in place. The redraw is a bare `\r`
+//! padded to the previous width (no `ESC[K`, so `TERM=dumb` renders it), which only works on
+//! a line that never wraps: so the live line holds no URL and stays under 60 columns.
 
 use std::io::{self, Write};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -32,15 +18,13 @@ const BAR_CELLS: usize = 24;
 /// The spinner's frames: the ten-frame braille cycle.
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-/// The partial cell at the bar's fill edge, one to seven eighths — the precision
-/// `docs/tui-style.md` §5 uses for the trend ladder.
+/// The partial cell at the bar's fill edge, one to seven eighths.
 const EIGHTHS: [char; 7] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 
 /// The spinner's cadence, and the least time between two byte-count redraws.
 const TICK: Duration = Duration::from_millis(100);
 
 /// A step's header, or `None` for the one event that is not a step (a byte count).
-/// `update` passes the plugin, so a sweep reads plugin by plugin.
 pub(crate) fn header_line(event: &InstallProgress, plugin: Option<&str>) -> Option<String> {
     let header = match event {
         InstallProgress::Resolving { name, index } => format!("Resolving {name} through {index}"),
@@ -56,9 +40,8 @@ pub(crate) fn header_line(event: &InstallProgress, plugin: Option<&str>) -> Opti
     })
 }
 
-/// The download bar: always [`BAR_CELLS`] cells, filled in eighths and floored, so it never
-/// shows more than has arrived and is full only once all of it has. A `received` past
-/// `total` is a full bar; a `total` of zero draws an empty one rather than dividing by it.
+/// The download bar: [`BAR_CELLS`] cells filled in floored eighths, so it is full only once
+/// everything has arrived. A zero `total` draws an empty bar rather than dividing by it.
 pub(crate) fn bar_cells(received: u64, total: u64) -> String {
     let eighths = match total {
         0 => 0,
@@ -88,9 +71,7 @@ pub(crate) fn percent(received: u64, total: u64) -> String {
     format!("{whole:>3}%")
 }
 
-/// A byte count: whole bytes under 1 KiB, else KiB, MiB or GiB to one rounded decimal. A
-/// tarball is capped at 64 MiB; the GiB step is for `self-uninstall`, whose run history
-/// can outgrow that.
+/// A byte count: whole bytes under 1 KiB, else KiB, MiB or GiB to one rounded decimal.
 pub(crate) fn format_bytes(bytes: u64) -> String {
     const KIB: u64 = 1024;
     if bytes < KIB {
@@ -129,10 +110,8 @@ pub(crate) enum Live {
     Bytes { received: u64, total: Option<u64> },
 }
 
-/// One live line, two spaces in, as it reads at `now` — the clock is passed in, so this is
-/// pure. `spinner` is the frame to draw, or `None` for the frozen form. A download with a
-/// usable total is a bar with its percent and figures, spinner or not; anything else is the
-/// spinner beside the figure, and the figure alone once frozen.
+/// One live line as it reads at `now`; `spinner` is the frame to draw, or `None` for the
+/// frozen form.
 pub(crate) fn live_line(live: &Live, now: Instant, spinner: Option<char>) -> String {
     let figure = match *live {
         Live::Timer { started } => format_elapsed(now.saturating_duration_since(started)),
@@ -156,13 +135,8 @@ pub(crate) fn live_line(live: &Live, now: Instant, spinner: Option<char>) -> Str
     }
 }
 
-/// The progress writer: stamps the pure lines onto `out`, and owns the ticker that turns
-/// the spinner while a clone or a build blocks the thread that would otherwise draw it.
-///
-/// The ticker and the observer share one [`Screen`] behind one lock, and each draw is one
-/// `write_all` under it, so a tick and an event never interleave bytes. [`Progress::finish`]
-/// — or the `Drop` that calls it, so an early return cannot leave the ticker running or the
-/// cursor mid-line — stops the ticker and freezes the last live line.
+/// The progress writer. The ticker and the observer share one [`Screen`] behind one lock,
+/// and each draw is one `write_all` under it, so a tick and an event never interleave bytes.
 pub(crate) struct Progress {
     screen: Arc<Mutex<Screen>>,
     stop: Option<mpsc::Sender<()>>,
@@ -212,8 +186,7 @@ impl Progress {
         lock(&self.screen).observe(Some(plugin), event);
     }
 
-    /// Stop the ticker and freeze the last live line, leaving the cursor at the start of a
-    /// fresh line for whatever prints next. Idempotent.
+    /// Stop the ticker and freeze the last live line. Idempotent.
     pub(crate) fn finish(&mut self) {
         // Dropping the sender is what ends the ticker's wait; joining it is what makes
         // "nothing is drawn after this returns" true.
@@ -266,8 +239,7 @@ impl Screen {
         self.freeze();
         let _ = writeln!(self.out, "{header}");
         let _ = self.out.flush();
-        // The live line the step opens, if it has one. The index lookup and a local copy are
-        // over too soon for one to be worth drawing.
+        // The index lookup and a local copy are over too soon to be worth a live line.
         self.live = match event {
             InstallProgress::Cloning { .. } | InstallProgress::Building { .. } => {
                 Some(Live::Timer {
@@ -296,7 +268,6 @@ impl Screen {
         self.live = None;
     }
 
-    /// Redraw the live line over the previous one, if there is a live line at all.
     fn draw(&mut self, frozen: bool) {
         let Some(live) = &self.live else {
             return;

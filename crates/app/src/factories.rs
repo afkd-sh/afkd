@@ -1,16 +1,7 @@
-//! The vendor-aware factory wiring (ADR-0006 §6): the `kind → provider` registry,
-//! the vendor-blind worker router, and the per-vendor factory functions that
-//! validate a service's settings and construct its worker/trigger.
-//!
-//! This is the one place in the system that names Claude and Codex; `lang` and
-//! `engine` never learn a vendor exists, and an upstream integration arrives as an installed
-//! plugin rather than a factory here (ADR-0082's 2026-09-26 amendment). The crate root
-//! reaches this concern through a small `pub(crate)` seam — [`ProviderRegistry`]
-//! (built once and looked up per service), the factory I/O types [`ServiceCtx`] /
-//! [`BuiltTrigger`], the [`TriggerFactory`] alias the registry hands back, and
-//! [`build_worker_router`] — while the router, the factory functions, and the two
-//! lowering helpers stay private to the module. The `*_KIND` trigger vocabulary is
-//! owned at the crate root (shared with the `headless` run backend) and imported here.
+//! The vendor-aware factory wiring: the `kind → provider` registry, the vendor-blind worker
+//! router, and the per-vendor factories that validate a service's settings and build its
+//! worker or trigger. The one place that names Claude and Codex; an upstream integration
+//! arrives as an installed plugin instead.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -49,142 +40,84 @@ use crate::{
     DAILY_KIND, FSWATCH_KIND, HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
 
-/// Builds a worker provider for the agents of one `worker_kind`: validates each
-/// agent's settings and returns the boxed [`Worker`] **paired with the host
-/// requirements it declares** (a bad setting ⇒ `ConfigError`).
-///
-/// A provider with no host need (one that does not implement the trait) yields an
-/// empty list.
-///
-/// The third tuple element is the non-fatal [`ConfigWarning`]s the settings raised
-/// (today an unrecognized `model`): the value still constructs, but the caller bubbles
-/// the nudge up to the surface that presents it. A provider that raises none returns an
-/// empty list.
+/// Builds the worker for one `worker_kind`'s agents, with the host requirements it declares
+/// and the warnings its settings raised. The requirements are gathered here, while the
+/// concrete type is still known: a boxed `dyn Worker` can no longer be asked.
 type WorkerFactory = fn(&[&Agent], &Arc<ChildProcessGroups>) -> Result<BuiltWorker, ConfigError>;
 
-/// One worker factory's output: the boxed [`Worker`], the host requirements it declares
-/// (ADR-0014 §7), and the non-fatal [`ConfigWarning`]s its settings raised.
+/// One worker factory's output: the worker, its host requirements and its warnings.
 type BuiltWorker = (
     Box<dyn Worker + Send + Sync>,
     Vec<HostRequirement>,
     Vec<ConfigWarning>,
 );
 
-/// The assembled worker router: the shared `dyn Worker`, the de-duplicated config-wide
-/// host requirements, and the accumulated non-fatal worker-build [`ConfigWarning`]s.
+/// The assembled router: the shared worker, the de-duplicated host requirements and the
+/// warnings.
 type BuiltRouter = (
     Arc<dyn Worker + Send + Sync>,
     Vec<HostRequirement>,
     Vec<ConfigWarning>,
 );
 
-/// Builds a trigger provider from a trigger's settings and its service context:
-/// validates the settings and returns a [`BuiltTrigger`] (a bad setting ⇒
-/// `ConfigError`).
+/// Builds a trigger from its settings and its service context.
 pub(crate) type TriggerFactory =
     fn(&SettingsTree, &ServiceCtx, &Arc<ChildProcessGroups>) -> Result<BuiltTrigger, ConfigError>;
 
-/// A constructed trigger plus how its runner should obtain each run's scratch
-/// directory — the provider declares whether it prepares scratch itself (the
-/// plugin trigger does; the interval trigger does not).
+/// A constructed trigger, and whether it prepares its own scratch directory, as a plugin
+/// trigger does.
 pub(crate) struct BuiltTrigger {
-    // `Arc<dyn Trigger + Send + Sync>` (not `Box`) so the supervisor can retain the
-    // recipe and re-arm the service on a fresh thread after a control Stop/Start
-    // (ADR-0026): the trigger is shared across re-arms.
+    // An `Arc`, so the supervisor can re-arm the service on a fresh thread after a stop.
     pub(crate) trigger: Arc<dyn Trigger + Send + Sync>,
     pub(crate) prepares_scratch: bool,
-    /// Whether this is the `manual` (operator-`t`-only) trigger (ADR-0050 §6a): the pure
-    /// naming-layer signal the wiring hands the keyless [`ScratchPolicy::PerRunSubdir`] so
-    /// an on-demand run's run id carries `-m` in the attempt slot. Only
-    /// [`manual_trigger_factory`] sets `true`; every scheduled/plugin trigger leaves it
-    /// `false`. The claim/dedup path is untouched.
+    /// Whether this is the `manual` trigger, so an on-demand run's id carries `-m`.
     pub(crate) manual: bool,
-    /// Whether this trigger **claims a unit** and so exports a `@{run:thread}` onto the
-    /// per-run context (ADR-0067): `true` for a plugin trigger, which claims a unit through
-    /// the spine, `false` for the seven compiled-in keyless ones
-    /// (interval/daily/hourly/monthly/fswatch/webhook/manual). Set explicitly at each site
-    /// — semantically distinct from `prepares_scratch`, not aliased to it. Consumed by the
-    /// load-time keyless-gate check in `collect_wiring_errors`: a `@{run:thread}` in an
-    /// agent reachable from a `provides_claim == false` service is a hard config fault.
+    /// Whether this trigger claims a unit and so exports `@{run:thread}`: a plugin trigger's
+    /// does, the keyless ones not. Read by the load-time check that refuses a
+    /// `@{run:thread}` an unclaiming service could reach.
     pub(crate) provides_claim: bool,
-    /// The non-fatal [`ConfigWarning`]s this trigger's settings raised (today a
-    /// `monthly` day-of-month overshoot, ADR-0048, or its ordinal-weekday sibling,
-    /// ADR-0054), with an **empty** `file` — stamped with the root config path at the
-    /// `collect_wiring_errors` seam, exactly as the worker warnings are. Empty for every
-    /// trigger that raises none.
+    /// The warnings its settings raised, with an empty `file` the wiring stamps later.
     pub(crate) warnings: Vec<ConfigWarning>,
 }
 
-/// The per-service context a trigger factory needs (the working location and the
-/// scratch root the per-run/per-attempt subdir is created beneath), plus the
-/// service's log sink (ADR-0027) so a trigger's own drive-path diagnostics route
-/// through the same capturing sink the runner and supervisor use — teed into the run's
-/// `run.log` and broadcast to attached `afkd top` clients (ADR-0063) like every other
-/// line, never dropped on raw stderr. Under the default
-/// [`StdioSink`](afkd_engine::log::StdioSink) (headless `run`) those diagnostics still
-/// reach the console, timestamp-prefixed by the wrapping `StampingSink` (only the inner
-/// `StdioSink`'s own bytes are unchanged).
+/// The per-service context a trigger factory needs: the working location and scratch root,
+/// and the service's log sink, so a trigger's own diagnostics reach `run.log` and the
+/// attached clients like every other line.
 pub(crate) struct ServiceCtx {
     pub(crate) root: PathBuf,
     pub(crate) scratch_root: PathBuf,
-    /// The service's name — carried so a trigger factory can attribute a settings
-    /// warning to it (the `monthly` overshoot names its service, ADR-0048).
+    /// The service's name, for attributing a settings warning.
     pub(crate) service_name: String,
-    /// Every service this daemon runs, instance suffixes stripped and de-duplicated
-    /// ([`crate::service_roster`]). Carried for the claim-bearing trigger factory, whose
-    /// plugin has to tell a sibling service from one this config no longer runs — a plugin
-    /// trigger's `hello` hands it over. Empty on a build that never polls. Shared: one
-    /// allocation per build, not one per service.
+    /// Every service this daemon runs, instance suffixes stripped, for a claim-bearing
+    /// plugin to tell a sibling from one the config no longer runs. Shared, one per build.
     pub(crate) service_roster: Arc<[String]>,
     /// The service's log sink, shared with the runner + supervisor fault path.
     pub(crate) sink: Arc<dyn afkd_engine::log::LogSink>,
-    /// The service's report handle (ADR-0024): the observer-bound handle on a supervised
-    /// (headless) run, so a trigger's own non-run diagnostics reach the status file and
-    /// every attached `afkd top` client; the no-op handle on the hermetic
-    /// `validate`/`doctor` build, which binds no reporter.
+    /// The service's report handle: observer-bound on a supervised run, a no-op on the
+    /// hermetic `validate` and `doctor` build.
     pub(crate) report: afkd_engine::report::ReportHandle,
-    /// The civil-time clock the plugin trigger (`CallerPrepared`) mints its per-run dir
-    /// names against (ADR-0050 §5): the same shared [`SystemLogClock`] the sink stamps
-    /// with, so a run's dir name and its log stamps read one instant. The plugin
-    /// trigger takes the engine's `Arc<dyn LogClock>` (staying hermetic — it names no
-    /// tz library).
+    /// The civil clock a plugin trigger names its run dirs against, the sink's own, so a dir
+    /// name and its log stamps read one instant.
     pub(crate) naming_clock: Arc<dyn afkd_engine::logclock::LogClock>,
-    /// The per-run file-log tee (ADR-0050 §4) the plugin trigger (`CallerPrepared`) installs
-    /// each run's `run.log` into. `Some` on the run path, `None` on the
-    /// `validate`/`doctor` build (which never runs).
+    /// The per-run file-log tee a plugin trigger installs each `run.log` into; `None` on the
+    /// hermetic build.
     pub(crate) run_log: Option<Arc<afkd_engine::log::RunFileTee>>,
-    /// The per-run trace sink (ADR-0068) the plugin trigger (`CallerPrepared`) arms each run's
-    /// `trace.jsonl` on, beside its `run.log`. The **same** `Arc<JsonlTraceSink>` the
-    /// service's `TraceHandle` fans events to, so whichever seam runs arms/clears one sink.
-    /// `Some` on the run path, `None` on the `validate`/`doctor` build (which never runs).
+    /// The per-run trace sink a plugin trigger arms each `trace.jsonl` on, the same one the
+    /// service's `TraceHandle` fans to; `None` on the hermetic build.
     pub(crate) trace_sink: Option<Arc<afkd_engine::log::JsonlTraceSink>>,
-    /// Whether a `webhook` trigger (ADR-0055) should register against the shared inbound
-    /// server and thus arm a real bound socket. `true` on the run path; `false` on the
-    /// hermetic `validate`/`doctor` build, which constructs the trigger only to read its
-    /// warnings and must never bind a socket (a detached source is used instead).
+    /// Whether a `webhook` trigger binds the shared inbound server; never on the hermetic
+    /// build.
     pub(crate) webhook_bind: bool,
-    /// The `queue NAME { priority … }` lane this service joined (ADR-0009), `None` when
-    /// it named none. Read only by the plugin trigger factory, the one **claim-bearing**
-    /// trigger — exactly as `webhook_bind` is read only by one — because a plugin
-    /// trigger's beat claims a unit remotely before it reaches the runner and so has to
-    /// hold the lane from above the poll. That is also why the level has to reach here
-    /// and not only the
-    /// `QueuedRunner`: for a poller, the pre-poll acquire is the one that decides its
-    /// place in the line. The keyless triggers keep gating through the `QueuedRunner`
-    /// alone. `None` on the hermetic `validate`/`doctor` build, like `run_log`/
-    /// `trace_sink`.
+    /// The lane this service joined, if any. Read only by the plugin trigger: it claims
+    /// remotely before the runner, so it must hold the lane from above the poll, which is where
+    /// a poller's place in the line is decided. `None` on the hermetic build.
     pub(crate) queue: Option<afkd_engine::queue::Lane>,
-    /// `Some(<temp>/afkd/runs/<service>)` only for a `persist_runs false` service: the
-    /// temp base a plugin trigger mints each attempt's live scratch under, before
-    /// [`unit_ephemeral_scratch`] disposes of it. Read only by the plugin trigger
-    /// factory; the keyless path gets the same value through
-    /// `ServiceRunner::with_ephemeral_scratch_root`. `None` for `persist_runs true`.
+    /// The temp base a `persist_runs false` plugin trigger mints its scratch under.
     pub(crate) ephemeral_scratch_root: Option<PathBuf>,
 }
 
-/// A plugin trigger's `persist_runs false` wiring for the temp base `root`: the base plus
-/// [`afkd_system::fs::dispose_run_dir`], the same disposal the keyless `ServiceRunner`
-/// reaps through, so the two paths cannot drift. `None` stays `None` (keep every run).
+/// A plugin trigger's `persist_runs false` wiring: the base plus the same disposal the keyless
+/// runner reaps through, so the two cannot drift.
 pub(crate) fn unit_ephemeral_scratch(root: Option<PathBuf>) -> Option<(PathBuf, DisposeRunDir)> {
     root.map(|temp| {
         (
@@ -194,20 +127,14 @@ pub(crate) fn unit_ephemeral_scratch(root: Option<PathBuf>) -> Option<(PathBuf, 
     })
 }
 
-/// The claim-journal binding for `ctx`'s service (ADR-0059), or `None` off the
-/// headless run path (where no journal is installed). The plugin trigger factory hands
-/// this to its trigger so it records/releases/reaps its claimed units.
+/// The claim-journal binding for `ctx`'s service, or `None` off the headless run.
 fn claim_tracker(ctx: &ServiceCtx) -> Option<afkd_engine::claimjournal::ClaimTracker> {
     crate::claims::current_claim_journal().map(|journal| {
         afkd_engine::claimjournal::ClaimTracker::new(journal, ctx.service_name.clone())
     })
 }
 
-/// The due-journal binding for `ctx`'s service (`catch_up`), or `None` when the service
-/// did not ask for it or no journal is installed (the hermetic `validate`/`doctor` build).
-/// The four time-trigger factories hand this to their trigger so its next-due instant
-/// survives a restart. `instances` copies carry distinct names, so each keeps its own
-/// record.
+/// The due-journal binding for a `catch_up` service, or `None`; copies keep their own records.
 fn due_tracker(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -223,12 +150,8 @@ fn due_tracker(
         .map(|journal| afkd_engine::duejournal::DueTracker::new(journal, ctx.service_name.clone())))
 }
 
-/// How a kind is provided: by a compiled-in factory, or by an installed plugin's manifest
-/// (ADR-0082). One enum per role, because the two carry different factory types.
-///
-/// The built-in arm always wins the lookup — a plugin kind is spelled `<install>.<kind>`,
-/// which no built-in is, so the precedence here is belt-and-braces: a config that means
-/// `interval` can never silently get someone else's.
+/// How a kind is provided: a compiled-in factory or an installed plugin. A plugin kind is
+/// spelled `<install>.<kind>`, which no built-in is.
 pub(crate) enum TriggerProvision<'a> {
     /// A compiled-in provider: its factory.
     Builtin(TriggerFactory),
@@ -244,15 +167,9 @@ pub(crate) enum WorkerProvision<'a> {
     Plugin(&'a PluginKind),
 }
 
-/// The `kind → provider` map. The only vendor-aware place in the system;
-/// `lang` and `engine` never learn a vendor exists.
-///
-/// It carries **two** tiers since ADR-0082: the compiled-in factories, and whatever is
-/// installed under `<config dir>/plugins`. The plugin tier is an owned [`Plugins`] value
-/// — a registry is *carried* by a build rather than rediscovered, so no build function
-/// ever reads the filesystem and the live `autoscale` mint path does no directory walk.
-/// [`Self::builtin`] carries the empty tier, so every test that takes it is plugin-free by
-/// construction and can never be steered by the developer's own config directory.
+/// The `kind → provider` map: the compiled-in factories and the installed plugin tier. The
+/// tier is carried, never rediscovered, so no build reads the filesystem; [`Self::builtin`]
+/// carries an empty one, so tests are plugin-free by construction.
 pub struct ProviderRegistry {
     workers: HashMap<&'static str, WorkerFactory>,
     triggers: HashMap<&'static str, TriggerFactory>,
@@ -260,9 +177,7 @@ pub struct ProviderRegistry {
 }
 
 impl ProviderRegistry {
-    /// The compiled-in registry: the seven keyless triggers and the two workers, and
-    /// **no** plugins. An upstream integration is not added here: it is a plugin an
-    /// operator installs.
+    /// The compiled-in registry, with no plugins.
     pub fn builtin() -> Self {
         let mut workers: HashMap<&'static str, WorkerFactory> = HashMap::new();
         workers.insert(afkd_claude::WORKER_KIND, claude_worker_factory);
@@ -284,8 +199,7 @@ impl ProviderRegistry {
         }
     }
 
-    /// The compiled-in registry plus an already-loaded plugin tier — the constructor the
-    /// two discovery constructors and the plugin tests share.
+    /// The compiled-in registry plus a loaded plugin tier.
     pub(crate) fn with_plugins(plugins: Plugins) -> Self {
         Self {
             plugins,
@@ -293,11 +207,8 @@ impl ProviderRegistry {
         }
     }
 
-    /// Discover what is installed under this host's config directory, **accumulating**
-    /// every manifest fault as a located [`Finding`] (ADR-0082 §9).
-    ///
-    /// The registry it returns holds every plugin that *did* load, so a config naming a
-    /// good plugin's kind still validates beside a broken neighbour.
+    /// Discover what is installed here, every manifest fault a located [`Finding`]:
+    /// `validate`'s constructor. Every plugin that did load is held.
     pub fn installed() -> (Self, Vec<Finding>) {
         let (plugins, faults) = Plugins::discover();
         let findings = faults
@@ -310,12 +221,7 @@ impl ProviderRegistry {
         (Self::with_plugins(plugins), findings)
     }
 
-    /// [`Self::installed`]'s first-fault twin: the constructor `doctor`, the run path and
-    /// the daemon take, so all three refuse a broken manifest identically while
-    /// `validate` cards them all.
-    ///
-    /// Mirrors the config loader's own `load_collecting`/`load` duality, so the "every
-    /// fault vs. the first" choice lives at one place rather than at each discovery site.
+    /// [`Self::installed`]'s first-fault twin, for `doctor`, the run and the daemon.
     pub fn installed_strict() -> Result<Self, ConfigError> {
         let (plugins, faults) = Plugins::discover();
         match faults.into_iter().next() {
@@ -324,8 +230,7 @@ impl ProviderRegistry {
         }
     }
 
-    /// The provider for worker kind `kind` — a compiled-in factory, or an installed
-    /// plugin's declaration.
+    /// The provider for worker kind `kind`.
     fn worker(&self, kind: &str) -> Option<WorkerProvision<'_>> {
         match self.workers.get(kind).copied() {
             Some(factory) => Some(WorkerProvision::Builtin(factory)),
@@ -333,8 +238,7 @@ impl ProviderRegistry {
         }
     }
 
-    /// The provider for trigger kind `kind` — a compiled-in factory, or an installed
-    /// plugin's declaration.
+    /// The provider for trigger kind `kind`.
     pub(crate) fn trigger(&self, kind: &str) -> Option<TriggerProvision<'_>> {
         match self.triggers.get(kind).copied() {
             Some(factory) => Some(TriggerProvision::Builtin(factory)),
@@ -342,24 +246,21 @@ impl ProviderRegistry {
         }
     }
 
-    /// This registry with `kind`'s compiled-in factory replaced by `factory`: how a test
-    /// sees the [`ServiceCtx`] a build hands each trigger.
+    /// This registry with `kind`'s factory replaced, so a test sees the [`ServiceCtx`].
     #[cfg(test)]
     pub(crate) fn with_trigger(mut self, kind: &'static str, factory: TriggerFactory) -> Self {
         self.triggers.insert(kind, factory);
         self
     }
 
-    /// The compiled-in worker kinds, sorted — the candidate set for a "did you mean …?"
-    /// hint on an unknown worker kind. A plugin kind's typo is the checker's to hint at,
-    /// in the plugin's own namespace.
+    /// The compiled-in worker kinds, sorted, for a "did you mean" hint.
     pub(crate) fn worker_kinds(&self) -> Vec<&str> {
         let mut kinds: Vec<&str> = self.workers.keys().copied().collect();
         kinds.sort_unstable();
         kinds
     }
 
-    /// The compiled-in trigger kinds, sorted — [`Self::worker_kinds`]' trigger twin.
+    /// The compiled-in trigger kinds, sorted.
     pub(crate) fn trigger_kinds(&self) -> Vec<&str> {
         let mut kinds: Vec<&str> = self.triggers.keys().copied().collect();
         kinds.sort_unstable();
@@ -367,8 +268,7 @@ impl ProviderRegistry {
     }
 }
 
-/// The manifest path a discovery fault locates at. Every fault discovery raises is a
-/// [`ConfigError::PluginManifest`]; the `_` arm exists only because the type is open.
+/// The manifest path a discovery fault locates at.
 fn manifest_path_of(error: &ConfigError) -> PathBuf {
     match error {
         ConfigError::PluginManifest { path, .. } => path.clone(),
@@ -376,38 +276,28 @@ fn manifest_path_of(error: &ConfigError) -> PathBuf {
     }
 }
 
-/// The `kind → duration-typed settings keys` map (ADR-0028 amendment): the second
-/// vendor-aware table, beside the registry it mirrors.
-///
-/// Each entry names a declaration the provider owns, next to the reader that consumes those
-/// keys. The core learns only *that* a key is a duration, so the reload can compare
-/// `every "1m"` against `every "60s"` by value while every other opaque scalar keeps its
-/// spelling as its identity. A kind that reads no duration says `&[]` — declared, not
-/// omitted, and `every_registered_kind_declares_its_duration_keys` is what keeps the two
-/// tables in step.
+/// The duration-typed settings keys per kind, so a reload compares `every "1m"` against
+/// `every "60s"` by value. A kind reading none says `&[]`; a test keeps this in step with the
+/// registry.
 const TRIGGER_DURATION_KEYS: &[(&str, &[&str])] = &[
     (INTERVAL_KIND, afkd_lang::INTERVAL_DURATION_KEYS),
     (FSWATCH_KIND, afkd_lang::FSWATCH_DURATION_KEYS),
-    // The four wall-clock/inbound built-ins carry times of day, weekday tokens, a listen
-    // address and a secret id — no duration among them.
+    // Times of day, weekdays, an address and a secret id: no duration.
     (DAILY_KIND, &[]),
     (HOURLY_KIND, &[]),
     (MONTHLY_KIND, &[]),
     (WEBHOOK_KIND, &[]),
-    // A `manual` trigger has no settings at all.
     (MANUAL_KIND, &[]),
 ];
 
-/// The worker half of [`TRIGGER_DURATION_KEYS`]. Neither registered worker declares one:
-/// an agent's `timeout` is a typed core field, never a setting.
+/// The worker half: an agent's `timeout` is a typed core field, never a setting.
 const WORKER_DURATION_KEYS: &[(&str, &[&str])] = &[
     (afkd_claude::WORKER_KIND, afkd_claude::DURATION_KEYS),
     (afkd_codex::WORKER_KIND, afkd_codex::DURATION_KEYS),
 ];
 
-/// The production [`SettingsSchema`]: the two tables above, looked up by kind. A ZST, since a
-/// declaration is `&'static` data — which is why [`reconcile`](crate::reconcile::reconcile)
-/// can take a schema and still be pure, and why it never needs the registry itself.
+/// The production [`SettingsSchema`]: `&'static` data, which lets
+/// [`reconcile`](crate::reconcile::reconcile) take a schema and stay pure.
 pub(crate) struct BuiltinSchema;
 
 impl SettingsSchema for BuiltinSchema {
@@ -416,8 +306,7 @@ impl SettingsSchema for BuiltinSchema {
     }
 
     fn worker_duration_keys(&self, worker_kind: &str) -> &[&str] {
-        // `Config`'s agents carry an empty `worker_kind` until `resolved_agents` defaults it,
-        // and that default is the app's fact, not the core's.
+        // An agent's empty `worker_kind` defaults in the app, not the core.
         let kind = match worker_kind.is_empty() {
             true => crate::DEFAULT_WORKER_KIND,
             false => worker_kind,
@@ -426,8 +315,7 @@ impl SettingsSchema for BuiltinSchema {
     }
 }
 
-/// The declaration for `kind`, or `&[]` for a kind no provider registered — today's
-/// byte-compare, by construction.
+/// The declaration for `kind`, `&[]` for an unregistered one.
 fn lookup(table: &'static [(&str, &[&str])], kind: &str) -> &'static [&'static str] {
     table
         .iter()
@@ -436,20 +324,13 @@ fn lookup(table: &'static [(&str, &[&str])], kind: &str) -> &'static [&'static s
         .unwrap_or(&[])
 }
 
-/// Resolve every installed companion into the spec the daemon runs it by (ADR-0082
-/// §1/§7, lang-v2 §16.1) — the registry+config fold the supervisor is handed, so
-/// [`companion`](crate::companion) itself never learns what a registry is. The config
-/// runs every installed companion, its [`Config::companions`], each told the settings
-/// its `plugins/@scope/name.afkd` writes, typed by the manifest's `[config]` schema.
-///
-/// Read at boot and again on every reload, and the reload's whole diff is over what this
-/// returns. A companion's settings are typed values already, a duration its
-/// milliseconds, so `refresh 1m` and `refresh 60s` produce the same [`CompanionSpec`] and
-/// a respelling does not bounce a child.
+/// Resolve every installed companion into the spec the daemon runs it by, its settings typed
+/// by the manifest's `[config]` schema, so the supervisor never learns what a registry is. The
+/// reload's whole diff is over these; settings are typed values, so `refresh 1m` and
+/// `refresh 60s` do not bounce a child.
 pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> Vec<CompanionSpec> {
-    // Each companion was listed from this registry's `lang_installed`, which this lookup
-    // inverts, so every one resolves, flat or scoped; the skip only keeps the fold total
-    // against a registry other than the one the config was loaded against.
+    // Each companion was listed from this registry, so every one resolves; the skip only keeps
+    // the fold total.
     config
         .companions
         .iter()
@@ -471,20 +352,13 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
         .collect()
 }
 
-/// Each installed provider's settings file as the JSON a child afkd starts for one of its
-/// calls is sent (lang-v2 §16.3/§16.4), by install name: what its
-/// [`Config::provider_configs`] entry writes, typed by its manifest's `[config]` schema
-/// as a companion's settings are, so `refresh 1m` and `refresh 60s` give the same value.
-/// A provider with no `[config]` has no entry, and its children are sent `{}`.
-///
-/// Read at boot and again on every applied reload, whose settings row is the diff of two
-/// of these.
+/// Each provider's settings file as the JSON its call children are sent, by install name,
+/// typed like a companion's. A provider with no `[config]` has no entry and sends `{}`. Read at
+/// boot and on every applied reload.
 pub(crate) fn provider_settings(
     providers: &ProviderRegistry,
     config: &Config,
 ) -> BTreeMap<String, serde_json::Value> {
-    // As in `companion_specs`: every entry resolves against the registry the config was
-    // loaded against, and the skip only keeps the fold total against another.
     config
         .provider_configs
         .iter()
@@ -501,19 +375,10 @@ pub(crate) fn provider_settings(
         .collect()
 }
 
-/// A proto 2 plugin's settings as JSON: what is `written`, typed by `schema` as a proto 2
-/// action's arguments are, and the schema's default for each key it leaves out. A key with
-/// neither is omitted, and so is a written key the schema does not hold; no schema gives
-/// `{}`.
-///
-/// Three callers: a companion's `hello` settings (lang-v2 §16.4), by its manifest's
-/// `[config]` schema — a companion with none had its file warned about and ignored — a
-/// provider's per-call settings (§16.4), by the same schema, and a plugin agent's `run`
-/// settings (§9.1), by its kind's own keys.
-///
-/// A written value that does not fit its key is omitted too, never a panic: the checker
-/// typed every value against the same schema and refused a jitter in a settings file or
-/// an agent block, so that arm is unreachable.
+/// A plugin's settings as JSON: what is `written`, typed by `schema`, defaults filled; a key
+/// with neither, or one the schema lacks, is omitted. For a companion's `hello`, a provider's
+/// calls and a plugin agent's `run`. A value that does not fit its key is omitted rather than
+/// a panic, though the checker makes that unreachable.
 fn typed_settings(
     schema: Option<&afkd_lang::schema::Schema>,
     written: &[(String, afkd_lang::ir::SettingValue)],
@@ -531,8 +396,8 @@ fn typed_settings(
     serde_json::Value::Object(settings)
 }
 
-/// A setting a companion's file writes, as the value [`pluginaction::to_json`] types: an
-/// enum word as its text. `None` for what a settings file cannot hold.
+/// A settings-file value as [`pluginaction::to_json`] types it; `None` for what a file cannot
+/// hold.
 fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<afkd_lang::Value> {
     use afkd_lang::ir::SettingValue;
     Some(match value {
@@ -552,19 +417,11 @@ fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<afkd_lang::Value
     })
 }
 
-/// Build the trigger for a plugin-provided kind (ADR-0082 §6): assemble the unit-drive
-/// spine over the plugin's own executable, with the service's trigger `hooks` for it to
-/// run (lang-v2 §13.8). Its block needs no judging here: the checker already typed it
-/// against the manifest.
-///
-/// It **claims a unit** (`provides_claim: true`) and **prepares scratch**: the plugin
-/// hands work items over as data and the spine writes their files — the `task.md` entry
-/// under the untrusted-text frame — as every claim-bearing trigger's spine does.
-///
-/// Nothing spawns here. The child is started lazily at the first poll of an arming, so
-/// `validate` and `doctor` (which build through this same path) stay hermetic and never
-/// run a stranger's binary, and a missing executable is the named drive-time fault rather
-/// than a config error.
+/// Build the trigger for a plugin kind: the unit-drive spine over the plugin's executable,
+/// with the service's trigger hooks. It claims a unit and prepares scratch, writing each work
+/// item's files as every claim-bearing spine does. Nothing spawns here: the child starts at
+/// the first poll, so `validate` and `doctor`, which build through this path, never run a
+/// stranger's binary.
 pub(crate) fn plugin_trigger_factory(
     decl: &PluginKind,
     settings: &SettingsTree,
@@ -584,11 +441,7 @@ pub(crate) fn plugin_trigger_factory(
     )
     .map_err(|e| invalid_setting(&decl.kind, e))?;
     let trigger = UnitTrigger::<PluginUnits>::new((), &spine, &ctx.root, ctx.scratch_root.clone())
-        // The trigger's own diagnostics to the service scrollback and a non-run status
-        // signal, the shared dir-naming clock, the per-attempt `run.log`/`trace.jsonl`,
-        // the claim journal, the lane, the `persist_runs false` temp scratch and its
-        // disposal, and the free-space floor — which gates this claim-bearing trigger
-        // only, never a keyless one.
+        // The free-space floor gates this claim-bearing trigger only.
         .with_sink(Arc::clone(&ctx.sink))
         .with_report(ctx.report.clone())
         .with_naming_clock(Arc::clone(&ctx.naming_clock))
@@ -607,9 +460,7 @@ pub(crate) fn plugin_trigger_factory(
     })
 }
 
-/// The vendor-blind worker router: dispatches a [`WorkerTask`] to the provider
-/// registered for its `worker_kind`. Part of the registry, so all routing lives
-/// in this one wiring crate (ADR-0006 §6).
+/// The vendor-blind worker router: dispatches a [`WorkerTask`] by its `worker_kind`.
 struct WorkerRouter {
     workers: HashMap<String, Box<dyn Worker + Send + Sync>>,
 }
@@ -618,8 +469,7 @@ impl Worker for WorkerRouter {
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
         match self.workers.get(&task.worker_kind) {
             Some(worker) => worker.run(task),
-            // Unreachable in practice: every agent's kind was validated at wiring
-            // (an unknown one is a ConfigError before any run). Defensive only.
+            // Unreachable: every agent's kind was validated at wiring.
             None => Ok(RunOutcome::NoReply),
         }
     }
@@ -632,10 +482,8 @@ impl Worker for WorkerRouter {
     }
 }
 
-/// The Claude worker provider's factory: validate the agents' settings, gather the
-/// concrete worker's standalone host-readiness declaration (ADR-0014 §7) while its
-/// type is still known, then box it — mapping a bad setting to a configuration
-/// error.
+/// The Claude worker's factory: validate the agents' settings and take the host requirements
+/// while the concrete type is still known.
 fn claude_worker_factory(
     agents: &[&Agent],
     process_groups: &Arc<ChildProcessGroups>,
@@ -643,26 +491,13 @@ fn claude_worker_factory(
     use afkd_engine::readiness::DeclaresHostNeeds;
     let (worker, warnings) = afkd_claude::build_worker(agents, Arc::clone(process_groups))
         .map_err(|e| invalid_setting(afkd_claude::WORKER_KIND, e))?;
-    // Capture the requirement DATA here, at the construct boundary: the concrete
-    // `ClaudeWorker` implements the standalone `DeclaresHostNeeds`, but the boxed
-    // `dyn Worker` below cannot (Worker no longer supertraits it).
     let requirements = worker.host_requirements();
     Ok((Box::new(worker), requirements, warnings))
 }
 
-/// The Codex worker provider's factory: validate the agents' settings, gather the
-/// concrete worker's standalone host-readiness declaration (ADR-0014 §7) while its
-/// type is still known, then box it — mapping a bad setting to a configuration
-/// error.
-///
-/// It resolves the session map itself (`~/.local/state/afkd/codex-sessions.json`), the
-/// same "the factory reaches a crate-level per-home fact" shape [`claim_tracker`]
-/// uses, because the [`WorkerFactory`] fn-pointer signature takes no extra argument.
-/// The call is unconditional: a home that will not resolve degrades to "every
-/// conversation cold-starts", and the `validate`/`doctor` build is write-free for a
-/// simpler reason than a flag — it never runs an agent, so the map is never read or
-/// written. Codex raises no [`ConfigWarning`]s (it keeps no model catalog), so the
-/// warning vector is always empty.
+/// The Codex worker's factory, as Claude's. It resolves the session map itself, since the
+/// factory signature takes no extra argument; a home that will not resolve means every
+/// conversation cold-starts, and the hermetic build never runs an agent to read it.
 fn codex_worker_factory(
     agents: &[&Agent],
     process_groups: &Arc<ChildProcessGroups>,
@@ -674,17 +509,11 @@ fn codex_worker_factory(
         crate::state_path(crate::paths::CODEX_SESSIONS_FILENAME).ok(),
     )
     .map_err(|e| invalid_setting(afkd_codex::WORKER_KIND, e))?;
-    // Capture the requirement DATA here, at the construct boundary: the concrete
-    // `CodexWorker` implements the standalone `DeclaresHostNeeds`, but the boxed
-    // `dyn Worker` below cannot (Worker no longer supertraits it).
     let requirements = worker.host_requirements();
     Ok((Box::new(worker), requirements, Vec::new()))
 }
 
-/// The built-in interval trigger's factory: read `every` (a fixed duration or a
-/// `2m..3m` range sampled per cycle, required) and build the trigger.
-/// A malformed or out-of-bounds `every` is a config error, like every other
-/// duration key.
+/// The interval trigger's factory: `every`, a duration or a `2m..3m` range sampled per cycle.
 fn interval_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -707,11 +536,8 @@ fn interval_trigger_factory(
     })
 }
 
-/// The built-in `daily` wall-clock trigger's factory (ADR-0016 §2/§7): validate the
-/// `at`/`days`/`timezone` settings through the config layer, lower the day ordinals
-/// to the engine's [`Weekday`], and assemble a daily [`CalendarTrigger`] wired to the real
-/// system [`SystemWallClock`] (the composition root is the one place the system
-/// calendar adapter is named).
+/// The `daily` trigger's factory, wired to the real [`SystemWallClock`]: the composition root
+/// is the one place the system calendar is named.
 fn daily_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -738,9 +564,7 @@ fn daily_trigger_factory(
     })
 }
 
-/// The built-in `hourly` wall-clock trigger's factory (ADR-0016 §2/§7): validate the
-/// `at`/`between`/`days`/`timezone` settings, lower the day ordinals, and assemble an
-/// hourly [`CalendarTrigger`] wired to the real system [`SystemWallClock`].
+/// The `hourly` trigger's factory.
 fn hourly_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -768,15 +592,8 @@ fn hourly_trigger_factory(
     })
 }
 
-/// The built-in `monthly` wall-clock trigger's factory (ADR-0048, ADR-0054): validate
-/// the `day`/`at`/`timezone` settings through the config layer and assemble a
-/// monthly [`CalendarTrigger`] wired to the real system [`SystemWallClock`]. A numeric `day`
-/// that overshoots short months (`> 28`), or a `fifth-<weekday>` ordinal that does the
-/// same, is accepted but earns a non-fatal [`ConfigWarning::MonthlyDayOvershoot`] /
-/// [`ConfigWarning::MonthlyOrdinalOvershoot`] — built **here**, where the service name
-/// is known (via `ctx.service_name`), from the overshoot data the config exposes; its
-/// `file` is left empty and stamped at the `collect_wiring_errors` seam, mirroring the
-/// worker-warning split. `last` and `last-<weekday>` never overshoot, so they raise none.
+/// The `monthly` trigger's factory. A `day` past 28, or a `fifth-<weekday>`, is accepted with
+/// a warning built here, where the service name is known; `last` never overshoots.
 fn monthly_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -826,38 +643,19 @@ fn monthly_trigger_factory(
     })
 }
 
-/// The built-in `fswatch` filesystem trigger's factory (ADR-0016 §3/§6/§7): validate
-/// the `paths`/`events`/`glob`/`ignore`/`debounce` settings through the config layer,
-/// lower the event tokens to the engine's [`EventKind`], anchor the glob/ignore
-/// filter at the resolved watched roots (each `paths` entry) so `glob` is relative
-/// to `paths` — not the service root — and assemble a [`WatchTrigger`] over the real
-/// system file-watch source ([`LazyFsWatch`]).
-///
-/// The watched roots are the service `root` joined with each `paths` entry: a
-/// **relative** entry resolves against the service root, and an **absolute** one is
-/// used as written (`Path::join` discards the left side), whatever `work_dir` says. An
-/// entry may name a single **file**, which the adapter watches through its containing
-/// directory so an editor's rename-over-temp save does not kill the watch, and whose
-/// events the filter anchors on that file's own name.
-///
-/// The source is **lazy**: the OS watch — and thus the **absent-root check**
-/// (ADR-0016 §9) — happens at arm time inside the supervisor's drive loop, not here,
-/// so this factory stays FS-free and the shared `build_services` path keeps offline
-/// `validate` hermetic (ADR-0010). A watch that cannot arm **faults** the service
-/// (the supervisor parks it `Crashed` with the reason), rather than leaving it armed
-/// and idle. The debounce quiet window is timed on the same real [`SystemClock`] the
-/// supervisor waits on (handed in as an `Arc` the debounce timer thread shares).
+/// The `fswatch` trigger's factory: the watched roots are the service root joined with each
+/// `paths` entry, an absolute one used as written, and the filter anchors there, so `glob` is
+/// relative to `paths`. A file entry is watched through its directory, so a rename-over save
+/// keeps the watch. The source is lazy: the OS watch, and the absent-root check, happen at arm
+/// time, keeping `validate` hermetic; a watch that cannot arm crashes the service.
 fn fswatch_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
     let cfg = fswatch_config(settings).map_err(|e| invalid_setting(FSWATCH_KIND, e))?;
-    // The watched roots: each configured path resolved against the service root.
     let roots: Vec<PathBuf> = cfg.paths.iter().map(|p| ctx.root.join(p)).collect();
-    // Anchor the glob/ignore filter at the same resolved roots the adapter watches,
-    // so `glob` is relative to each `paths` entry (ADR-0016 §7). `roots` is moved
-    // into the adapter below, so clone it for the filter.
+    // `roots` moves into the adapter below.
     let filter = WatchFilter::new(
         cfg.events.iter().copied().map(event_kind).collect(),
         cfg.glob,
@@ -865,6 +663,7 @@ fn fswatch_trigger_factory(
         roots.clone(),
     );
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
+    // An arm failure ends the drive as a fault, which the supervisor reports on the card.
     let trigger = WatchTrigger::new(
         Box::new(LazyFsWatch::new(roots)),
         filter,
@@ -881,11 +680,7 @@ fn fswatch_trigger_factory(
     })
 }
 
-/// The built-in `manual` trigger's factory: a service with **no native trigger source** —
-/// it runs **only** on the operator's `t` key (no schedule, no poll). It takes no
-/// settings, and the checker refuses any key written in one; the [`ManualTrigger`] rides its own [`RunGate`] the supervisor's
-/// `Run` routes into. Like the interval trigger it prepares no scratch and raises no
-/// warnings.
+/// The `manual` trigger's factory: runs only on the operator's `t`, with no settings.
 fn manual_trigger_factory(
     _settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -895,38 +690,27 @@ fn manual_trigger_factory(
     Ok(BuiltTrigger {
         trigger: Arc::new(ManualTrigger::new(base)),
         prepares_scratch: false,
-        // The one `true`: the on-demand `t` naming signal (ADR-0050 §6a).
         manual: true,
         provides_claim: false,
         warnings: Vec::new(),
     })
 }
 
-/// The default loopback address the shared webhook server binds when a `webhook` trigger
-/// names no `listen` (ADR-0055). This is only the default: a custom `listen` binds its
-/// `host:port` as-is, so TLS and public exposure remain the operator's reverse proxy.
+/// The default loopback address the shared webhook server binds without a `listen`. TLS and
+/// public exposure stay the operator's reverse proxy.
 const DEFAULT_WEBHOOK_LISTEN: &str = "127.0.0.1:8787";
 
-/// Process-wide shared webhook servers, keyed by bind address (ADR-0055). Every `webhook`
-/// trigger on the same address shares **one** bound port (routed by id), and a cold
-/// reload reuses the already-bound server rather than rebinding it — so removed triggers
-/// just drop their registration (RAII-unregister) and new ones register against the
-/// retained server. A reload registers every id it rebuilds, including ids that are
-/// already live (this build runs before the reconcile decides which builds to keep), so
-/// the registry refcounts each id rather than replacing it (see `Route` there). Created
-/// lazily and **socket-free** (the bind is deferred to first
-/// arm, reached only under the supervisor's drive loop); entries live for the process, so
-/// the OS reclaims the port at exit.
+/// Process-wide shared webhook servers by bind address: triggers on one address share one
+/// port, routed by id, and a reload reuses the bound server. A reload registers every id it
+/// rebuilds before the reconcile decides which to keep, so ids are refcounted. Socket-free
+/// until first arm; entries live for the process.
 fn webhook_registries() -> &'static Mutex<HashMap<SocketAddr, Arc<WebhookRegistry>>> {
     static REGISTRIES: OnceLock<Mutex<HashMap<SocketAddr, Arc<WebhookRegistry>>>> = OnceLock::new();
     REGISTRIES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The shared [`WebhookRegistry`] for `addr`, created (socket-free) on first request and
-/// reused thereafter — so services on the same address share one server and a reload
-/// rebinds nothing. An arm failure needs no sink here: a bind that fails, like an endpoint
-/// that later dies, faults the services that depend on it, so the diagnostic is the
-/// supervisor's `crashed` reason.
+/// The shared [`WebhookRegistry`] for `addr`, created socket-free on first request. A failed
+/// bind faults the services depending on it, so it needs no sink.
 fn shared_webhook_registry(addr: SocketAddr) -> Arc<WebhookRegistry> {
     let mut map = lock(webhook_registries());
     Arc::clone(
@@ -935,10 +719,8 @@ fn shared_webhook_registry(addr: SocketAddr) -> Arc<WebhookRegistry> {
     )
 }
 
-/// A [`WebhookSource`] that never runs — it blocks until `stop`, then drains. Used on
-/// the hermetic `validate`/`doctor` build (where `ctx.webhook_bind` is `false`), so the
-/// webhook trigger constructs to read its warnings without ever binding a socket
-/// (ADR-0010 hermeticity), mirroring the `run_log: None` no-op split.
+/// A [`WebhookSource`] that blocks until `stop`: the hermetic build's, so a webhook trigger
+/// can be constructed for its warnings without binding a socket.
 struct DetachedWebhookSource;
 
 impl WebhookSource for DetachedWebhookSource {
@@ -950,25 +732,15 @@ impl WebhookSource for DetachedWebhookSource {
     }
 }
 
-/// The built-in `webhook` doorbell trigger's factory (ADR-0055): validate the `id`/`listen`
-/// settings, resolve the bind address (default `127.0.0.1:8787`, a bad `host:port` is an
-/// `InvalidSetting` caught at `validate` too), and assemble a [`WebhookTrigger`].
-///
-/// On the run path (`ctx.webhook_bind`), the trigger registers its secret `id` against the
-/// shared server for its address (one per address, reused across reloads) — the capability
-/// URL, where the `id` **is** the secret. On the hermetic `validate`/`doctor` build it uses
-/// a [`DetachedWebhookSource`] that never binds a socket. A short-but-non-empty `id` earns a
-/// non-fatal [`ConfigWarning::WeakWebhookId`] built **here** (where the service name is known
-/// via `ctx.service_name`), with an empty `file` stamped at the `collect_wiring_errors` seam,
-/// exactly as the `monthly` overshoot is.
+/// The `webhook` trigger's factory: resolve the bind address, validated on every path so a bad
+/// one faults at `validate`. On the run path the secret `id` registers against the shared
+/// server, the `id` being the capability; a short `id` earns a warning.
 fn webhook_trigger_factory(
     settings: &SettingsTree,
     ctx: &ServiceCtx,
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
     let cfg = webhook_config(settings).map_err(|e| invalid_setting(WEBHOOK_KIND, e))?;
-    // Resolve the bind address (validated on every path, so a bad address faults at
-    // `validate`/`doctor`, not just at run). Default loopback when `listen` is omitted.
     let listen = cfg.listen.as_deref().unwrap_or(DEFAULT_WEBHOOK_LISTEN);
     let addr: SocketAddr = listen.parse().map_err(|_| ConfigError::InvalidSetting {
         kind: WEBHOOK_KIND.to_string(),
@@ -977,9 +749,6 @@ fn webhook_trigger_factory(
         problem: format!("`{listen}` is not a valid `host:port` address"),
     })?;
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
-    // On the run path, register the secret id against the shared server for this address
-    // (one per address, reused across reloads); on the hermetic build, a detached source
-    // that never binds a socket and drains on stop.
     let source: Box<dyn WebhookSource + Send + Sync> = if ctx.webhook_bind {
         shared_webhook_registry(addr).register(&cfg.id)
     } else {
@@ -1003,8 +772,7 @@ fn webhook_trigger_factory(
     })
 }
 
-/// Lower the config layer's [`EventKindToken`] to the engine's [`EventKind`] — the
-/// one place the two coarse event vocabularies meet (both `create`/`modify`/`delete`).
+/// Lower the config's [`EventKindToken`] to the engine's [`EventKind`].
 fn event_kind(token: EventKindToken) -> EventKind {
     match token {
         EventKindToken::Create => EventKind::Create,
@@ -1013,9 +781,8 @@ fn event_kind(token: EventKindToken) -> EventKind {
     }
 }
 
-/// Lower the config layer's Monday-first `0..=6` weekday ordinals to the engine's
-/// [`Weekday`]. The config validated the range, so an out-of-range ordinal cannot
-/// arise; it is mapped defensively to Monday rather than panicking.
+/// Lower the config's Monday-first weekday ordinals to the engine's [`Weekday`]; an
+/// out-of-range one, which validation prevents, maps to Monday rather than panicking.
 fn days_to_weekdays(days: &[u8]) -> Vec<Weekday> {
     days.iter()
         .map(|&d| match d {
@@ -1031,9 +798,7 @@ fn days_to_weekdays(days: &[u8]) -> Vec<Weekday> {
         .collect()
 }
 
-/// Lower the config layer's [`OrdinalDayToken`]s to the engine's [`OrdinalDay`]s — the
-/// `monthly` `<ordinal>-<weekday>` seam (ADR-0054, ADR-0078), a sibling of
-/// [`days_to_weekdays`] which it reuses for the named half.
+/// Lower the config's [`OrdinalDayToken`]s to the engine's [`OrdinalDay`]s.
 fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
     ordinals
         .iter()
@@ -1054,8 +819,7 @@ fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
         .collect()
 }
 
-/// Map a provider's [`SettingsError`] into the user-facing
-/// [`ConfigError::InvalidSetting`], tagging it with the provider `kind`.
+/// Map a provider's [`SettingsError`] to [`ConfigError::InvalidSetting`] under `kind`.
 fn invalid_setting(kind: &str, err: SettingsError) -> ConfigError {
     ConfigError::InvalidSetting {
         kind: kind.to_string(),
@@ -1065,12 +829,8 @@ fn invalid_setting(kind: &str, err: SettingsError) -> ConfigError {
     }
 }
 
-/// The keys a plugin worker kind's agent sends its plugin: the manifest's own, less any
-/// afkd's common agent keys shadow (§9.1) — `timeout`, `skills` and `session` are afkd's,
-/// and never cross.
-///
-/// The kind was registered off this very schema, so the lookup always finds it; the empty
-/// schema only keeps the function total.
+/// The keys a plugin worker kind's agent sends: the manifest's own, less afkd's common
+/// `timeout`, `skills` and `session`, which never cross.
 fn v2_agent_schema(decl: &PluginKind) -> afkd_lang::schema::Schema {
     let afkd = afkd_lang::schema::worker_common();
     afkd_lang::schema::Schema::new(decl.schema.workers.get(&decl.kind).map_or_else(
@@ -1086,20 +846,9 @@ fn v2_agent_schema(decl: &PluginKind) -> afkd_lang::schema::Schema {
     ))
 }
 
-/// Build the worker router: group the agents by kind, validate+construct each
-/// kind's provider, and dispatch by kind. An unknown kind is a configuration
-/// error.
-///
-/// Returns the router **paired with the de-duplicated host requirements** every
-/// routed provider declared (ADR-0014 §7): each factory yields its concrete
-/// worker's standalone [`DeclaresHostNeeds`](afkd_engine::readiness::DeclaresHostNeeds)
-/// declaration as data (the worker is shared by every service, so its requirements
-/// are config-wide). Iterated in sorted-kind order for a deterministic probe
-/// order; a provider with no host need contributes nothing.
-///
-/// The third element accumulates the non-fatal [`ConfigWarning`]s the providers'
-/// settings raised (today an unrecognized `model`) across kinds, for the caller to
-/// stamp + surface.
+/// Build the worker router: group the agents by kind, build each kind's provider, and route
+/// by kind. Also returns the de-duplicated host requirements, in sorted-kind order, and the
+/// providers' warnings.
 pub(crate) fn build_worker_router(
     providers: &ProviderRegistry,
     agents: &[Agent],
@@ -1113,11 +862,8 @@ pub(crate) fn build_worker_router(
             .push(agent);
     }
     let mut workers: HashMap<String, Box<dyn Worker + Send + Sync>> = HashMap::new();
-    // `groups` is a BTreeMap, so this iterates kinds in sorted order — a stable,
-    // deterministic probe order without the wiring naming any provider.
+    // `groups` is a BTreeMap, so the probe order is deterministic.
     let mut requirements: Vec<HostRequirement> = Vec::new();
-    // Each provider's non-fatal settings warnings (today an unrecognized `model`),
-    // accumulated across kinds and bubbled to the caller (which stamps + surfaces them).
     let mut warnings: Vec<ConfigWarning> = Vec::new();
     for (kind, group) in groups {
         let provision = providers
@@ -1131,10 +877,8 @@ pub(crate) fn build_worker_router(
             })?;
         let (worker, reqs, warns): (Box<dyn Worker + Send + Sync>, _, _) = match provision {
             WorkerProvision::Builtin(factory) => factory(&group, process_groups)?,
-            // A plugin-provided kind: every agent's block was typed by the checker
-            // against the manifest, so it is lowered for the wire from those typed values
-            // as a companion's file is. A manifest declares no host requirement, and it
-            // raises no warnings: a manifest declares settings, not a model catalogue.
+            // A plugin kind's blocks were typed by the checker, so they are lowered from those
+            // typed values; a manifest declares no host requirement and raises no warnings.
             WorkerProvision::Plugin(decl) => {
                 let own = v2_agent_schema(decl);
                 let settings = group

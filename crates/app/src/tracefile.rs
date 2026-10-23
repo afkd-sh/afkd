@@ -1,22 +1,8 @@
-//! Offline read-back of a completed run's tree from its persisted `trace.jsonl`
-//! (ADR-0068 decision 5, the on-disk counterpart of the live-only attach).
-//!
-//! Every supervised run writes its full node tree to `trace.jsonl` beside `run.log`
-//! (`JsonlTraceSink`, `crate::engine::log`); the daemon keeps **no** ring, so a completed
-//! run's tree is otherwise unrecoverable in the tool. This module is the **inverse of the
-//! wire fold**, off the hot path: it parses each `trace.jsonl` line into an engine
-//! [`TraceEvent`], folds the stream through the **same** [`TraceTree`] the live client
-//! runs, and renders it through the **same** ratatui-free [`render_offline`] the run tree
-//! uses — so the offline tree equals the live one, and the fold's four
-//! loss-reconciliation rules give a truncated/killed file graceful degradation for free
-//! once a malformed *line* is dropped at parse.
-//!
-//! **The deserializer lives here, not in the engine.** The engine is serializer-free by
-//! invariant (ADR-0006 §3/§5, ADR-0059) — its hand-rolled `render_event` writer avoids one
-//! deliberately — so the matching *reader* belongs in `app`, which already owns the
-//! wire↔engine trace map ([`crate::trace_to_engine`]) and depends on `serde_json`. The
-//! write schema (`log.rs::render_event`) is the read contract: these mirror structs decode
-//! the *same* JSON shape, a new reader, not a second shape.
+//! Offline read-back of a run's tree from its `trace.jsonl`: each line parsed into an engine
+//! [`TraceEvent`], folded through the same [`TraceTree`] and rendered through the same
+//! [`render_offline`] as the live client, so the offline tree equals the live one and a
+//! truncated file degrades by the fold's own loss rules. The reader lives here because the
+//! engine is serializer-free; the engine's writer's JSON shape is the read contract.
 
 use std::fmt;
 use std::io;
@@ -30,20 +16,16 @@ use serde::Deserialize;
 
 use crate::paths::{anchor_unset, state_dir, Family, RUNS_LEAF};
 
-/// The render width the offline tree is laid out to. A fixed constant (not the terminal
-/// size) so both the OUT and TOOK rail columns show and the dump is deterministic — an
-/// offline inspector, not a reflowing live view.
+/// The render width of the offline tree: fixed, so both rail columns show and the dump is
+/// deterministic.
 pub const TRACE_RENDER_WIDTH: usize = 100;
 
 /// Why an offline `trace.jsonl` read could not be turned into a tree.
 #[derive(Debug)]
 pub enum TraceReadError {
-    /// A `<service>/<run>` argument was given but no anchor is set (`$AFKD_HOME` /
-    /// `$XDG_STATE_HOME` / `$HOME`), so the default `~/.local/state/afkd/runs` base
-    /// cannot be formed.
+    /// A `<service>/<run>` was given but no home anchor is set.
     HomeUnset,
-    /// The resolved `trace.jsonl` does not exist (no such run, or the run opened no node
-    /// so left no file).
+    /// The resolved `trace.jsonl` does not exist.
     NotFound(PathBuf),
     /// The file exists but could not be read.
     Io(io::Error),
@@ -68,20 +50,14 @@ impl fmt::Display for TraceReadError {
 
 impl std::error::Error for TraceReadError {}
 
-/// Resolve, read, fold, and render a completed run's tree from its `trace.jsonl`, returning
-/// the rendered lines. `arg` is resolved by [`resolve_target`] (a file, a run dir, or
-/// a `<service>/<run>` under `~/.local/state/afkd/runs`); malformed lines are dropped, and
-/// the fold's loss rules render whatever parsed without panicking.
+/// Resolve, read, fold and render a finished run's tree from its `trace.jsonl`. Malformed
+/// lines are dropped and the rest render.
 pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, TraceReadError> {
     let path = resolve_target(arg, state_dir().as_deref())?;
-    // Read here (not via `read_trace_events`) so a genuine read fault surfaces as `Io`
-    // rather than degrading to an empty tree — the offline reader reports the miss, where
-    // the best-effort backfill silently yields nothing.
+    // Read here so a read fault surfaces as `Io`, where the backfill degrades silently.
     let body = std::fs::read_to_string(&path).map_err(TraceReadError::Io)?;
     let mut tree = TraceTree::default();
-    // Track the latest civil `at` seen — the `now` a still-open (truncated/killed) node's
-    // TOOK measures against, so a leftover node reads ~0.0s rather than a bogus span. A
-    // fully-closed run never reads it (its nodes carry `elapsed_ms`).
+    // The latest `at` seen: what a leftover open node's `TOOK` measures against.
     let mut max_at = ZERO_STAMP;
     for event in events_from_body(&body) {
         if let TraceEvent::Opened { at, .. } = &event {
@@ -94,19 +70,14 @@ pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, TraceRea
     Ok(render_offline(&tree, pane_w, max_at))
 }
 
-/// Read and parse a whole `trace.jsonl` into its engine [`TraceEvent`] stream, dropping
-/// malformed / truncated / unknown-`ev` lines. Best-effort: a missing or unreadable
-/// file yields an empty vector, never an error — the on-attach backfill ([`crate::backfill`])
-/// folds whatever parsed and degrades silently otherwise. The offline `render_run_tree`
-/// reader shares the same per-line parse ([`events_from_body`]) but reads separately so it
-/// can distinguish a read fault.
+/// Read a whole `trace.jsonl` into its events, dropping malformed lines. Best-effort: a
+/// missing or unreadable file yields nothing.
 pub(crate) fn read_trace_events(path: &Path) -> Vec<TraceEvent> {
     events_from_body(&std::fs::read_to_string(path).unwrap_or_default())
 }
 
-/// Where a run stands by its own records (`log.rs`'s `run_began`/`run_ended`), apart from its
-/// nodes: the one thing that tells a run between two top-level steps — every root closed —
-/// from one that has ended.
+/// Where a run stands by its own begin and end records, apart from its nodes: what tells a
+/// run between two top-level steps from one that has ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunSpan {
     /// No beginning record: a trace written before the records existed.
@@ -117,11 +88,8 @@ pub(crate) enum RunSpan {
     Ended { ok: bool, elapsed_ms: u64 },
 }
 
-/// Read a whole `trace.jsonl` into its engine [`TraceEvent`] stream **and** the run's
-/// [`RunSpan`], in one pass — the verdict's reader ([`crate::backfill`]). Best-effort like
-/// [`read_trace_events`]: the events are exactly what it yields (the run records are not
-/// events), and a malformed record is dropped like any malformed line. One file holds one
-/// run, so the records fold in order and the last one wins.
+/// Read a `trace.jsonl` into its events and its [`RunSpan`] in one pass. The last run record
+/// wins.
 pub(crate) fn read_trace_and_span(path: &Path) -> (Vec<TraceEvent>, RunSpan) {
     let body = std::fs::read_to_string(path).unwrap_or_default();
     let mut events = Vec::new();
@@ -138,8 +106,7 @@ pub(crate) fn read_trace_and_span(path: &Path) -> (Vec<TraceEvent>, RunSpan) {
                 elapsed_ms,
             }) => {
                 span = RunSpan::Ended {
-                    // An unknown outcome (a newer writer's) reads as failed, as an unknown
-                    // `status` degrades to `Failed`.
+                    // An unknown outcome reads as failed.
                     ok: outcome == "ok",
                     elapsed_ms,
                 }
@@ -150,19 +117,15 @@ pub(crate) fn read_trace_and_span(path: &Path) -> (Vec<TraceEvent>, RunSpan) {
     (events, span)
 }
 
-/// Parse every physical line of a `trace.jsonl` body into engine events, dropping the
-/// malformed ones — the single fold both the offline renderer and the on-attach
-/// backfill run, so neither carries a parallel parse loop.
+/// Parse every line of a `trace.jsonl` body into events, dropping the malformed ones.
 fn events_from_body(body: &str) -> Vec<TraceEvent> {
     body.lines().filter_map(trace_line_to_engine).collect()
 }
 
-/// A pure seam — the env read (`state_dir()`) lives in the caller, mirroring
-/// [`crate::runs_base`], so the resolution is deterministically testable.
-///
-/// The service is named as the user knows it, so its part (before the **last** `/`) is
-/// folded through [`afkd_lang::name_segment`] to reach the dir the writer minted: any
-/// spelling of the identity reaches its one corpus.
+/// Resolve `arg` to a `trace.jsonl`: an existing file directly, a directory's
+/// `trace.jsonl`, else a `<service>/<run>` under the default `runs/`, since `trace` loads no
+/// config. The service part is folded as the writer named its directory, so any spelling of
+/// the identity reaches its corpus.
 fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, TraceReadError> {
     let raw = Path::new(arg);
     if raw.is_file() {
@@ -184,9 +147,8 @@ fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, TraceReadE
     }
 }
 
-/// A zeroed civil stamp — the fallback for an unparseable `at` (so the node still renders)
-/// and the seed for the max-`at` scan. `pub(crate)` so the log reader ([`crate::logfile`])
-/// shares the exact degradation sentinel for an unparseable `run.log` stamp prefix.
+/// A zeroed civil stamp: the fallback for an unparseable `at`, shared with
+/// [`crate::logfile`].
 pub(crate) const ZERO_STAMP: StampTime = StampTime {
     year: 0,
     month: 0,
@@ -197,14 +159,12 @@ pub(crate) const ZERO_STAMP: StampTime = StampTime {
     millis: 0,
 };
 
-/// One `trace.jsonl` line, tagged on `ev` — the serde mirror of `log.rs::render_event`'s
-/// two shapes. `#[serde(tag = "ev")]` makes an unrecognized `ev` (a newer writer's event) a
-/// decode error, which [`trace_line_to_engine`] drops. The run's own records are not
-/// events: this drops them too, and [`read_trace_and_span`] reads them apart.
+/// One `trace.jsonl` line, tagged on `ev`. An unrecognized `ev` is a decode error and the
+/// line is dropped; run records are read apart by [`read_trace_and_span`].
 #[derive(Deserialize)]
 #[serde(tag = "ev", rename_all = "lowercase")]
 enum JsonlEvent {
-    /// A node opening: identity + pre-run facts + the ASCII civil stamp.
+    /// A node opening.
     Opened {
         id: u64,
         parent: Option<u64>,
@@ -213,7 +173,7 @@ enum JsonlEvent {
         detail: String,
         at: String,
     },
-    /// A node closing: its terminal outcome and usage.
+    /// A node closing, with its outcome and usage.
     Closed {
         id: u64,
         status: String,
@@ -223,12 +183,11 @@ enum JsonlEvent {
         turns: Option<u32>,
         tokens: Option<u64>,
     },
-    /// An open node's headline label changing mid-step (a `times` loop's pass counter).
+    /// An open node's label changing mid-step.
     Relabeled { id: u64, label: String },
 }
 
-/// A run's own record in `trace.jsonl` — the serde mirror of `log.rs`'s `RUN_BEGAN` and
-/// `render_run_ended` lines, read by [`read_trace_and_span`].
+/// A run's own record in `trace.jsonl`.
 #[derive(Deserialize)]
 #[serde(tag = "ev", rename_all = "lowercase")]
 enum JsonlRunRecord {
@@ -238,9 +197,8 @@ enum JsonlRunRecord {
     Ended { outcome: String, elapsed_ms: u64 },
 }
 
-/// A `Closed` line's `out` object — externally tagged, mirroring `push_out_size`'s
-/// `{"lines":N}` / `{"bytes":N}` / `{"diff":{…}}` byte for byte (serde's default
-/// representation with lowercase variant names).
+/// A `Closed` line's `out` object, externally tagged: `{"lines":N}`, `{"bytes":N}` or
+/// `{"diff":{…}}`.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum JsonlOut {
@@ -249,10 +207,8 @@ enum JsonlOut {
     Diff { added: u64, removed: u64 },
 }
 
-/// Parse one `trace.jsonl` line into an engine [`TraceEvent`], or `None` when the line is
-/// malformed / truncated / carries an unknown `ev` (the line is dropped, not faulted).
-/// The skew-degradation rules mirror `top.rs`: an unknown `kind` folds to `Cmd`, an unknown
-/// `status` to `Failed`.
+/// Parse one `trace.jsonl` line into an event, or `None` for a malformed one. An unknown
+/// `kind` folds to `Cmd` and an unknown `status` to `Failed`, as on the wire.
 fn trace_line_to_engine(line: &str) -> Option<TraceEvent> {
     let event: JsonlEvent = serde_json::from_str(line).ok()?;
     Some(match event {
@@ -294,9 +250,7 @@ fn trace_line_to_engine(line: &str) -> Option<TraceEvent> {
     })
 }
 
-/// The inverse of `log.rs::node_kind_str`: the lowercase wire name → [`NodeKind`]. An
-/// unrecognized kind (a newer writer's) degrades to `Cmd` — a neutral leaf the fold places
-/// by id, not by kind (mirroring `top.rs`'s `kind_to_engine`).
+/// The lowercase wire name of a node kind; an unknown one degrades to `Cmd`.
 fn kind_from_str(kind: &str) -> NodeKind {
     match kind {
         "workflow" => NodeKind::Workflow,
@@ -315,9 +269,7 @@ fn kind_from_str(kind: &str) -> NodeKind {
     }
 }
 
-/// The inverse of `log.rs::node_status_str`: the lowercase wire name → [`NodeStatus`]. An
-/// unrecognized status degrades to `Failed` (a terminal close), mirroring `top.rs`'s
-/// `status_to_engine`.
+/// The lowercase wire name of a node status; an unknown one degrades to `Failed`.
 fn status_from_str(status: &str) -> NodeStatus {
     match status {
         "ok" => NodeStatus::Ok,
@@ -329,7 +281,7 @@ fn status_from_str(status: &str) -> NodeStatus {
     }
 }
 
-/// Map a decoded [`JsonlOut`] to the engine's [`OutSize`] — the inverse of `push_out_size`.
+/// Map a decoded [`JsonlOut`] to the engine's [`OutSize`].
 fn out_from_jsonl(out: JsonlOut) -> OutSize {
     match out {
         JsonlOut::Lines(n) => OutSize::Lines(n),
@@ -338,18 +290,13 @@ fn out_from_jsonl(out: JsonlOut) -> OutSize {
     }
 }
 
-/// Parse the 19-byte `yymmdd hh:mm:ss.sss` stamp `StampTime::format` writes back into a
-/// [`StampTime`]. The year is lossy on disk (only `yy`), so it is reconstructed as
-/// `2000 + yy` — immaterial to the render (a closed node reads `elapsed_ms`, not `at`). A
-/// malformed stamp degrades to [`ZERO_STAMP`] so the node still renders. `pub(crate)`
-/// so the log reader ([`crate::logfile`]) parses a `run.log` line's identical 19-byte stamp
-/// prefix through the same code.
+/// Parse the 19-byte `yymmdd hh:mm:ss.sss` stamp back into a [`StampTime`], the year as
+/// `2000 + yy`; a malformed one degrades to [`ZERO_STAMP`]. Shared with [`crate::logfile`].
 pub(crate) fn parse_at(s: &str) -> StampTime {
     parse_at_opt(s).unwrap_or(ZERO_STAMP)
 }
 
-/// The fallible core of [`parse_at`]: slice the fixed-width fields by their byte offsets
-/// (the exact layout `StampTime::format` writes) and parse each, or `None` on any fault.
+/// The fallible core of [`parse_at`], by fixed byte offsets.
 fn parse_at_opt(s: &str) -> Option<StampTime> {
     if s.len() != 19 {
         return None;
@@ -366,8 +313,7 @@ fn parse_at_opt(s: &str) -> Option<StampTime> {
     })
 }
 
-/// A monotone integer key ordering two civil stamps — enough to pick the latest `at` seen
-/// (for the still-open-node `now`); zone-naive, like the run's own single-clock stamps.
+/// A monotone key ordering two civil stamps, zone-naive like the run's own.
 fn epoch_key(t: &StampTime) -> i64 {
     ((((((t.year as i64 * 13 + t.month as i64) * 32 + t.day as i64) * 24 + t.hour as i64) * 60
         + t.minute as i64)

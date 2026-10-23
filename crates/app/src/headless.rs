@@ -1,30 +1,9 @@
-//! The headless run-loop: supervise the configured services with **no TTY**
-//! attached (the server/daemon path) — the **only** supervised-run backend
-//! (ADR-0060 [D3] retired the in-process TUI; the live dashboard is now the
-//! separate `afkd top` client).
-//!
-//! This is **thin wiring** in the one composition root: it builds the supervisor
-//! through the shared [`build_first`](crate::build_first) path with a `None` sink
-//! (so every service's output streams to the console `StdioSink`), runs it on a
-//! background thread, and blocks the main thread on a small wake loop until the
-//! supervisor drains. No raw mode, no `ratatui`, no PTY — a bare `afkd` on a server.
-//!
-//! Three signals reach it (via [`SignalListener`]):
-//! - **SIGINT / SIGTERM** → a graceful drain (a second forces), so `Ctrl-C` and
-//!   `systemctl stop` both wind the supervisor down cleanly.
-//! - **SIGHUP** → a cold config reload (ADR-0028), the signal-driven counterpart
-//!   to the dashboard client's `Ctrl+R`: re-read the config, reconcile against the running
-//!   set, and apply — add new services, drop removed ones, and **stage** changed
-//!   ones: a *running* service is marked stale so the operator adopts the new
-//!   recipe with `r` rather than a reload bouncing in-flight work, while a
-//!   *non-running* one has nothing to protect and arms from the staged recipe on
-//!   its next start.
-//!
-//! The `afkd_quit` step (ADR-0049) drains the supervisor and exits 0 here — the
-//! same clean-shutdown path a `systemctl stop` takes. The re-launch is left to the
-//! process manager (systemd `Restart=always`), which relaunches on a clean exit
-//! into the freshly-installed binary but leaves an explicit `systemctl stop`
-//! stopped.
+//! The headless run loop, the only supervised-run backend: build the supervisor through
+//! [`build_first`](crate::build_first), run it on a background thread, and block the main
+//! thread on a wake loop until it drains. SIGINT and SIGTERM drain gracefully (a second
+//! forces); SIGHUP reloads the config, staging a changed running service as stale for the
+//! operator's `r` rather than bouncing its work. `afkd_quit` drains and exits 0, and the
+//! process manager relaunches into the new binary.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -65,24 +44,16 @@ use crate::{
     HOURLY_KIND, INTERVAL_KIND, MANUAL_KIND, MONTHLY_KIND, WEBHOOK_KIND,
 };
 
-/// What woke the headless main loop: a config reload (SIGHUP) or the supervisor
-/// finishing its drain (a shutdown interrupt ran to completion).
+/// What woke the headless main loop.
 enum Wake {
-    /// A SIGHUP arrived — re-read and reconcile the config.
+    /// A SIGHUP or a wire reload: re-read and reconcile the config.
     Reload,
     /// The supervisor thread returned; the run is over.
     Done,
 }
 
-/// Run the configured services headlessly (no dashboard), returning the exit
-/// intent (ADR-0024's console counterpart, restored for the server path).
-///
-/// Builds the supervisor once through the shared [`build_first`] path (a `None`
-/// sink → the console `StdioSink`), runs it on a background thread, and blocks on
-/// the wake loop until it drains. A first SIGINT/SIGTERM drains gracefully
-/// (`Outcome::Success`); a second forces (`Outcome::Interrupted`, exit 130); the
-/// `afkd_quit` step drains and exits 0 (`Outcome::Success`) — the process manager
-/// owns relaunch.
+/// Run the configured services headlessly, returning the exit intent: a graceful drain is
+/// `Success`, a forced second interrupt `Interrupted` (exit 130).
 pub fn run_headless(
     config: Config,
     config_path: &Path,
@@ -90,28 +61,18 @@ pub fn run_headless(
     _lock: InstanceLock,
     managed: bool,
 ) -> Result<Outcome, ConfigError> {
-    // coverage: Category-A effectful exclusion — this body needs a live supervisor
-    // thread (`build_first` + `Supervisor::new` + `thread::spawn`/`join`) and real
-    // process signals, so it is not hermetically testable. The liftable logic is in
-    // the shared `build_first`/`reconcile` seams (unit-tested); the
-    // `cli` e2e suite covers the headless run path end-to-end.
+    // Needs a live supervisor thread and real signals, so the `cli` e2e suite covers it.
 
-    // Open the daemon log (ADR-0065): rotate `<state dir>/daemon.log` to `daemon.log.old`
-    // and begin a fresh one, honoring `--log-format`. This is afkd's own transcript — start,
-    // exit (always), signals, reloads, daemon-level lifecycle, client attach/detach — so a
-    // daemon that dies overnight leaves evidence of why. Best-effort: an anchor/file fault
-    // degrades to a no-op log (like the status file and socket), never faulting the run.
-    // The caller holds the state dir's lock, so this run is the single writer.
+    // afkd's own transcript, rotated each start, so a daemon that dies overnight leaves
+    // evidence. Best-effort: a fault degrades to a no-op log.
     let daemon: Arc<DaemonLog> = Arc::new(
         crate::paths::state_dir().map_or_else(DaemonLog::disabled, |state| {
             DaemonLog::start(&state, format, Arc::new(SystemLogClock::new()))
         }),
     );
 
-    // A panicking daemon must not die silently (ADR-0065): chain the previous hook so the
-    // default stderr backtrace is preserved, then record the panic in the daemon log —
-    // even a panicking supervisor thread leaves a line. Installed once (single-process
-    // daemon), inside this Category-A body.
+    // A panicking daemon must not die silently: record the panic too, chaining the default
+    // hook.
     {
         let daemon = Arc::clone(&daemon);
         let previous = std::panic::take_hook();
@@ -121,15 +82,10 @@ pub fn run_headless(
         }));
     }
 
-    // Single-instance guard (headless daemon hardening, ADR-0058/0059): the caller
-    // acquired the instance lock — refusing a second supervisor in this afkd home —
-    // *before* printing the service plan, and handed us the held `_lock`. Two daemons
-    // would double-run every trigger and race the same forge claim, and the per-home
-    // status snapshot + claim journal assume one writer. The bound `_lock` holds the
-    // `flock` for the whole run (it releases on return, or on a crash).
+    // The caller holds the instance lock for the whole run: two daemons would double-run
+    // every trigger and race the same claims.
 
-    // Install the shutdown (SIGINT/SIGTERM) + reload (SIGHUP) handlers. Without them
-    // the run cannot be supervised safely, so refuse rather than run unstoppable.
+    // Without signal handlers the run cannot be stopped safely, so refuse.
     let signal_observer: SignalObserver = {
         let daemon = Arc::clone(&daemon);
         Arc::new(move |name: &'static str| daemon.signal(name))
@@ -138,16 +94,14 @@ pub fn run_headless(
         Ok(listener) => Arc::new(listener),
         Err(err) => {
             eprintln!("afkd: cannot install signal handlers ({err}); refusing to run unstoppable");
-            // Exit, always (ADR-0065): even this early refusal names its reason + code.
+            // Even this early refusal logs its exit.
             daemon.exit("signal-install-failed", Outcome::Failure.exit_code());
             return Ok(Outcome::Failure);
         }
     };
 
-    // The interrupt inbox is the supervisor's one `SignalSource`: a real SIGINT/SIGTERM
-    // forwards into it, and `quit_requested` raises it too — one shutdown mechanism, not
-    // several, each interrupt keeping its kind. Forward interrupts on a detached thread
-    // (the process outlives it only on exit).
+    // The interrupt inbox is the supervisor's one `SignalSource`: real signals forward into
+    // it and `quit_requested` raises it, each interrupt keeping its kind.
     let inbox = Arc::new(InterruptInbox::new());
     {
         let inbox = Arc::clone(&inbox);
@@ -157,64 +111,37 @@ pub fn run_headless(
         });
     }
 
-    // Install the per-home claim journal (ADR-0059) BEFORE building services: the forge
-    // trigger factories read it (via `current_claim_journal`) and wire each trigger's
-    // claim/release/reap. It snapshots the previous run's leftover claims as crash
-    // victims, which each forge trigger releases on the remote at its first poll
-    // (release-and-retry). A home-path fault degrades to no journal (no reaping).
+    // The claim journal must exist before services build, since the forge factories read it.
+    // It snapshots the last run's leftover claims as crash victims, released at first poll.
     if let Ok(path) = crate::state_path(crate::paths::CLAIM_JOURNAL_FILENAME) {
         crate::set_claim_journal(Arc::new(crate::FileClaimJournal::load(path)));
     }
 
-    // Install the per-home due journal (`catch_up`) beside it, and for the same reason:
-    // the four time-trigger factories read it (via `current_due_journal`) and bind a
-    // tracker per opted-in service, so it must exist before the services are built. Load
-    // it against the configured service names, which prunes a renamed service's or a
-    // retired pool copy's record. A home-path fault degrades to no journal (today's
-    // behaviour: nothing restored, nothing recorded).
+    // The due journal likewise, pruned to the configured names.
     if let Ok(path) = crate::state_path(crate::paths::DUE_JOURNAL_FILENAME) {
         let owners: Vec<String> = config.services.iter().map(|s| s.name.clone()).collect();
         crate::set_due_journal(Arc::new(crate::FileDueJournal::load(path, &owners)));
     }
 
-    // The headless reporter tracks the running set (for reload reconciliation) and
-    // raises the inbox to drain on an `afkd_quit` request.
+    // Tracks the running set for reload reconciliation, and drains on `afkd_quit`.
     let reporter = Arc::new(HeadlessReporter::new(
         Arc::clone(&inbox),
         Arc::clone(&listener),
         Arc::clone(&daemon),
     ));
 
-    // The control seam (ADR-0026): the supervisor owns the receiver; the app holds the
-    // sender. Minted **before** the services are built so the control socket — which
-    // multiplexes client commands into this same sender — can start first and wrap the
-    // reporter passed to `build_first`.
+    // Minted before the services build, so the control socket can start first and wrap the
+    // reporter `build_first` gets.
     let (control_sender, control_rx) = control_channel();
 
-    // Start the per-home control socket (ADR-0060 §4): a running daemon always hosts a
-    // UDS at `~/.local/state/afkd/sock` that `afkd top` attaches to. Best-effort — a missing
-    // home or a failed bind degrades to no socket (observability, not run state), exactly
-    // like the status file below. When it starts, `observer` is a broadcasting reporter
-    // that fans every engine event out to attached clients while still forwarding to the
-    // `HeadlessReporter` (status file + running set + daemon log); it is the one Arc
-    // handed to `build_first` (trigger-origin diagnostics), to `Supervisor` (the
-    // run/lifecycle events), and to every `headless_reload` build below, so no seam —
-    // and no reload-added service — bypasses clients. `socket_host` is kept in
-    // scope for the whole run — a reload broadcasts its outcome through it, and its `Drop`
-    // unlinks the socket after a clean drain.
-    // Compute the attach seed app-side from `service_state`'s config helpers
-    // (ADR-0060 §3): one entry per service in config order carrying its trigger
-    // label/detail, sandbox flag, and autostart-aware initial state, so a late
-    // client renders a full dashboard without reading the daemon config. The host
-    // stays a pure relay — it folds live state onto these entries but never derives
-    // any of the config-shaped fields itself.
+    // The control socket at `<state dir>/sock`, best-effort. When it binds, `observer` is a
+    // broadcasting reporter that fans every engine event to attached clients while still
+    // forwarding to the `HeadlessReporter`; it is the one reporter every build, the
+    // supervisor and every reload hold, so no seam bypasses clients. The attach seed comes
+    // from the config here, so the host stays a pure relay.
     //
-    // The daemon's one discovery point (ADR-0082): the installed-plugin tier is read
-    // **here**, at the process entry — before the seed, which renders a plugin kind's
-    // `display_name` and `info_keys` off it — and the resulting registry is carried into
-    // the build and into the autoscale mint path below (each reload discovers again,
-    // once). Discovery reads manifests and runs nothing, so hoisting it above the socket
-    // changes no side effect.
+    // The daemon's one plugin discovery, before the seed, which renders plugin kinds; the
+    // registry is carried into the build and the autoscale mints. Discovery runs nothing.
     let providers = ProviderRegistry::installed_strict()?;
     let registry = sandbox_registry(&config.sandboxes);
     let seed: Vec<ServiceState> = config
@@ -223,22 +150,16 @@ pub fn run_headless(
         .map(|svc| service_state(&config, svc, &registry, &providers))
         .collect();
     let base: Arc<dyn Reporter> = Arc::clone(&reporter) as Arc<dyn Reporter>;
-    // The run's orphan stash (ADR-0028), minted here because it is shared by the two halves
-    // that write it: the config-of-record a reload reconciles into, and the broadcasting
-    // reporter, which releases a stopped orphan's entry and drops its card on that edge.
+    // Shared by the config of record a reload reconciles into and the broadcasting reporter,
+    // which releases a stopped orphan's entry and drops its card.
     let orphans = Arc::new(crate::reconcile::OrphanStash::default());
-    // The reload seam (ADR-0060 §2): a client's `reload` command feeds the SAME
-    // coalescing reload channel a SIGHUP does, so a wire reload is indistinguishable
-    // downstream from a signal one — it lands on `headless_reload` unchanged. The
-    // listener is already installed (above), so the closure just forwards to it.
+    // A wire reload feeds the same coalescing channel a SIGHUP does.
     let reload_trigger: crate::host::ReloadTrigger = {
         let listener = Arc::clone(&listener);
         Arc::new(move || listener.request_reload())
     };
-    // Resolve the optional TCP endpoint from the `bind { … }` block (ADR-0060 §5/§6). A bad
-    // `listen` / missing password is `path:line`-stamped and degrades to UDS-only with a
-    // warning — the socket is observability plumbing, so a config fault here never aborts the
-    // run, and the fail-closed parse means no unauthenticated TCP endpoint is ever exposed.
+    // A bad `bind` block degrades to UDS-only with a warning; the fail-closed parse never
+    // exposes an unauthenticated TCP endpoint.
     let tcp = config.bind.as_ref().and_then(|bind| {
         match crate::host::parse_tcp_endpoint(bind, config_path) {
             Ok(endpoint) => Some(endpoint),
@@ -249,16 +170,11 @@ pub fn run_headless(
             }
         }
     });
-    // The bound socket's path, hoisted out of the match below: it is what every companion
-    // is told, and the `None` arm is what makes "no socket, no companions" decidable.
+    // What every companion is told; `None` means no socket and no companions.
     let mut bound_socket: Option<PathBuf> = None;
-    // The default `<state dir>/runs` base, read here so the host stays env-free: the disk a
-    // TCP client's on-attach run-tree backfill is served from (ADR-0068 decision 5's remote
-    // amendment), the corpus a `Command::Runs` query is answered off (ADR-0079 §2d), and the
-    // run times a graceful quit orders the services by (ADR-0026's 2026-10-07 amendment).
-    // Deliberately the *same* base the local client's own backfill and `afkd runs` read — a
-    // `runs_dir "…"` relocation degrades every one of those paths to "no runs found"
-    // identically, rather than making a remote tree richer than a local one.
+    // The default `<state dir>/runs`, read here so the host stays env-free: a TCP client's
+    // backfill, `afkd runs` and the quit ordering read it. A `runs_dir` relocation degrades
+    // all of them alike, as the local client's own backfill does.
     let runs_base = crate::paths::state_dir().map(|state| state.join(crate::paths::RUNS_LEAF));
     let (observer, socket_host) =
         match crate::socket_path()
@@ -276,19 +192,13 @@ pub fn run_headless(
                 .map(|host| (host, path))
             }) {
             Ok((host, path)) => {
-                // Publish the registry as the log-broadcast target BEFORE building services,
-                // so the per-service console sinks minted in the build path fan their child
-                // lines out to attached clients as `log` frames (ADR-0063). Best-effort: on
-                // the `Err` arm below nothing is installed and the tap is a no-op.
+                // Before the services build, so their console sinks fan child lines out to
+                // clients.
                 host.install_log_broadcast();
                 daemon.socket_bound(&path);
                 bound_socket = Some(path.clone());
                 let observer = host.reporter(Arc::clone(&base), Arc::clone(&orphans));
-                // An `Arc` because the pool controller holds the host too, for the two card
-                // frames a mint and a retire push. It marginally delays the host's `Drop`
-                // (the socket unlink) if a reporter `Arc` outlives this local — but the
-                // supervisor releases its reporter at `handle.join()`, and the tick thread
-                // is joined right after, so the timing is unchanged in practice.
+                // An `Arc`, since the pool controller pushes cards through the host too.
                 (observer, Some(Arc::new(host)))
             }
             Err(err) => {
@@ -298,12 +208,9 @@ pub fn run_headless(
             }
         };
 
-    // The `instances auto` pool controller (ADR-0047's `auto` amendment), installed
-    // **between** the broadcast host and `build_first`: it decorates `observer`, so it sees
-    // every engine event, forwards each untouched, and folds the ones its pools care about.
-    // Every seam below — `build_first`, the `Supervisor`, each `headless_reload` build —
-    // therefore reports through it, which is what lets a minted copy's own events reach the
-    // fold. Installed whether or not this config declares a pool: a reload may add one.
+    // The pool controller decorates `observer`, between the host and `build_first`, so every
+    // seam reports through it and a minted copy's events reach its fold. Installed always,
+    // since a reload may add a pool.
     let autoscale = Autoscale::install(
         Arc::clone(&observer),
         Arc::clone(&reporter),
@@ -316,12 +223,8 @@ pub fn run_headless(
     );
     let observer: Arc<dyn Reporter> = Arc::clone(&autoscale) as Arc<dyn Reporter>;
 
-    // Build the supervisor once (ADR-0028 keeps both the chokepoint and the services so
-    // a reload can reconcile against a recipe map). `None` sink → the console
-    // `StdioSink`; the broadcasting reporter is attached so trigger diagnostics and
-    // running-set tracking flow (and fan out to clients). Its `?` is defensive: `run_mode`
-    // validated + constructed this same config up front, so a construct fault is caught
-    // before this is reached. `providers` is the one discovery made above the seed.
+    // Built once; the chokepoint and services are kept for reload's reconcile. The `?` is
+    // defensive: `run_mode` already validated this config.
     let (process_groups, active_runs, queues, provider_settings, services) = match build_first(
         &providers,
         &config,
@@ -342,30 +245,19 @@ pub fn run_headless(
             provider_settings,
             services,
         ),
-        // A declared sandbox cannot be honored on this host: refuse to start rather
-        // than run unconfined (ADR-0011 §5 fail-closed).
+        // A declared sandbox this host cannot honor: refuse rather than run unconfined.
         FirstBuild::Refused(why) => {
             eprintln!("{why}");
-            // Exit, always (ADR-0065): a fail-closed refusal names its reason + code.
             daemon.exit("sandbox-refused", Outcome::Failure.exit_code());
             return Ok(Outcome::Failure);
         }
     };
 
-    // The service names, in config order, taken before the services move into the
-    // supervisor: the status seed below and the count printed at boot both want them.
+    // Taken before the services move into the supervisor.
     let names: Vec<String> = services.iter().map(|svc| svc.name.clone()).collect();
 
-    // Attach the per-home status snapshot (ADR-0059), seeded with the service list so
-    // `afkd status` can report per-service state from the first event. A home-path fault
-    // degrades to no status file rather than failing the run (it is observability, not
-    // run state).
-    //
-    // One handle, two receivers — the `set_status` calls below take different types and
-    // serve different surfaces: the **reporter** folds every event into the model and writes
-    // the file, while the **socket host** answers a remote `afkd @host status` off that same
-    // live model over the wire (ADR-0079 §2b). A daemon whose socket never came up simply
-    // does not answer the query.
+    // The status snapshot, best-effort. One handle, two receivers: the reporter folds events
+    // and writes the file, and the socket host answers `afkd @host status` off the same model.
     if let Ok(status_path) = status_file_path() {
         let status = Arc::new(StatusHandle::new(status_path, config_path, &names));
         if let Some(host) = &socket_host {
@@ -374,34 +266,18 @@ pub fn run_headless(
         reporter.set_status(status);
     }
 
-    // Hand the socket host the same retained lane registry, so an operator's `+`/`-` moves
-    // the lane the runs actually wait on and the attach snapshot reads each card's
-    // capacity off the live slot rather than off the config (ADR-0060 §2's relay posture:
-    // the host is handed the collaborator, it does not go looking for one).
-    //
-    // …and, beside it, the config file this daemon loaded, so a remote `afkd @host doctor`
-    // has something to run its readiness pass against (ADR-0079 §2f). The path, not the built
-    // config: the pass re-reads the file, which is what makes it answer for the host and the
-    // config as they are *now* rather than as they were at boot.
+    // The host gets the live lane registry, so `+`/`-` move the lanes runs wait on, and the
+    // config path, so `afkd @host doctor` re-reads the file as it is now.
     if let Some(host) = &socket_host {
         host.set_lanes(Arc::clone(&queues));
         host.set_config_path(config_path);
     }
-    // …and the reporter the same registry, so an `afkd_queue` step applies a body-set capacity
-    // whether or not a socket ever bound (ADR-0052 §11). Deliberately **outside** the block
-    // above: inside it, the step would silently no-op on the UDS-bind failure path, which is
-    // exactly the daemon this apply must survive. `set_status` sits unconditionally beside
-    // its own host-gated twin for the same reason.
+    // The reporter gets the lanes too, outside the host block, so an `afkd_queue` step
+    // works even when the socket failed to bind.
     reporter.set_lanes(Arc::clone(&queues));
 
-    // The companion set (ADR-0082 §1/§7): one child per installed companion (lang-v2
-    // §16.1), started **after** the socket is
-    // bound — a companion's whole purpose is that socket — and before the supervisor runs.
-    // It sits here rather than lower because `attach_build` below moves `providers` into an
-    // `Arc`, and this is the last point it is borrowable.
-    //
-    // **No socket, no companions**: a child told nothing would spin against a path that does
-    // not exist, so the degraded daemon says so in its log, by name, and starts none.
+    // The companions start after the socket binds, their whole purpose, and before the
+    // supervisor runs. No socket, no companions, said by name in the log.
     let specs = companion_specs(&providers, &config);
     let companions = match &bound_socket {
         Some(socket) => {
@@ -423,12 +299,9 @@ pub fn run_headless(
         }
     };
 
-    // Hand the controller the retained build handles: a mint builds its copy against the
-    // same chokepoint, active-run registry, queue lanes and provider settings every
-    // configured service holds.
+    // A mint builds against the same handles every configured service holds.
     autoscale.attach_build(
-        // The registry the boot build discovered, shared with the mint path so a scale-up
-        // does no filesystem work (ADR-0082).
+        // The boot build's registry, so a scale-up does no filesystem work.
         Arc::new(providers),
         Arc::clone(&process_groups),
         Arc::clone(&active_runs),
@@ -440,17 +313,11 @@ pub fn run_headless(
     let supervisor = Supervisor::new(services)
         .with_reporter(Arc::clone(&observer))
         .with_control(Some(control_rx))
-        // Hand the Supervisor the SAME active-run registry every built service writes
-        // (minted by `build_first`), so its Force arm resolves a wedged service's in-flight
-        // run token and SIGKILLs the child group through the shared chokepoint (ADR-0026).
+        // The active-run registry every service writes, so a Force reaches a wedged run.
         .with_active_runs(Arc::clone(&active_runs))
-        // …and the SAME due journal the trigger factories bound their trackers to, so the
-        // stop edge forgets the record of a service afkd parked itself (`catch_up`).
+        // The due journal, so a stop afkd made itself forgets the record.
         .with_due_journal(crate::current_due_journal())
-        // …and the run times a graceful quit orders the services by (ADR-0026's
-        // 2026-10-07 amendment): the run corpus `afkd runs` reads, under the same default
-        // `<state dir>/runs` base the socket host serves from, and the last run time the
-        // status model holds.
+        // The run times a graceful quit orders the services by.
         .with_run_times(Arc::new(DaemonRunTimes::new(
             runs_base,
             Arc::clone(&reporter),
@@ -459,14 +326,10 @@ pub fn run_headless(
         Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
     let groups = Arc::clone(&process_groups);
 
-    // The wake channel: the supervisor thread signals `Done` when it drains, and the
-    // reload forwarder signals `Reload` on each SIGHUP. The main thread blocks on it —
-    // no polling.
+    // The supervisor's drain and each SIGHUP wake the main thread, which blocks on it.
     let (wake_tx, wake_rx) = mpsc::channel::<Wake>();
 
-    // The supervisor blocks on its own thread; its console diagnostics (init/cleanup
-    // faults, the graceful-shutdown notice) go straight to stderr — there is no
-    // alternate screen to protect headless.
+    // Its console diagnostics go straight to stderr: no alternate screen to protect.
     let handle = {
         let wake = wake_tx.clone();
         thread::spawn(move || {
@@ -478,9 +341,7 @@ pub fn run_headless(
         })
     };
 
-    // The pool controller's tick (ADR-0047): one decision per pool per second. It owns a
-    // `StopToken` this function flips right after the supervisor drains, so no tick can
-    // outlive the run or race the status file's exit stamp.
+    // The pool tick, stopped right after the drain, so no tick races the exit stamp.
     let autoscale_stop = StopToken::new();
     let autoscale_tick = {
         let autoscale = Arc::clone(&autoscale);
@@ -488,13 +349,8 @@ pub fn run_headless(
         thread::spawn(move || autoscale.run_ticks(&stop))
     };
 
-    // The host-load sampler (ADR-0080): one `/proc` reading per second, broadcast to every
-    // attached `afkd top`. Owned exactly like the pool tick — a `StopToken` this function
-    // flips right after the supervisor drains, joined beside it — and spawned **only** when
-    // the socket host bound, since with no wire there is nobody to tell. It broadcasts
-    // unconditionally, so every attached client (including the scripted `afkd stop` /
-    // `afkd status` ones, which skip unknown frames through their own catch-alls) sees load
-    // frames interleaved with its own traffic.
+    // The host-load sampler, one reading a second to every attached client, only when the
+    // socket bound; stopped and joined beside the pool tick.
     let hostload_stop = StopToken::new();
     let hostload_tick = socket_host.as_ref().map(|host| {
         let host = Arc::clone(host);
@@ -502,21 +358,20 @@ pub fn run_headless(
         thread::spawn(move || sample_host_load_until(&host, &SystemClock, &stop))
     });
 
-    // The reload forwarder: each SIGHUP wakes the main loop to reconcile. Detached; it
-    // parks in `next_reload` and dies with the process.
+    // Each SIGHUP wakes the main loop. Detached; it dies with the process.
     {
         let listener = Arc::clone(&listener);
         let wake = wake_tx.clone();
         thread::spawn(move || loop {
             listener.next_reload();
             if wake.send(Wake::Reload).is_err() {
-                break; // main loop gone: nothing to wake.
+                break;
             }
         });
     }
 
-    // The companion count joins the banner only when there is one, so a daemon running none
-    // prints the byte-identical line `docs/cli.md` and `docs/getting-started.md` reproduce.
+    // The companion count joins the banner only when nonzero, so the line the docs
+    // reproduce stays byte-identical.
     match specs.len() {
         0 => eprintln!(
             "afkd: supervising {} service(s) - Ctrl-C to stop",
@@ -528,10 +383,8 @@ pub fn run_headless(
         ),
     }
 
-    // Record the start in the daemon log (ADR-0065): version, pid, config path, then what
-    // loaded — which services armed at boot (autostart on) and which stayed parked. The
-    // armed/parked split reads the same `autostart` seed the attach snapshot's
-    // `service_state` does, so the log names exactly what `afkd top` would show.
+    // Version, pid, config, and the armed/parked split from the same `autostart` the attach
+    // snapshot reads, so the log names what `afkd top` shows.
     daemon.started(env!("CARGO_PKG_VERSION"), std::process::id(), config_path);
     let armed: Vec<&str> = config
         .services
@@ -547,15 +400,13 @@ pub fn run_headless(
         .collect();
     daemon.loaded(&armed, &parked);
 
-    // The last-good config-of-record a reload reconciles against.
+    // The last-good config of record.
     let mut cor = ConfigOfRecord {
         config,
         orphan_defs: orphans,
     };
 
-    // Block until the supervisor drains, servicing reloads as they arrive. The loop
-    // ends on `Wake::Done` (the drain ran to completion) or a closed channel — anything
-    // that is not a reload request.
+    // Block until the drain, servicing reloads.
     while matches!(wake_rx.recv(), Ok(Wake::Reload)) {
         headless_reload(
             config_path,
@@ -577,87 +428,52 @@ pub fn run_headless(
 
     let shutdown = handle.join().unwrap_or(Shutdown::Graceful);
 
-    // Every companion goes down with the daemon, on every path out of this function from the
-    // start above onward — a clean drain, a signal, a fault. The two early
-    // `return Ok(Outcome::Failure)` arms are both *above* the start, and `Drop` covers an
-    // unwind, so nothing reaches process exit still running a child.
+    // Every companion goes down with the daemon; both early returns are above the start, and
+    // `Drop` covers an unwind.
     if let Some(companions) = &companions {
         companions.stop_all();
     }
 
-    // Wind the pool controller down before anything else touches the run's state: the
-    // supervisor has drained, so a tick from here could only ever send a control into a
-    // closed channel.
+    // The pool controller first: after the drain a tick could only send into a closed
+    // channel.
     autoscale_stop.stop();
     let _ = autoscale_tick.join();
-    // …and the host-load sampler with it: it holds an `Arc<SocketHost>`, and a tick from
-    // here could only broadcast to clients the host is about to drop.
+    // The sampler holds the host, about to drop.
     hostload_stop.stop();
     if let Some(handle) = hostload_tick {
         let _ = handle.join();
     }
 
-    // Stamp the exit into the status snapshot before the handle drops (ADR-0059). The
-    // file outlives the daemon by design (`afkd status` crosses it against the run-lock
-    // to report "not running"), so a raw read of a dead daemon's file otherwise lies —
-    // services frozen mid-state with a live-looking pid. A clean shutdown records
-    // `exited_ms` + reason so the file is self-describing; a crash (SIGKILL/panic) never
-    // reaches this line and writes nothing, and the lock cross-check stays the backstop.
-    //
-    // Whether the drain was raised by `afkd_quit` (ADR-0049), a SIGINT/SIGTERM, or a
-    // `systemctl stop`, it maps through the same graceful/forced outcome: `afkd_quit`
-    // exits 0 (Graceful → Success), and the process manager (`Restart=always`) owns
-    // the relaunch into the freshly-installed binary.
+    // Stamp the exit into the status file, which outlives the daemon, so a dead daemon's file
+    // is self-describing; a crash writes nothing and the lock check is the backstop.
     let (reason, outcome) = match shutdown {
         Shutdown::Graceful => ("graceful", Outcome::Success),
         Shutdown::Forced => ("forced", Outcome::Interrupted),
     };
     reporter.mark_exited(reason);
 
-    // Empty-cgroup guarantee (ADR-0058): strictly AFTER `handle.join()` — every drain
-    // is complete and every run's process group already reaped — a `--managed` daemon
-    // SIGKILLs any straggler pinned in its own cgroup (a leaked e2e test daemon, a tool
-    // orphaned by a watchdog) so systemd relaunches the self-update within `RestartSec`
-    // instead of stalling `TimeoutStopSec` waiting for the cgroup to empty. The sweep is
-    // inert unless the systemd unit launched us with `--managed`, so a dev / test /
-    // manual run never touches a sibling process; it is the daemon's final act, once,
-    // and can never race in-flight work. Swept pids are logged so a leak is visible.
+    // After every drain and reap, a `--managed` daemon kills any straggler in its own cgroup,
+    // so systemd's relaunch is not stalled waiting for it to empty. Inert without
+    // `--managed`, so a manual run never touches a sibling.
     for pid in afkd_system::cgroup::sweep_own_cgroup(managed) {
         daemon.swept(pid);
     }
 
-    // The exit, always and above all (ADR-0065): the last line names the reason and the
-    // exit code, so a daemon that wound down never leaves nothing behind. (A SIGKILL /
-    // panic-abort never reaches here — the panic hook covers the latter, the lock/status
-    // cross-check the former.)
+    // The exit, always: the last line names the reason and the code.
     daemon.exit(reason, outcome.exit_code());
     Ok(outcome)
 }
 
-/// How often the daemon samples its host's load (ADR-0080), and therefore how often the
-/// `afkd top` load strip advances. One second — deliberately the shell's own
-/// `HEARTBEAT_CADENCE`, and the same tick the pool controller runs at: every `now`-fed cell
-/// on the board (elapsed, ages, countdowns) already moves on that beat, so a load number
-/// ticking on some other clock would be the one thing on screen out of step.
+/// How often the daemon samples its host's load: the shell's own heartbeat, so the strip
+/// ticks with every other `now`-fed cell.
 const SAMPLE_TICK: Duration = Duration::from_secs(1);
 
-/// Sample the daemon's host once per [`SAMPLE_TICK`] and broadcast each reading, until
-/// `stop` is flipped (ADR-0080).
-///
-/// Primes the sampler's counters before the first wait, so the first *broadcast* reading is
-/// a real one-second delta rather than an average over the daemon's whole uptime. It samples
-/// on **every** tick regardless of who is attached — the delta after a quiet stretch must
-/// still be "now", not a multi-hour average — and the broadcast itself is a no-op when no
-/// client is watching. A read or parse fault yields no sample and therefore no frame, which
-/// the client renders as the same blank strip it shows before the first tick.
-///
-/// The `clock` is the interruptible [`Clock::wait`] seam the pool controller waits on, so the
-/// thread returns promptly on the stop edge instead of sleeping out its second. Named (not an
-/// inline closure) so a test can drive the loop with a flipped token and no thread, exactly as
-/// `Autoscale::run_ticks` is.
+/// Sample the host once per [`SAMPLE_TICK`] and broadcast each reading until `stop`. Primed
+/// first, so the first reading is a one-second delta, and sampled every tick whoever is
+/// attached, so a delta after a quiet stretch is still "now". A failed read sends no frame.
 fn sample_host_load_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
     let mut sampler = HostLoadSampler::default();
-    let _ = sampler.sample(); // prime the counters; the priming pass has no delta to report
+    let _ = sampler.sample();
     while clock.wait(SAMPLE_TICK, stop) == WaitOutcome::Elapsed {
         if let Some(load) = sampler.sample() {
             host.broadcast_host_load(load);
@@ -665,20 +481,12 @@ fn sample_host_load_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken
     }
 }
 
-/// Apply a config reload (ADR-0028) — the run-path reconcile a SIGHUP or an `afkd top`
-/// wire `reload` both land on (the counterpart to the dashboard's `Ctrl+R`): rebuild
-/// against the retained chokepoint, reconcile against the running set, and apply. The single
-/// keep-last-good path: a parse failure, an unhonorable sandbox, or the
-/// confiner-presence refusal all log a notice and touch nothing running.
-///
-/// On a real change it: inserts each added service **parked** (never armed — `autostart` is
-/// boot's to read), stages the new recipe onto each changed service — a **running** one
-/// keeps running on its old recipe until an `r`/restart re-arms from the staged spec, a
-/// **non-running** one is armed from it by its next `Start` — reports removed services, and
-/// swaps the config-of-record. Every action is narrated to stderr for the operator.
-// One collaborator per concern (chokepoint, control, reporter, observer, config-of-record,
-// format, client host, daemon log, pool controller, companion set, provider settings) — a
-// wiring seam, not a data clump worth a struct.
+/// Apply a config reload, from a SIGHUP or a wire `reload`: rebuild against the retained
+/// chokepoint, reconcile against the running set, and apply. A build fault or refusal keeps
+/// the last good config and touches nothing running. On a change, added services insert
+/// parked, a changed running service keeps its old recipe until restarted, a changed stopped
+/// one arms from the new recipe, and the config of record swaps.
+// One collaborator per concern: a wiring seam, not a data clump worth a struct.
 #[allow(clippy::too_many_arguments)]
 fn headless_reload(
     config_path: &Path,
@@ -696,19 +504,9 @@ fn headless_reload(
     autoscale: &Arc<Autoscale>,
     companions: Option<&Companions>,
 ) {
-    // Bind the SAME Arc `build_first` was handed at boot, not the bare `HeadlessReporter`:
-    // the reporter passed here becomes each built service's `ReportHandle`, and that is what
-    // its trigger reports the countdown and its own diagnostics through. Handing the bare
-    // reporter would fan those out to nobody, leaving a reload-added service's `Next Run`
-    // permanently blank on an attached client while its supervisor-origin events arrive.
-    // Narrate one outcome to stderr (the operator's log), record it in the daemon log
-    // (ADR-0065 — every reload outcome lands there), and, when a client is attached, flash
-    // the same finished text in its footer (ADR-0060): the `afkd: ` prefix is a stderr log
-    // convention, so the wire message drops it. The `outcome` rides along the wire beside
-    // the prose: it is the only thing a scripted `afkd reload` can read, and each arm below
-    // knows its own — the two failures keep the previous config, the no-op fast path is as
-    // live as an apply. So do the config's warnings: the no-op fast path carries them for
-    // `afkd reload` to print, the failures none.
+    // The reporter here is the one every built service reports through, so a reload-added
+    // service's countdown reaches attached clients. Each outcome goes to stderr, the daemon
+    // log and the clients' footer, its `outcome` beside the prose for a scripted reload.
     let narrate = |outcome: ReloadOutcome, msg: String, warnings: Vec<String>| {
         eprintln!("afkd: {msg}");
         daemon.reload(&msg);
@@ -716,19 +514,13 @@ fn headless_reload(
             host.broadcast_reload(outcome, msg, warnings);
         }
     };
-    // A per-service reconcile detail line: to stderr for the operator and to the daemon
-    // log (so "what changed / what reconciled" is recoverable), but never to a client
-    // footer — the applied arm broadcasts the rich verdict result instead.
+    // A reconcile detail: stderr and the daemon log, never a client footer.
     let log_detail = |msg: &str| {
         eprintln!("afkd: reload: {msg}");
         daemon.reload(msg);
     };
-    // A quitting daemon reconciles nothing: the restart reads the config anyway, and a
-    // service a reload added or restaged mid-quit would belong to no quit stage (ADR-0026's
-    // 2026-10-07 amendment). The wire `reload` is refused at the host and `daemon.reload()`
-    // at the reporter, each to its caller; what reaches here is a SIGHUP or a reload
-    // queued just before the drain edge, which has no caller to answer — the operator's
-    // log, the daemon log and the client broadcast carry it.
+    // A quitting daemon reconciles nothing: a service added mid-quit would belong to no quit
+    // stage. What reaches here is a SIGHUP, which has no caller to answer.
     if reporter.is_quitting() {
         return narrate(
             ReloadOutcome::Failed,
@@ -736,11 +528,8 @@ fn headless_reload(
             Vec::new(),
         );
     }
-    // The reload's own plugin discovery (ADR-0082 §9: at load and at reload only), walked
-    // **once** and shared with the build and the drift check below, so a reload does not
-    // stat the plugins root more than once. A manifest fault takes the
-    // exact branch a `ConfigError` from the config file takes — refused, last-good kept —
-    // so a mistyped manifest cannot tear down a healthy graph.
+    // The reload's one plugin discovery; a manifest fault keeps the last good config, as a
+    // config fault does.
     let providers = match ProviderRegistry::installed_strict() {
         Ok(providers) => providers,
         Err(err) => {
@@ -751,9 +540,7 @@ fn headless_reload(
             );
         }
     };
-    // The duration keys the two `behaves_the_same`/`reconcile` reads canonicalize by: the
-    // compiled-in kinds'. A plugin kind's settings are typed by the checker, so a
-    // respelled duration lowers identically and needs no table.
+    // The compiled-in kinds' duration keys; a plugin's settings are typed by the checker.
     let schema = BuiltinSchema;
     let build = build_reload(
         &providers,
@@ -767,13 +554,13 @@ fn headless_reload(
         format,
     );
     match build {
-        // A malformed reload: keep last-good, surface the structured fault.
+        // A malformed reload: keep the last good config.
         Err(err) => narrate(
             ReloadOutcome::Failed,
             format!("Reload failed · {err} · previous config still active"),
             Vec::new(),
         ),
-        // An unhonorable sandbox / confiner-presence refusal: keep last-good.
+        // An unhonorable sandbox: keep the last good config.
         Ok(ReloadBuild::Refused(why)) => narrate(
             ReloadOutcome::Failed,
             format!("{why} · previous config still active"),
@@ -784,43 +571,21 @@ fn headless_reload(
             services,
             warnings,
         }) => {
-            // The warnings cross the wire as their finished Display lines: the config layer
-            // carries no serde, and that line is already the canonical one-line form.
+            // As finished lines: the config layer carries no serde.
             let warnings: Vec<String> = warnings.iter().map(ToString::to_string).collect();
-            // Put every declared lane back to its declared capacity — **above** the
-            // no-op fast path below, so a reload that produced a config re-asserts the
-            // capacities whether or not any service changed. That is the whole invariant:
-            // only the two keep-last-good arms (a build fault, a confiner refusal) leave
-            // the live lanes alone.
-            //
-            // It has to sit here rather than inside the fast-path `if`, because the two
-            // predicates compare two *config documents* and know nothing about the live
-            // registry: an operator's runtime `+` leaves the file untouched, so the
-            // reload that is meant to undo it is exactly the one that behaves and renders
-            // identically. It stays out of `build_reload` for the original reason — a
-            // build may be refused, or fail to load, and neither may move a live lane.
+            // Put every lane back to its declared capacity, above the no-op fast path: an
+            // operator's runtime `+` leaves the file untouched, so the reload meant to undo
+            // it is exactly one that behaves and renders the same. Only the two failure arms
+            // leave the live lanes alone.
             let lanes = reassert_lanes(queues, &new.queues, host, log_detail);
 
-            // No-op: this reload changes nothing *for anyone*, which is two questions, not
-            // one. Does the config still **behave** the same — a comment or a reflow, judged
-            // span-blind and duration-blind through the built-in schema — **and** does
-            // every card still **render** the same? The two come apart precisely where the
-            // behavioural projection is blind: `StripSpans` zeroes `icon`, and the schema
-            // canonicalizes `every 1m` written `every 60s`. Both are the same instruction to
-            // the engine and a different cell on the dashboard, so they fall through to the
-            // applied arm — where reconcile still finds no drift, nothing is restaged and
-            // nothing is marked stale, but the config-of-record swaps and the fresh cards
-            // reach the clients. `&&` short-circuits, so the second pass only runs on a
-            // config that already behaves the same, on a path a human just triggered.
+            // No-op only if the config behaves the same and every card renders the same:
+            // an `icon` change or a respelled duration is invisible to the first and visible
+            // to the second, so it falls through to the applied arm.
             if behaves_the_same(&new, &cor.config, &schema)
                 && wire_drift(&cor.config, &new, &[], &providers).is_empty()
             {
-                // All-zero verdicts *is* the honest summary of a reload nobody can see;
-                // route it through `reload_summary` so the no-op wording is owned in one
-                // place and can't drift from the applied arm's. `Applied`, for all that
-                // nothing was swapped: the operator asked whether the config on disk is
-                // what the daemon runs, and here it demonstrably is — this arm is reached
-                // precisely because the two behave and render identically.
+                // `Applied`: the daemon demonstrably runs what is on disk.
                 narrate(
                     ReloadOutcome::Applied,
                     reload_summary(0, 0, 0, 0, 0, lanes, false),
@@ -835,28 +600,15 @@ fn headless_reload(
             let running = reporter.running_snapshot();
             let result = reconcile(cor, &new, &running, &schema);
 
-            // The one process-global a reload cannot apply: the socket host bound its
-            // endpoint at startup and owns the accept loop plus every attached session, so
-            // re-binding it under live clients is a lifecycle change, not a field update
-            // (ADR-0028 amendment). Say so rather than change nothing silently — before the
-            // per-service details, because it is about the daemon, not about a service.
-            //
-            // The drift is read **span-blind** — a block that only moved down a line is not
-            // a change, exactly as an `EffectiveDef` compares — and over the whole block, not
-            // its keys: `BindSetting.settings` is a vendor-blind `SettingsTree` the core
-            // interprets no key of (ADR-0060), so reading `listen`/`password` here would
-            // duplicate `host::parse_tcp_endpoint`'s schema in a second place for a strictly
-            // narrower notice. A changed `listen`, a changed, removed or `none`-flipped
-            // `password`, and the block appearing or disappearing all read the same.
+            // The one setting a reload cannot apply: the bound endpoint and its live
+            // sessions. Said rather than silently ignored, compared span-blind over the
+            // whole block.
             if cor.config.bind.clone().stripped() != new.bind.clone().stripped() {
                 log_detail(BIND_RESTART_NOTICE);
             }
 
-            // The companion set, reconciled to the new config: an install that arrived
-            // starts a child, one that left stops its child, and one whose settings changed
-            // **by value** restarts it. Deliberately not ADR-0028's restart-to-adopt
-            // exception — that rule protects a running service's in-flight work, and a
-            // companion has none.
+            // Reconcile the companions; a settings change restarts one, since a companion
+            // has no in-flight work to protect.
             if let Some(companions) = companions {
                 let moved = companions.reconcile(companion_specs(&providers, &new));
                 for name in &moved.started {
@@ -871,10 +623,8 @@ fn headless_reload(
                     log_detail(&format!("companion `{name}` restarted (settings changed)"));
                 }
             }
-            // The providers' settings files, swapped into the one table every per-call
-            // child reads, outside the companion block: a socket-less daemon still makes
-            // calls. Nothing is restaged or marked stale — a call's child holds no state,
-            // so the next call simply reads the new file, whichever service makes it.
+            // The providers' settings, outside the companion block: a socket-less daemon
+            // still makes calls, and a call's child holds no state, so nothing restages.
             let table = crate::factories::provider_settings(&providers, &new);
             for name in provider_settings.apply(table) {
                 log_detail(&format!(
@@ -882,40 +632,28 @@ fn headless_reload(
                 ));
             }
 
-            // Added: insert the new service and park it — the `Insert` alone is the add,
-            // never a `Start`. A hot reload is not boot: `autostart` is initial-state-only
-            // (ADR-0043), read once by `arm_all`, and the `added` verdict's own doc states
-            // the outcome as "inserted as Stopped". Arming here made a rename — a remove
-            // plus an add, all reconcile can see — run the service twice: the orphan on its
-            // stashed recipe beside a fresh instance under a name the config no longer
-            // mentions. The operator arms the add with the same gesture a stale service
-            // takes.
+            // Added: inserted parked, never started. `autostart` is boot's to read; arming
+            // here made a rename, which reconcile sees as a remove plus an add, run the
+            // service twice: the orphan beside a fresh instance.
             for name in &result.added {
                 if let Some(recipe) = recipes.get(name) {
                     control.send(ServiceControl::Insert(Box::new(recipe.clone())));
-                    // Seed the status snapshot parked, so `afkd status` lists the add at
-                    // once — the parked `Insert` emits no reporter event to seed it lazily.
+                    // Seeded parked, since a parked `Insert` emits no event to seed it.
                     reporter.seed_status(name);
                     log_detail(&format!("added service `{name}` (parked; start to arm)"));
                 }
             }
 
-            // Changed **running** services (the running subset that drifted, autostart-
-            // blind): a cold reload never bounces a running instance (ADR-0028). Stage the
-            // NEW recipe onto the running service and mark it stale — it keeps running on its
-            // old recipe until the operator's next `r`/restart re-arms from the staged spec.
-            // No `Stop`, no auto-`Start`; adoption is the operator's call.
+            // Changed running services: a cold reload never bounces a running instance.
+            // Stage the new recipe and mark it stale; the operator's `r` adopts it.
             for name in &result.stale {
                 if let Some(recipe) = recipes.get(name) {
                     control.send(ServiceControl::Restage {
                         name: name.clone(),
                         recipe: Box::new(recipe.clone()),
                     });
-                    // A **force-abandoned** service is running in the only sense reconcile
-                    // can see (its leaked thread is alive), but `restart to adopt` is advice
-                    // it cannot take: a poisoned entry refuses every re-arm until that thread
-                    // finishes. Say what actually adopts the staged recipe instead — the
-                    // staging itself is unchanged either way.
+                    // A force-abandoned service refuses every re-arm until its leaked thread
+                    // finishes, so say what adopts the staged recipe instead.
                     log_detail(&if reporter.is_poisoned(name) {
                         format!(
                             "Service `{name}` config changed; staged, but the service is \
@@ -927,17 +665,9 @@ fn headless_reload(
                 }
             }
 
-            // Changed **non-running** services — the other half of `changed`. Nothing is
-            // live to protect here, so staging *is* adoption: the next `Start` arms from
-            // the spec `Restage` just wrote, and the service runs its new recipe without
-            // an operator gesture. Without this arm the parked entry keeps its boot-time
-            // spec until the daemon restarts, however many reloads pass.
-            //
-            // Keyed on the run state, not on `changed - stale`: an autostart-only flip on
-            // a **running** service is `changed` but never `stale`, and it must stay on the
-            // running path. And a parked `autostart true` service is *not* started here —
-            // a reload is not a start trigger; boot's `arm_all` is a different moment.
-            // Nothing on this path starts: an `added` service is inserted parked too.
+            // Changed non-running services: staging is adoption, and the next `Start` arms
+            // the new spec. Keyed on run state, not `changed - stale`: an autostart-only flip
+            // on a running service is changed but never stale. Nothing here starts.
             for name in &result.changed {
                 if running.contains(name) {
                     continue;
@@ -953,29 +683,23 @@ fn headless_reload(
                 }
             }
 
-            // The surviving services whose **card** drifted, read while `cor.config` is
-            // still the OLD config (it moves into the config-of-record below). Hoisted here
-            // rather than beside the broadcast because the ones the reconcile verdict does
-            // *not* name earn a detail line of their own, and it belongs with the other
-            // per-service details.
+            // The surviving services whose card drifted, read while `cor.config` is still the
+            // old config.
             let wire_changed = wire_drift(&cor.config, &new, &result.added, &providers);
             for svc in &wire_changed {
                 if result.changed.contains(&svc.name) {
                     continue;
                 }
-                // No `Restage`: nothing about the running or parked recipe is wrong. The
-                // engine's `SupervisedService` carries no icon and no rendered cadence at
-                // all, so the new card is the whole of what changed — hence "applied", with
-                // no restart to ask for and no 🕸️ to raise.
+                // No restage: the engine's recipe carries no icon or rendered cadence, so the
+                // card is all that changed.
                 log_detail(&format!(
                     "Service `{}` display changed; applied (no restart needed)",
                     svc.name
                 ));
             }
 
-            // Removed services: an orphan (removed but still running) keeps running until
-            // it stops on its own — afkd will not restart it. A dropped (removed + not
-            // running) service's parked entry stays inert (Phase-1 limitation, ADR-0028).
+            // An orphan keeps running until it stops on its own; a dropped one's parked
+            // entry stays inert.
             for name in &result.orphaned {
                 log_detail(&format!(
                     "service `{name}` removed from config; \
@@ -994,10 +718,8 @@ fn headless_reload(
             let adopted = result.adopted.clone();
             let dropped = result.dropped.clone();
             let stale = result.stale.clone();
-            // What the operator can *see* changed: the definition drifts the reconcile
-            // named, unioned with the ones only the card shows (a recolour, a respelled
-            // cadence). A name in both is counted once; `stale ⊆ result.changed`, so it
-            // stays a subset of this.
+            // What the operator can see changed: the definition drifts and the card-only
+            // ones, counted once.
             let changed_count = result
                 .changed
                 .iter()
@@ -1014,33 +736,18 @@ fn headless_reload(
                 lanes,
                 true,
             );
-            // Hand the pool controller the new config and the verdict **before** the
-            // config-of-record moves: it keeps a pool whose base survived unchanged,
-            // drains one whose base changed or left the config, and forgets one whose
-            // service stopped being `auto`.
+            // Before the config of record moves: the pool controller keeps, drains or forgets
+            // each pool by the verdict.
             autoscale.on_reload(&new, &result, &running);
-            // The post-reload config order, read off `new.services` (the same *before the
-            // move* constraint the `added` build above respects), so a reload-added service
-            // lands at its config position on the client instead of appended (ADR-0066).
-            // The daemon is the one place that knows this order; the client applies it.
-            // A live `instances auto` copy appears in no config, so an order read off
-            // `new.services` alone ranks it last (`config_order_rank` scores an unnamed
-            // service `usize::MAX`) — and one unrelated reload would sweep the whole pool
-            // to the bottom of every dashboard and of the daemon's own attach registry.
-            // Splice each ephemeral in directly after its base instead, through the same
-            // helper the mint's card frame uses — read **after** the hand-off, so a pool
-            // the reload just forgot (`auto` → `instances N`) splices nothing and its
-            // copies are named once, by the config that now declares them.
+            // The post-reload order, so an added service lands at its config position. A live
+            // `auto` copy is in no config and would sink to the bottom, so each ephemeral is
+            // spliced after its base, read after the hand-off above.
             let order: Vec<String> = autoscale.live_order(&new);
-            // Field-wise, never a whole-struct swap: the stash is the `Arc` half the
-            // reporter also holds, so replacing it would detach the stop-edge drop from the
-            // map a reload writes.
+            // Field-wise: the stash is the `Arc` the reporter also holds.
             cor.config = *new;
             cor.orphan_defs.install(result.orphan_defs);
-            // The applied arm broadcasts the rich reload result (verdicts carried) rather
-            // than the message-only `narrate`, so the client renders the reconcile outcome —
-            // 🪦 for an orphan, a full card for an added service — not just a footer flash.
-            // (A double flash is avoided: this arm does not call `narrate`.)
+            // The rich reload result rather than `narrate`, so the client renders the reconcile
+            // outcome, not just a footer flash.
             eprintln!("afkd: {msg}");
             daemon.reload(&msg);
             if let Some(host) = host {
@@ -1060,36 +767,18 @@ fn headless_reload(
     }
 }
 
-/// Write every declared lane's `capacity` back onto the live registry, and tell the
-/// operator (and every attached client) about each lane that actually moved.
-///
-/// This is what makes "a reload puts the declared capacity back" true of a lane an
-/// operator widened at runtime with `+`: the change lives only in the daemon's memory, so the
-/// config file it is reloaded from is unchanged and *no* config-vs-config predicate can see
-/// the divergence. The write itself stays in the engine ([`QueueRegistry::apply_capacity`],
-/// which owns the widen/narrow semantics); this only brackets it with a before/after read.
-///
-/// **Only the lanes that moved** are narrated and broadcast. Every client flashes on receipt
-/// of a lane frame, so stamping every declared lane would flash N lines beside the verdict on
-/// each routine reload; and a lane no service has minted a slot for yet counts as *not*
-/// moved — nothing was diverging, and a card for a slot-less lane reads `0` either way.
-///
-/// Returns how many lanes moved. They are deliberately **not** folded into
-/// [`reload_summary`]'s counters — those five are *service* verdicts, and a lane is not a
-/// service — but the count rides the verdict as its own trailing clause (`· 1 queue restored
-/// to declared capacity`). It has to: the verdict is broadcast in the same millisecond as
-/// the lane frames and every client's footer holds one line, so the lane flash is overwritten
-/// before anyone reads it, and only the verdict survives. The per-lane `log_detail` lines
-/// (stderr + daemon log, where [`BIND_RESTART_NOTICE`] already puts "the reload did a thing
-/// the verdicts do not count") still name each lane and its capacities.
+/// Write every declared lane's capacity back onto the live registry, narrating and
+/// broadcasting only the lanes that moved: an operator's runtime `+` lives in memory alone, so
+/// no config comparison can see it. A slot-less lane counts as unmoved. Returns how many moved,
+/// which the verdict carries as its own clause: every footer holds one line, so the lane flash
+/// is overwritten in the same millisecond.
 fn reassert_lanes(
     queues: &QueueRegistry,
     declared: &[afkd_lang::Queue],
     host: Option<&SocketHost>,
     log_detail: impl Fn(&str),
 ) -> usize {
-    // Read the live capacities *before* the apply: "did this lane move" is then a fact about the
-    // registry, not a comparison against the number it is being set to.
+    // Read before the apply, so "moved" is a fact about the registry.
     let before: Vec<(&str, usize)> = declared
         .iter()
         .filter_map(|q| Some((q.name.as_str(), queues.existing(&q.name)?.capacity())))
@@ -1114,40 +803,15 @@ fn reassert_lanes(
     moved
 }
 
-/// The reload detail line a drifted `bind { … }` block earns: the honest minimum for the
-/// one process-global a reload cannot apply. Named once so the daemon log, the operator's
-/// stderr and the tests all read the same sentence.
+/// The detail line a drifted `bind { … }` block earns, the one setting a reload cannot apply.
 const BIND_RESTART_NOTICE: &str = "`bind` endpoint changed; the daemon keeps the endpoint \
                                    it bound at startup (restart afkd to apply)";
 
-/// Render the one-line reload verdict summary that lands in the daemon log and the
-/// `afkd top` footer flash. Names the non-zero verdicts instead of one opaque total, so
-/// a pure metadata edit reads `Config reloaded · 1 changed` rather than one opaque count.
-/// It speaks the status line's grammar (`docs/tui-style.md` §1, `afkd_tui::Notice`): a
-/// subject-first report, `·` as the one separator, no parenthetical and no period.
-///
-/// The counts fold the reconcile verdicts into operator-legible words: `stale` is the
-/// *running* subset of `changed` (`stale ⊆ changed`), so it is not named separately —
-/// `changed` is the full drift set already. `changed` counts what the operator can see
-/// changed: a **definition** drift (the reconcile verdict) *or* a **card** drift (the
-/// reload's [`wire_drift`], which is what a recolour or a respelled cadence rides).
-/// `removed` is `dropped` (a removed, not-running service); `orphaned` (removed but still
-/// running) stays its own verdict. Verdicts are listed in a fixed order and zero ones are
-/// dropped.
-///
-/// `lanes` is how many declared lanes the reload put back to their declared capacity
-/// ([`reassert_lanes`]). It is not a service verdict, so it follows the verdicts as its own
-/// clause — `Config reloaded · 2 changed · 1 queue restored to declared capacity` — and
-/// stands alone when no service moved: `Config reloaded · 2 queues restored to declared
-/// capacity`.
-///
-/// All-zero splits on `applied`, because "nothing happened" and "nothing happened *to a
-/// service*" are different facts. The fast path (`applied: false`) reads `Config reloaded ·
-/// no changes`: nothing was even swapped. The applied arm (`applied: true`) reads `Config
-/// reloaded · no service changes`: the config-of-record *did* swap — a top-level edit no
-/// service's effective definition reaches, a `bind` block, a `top` block — and saying "no
-/// changes" there would deny an edit that is now live. This is the single owner of both
-/// texts.
+/// The one-line reload verdict for the daemon log and the footer: the nonzero verdicts in a
+/// fixed order, in the status line's grammar. `changed` counts definition and card drifts;
+/// `stale` is a subset, so not named; `removed` is `dropped`. `lanes` follows as its own
+/// clause. All zero reads `no changes` on the fast path but `no service changes` when the
+/// config of record did swap, which would otherwise deny a live top-level edit.
 fn reload_summary(
     added: usize,
     changed: usize,
@@ -1182,17 +846,9 @@ fn reload_summary(
     }
 }
 
-/// Build the `afkd top` wire seeds for a reload's `added` services, in reconcile order —
-/// each one's full metadata via the SAME [`service_state`] path the attach snapshot uses,
-/// so a reload-added service crosses to the client with its real trigger label/detail +
-/// sandbox flag rather than the blank husk `BroadcastReporter::emit` appends.
-///
-/// `state` is the one field overridden: it is [`PARKED_STATE`] whatever the service's
-/// `autostart`, because a hot reload inserts and never arms. No `Start` follows the
-/// `Insert` and no reporter edge will move it, so an autostart service seeded `starting`
-/// here would sit on `Starting` forever for a client that attaches *later* and reads this
-/// entry out of the host's snapshot registry. The same parked state `afkd status` is
-/// seeded with ([`StatusHandle::seed_service`]) — one datum, two surfaces.
+/// The wire seeds for a reload's added services, through the same [`service_state`] as the
+/// attach snapshot, so they cross with full metadata. `state` is always [`PARKED_STATE`]: a
+/// hot reload never arms, and `starting` would sit forever for a later attaching client.
 fn added_service_states(
     new: &Config,
     added: &[String],
@@ -1209,17 +865,9 @@ fn added_service_states(
         .collect()
 }
 
-/// Build one service's [`ServiceState`] seed for the `afkd top` wire (ADR-0060 §3):
-/// its name, autostart-aware initial coarse state, trigger label/detail, and sandbox
-/// flag, all read from config — never probed. The **single** path that computes a
-/// service's seed metadata, shared by the attach snapshot and a reload-added service,
-/// so an added service crosses with the *identical* **metadata** a boot-time one does
-/// (never the blank husk the broadcast reporter would otherwise append). `state` is the
-/// one field a reload-added service overrides — [`added_service_states`] parks it,
-/// because a hot reload never arms.
-///
-/// `providers` is the registry the daemon built its triggers from: a plugin trigger kind
-/// names its own dashboard noun and info-view rows in its manifest.
+/// One service's [`ServiceState`] seed from the config, never probed: the one path the attach
+/// snapshot and a reload-added service share. `providers` names a plugin kind's dashboard
+/// noun and info rows.
 pub(crate) fn service_state(
     config: &Config,
     svc: &Service,
@@ -1228,8 +876,7 @@ pub(crate) fn service_state(
 ) -> ServiceState {
     ServiceState {
         name: svc.name.clone(),
-        // An autostart service seeds `starting` (the coarse label for
-        // `Badge::Starting`), a non-autostart one parked.
+        // `starting` for an autostart service, else parked.
         state: if svc.autostart {
             "starting"
         } else {
@@ -1242,70 +889,38 @@ pub(crate) fn service_state(
         confined: uses_in_sandbox(config, svc, registry),
         group: svc.group.clone(),
         icon: svc.icon.clone(),
-        // The service's own sentence, `""` when it names none — the info view's "no
-        // `About` band" key, exactly as an empty `queue` is its "no `Queue` row" key.
+        // `""` is the info view's "no `About` band" key.
         description: svc.description.clone(),
-        // `validate` stores the lane **resolved** (the namespace walk's canonical name), so
-        // the seed is a plain unwrap of its name: a service naming no lane crosses as `""`,
-        // which is the info view's "no `Queue` row" key. No resolution is repeated
-        // client-side.
+        // Stored resolved by `validate`; `""` is the "no `Queue` row" key.
         queue: svc
             .queue
             .as_ref()
             .map(|q| q.name.clone())
             .unwrap_or_default(),
-        // The **level** crosses beside the lane, because a place on a lane is the pair and
-        // the info view's `Queue` row names both (`ops.heavy (high)`). Spelled with the
-        // config word, the one vocabulary `QueuePriority` owns; a lane-less service crosses
-        // `""` here as it does for the lane.
+        // The level crosses beside the lane, since the `Queue` row names both.
         queue_priority: svc
             .queue
             .as_ref()
             .map(|q| q.priority.word().to_string())
             .unwrap_or_default(),
-        // Poller-ness is a static property of the trigger kind (ADR-0070 §4b), so it is
-        // decided here at the seed and rides the wire — the tui never learns a kind exists.
+        // A static property of the kind, so the tui never learns kinds exist.
         is_poller: is_poller(&svc.trigger.kind, providers),
-        // Every other field is live or disk state, not a config seed, so the seed carries its
-        // zero and the daemon folds the truth in later:
-        // - the lane's **capacity** deliberately does *not* cross here: this builder reads
-        //   the config, and the wire field must carry the daemon's **live** lane capacity so a
-        //   client attaching after a runtime `+`/`-` reads what the lane actually admits. The
-        //   host stamps it off its registry on the way out (`host::stamp_capacity`), which
-        //   is why the config-derived number can never leak into it;
-        // - the `orphan`/`stale` bits by `broadcast_reload_result` (ADR-0028), and `poisoned`
-        //   by the host's `service_abandoned` reporter;
-        // - the next-run countdown, idle-since and state age by the host's maps, stamped
-        //   fresh into the snapshot (ADR-0070);
-        // - cumulative usage by the host's `emit` as agent runs finish;
-        // - the run history by `SocketHost::start` from the service's own run dirs
-        //   (`backfill::run_history_seed`), extended by the live run fold.
+        // Everything else is live or disk state, folded in by the daemon. The lane's capacity
+        // in particular must be the live one, stamped by the host on the way out, never this
+        // config's.
         ..ServiceState::default()
     }
 }
 
-/// Whether a trigger `kind` is a **poller** — a loop that *checks* an upstream on a
-/// cadence and reports the countdown to its next check, as opposed to a scheduler that
-/// runs at a promised time. Exactly the kinds driven by the engine's `drive_poll_loop`,
-/// which today is every plugin trigger kind, whatever its plugin polls; no compiled-in
-/// kind is one. Feeds [`ServiceState::is_poller`], which crosses the wire and lands on the
-/// card but is now **render-unused** — the `~` sigil it once drove on the `Next` cell was
-/// dropped (ADR-0070 §4b). The built-in schedulers (interval/daily/hourly/monthly) and the
-/// run-on-event kinds (fswatch/webhook/none) are **not** pollers.
+/// Whether a trigger `kind` is a poller, driven by `drive_poll_loop`: every plugin trigger
+/// kind, and no compiled-in one. Carried on the card, but not rendered.
 fn is_poller(kind: &str, providers: &ProviderRegistry) -> bool {
     providers.plugins.trigger(kind).is_some()
 }
 
-/// A service's **wire metadata** — the [`ServiceState`] fields a card renders that are
-/// derived from config and not from the live run: the trigger label/detail, the sandbox
-/// flag, the dashboard group, the icon, the service's own sentence, and the `queue` lane
-/// with the level it waits at.
-/// The reload's changed-set keys on these differing (not on `state`, which an autostart flip
-/// moves, nor `busy_ms`, which is per-run), so a cosmetic-only drift — an icon recolour
-/// included — still pushes a `Changed`, and a state-only flip does not. A lane move is in
-/// the set because the info view's `Queue` row would otherwise freeze on an attached
-/// client's boot seed; the level is in for the same reason, since a `priority` edit changes
-/// that row's parenthetical and nothing else. Borrows to avoid a clone in the diff hot path.
+/// A service's wire metadata: the config-derived fields a card renders. A reload's card drift
+/// keys on these, so an icon recolour pushes a `Changed` and a state-only flip does not; the
+/// lane and its level are in, or the `Queue` row would freeze on a client's boot seed.
 fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str, &str) {
     (
         &ss.trigger_label,
@@ -1319,27 +934,10 @@ fn wire_meta(ss: &ServiceState) -> (&str, &str, bool, &str, &str, &str, &str, &s
     )
 }
 
-/// The surviving services whose **wire metadata** ([`wire_meta`]) drifted between two
-/// configs, each carried as its fresh [`ServiceState`] — the cards a reload has to push.
-///
-/// Keyed on the eight wire fields differing, not on the reconcile's `stale`/`changed`
-/// verdict, so an icon or a cadence change updates the client's card while an
-/// autostart-only flip — which moves `state` but no wire field — does not spuriously push.
-/// Each side builds its own sandbox registry from its own config, so `old` yields the old
-/// `confined`; call it while `old` is still the config-of-record.
-///
-/// A name `new` has that `old` does not yields nothing: it is an *add*, not a drift, and
-/// the reload seeds it through [`added_service_states`] instead. `exclude` skips the names
-/// the reload already counted as added, which are the same set on the applied path and
-/// empty on the fast path — where the question is only "does any card change?".
-///
-/// The drift the reconcile verdict *cannot* see lives exactly here: `StripSpans` zeroes
-/// `icon` and `description` and the schema canonicalizes a declared duration, so a
-/// recolour, a re-wording and a respelled cadence are all `behaves_the_same` and all change
-/// the card (ADR-0028 amendment).
-///
-/// Both sides render against the one `providers` the reload discovered, so a plugin update
-/// that only renames its `display_name` pushes no card until the config itself changes.
+/// The surviving services whose [`wire_meta`] drifted, each as its fresh [`ServiceState`]:
+/// the cards a reload must push. This is where the drift the reconcile cannot see lives: a
+/// recolour, a re-wording, a respelled cadence. Call it while `old` is still the config of
+/// record. An add is not a drift; `exclude` skips the added names.
 fn wire_drift(
     old: &Config,
     new: &Config,
@@ -1360,11 +958,8 @@ fn wire_drift(
         .collect()
 }
 
-/// The Title-Cased display noun for a compiled-in trigger `kind`, or `None` for a kind with
-/// no name of its own — a plugin kind among them. The noun is what the operator reads, not
-/// the config word: `fswatch` is a grammar token, so its cell names what the service
-/// watches; `interval` reads `Every {every}` once it has a cadence ([`trigger_label`]); and
-/// `manual` is run by hand, with `t`.
+/// The display noun for a compiled-in trigger `kind`, or `None`, a plugin kind among them:
+/// `fswatch` is a grammar token, so its cell names what the service watches.
 fn trigger_display_name(kind: &str) -> Option<&'static str> {
     match kind {
         INTERVAL_KIND => Some("Interval"),
@@ -1378,12 +973,8 @@ fn trigger_display_name(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// `s` with its first character upper-cased — [`infoview::pretty_key`]'s leading-capital
-/// rule, deliberately **without** its `_`→space substitution. This is the fallback for a
-/// kind [`trigger_display_name`] has no name for, and the missing `_` is the point: an
-/// unnamed kind reads visibly wrong (`Acme_pr_review`) rather than plausibly right.
-///
-/// [`infoview::pretty_key`]: https://docs.rs/afkd-tui
+/// `s` with its first character upper-cased and, unlike `pretty_key`, no `_` substitution:
+/// an unnamed kind should read visibly wrong (`Acme_pr_review`), not plausibly right.
 fn capitalize_first(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
@@ -1392,23 +983,10 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
-/// The `afkd top` list's **described cadence** (ADR-0060 §3): the trigger kind's
-/// Title-Cased display noun ([`trigger_display_name`]) plus, where the kind has one, the
-/// single facet that identifies its schedule — `Every 10m`, `Daily at 02:00`,
-/// `Monthly at 09:15`, bare `Webhook`. Seeded from config, never probed.
-///
-/// Times and durations are echoed **exactly as written** (`02:00`, `:15`, `1m..3m`), the
-/// same verbatim rule [`trigger_detail`] follows (ADR-0034), so the list cell and the info
-/// view can never disagree about a cadence. A scheduler with two or more `at` entries
-/// compresses to `{Name} ×{n}` — the count of non-empty [`trigger_fields`] `at` entries —
-/// and one with none degrades to the bare noun; the dropped facets (`days`, `between`,
-/// `day`, `timezone`) lie one-per-row in the info view, which is where the full config
-/// belongs. Pollers stay bare: `poll_interval` is how often afkd *checks* an upstream, not
-/// a promised run time.
-///
-/// This vocabulary diverges from [`trigger_detail`]'s on purpose — the info view's `Kind`
-/// row still reads the config word `daily`. The detail page is where the operator reads the
-/// *configuration*; this cell is where they read the *cadence*.
+/// The `afkd top` list's described cadence: the kind's display noun plus the one facet that
+/// identifies its schedule (`Every 10m`, `Daily at 02:00`), values echoed as written so the
+/// list and the info view agree. Two or more `at` entries compress to `{Name} ×{n}`; pollers
+/// stay bare. Deliberately not the info view's vocabulary, which reads the config word.
 fn trigger_label(service: &Service) -> String {
     let kind = &service.trigger.kind;
     let settings = &service.trigger.settings;
@@ -1422,9 +1000,7 @@ fn trigger_label(service: &Service) -> String {
             }
         }
     } else if kind == DAILY_KIND || kind == HOURLY_KIND || kind == MONTHLY_KIND {
-        // Read the same datum `trigger_fields` reads, so the cell and the info view's `at`
-        // row can never count a different schedule; an empty entry is treated as absent, so
-        // a `daily { at "" }` reads `Daily`, never `Daily at `.
+        // The datum `trigger_fields` reads; an empty entry is absent, so `at ""` reads `Daily`.
         let at: Vec<String> = settings
             .list("at")
             .into_iter()
@@ -1439,12 +1015,8 @@ fn trigger_label(service: &Service) -> String {
     name.to_string()
 }
 
-/// The per-kind ordered `(key, is_list)` settings table both trigger projections read —
-/// the flat [`trigger_detail`] line and the structured [`trigger_fields`] list — so the two
-/// can never name a different key set. In display order per kind; an empty table ⇒ the
-/// bare-kind fallback (a plugin kind, `manual`, unknown): no expandable settings, so
-/// `trigger_detail` degrades to the bare kind and `trigger_fields` yields nothing (the
-/// client's flat-line fallback).
+/// The per-kind ordered `(key, is_list)` settings table both trigger projections read, so
+/// they cannot name different keys. Empty is the bare-kind fallback.
 fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
     match kind {
         INTERVAL_KIND => &[("every", false), ("catch_up", false)],
@@ -1477,15 +1049,9 @@ fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
     }
 }
 
-/// The **structured** info-view trigger config (ADR-0034 §5, ADR-0060 §3): each present
-/// setting as an ordered `(key, value)` sub-field, raw values echoed from the settings tree
-/// (durations/times read exactly as written — `30s`, `09:00`). Keys are spelled as v2 writes
-/// them ([`afkd_lang::v2_trigger_key`]: fswatch's `match`, not its lowered `glob`), though
-/// the settings are read by the lowered key. List-valued keys are
-/// space-joined; scalar keys are echoed verbatim. Only keys actually set appear, in
-/// [`trigger_keys`] display order; a kind outside the expansion set yields an empty vec (the
-/// client falls back to the flat [`trigger_detail`] line). Formatted app-side so the settings
-/// tree never enters the pure core (the ADR-0030/ADR-0024 boundary).
+/// The structured info-view trigger config: each set key as an ordered `(key, value)` row,
+/// spelled as v2 writes it, values echoed as written, lists space-joined. Formatted app-side
+/// so the settings tree never enters the pure core.
 fn trigger_fields(service: &Service) -> Vec<(String, String)> {
     let settings = &service.trigger.settings;
     let mut fields = Vec::new();
@@ -1508,11 +1074,8 @@ fn trigger_fields(service: &Service) -> Vec<(String, String)> {
     fields
 }
 
-/// The attach seed's **expanded** info-view trigger string (ADR-0034 §5, ADR-0060 §3): the
-/// kind plus each present setting as ` · <key> <value>` — the flat projection of the same
-/// [`trigger_keys`] table [`trigger_fields`] structures, so the flat line and the structured
-/// sub-fields can never disagree (the flat line is the older-daemon fallback for free). A
-/// kind outside the expansion set degrades to the bare kind.
+/// The flat info-view trigger string: the kind plus ` · <key> <value>` per set key, the same
+/// table as [`trigger_fields`], so the two cannot disagree.
 fn trigger_detail(service: &Service) -> String {
     let mut detail = service.trigger.kind.clone();
     for (key, value) in trigger_fields(service) {
@@ -1521,19 +1084,16 @@ fn trigger_detail(service: &Service) -> String {
     detail
 }
 
-/// A queued interrupt inbox the headless run raises and the supervisor drains on:
-/// it is a [`SignalSource`] (so the supervisor's existing shutdown machine reads it
-/// unchanged) whose interrupts arrive from a forwarded real SIGINT/SIGTERM
-/// ([`Interrupt::Signal`]) and from an `afkd_quit` request ([`Interrupt::Request`])
-/// alike, in arrival order and each with its kind — a second request during the quit
-/// changes nothing, a second signal forces it. One shutdown mechanism, not several.
+/// The supervisor's one [`SignalSource`]: forwarded signals and `afkd_quit` requests alike,
+/// in order and each with its kind, so a second request changes nothing and a second signal
+/// forces.
 pub(crate) struct InterruptInbox {
     pending: Mutex<VecDeque<Interrupt>>,
     woken: Condvar,
 }
 
 impl InterruptInbox {
-    /// A fresh inbox with no pending interrupts.
+    /// An empty inbox.
     pub(crate) fn new() -> Self {
         Self {
             pending: Mutex::new(VecDeque::new()),
@@ -1541,7 +1101,7 @@ impl InterruptInbox {
         }
     }
 
-    /// Raise one interrupt of `kind`, waking a supervisor blocked in `next_interrupt`.
+    /// Raise one interrupt, waking a supervisor blocked in `next_interrupt`.
     pub(crate) fn raise(&self, kind: Interrupt) {
         let mut pending = lock(&self.pending);
         pending.push_back(kind);
@@ -1561,52 +1121,28 @@ impl SignalSource for InterruptInbox {
     }
 }
 
-/// The headless [`Reporter`]: it does not render anything (service output flows to
-/// the console `StdioSink`, not through the reporter), but it keeps the one piece of
-/// state the run loop needs — the **running set**, updated from arm / pause / crash
-/// events, so a SIGHUP reload can reconcile the new config against what is actually
-/// running. Its other fields are handles it only *feeds* (the inbox, the reload
-/// listener, the status snapshot, the daemon log), not state it reasons over.
-///
-/// The `afkd_quit` step (ADR-0049) simply raises the interrupt inbox so the
-/// supervisor drains; the run loop then maps the graceful drain to
-/// [`Outcome::Success`] like any clean shutdown, and the process manager owns the
-/// relaunch. No dedicated latch or exit code.
+/// The headless [`Reporter`]: it renders nothing, but keeps the running set a reload
+/// reconciles against, and feeds the inbox, the reload listener, the status snapshot and the
+/// daemon log.
 pub(crate) struct HeadlessReporter {
-    /// The names of services believed to be running (armed, not since crashed/paused).
+    /// The services believed to be running.
     running: Mutex<HashSet<String>>,
-    /// The names of services **force-abandoned** into a poisoned terminal: their thread is
-    /// leaked and still running, so they stay in [`running`](Self::running) (a config-removed
-    /// one is honestly `orphaned`, not `dropped`) while being unable to adopt a staged
-    /// recipe. The reload wording reads this to tell a poisoned service from a plainly
-    /// running one. Cleared by the `service_paused(true)` reclaim, i.e. when that thread
-    /// finally joins.
+    /// The force-abandoned services: their leaked thread still runs, so they stay in
+    /// `running` (a removed one is orphaned, not dropped) but cannot adopt a staged recipe.
+    /// Cleared when the thread finally joins.
     poisoned: Mutex<HashSet<String>>,
-    /// The interrupt inbox an `afkd_quit` request raises to begin the drain.
+    /// The inbox an `afkd_quit` raises.
     inbox: Arc<InterruptInbox>,
-    /// The signal listener an `afkd_reload` request feeds — the SAME coalescing
-    /// reload channel a SIGHUP / the wire `reload` uses, so the reload lands on
-    /// `headless_reload` (reconcile + `broadcast_reload_result`) unchanged.
+    /// The listener an `afkd_reload` feeds, the channel a SIGHUP uses.
     listener: Arc<SignalListener>,
-    /// The per-home status snapshot (ADR-0059), set once the service list is known (so
-    /// it can be seeded). `None`-equivalent (unset) if the home could not be resolved —
-    /// the run proceeds without a status file rather than faulting.
+    /// The status snapshot, once the service list is known; unset without a home.
     status: OnceLock<Arc<StatusHandle>>,
-    /// The daemon's live queue lanes, set once the boot build has minted them — what an
-    /// `afkd_queue` step retunes (ADR-0052 §11). Held here rather than only on the socket
-    /// host because the step must apply on a daemon whose socket never bound;
-    /// [`crate::host::set_lane_capacity`] owns the `0..=MAX_QUEUE_CAPACITY` clamp, so
-    /// this reporter re-derives no bound of its own. An `afkd_queue` step is a no-op before
-    /// it is set — no body can run that early, since the build that mints the lanes
-    /// precedes the supervisor that runs one.
+    /// The live queue lanes, once the boot build minted them, for an `afkd_queue` step. Here
+    /// rather than only on the host, since the step must work on a socket-less daemon.
     lanes: OnceLock<Arc<QueueRegistry>>,
-    /// The daemon log (ADR-0065): daemon-level service lifecycle (armed/stopped/crashed/
-    /// error) is recorded here as the reporter sees each event. Best-effort / possibly a
-    /// no-op log, so this is a plain field, not gated on anything.
+    /// The daemon log, recording daemon-level service lifecycle.
     daemon: Arc<DaemonLog>,
-    /// Set at the drain edge ([`Reporter::draining`]): the daemon is quitting, so a
-    /// reload is refused rather than queued — the restart reads the config anyway
-    /// (ADR-0026's 2026-10-07 amendment).
+    /// Set at the drain edge: a quitting daemon refuses a reload.
     quitting: AtomicBool,
 }
 
@@ -1628,14 +1164,12 @@ impl HeadlessReporter {
         }
     }
 
-    /// Whether the daemon has crossed its drain edge and is quitting.
+    /// Whether the daemon is quitting.
     pub(crate) fn is_quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
     }
 
-    /// How long `service`'s last completed run took, as the status model holds it — the
-    /// in-memory half of a quit's run-time lookup ([`crate::runtimes::DaemonRunTimes`]).
-    /// `None` before the status model is attached or before the service has run.
+    /// How long `service`'s last completed run took, from the status model.
     pub(crate) fn last_run(&self, service: &str) -> Option<Duration> {
         self.status
             .get()?
@@ -1643,47 +1177,41 @@ impl HeadlessReporter {
             .map(Duration::from_millis)
     }
 
-    /// Attach the status snapshot once the service list is known (idempotent).
+    /// Attach the status snapshot (idempotent).
     pub(crate) fn set_status(&self, status: Arc<StatusHandle>) {
         let _ = self.status.set(status);
     }
 
-    /// Attach the daemon's queue lanes once the boot build has minted them (idempotent).
+    /// Attach the queue lanes (idempotent).
     pub(crate) fn set_lanes(&self, lanes: Arc<QueueRegistry>) {
         let _ = self.lanes.set(lanes);
     }
 
-    /// A snapshot of the currently-running service names, for reload reconciliation.
+    /// The running service names, for reconciliation.
     fn running_snapshot(&self) -> HashSet<String> {
         lock(&self.running).clone()
     }
 
-    /// Whether `name` is currently force-abandoned (poisoned): its thread is leaked, so it
-    /// cannot adopt a staged recipe until that thread finishes. Read by the reload wording.
+    /// Whether `name` is force-abandoned, for the reload wording.
     fn is_poisoned(&self, name: &str) -> bool {
         lock(&self.poisoned).contains(name)
     }
 
-    /// Stamp a clean exit into the status snapshot (ADR-0059) — no-op when the run has
-    /// no status handle. Forwarded from `run_headless` after the supervisor drains.
+    /// Stamp a clean exit into the status snapshot.
     fn mark_exited(&self, reason: &str) {
         if let Some(status) = self.status.get() {
             status.mark_exited(reason);
         }
     }
 
-    /// Seed a reload-added service **parked** into the status snapshot (ADR-0059) so
-    /// `afkd status` lists it immediately — no-op when the run has no status handle.
-    /// Also the pool controller's mint half ([`crate::autoscale`]), which adds a service
-    /// the config never named.
+    /// Seed a service parked into the status snapshot: a reload add, or a pool mint.
     pub(crate) fn seed_status(&self, name: &str) {
         if let Some(status) = self.status.get() {
             status.seed_service(name);
         }
     }
 
-    /// Remove a reload-dropped service from the status snapshot — no-op when the run has
-    /// no status handle. Also the pool controller's retire half.
+    /// Remove a service from the status snapshot: a reload drop, or a pool retire.
     pub(crate) fn drop_status(&self, name: &str) {
         if let Some(status) = self.status.get() {
             status.remove_service(name);
@@ -1703,12 +1231,9 @@ impl Reporter for HeadlessReporter {
     fn service_paused(&self, service: &str, paused: bool) {
         if paused {
             lock(&self.running).remove(service);
-            // The force-abandon reclaim, and the one place the poison lifts: a poisoned
-            // service reaches this terminal-stop edge only when its abandoned thread finally
-            // joins and `finish_stop` parks it `Stopped`. Un-poisoning here is what moves the
-            // reload wording back to the ordinary line.
+            // The one place the poison lifts: this edge comes only once the abandoned
+            // thread joins.
             lock(&self.poisoned).remove(service);
-            // A `paused(true)` edge is a daemon-level stop of the service.
             self.daemon.service(service, "stopped", None);
         } else {
             lock(&self.running).insert(service.to_string());
@@ -1728,8 +1253,7 @@ impl Reporter for HeadlessReporter {
         if let Some(status) = self.status.get() {
             status.queued(service, queue);
         }
-        // The one per-run verb in the transcript, taken deliberately — see the
-        // `DaemonLog::service` doc for why it earns its place there.
+        // The one per-beat verb in the transcript; see `DaemonLog::service`.
         self.daemon.service(service, "queued", Some(queue));
     }
 
@@ -1737,17 +1261,13 @@ impl Reporter for HeadlessReporter {
         if let Some(status) = self.status.get() {
             status.checking(service);
         }
-        // No transcript line, deliberately — and unlike `queued`, which earns one because
-        // only a genuinely contended lane ever emits it. A check runs on **every** beat of
-        // **every** poller, forever, so a line here would bury the transcript. The state's
-        // surfaces are the badge, `status.json` and the wire.
+        // No transcript line: a check runs on every beat of every poller, forever.
     }
 
     fn check_finished(&self, service: &str) {
         if let Some(status) = self.status.get() {
             status.check_done(service);
         }
-        // No transcript line, for the same reason as the open above.
     }
 
     fn run_started(&self, service: &str) {
@@ -1802,41 +1322,29 @@ impl Reporter for HeadlessReporter {
     }
 
     fn service_abandoned(&self, service: &str, reason: &str) {
-        // A **distinct** daemon.log verb from `crashed`, so the transcript tells a re-armable
-        // init fault from a poisoned force-abandon — the two read identically on the wire
-        // (both fold to the coarse `crashed` status state, matching `BroadcastReporter`), and
-        // the log is where an operator reconstructs what happened after the fact.
+        // A verb of its own, so the transcript tells a re-armable crash from a poisoned
+        // abandon, which read alike on the wire.
         self.daemon.service(service, "abandoned", Some(reason));
         lock(&self.poisoned).insert(service.to_string());
-        // Deliberately NOT removed from `running`, unlike `service_crashed`: the abandoned
-        // thread really is still alive, so dropping the name would reclassify a
-        // config-removed poisoned service from `orphaned` to `dropped` and hide a zombie
-        // that may still be polling. The `poisoned` set carries the difference instead.
+        // Not removed from `running`: the thread is alive, so a removed poisoned service is
+        // an orphan, not a dropped one.
         if let Some(status) = self.status.get() {
             status.crashed(service, reason);
         }
     }
 
     fn quit_requested(&self, _service: &str) {
-        // Raise the inbox so the supervisor drains; the run loop maps the graceful drain
-        // to `Outcome::Success` (exit 0) and the process manager relaunches us (ADR-0049,
-        // headless). A request, not a signal: one arriving while the quit is already
-        // under way changes nothing (ADR-0026's 2026-10-07 amendment).
+        // A request, not a signal: a second during the quit changes nothing.
         self.inbox.raise(Interrupt::Request);
     }
 
     fn reload_requested(&self, _service: &str) -> Result<(), String> {
-        // A quitting daemon queues no reload — the restart reads the config anyway — and
-        // says so to the body that asked, rather than answering a reload that will never
-        // happen (ADR-0026's 2026-10-07 amendment).
+        // A quitting daemon queues no reload, and says so to the body that asked.
         if self.is_quitting() {
             return Err(QUIT_REFUSAL.to_string());
         }
-        // Feed the coalescing reload channel — the SAME call the wire `reload_trigger`
-        // closure makes (a SIGHUP raises it too). The main loop parks on `next_reload`,
-        // wakes with `Wake::Reload`, and runs `headless_reload` (reconcile +
-        // `broadcast_reload_result`) between runs (ADR-0028). Non-blocking: the in-flight
-        // step that ran `afkd_reload` finishes against its original config.
+        // The same coalescing channel a SIGHUP feeds; the step that asked finishes against
+        // its original config.
         self.listener.request_reload();
         Ok(())
     }
@@ -1846,11 +1354,8 @@ impl Reporter for HeadlessReporter {
     }
 
     fn queue_capacity_requested(&self, service: &str, queue: &str, capacity: usize) {
-        // Retune the live lane, in memory and at once — the innermost reporter is where
-        // the apply lives, so it happens on a socket-less daemon too (the UDS-bind failure
-        // path builds one). `set_lane_capacity` owns the `0..=MAX_QUEUE_CAPACITY`
-        // clamp and reads the capacity back off the slot, so what is logged is what the lane
-        // *holds*, not what the body asked for.
+        // In memory and at once, on a socket-less daemon too. The clamp is
+        // `set_lane_capacity`'s, which reads back what the lane holds.
         let Some(lanes) = self.lanes.get() else {
             return;
         };
@@ -1859,10 +1364,8 @@ impl Reporter for HeadlessReporter {
                 service,
                 &crate::host::queue_capacity_label(queue, effective),
             ),
-            // Unreachable in a daemon: `apply_capacity` mints a slot for every declared
-            // lane at boot, and `validate` rejects a step naming an undeclared one. Logged
-            // rather than dropped, so a lane that somehow went missing leaves a trace
-            // instead of a body that silently did nothing.
+            // Unreachable: every declared lane has a slot from boot. Logged, so it leaves a
+            // trace.
             None => self
                 .daemon
                 .control_from_service(service, &format!("queue {queue}: no such lane")),

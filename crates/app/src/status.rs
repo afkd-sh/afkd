@@ -1,13 +1,7 @@
-//! The per-home status snapshot (ADR-0059): a running headless daemon folds its
-//! [`Reporter`](afkd_engine::report::Reporter) events into a small per-service model
-//! and writes it, atomically, to `~/.local/state/afkd/status.json` on each event. `afkd
-//! status` reads that snapshot (plus the run-lock for liveness) and renders it.
-//!
-//! Times are stored as **epoch milliseconds**, so the reader computes *relative*
-//! ages ("up 2h14m", "last run 8s ago") with no calendar library — relative ages
-//! are what a status view actually wants, and they need no zone handling. The write
-//! is best-effort: a status-file fault never disturbs the run (the snapshot is an
-//! observability side-channel, not run state).
+//! The per-home status snapshot: a running daemon folds its reporter events into a small
+//! per-service model and writes it atomically to `status.json` on each event, which
+//! `afkd status` renders. Times are epoch milliseconds, so the reader computes relative ages
+//! with no zone handling. Best-effort: a status-file fault never disturbs the run.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,9 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use afkd_engine::sync::lock;
 
-/// Milliseconds since the Unix epoch, or 0 if the clock is before it (never, in
-/// practice). The one wall-clock read the snapshot needs; also the "now" the
-/// `afkd status` reader passes to [`render_status`] for relative ages.
+/// Milliseconds since the Unix epoch: the one wall-clock read the snapshot needs.
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -39,19 +31,17 @@ struct LastRun {
 /// One service's folded runtime state.
 #[derive(Debug, Clone, Default)]
 struct ServiceState {
-    /// The lifecycle state: `starting` / `idle` / `queued` / `checking` / `busy` /
-    /// `stopping` / `stopped` / `crashed`. Folded from the arm/lane/check/run/pause/crash
-    /// events.
+    /// The lifecycle state, from `starting` to `crashed`.
     state: String,
     /// Completed (successful) runs.
     runs: u64,
     /// Faulted runs.
     failures: u64,
-    /// afkd-side (non-run) diagnostics — poll/claim/lifecycle errors.
+    /// afkd-side, non-run diagnostics.
     errors: u64,
-    /// The last step breadcrumb entered inside the current run (cleared at run end).
+    /// The last step entered in the current run, cleared at run end.
     breadcrumb: Option<String>,
-    /// The most recent fault/crash reason.
+    /// The most recent fault or crash reason.
     last_error: Option<String>,
     /// The last completed run.
     last_run: Option<LastRun>,
@@ -59,12 +49,9 @@ struct ServiceState {
     tokens: u64,
     turns: u64,
     cost: f64,
-    /// Cumulative wall time of completed runs, in milliseconds. Mirrors the info
-    /// view's `CardModel::busy_total`; the reader adds the in-flight tail for a
-    /// live daemon.
+    /// Cumulative wall time of completed runs; the reader adds a live run's tail.
     busy_ms: u64,
-    /// The start stamp (epoch ms) of an in-flight run, `None` when idle. Mirrors
-    /// `in_flight_since`; the reader turns it into the live remainder of "busy".
+    /// The start stamp of an in-flight run, `None` when idle.
     run_started_ms: Option<u64>,
 }
 
@@ -75,26 +62,18 @@ struct StatusModel {
     config_path: String,
     started_ms: u64,
     updated_ms: u64,
-    /// When the daemon exited cleanly (epoch ms), `None` while running. Stamped on a
-    /// graceful/forced shutdown so a raw read of the surviving file is self-describing
-    /// — a crash (SIGKILL/panic) writes nothing and the lock cross-check stays the
-    /// backstop (ADR-0059).
+    /// When the daemon exited cleanly, `None` while running, so the surviving file reads as
+    /// gone. A crash writes nothing, and the lock cross-check is the backstop.
     exited_ms: Option<u64>,
     /// Why the daemon exited (`"graceful"` / `"forced"`), `None` while running.
     exit_reason: Option<String>,
-    /// Per-service state, name-ordered so the rendered output is stable.
+    /// Per-service state, name-ordered so the output is stable.
     services: BTreeMap<String, ServiceState>,
 }
 
-/// The coarse state a **parked** service reads as on both operator surfaces — `afkd
-/// status` (via [`StatusHandle::seed_service`]) and the `afkd top` wire seed. A hot
-/// reload never arms, so it is the state *every* reload-added service enters with,
-/// whatever its `autostart` (ADR-0028/ADR-0043).
-///
-/// Boot does not come through here: [`StatusModel::new`] seeds every service `starting`
-/// unconditionally, and the parked ones settle to `stopped` on the
-/// `service_paused(true)` edge `arm_all` emits. A reload-added service has no such edge,
-/// so the seed lands it at its settled state directly.
+/// The state a parked service reads as on `afkd status` and the `afkd top` seed. Boot seeds
+/// every service `starting` and lets the parked ones settle; a reload-added service, which a
+/// hot reload never arms, has no such edge, so it is seeded here directly.
 pub(crate) const PARKED_STATE: &str = "stopped";
 
 impl StatusModel {
@@ -128,10 +107,8 @@ impl StatusModel {
         self.services.entry(name.to_string()).or_default()
     }
 
-    /// The status document as a value — the one place its shape is spelled. Both
-    /// spellings render *this*: pretty for the file ([`StatusHandle::flush`]) and compact
-    /// for the wire ([`StatusHandle::compact_json`]), so the two transports cannot describe
-    /// a daemon differently.
+    /// The status document as a value, the one place its shape is spelled, so the file and
+    /// the wire cannot describe a daemon differently.
     fn to_value(&self) -> serde_json::Value {
         let services: Vec<serde_json::Value> = self
             .services
@@ -173,8 +150,7 @@ impl StatusModel {
     }
 }
 
-/// A live status handle a headless run holds: the snapshot model plus the file it
-/// writes on each fold. Cheap to `update` — one `Mutex`, one atomic file write.
+/// A live status handle: the model and the file it writes on each fold.
 #[derive(Debug)]
 pub(crate) struct StatusHandle {
     path: PathBuf,
@@ -182,8 +158,7 @@ pub(crate) struct StatusHandle {
 }
 
 impl StatusHandle {
-    /// Seed the snapshot for a run with `service_names` and write the initial file.
-    /// `path` is `~/.local/state/afkd/status.json` (ADR-0059).
+    /// Seed the snapshot and write the initial file.
     pub(crate) fn new(path: PathBuf, config_path: &Path, service_names: &[String]) -> Self {
         let handle = Self {
             model: Mutex::new(StatusModel::new(
@@ -207,28 +182,20 @@ impl StatusHandle {
         self.flush();
     }
 
-    /// Write the current model to `path` atomically (temp file + rename), best-effort.
+    /// Write the model to `path` atomically, best-effort.
     fn flush(&self) {
         let value = lock(&self.model).to_value();
         crate::atomic::write_pretty_json(&self.path, &value);
     }
 
-    /// The current model as the **wire** status document (ADR-0079 §2b) — what the host
-    /// answers a [`Command::Status`](crate::proto::Command::Status) query with. Takes the
-    /// model lock, renders, releases: the caller frames and sends outside every lock it
-    /// holds, exactly as the host's other fan-out seams do.
-    ///
-    /// Compact and with no trailing newline: nothing reads it as a text file — it rides
-    /// inside one `Meta::Status` frame, which the codec caps at `MAX_LINE` — so the disk
-    /// form's indentation would be paid for on every service and bought nothing.
+    /// The model as the compact wire document, answering a status query. The caller sends
+    /// outside every lock; compact, since it rides one capped frame.
     pub(crate) fn compact_json(&self) -> String {
         lock(&self.model).to_value().to_string()
     }
 
-    /// How long `service`'s last completed run took, in milliseconds — the `run 36s`
-    /// `afkd status` shows — or `None` when it has not finished a run since the daemon
-    /// started. A graceful quit orders a service that keeps no run records by it
-    /// (ADR-0026's 2026-10-07 amendment).
+    /// How long `service`'s last completed run took, or `None` before its first. A graceful
+    /// quit orders a service with no run records by it.
     pub(crate) fn last_run_ms(&self, service: &str) -> Option<u64> {
         let model = lock(&self.model);
         model
@@ -239,18 +206,13 @@ impl StatusHandle {
             .map(|run| run.duration_ms)
     }
 
-    // --- the folds, one per meaningful Reporter event -----------------------
-
     /// The service armed (`init` succeeded, trigger about to poll): now idle.
     pub(crate) fn armed(&self, service: &str) {
         self.update(|m| m.service_mut(service).state = "idle".to_string());
     }
 
-    /// A run is parked at a `queue` lane's door: its own state, with the lane as the
-    /// breadcrumb. Neither `busy_ms` nor `run_started_ms` is touched — the run has not
-    /// begun, so the `run` figure must not grow while it waits; the `run_started` that
-    /// follows on acquire clears both this state and this breadcrumb — or, for a
-    /// claim-bearing beat that may claim nothing, [`checking`](Self::checking).
+    /// A run is parked at a lane's door, the lane as its breadcrumb. The run clock does not
+    /// start until the run does.
     pub(crate) fn queued(&self, service: &str, queue: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
@@ -259,11 +221,8 @@ impl StatusHandle {
         });
     }
 
-    /// A poller's beat is asking its vendor for work: its own state, and the lane
-    /// breadcrumb goes — the wait is over, so a `[queue heavy]` must not trail a `checking`
-    /// line. The check folds no breadcrumb of its own. `busy_ms`/`run_started_ms` are
-    /// untouched, exactly as for [`queued`](Self::queued): the check may claim nothing, and
-    /// the `run_started` that follows a claim is what starts the run clock.
+    /// A poller's beat is asking its vendor for work; the lane breadcrumb goes, and the run
+    /// clock still has not started.
     pub(crate) fn checking(&self, service: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
@@ -272,10 +231,8 @@ impl StatusHandle {
         });
     }
 
-    /// The check is over and no run is left running: back to idle. Guarded on the entry
-    /// still reading `checking`, because this close lands *after* whatever the check
-    /// started — a `busy`/`armed` run or a `stopping` drain must never be stomped back to
-    /// idle by it. `busy_ms`/`run_started_ms` are untouched — the check was never billed.
+    /// The check is over: back to idle, but only if still `checking`, since this close lands
+    /// after whatever the check started.
     pub(crate) fn check_done(&self, service: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
@@ -318,7 +275,7 @@ impl StatusHandle {
         });
     }
 
-    /// A run faulted: count the failure, record the reason + last run, return to idle.
+    /// A run faulted: count it, record the reason and last run, return to idle.
     pub(crate) fn run_failed(&self, service: &str, reason: &str, duration_ms: u64) {
         self.update(|m| {
             let now = now_ms();
@@ -353,7 +310,7 @@ impl StatusHandle {
         });
     }
 
-    /// An afkd-side (non-run) diagnostic — poll/claim/lifecycle error.
+    /// An afkd-side, non-run diagnostic.
     pub(crate) fn service_error(&self, service: &str, reason: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
@@ -371,10 +328,8 @@ impl StatusHandle {
         });
     }
 
-    /// A control pause/resume: mark the service stopped (paused) or starting (resumed).
-    /// The resume edge fires before the re-armed thread runs its `init`, so `starting` —
-    /// this file's own boot vocabulary (`StatusModel::new`) — is what it means; `armed`
-    /// arrives on its own edge once `init` returns.
+    /// A control pause or resume. The resume edge fires before the re-armed thread runs
+    /// `init`, so it means `starting`.
     pub(crate) fn paused(&self, service: &str, paused: bool) {
         self.update(|m| {
             m.service_mut(service).state = if paused { "stopped" } else { "starting" }.to_string();
@@ -386,10 +341,8 @@ impl StatusHandle {
         self.update(|m| m.service_mut(service).state = "stopping".to_string());
     }
 
-    /// The daemon exited cleanly (ADR-0059): stamp `exited_ms` + `reason` so the file
-    /// — which outlives the process by design — reads as gone rather than lying frozen
-    /// at its last live state. `update` refreshes `updated_ms`, so "last seen" lands at
-    /// the exit instant. Called once by `run_headless` after the supervisor drains.
+    /// The daemon exited cleanly: stamp the exit, so the file, which outlives the process,
+    /// reads as gone rather than frozen live.
     pub(crate) fn mark_exited(&self, reason: &str) {
         self.update(|m| {
             m.exited_ms = Some(now_ms());
@@ -397,13 +350,8 @@ impl StatusHandle {
         });
     }
 
-    /// A reload added `name`: seed a fresh entry at [`PARKED_STATE`] so `afkd status`
-    /// lists it immediately, matching a boot-config parked service of the same shape. A
-    /// hot reload never arms the add, whatever its `autostart`, so parked is the whole
-    /// story here. The engine's `Insert` emits no reporter event for a parked add, so
-    /// without this seed the service would only surface lazily on its first run — and a
-    /// parked one never runs. A fresh insert is the right semantics: an added service
-    /// names one not yet in the snapshot.
+    /// A reload added `name`: seed it at [`PARKED_STATE`] so it lists at once. A parked add
+    /// emits no reporter event, and a parked service never runs to surface lazily.
     pub(crate) fn seed_service(&self, name: &str) {
         self.update(|m| {
             m.services.insert(
@@ -416,9 +364,7 @@ impl StatusHandle {
         });
     }
 
-    /// A reload dropped `name` (removed and not running): remove its entry so the
-    /// snapshot's service set stays in step with the config. An *orphaned* service
-    /// (removed but still running) keeps its live entry and is not passed here.
+    /// A reload dropped `name`; an orphan keeps its live entry.
     pub(crate) fn remove_service(&self, name: &str) {
         self.update(|m| {
             m.services.remove(name);
@@ -426,29 +372,18 @@ impl StatusHandle {
     }
 }
 
-// --- the read side: `afkd status` -----------------------------------------
-
-/// A one-line-per-service rendering of a status snapshot, plus the header, for the
-/// `afkd status` command. Built from the on-disk JSON + a liveness verdict.
+/// The `afkd status` rendering: the header and one line per service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusReport {
-    /// The lines to print (header first, then one per service). Rendering-agnostic so
-    /// the CLI owns the terminal and this stays unit-testable.
+    /// The lines to print, header first.
     pub lines: Vec<String>,
     /// Whether a daemon is currently running (the run-lock is held).
     pub running: bool,
 }
 
-/// Render a [`StatusReport`] from the status-file JSON (`snapshot`, `None` if the file
-/// is missing) and the live pid (`Some` iff a daemon holds the run-lock). `now_ms` is
-/// injected so the relative ages are testable. Never fails: a missing/garbled file
-/// still yields a truthful "not running / no snapshot" report.
-///
-/// `endpoint` names the daemon that answered when the document came off the **wire** —
-/// a remote `afkd @orion status` (ADR-0079 §2b) — and prefixes the header line
-/// `afkd@orion:8788: …` so nothing is silent about which daemon reported. `None` is the
-/// local read, whose header stays the bare `afkd: …`. Only the header takes it: the
-/// service lines are one document rendered one way on both transports.
+/// Render a [`StatusReport`] from the status JSON and the live pid, `now_ms` injected. Never
+/// fails: a missing or garbled file still yields a truthful report. A remote `endpoint`
+/// prefixes the header, so nothing is silent about which daemon reported.
 pub fn render_status(
     snapshot: Option<&str>,
     running_pid: Option<u32>,
@@ -483,11 +418,7 @@ pub fn render_status(
 
     if let Some(v) = &value {
         if let Some(services) = v["services"].as_array() {
-            // Run-wide usage clause: tokens + cost summed across services, the same fold
-            // the `afkd top` client's dashboard header does over the wire snapshot
-            // (`DashboardModel::total_tokens`/`total_cost`, `crates/tui/src/model.rs`).
-            // Appended to the header line whenever a snapshot is present (running or
-            // stopped-with-snapshot).
+            // Tokens and cost summed across services, as the dashboard header folds them.
             let tokens: u64 = services
                 .iter()
                 .map(|s| s["tokens"].as_u64().unwrap_or(0))
@@ -507,9 +438,8 @@ pub fn render_status(
     StatusReport { lines, running }
 }
 
-/// One aligned status line for a service value. `running` gates the live in-flight tail
-/// of the "busy" figure: a frozen snapshot from a stopped daemon shows completed-run
-/// time only, so a dead run's clock does not keep ticking against `now`.
+/// One aligned status line. `running` gates a run's live tail, so a dead daemon's clock does
+/// not keep ticking.
 fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> String {
     let name = s["name"].as_str().unwrap_or("?");
     let state = s["state"].as_str().unwrap_or("?");
@@ -517,8 +447,6 @@ fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> Str
     let failures = s["failures"].as_u64().unwrap_or(0);
     let cost = s["cost"].as_f64().unwrap_or(0.0);
 
-    // Total run time = completed-run wall time + the live tail of an in-flight run
-    // (only while the daemon runs), mirroring the info view's "Total run time".
     let busy_ms = s["busy_ms"].as_u64().unwrap_or(0);
     let tail = match (running, s["run_started_ms"].as_u64()) {
         (true, Some(since)) => now_ms.saturating_sub(since),
@@ -533,8 +461,7 @@ fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> Str
     if cost > 0.0 {
         line.push_str(&format!("  ${cost:.2}"));
     }
-    // A busy service shows what step it is on and a queued one the lane it is parked at;
-    // an idle one shows how long since its last run.
+    // Busy shows its step, queued its lane, idle the time since its last run.
     if matches!(state, "busy" | "queued") {
         if let Some(crumb) = s["breadcrumb"].as_str() {
             line.push_str(&format!("  [{crumb}]"));
@@ -547,10 +474,7 @@ fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> Str
     line
 }
 
-/// A compact human duration from milliseconds: `2h14m`, `3m08s`, `12s`, `450ms`. `pub(crate)`
-/// so the run listing ([`crate::runs`]) renders its `WHEN`/`TOOK` columns in the **same**
-/// duration vocabulary this report uses — one spelling of "how long" across the two read
-/// commands, not two.
+/// A compact human duration: `2h14m`, `3m08s`, `12s`, `450ms`. Shared with [`crate::runs`].
 pub(crate) fn human_duration(ms: u64) -> String {
     let secs = ms / 1000;
     if secs == 0 {

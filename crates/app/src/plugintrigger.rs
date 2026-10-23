@@ -1,110 +1,40 @@
-//! The **trigger protocol** (ADR-0082 §6): drive a service off an installed plugin's
-//! executable over a `hello` / `poll` / `finish` exchange — plus the optional calls a
-//! plugin opts into at `hello` — behind the same `dyn Trigger` the compiled-in providers
-//! sit behind.
-//!
-//! One long-lived child per arming, spoken to in newline-delimited JSON on its
-//! stdin/stdout:
+//! The trigger protocol: drive a service off an installed plugin's executable, one long-lived
+//! child per arming, in newline-delimited JSON, behind the same `dyn Trigger` as the
+//! compiled-in providers:
 //!
 //! ```text
 //! → {"call":"hello","proto":2,"kind":"linear","service":"triage",
-//!      "roster":["triage","review"],"owner":"afkd-4242",
-//!      "settings":{"api_key":"…","team":"ENG"}}
+//!      "roster":["triage","review"],"owner":"afkd-4242","settings":{…}}
 //! ← {"ok":true,"proto":2,"calls":["release","renew","comments"]}   (`calls` optional)
-//!
 //! → {"call":"poll"}                                   (once a beat, on afkd's cadence)
-//! ← {"fire":false}                                                     … nothing to do
-//! ← {"fire":true}                                         … a bare scheduler: run now
-//! ← {"fire":true,"unit":{"id":"ENG-421","key":"linear:ENG-421",
-//!      "fields":{"title":"Flaky login test","labels":["bug"]},
-//!      "thread":"linear:ENG-421","seen":["c1"],"self":"afkd-bot",
-//!      "env":{"LINEAR_ISSUE":"ENG-421"},
-//!      "files":[{"path":"task.md","text":"<the issue body>"}]}}
-//!
-//! → {"call":"finish","id":"ENG-421","key":"linear:ENG-421",
-//!      "outcome":"clean","facts":{…}}                            (after the run)
+//! ← {"fire":false}  or  {"fire":true}  or  {"fire":true,"unit":{"id":…,"key":…,
+//!      "fields":{…},"thread":…,"seen":[…],"self":…,"env":{…},"files":[…]}}
+//! → {"call":"finish","id":…,"key":…,"outcome":"clean","facts":{…}}   (after the run)
 //! ← {"ok":true}                     or {"ok":true,"held":true}: taken, not yet landed
-//!
-//! → {"call":"release","key":"…"}              ← {"released":true|false|null}
-//! → {"call":"renew","key":"…","renewal":1}    ← {"ok":true}
-//! → {"call":"comments","key":"…"}            ← {"comments":[{id,author,body,at}]}
-//! → {"call":"attempt_failed","key":"…","n":1,"max":2,"reason":"…"}  ← {"ok":true}
-//! → {"call":"classify","key":"…","scratch":"…","outcome":"clean"}
-//!                                             ← {"outcome":"clean"|"park"|"failed"}
-//!
-//! → {"call":"call","action":"move_to",                 (its service's plugin action)
-//!      "args":{"card":{"id":"ENG-421","key":"linear:ENG-421"},"list":"In Progress","at":"top"}}
-//! ← {"ok":true}                           or {"ok":false,"error":"no such list"}
-//!
-//! → {"call":"enter","withable":"lock",              (its service's plugin withable)
-//!      "args":{"card":{"id":"ENG-421","key":"linear:ENG-421"},"ttl":300000}}
-//! ← {"ok":true}                           or {"ok":false,"error":"ENG-421 is locked"}
-//! → {"call":"exit","withable":"lock",              (after the block, however it ended)
-//!      "args":{"card":{"id":"ENG-421","key":"linear:ENG-421"},"ttl":300000}}
-//! ← {"ok":true}
+//! → {"call":"release"|"renew"|"comments"|"attempt_failed"|"classify",…}   (if listed)
+//! → {"call":"call","action":…,"args":{…}}           (its service's plugin action)
+//! → {"call":"enter"|"exit","withable":…,"args":{…}}  (its service's plugin withable)
 //! ```
 //!
-//! **The spine is reused, not re-implemented.** A plugin trigger is
-//! [`UnitTrigger<PluginUnits>`](afkd_forge::drive::UnitTrigger) — the spine's own
-//! drive — so everything ADR-0082 §4 assigns to afkd stays
-//! afkd's by construction and not by discipline: the jittered cadence and the operator
-//! `[t]` gate (`drive_poll_loop`), the **queue-lane acquisition taken before anything
-//! remote**, the claim journal, the run-id mint, the attempt bound, the per-agent
-//! timeout, and — load-bearing — the **scratch write**. The plugin returns a unit's text
-//! as *data* and the spine writes it under [`brief::framed`](afkd_forge::brief::framed),
-//! so the untrusted-text frame (ADR-0081) stays on afkd's side of the boundary: that text
-//! is adversary 1 in `docs/security-review.md`'s model, and a plugin writing the task file
-//! itself would route it around the only frame that exists to contain it.
+//! A plugin trigger is the spine's own [`UnitTrigger<PluginUnits>`](afkd_forge::drive::UnitTrigger),
+//! so the cadence, the lane taken before anything remote, the claim journal, the attempt
+//! bound and the scratch write stay afkd's by construction. The plugin returns a unit's text
+//! as data, and the spine writes it under the untrusted-text frame: a plugin writing the task
+//! file itself would route around it. Each optional call is sent only if `hello` listed it,
+//! and is a thin forward, so the cursor, claim memory and follow-ups stay afkd's.
 //!
-//! **The wider `ForgeUnits` surface is opt-in, one call per member.** A plugin lists the
-//! optional calls it answers in its `hello` reply, and afkd sends a call only if it was
-//! listed: every other member keeps its trait default, so a plugin that lists nothing is
-//! asked exactly `hello` / `poll` / `finish`, byte for byte. Each listed call is a thin
-//! forward — `release` from [`release_stale`](ForgeUnits::release_stale) and from a stop
-//! between a `poll` and its run, `renew` from [`renew_claim`](ForgeUnits::renew_claim),
-//! `comments` as the fetch under the spine's own
-//! [`CommentWatcher`](afkd_forge::watch::CommentWatcher), `attempt_failed` and `classify`
-//! from their namesakes — so the cursor, the claim memory, the follow-up rounds and the
-//! attempt bound all stay afkd's. A claim race needs no call: it runs inside `poll`.
+//! A service's hooks are afkd's to run: `on_claim` after the claim and before the first
+//! attempt, then `on_done`, `on_park` or `on_fail` after `finish`. An action of this plugin
+//! is a `call` on this child, typed against the manifest; another plugin's gets a child of
+//! its own. A handle argument is the item it names, so an action never acts on an implied
+//! claim. A failing `on_claim` fails the run and releases the claim; a failing post-run hook
+//! is diagnosed and changes nothing.
 //!
-//! The calls share the one child and its lock, so a `renew` from the renewal thread and a
-//! `comments` from the watch thread queue on the pipe behind whatever the lane is asking.
-//!
-//! **A kind's hooks are afkd's to run** (lang-v2 §13.8, ADR-0083). A service fills its
-//! kind's hook slots with code: `on_claim` runs after the claim and before the
-//! first attempt, passed the item and no run, since none exists yet, and `on_done`,
-//! `on_park` or `on_fail` — the one the outcome picks — after the plugin's own `finish`,
-//! whatever its verdict. Each action of this plugin that an
-//! attempt's `on_run` or a hook calls is one `call` request on this child, typed against
-//! the manifest ([`crate::pluginaction`]) and named by the action's own name (lang-v2
-//! §16.3); another plugin's action gets a child of its own ([`crate::plugincall`]). The
-//! request names no unit: a handle argument is the item it names, `{"id":…,"key":…}`, so
-//! an action acts on the handle the code passed, and never on an implied claim. The unit's
-//! `fields` are what the item's handle reads beyond `id` and `key`, each typed against the
-//! handle type its manifest declares when the unit is decoded, and fixed for every slot the
-//! unit reaches. A failing `on_claim` fails the run — no attempt, no `finish` — and gives the claim back with `release`; a
-//! failing post-run hook is diagnosed and changes nothing. afkd retries no action. A
-//! `with` over one of this plugin's withables is an `enter` before its block and an `exit`
-//! after it on this same child, typed the same way (lang-v2 §15.2).
-//!
-//! **Every protocol failure but a missed reply is terminal.** A child that will not spawn,
-//! dies, or answers malformed / version-skewed — on any call, optional or not — lands the
-//! service on [`DriveOutcome::Faulted`](afkd_engine::trigger::DriveOutcome) with a sentence
-//! naming the kind and the plugin — never a quiet `Drained` that leaves the service looking
-//! healthy while it does nothing. The broken handle is **latched**, so nothing respawns
-//! mid-drive; the next arming gets a fresh child. An optional call the plugin *answers*
-//! but declines (`{"ok":false}`) is only diagnosed: the wire is still in step.
-//!
-//! **A missed reply restarts the child instead** (ADR-0082 §7, amended 2026-09-27). A call
-//! that does not answer inside the deadline is often a slow network rather than a broken
-//! plugin, so its child's group is ended as above, the miss counts as a failed run, and
-//! the next beat restarts it — the wait doubling from [`RESPAWN_BASE`] to
-//! [`RESPAWN_CEILING`] while it keeps missing. The service stays armed throughout.
-//!
-//! **stdout is protocol; stderr is the debug channel** (§6). The child's stderr is
-//! streamed into the service log under the `[<plugin>:err]` source tag exactly as an
-//! in-tree worker's is (ADR-0027/0063).
-
+//! Every protocol failure but a missed reply is terminal: the service faults with a sentence
+//! naming the kind and plugin, never a quiet drain, and the broken handle is latched until
+//! the next arming. A missed reply is often a slow network, so its child is ended, the run
+//! fails, and the next beat restarts it on a doubling backoff. stdout is protocol; stderr is
+//! streamed into the service log under `[<plugin>:err]`.
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -142,141 +72,116 @@ use crate::pluginaction::{CallReply, ScopeRequest, ENTER, EXIT};
 use crate::plugins::PluginKind;
 use crate::proto::MAX_LINE;
 
-/// The three calls every plugin answers (ADR-0082 §6).
+/// The three calls every plugin answers.
 const HELLO: &str = "hello";
 const POLL: &str = "poll";
 const FINISH: &str = "finish";
 
-/// The optional calls, each sent only to a plugin that listed it in its `hello` reply
-/// ([`Calls`]).
+/// The optional calls, each sent only to a plugin that listed it in `hello`.
 const RELEASE: &str = "release";
 const RENEW: &str = "renew";
 const COMMENTS: &str = "comments";
 const ATTEMPT_FAILED: &str = "attempt_failed";
 const CLASSIFY: &str = "classify";
 
-/// A plugin action its service's attempts and hooks call (lang-v2 §16.3): answered by
-/// every proto 2 plugin, so sent without being listed.
+/// A plugin action, answered by every proto 2 plugin, so sent without being listed.
 const CALL: &str = "call";
 
-/// How long one call may take before the trigger gives up on its child (ADR-0082 §7).
-/// A constructor argument on [`PluginSpine`] rather than a bare constant read at the call
-/// site, so the hang test injects a short one instead of sleeping a minute.
+/// How long one call may take; a [`PluginSpine`] field, so the hang test injects a short one.
 const CALL_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The cadence a plugin trigger polls on when its block names none.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
-/// How long after its first consecutive missed reply a child is restarted: the default
-/// poll interval, so at the default cadence the restart is the next beat. A longer
-/// `poll_interval` is simply its own floor — the restart waits for a beat either way.
+/// The first restart wait after a missed reply: the default poll interval, so at the
+/// default cadence the restart is the next beat.
 const RESPAWN_BASE: Duration = DEFAULT_POLL_INTERVAL;
 
 /// The longest a child that keeps missing waits for its restart.
 const RESPAWN_CEILING: Duration = Duration::from_secs(600);
 
-/// How long the `misses`-th consecutive missed reply waits before its restart: `base`,
-/// doubling per further miss, never past `ceiling` — saturating, so no count overflows.
+/// The wait before the `misses`-th consecutive miss restarts: `base` doubling, capped,
+/// saturating.
 fn respawn_wait(base: Duration, ceiling: Duration, misses: u32) -> Duration {
     base.saturating_mul(2u32.saturating_pow(misses.saturating_sub(1)))
         .min(ceiling)
 }
 
-/// The two settings afkd reads out of a plugin `trigger` block **itself** rather than
-/// leaving to the plugin: the poll cadence and the attempt bound are the spine's, so they
-/// are read here, by afkd. They also cross in `hello`'s
-/// `settings`, which costs nothing and tells the plugin its own cadence.
-///
-/// A manifest that does not declare them cannot have them written (the `reject_unknown`
-/// rule, unchanged) and gets the defaults. The mid-run watch has no setting at all: it
-/// always runs at [`WATCH_INTERVAL`] when the plugin lists `comments`.
+/// The two settings afkd reads itself, since the cadence and the attempt bound are the
+/// spine's; they also cross in `hello`. A manifest not declaring them gets the defaults.
 const POLL_INTERVAL_KEY: &str = "poll_interval";
 const MAX_ATTEMPTS_KEY: &str = "max_attempts";
 
-/// How often a claimed unit's comments are re-read while its run is in flight: every
-/// 25-35 s, a fresh draw before every read, so concurrently running units do not hit the
-/// upstream together. That is about two reads a minute per running unit, well inside the
-/// rate limits of the upstreams a plugin talks to, so there is nothing for a
-/// setting to tune.
+/// How often a claimed unit's comments are re-read mid-run, drawn fresh each time so units
+/// do not hit the upstream together; well inside any upstream's rate limit.
 const WATCH_INTERVAL: DurationSpec = DurationSpec::Range {
     lo: Duration::from_secs(25),
     hi: Duration::from_secs(35),
 };
 
-/// How a message the watch delivers names the unit: a plugin's unit may be anything, so
-/// the neutral noun.
+/// How a watch message names the unit.
 const WATCH_NOUN: &str = "this work item";
 
-/// The longest `id` a plugin may hand over. It becomes a run-directory name component
-/// (ADR-0050 §5), so it is bounded and alphabet-checked at decode ([`PluginUnit::decode`]).
+/// The longest `id` a plugin may hand over: it becomes a run-directory name component, so it
+/// is bounded and alphabet-checked at decode.
 const MAX_ID: usize = 64;
 
-/// The longest `key` a plugin may hand over. It becomes a claim-journal key and the
-/// ADR-0067 claim, neither of which is a path, so the bound is looser than [`MAX_ID`].
+/// The longest `key`, a journal key and the claim, neither a path.
 const MAX_KEY: usize = 256;
 
-/// Everything a plugin trigger needs to talk to its child, assembled by the factory and
-/// handed to [`ForgeUnits::new`] as its `Config`.
+/// Everything a plugin trigger needs to talk to its child, its [`ForgeUnits`] `Config`.
 pub(crate) struct PluginSpine {
-    /// The plugin providing this kind — named in every sentence this trigger composes, so
-    /// an operator knows which directory to open.
+    /// The plugin providing this kind, named in every sentence.
     plugin: String,
-    /// Its install name as config language v2 spells it (`@acme/kanban`, or `@local/x` for
-    /// a flat plugin): what a hook's plugin actions name it by.
+    /// Its install name (`@acme/kanban`, or `@local/x`), what hook actions name it by.
     install: String,
     /// The trigger kind as its manifest names it.
     kind: String,
-    /// The plugin protocol its manifest declares, which `hello` speaks.
+    /// The plugin protocol `hello` speaks.
     proto: u32,
-    /// The program to spawn, already resolved against the plugin's directory.
+    /// The program to spawn.
     exec: PathBuf,
-    /// The service's trigger settings, lowered to JSON once at construction
-    /// ([`settings_json`]).
+    /// The trigger settings, lowered to JSON once.
     settings: serde_json::Value,
     /// The jittered interval between polls, from the block's `poll_interval`.
     poll_interval: DurationSpec,
     /// How many attempts one unit gets, from the block's `max_attempts`.
     max_attempts: u32,
-    /// How often a claimed unit's comments are re-read mid-run ([`WATCH_INTERVAL`] in
-    /// production).
+    /// How often a claimed unit's comments are re-read mid-run.
     watch_interval: DurationSpec,
-    /// The service root the child runs in — the same working directory its runs use.
+    /// The service root, the child's working directory.
     root: PathBuf,
-    /// The process-group token the child is spawned under: the service's own name, so a
-    /// forced shutdown's reap finds the group.
+    /// The process-group token: the service's name, so a forced shutdown's reap finds it.
     token: String,
-    /// The park owner `hello` names: the configured service with its instance suffix
-    /// stripped, so a pool copy and its base mark and take back the same parked items.
+    /// The park owner `hello` names, instance suffix stripped, so a pool copy and its base
+    /// own the same parked items.
     service: String,
-    /// Every service this daemon runs, in config order — how the plugin tells a sibling's
-    /// parked item (left alone) from one whose service is gone (taken over).
+    /// Every service this daemon runs, so the plugin tells a sibling's parked item from one
+    /// whose service is gone.
     roster: Arc<[String]>,
     /// This process's claim id (`afkd-<pid>`).
     owner: String,
     /// The service's log sink, which the child's stderr is streamed into.
     sink: Arc<dyn LogSink>,
-    /// The one spawn chokepoint (ADR-0011 §7).
+    /// The one spawn chokepoint.
     process_groups: Arc<ChildProcessGroups>,
-    /// How long one call may take ([`CALL_DEADLINE`] in production).
+    /// How long one call may take.
     call_deadline: Duration,
-    /// The first restart's wait after a missed reply ([`RESPAWN_BASE`] in production).
+    /// The first restart wait after a missed reply.
     respawn_base: Duration,
-    /// The longest restart wait ([`RESPAWN_CEILING`] in production).
+    /// The longest restart wait.
     respawn_ceiling: Duration,
     /// The plugin's typed schema: the actions a hook reaches.
     schema: Arc<PluginSchema>,
-    /// Whether the kind's schema says it claims work, so its slots are passed the claimed
-    /// item (lang-v2 §12.6).
+    /// Whether the kind claims work, so its slots are passed the item.
     claims: bool,
-    /// The handle type a claiming kind's item is, which a unit's `fields` are typed
-    /// against; `None` for a kind that claims nothing.
+    /// The handle type a claiming kind's item is; `None` otherwise.
     item: Option<ItemType>,
     /// The service's trigger hooks.
     hooks: Hooks,
 }
 
-/// The handle type a claiming kind passes its slots (lang-v2 §13.8): its name and the
-/// fields its manifest declares beyond `id` and `key`.
+/// The handle type a claiming kind passes its slots: its name and its declared fields.
 #[derive(Debug, Clone)]
 struct ItemType {
     name: String,
@@ -284,8 +189,7 @@ struct ItemType {
 }
 
 impl ItemType {
-    /// The handle type `kind`'s `on_run` passes its item as, from `schema`; `None` for a
-    /// kind that claims nothing.
+    /// The handle type `kind`'s `on_run` passes; `None` for a kind that claims nothing.
     fn of(schema: &PluginSchema, kind: &str) -> Option<Self> {
         let kind = schema.triggers.get(kind).filter(|kind| kind.claims)?;
         kind.on_run.iter().find_map(|param| match &param.ty {
@@ -298,8 +202,7 @@ impl ItemType {
     }
 }
 
-/// A service's trigger hooks (lang-v2 §13.8): each the body afkd runs at its moment,
-/// empty when the service fills no such slot.
+/// A service's trigger hooks, each empty when unfilled.
 #[derive(Debug, Clone, Default)]
 struct Hooks {
     on_claim: Body,
@@ -309,8 +212,7 @@ struct Hooks {
 }
 
 impl Hooks {
-    /// The bodies `hooks` fills, by name. Lowering refuses a slot of any other name, so
-    /// nothing is dropped here.
+    /// The bodies `hooks` fills; lowering refuses any other slot name.
     fn of(hooks: &[(String, Body)]) -> Self {
         let mut out = Self::default();
         for (name, body) in hooks {
@@ -336,34 +238,16 @@ impl Hooks {
     }
 }
 
-/// Lower the service's trigger settings to the JSON object `hello` carries.
-///
-/// The checker typed the block against the manifest, and lowering hands it on as a
-/// settings tree, so values cross exactly as the tree spells them — no duration parsing,
-/// no coercion; the plugin owns the meaning of its own keys. The five shapes a tree
-/// entry, `KEY value? block?`, takes map like this:
-///
-/// | Settings tree | JSON |
-/// |---|---|
-/// | `team "ENG"` | `"team": "ENG"` |
-/// | `skills a b` | `"skills": ["a","b"]` |
-/// | `verbose` | `"verbose": true` |
-/// | `retry { times 3 }` | `"retry": {"times":"3"}` |
-/// | `move_to "Done" { at top }` | `"move_to": {"@value":"Done","at":"top"}` |
-///
-/// The `move_to` row's `@value` cannot collide with a sibling key: a settings key is a
-/// bare word, and `@` is the const sigil (ADR-0051), so no config can write one.
-///
-/// A key in `repeatable`, the kind's `list`-typed settings, is always an array, at any
-/// count — a plugin reading `label` must not get a string when the operator wrote one and
-/// an array when they wrote two. Only the kind's own keys are typed lists, so a level
-/// below the root has none.
+/// Lower the trigger settings to the JSON `hello` carries, exactly as the tree spells them:
+/// the plugin owns its keys' meaning. `move_to "Done" { at top }` becomes
+/// `{"@value":"Done","at":"top"}`; `@` is the const sigil, so no settings key collides. A key
+/// in `repeatable` is always an array, so a plugin never gets a string for one value and an
+/// array for two.
 fn settings_json(repeatable: &[String], tree: &SettingsTree) -> serde_json::Value {
     serde_json::Value::Object(tree_json(repeatable, tree))
 }
 
-/// One level of the tree as a JSON object, each key in `repeatable` an array — the **one**
-/// place the array rule lives.
+/// One level of the tree as a JSON object: the one place the array rule lives.
 fn tree_json(
     repeatable: &[String],
     tree: &SettingsTree,
@@ -374,21 +258,19 @@ fn tree_json(
         if repeatable.contains(&entry.key) {
             match object.get_mut(&entry.key) {
                 Some(serde_json::Value::Array(held)) => held.push(value),
-                // First occurrence: open the array the key always is.
                 _ => {
                     object.insert(entry.key.clone(), serde_json::Value::Array(vec![value]));
                 }
             }
         } else {
-            // A key that is no list is written once — the checker refused a second — so
-            // a plain insert is total.
+            // The checker refused a second write of a non-list key.
             object.insert(entry.key.clone(), value);
         }
     }
     object
 }
 
-/// One `KEY value? block?` entry as JSON (the table on [`settings_json`]).
+/// One `KEY value? block?` entry as JSON.
 fn entry_json(entry: &SettingsEntry) -> serde_json::Value {
     let inline = |value: &SettingsValue| match value {
         SettingsValue::Scalar(atom) => serde_json::Value::String(atom.clone()),
@@ -409,13 +291,8 @@ fn entry_json(entry: &SettingsEntry) -> serde_json::Value {
 }
 
 impl PluginSpine {
-    /// Read `settings` for the two reserved keys and assemble the spine for
-    /// `decl`. The checker has already typed the block against the manifest; this only
-    /// reads what afkd owns.
-    ///
-    /// `service_name` is the real name (a pool copy's `.1` included) and `roster` the
-    /// daemon's [`service_roster`](crate::service_roster); the park owner is derived here.
-    /// `hooks` are the service's trigger hooks, already confined like its other bodies.
+    /// Assemble the spine for `decl`, reading only the two keys afkd owns. `service_name` is
+    /// the real name, a pool copy's `.1` included; the park owner is derived here.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         decl: &PluginKind,
@@ -442,14 +319,12 @@ impl PluginSpine {
             watch_interval: WATCH_INTERVAL,
             root: root.to_path_buf(),
             token: service_name.to_string(),
-            // The configured service a parked item is handed back to: a pool copy and its
-            // base are one park owner (ADR-0047 decision #8).
+            // A pool copy and its base are one park owner.
             service: instance_base(service_name)
                 .unwrap_or(service_name)
                 .to_string(),
             roster: Arc::clone(roster),
-            // The process a claim is posted as: this daemon's pid, so it changes on every
-            // restart.
+            // This daemon's pid, so the claim id changes on every restart.
             owner: format!("afkd-{}", std::process::id()),
             sink,
             process_groups: Arc::clone(process_groups),
@@ -467,26 +342,21 @@ impl PluginSpine {
         })
     }
 
-    /// Bound every call at `deadline` instead of [`CALL_DEADLINE`] — the hang test's seam,
-    /// so a child that never answers is observed in milliseconds rather than a minute.
+    /// Bound every call at `deadline`, for the hang test.
     #[cfg(test)]
     fn with_call_deadline(mut self, deadline: Duration) -> Self {
         self.call_deadline = deadline;
         self
     }
 
-    /// Re-read a running unit's comments every `interval` instead of [`WATCH_INTERVAL`] —
-    /// the watch tests' seam, so a mid-run read is observed in milliseconds rather than
-    /// half a minute.
+    /// Re-read comments every `interval`, for the watch tests.
     #[cfg(test)]
     fn with_watch_interval(mut self, interval: DurationSpec) -> Self {
         self.watch_interval = interval;
         self
     }
 
-    /// Back a missed reply's restart off from `base` to `ceiling` instead of
-    /// [`RESPAWN_BASE`] and [`RESPAWN_CEILING`] — the respawn tests' seam, so the doubling
-    /// is observed in milliseconds rather than minutes.
+    /// Back a missed reply's restart off from `base` to `ceiling`, for the respawn tests.
     #[cfg(test)]
     fn with_respawn_backoff(mut self, base: Duration, ceiling: Duration) -> Self {
         self.respawn_base = base;
@@ -495,42 +365,33 @@ impl PluginSpine {
     }
 }
 
-/// One work item a plugin handed over, decoded and **validated** ([`PluginUnit::decode`]).
-///
-/// Every field here becomes something structural on afkd's side — a path component, an
-/// environment variable, a journal key, a directory name — so none of it reaches the
-/// spine unchecked.
+/// One work item a plugin handed over, validated at decode: every field becomes something
+/// structural on afkd's side, a path component, an env var, a journal key.
 pub(crate) struct PluginUnit {
-    /// The id half of the run id (ADR-0050 §5).
+    /// The id half of the run id.
     id: String,
-    /// The claim-journal key, and what every optional call names the unit by.
+    /// The claim-journal key, which every optional call names the unit by.
     key: String,
-    /// The ADR-0067 claim: the plugin's `thread`, else the `key`.
+    /// The claim: the plugin's `thread`, else the `key`.
     claim: String,
-    /// The comment ids the brief already carries — the watch's starting cursor.
+    /// The comment ids the brief already carries: the watch's starting cursor.
     seen: Vec<String>,
-    /// The author id afkd's own comments are posted as, which the watch never delivers
-    /// back; empty when the plugin named none.
+    /// The author id afkd's own comments post as, never delivered back; empty when unnamed.
     me: String,
     /// The per-unit environment each run carries.
     env: BTreeMap<String, String>,
-    /// The attempt's scratch layout, as the spine's `(relative path, contents)` pairs.
+    /// The attempt's scratch files, as `(relative path, contents)` pairs.
     files: Vec<(PathBuf, String)>,
-    /// The item's handle fields the plugin sent, each typed against the declared handle
-    /// type; a declared field it left out (or sent `null`) is not here.
+    /// The handle fields sent, each typed against the declared handle type.
     fields: BTreeMap<String, Value>,
-    /// A **bare scheduler**'s synthesised unit: nothing the plugin handed over, so no
-    /// optional call is ever asked about it — not even `release` after a failing
-    /// `on_claim` — and its hooks' `call` requests carry no `key`: the plugin has no
-    /// record to act on.
+    /// A bare scheduler's synthesised unit: the plugin holds no record of it, so no optional
+    /// call names it and its hooks' calls carry no `key`.
     bare: bool,
 }
 
 impl PluginUnit {
-    /// Validate one decoded wire unit, its `fields` against `item`, the handle type the
-    /// kind passes its slots. A violation is a *malformed reply* — the plugin said
-    /// something afkd cannot act on — so the caller turns it into the same fatal, named
-    /// sentence every other protocol failure takes.
+    /// Validate one wire unit, its `fields` against `item`. A violation is a malformed reply,
+    /// which the caller makes the same fatal sentence as any protocol failure.
     fn decode(wire: WireUnit, item: Option<&ItemType>) -> Result<Self, String> {
         let id = wire.id;
         if id.is_empty() || id.len() > MAX_ID {
@@ -547,12 +408,10 @@ impl PluginUnit {
                  (`A-Z a-z 0-9 . _ -`): `{id}`"
             ));
         }
-        // An absent `key` defaults to the `id`: the common case is a plugin whose id is
-        // already globally unique, and requiring both would be a field with one legal value.
+        // An absent `key` defaults to the `id`, the common case of a globally unique id.
         let key = wire.key.unwrap_or_else(|| id.clone());
         check_key("key", &key)?;
-        // An absent `thread` defaults to the `key`: most plugins' key already names the
-        // work item rather than one claim of it.
+        // An absent `thread` defaults to the `key`.
         let claim = wire.claim.unwrap_or_else(|| key.clone());
         check_key("thread", &claim)?;
         for (name, value) in &wire.env {
@@ -589,7 +448,6 @@ impl PluginUnit {
         }
         let mut fields = BTreeMap::new();
         for (name, json) in &wire.fields {
-            // `null` is left out, as in every other reply of this wire.
             if json.is_null() {
                 continue;
             }
@@ -630,8 +488,7 @@ impl PluginUnit {
     }
 }
 
-/// The rule a unit's `key` and `thread` share: both become a journal key or a session
-/// key, neither a path, so each is bounded by [`MAX_KEY`] and free of control characters.
+/// The rule `key` and `thread` share: bounded by [`MAX_KEY`], no control characters.
 fn check_key(field: &str, value: &str) -> Result<(), String> {
     if value.is_empty() || value.len() > MAX_KEY {
         return Err(format!(
@@ -647,9 +504,8 @@ fn check_key(field: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The optional calls a plugin listed in its `hello` reply — the only opt-in there is.
-/// A name this build does not know is ignored (§6's tolerance rule), so a newer plugin
-/// listing a call from a later afkd still greets an older one.
+/// The optional calls a plugin listed at `hello`. An unknown name is ignored, so a newer
+/// plugin still greets an older afkd.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Calls {
     release: bool,
@@ -672,14 +528,10 @@ impl Calls {
     }
 }
 
-/// The child's live state. `NotStarted` until the first poll of an arming (so
-/// `validate`/`doctor` spawn nothing, and the lane is taken first); `Dead` once the wire
-/// has broken, which is **latched** — every later call re-reports that same sentence and
-/// nothing respawns mid-drive (ADR-0082 §7).
-///
-/// `Backoff` is a *missed* reply instead: its child is already ended, and the first call
-/// at or after `due` restarts it — once the beat has reported the miss, so no thread's
-/// restart can overwrite a miss the fail count has not seen.
+/// The child's live state. `NotStarted` until the first poll of an arming, so `validate` and
+/// `doctor` spawn nothing and the lane is taken first; `Dead` is latched, so nothing respawns
+/// mid-drive. `Backoff` is a missed reply: the first call at or after `due` restarts the
+/// child, but only once the beat has reported the miss.
 enum ChildState {
     NotStarted,
     Live(Box<LiveChild>),
@@ -698,16 +550,14 @@ enum ChildState {
 
 /// Why a call to the child failed — the one distinction a failure's handling turns on.
 pub(crate) enum CallFailure {
-    /// No reply inside the call deadline. Often a slow network rather than a broken
-    /// plugin, so its child is restarted on a backoff.
+    /// No reply inside the deadline, often a slow network: restarted on a backoff.
     Missed(String),
-    /// Anything else: a child that will not spawn, exits, writes out of turn, over the
-    /// cap, or something afkd refuses. A restart cannot fix those, so the wire latches.
+    /// Anything else, which a restart cannot fix, so the wire latches.
     Broken(String),
 }
 
 impl CallFailure {
-    /// The operator-facing clause, whichever failure it is.
+    /// The operator-facing clause.
     pub(crate) fn reason(&self) -> &str {
         match self {
             Self::Missed(reason) | Self::Broken(reason) => reason,
@@ -715,7 +565,7 @@ impl CallFailure {
     }
 }
 
-/// What a beat does about a child that missed a reply ([`Wire::restart`]).
+/// What a beat does about a child that missed a reply.
 enum Restart {
     /// The wait is over: the beat polls, which restarts the child.
     Due,
@@ -723,52 +573,40 @@ enum Restart {
     Waiting,
 }
 
-/// One framed item off the child's stdout.
-///
-/// Shared with [`companion`](crate::companion): §6's framing is one rule for every child
-/// afkd speaks this protocol to, and a second copy of it could drift.
+/// One framed item off the child's stdout, shared with [`companion`](crate::companion) so
+/// the framing cannot drift.
 pub(crate) enum ReplyLine {
     /// A complete line, under the [`MAX_LINE`] cap.
     Line(String),
-    /// The cap was reached with no newline. The reader has already discarded bytes
-    /// through the next newline, so the frame *after* this one starts on a real boundary
-    /// — which is what a long-lived child needs and
-    /// [`pluginworker::read_reply`](crate::pluginworker) deliberately does not do (its
-    /// child is one-shot, and there is no next call to resynchronise for).
+    /// The cap was reached with no newline; the reader discarded through the next one, so
+    /// the next frame starts on a real boundary.
     OverCap,
 }
 
 /// A spawned, greeted plugin child: the optional calls it listed, and its wire.
 struct LiveChild {
-    /// The optional calls it listed at `hello`.
+    /// The optional calls it listed.
     calls: Calls,
     pipe: Pipe,
 }
 
-/// A spawned plugin child's wire: the write half, the framed lines its reader thread hands
-/// over, and everything teardown needs.
-///
-/// Shared with [`plugincall`](crate::plugincall), whose per-call child speaks the same
-/// one-in-one-out protocol: the exchange and the teardown are one rule for both, and only
-/// the spawn and the kill differ.
+/// A spawned plugin child's wire, shared with [`plugincall`](crate::plugincall): the
+/// exchange and teardown are one rule for both.
 pub(crate) struct Pipe {
     pub(crate) stdin: std::process::ChildStdin,
-    /// The reader thread's framed lines, over a **bounded** channel ([`spawn_framer`]).
+    /// The reader thread's framed lines, over a bounded channel.
     pub(crate) replies: mpsc::Receiver<ReplyLine>,
     pub(crate) pgid: afkd_system::Pid,
     pub(crate) child: std::process::Child,
     /// The stdout framer and the stderr reader, joined at teardown.
     pub(crate) readers: Vec<JoinHandle<()>>,
-    /// How long [`gone_note`](Self::gone_note) waits for a child whose stdout just closed to
-    /// be reaped, so a crash reports its exit status rather than "it closed its stdout".
+    /// How long a child whose stdout closed is given to be reaped, so a crash reports its
+    /// exit status.
     pub(crate) reap_grace: Duration,
 }
 
-/// The framer thread over a child's stdout, and the bounded channel it hands lines over.
-///
-/// Bounded at one: a child that writes with no call outstanding parks its reader on the
-/// second line instead of growing a buffer for the life of the arming (days, ADR-0082 §7).
-/// Its blocked `send` returns `Err` when the receiver is dropped, so teardown still joins.
+/// The framer thread over a child's stdout, bounded at one: a child writing with no call
+/// outstanding parks its reader rather than growing a buffer for days.
 pub(crate) fn spawn_framer(
     stdout: Option<std::process::ChildStdout>,
 ) -> (mpsc::Receiver<ReplyLine>, JoinHandle<()>) {
@@ -795,29 +633,21 @@ pub(crate) fn exit_sentence(status: std::process::ExitStatus) -> String {
 /// The sentence a child that spoke with no call outstanding is refused with.
 const OUT_OF_TURN: &str = "it wrote a line with no call outstanding";
 
-/// What the pre-call drain found on the wire — the one-in-one-out rule, as a value.
-///
-/// Split out of [`Pipe::call`] so the rule is decidable without a child: the two
-/// failing arms are what keep a stray line from shifting every later reply by one, and
-/// that is worth pinning directly rather than only through a fixture whose two legal
-/// interleavings both end in a fault.
-///
-/// Shared with [`plugincall`](crate::plugincall), whose per-call child obeys the same rule:
-/// one-in-one-out is one rule for every child afkd speaks this protocol to, and a second
-/// copy of it could drift.
+/// What the pre-call drain found: the one-in-one-out rule as a value, decidable without a
+/// child, and shared with [`plugincall`](crate::plugincall).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Precall {
     /// Nothing waiting: this call's reply is the next line to arrive.
     Clear,
-    /// The child wrote with no call outstanding. Not consumable — reading it as this
-    /// call's reply is exactly the desync the rule exists to refuse.
+    /// The child wrote with no call outstanding; reading it as this call's reply is the
+    /// desync the rule refuses.
     Spoke,
-    /// Its stdout is closed: the child is gone.
+    /// Its stdout is closed.
     Gone,
 }
 
 impl Precall {
-    /// Classify what a pre-call [`try_recv`](mpsc::Receiver::try_recv) found.
+    /// Classify what a pre-call `try_recv` found.
     pub(crate) fn of(found: Result<ReplyLine, mpsc::TryRecvError>) -> Self {
         match found {
             Ok(_) => Self::Spoke,
@@ -828,16 +658,9 @@ impl Precall {
 }
 
 impl Pipe {
-    /// Write one call line and read its reply, strictly one-in-one-out.
-    ///
-    /// The pre-call drain is the whole point: the child is long-lived, so "read the next
-    /// line" is *not* the same as "read my reply". One stray line — a banner, a `print()`
-    /// meant for stderr, a duplicated answer — would otherwise leave every later call
-    /// reading the previous call's reply, and a stale `{"fire":true,"unit":…}` re-running
-    /// a unit already finished is exactly the healthy-looking failure the drive contract
-    /// forbids. A line already waiting therefore ends the wire rather than being consumed.
-    ///
-    /// Only a reply that did not arrive in time is [`CallFailure::Missed`].
+    /// Write one call line and read its reply, strictly one in, one out. The child is
+    /// long-lived, so a stray line would leave every later call reading the previous reply,
+    /// and a stale `fire` would re-run a finished unit; a waiting line ends the wire instead.
     pub(crate) fn call(
         &mut self,
         call: &str,
@@ -849,9 +672,8 @@ impl Pipe {
             Precall::Gone => return Err(CallFailure::Broken(self.gone_note())),
             Precall::Clear => {}
         }
-        // A write error is deliberately NOT raised: a child that exited early gives us
-        // `EPIPE` here, and the reply (or its absence) is the verdict that names what
-        // actually happened.
+        // A write error is not raised: an early exit gives `EPIPE`, and the reply is the
+        // verdict.
         let _ = self.stdin.write_all(line.as_bytes());
         let _ = self.stdin.write_all(b"\n");
         let _ = self.stdin.flush();
@@ -868,13 +690,8 @@ impl Pipe {
         }
     }
 
-    /// How a child whose stdout has closed ended — the operator's only clue about a plugin
-    /// that stopped talking.
-    ///
-    /// Polled `try_wait` rather than `wait`: a child that closed its stdout and stayed alive
-    /// must not block the call. A child that *crashed* has often not been reaped yet at the
-    /// instant its stdout reaches EOF, which is what [`reap_grace`](Self::reap_grace) waits
-    /// out; a zero grace polls once.
+    /// How a child whose stdout closed ended. `try_wait` polled, not `wait`, so a child that
+    /// closed stdout and stayed alive cannot block the call.
     fn gone_note(&mut self) -> String {
         let deadline = Instant::now() + self.reap_grace;
         while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
@@ -887,13 +704,9 @@ impl Pipe {
         }
     }
 
-    /// Take the child down: close its stdin so a cooperative plugin reads EOF and leaves,
-    /// `kill` its group for one that does not, join both readers, and deregister the group.
-    ///
-    /// The reap runs on its own thread *beside* the kill rather than after it. The
-    /// escalation ladder probes the group with signal 0 and an unreaped zombie still
-    /// answers it, so reaping afterwards would make every gap in the ladder time out in
-    /// full — seconds per arming for a child that had already exited.
+    /// Take the child down: close its stdin, kill its group, join both readers, deregister.
+    /// The reap runs beside the kill: an unreaped zombie answers the ladder's probe, so
+    /// reaping after would make every ladder gap time out in full.
     pub(crate) fn end(self, groups: &ChildProcessGroups, kill: impl FnOnce(afkd_system::Pid)) {
         let Self {
             stdin,
@@ -909,8 +722,7 @@ impl Pipe {
         });
         kill(pgid);
         let _ = reaper.join();
-        // Before the joins: the framer parks on a bounded `send`, and a dropped receiver
-        // is what unblocks it.
+        // Before the joins: a dropped receiver unblocks the framer's bounded `send`.
         drop(replies);
         for reader in readers {
             let _ = reader.join();
@@ -919,9 +731,8 @@ impl Pipe {
     }
 }
 
-/// Everything one arming needs to talk to its child, shared behind an [`Arc`]: the lane's
-/// calls go through it, and so do the renewal thread's `renew` and the watch thread's
-/// `comments`, whose fetch is a `'static` closure that cannot borrow [`PluginUnits`].
+/// Everything one arming needs to talk to its child, shared behind an [`Arc`] by the lane,
+/// the renewal thread and the watch thread, whose fetch is a `'static` closure.
 struct Wire {
     plugin: String,
     install: String,
@@ -939,28 +750,19 @@ struct Wire {
     call_deadline: Duration,
     respawn_base: Duration,
     respawn_ceiling: Duration,
-    /// How many replies in a row the child has missed — kept beside `child` rather than in
-    /// [`ChildState::Backoff`], because the restarted `Live` child replaces that state.
-    /// Only read and written with `child` locked, so `Relaxed` is enough; it is atomic
-    /// only because `Wire` is shared behind `&self`.
-    ///
-    /// A successful `hello` does **not** reset it; only a decoded reply to a later call
-    /// does. A child that greets and then hangs must keep backing off, not restart every
-    /// base wait forever.
+    /// How many replies in a row the child has missed, beside `child` since a restart
+    /// replaces the backoff state; read and written under that lock, so `Relaxed`. A good
+    /// `hello` does not reset it, so a child that greets and then hangs keeps backing off.
     misses: AtomicU32,
-    /// The one child, behind the lock that makes the wire one-in-one-out. The lane, the
-    /// renewal thread and the watch thread all take it, so their calls queue on the pipe
-    /// rather than interleave; it is also what makes the `&self` trait methods able to
-    /// write.
+    /// The one child, behind the lock that makes the wire one in, one out: every thread's
+    /// calls queue on the pipe rather than interleave.
     child: Mutex<ChildState>,
-    /// The plugin's typed schema: the actions a hook's code reaches.
+    /// The plugin's typed schema.
     schema: Arc<PluginSchema>,
 }
 
 impl Wire {
-    /// The operator-facing sentence for one failure shape, leading with the kind and the
-    /// plugin that provides it — the [`pluginworker`](crate::pluginworker) sentence with
-    /// `trigger` in place of `worker`.
+    /// The operator-facing sentence for one failure, leading with the kind and the plugin.
     fn fault(&self, problem: impl std::fmt::Display) -> String {
         format!(
             "trigger kind `{}` is provided by plugin `{}`: {problem}",
@@ -968,22 +770,15 @@ impl Wire {
         )
     }
 
-    /// Write one diagnostic line straight to the service sink — for the two paths that
-    /// hold no [`Diagnostics`]: the watch's fetch and `classify`.
+    /// Write one diagnostic line to the service sink, for the paths with no [`Diagnostics`].
     fn note(&self, problem: impl std::fmt::Display) {
         let line = format!("afkd: {}\n", self.fault(problem));
         self.sink.write_line(LogStream::Stderr, line.as_bytes());
     }
 
-    /// The live child, spawning and greeting one on the first call of an arming.
-    ///
-    /// Lazy by design: nothing spawns at factory time, so `validate`/`doctor` stay
-    /// hermetic (ADR-0082 §8) and the beat's queue lane is taken *before* the plugin is
-    /// ever asked to poll.
-    ///
-    /// A child that missed a reply is restarted the same way once its wait is over and
-    /// the beat has reported the miss; until then this answers the miss's sentence and
-    /// spawns nothing.
+    /// The live child, spawned and greeted on an arming's first call: lazy, so `validate`
+    /// and `doctor` stay hermetic and the lane is taken before any poll. A child that missed
+    /// a reply restarts once its wait is over and the beat reported the miss.
     fn ensure_child<'a>(&self, state: &'a mut ChildState) -> Result<&'a mut LiveChild, String> {
         let start = match state {
             ChildState::NotStarted => true,
@@ -1000,20 +795,14 @@ impl Wire {
             ChildState::Live(live) => Ok(live),
             ChildState::Dead(reason) => Err(reason.clone()),
             ChildState::Backoff { reason, .. } => Err(format!("{reason}; waiting to restart it")),
-            // Replaced above, so this cannot be reached; it answers in the same shape
-            // rather than panicking a live daemon.
+            // Replaced above; answered rather than panicking a live daemon.
             ChildState::NotStarted => Err("its child was never started".to_string()),
         }
     }
 
-    /// Spawn the child and complete the `hello` handshake, taking it back down if the
-    /// handshake does not hold.
-    ///
-    /// The handshake is deliberately **not** [`ForgeUnits::resolve_me`]: a failed
-    /// `resolve_me` is transient by contract (the spine logs it and retries next beat),
-    /// and a plugin that refuses `hello` or answers a version this build does not speak
-    /// has to crash its service, not retry forever. A `hello` that is merely late is a
-    /// miss like any other call's.
+    /// Spawn the child and complete `hello`, taking it down if the handshake fails. Not
+    /// `resolve_me`, which is transient by contract: a plugin refusing `hello` or speaking
+    /// another version must crash its service, not retry forever.
     fn spawn_and_greet(&self) -> Result<LiveChild, CallFailure> {
         let mut live = self.spawn().map_err(CallFailure::Broken)?;
         match self.greet(&mut live) {
@@ -1025,12 +814,8 @@ impl Wire {
         }
     }
 
-    /// Spawn the child through the one chokepoint, arm its two reader threads, and hand
-    /// the live handle back.
-    ///
-    /// The stack is **empty** — the unconfined-but-group-tracked posture ADR-0082 §7 fixes
-    /// for the trigger child's first cut — and the token is the service's own name, so a
-    /// forced shutdown's reap finds the group.
+    /// Spawn the child through the chokepoint, unconfined but group-tracked, under the
+    /// service's token so a forced shutdown's reap finds it.
     fn spawn(&self) -> Result<LiveChild, String> {
         let spec = SpawnSpec::new(&self.exec)
             .current_dir(&self.root)
@@ -1045,9 +830,7 @@ impl Wire {
                 )
             })?;
         let Some(stdin) = child.stdin.take() else {
-            // Unreachable with `PipedDuplex`, but a child with no write half is a child
-            // nothing can ever talk to — so it is ended here rather than left to outlive
-            // the daemon.
+            // Unreachable with `PipedDuplex`; a child nothing can talk to is ended here.
             self.process_groups.kill_group_now(&self.token);
             let _ = child.wait();
             self.process_groups.deregister(pgid);
@@ -1055,10 +838,7 @@ impl Wire {
         };
         let (replies, framer) = spawn_framer(child.stdout.take());
         let stderr = child.stderr.take();
-        // Streamed, not accumulated: this child lives for the arming (days, ADR-0082 §7),
-        // so the drain keeps no bytes, unlike a worker's. The tag carries no `[service] ` column because a `ServiceCtx` holds the
-        // sink but no rendered service prefix; this is the same sink the spine's own
-        // `Diagnostics` lines reach.
+        // Streamed, not accumulated: this child lives for the arming, days.
         let prefix = source_prefix(&[], &self.plugin, LogStream::Stderr);
         let sink = Arc::clone(&self.sink);
         let diagnostics = thread::spawn(move || {
@@ -1073,7 +853,7 @@ impl Wire {
             }
         });
         Ok(LiveChild {
-            // Learned at `hello`, which has not happened yet.
+            // Learned at `hello`.
             calls: Calls::default(),
             pipe: Pipe {
                 stdin,
@@ -1081,16 +861,13 @@ impl Wire {
                 pgid,
                 child,
                 readers: vec![framer, diagnostics],
-                // The beat must not wait on a child that stopped talking.
                 reap_grace: Duration::ZERO,
             },
         })
     }
 
-    /// The `hello` call: the protocol version, the kind the plugin is being asked to
-    /// provide, who is asking — the park owner, the daemon's roster and the claim owner —
-    /// and the operator's whole settings block. The reply's `calls` is recorded on the
-    /// child: it is what every optional call is gated on.
+    /// The `hello` call: the protocol, the kind, who asks (park owner, roster, claim owner)
+    /// and the settings. The reply's `calls` gates every optional call.
     fn greet(&self, live: &mut LiveChild) -> Result<(), CallFailure> {
         let request = crate::proto::to_line(&HelloRequest {
             call: HELLO,
@@ -1120,24 +897,20 @@ impl Wire {
         Ok(())
     }
 
-    /// The optional calls the child listed, spawning and greeting it first if this arming
-    /// has not yet. `Err` is the broken wire's sentence: a dead child offers nothing.
-    ///
-    /// Only reachable on a beat that already holds its lane, so a spawn here is the same
-    /// spawn the beat's `poll` would make a moment later.
+    /// The optional calls the child listed, spawning and greeting it first if need be; only
+    /// reachable on a beat already holding its lane.
     fn calls(&self) -> Result<Calls, String> {
         let mut state = lock(&self.child);
         self.ensure_child(&mut state).map(|live| live.calls)
     }
 
     /// Whether the child answers the optional call `pick` selects. A broken wire answers
-    /// `false`, so its caller falls back to the trait default and the next required call
-    /// reports the fault.
+    /// `false`, so the trait default runs and the next required call reports the fault.
     fn offers(&self, pick: fn(&Calls) -> bool) -> bool {
         self.calls().map(|calls| pick(&calls)).unwrap_or(false)
     }
 
-    /// One call, decoded as `R` — [`exchange_with`](Self::exchange_with) over serde.
+    /// One call, decoded as `R`.
     fn exchange<R: DeserializeOwned>(
         &self,
         call: &str,
@@ -1149,14 +922,9 @@ impl Wire {
         })
     }
 
-    /// The one chokepoint every call after `hello` goes through: take the lock, ensure the
-    /// child, write the request, read its reply and hand it to `decode`.
-    ///
-    /// Every failed call takes the child down, so every call, optional or not, inherits
-    /// §7's rule: a pipe that has missed a reply cannot be trusted to be in step again. A
-    /// reply that did not come in time backs the wire off to a restart; anything else —
-    /// out of turn, or something `decode` refuses — latches it dead. A child that is
-    /// already down answers its sentence with no further change.
+    /// The one chokepoint every call after `hello` goes through. Every failed call takes the
+    /// child down, since a pipe that missed a reply cannot be trusted in step: a late reply
+    /// backs off to a restart, anything else latches the wire dead.
     fn exchange_with<R>(
         &self,
         call: &str,
@@ -1183,10 +951,8 @@ impl Wire {
         }
     }
 
-    /// Take the child down after `failure`: a broken wire latches `Dead`, so every later
-    /// call reports this same sentence; a missed reply enters [`ChildState::Backoff`], its
-    /// wait measured from after the old group is ended, so it is the real gap with no child
-    /// running.
+    /// Take the child down after `failure`: broken latches `Dead`; missed enters backoff,
+    /// its wait measured from after the old group ended.
     fn take_down(&self, state: &mut ChildState, failure: CallFailure) {
         if let ChildState::Live(live) = std::mem::replace(state, ChildState::NotStarted) {
             self.end(*live);
@@ -1207,12 +973,8 @@ impl Wire {
         };
     }
 
-    /// The beat's view of a child that missed a reply: `None` unless it is backing off.
-    ///
-    /// A miss is reported here exactly once, whichever thread's call missed — the watch
-    /// thread's `comments` and the renewal thread's `renew` hold no [`Diagnostics`] — as
-    /// a failed run, so a plugin that keeps missing is visibly failing rather than
-    /// quietly idle, and as one line naming the miss and its wait.
+    /// The beat's view of a child that missed a reply, `None` unless it is backing off. Each
+    /// miss is reported here once, whichever thread missed, as a failed run and one line.
     fn restart(&self, diag: &Diagnostics) -> Option<Restart> {
         let (unreported, due) = {
             let mut state = lock(&self.child);
@@ -1225,8 +987,7 @@ impl Wire {
             else {
                 return None;
             };
-            // Claimed under the lock, reported outside it: the sink and the reporter are
-            // no business of the wire's.
+            // Claimed under the lock, reported outside it.
             let unreported =
                 (!std::mem::replace(reported, true)).then(|| (reason.clone(), *misses));
             (unreported, *due)
@@ -1251,9 +1012,8 @@ impl Wire {
         })
     }
 
-    /// End the arming's child: the wrapper calls this on the way out of `drive`, so the
-    /// next arming gets a fresh one — a broken child is restarted with the service — and
-    /// starts with no misses counted.
+    /// End the arming's child on the way out of `drive`, so the next arming starts fresh with
+    /// no misses counted.
     fn shutdown(&self) {
         let mut state = lock(&self.child);
         self.misses.store(0, Ordering::Relaxed);
@@ -1269,15 +1029,10 @@ impl Wire {
         });
     }
 
-    /// Plugin action `action` with `args`, as one `call` request (lang-v2 §13.8): bound and
-    /// typed against the manifest's declaration
-    /// ([`pluginaction::bind`](crate::pluginaction::bind)), a handle argument as the item
-    /// it names, then sent through [`exchange`](Self::exchange), so a missed reply backs
-    /// the wire off and a malformed one latches it, exactly as for every other call.
-    ///
-    /// `Err` is a fault of the config: an action the manifest does not declare, or
-    /// arguments that do not bind. The plugin's refusal and a wire that failed the call are
-    /// an [`ActionEnd`] that is not ok — the call's `<leaf>.Error`.
+    /// Plugin action `action` with `args` as one `call` request, bound against the manifest
+    /// and sent through [`exchange`](Self::exchange). `Err` is a config fault: an undeclared
+    /// action or arguments that do not bind. A refusal or a failed wire is an [`ActionEnd`]
+    /// that is not ok, the call's `<leaf>.Error`.
     fn action(
         &self,
         action: &str,
@@ -1306,10 +1061,8 @@ impl Wire {
         })
     }
 
-    /// One scope request, [`ENTER`] or [`EXIT`], for withable `withable` with its bound
-    /// `args`, sent through [`exchange`](Self::exchange) as an action's `call` is. `Err`
-    /// is the plugin's refusal, or the wire's failure worded through
-    /// [`fault`](Self::fault).
+    /// One scope request, [`ENTER`] or [`EXIT`], sent as an action's `call` is. `Err` is the
+    /// refusal or the wire's failure.
     fn scope(
         &self,
         call: &'static str,
@@ -1333,12 +1086,10 @@ impl Wire {
             .agreed(refused)
     }
 
-    /// The `comments` call, as the watch's fetch: the unit's current comments, or `None`
-    /// for "could not look" — which is what the plugin's own `"comments": null` says, and
-    /// what a broken wire says too, after it is latched and diagnosed.
+    /// The `comments` call, as the watch's fetch: `None` is "could not look", from the
+    /// plugin's `null` or a broken wire.
     fn comments(&self, key: &str) -> Option<Vec<WatchedComment>> {
-        // A wire already latched dead offers nothing: the fault was diagnosed when it
-        // broke, and re-reporting it on every watch tick until the run ends is noise.
+        // A dead wire was diagnosed when it broke; re-reporting it every tick is noise.
         if !self.offers(|c| c.comments) {
             return None;
         }
@@ -1356,9 +1107,8 @@ impl Wire {
     }
 }
 
-/// Decode a `comments` reply: `null` or absent is the plugin saying it could not look,
-/// and every comment's `at` must be RFC 3339 — a stamp afkd cannot order by is a
-/// malformed reply, not a comment to deliver out of order.
+/// Decode a `comments` reply: `null` is "could not look", and every `at` must be RFC 3339,
+/// since a stamp afkd cannot order by is malformed.
 fn decode_comments(reply: &str) -> Result<Option<Vec<WatchedComment>>, String> {
     let malformed =
         |err: &dyn std::fmt::Display| format!("it wrote a malformed `comments` reply: {err}");
@@ -1387,29 +1137,24 @@ fn decode_comments(reply: &str) -> Result<Option<Vec<WatchedComment>>, String> {
         .map(Some)
 }
 
-/// The units half of a plugin trigger: the only place this wire is named.
-///
-/// Every optional member is a forward to one wire call, gated on the plugin having
-/// listed it at `hello`; a member it did not list keeps its [`ForgeUnits`] default.
+/// The units half of a plugin trigger, the only place this wire is named: each optional
+/// member forwards to one listed call, or keeps its [`ForgeUnits`] default.
 pub(crate) struct PluginUnits {
     wire: Arc<Wire>,
-    /// The service's trigger hooks, which afkd runs around the plugin's own claim and
-    /// `finish`.
+    /// The service's trigger hooks.
     hooks: Hooks,
     /// Whether the kind claims work, so its slots are passed the claimed item.
     claims: bool,
     /// The handle type of that item, which a unit's `fields` are typed against.
     item: Option<ItemType>,
-    /// The counter behind a **bare scheduler**'s synthesised claim. Per run, not
-    /// constant: `ctx.claim` keys ADR-0067 session reuse, and one claim for every bare
-    /// run would make them all resume a single conversation.
+    /// The counter behind a bare scheduler's synthesised claim: per run, since the claim keys
+    /// session reuse and one for every run would resume a single conversation.
     bare: AtomicU64,
 }
 
 impl PluginUnits {
-    /// One `poll` beat: ask the child, decode the answer, and validate whatever unit it
-    /// handed over — inside the exchange, so a unit afkd refuses latches the wire exactly
-    /// as an undecodable reply does.
+    /// One `poll` beat, the unit validated inside the exchange, so a refused unit latches the
+    /// wire like an undecodable reply.
     fn poll_child(&self) -> Result<Option<PluginUnit>, String> {
         let polled = self
             .wire
@@ -1417,8 +1162,7 @@ impl PluginUnits {
                 let poll: PollReply = serde_json::from_str(reply)
                     .map_err(|err| format!("it wrote a malformed `poll` reply: {err}"))?;
                 if !poll.run {
-                    // `fire:false` carrying a unit is idle and the unit is ignored (§6's
-                    // tolerance rule): `fire` is the decision, `unit` only its payload.
+                    // `fire` is the decision; a unit beside `fire:false` is ignored.
                     return Ok(None);
                 }
                 poll.unit
@@ -1429,10 +1173,8 @@ impl PluginUnits {
         Ok(match polled {
             None => None,
             Some(Some(unit)) => Some(unit),
-            // A bare scheduler: the plugin wants the workflow run now and has no work
-            // item to hand over. Synthesised so the spine still mints a run id, holds
-            // the attempt bound and reports a terminal outcome — with no unit env and no
-            // scratch files, which is what "no unit" has to mean downstream.
+            // A bare scheduler: run now, nothing handed over. Synthesised so the spine still
+            // mints a run id and holds the attempt bound, with no env and no files.
             Some(None) => {
                 let n = self.bare.fetch_add(1, Ordering::Relaxed);
                 let key = format!("{}#{n}", self.wire.kind);
@@ -1451,8 +1193,8 @@ impl PluginUnits {
         })
     }
 
-    /// The `finish` call: the unit's identity, the terminal outcome, and what the run did.
-    /// `Ok` is whether the plugin's remote moment landed — `false` for a `held` reply.
+    /// The `finish` call. `Ok` is whether the plugin's remote moment landed, `false` when
+    /// `held`.
     fn finish_unit(
         &self,
         unit: &PluginUnit,
@@ -1476,14 +1218,13 @@ impl PluginUnits {
         })
     }
 
-    /// Whether the optional call `pick` selects may be asked about `unit`: never for a
-    /// bare run's synthesised unit, which the plugin holds no record of.
+    /// Whether `pick` may be asked about `unit`: never for a bare run's.
     fn asks(&self, unit: &PluginUnit, pick: fn(&Calls) -> bool) -> bool {
         !unit.bare && self.wire.offers(pick)
     }
 
-    /// Send one best-effort optional call answered `{"ok":…}`: a refusal or a broken wire
-    /// is diagnosed, never propagated — the run it is about goes on either way.
+    /// Send one best-effort optional call: a refusal or broken wire is diagnosed, never
+    /// propagated.
     fn acknowledged(&self, call: &str, request: &impl Serialize, key: &str, diag: &Diagnostics) {
         match self.wire.exchange::<AckReply>(call, request) {
             Ok(AckReply { ok: true }) => {}
@@ -1496,14 +1237,12 @@ impl PluginUnits {
         }
     }
 
-    /// End the arming's child — see [`Wire::shutdown`].
+    /// End the arming's child.
     pub(crate) fn shutdown(&self) {
         self.wire.shutdown();
     }
 
-    /// Run hook `body` through `runner`, in the spine's `ctx` for its unit, which already
-    /// carries this trigger's [`unit_actions`](ForgeUnits::unit_actions): the fault that
-    /// failed it, if any.
+    /// Run hook `body` through `runner` in the unit's `ctx`, answering the fault that failed it.
     fn run_hook(
         &self,
         body: &Body,
@@ -1517,10 +1256,8 @@ impl PluginUnits {
     }
 }
 
-/// The plugin an attempt's and a hook's actions go to over the running child:
-/// this trigger's own. Every other plugin's action is not [`served`](PluginActions::serves)
-/// here, so it gets a child of its own. What an action acts on is its handle argument, not
-/// the unit the code runs for.
+/// The plugin an attempt's and hook's actions reach over the running child: this trigger's
+/// own; any other plugin's gets a child of its own.
 struct TriggerActions {
     wire: Arc<Wire>,
 }
@@ -1530,8 +1267,7 @@ impl PluginActions for TriggerActions {
         install == self.wire.install
     }
 
-    /// Another plugin's action is refused rather than sent down this child. Defensive:
-    /// the evaluator sends an action this handle does not serve to a child of its own.
+    /// Another plugin's action is refused; the evaluator sends it to a child of its own.
     fn call(
         &self,
         install: &str,
@@ -1547,8 +1283,7 @@ impl PluginActions for TriggerActions {
         self.wire.action(action, args)
     }
 
-    /// Another plugin's withable is refused as [`call`](Self::call) refuses its action;
-    /// this plugin's is bound against the manifest, then entered over the child.
+    /// Another plugin's withable is refused; this plugin's is bound and entered over the child.
     fn enter(
         &self,
         install: &str,
@@ -1600,18 +1335,17 @@ impl PluginScope for TriggerScope {
 }
 
 impl ForgeUnits for PluginUnits {
-    /// No client: this trigger's only peer is its own child.
+    /// No client: the only peer is its own child.
     type Client = ();
     type Config = PluginSpine;
-    /// No claim identity: the plugin holds its own credentials and resolves whoever it
-    /// authenticates as on its side of the pipe. The author afkd posts as rides on each
-    /// unit instead (its `self`), where the watch reads it.
+    /// No claim identity: the plugin resolves its own; the author afkd posts as rides each
+    /// unit's `self`.
     type Identity = ();
     type Unit = PluginUnit;
-    /// The operator-facing problem clause. `Display` is all the spine needs of it.
+    /// The operator-facing problem clause.
     type Error = String;
 
-    /// The run-id word every plugin trigger kind's runs stamp (ADR-0050 §5).
+    /// The run-id word every plugin trigger's runs stamp.
     const RUN_KIND: &'static str = "unit";
     const VENDOR: &'static str = "plugin";
 
@@ -1645,10 +1379,8 @@ impl ForgeUnits for PluginUnits {
         }
     }
 
-    /// The cadences and the attempt bound are afkd's, read off the block by the factory.
-    /// No credentials cross — a plugin holds its own, and hands a run what its skill
-    /// needs in the unit's `env`. A watch is always asked for; the plugin still has to
-    /// list `comments` for [`watch_unit`](Self::watch_unit) to open one.
+    /// The cadences and attempt bound are afkd's. No credentials cross; a plugin hands a run
+    /// what it needs in the unit's `env`.
     fn spine(cfg: &PluginSpine) -> SpineSettings {
         SpineSettings {
             poll_interval: cfg.poll_interval,
@@ -1658,24 +1390,15 @@ impl ForgeUnits for PluginUnits {
         }
     }
 
-    /// Nothing to resolve: see [`spawn_and_greet`](Wire::spawn_and_greet) for why the
-    /// handshake is not here.
+    /// Nothing to resolve; the handshake is in [`spawn_and_greet`](Wire::spawn_and_greet).
     fn resolve_me(&self) -> Result<(), String> {
         Ok(())
     }
 
-    /// Poll the child for one unit. A broken wire is [`ClaimFault::Fatal`]: the spine
-    /// passes the sentence out untouched, `drive_poll_loop` turns it into
-    /// [`DriveOutcome::Faulted`], and the supervisor parks the service `Crashed` with it.
-    ///
-    /// A missed reply is not: it idles the beat, is reported as a failed run, and a
-    /// later beat restarts the child once its wait is over ([`Wire::restart`]).
-    ///
-    /// A plugin's own claim race — post a marker, let it settle, re-read — runs inside its
-    /// `poll`, well within the call deadline. What it cannot see is afkd's stop: if the
-    /// stop tripped while the plugin was claiming, the unit is handed straight back with
-    /// `release` (when the plugin listed it) rather than run into a shutdown — the
-    /// commit-point check an in-process claim makes itself.
+    /// Poll the child for one unit. A broken wire is [`ClaimFault::Fatal`], which crashes the
+    /// service with its sentence; a missed reply idles the beat and restarts the child later.
+    /// The plugin's claim race runs inside its `poll`, but it cannot see afkd's stop: a unit
+    /// claimed while the stop tripped is handed straight back with `release`.
     fn try_claim_next(
         &self,
         _me: &(),
@@ -1688,7 +1411,7 @@ impl ForgeUnits for PluginUnits {
         }
         let unit = match self.poll_child() {
             Ok(unit) => unit,
-            // The poll, or the restarted child's `hello`, missed its reply.
+            // The poll, or a restarted child's `hello`, missed its reply.
             Err(_) if self.wire.restart(diag).is_some() => return Ok(None),
             Err(problem) => return Err(ClaimFault::Fatal(self.wire.fault(problem))),
         };
@@ -1698,7 +1421,7 @@ impl ForgeUnits for PluginUnits {
                     call: RELEASE,
                     key: &unit.key,
                 };
-                // The verdict is the plugin's business: the unit is not run either way.
+                // Not run either way; the verdict is the plugin's business.
                 if let Err(problem) = self.wire.exchange::<ReleaseReply>(RELEASE, &request) {
                     diag.diagnose(&format!("afkd: {}", self.wire.fault(problem)));
                 }
@@ -1708,13 +1431,9 @@ impl ForgeUnits for PluginUnits {
         }
     }
 
-    /// Release a leftover journal key (ADR-0059) with the plugin's `release` call, whose
-    /// `released` maps straight onto the spine's verdict: `true` clears the entry, `false`
-    /// keeps it for the next arming, and `null` drops it as naming nothing releasable.
-    ///
-    /// A plugin that lists no `release` names nothing this trigger can release, so the key
-    /// is dropped with one diagnostic rather than retried on every beat forever. A wire
-    /// that is already broken keeps it instead: the next arming's fresh child may answer.
+    /// Release a leftover journal key with `release`: `true` clears it, `false` keeps it,
+    /// `null` drops it. Without a listed `release` the key is dropped with one diagnostic
+    /// rather than retried forever; a broken wire keeps it for a fresh child.
     fn release_stale(&self, key: &str, _me: &(), diag: &Diagnostics) -> Option<bool> {
         match self.wire.calls() {
             Err(problem) => {
@@ -1744,9 +1463,7 @@ impl ForgeUnits for PluginUnits {
         }
     }
 
-    /// Forward the spine's renewal as `renew`, so a plugin holding a claim on a remote can
-    /// keep it live past its lifetime. Best-effort: see
-    /// [`acknowledged`](PluginUnits::acknowledged).
+    /// Forward the spine's renewal as `renew`, best-effort, so a remote claim stays live.
     fn renew_claim(&self, unit: &PluginUnit, renewal: u64, diag: &Diagnostics) {
         if !self.asks(unit, |c| c.renew) {
             return;
@@ -1763,8 +1480,8 @@ impl ForgeUnits for PluginUnits {
         unit.key.clone()
     }
 
-    /// The unit's claim — the wire `thread`, else its `key`: it names the *work
-    /// item*, not one claim attempt, so an agent session resumes per item across runs.
+    /// The unit's claim, its `thread` else its `key`: it names the work item, so an agent
+    /// session resumes per item across runs.
     fn unit_claim(&self, unit: &PluginUnit) -> String {
         unit.claim.clone()
     }
@@ -1777,10 +1494,8 @@ impl ForgeUnits for PluginUnits {
         unit.env.clone()
     }
 
-    /// The claimed item's handle, for a kind that claims work: its `id`, its `key` and
-    /// every field its type declares, as the plugin handed them over — `None` one it left
-    /// out — named by the plugin's install name, the one a v2 config imports. A bare
-    /// scheduler's synthesised unit is passed its own, with no field sent.
+    /// The claimed item's handle for a claiming kind: `id`, `key` and every declared field as
+    /// handed over, named by the plugin's install name. A bare scheduler's unit has no fields.
     fn unit_payload(&self, unit: &PluginUnit) -> Option<Payload> {
         self.claims.then(|| {
             let (handle, fields) = match &self.item {
@@ -1803,25 +1518,21 @@ impl ForgeUnits for PluginUnits {
         })
     }
 
-    /// This trigger's child, for its own plugin's actions from every attempt and hook
-    /// (lang-v2 §16.3).
+    /// This trigger's child, for its own plugin's actions.
     fn unit_actions(&self) -> ActionHandle {
         ActionHandle::new(Arc::new(TriggerActions {
             wire: Arc::clone(&self.wire),
         }))
     }
 
-    /// The plugin's files, as data. The spine's `write_layout` is what puts them on disk
-    /// — and what writes the [`TASK_FILE`](afkd_forge::TASK_FILE) entry under
-    /// [`brief::framed`](afkd_forge::brief::framed), so the untrusted-text frame cannot be
-    /// routed around by a plugin that writes the brief itself (ADR-0081 §2).
+    /// The plugin's files, as data: the spine writes them, and the task entry under the
+    /// untrusted-text frame, so a plugin cannot route around it.
     fn scratch_layout(&self, unit: &PluginUnit) -> Vec<(PathBuf, String)> {
         unit.files.clone()
     }
 
-    /// The spine's own [`CommentWatcher`] over a `comments` fetch: the plugin only says
-    /// what the unit's comments are, and the cursor (seeded from the unit's `seen`), the
-    /// self-filter (its `self`), the brief record and the follow-up rounds stay afkd's.
+    /// The spine's own [`CommentWatcher`] over a `comments` fetch: the cursor, self-filter
+    /// and follow-up rounds stay afkd's.
     fn watch_unit(
         &self,
         unit: &PluginUnit,
@@ -1846,13 +1557,9 @@ impl ForgeUnits for PluginUnits {
         )))
     }
 
-    /// Ask the plugin for the attempt's verdict with `classify`, handing it afkd's own
-    /// signal-only verdict and the attempt's scratch directory — so a plugin with a
-    /// clarification gate reads its own marker there, and afkd never learns its name.
-    ///
-    /// A failure keeps afkd's verdict. A broken child then fails the `finish` and faults
-    /// the next beat's poll; a missed `classify` fails the `finish` too, which holds the
-    /// claim, and the next beat restarts the child, whose `release` settles it (ADR-0059).
+    /// Ask the plugin for the attempt's verdict with `classify`, handing it afkd's verdict and
+    /// the scratch directory, so a plugin reads its own marker there. A failure keeps afkd's
+    /// verdict, and the `finish` that follows settles the wire.
     fn classify(&self, unit: &PluginUnit, scratch: &Path, facts: &RunFacts) -> UnitOutcome {
         let verdict = UnitOutcome::from_facts(facts);
         if !self.asks(unit, |c| c.classify) {
@@ -1873,8 +1580,7 @@ impl ForgeUnits for PluginUnits {
         }
     }
 
-    /// Mark one faulted attempt with `attempt_failed` — `n` of `max`, and the fault's own
-    /// sentence. Best-effort: see [`acknowledged`](PluginUnits::acknowledged).
+    /// Mark one faulted attempt with `attempt_failed`, best-effort.
     fn attempt_failed(
         &self,
         unit: &PluginUnit,
@@ -1899,22 +1605,11 @@ impl ForgeUnits for PluginUnits {
         self.acknowledged(ATTEMPT_FAILED, &request, &unit.key, diag);
     }
 
-    /// Report the unit's terminal outcome back to the plugin, which completes its own
-    /// claim transition. What an operator does about the outcome beyond that is a v2
-    /// service's post-run hook ([`after_finish`](Self::after_finish)), whose actions afkd
-    /// sends one `call` at a time — `finish` itself still names no upstream verb.
-    ///
-    /// A `held` reply returns `false` with the child still live: the plugin took the
-    /// outcome but its remote moment did not land, so the spine holds the journal entry
-    /// and a later beat's [`release_stale`](Self::release_stale) asks `release` for the
-    /// key, where the plugin retries what it owes (ADR-0059).
-    ///
-    /// A `finish` that is refused or cannot be delivered does **not** fault its own beat
-    /// either: it also returns `false`. A broken child makes the **next** beat's poll
-    /// fault the service with the same sentence — a working beat re-polls at
-    /// `Duration::ZERO`, so that is the very next thing that happens. A missed `finish`
-    /// holds the claim instead, and the beat that restarts the child settles it through
-    /// `release` (ADR-0059).
+    /// Report the terminal outcome to the plugin, which completes its own claim transition.
+    /// A `held` reply returns `false` with the child live: the journal entry stays, and a
+    /// later beat's `release` lets the plugin retry. A refused or undeliverable `finish` also
+    /// returns `false` without faulting its beat: a broken child faults the next poll, the
+    /// very next thing, and a missed one holds the claim for the restart's `release`.
     fn finish(
         &self,
         unit: &PluginUnit,
@@ -1932,9 +1627,8 @@ impl ForgeUnits for PluginUnits {
         }
     }
 
-    /// Run the service's `on_claim` (lang-v2 §13.8): after the plugin's claim, before the
-    /// first attempt. Its fault fails the run; the spine then gives the claim back through
-    /// [`release_unrun`](Self::release_unrun).
+    /// Run `on_claim`, after the claim and before the first attempt; its fault fails the run
+    /// and the claim goes back through [`release_unrun`](Self::release_unrun).
     fn before_run(
         &self,
         unit: &PluginUnit,
@@ -1951,8 +1645,7 @@ impl ForgeUnits for PluginUnits {
         }
     }
 
-    /// Run the post-run hook `outcome` picks — `on_done`, `on_park` or `on_fail` — after
-    /// the plugin's `finish`. Its fault is diagnosed and changes nothing.
+    /// Run the post-run hook `outcome` picks, after `finish`; its fault is only diagnosed.
     fn after_finish(
         &self,
         unit: &PluginUnit,
@@ -1970,12 +1663,9 @@ impl ForgeUnits for PluginUnits {
         }
     }
 
-    /// Give back the claim a failing `on_claim` ran no attempt under, with `release`. A
-    /// bare run's synthesised unit has no claim on the plugin's side, so nothing is sent
-    /// for it; a plugin that lists no `release` cannot be asked, so its claim stays on the
-    /// remote, which is said once — neither is retried. Otherwise the verdict is
-    /// [`release_stale`](Self::release_stale)'s, a broken wire's `false` holding the entry
-    /// for the reaper.
+    /// Give back the claim a failing `on_claim` ran no attempt under, with `release`. Nothing
+    /// is sent for a bare unit, and without a listed `release` the claim stays on the remote,
+    /// said once.
     fn release_unrun(&self, unit: &PluginUnit, me: &(), diag: &Diagnostics) -> bool {
         if unit.bare {
             return true;
@@ -1994,8 +1684,8 @@ impl ForgeUnits for PluginUnits {
     }
 }
 
-/// A trigger for a plugin-provided kind: the unit-drive spine over [`PluginUnits`], plus
-/// the one thing the spine cannot own — ending the child with the arming.
+/// A trigger for a plugin kind: the spine over [`PluginUnits`], plus ending the child with
+/// the arming.
 pub(crate) struct PluginTrigger {
     inner: UnitTrigger<PluginUnits>,
 }
@@ -2015,27 +1705,19 @@ impl Trigger for PluginTrigger {
         stop: &StopToken,
     ) -> DriveOutcome {
         let outcome = self.inner.drive(runner, clock, stop);
-        // A broken child is restarted with the service, never respawned mid-drive (only a
-        // missed reply's is): the arming owns it, so it ends here — on the drained path
-        // and the faulted one alike.
+        // The arming owns the child, so it ends here, drained or faulted.
         self.inner.units().shutdown();
         outcome
     }
 
     fn run_now(&self) {
-        // `[t]` reaches the spine's own gate, so a forced run is an immediate poll.
+        // `[t]` reaches the spine's gate: an immediate poll.
         self.inner.run_now();
     }
 }
 
-/// Frame the child's stdout into [`ReplyLine`]s, one per call, until EOF or a dropped
-/// receiver.
-///
-/// Each line is read through a [`MAX_LINE`] cap, so a peer sending an unbounded line with
-/// no newline cannot make this buffer unboundedly (the control wire's own posture). When
-/// the cap is hit the remainder is **consumed and discarded through the next newline**
-/// before framing resumes: the wire stays synchronised, so the call after the fatal one
-/// would read a real reply rather than the tail of the over-cap line.
+/// Frame the child's stdout into [`ReplyLine`]s, each through a [`MAX_LINE`] cap. Past the
+/// cap the rest is discarded through the next newline, so the next call reads a real reply.
 pub(crate) fn frame_replies(mut reader: impl BufRead, tx: &mpsc::SyncSender<ReplyLine>) {
     loop {
         let mut line = Vec::new();
@@ -2050,15 +1732,13 @@ pub(crate) fn frame_replies(mut reader: impl BufRead, tx: &mpsc::SyncSender<Repl
         }
         let item = if read == MAX_LINE && line.last() != Some(&b'\n') {
             if !discard_to_newline(&mut reader) {
-                // EOF inside the over-cap line: report it, then end — there is no next
-                // frame to resynchronise for.
+                // EOF inside the over-cap line: nothing left to resynchronise for.
                 let _ = tx.send(ReplyLine::OverCap);
                 return;
             }
             ReplyLine::OverCap
         } else {
-            // A final line with no trailing newline is still a line: a plugin that
-            // answers and exits without a newline has answered.
+            // A final line with no newline is still an answer.
             ReplyLine::Line(String::from_utf8_lossy(&line).into_owned())
         };
         if tx.send(item).is_err() {
@@ -2067,8 +1747,7 @@ pub(crate) fn frame_replies(mut reader: impl BufRead, tx: &mpsc::SyncSender<Repl
     }
 }
 
-/// Consume and discard bytes through the next newline, in [`MAX_LINE`] slices so nothing
-/// is buffered whole. `false` at EOF (no newline was found).
+/// Discard bytes through the next newline, in slices; `false` at EOF.
 fn discard_to_newline(reader: &mut impl BufRead) -> bool {
     loop {
         let mut junk = Vec::new();
@@ -2083,8 +1762,7 @@ fn discard_to_newline(reader: &mut impl BufRead) -> bool {
     }
 }
 
-/// [`UnitOutcome`]'s three values as the wire spells them — the `on_done` / `on_park` /
-/// `on_fail` moments, so the plugin completes its own claim transition for each.
+/// [`UnitOutcome`]'s three values as the wire spells them.
 fn outcome_word(outcome: UnitOutcome) -> &'static str {
     match outcome {
         UnitOutcome::Clean => "clean",
@@ -2093,12 +1771,8 @@ fn outcome_word(outcome: UnitOutcome) -> &'static str {
     }
 }
 
-/// The `hello` request: the protocol version, the kind being provided, the service's
-/// identity, and the whole settings block the operator wrote.
-///
-/// `service`, `roster` and `owner` are the identity a claim-bearing plugin needs to mark
-/// a parked item with its own service, leave a sibling's alone, and sign its claim
-/// comments — additive under ADR-0082's tolerance rule.
+/// The `hello` request: the protocol, the kind, the settings, and the identity a
+/// claim-bearing plugin needs to mark its own parked items and sign its claims.
 #[derive(Debug, Serialize)]
 struct HelloRequest<'a> {
     call: &'static str,
@@ -2110,18 +1784,13 @@ struct HelloRequest<'a> {
     settings: &'a serde_json::Value,
 }
 
-/// The `poll` request. One field: a beat carries no state the plugin does not already
-/// hold.
+/// The `poll` request: a beat carries no state the plugin does not hold.
 #[derive(Debug, Serialize)]
 struct PollRequest {
     call: &'static str,
 }
 
-/// The `finish` request: which unit ended, how, and what its run did.
-///
-/// `key` is one field beyond ADR-0082 §6's sketch — additive and safe under its tolerance
-/// rule, and carried because a plugin whose id and key differ needs the key to find its
-/// own record.
+/// The `finish` request; `key` lets a plugin whose id and key differ find its record.
 #[derive(Debug, Serialize)]
 struct FinishRequest<'a> {
     call: &'static str,
@@ -2131,36 +1800,23 @@ struct FinishRequest<'a> {
     facts: FactsEnvelope<'a>,
 }
 
-/// What the run did, projected out of [`RunFacts`] by hand — the engine's facts carry no
-/// serde (the engine names no wire format), exactly as
-/// [`TaskEnvelope`](crate::pluginworker) projects a `WorkerTask`.
-///
-/// An absent optional renders as `null` rather than being skipped, so the plugin wire has
-/// one rule for absence across both envelopes. The load-bearing half is that an
-/// unconfirmed count is **not** `0`: `turns`/`tokens` are `Some` only when every
-/// contributing envelope confirmed them, and a zero would read as a measurement.
+/// What the run did, projected by hand, since the engine's facts carry no serde. An absent
+/// count is `null`, never `0`, which would read as a measurement.
 #[derive(Debug, Serialize)]
 struct FactsEnvelope<'a> {
-    /// The run's terminal control-flow signal as one flat word a plugin matches on.
-    /// Named `signal` and not `outcome` because the envelope's top-level `outcome` is
-    /// already the [`UnitOutcome`] word, and two nested `outcome`s would be unreadable.
+    /// The run's terminal signal as one word; `signal`, since the top-level `outcome` is
+    /// already the [`UnitOutcome`].
     signal: &'static str,
-    /// A fault's own sentence; `null` on `proceed`/`break`. Split out of the tag so the
-    /// tag stays a plain string match.
+    /// A fault's own sentence; `null` on `proceed` or `break`.
     reason: Option<&'a str>,
-    /// The run's wall-clock span in milliseconds — always present, `0` until stamped,
-    /// which is what the field's own doc says it means. Milliseconds because the run
-    /// report reads in ms/s, and float seconds would invite a rounding question with no
-    /// answer.
+    /// The run's wall-clock span in milliseconds, `0` until stamped.
     duration_ms: u64,
-    /// The run's summed agent cost in USD. Always present: `0.0` is a real measurement
-    /// here, not an absence — every in-tree report renders an un-costed run as `$0.00`.
+    /// The summed agent cost in USD; `0.0` is a real measurement here.
     cost: f64,
     turns: Option<u32>,
     tokens: Option<u64>,
-    /// The minted run-dir name, or `null` until stamped — the run's identity, and the one
-    /// key that lets a plugin link its remote record back to a run dir. Wire spelling kept
-    /// for the published plugins; manifest v2 (ADR-0083 steps 16–19) renames it.
+    /// The minted run-dir name, or `null` until stamped, which links a remote record back to a
+    /// run dir. The wire spelling the published plugins read.
     #[serde(rename = "run_name")]
     run_id: Option<&'a str>,
 }
@@ -2175,9 +1831,7 @@ impl<'a> FactsEnvelope<'a> {
         Self {
             signal,
             reason,
-            // Saturating rather than a bare cast: `u64` milliseconds is ~584 million
-            // years, so this only ever bites on a nonsense duration, and clamping beats
-            // wrapping one into a small number.
+            // Clamped rather than wrapped into a small number.
             duration_ms: u64::try_from(facts.duration.as_millis()).unwrap_or(u64::MAX),
             cost: facts.cost,
             turns: facts.turns,
@@ -2187,24 +1841,18 @@ impl<'a> FactsEnvelope<'a> {
     }
 }
 
-/// The `hello` reply. `proto` is **required** — absent is a malformed reply, present and
-/// different is the distinct skew sentence, so the two are two faults rather than one.
-///
-/// No `deny_unknown_fields` anywhere on this wire (§6's tolerance rule): a newer plugin's
-/// extra field must not become a fault, and `proto` is the one version gate.
+/// The `hello` reply. `proto` is required, so absent and different are two distinct faults;
+/// unknown fields are tolerated on this whole wire.
 #[derive(Debug, Deserialize)]
 struct HelloReply {
     proto: u32,
     ok: bool,
-    /// The optional calls the plugin answers ([`Calls`]). Absent is none: a plugin
-    /// written against the first cut is asked exactly what it always was.
+    /// The optional calls the plugin answers; absent is none.
     #[serde(default)]
     calls: Vec<String>,
 }
 
-/// The `call` request (proto 2): a trigger hook's plugin action by its own name, and its
-/// arguments bound by parameter name, a handle as the item it names. It names no unit of
-/// its own.
+/// The `call` request: an action by its own name, and its arguments by parameter.
 #[derive(Debug, Serialize)]
 struct CallRequest<'a> {
     call: &'static str,
@@ -2215,31 +1863,27 @@ struct CallRequest<'a> {
 /// The `poll` reply: whether to run, and the unit to run on if there is one.
 #[derive(Debug, Deserialize)]
 struct PollReply {
-    /// Wire spelling kept for the published plugins; manifest v2 (ADR-0083 steps 16–19)
-    /// renames it.
+    /// The wire spelling the published plugins read.
     #[serde(rename = "fire")]
     run: bool,
     #[serde(default)]
     unit: Option<WireUnit>,
 }
 
-/// One work item exactly as the plugin wrote it, before [`PluginUnit::decode`] validates
-/// it.
+/// One work item as the plugin wrote it, before [`PluginUnit::decode`].
 #[derive(Debug, Deserialize)]
 struct WireUnit {
     id: String,
     /// Defaults to the `id` when absent.
     #[serde(default)]
     key: Option<String>,
-    /// The ADR-0067 session key. Defaults to the `key` when absent. Wire spelling kept for
-    /// the published plugins; manifest v2 (ADR-0083 steps 16–19) renames it.
+    /// The session key; defaults to the `key`. The wire spelling the published plugins read.
     #[serde(default, rename = "thread")]
     claim: Option<String>,
     /// The comment ids already in the brief, so the watch does not re-deliver them.
     #[serde(default)]
     seen: Vec<String>,
-    /// The author id afkd's own comments are posted as. `self` on the wire; renamed
-    /// because it is a Rust keyword.
+    /// The author id afkd's own comments post as; `self` on the wire, a Rust keyword.
     #[serde(default, rename = "self")]
     me: Option<String>,
     #[serde(default)]
@@ -2258,16 +1902,14 @@ struct WireFile {
     text: String,
 }
 
-/// The reply to `renew` and `attempt_failed`. Only `ok`: the version was settled at
-/// `hello`.
+/// The reply to `renew` and `attempt_failed`.
 #[derive(Debug, Deserialize)]
 struct AckReply {
     ok: bool,
 }
 
-/// The reply to `finish`. `held` (with `ok`) says the plugin took the outcome but its
-/// remote moment did not land: the claim is kept and a later beat asks `release` for it,
-/// the plugin's retry (ADR-0059). Absent is `false`; a refusal (`ok: false`) ignores it.
+/// The reply to `finish`. `held` says the outcome was taken but its remote moment did not
+/// land, so the claim is kept for a later `release`.
 #[derive(Debug, Deserialize)]
 struct FinishReply {
     ok: bool,
@@ -2282,8 +1924,8 @@ struct KeyRequest<'a> {
     key: &'a str,
 }
 
-/// The `renew` request. `renewal` counts from 1 across the whole run, so a plugin
-/// whose remote stamp only moves on a changed body has something to change.
+/// The `renew` request. `renewal` counts from 1, so a plugin whose remote stamp only moves on
+/// a changed body has something to change.
 #[derive(Debug, Serialize)]
 struct RenewRequest<'a> {
     call: &'static str,
@@ -2291,8 +1933,7 @@ struct RenewRequest<'a> {
     renewal: u64,
 }
 
-/// The `attempt_failed` request: attempt `n` of `max` faulted, with the fault's own
-/// sentence (`null` for an attempt that failed without one).
+/// The `attempt_failed` request: attempt `n` of `max` faulted, with its sentence.
 #[derive(Debug, Serialize)]
 struct AttemptFailedRequest<'a> {
     call: &'static str,
@@ -2302,8 +1943,7 @@ struct AttemptFailedRequest<'a> {
     reason: Option<&'a str>,
 }
 
-/// The `classify` request: afkd's own signal-only verdict, and the attempt's scratch
-/// directory for the plugin to read its own marker out of.
+/// The `classify` request: afkd's verdict and the attempt's scratch directory.
 #[derive(Debug, Serialize)]
 struct ClassifyRequest<'a> {
     call: &'static str,
@@ -2312,30 +1952,27 @@ struct ClassifyRequest<'a> {
     outcome: &'static str,
 }
 
-/// The `release` reply: `true` released, `false` keep the claim to retry, `null` (or
-/// absent) the key names nothing releasable.
+/// The `release` reply: `true` released, `false` retry later, `null` nothing releasable.
 #[derive(Debug, Deserialize)]
 struct ReleaseReply {
     #[serde(default)]
     released: Option<bool>,
 }
 
-/// The `comments` reply. `null` (or absent) is "could not look", which the watch tells
-/// apart from an empty thread.
+/// The `comments` reply; `null` is "could not look", apart from an empty thread.
 #[derive(Debug, Deserialize)]
 struct CommentsReply {
     #[serde(default)]
     comments: Option<Vec<WireComment>>,
 }
 
-/// One comment exactly as the plugin wrote it, before [`decode_comments`] reads its
-/// stamp.
+/// One comment as the plugin wrote it.
 #[derive(Debug, Deserialize)]
 struct WireComment {
     id: String,
     /// The identity key compared against the unit's `self`.
     author: String,
-    /// The display handle a delivered message is attributed to. Defaults to `author`.
+    /// The display handle a delivered message is attributed to; defaults to `author`.
     #[serde(default)]
     author_name: Option<String>,
     body: String,

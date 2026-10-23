@@ -1,19 +1,7 @@
-//! The log-capture adapter over the engine's [`LogSink`] seam (ADR-0027).
-//!
-//! Where today a service's prefixed output streams to the real `stdout`/`stderr`,
-//! the interactive front-end installs a [`ChannelLogSink`] instead: each prefixed
-//! line is transcribed onto an `mpsc` channel as a [`LogLine`], drained by the
-//! shell's tick loop into the per-service [`LogRing`](crate::logring::LogRing) the
-//! log view reads. Nothing reaches the terminal, so the `ratatui` alternate screen
-//! is never corrupted.
-//!
-//! Each sink is **bound to one service name** (like a
-//! [`ReportHandle`](afkd_engine::report::ReportHandle) binds a name): the engine
-//! `LogSink::write_line` carries only the stream + bytes, so the service identity is
-//! stamped here, at construction, by the wiring that builds one sink per service over
-//! one shared `SyncSender`. The channel is **bounded and best-effort**: a full or
-//! closed channel drops the line rather than ever blocking or panicking a service run
-//! (ADR-0027).
+//! The log-capture adapter over the engine's [`LogSink`] seam: on the interactive path each
+//! line goes onto a channel as a [`LogLine`] instead of the terminal, so nothing corrupts
+//! the alternate screen. The engine's `write_line` carries no service, so each sink is bound
+//! to one at construction.
 
 use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
@@ -22,47 +10,27 @@ use afkd_engine::log::{LogSink, LogStream};
 use afkd_engine::logclock::{LogClock, StampTime};
 use afkd_engine::logtext::sanitize_log_line;
 
-/// One captured log line, tagged with the service it came from and its stream. The
-/// shell folds it into that service's [`LogRing`](crate::logring::LogRing).
+/// One captured log line, tagged with the service it came from and its stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogLine {
     /// The service whose output this line is.
     pub service: String,
     /// Which standard stream the line came from.
     pub stream: LogStream,
-    /// The civil time the line was captured (ADR-0042): the **structured**
-    /// [`StampTime`] (not a formatted date string), so the pure view can render the
-    /// time-only `HH:MM:SS.mmm` stamp *and* derive day markers by comparing adjacent
-    /// entries' dates. Read once per physical line from this sink's [`LogClock`].
+    /// The capture time, structured so the view can render the time-only stamp and derive
+    /// day markers from adjacent entries' dates.
     pub stamp: StampTime,
-    /// The captured line text — the `[source]`/narration tag plus message, decoded
-    /// lossily, sanitized, and with the trailing newline trimmed so the view stores
-    /// one logical line per ring entry. It carries **no** date and **no** `[service]`
-    /// label on the TUI path (both are dropped by the interactive wiring, ADR-0042).
+    /// The line text: tag plus message, sanitized, trailing newline trimmed. It carries no
+    /// date and no `[service]` label on this path.
     pub line: String,
-    /// The run-tree node that emitted the line (ADR-0068), or `None` for a line outside
-    /// any node. Threaded through [`LogSink::write_line_tagged`], folded onto the ring's
-    /// [`LogEntry`](crate::logring::LogEntry), so the run-tree view can show a leaf's own
-    /// output beneath it. A plain [`write_line`](LogSink::write_line) leaves it `None`.
+    /// The run-tree node that emitted the line, or `None` for a line outside any node.
     pub node: Option<u64>,
 }
 
-/// The [`LogSink`] the app attaches per service: every prefixed line is transcribed
-/// to a [`LogLine`] (tagged with this sink's bound `service`) and sent on the shared
-/// **bounded** channel. The [`SyncSender`] is already `Sync` (rustc ≥ 1.96), so the
-/// sink needs no `Mutex` — one service's stdout and stderr drains share the bare sender
-/// across threads. A send that fails — the receiver (the shell) is gone
-/// (`TrySendError::Disconnected`) or the bounded channel is full
-/// (`TrySendError::Full`) — **drops** the line: the log view is a best-effort observer,
-/// never back-pressure on the run (ADR-0027). `try_send` never blocks, so a chatty
-/// service whose lines outrun the shell's drain loses a line rather than stalling its
-/// run.
-///
-/// On the interactive path this sink also **owns the per-physical-line split and the
-/// civil-time read** that `StampingSink` performs headless (ADR-0042): the interactive
-/// stack drops `StampingSink`, so this sink reads its [`LogClock`] once per physical
-/// line and carries the structured [`StampTime`] onto each [`LogLine`], while the
-/// stored text stays date-free.
+/// The [`LogSink`] the app attaches per service. A send that fails (receiver gone or
+/// channel full) drops the line: the log view is a best-effort observer and never
+/// back-pressure on the run. On this path it also owns the per-physical-line split and the
+/// clock read that `StampingSink` does headless.
 pub struct ChannelLogSink {
     service: String,
     tx: SyncSender<LogLine>,
@@ -70,9 +38,8 @@ pub struct ChannelLogSink {
 }
 
 impl ChannelLogSink {
-    /// Build a sink that tags every captured line with `service`, stamps it with the
-    /// civil time read from `clock`, and sends it on `tx`, the bounded log channel's
-    /// [`SyncSender`].
+    /// A sink that tags every line with `service`, stamps it from `clock`, and sends it on
+    /// `tx`.
     pub fn new(
         service: impl Into<String>,
         tx: SyncSender<LogLine>,
@@ -85,9 +52,8 @@ impl ChannelLogSink {
         }
     }
 
-    /// Transcribe one already-split physical line's bytes to a [`LogLine`] tagged with
-    /// `node` and send it best-effort. Reads the clock once (per physical line), decodes
-    /// lossily, trims the single trailing `\r?\n`, and [`sanitize_log_line`]s the text.
+    /// Transcribe one physical line: read the clock once, decode lossily, trim the
+    /// trailing `\r?\n`, sanitize, and send best-effort.
     fn send_one(&self, stream: LogStream, chunk: &[u8], node: Option<u64>) {
         let text = String::from_utf8_lossy(chunk);
         let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
@@ -98,33 +64,21 @@ impl ChannelLogSink {
             line: sanitize_log_line(trimmed),
             node,
         };
-        // Best-effort (ADR-0027): `try_send` returns immediately. A full bounded
-        // channel (`Full`) or a gone receiver (`Disconnected`) drops the line — never
-        // block, never panic, never fault the run.
         let _ = self.tx.try_send(log);
     }
 }
 
 impl LogSink for ChannelLogSink {
-    /// Decompose `line` on every interior `\n` and transcribe **each physical line**
-    /// separately (mirroring `StampingSink`), so no ring entry ever holds an embedded
-    /// newline. For each physical line the clock is read once and the text is
-    /// [`sanitize_log_line`]d (the shared transform in
-    /// [`afkd_engine::logtext`]) — the **universal, no-bypass printable-cell guarantee**:
-    /// every interactive line passes through this one inner sink, so the stored `line` is
-    /// guaranteed free of ANSI escapes, embedded control bytes and invisible bidi
-    /// overrides, and the corruption that desyncs `ratatui`'s cell model from the terminal
-    /// cannot reach the log view.
+    /// Transcribe each physical line separately, so no ring entry holds an embedded newline.
+    /// Every interactive line passes through here, so sanitizing is the no-bypass guarantee
+    /// that no escape or control byte desyncs `ratatui`'s cell model from the terminal.
     fn write_line(&self, stream: LogStream, line: &[u8]) {
         self.write_line_tagged(stream, line, None);
     }
 
-    /// The node-tagged transcription (ADR-0068): the run's child-output paths carry each
-    /// line's emitting node, so the run-tree view can scope a leaf's body under it. The
-    /// same per-physical-line split + sanitize as [`write_line`](Self::write_line).
+    /// The node-tagged transcription, so the run-tree view can scope a leaf's output.
     fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
-        // `split_inclusive` yields nothing for an empty slice; preserve the prior
-        // behaviour (one empty line) so the change is a pure superset.
+        // `split_inclusive` yields nothing for an empty slice; send one empty line.
         if line.is_empty() {
             self.send_one(stream, b"", node);
             return;

@@ -1,30 +1,12 @@
-//! `afkd self-uninstall` — find everything afkd left on this machine, and remove it item
-//! by item, so that nothing is left but the configuration the operator wrote.
-//!
-//! The work splits into a read-only **survey** ([`survey_self_uninstall`]) and a removal
-//! per chosen [`Item`] ([`remove_item`]), with the daemon stopped in between
-//! ([`stop_daemon`]). The items come in the order the verb asks about them:
-//!
-//! 1. run worktrees and `afkd/run/` branches, one item per repository — found from the
-//!    run history's `run.log`s and the configured services' `work_dir`s, so this is
-//!    surveyed before the history goes;
-//! 2. run history, logs and daemon state;
-//! 3. installed plugins (their settings files are configuration and stay);
-//! 4. a systemd **user** unit that runs afkd;
-//! 5. runtime files: the run lock, the control socket and this home's temp scratch;
-//! 6. the binary itself;
-//! 7. the operator's configuration.
-//!
-//! **Only what afkd made is removed.** In a repository that is decided by afkd's own
-//! namespaces alone: a worktree registered under `.afkd/worktrees/` on an `afkd/run/`
-//! branch, and a branch under `afkd/run/`. Nothing is forced — a dirty or locked
-//! worktree, or a branch `git branch -d` refuses, is reported and left.
-//!
-//! Every environment and config read happens once, in [`Layout::from_env`], through the
-//! resolvers the daemon itself uses ([`paths`], [`crate::install::config_of_record`],
-//! [`crate::ephemeral_runs_base`]), so the directories cleaned are the ones that daemon
-//! used. Below that the survey and the removals are pure over a [`Layout`], which is what
-//! the tests drive over temp dirs. The CLI owns the questions and the rendering.
+//! `afkd self-uninstall`: find everything afkd left on this machine and remove it item by
+//! item, leaving nothing but the operator's configuration. A read-only survey, then the
+//! daemon stopped, then one removal per chosen [`Item`], in the order the verb asks: run
+//! worktrees and branches per repository (found from the run history, so surveyed first),
+//! history and state, plugins, a user systemd unit, runtime files, the binary, the
+//! configuration. Only what afkd made goes: in a repository that is decided by afkd's own
+//! namespaces alone, and nothing is forced. Every environment and config read happens once,
+//! in [`Layout::from_env`], through the daemon's own resolvers; below it everything is pure
+//! over a [`Layout`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -39,9 +21,8 @@ use afkd_lang::{instance_base, instance_name, name_segment, Config, MAX_INSTANCE
 use crate::paths::{self, DefaultConfigPathError, Family};
 use afkd_engine::log::RUN_LOG_FILE;
 
-/// How long [`stop_daemon`] waits for the daemon's graceful drain to release the run
-/// lock before it refuses. A drain finishes the runs in flight, so a long agent run can
-/// outlive this — and the verb then removes nothing rather than forcing.
+/// How long [`stop_daemon`] waits for the drain to release the run lock before it refuses;
+/// a long agent run can outlive it, and then nothing is removed rather than forced.
 const STOP_WAIT: Duration = Duration::from_secs(60);
 
 /// How often the lock is re-probed while waiting for the drain.
@@ -51,10 +32,8 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// the persistent base, with a level to spare for an attempt directory.
 const RUN_LOG_DEPTH: usize = 4;
 
-/// The narration line `afkd-system`'s worktree adapter writes, after the stamp, when it
-/// cuts a run's worktree: `[RUN] git worktree add --force -B <branch> <dir> <from>`. The
-/// trace does not record the directory, so this line is the run history's only record
-/// of which repository a run worked in.
+/// The line the worktree adapter writes when it cuts a run's worktree: the run history's
+/// only record of which repository a run worked in.
 const WORKTREE_ADD: &str = "[RUN] git worktree add --force -B ";
 
 /// The branch namespace every run's branch is cut under (`afkd/run/<service>/<token>`).
@@ -63,8 +42,7 @@ const RUN_BRANCH_PREFIX: &str = "afkd/run/";
 /// The directory namespace every run's worktree is checked out under, inside a repo.
 const WORKTREE_NAMESPACE: [&str; 2] = [".afkd", "worktrees"];
 
-/// The state files of item 2 — the daemon's own history and bookkeeping. The lock and
-/// the socket are item 5's: they are runtime, not history.
+/// The state files of item 2; the lock and socket are runtime, item 5's.
 const STATE_FILES: [&str; 6] = [
     paths::DAEMON_LOG_FILENAME,
     paths::DAEMON_LOG_OLD_FILENAME,
@@ -74,8 +52,8 @@ const STATE_FILES: [&str; 6] = [
     paths::CODEX_SESSIONS_FILENAME,
 ];
 
-/// The system unit directories a unit that runs afkd may sit in. A unit there is the
-/// operator's — written by a package or by root — so it is listed as kept, never removed.
+/// The system unit directories: a unit there is the operator's or a package's, so it is
+/// listed as kept, never removed.
 const SYSTEM_UNIT_DIRS: [&str; 4] = [
     "/etc/systemd/system",
     "/etc/systemd/user",
@@ -83,18 +61,17 @@ const SYSTEM_UNIT_DIRS: [&str; 4] = [
     "/usr/lib/systemd/user",
 ];
 
-/// What the survey and the removals read, resolved once. Built from the environment by
-/// [`Layout::from_env`] and by hand in tests.
+/// What the survey and the removals read, resolved once: from the environment, or by hand
+/// in tests.
 #[derive(Debug, Clone)]
 pub(crate) struct Layout {
-    /// afkd's config directory (under `$AFKD_HOME`, the same directory as `state_dir`).
+    /// afkd's config directory.
     config_dir: PathBuf,
     /// afkd's state directory.
     state_dir: PathBuf,
     /// `<temp>/afkd/runs`, the parent of every ephemeral per-service scratch tree.
     temp_runs: PathBuf,
-    /// This home's ephemeral scratch trees, `<temp>/afkd/runs/<segment>`, one per name the
-    /// config of record could have run under, with that name.
+    /// This home's ephemeral scratch trees, one per name the config could have run under.
     temp_trees: Vec<(String, PathBuf)>,
     /// The config's `runs_dir`, when it sets one.
     runs_dir: Option<PathBuf>,
@@ -102,8 +79,8 @@ pub(crate) struct Layout {
     runs_dir_trees: Vec<PathBuf>,
     /// The configured services' absolute `work_dir`s.
     service_roots: Vec<PathBuf>,
-    /// The config of record, when it exists but could not be read: nothing it names was
-    /// looked at, and the items say so.
+    /// The config of record, when it exists but could not be read, so the items say what
+    /// went unseen.
     config_unread: Option<PathBuf>,
     /// Where a user systemd unit is written.
     user_unit_dir: Option<PathBuf>,
@@ -114,8 +91,8 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// Resolve every directory from the environment and the config of record — the only
-    /// environment read in this module. Fails `HomeUnset` like every other verb.
+    /// Resolve everything from the environment and the config of record: the only
+    /// environment read here.
     fn from_env() -> Result<Self, DefaultConfigPathError> {
         let unset = |family| DefaultConfigPathError::HomeUnset { family };
         let config_dir = paths::config_dir().ok_or(unset(Family::Config))?;
@@ -143,8 +120,8 @@ impl Layout {
         Ok(layout)
     }
 
-    /// Take what the config of record names: each service's temp tree and `runs_dir`
-    /// tree, and its `work_dir`.
+    /// Take what the config names: each service's temp and `runs_dir` trees and its
+    /// `work_dir`.
     fn read_config(&mut self, config: &Config) {
         let segments = service_segments(config);
         self.temp_trees = segments
@@ -156,8 +133,8 @@ impl Layout {
             self.runs_dir_trees = segments.keys().map(|segment| root.join(segment)).collect();
             self.runs_dir = Some(root);
         }
-        // A relative `work_dir` names a directory under whatever directory the daemon was
-        // started in, which nothing records; the `run.log` scan still finds its repo.
+        // A relative `work_dir` depends on a start directory nothing records; the `run.log`
+        // scan still finds its repo.
         let roots: BTreeSet<PathBuf> = config
             .services
             .iter()
@@ -167,9 +144,8 @@ impl Layout {
         self.service_roots = roots.into_iter().collect();
     }
 
-    /// Every base a run's `run.log` may sit under: the persistent corpus, the `runs_dir`
-    /// trees, and the temp trees (a `keep_runs on_fail` run killed with its daemon is never
-    /// relocated, so its record exists only there).
+    /// Every base a `run.log` may sit under, the temp trees included: a `keep_runs on_fail`
+    /// run killed with its daemon is never relocated.
     fn run_bases(&self) -> Vec<PathBuf> {
         let mut bases = vec![self.state_dir.join(paths::RUNS_LEAF)];
         bases.extend(self.runs_dir_trees.iter().cloned());
@@ -183,9 +159,8 @@ impl Layout {
     }
 }
 
-/// Every run-directory segment a service of `config` may have written under, mapped to
-/// the name it stands for: each service's own, and each copy of its instance family
-/// (`develop.0` … `develop.9`), since a pool mints its copies at run time.
+/// Every run-directory segment a service may have written under, each copy of an instance
+/// family included, since a pool mints its copies at run time.
 fn service_segments(config: &Config) -> BTreeMap<String, String> {
     let mut segments = BTreeMap::new();
     for service in &config.services {
@@ -201,6 +176,7 @@ fn service_segments(config: &Config) -> BTreeMap<String, String> {
     segments
 }
 
+/// Which kind an [`Item`] is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemKind {
     /// Run worktrees and `afkd/run/` branches in one repository.
@@ -243,8 +219,8 @@ pub struct Item {
 /// How an item is removed.
 #[derive(Debug, Clone)]
 enum Plan {
-    /// Remove each path (a directory recursively), then each of `then_rmdir` in order
-    /// when it is left empty, then reload the user manager when `systemd_reload`.
+    /// Remove each path, then each of `then_rmdir` once empty, then reload the user manager
+    /// when `systemd_reload`.
     Paths {
         paths: Vec<PathBuf>,
         then_rmdir: Vec<PathBuf>,
@@ -254,15 +230,14 @@ enum Plan {
     Repo(RepoPlan),
 }
 
-/// The git work in one repository, decided at survey time. Removal re-reads the repo
-/// first, since the daemon's drain may have torn runs down in between, and git itself
-/// re-checks the rest (no `--force`, and `branch -d`).
+/// The git work in one repository, decided at survey time. Removal re-reads the repo first,
+/// since the drain may have torn runs down, and git re-checks the rest.
 #[derive(Debug, Clone)]
 struct RepoPlan {
     /// Where `git -C` runs: the main checkout.
     repo: PathBuf,
-    /// afkd's worktrees, by path — directories that are gone included, whose stale entry
-    /// `git worktree remove` drops one by one.
+    /// afkd's worktrees by path, vanished directories included, whose stale entries
+    /// `git worktree remove` drops.
     worktrees: Vec<PathBuf>,
     /// afkd's branches to delete, after their worktrees.
     branches: Vec<String>,
@@ -296,7 +271,7 @@ impl Refusal {
 pub struct Survey {
     /// The items, in the order they are asked about.
     pub items: Vec<Item>,
-    /// What runs afkd but is not afkd's to remove — a system unit.
+    /// What runs afkd but is not afkd's to remove: a system unit.
     pub kept: Vec<String>,
     /// What sits in afkd's namespaces but was not made by afkd, `<what>: <reason>`.
     pub skipped: Vec<String>,
@@ -334,7 +309,7 @@ impl Removal {
     }
 }
 
-/// Why [`stop_daemon`] would not go on. Nothing has been removed when it refuses.
+/// Why [`stop_daemon`] would not go on; nothing has been removed.
 #[derive(Debug, thiserror::Error)]
 pub enum StopRefusal {
     /// The daemon was asked to drain and still held the run lock when the wait ran out.
@@ -349,7 +324,7 @@ pub enum StopRefusal {
         /// How long the drain was given.
         waited: Duration,
     },
-    /// The daemon could not be signalled — another user's, most often.
+    /// The daemon could not be signalled, most often another user's.
     #[error("afkd (pid {pid}) could not be asked to stop ({source}), so nothing was removed")]
     Signal {
         /// The daemon's pid.
@@ -369,8 +344,7 @@ pub enum StopRefusal {
     },
 }
 
-/// Survey everything afkd left on this machine, without changing anything. The
-/// environment and the config of record are read here, once.
+/// Survey everything afkd left on this machine, changing nothing.
 pub fn survey_self_uninstall() -> Result<Survey, DefaultConfigPathError> {
     Ok(survey_at(Layout::from_env()?))
 }
@@ -414,19 +388,14 @@ fn survey_at(layout: Layout) -> Survey {
     }
 }
 
-// --- item 1: run worktrees and branches -------------------------------------------------
-
-/// One repository the run history or the config names, by its git common dir, with every
-/// directory that named it.
+/// One repository the history or the config names, by its git common dir.
 #[derive(Debug)]
 struct Repository {
     dirs: Vec<PathBuf>,
 }
 
-/// Every repository afkd ran in, as far as the run history and the config of record
-/// say: the repo of each `git worktree add` a `run.log` recorded, and each configured
-/// `work_dir`. De-duplicated by git common dir, so a repo two services share, or one
-/// named through a linked worktree, is one item.
+/// Every repository afkd ran in: each recorded `git worktree add`'s repo and each configured
+/// `work_dir`, de-duplicated by git common dir.
 fn repositories(layout: &Layout) -> Vec<Repository> {
     let mut dirs = BTreeSet::new();
     for base in layout.run_bases() {
@@ -450,8 +419,7 @@ fn repositories(layout: &Layout) -> Vec<Repository> {
     by_common.into_values().collect()
 }
 
-/// Every `run.log` under `base`, at most [`RUN_LOG_DEPTH`] levels down. Symlinks are not
-/// followed.
+/// Every `run.log` under `base`, at most [`RUN_LOG_DEPTH`] down, not following symlinks.
 fn run_logs(base: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -491,12 +459,10 @@ fn worktree_repos_in(log: &Path) -> BTreeSet<PathBuf> {
         .collect()
 }
 
-/// The branch and directory of a `run.log` line recording a run worktree being cut —
-/// `<YYMMDD> <HH:MM:SS.mmm> [RUN] git worktree add --force -B <branch> <dir> <from>` —
-/// or `None` for any other line. Only the adapter's own `[RUN]` tag, right after the
-/// stamp, matches: an agent's transcript line carries its own `[<agent>]` tag there, so
-/// an echoed command cannot pass for one. Refs and revisions hold no spaces and a path
-/// may, so the branch is the first word, the revision the last, and the path between.
+/// The branch and directory of a `run.log` line recording a worktree cut, or `None`. Only the
+/// adapter's own `[RUN]` tag right after the stamp matches, so an agent echoing the command
+/// cannot pass for one. A path may hold spaces and refs cannot, so the branch is the first
+/// word, the revision the last.
 fn parse_worktree_add(line: &str) -> Option<(String, PathBuf)> {
     let mut words = line.splitn(3, ' ');
     let date = words.next()?;
@@ -515,8 +481,7 @@ fn parse_worktree_add(line: &str) -> Option<(String, PathBuf)> {
     (!branch.is_empty() && !from.is_empty() && dir.is_absolute()).then(|| (branch.to_string(), dir))
 }
 
-/// The directory a run worktree at `dir` was cut from: the part before its last
-/// `.afkd/worktrees`. `None` when `dir` is not in that namespace.
+/// The directory a run worktree at `dir` was cut from, before its last `.afkd/worktrees`.
 fn repo_of(dir: &Path) -> Option<PathBuf> {
     let parts: Vec<Component> = dir.components().collect();
     let at = parts.windows(2).rposition(|pair| {
@@ -525,16 +490,14 @@ fn repo_of(dir: &Path) -> Option<PathBuf> {
     Some(parts[..at].iter().collect())
 }
 
-/// The `.afkd` directory `path` sits under, when it is inside a `.afkd/worktrees`
-/// namespace with at least one level below it.
+/// The `.afkd` directory `path` sits under, inside a `.afkd/worktrees` namespace.
 fn namespace_of(path: &Path) -> Option<PathBuf> {
     let repo = repo_of(path)?;
     let depth = path.components().count();
     (depth > repo.components().count() + 2).then(|| repo.join(WORKTREE_NAMESPACE[0]))
 }
 
-/// The canonical git common dir of the repository `dir` is in, or `None` when it is not
-/// in one.
+/// The canonical git common dir of the repository `dir` is in.
 fn common_dir(dir: &Path) -> Option<PathBuf> {
     if !dir.is_dir() {
         return None;
@@ -582,8 +545,8 @@ fn worktree_list(repo: &Path) -> Result<Vec<WorktreeEntry>, String> {
     Ok(entries)
 }
 
-/// The item for one repository, and what sits in afkd's namespaces there that afkd did
-/// not make.
+/// The item for one repository, and what sits in afkd's namespaces there that afkd did not
+/// make.
 fn repo_item(repository: &Repository) -> (Option<Item>, Vec<String>) {
     let Some(first) = repository.dirs.first() else {
         return (None, Vec::new());
@@ -725,12 +688,9 @@ fn is_dirty(path: &Path) -> bool {
     git(path, ["status", "--porcelain"]).map_or(true, |out| !out.trim().is_empty())
 }
 
-/// Remove a repository's afkd worktrees and branches, then tidy the emptied namespaces.
-///
-/// The plan is judged against the repo as it is now, not as the survey saw it: a run in
-/// flight then was drained by the daemon's stop, and its teardown already removed its
-/// worktree and branch. What is gone is neither removed again nor reported as kept, and a
-/// refusal stands only while its worktree or its branch is still there.
+/// Remove a repository's afkd worktrees and branches, then tidy the emptied namespaces,
+/// judged against the repo as it is now: the stop's drain may already have torn a run down,
+/// and what is gone is neither removed again nor reported as kept.
 fn remove_repo(plan: &RepoPlan) -> Removal {
     let mut removal = Removal::default();
     let registered: BTreeSet<PathBuf> = match worktree_list(&plan.repo) {
@@ -819,8 +779,6 @@ fn prune_empty_dirs(dir: &Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
-// --- items 2 to 7 -------------------------------------------------------------------------
-
 /// A path-removal item over those of `paths` that exist, or `None` when none does.
 fn paths_item(
     kind: ItemKind,
@@ -890,10 +848,9 @@ fn history_item(layout: &Layout) -> Option<Item> {
     )
 }
 
-/// Item 3: every installed plugin's directory, and the install verbs' staging scratch.
-/// Read from the filesystem rather than through plugin discovery, so a plugin whose
-/// manifest no longer parses is found too. A settings file (`@scope/name.afkd`) is the
-/// operator's configuration, so it — and the scope directory holding it — stays.
+/// Item 3: every installed plugin's directory and the install verbs' staging scratch, read
+/// from the filesystem so a plugin whose manifest no longer parses is found too. A settings
+/// file is configuration, so it and its scope directory stay.
 fn plugins_item(layout: &Layout) -> Option<Item> {
     let root = layout.config_dir.join(paths::PLUGINS_SUBDIR_LEAF);
     let mut paths = Vec::new();
@@ -1091,8 +1048,6 @@ fn config_item(layout: &Layout, others: &[Item]) -> Option<Item> {
     Some(item)
 }
 
-// --- stopping the daemon ------------------------------------------------------------------
-
 /// Who holds a state directory's run lock.
 #[derive(Debug, PartialEq, Eq)]
 enum LockHolder {
@@ -1125,11 +1080,10 @@ fn lock_holder(state_dir: &Path) -> LockHolder {
     }
 }
 
-/// Stop the daemon supervising this home, if one is, and wait for its drain to release
-/// the run lock. It is asked the way a service manager asks — `SIGTERM`, the graceful
-/// drain — or, when a user unit found by the survey runs it, through `systemctl --user
-/// stop`, so `Restart=always` does not bring it back. It is never forced: a daemon still
-/// running after the wait is a refusal, and nothing may be removed.
+/// Stop the daemon supervising this home, if any, and wait for its drain to release the run
+/// lock: `SIGTERM`, or `systemctl --user stop` when a surveyed user unit runs it, so
+/// `Restart=always` does not bring it back. Never forced: still running after the wait is a
+/// refusal.
 pub fn stop_daemon(survey: &Survey) -> Result<(), StopRefusal> {
     let units = survey
         .layout
@@ -1198,8 +1152,6 @@ fn unit_main_pid(unit: &OsStr) -> Option<u32> {
         .filter(|pid| *pid != 0)
 }
 
-// --- removing -----------------------------------------------------------------------------
-
 /// Remove one surveyed item. Every fault becomes a `skipped` entry; nothing panics and
 /// nothing is forced.
 pub fn remove_item(item: &Item) -> Removal {
@@ -1246,8 +1198,6 @@ fn reload_user_manager() -> Option<String> {
         Err(Some(err)) => Some(format!("systemctl --user daemon-reload failed: {err}")),
     }
 }
-
-// --- helpers ------------------------------------------------------------------------------
 
 /// Run `git -C <dir> <args>` with no terminal to prompt on and English messages, and
 /// capture its stdout — or the first line it complained with.

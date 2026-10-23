@@ -1,20 +1,7 @@
-//! Bounded tail read-back of a completed run's persisted `run.log` — the log sibling of
-//! [`crate::tracefile`]'s trace read-back (ADR-0063/ADR-0068).
-//!
-//! Every supervised run tees its captured, stamped output to `run.log` beside `trace.jsonl`
-//! (`StampingSink`, `crate::engine::log`); the daemon keeps **no** log ring, so a completed
-//! run's output is otherwise unrecoverable in `afkd top`. The on-attach backfill
-//! ([`crate::backfill`]) tails this file into each service's scrollback ring so a cold attach
-//! shows the latest run's log, not an empty view.
-//!
-//! Unlike the trace file this is a **flat transcript**, not a structural parse: each physical
-//! line is `<19-byte civil stamp> ' ' <text>` (the exact shape `StampingSink::stamp_one`
-//! writes), one logical line each, the stream/node not recorded. So the reader is a
-//! **byte-bounded tail** — a multi-MB `run.log` never reads whole — that splits each line's
-//! fixed stamp prefix through the same [`tracefile::parse_at`] the trace reader uses. A
-//! killed run may leave a final partial line (no trailing `\n`); it is kept. An unparseable
-//! stamp prefix degrades to [`tracefile::ZERO_STAMP`] plus the whole line, never a panic
-//!.
+//! Bounded tail read-back of a run's `run.log`, for the on-attach backfill: the daemon keeps
+//! no log ring, so a finished run's output is otherwise lost to `afkd top`. Each line is a
+//! 19-byte civil stamp, a space and the text. The read is byte-bounded, so a multi-MB log
+//! never reads whole; an unparseable stamp keeps the whole line with a zero stamp.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -24,18 +11,13 @@ use afkd_engine::logclock::StampTime;
 
 use crate::tracefile;
 
-/// How many trailing bytes of a `run.log` the tail read window spans. A `run.log` is the
-/// verbose full transcript and can reach many MB, so the read is bounded to the file's last
-/// slice rather than reading it whole on every attach — generously sized to hold well over
-/// the ring's `LOG_RING_CAPACITY` lines even for chatty output, so the byte bound never
-/// starves the line bound in practice.
+/// How many trailing bytes of a `run.log` the tail reads: well over the ring's capacity in
+/// lines, even for chatty output.
 const TAIL_CAP_BYTES: u64 = 1 << 20; // 1 MiB
 
-/// Tail the last `max_lines` physical lines of `run.log` at `path`, each split into its
-/// `(civil stamp, text)`. A missing / empty / unreadable file yields an empty vector,
-/// never an error and never a panic. The read is byte-bounded to [`TAIL_CAP_BYTES`]: when the
-/// window does not reach the file start, its first (likely half-cut) line is dropped so no
-/// partial line is ever emitted; a killed run's final unterminated line is kept.
+/// The last `max_lines` lines of `run.log` at `path`, split into stamp and text; empty on any
+/// failure. When the window starts mid-file its first, cut line is dropped; a killed run's
+/// final unterminated line is kept.
 pub(crate) fn tail_run_log(path: &Path, max_lines: usize) -> Vec<(StampTime, String)> {
     let Ok(mut file) = File::open(path) else {
         return Vec::new();
@@ -55,9 +37,8 @@ pub(crate) fn tail_run_log(path: &Path, max_lines: usize) -> Vec<(StampTime, Str
         return Vec::new();
     }
     let text = String::from_utf8_lossy(&buf);
-    // `lines()` splits on `\n` and keeps a final unterminated line (a killed run) but drops
-    // the trailing empty after a terminating `\n`. When the window started mid-file its first
-    // line is a byte-cut fragment, so drop it — but never when we read from offset 0.
+    // `lines()` keeps a final unterminated line. A window that started mid-file begins with a
+    // cut fragment, so drop it.
     let mut lines = text.lines();
     if start > 0 {
         lines.next();
@@ -69,14 +50,10 @@ pub(crate) fn tail_run_log(path: &Path, max_lines: usize) -> Vec<(StampTime, Str
     tail.iter().map(|line| split_stamp(line)).collect()
 }
 
-/// Split one `run.log` physical line into its `(civil stamp, text)`. The stamp is the fixed
-/// 19-byte prefix `StampingSink::stamp_one` prepends, followed by a single space; it is
-/// parsed through [`tracefile::parse_at`] (the same code the trace reader runs). A line whose
-/// prefix does not parse to a real stamp — a pre-stamp line, or a corrupt head — degrades to
-/// [`tracefile::ZERO_STAMP`] and keeps the whole line as its text.
+/// Split one `run.log` line into stamp and text. A prefix that does not parse keeps the
+/// whole line under [`tracefile::ZERO_STAMP`].
 fn split_stamp(line: &str) -> (StampTime, String) {
-    // A byte-19 space marks the fixed stamp/space/text boundary; `get(..19)` is `Some` only
-    // when 19 is a char boundary, so the slice can never split a multi-byte scalar.
+    // `get(..19)` is `Some` only on a char boundary, so it never splits a scalar.
     if line.as_bytes().get(19) == Some(&b' ') {
         if let Some(prefix) = line.get(..19) {
             let stamp = tracefile::parse_at(prefix);

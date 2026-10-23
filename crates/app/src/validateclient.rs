@@ -1,31 +1,8 @@
-//! The `afkd @host validate` read (ADR-0079 §2g): the dry run a reload is not — "would the
-//! config sitting on that host's disk right now still load?", asked of the daemon that would
-//! have to apply it, and answered without applying anything.
-//!
-//! The [`statusclient`](crate::statusclient) / [`doctorclient`](crate::doctorclient) twin, with
-//! `doctor`'s grammar for `doctor`'s reason: `validate` goes remote **only** on an explicit
-//! `@host[:port]` target. It is the other command that names a local file, so letting a
-//! configured `top { endpoint }` redirect a bare invocation would make `afkd validate ./my.conf`
-//! silently report on another machine's config. There is therefore no local arm here at all —
-//! `main` keeps the local pass where it always was — and [`query_validate`] takes the host by
-//! value. The stored `top { password }` is still read, for a gated endpoint.
-//!
-//! Two things shape the module, and each is a pure function below so the whole table is
-//! testable without a daemon:
-//!
-//! - **The answer arrives behind a burst.** A TCP attach replays the snapshot and the whole
-//!   served run-tree/log backfill before it ever reads the command, so [`drive`] must read past
-//!   every frame that is not the answer rather than settle on the first thing it sees.
-//! - **A document this build cannot decode is not a verdict.** Unlike its siblings — which
-//!   degrade a garbled document to an empty listing or report, each of which renders as an
-//!   honest "nothing here" — an empty *card* would render as `✓ : valid`, a green verdict about
-//!   a config nobody read. So [`card::from_document`](crate::card::from_document) returns an
-//!   `Option` and a `None` becomes [`Unanswered`](ValidateAnswer::Unanswered): stderr, exit 1,
-//!   never a verdict line.
-//!
-//! No clock rides with the answer. A findings card is a statement about a file's contents, not
-//! about a moment, so — like a readiness report and unlike a status document — it carries no
-//! absolute stamp for a client to render an age from (see [`Meta::Validate`]).
+//! `afkd @host validate`: would the config on that host's disk still load, asked of the
+//! daemon that would apply it, without applying anything. Remote only on an explicit target:
+//! letting a configured `top { endpoint }` redirect it would make `afkd validate ./my.conf`
+//! report on another machine's config. A document this build cannot decode is no verdict,
+//! since an empty card would render `✓ : valid` about a config nobody read.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -34,47 +11,26 @@ use crate::card::{from_document, ValidateCard};
 use crate::client;
 use crate::proto::{Command, Frame, Meta};
 
-/// How long the daemon has to answer the query, from the moment it is written. The 5s its
-/// read-only siblings pay, and deliberately **not** `doctor`'s 30s: this query makes the daemon
-/// re-read one small file and compose a card — a bounded read with no spawn and no network — so
-/// a daemon that has not answered in five seconds is not a daemon that is still working.
-/// Nothing within it means the daemon is not answering, which is also what an **older** daemon
-/// produces (it decodes the query to `Command::Unknown` and ignores it, §3 skew).
+/// How long the daemon has to answer: re-reading one file is bounded work, so five seconds
+/// without an answer is not a daemon still working.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
-/// What one `afkd @host validate` invocation resolved to: a findings card to print, or a
-/// diagnostic about the daemon it could not get one from. The CLI prints either and exits — the
-/// card through the same `render::validate_card` a local run prints, so the two transports
-/// cannot word one config's faults differently.
+/// What one `afkd @host validate` resolved to: a card, printed through the same renderer as a
+/// local run, or a diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidateAnswer {
-    /// The card to print: findings to stderr, verdict to stdout, with the exit code following
-    /// its own `n_errors` — 0 clean, 1 not, exactly as a local `validate`'s does.
+    /// The card; the exit code follows its `n_errors`, as locally.
     Card(ValidateCard),
-    /// No card: the daemon was unreachable, refused the query, never answered it, or served a
-    /// document this build cannot decode. The text goes to stderr and the command exits **1**
-    /// with no verdict line at all — so a script can never read "could not ask" as "invalid".
+    /// No card: the daemon did not answer, or served one this build cannot decode. Exit 1 with
+    /// no verdict line, so a script never reads "could not ask" as "invalid".
     Unanswered(String),
 }
 
-/// Ask the daemon at `host` whether **its own** config still loads (ADR-0079 §2g).
-///
-/// The endpoint is resolved through `resolve_target` like every other daemon-facing verb, so a
-/// portless target gains `:8788` and a stored `top { password }` is sent — but the target itself
-/// is required rather than optional, so a configured `top { endpoint }` can never redirect this
-/// command (see the module docs).
-///
-/// coverage: Category-A effectful exclusion — this body needs a live daemon socket (and, on a
-/// gated endpoint, a real terminal for the password prompt). The liftable logic is the [`drive`]
-/// loop over a plain channel, unit-tested below, and `card::from_document`, tested beside its
-/// composer; `resolve_target` and `attach` are `top.rs`'s, already covered; and
-/// `crates/cli/tests/e2e_remote_validate.rs` drives the whole thing against a real daemon over a
-/// real TCP bind.
+/// Ask the daemon at `host` whether its own config still loads. The target is required, so a
+/// configured endpoint can never redirect it. Needs a live daemon, so
+/// `e2e_remote_validate.rs` covers this body.
 pub fn query_validate(host: String) -> ValidateAnswer {
-    // The configured `endpoint` cannot win here — `resolve_target` prefers the explicit
-    // target, and this command always has one — so `None` is unreachable in practice. Kept
-    // truthful rather than `expect`-ed, since a parser that let an empty target through would
-    // panic here.
+    // `None` is unreachable with an explicit target; kept truthful rather than `expect`-ed.
     let Some(mut target) = client::remote(Some(host)) else {
         return ValidateAnswer::Unanswered("no daemon to ask: name one with @host[:port]".into());
     };
@@ -86,14 +42,8 @@ pub fn query_validate(host: String) -> ValidateAnswer {
     answer(drive(&frames, ANSWER_WAIT, &endpoint), &endpoint)
 }
 
-/// Fold what [`drive`] resolved to into the answer the CLI prints — the decision the module docs
-/// call the second thing shaping this client, held apart from the socket work so it is asserted
-/// rather than inspected.
-///
-/// A document this build cannot decode is an **unanswered** query, never an empty card. That is
-/// the whole divergence from `runs`/`doctor`, whose empty degradations render as an honest
-/// "nothing here": an empty card renders `✓ : valid`, a green verdict about a config nobody
-/// read, which is exactly what the exit-code contract exists to prevent.
+/// Fold [`drive`]'s result into the answer: an undecodable document is unanswered, never an
+/// empty card.
 fn answer(document: Result<String, String>, endpoint: &str) -> ValidateAnswer {
     match document {
         Ok(json) => match from_document(&json) {
@@ -106,18 +56,11 @@ fn answer(document: Result<String, String>, endpoint: &str) -> ValidateAnswer {
     }
 }
 
-/// Read frames until the daemon's answer arrives: `Ok(document)` for a [`Meta::Validate`],
-/// `Err(text)` for a refusal it sent or a deadline that expired.
-///
-/// **Everything else is ignored** — the attach snapshot, the served backfill burst, live events
-/// and log lines all flow on this same connection, and none of them is an answer. Held apart
-/// from [`query_validate`]'s socket work so it is drivable from a plain channel, which is how
-/// the timeout path is tested without a daemon.
+/// Read frames until the answer, `Ok(document)` or `Err(text)`; everything else is ignored.
 fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> Result<String, String> {
     client::await_frame(frames, wait, |frame| match frame {
         Frame::Meta(Meta::Validate { json }) => Some(Ok(json)),
-        // The daemon considered the query and refused it — a host with no config to check, or
-        // a card too large to frame. Its own text is what the operator reads.
+        // A refusal, in the daemon's own text.
         Frame::Meta(Meta::Error { message }) => Some(Err(message)),
         _ => None,
     })

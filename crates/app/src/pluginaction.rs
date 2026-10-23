@@ -1,42 +1,19 @@
-//! Plugin actions against the manifest that declares them (lang-v2 §16.3): the
-//! typing half of the `call` request, beside its two wire halves — the trigger child in
-//! [`crate::plugintrigger`] and the child for one call in [`crate::plugincall`].
-//!
-//! The checker binds a call of an action the manifest declares at load, and leaves an
-//! undeclared one open; this stays the authority on what crosses the wire, the moment the
-//! call runs:
-//!
-//! - **Binding.** Positional arguments fill the positional parameters in declaration
-//!   order, a named one fills its parameter by name, and an absent parameter takes its
-//!   manifest default, or is left out when it is optional with none. An argument with no
-//!   parameter, a parameter passed twice and a missing required one are each a fault.
-//! - **JSON.** `args` is an object keyed by parameter name: a string or enum word a JSON
-//!   string, an `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `list`
-//!   an array and a `map` an object. A value of the wrong type — an enum word outside its
-//!   `values`, an int outside its range — is a fault rather than something the plugin
-//!   would have to refuse.
-//! - **Handles.** A handle argument is the item it names, as the plugin identified it in
-//!   `poll`: `{"id":"42","key":"kanban:42"}`, its `id` and afkd's claim `key`. The call
-//!   names no other unit, so it acts on the handle passed, never on an implied claim.
-//!
-//! Every fault names the action as `<install>.<name>`, the way the failure text
-//! of the `<leaf>.Error` it would have been names it.
-//!
-//! A withable (lang-v2 §15.2) is typed the same way, against the manifest's
-//! `[[withable]]` tables: its scope is an [`ENTER`] request before the block and an
-//! [`EXIT`] request after it, each carrying the withable's name and its arguments, bound
-//! once and sent twice, and each answered as a `call` is.
+//! Plugin actions bound against the manifest that declares them: the typing half of the
+//! `call` request, the authority on what crosses the wire when the call runs. Positional
+//! arguments fill positional parameters in order and named ones by name; an absent one takes
+//! its default; a surplus, a duplicate or a missing required one is a fault. `args` is a JSON
+//! object keyed by parameter, and a value of the wrong type is a fault here rather than
+//! something the plugin must refuse. A handle argument is `{"id":…,"key":…}`, so the call acts
+//! on the handle passed, never an implied claim. A withable binds the same way, once, and is
+//! sent as an [`ENTER`] before its block and an [`EXIT`] after.
 
 use serde::{Deserialize, Serialize};
 
 use afkd_lang::schema::{CallSchema, ParamSchema, ParamType};
 use afkd_lang::{Entries, Float, PluginSchema, Value, ValueType};
 
-/// The `args` object of a `call` request for action `action` of plugin `plugin`, installed
-/// as `install`: `args` bound against the action `schema` declares.
-///
-/// `Err` is a fault of the config: an action the manifest does not declare (or a plugin
-/// with no schema at all), or arguments that do not [`bind`].
+/// The `args` object of a `call` request for `action` of `plugin`, installed as `install`.
+/// `Err` is a config fault: an undeclared action, or arguments that do not [`bind`].
 pub(crate) fn call_args(
     install: &str,
     plugin: &str,
@@ -57,10 +34,8 @@ pub(crate) const ENTER: &str = "enter";
 /// The request that asks a plugin to tear a withable's scope down.
 pub(crate) const EXIT: &str = "exit";
 
-/// An [`ENTER`] or [`EXIT`] request: the withable by its manifest name and its bound
-/// arguments, the same on both. `proto` and `settings` are carried only where no `hello`
-/// was: by the `enter` that starts a child for the scope, `settings` being the provider's
-/// own settings file (lang-v2 §16.4).
+/// An [`ENTER`] or [`EXIT`] request: the withable and its bound arguments. `proto` and
+/// `settings` ride only on an `enter` that starts a child for the scope.
 #[derive(Debug, Serialize)]
 pub(crate) struct ScopeRequest<'a> {
     pub(crate) call: &'static str,
@@ -72,9 +47,8 @@ pub(crate) struct ScopeRequest<'a> {
     pub(crate) settings: Option<&'a serde_json::Value>,
 }
 
-/// The `args` object of the scope requests for withable `withable` of plugin `plugin`,
-/// installed as `install`: `args` bound against the withable `schema` declares, as
-/// [`call_args`] binds an action's.
+/// The `args` object of the scope requests for `withable`, bound as [`call_args`] binds an
+/// action's.
 pub(crate) fn scope_args(
     install: &str,
     plugin: &str,
@@ -90,8 +64,7 @@ pub(crate) fn scope_args(
     bind(install, withable, declared, args)
 }
 
-/// The `call` reply, on either wire: whether the plugin did the action, and why not. A
-/// scope request is answered the same way.
+/// The `call` reply, also a scope request's: whether the plugin did it, and why not.
 #[derive(Debug, Deserialize)]
 pub(crate) struct CallReply {
     ok: bool,
@@ -100,14 +73,12 @@ pub(crate) struct CallReply {
 }
 
 impl CallReply {
-    /// The call's `(ok, error)`: a refusal's error is the plugin's own text, or a plain
-    /// refusal when it gave none.
+    /// The call's `(ok, error)`; a refusal with no text of its own reads as a plain refusal.
     pub(crate) fn verdict(self) -> (bool, String) {
         self.verdict_or("the plugin refused the action")
     }
 
-    /// A scope request's answer: `Err` a refusal's error, the plugin's own text, or
-    /// `refused` when it gave none.
+    /// A scope request's answer: `Err` the plugin's refusal text, or `refused`.
     pub(crate) fn agreed(self, refused: &str) -> Result<(), String> {
         match self.verdict_or(refused) {
             (true, _) => Ok(()),
@@ -129,8 +100,7 @@ impl CallReply {
     }
 }
 
-/// `args`, as a call wrote them, bound to `schema`'s parameters: the `args` object of
-/// action `install.action`'s `call` request.
+/// `args` bound to `schema`'s parameters: the `args` object of `install.action`'s call.
 pub(crate) fn bind(
     install: &str,
     action: &str,
@@ -189,8 +159,7 @@ fn arg_json(param: &ParamSchema, value: &Value) -> Result<serde_json::Value, Str
     })
 }
 
-/// A handle as the wire names its item: `{"id":…,"key":…}`, both strings, or `None` when
-/// `value` is not a handle. Its other fields stay on afkd's side.
+/// A handle as the wire names it, `{"id":…,"key":…}`, or `None` when `value` is not one.
 fn handle_json(value: &Value) -> Option<serde_json::Value> {
     let Value::Map(fields) = value else {
         return None;
@@ -234,8 +203,7 @@ pub(crate) fn to_json(value: &Value, ty: &ValueType) -> Option<serde_json::Value
     })
 }
 
-/// `json` read back as a value of type `ty`, [`to_json`]'s inverse; `None` when it is not
-/// one.
+/// `json` read back as a value of type `ty`, [`to_json`]'s inverse.
 pub(crate) fn from_json(json: &serde_json::Value, ty: &ValueType) -> Option<Value> {
     use serde_json::Value as Json;
     Some(match (ty, json) {

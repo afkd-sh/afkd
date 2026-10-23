@@ -24,20 +24,15 @@ const TAGLINE: &str = "Turn tasks from a configurable source into AI-driven chan
 /// Where to send users for more than the built-in help can say.
 const DOCS_URL: &str = "https://afkd.sh";
 
-/// Label-column width for the `COMMANDS`/`OPTIONS` two-column rows. Two clear of the longest
-/// label the sections ship (`queue [NAME] [CAPACITY]`, 23), so every description starts at one
-/// column — a label at or past this width pushes its own out, two clear of it (`row`).
+/// Label-column width for the `COMMANDS`/`OPTIONS` rows: two clear of the longest label
+/// (`queue [NAME] [CAPACITY]`, 23), so every description starts at one column.
 const ITEM_WIDTH: usize = 25;
 
 /// Label-column width for the (wider) `EXAMPLES` invocations.
 const EXAMPLE_WIDTH: usize = 24;
 
-/// Decide a stream's [`ColorChoice`] from whether that stream is a terminal.
-///
-/// `termcolor`'s [`ColorChoice::Auto`] consults `TERM`/`NO_COLOR` only — it leaves tty
-/// detection to the caller, so `Auto` alone would write escapes into a redirect from any
-/// shell with `TERM` set. Off a terminal we therefore ask for `Never`; on one we keep
-/// `Auto`, so `NO_COLOR` and `TERM=dumb` still suppress colour exactly as before.
+/// Decide a stream's [`ColorChoice`] from whether that stream is a terminal: `termcolor`'s
+/// `Auto` consults only `TERM`/`NO_COLOR`, so alone it would write escapes into a redirect.
 fn color_choice(is_tty: bool) -> ColorChoice {
     if is_tty {
         ColorChoice::Auto
@@ -52,7 +47,6 @@ fn stdout_stream() -> StandardStream {
 }
 
 /// Open stderr as a color-aware sink, coloured only when stderr itself is a terminal.
-/// Decided from stderr's own handle: one stream may be a terminal while the other is piped.
 fn stderr_stream() -> StandardStream {
     StandardStream::stderr(color_choice(io::stderr().is_terminal()))
 }
@@ -64,17 +58,13 @@ fn stderr_buffered() -> BufferedStandardStream {
     BufferedStandardStream::stderr(color_choice(io::stderr().is_terminal()))
 }
 
-/// Print the polished help screen to stdout — the `-h`/`--help` path; the caller
-/// exits with success.
+/// Print the help screen to stdout.
 pub(crate) fn help(version: &str) {
     let mut out = stdout_stream();
     let _ = write_usage(&mut out, version);
 }
 
-/// Render the title, tagline, and the aligned `USAGE`/`COMMANDS`/`OPTIONS`/
-/// `EXAMPLES` sections to any color-aware sink. All styling lives here; the public
-/// entry point opens the stream `Never` off a terminal and `Auto` on one (see
-/// [`color_choice`]), so a redirect is plain and `NO_COLOR` still honoured on a TTY.
+/// Render the title, tagline and the `USAGE`/`COMMANDS`/`OPTIONS`/`EXAMPLES` sections.
 fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     bold(out, "afkd")?;
     writeln!(out, " {version}")?;
@@ -133,9 +123,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "plugins",
             "List the plugins installed under ~/.config/afkd/plugins and what each provides.",
         ),
-        // The three plugin verbs (ADR-0082 §10). `SOURCE` and `NAME` are bare where they are
-        // required and bracketed where they are not — the same bracket rule the control verbs
-        // above follow.
+        // `SOURCE` and `NAME` are bare where required and bracketed where optional.
         (
             "install SOURCE",
             "Fetch a plugin by name, path, git URL or tarball URL, and place it.",
@@ -160,10 +148,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "fmt [PATH...]",
             "Format .afkd files in place (a directory recursively; - for stdin).",
         ),
-        // The five one-shot control verbs (ADR-0079 §2a). `SERVICE` is bare, not `<SERVICE>`:
-        // brackets mean *optional* in this file and the positional is required. The longest label
-        // in the column is `queue [NAME] [CAPACITY]` below, whose two optional positionals do take
-        // brackets.
+        // `SERVICE` is bare: brackets mean optional in this file, and it is required.
         (
             "start SERVICE",
             "Re-arm a stopped service, and every live copy of it, on a running daemon.",
@@ -180,14 +165,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "run SERVICE",
             "Run an armed service now, once per live copy (the only way to run a manual trigger).",
         ),
-        // The sixth verb (ADR-0079 §2a amendment), and the only one with no `SERVICE`: the
-        // reload it sends is global, so the label is bare.
         (
             "reload",
             "Re-read a daemon's config and apply it (local, or the @host target).",
         ),
-        // The seventh verb (ADR-0079 §2e), and the only one with two positionals: both are
-        // optional, so both are bracketed — no lane lists them all, a lane alone reads one.
         (
             "queue [NAME] [CAPACITY]",
             "Read or set a queue lane's capacity on a running daemon.",
@@ -207,19 +188,17 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "--log-format",
             "console (default) or json: afkd's own log records, or validate/doctor diagnostics.",
         ),
-        // `stop`'s one modifier (ADR-0083 §1.4): an OPTIONS row rather than a
-        // `stop --abandon SERVICE` command row, whose label would overrun ITEM_WIDTH.
+        // An OPTIONS row rather than a `stop --abandon SERVICE` command row, whose label
+        // would overrun ITEM_WIDTH.
         (
             "--abandon",
             "With stop: abandon a service wedged in a stop, leaking its thread.",
         ),
-        // `fmt`'s one modifier: an OPTIONS row for the same reason, since `fmt [--check] [PATH...]`
-        // is 23 wide.
+        // An OPTIONS row for the same reason: `fmt [--check] [PATH...]` is 23 wide.
         (
             "--check",
             "With fmt: change nothing; list what would change and exit 1.",
         ),
-        // `self-uninstall`'s three modifiers, as OPTIONS rows for the same reason.
         (
             "--yes, --config",
             "With self-uninstall: remove items 1-6 without asking; --config takes your config too.",
@@ -288,16 +267,13 @@ fn header(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
     writeln!(out)
 }
 
-/// One two-column row: a left-aligned `label` padded to `width`, then `desc`.
-///
-/// The gutter is at least two spaces, so a label that meets or exceeds `width`
-/// still separates from its description instead of gluing straight onto it.
+/// One two-column row: `label` padded to `width`, then `desc`, with a gutter of at least two
+/// spaces so an over-wide label still separates from its description.
 fn row(out: &mut dyn WriteColor, label: &str, desc: &str, width: usize) -> io::Result<()> {
     let gap = width.saturating_sub(label.len()).max(2);
     writeln!(out, "  {label}{blank:gap$}{desc}", blank = "")
 }
 
-/// Write `text` in bold (best effort), then reset.
 fn bold(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
     let mut spec = ColorSpec::new();
     spec.set_bold(true);
@@ -306,36 +282,27 @@ fn bold(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
     out.reset()
 }
 
-/// Write each line to stdout: the whole of a report `afkd-app` composed, so a listing piped to a
-/// file is plain.
+/// Write each line of a report `afkd-app` composed to stdout.
 fn print_lines(lines: impl IntoIterator<Item = impl Display>) {
     for line in lines {
         println!("{line}");
     }
 }
 
-/// Render a fault to stderr as `<who>: <message>`, the message worded by its own `Display`
-/// (which names the offending path). `who` is a bare `afkd` for a refusal of the invocation
-/// itself, and `afkd <verb>` — `afkd runs`, `afkd install` — where the verb has to be named: a
-/// statement about the *invocation*, kept apart from the report or rows it would have printed,
-/// or a fault shared by several verbs that must say which of them is speaking. The caller
-/// exits 1.
+/// Render a fault to stderr as `<who>: <message>`: a bare `afkd` for a refusal of the
+/// invocation itself, `afkd <verb>` where the verb has to be named.
 pub(crate) fn fault(who: &str, message: impl Display) {
     eprintln!("{who}: {message}");
 }
 
-/// Refuse unrecognized input, naming the offending words; written to stderr. A refusal
-/// with a spelling to point at adds the `→` line under it (ADR-0074's shape: the body
-/// states the fault, the arrow states what to type).
+/// Refuse unrecognized input to stderr, with the `→` line under it when there is one.
 pub(crate) fn refusal(words: &[String], hint: Option<&str>) {
     for line in refusal_lines(words, hint) {
         eprintln!("{line}");
     }
 }
 
-/// The exact refusal lines: the body, then the `→` hint when there is one. Split from
-/// [`refusal`] so a unit test pins the text without capturing process stderr (the
-/// [`service_plan_line`] idiom).
+/// The exact refusal lines: the body, then the `→` hint when there is one.
 pub(crate) fn refusal_lines(words: &[String], hint: Option<&str>) -> Vec<String> {
     let mut lines = vec![format!(
         "afkd: refusing unrecognized input: {}",
@@ -352,16 +319,12 @@ pub(crate) fn no_service() {
     eprintln!("No runnable service is configured.");
 }
 
-/// Print the `afkd unpack-skills` confirmation to stdout: how many bundled skills were
-/// unpacked and where (ADR-0062 amendment). The wording is split into
-/// [`unpack_skills_success_line`] so a unit test pins it without capturing stdout.
+/// Print the `afkd unpack-skills` confirmation to stdout.
 pub(crate) fn unpack_skills_success(report: &UnpackReport) {
     println!("{}", unpack_skills_success_line(report));
 }
 
-/// The plural suffix for a count: `""` for one, `"s"` otherwise. Private per module, the way
-/// `runs.rs` and `card.rs` each keep their own — a three-line pluralizer is not worth a shared
-/// public spelling.
+/// The plural suffix for a count: `""` for one, `"s"` otherwise.
 fn plural(n: usize) -> &'static str {
     if n == 1 {
         ""
@@ -380,16 +343,12 @@ pub(crate) fn unpack_skills_success_line(report: &UnpackReport) -> String {
     )
 }
 
-/// Print the `afkd plugins` listing to stdout (ADR-0082): the header line, then the table
-/// rows. The whole report is composed in `afkd-app` (discovery, column widths in terminal
-/// cells); the CLI only writes the lines, so a `plugins` piped to a file is plain.
+/// Print the `afkd plugins` listing, composed in `afkd-app`, to stdout.
 pub(crate) fn plugins_report(report: &PluginsReport) {
     print_lines(&report.lines);
 }
 
-/// The `afkd install` usage line (ADR-0082 §10), written to stderr when no source was
-/// given — `install` needs to be told *what* to install, and there is no default. The
-/// [`trace_usage`] twin; the caller exits 2 (usage).
+/// The `afkd install` usage line, for a missing source; the caller exits 2.
 pub(crate) const INSTALL_USAGE: &str =
     "afkd: install needs a source: afkd install NAME|PATH|GIT_URL|TARBALL_URL";
 
@@ -397,28 +356,20 @@ pub(crate) const INSTALL_USAGE: &str =
 pub(crate) const UNINSTALL_USAGE: &str =
     "afkd: uninstall needs a plugin: afkd uninstall NAME (as `afkd plugins` names it)";
 
-/// Print the `afkd install` confirmation to stdout (ADR-0082 §10): what was placed, its
-/// version, and the source that was recorded so `update` can re-resolve it.
-///
-/// The source is echoed because it is **not** always what the operator typed — a local path
-/// is canonicalised — and it is the line `afkd plugins` will show from now on. Nothing goes
-/// to stderr: this verb has no advisory left to raise, now that it places nothing outside
-/// the plugins root.
+/// Print the `afkd install` confirmation to stdout: what was placed, its version, and the
+/// recorded source, echoed because a local path is canonicalised.
 pub(crate) fn install_report(report: &InstallReport) {
     print_lines(install_report_lines(report));
 }
 
-/// The exact `afkd install` confirmation lines, split from [`install_report`] so a unit
-/// test pins the wording without capturing stdout.
+/// The exact `afkd install` confirmation lines.
 pub(crate) fn install_report_lines(report: &InstallReport) -> Vec<String> {
     let mut lines = vec![format!(
         "Installed {} {} ({}) from {}",
         report.name, report.version, report.shape, report.source
     )];
-    // A companion is the one shape the daemon runs, and installing it is the opt-in: every
-    // installed companion runs from the daemon's next start or reload, its settings read
-    // from `plugins/<name>.afkd` (lang-v2 §16.1, §16.4), so that is the file this line points
-    // at. It names a path, so it takes the `→` glyph.
+    // Installing a companion is the opt-in to running it, its settings read from
+    // `plugins/<name>.afkd`, so that is the file this line points at.
     if report.shape == COMPANION_SHAPE {
         lines.push(format!(
             "  → the daemon runs it from its next start or reload, configured by plugins/{}.afkd",
@@ -428,8 +379,8 @@ pub(crate) fn install_report_lines(report: &InstallReport) -> Vec<String> {
     lines
 }
 
-/// The shape word [`install_report_lines`] keys its second line on — `PluginShape`'s own
-/// `Display`, which [`InstallReport::shape`] carries as a string across the crate boundary.
+/// The shape word [`install_report_lines`] keys its second line on: `PluginShape`'s
+/// `Display`, carried across the crate boundary as a string.
 const COMPANION_SHAPE: &str = "companion";
 
 /// Print the `afkd uninstall` confirmation to stdout, and any advisory to stderr.
@@ -438,13 +389,9 @@ pub(crate) fn uninstall_report(report: &UninstallReport) {
     plugin_verb_warnings(&report.warnings);
 }
 
-/// Print an `afkd update` sweep (ADR-0082 §10): one line per plugin, then the summary.
-///
-/// The two streams are split by **outcome**, not by verb: a plugin that advanced or was
-/// already current is the answer the operator asked for and goes to stdout, while a refusal
-/// or a fault is a diagnostic and goes to stderr — so `afkd update > log` keeps the reasons
-/// visible. The summary always prints, on stdout, because it is the sweep's verdict and a
-/// partial run has to be readable as one.
+/// Print an `afkd update` sweep: one line per plugin, then the summary. A refusal or fault
+/// goes to stderr, so `afkd update > log` keeps the reasons visible; the summary always
+/// prints on stdout, as the sweep's verdict.
 pub(crate) fn update_report(report: &UpdateReport) {
     plugin_verb_warnings(&report.warnings);
     for entry in &report.plugins {
@@ -459,10 +406,8 @@ pub(crate) fn update_report(report: &UpdateReport) {
     println!("{}", update_summary_line(report));
 }
 
-/// One plugin's line in an `afkd update` sweep.
-///
-/// A refusal names **every** service that holds one of the plugin's kinds, joined onto the
-/// one line, because an operator who stops only the first is still refused by the second.
+/// One plugin's line in an `afkd update` sweep. A refusal names every service holding one
+/// of the plugin's kinds: an operator who stops only the first is still refused by the next.
 pub(crate) fn update_line(entry: &PluginUpdate) -> String {
     let name = &entry.name;
     match &entry.outcome {
@@ -477,9 +422,7 @@ pub(crate) fn update_line(entry: &PluginUpdate) -> String {
     }
 }
 
-/// The sweep's trailing verdict: how many plugins ended in each outcome, naming only the
-/// outcomes that happened. With nothing installed at all it says so rather than printing a
-/// row of zeroes.
+/// The sweep's trailing verdict, naming only the outcomes that happened.
 pub(crate) fn update_summary_line(report: &UpdateReport) -> String {
     if report.plugins.is_empty() {
         return "afkd: no plugins installed".to_string();
@@ -498,10 +441,8 @@ pub(crate) fn update_summary_line(report: &UpdateReport) -> String {
     parts.join(", ")
 }
 
-/// Render a plugin verb's advisories to stderr — today, that the config-of-record could not
-/// be read, so whether a service still names one of the plugin's kinds could not be checked.
-/// Never a failure on its own — the verb did what it was asked — so these ride beside a
-/// success and the caller still exits 0.
+/// Render a plugin verb's advisories to stderr. Never a failure on its own: the caller still
+/// exits 0.
 pub(crate) fn plugin_verb_warnings(warnings: &[String]) {
     for warning in warnings {
         fault("afkd", warning);
@@ -514,8 +455,7 @@ pub(crate) fn self_uninstall_list(survey: &Survey) {
     print_lines(self_uninstall_list_lines(survey));
 }
 
-/// The exact `afkd self-uninstall` survey lines, split from [`self_uninstall_list`] so a
-/// unit test pins them without capturing stdout.
+/// The exact `afkd self-uninstall` survey lines.
 pub(crate) fn self_uninstall_list_lines(survey: &Survey) -> Vec<String> {
     let mut lines = Vec::new();
     if survey.items.is_empty() {
@@ -549,15 +489,13 @@ pub(crate) fn self_uninstall_list_lines(survey: &Survey) -> Vec<String> {
     lines
 }
 
-/// The question asked for one item on a terminal, written to stderr: the brackets
-/// capitalise the answer an empty reply gives.
+/// The question asked for one item on a terminal; the capital letter is the default.
 pub(crate) fn self_uninstall_prompt(label: &str, default_yes: bool) -> String {
     let choices = if default_yes { "[Y/n]" } else { "[y/N]" };
     format!("Remove {label}? {choices} ")
 }
 
-/// The `--dry-run` verdict, on stdout after the list: which rows `--yes` (with `--config`
-/// when given) would take, which it would keep, and that nothing changed.
+/// The `--dry-run` verdict, on stdout after the list.
 pub(crate) fn self_uninstall_dry_run(chosen: &[bool]) {
     println!("{}", self_uninstall_dry_run_line(chosen));
 }
@@ -601,28 +539,22 @@ pub(crate) fn self_uninstall_removal(removal: &Removal) {
     }
 }
 
-/// The off-a-terminal refusal: `self-uninstall` asks before it removes anything, so with
-/// no terminal and no `--yes` it removes nothing. The caller exits 2 (usage).
+/// The off-a-terminal refusal without `--yes`; the caller exits 2.
 pub(crate) const SELF_UNINSTALL_USAGE: &str =
     "afkd: self-uninstall asks before it removes anything, and there is no terminal to ask on: \
      re-run with --yes (add --config to remove your configuration too)";
 
-/// The `afkd trace` usage line (ADR-0068), written to stderr when no positional was given —
-/// `trace` needs to be told *which* run. Plain `afkd: <message>`, matching the
-/// unrecognized-input refusal idiom; the caller exits 2 (usage).
+/// The `afkd trace` usage line, for a missing run; the caller exits 2.
 pub(crate) fn trace_usage() {
     eprintln!("afkd: trace needs a run: a trace.jsonl path, a run dir, or <service>/<run>");
 }
 
-/// The usage line for a control verb given no service (ADR-0079 §2a), written to stderr —
-/// `afkd stop` needs to be told *which* service. The [`trace_usage`] twin: plain
-/// `afkd: <message>`, the unrecognized-input refusal idiom; the caller exits 2 (usage).
+/// The usage line for a control verb given no service; the caller exits 2.
 pub(crate) fn control_usage(verb: afkd_app::ControlVerb) {
     eprintln!("{}", control_usage_line(verb));
 }
 
-/// The exact usage line for a control verb, split from [`control_usage`] so a unit test
-/// pins the wording without capturing process stderr (the [`refusal_lines`] idiom).
+/// The exact usage line for a control verb.
 pub(crate) fn control_usage_line(verb: afkd_app::ControlVerb) -> String {
     let invocation = verb.invocation();
     format!(
@@ -630,22 +562,14 @@ pub(crate) fn control_usage_line(verb: afkd_app::ControlVerb) -> String {
     )
 }
 
-/// The usage line for `afkd queue NAME CAPACITY` given a capacity that is not a whole number in
-/// `0..=MAX_QUEUE_CAPACITY` (ADR-0079 §2h), written to stderr before anything dials. The
-/// [`control_usage`] twin: plain `afkd: <message>`; the caller exits 2 (usage).
-///
-/// Refusing here is not a duplicated validation. The daemon *clamps* an out-of-range capacity
-/// into the accepted band and answers with what the lane ended up holding, so
-/// `afkd queue heavy 99` would otherwise quietly do 32 — a number the operator did not ask
-/// for, and one a script would go on to trust.
+/// The usage line for an `afkd queue` capacity outside `0..=MAX_QUEUE_CAPACITY`. The daemon
+/// would clamp it, so `afkd queue heavy 99` would quietly do 32, a number a script would go
+/// on to trust.
 pub(crate) fn queue_usage() {
     eprintln!("{}", queue_usage_line());
 }
 
-/// The exact `afkd queue` capacity refusal, split from [`queue_usage`] so a unit test pins the
-/// wording without capturing process stderr (the [`control_usage_line`] idiom). The bound is
-/// **interpolated** from `MAX_QUEUE_CAPACITY`, never restated, so it cannot drift from the
-/// band the config layer and the daemon enforce.
+/// The exact `afkd queue` capacity refusal, its bound read from `MAX_QUEUE_CAPACITY`.
 pub(crate) fn queue_usage_line() -> String {
     let max = afkd_app::afkd_lang::MAX_QUEUE_CAPACITY;
     format!(
@@ -654,8 +578,7 @@ pub(crate) fn queue_usage_line() -> String {
     )
 }
 
-/// Print one path `afkd fmt` changed — or, under `--check`, would change — to stdout, alone
-/// on its line so a script can read the list.
+/// Print one path `afkd fmt` changed, or would change, alone on its line.
 pub(crate) fn fmt_changed(path: &str) {
     println!("{path}");
 }
@@ -667,12 +590,9 @@ pub(crate) fn fmt_fault(path: &str, fault: &FmtFault) {
     }
 }
 
-/// The exact text [`fmt_fault`] writes, split out so a unit test pins the wording without
-/// capturing process stderr (the [`control_usage_line`] idiom). A syntax error is its §18.1
-/// diagnostics, each already ending in a newline, and nothing else; past
-/// [`MAX_ERRORS_PER_FILE`](afkd_app::MAX_ERRORS_PER_FILE), the rest collapse into one line,
-/// as on the `validate` card. Any other fault is one `afkd fmt: <path>: <reason>` line,
-/// ADR-0074's verb-named idiom.
+/// The exact text [`fmt_fault`] writes: a syntax error's diagnostics, the rest past
+/// [`MAX_ERRORS_PER_FILE`](afkd_app::MAX_ERRORS_PER_FILE) collapsed into one line, or one
+/// `afkd fmt: <path>: <reason>` line for any other fault.
 pub(crate) fn fmt_fault_lines(path: &str, fault: &FmtFault) -> Vec<String> {
     match fault {
         FmtFault::Syntax(diagnostics) => {
@@ -691,32 +611,24 @@ pub(crate) fn fmt_fault_lines(path: &str, fault: &FmtFault) -> Vec<String> {
     }
 }
 
-/// Print the `afkd status` report (ADR-0059): the header line to stdout, then one line
-/// per service. The whole report is composed in `afkd-app` (liveness + relative ages);
-/// the CLI only writes the lines, so a `status` piped to a file is plain.
+/// Print the `afkd status` report, composed in `afkd-app`, to stdout.
 pub(crate) fn status_report(report: &StatusReport) {
     print_lines(&report.lines);
 }
 
-/// Print the `afkd runs` listing (ADR-0079 §2d): the column header, then one line per run —
-/// preceded, for a listing that came off the wire, by one line naming the daemon that answered.
-/// The whole table is composed in `afkd-app` (the widths, the relative ages, the outcomes); the
-/// CLI only writes the lines, so a `runs` piped to a file is plain.
+/// Print the `afkd runs` listing, composed in `afkd-app`, to stdout.
 pub(crate) fn runs_report(report: &RunsReport) {
     print_lines(&report.lines);
 }
 
-/// One descriptive line per configured service (name, trigger kind, working
-/// location), written to stdout on the headless run path before supervision starts.
+/// One line per configured service, printed before headless supervision starts.
 pub(crate) fn service_plan(services: &[ServiceDescription]) {
     for svc in services {
         println!("{}", service_plan_line(svc));
     }
 }
 
-/// The descriptive line for a single service (name, trigger kind, working
-/// location). Split from [`service_plan`] so its exact text is assertable without
-/// capturing process stdout.
+/// The descriptive line for a single service: name, trigger kind, working location.
 pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
     format!(
         "{} - {} trigger, in {}",
@@ -726,44 +638,22 @@ pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
     )
 }
 
-/// Render the full `validate` report of the config at `path`, on the "notices to stderr,
-/// verdict to stdout" split — the **local** transport's entry point, a two-line wrapper that
-/// composes the card in `afkd-app` and hands it to [`validate_card`], which is where the whole
-/// surface actually lives. Its three call sites (`validate`, `doctor`'s up-front gate, the run
-/// path's) are therefore unchanged by the remote arm, and so are their bytes.
+/// Render the local `validate` report of the config at `path` through [`validate_card`].
 pub(crate) fn validate_report(path: &str, report: &ValidationReport, json: bool) {
     validate_card(&afkd_app::validate_card(path, report), json);
 }
 
-/// Render one composed findings card — the **one** renderer both transports end at (ADR-0079
-/// §2g): a local `validate` composes the card in-process, `afkd @host validate` decodes the one
-/// the daemon composed off its own disk, and neither can word a config's faults differently
-/// because there is nowhere for a second wording to live.
-///
-/// **One card, both verdicts** (ADR-0074): the findings — errors (`✗`) and warnings (`⚠`)
-/// interleaved in source order with a shared `→ fix` column — always go to stderr (glyph
-/// coloured), each row from an included file trailing `(included by <root>)`. Only the verdict
-/// differs: with any error it is `✗ <subject>: invalid — N error(s)[ across K files][, M
-/// warning(s)]` to stdout — `subject` is the file(s) the errors live in, never the clean root —
-/// and with none it is `✓ path: valid` plus the checked-files listing.
-///
-/// The glyphs and column alignment live **here** (the presentation layer); the *wording* is
-/// composed in `afkd-app` from the config core's own accessors, never re-phrased.
-///
-/// A config language v2 fault's row is its §18.1 block, written as it is. With `json`
-/// (`--log-format json`) each row is instead its §18.1 JSON object, one per line, on the same
-/// stderr; the verdict and the checked-files listing are unchanged.
+/// Render one composed findings card, the one renderer both transports end at, so a config's
+/// faults cannot be worded twice. The findings go to stderr, the verdict to stdout; under
+/// `json` each row is its JSON object instead.
 pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
-    // The mixed error+warning findings to **stderr** (the glyph coloured through a
-    // color-aware sink), the verdict to **stdout** (the established "notices to stderr,
-    // verdict to stdout" split). Without errors the warnings (if any) are the SAME card,
-    // minus the `✗` rows — so a reader learns one shape rather than two (ADR-0074).
+    // Without errors the warnings are the same card minus the `✗` rows.
     let mut err = stderr_buffered();
     let _ = write_findings(&mut err, &card.rows, json);
     let _ = err.flush();
     if card.n_errors > 0 {
-        // The verdict names the file(s) the errors actually live in, never the root when
-        // the root is clean (an include-only break must not brand the main config).
+        // The verdict names the files the errors live in, never a clean root: an
+        // include-only break must not brand the main config.
         let verdict = afkd_app::invalid_verdict(
             &card.subject,
             card.n_errors,
@@ -775,13 +665,10 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
         return;
     }
 
-    // No errors ⇒ the `✓ valid` path.
     let verdict = afkd_app::valid_verdict(&card.config_path);
     let mut out = stdout_stream();
     let _ = write_severity_line(&mut out, &verdict);
-    // The closure the verdict actually covered, under it, relative to the root config's
-    // own directory: these lines carry no severity glyph, so they are written plainly
-    // rather than through `write_severity_line`.
+    // The closure the verdict covered, relative to the root config's directory.
     let root_dir = Path::new(&card.config_path).parent();
     let files: Vec<PathBuf> = card.files.iter().map(PathBuf::from).collect();
     for line in afkd_app::checked_files_lines(&files, card.stopped_early, root_dir) {
@@ -789,10 +676,8 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
     }
 }
 
-/// The shared `location` / `body` column widths across the mixed set, in **terminal
-/// columns** — the unit [`pad_to`] then pads to. A service name quoted into a body (or a
-/// CJK path in a location) may be wide, and a `char` count would under-measure it and
-/// ragged the shared `→` column.
+/// The shared `location` / `body` column widths, in terminal columns: a quoted service name
+/// or a CJK path may be wide, and a `char` count would ragged the `→` column.
 fn card_widths(lines: &[CardLine<'_>]) -> (usize, usize) {
     let columned = || {
         lines.iter().filter_map(|line| match line {
@@ -805,14 +690,7 @@ fn card_widths(lines: &[CardLine<'_>]) -> (usize, usize) {
     (w1, w2)
 }
 
-/// The unified aligned findings card as plain strings — errors (`✗`) and warnings
-/// (`⚠`) interleaved in source order, with the `location` and `→ fix` columns aligned
-/// across the **whole mixed set**. A row whose
-/// fault has no one-line fix omits the `→` column. Colour-free, so a unit test pins the
-/// bytes; the colour writer ([`write_findings_card`]) reuses the same rows.
-///
-/// Test-only: production always renders through [`write_findings_card`] (which colours
-/// the glyph and, on a piped/non-TTY sink, emits this exact plain block).
+/// The findings card as plain strings, the rows [`write_findings_card`] colours.
 #[cfg(test)]
 pub(crate) fn findings_rows(
     errors: &[Finding],
@@ -831,10 +709,8 @@ pub(crate) fn findings_rows(
         .collect()
 }
 
-/// The row text **after** the glyph: ` {loc:<w1}  {body}[  → {fix}]{trail}`. Split out
-/// so the colour writer can emit the glyph coloured and this tail plain. The
-/// `(included by …)` trail is appended last, after the `→ fix` column, so it never
-/// widens the aligned `loc`/`body` columns.
+/// The row text after the glyph. The `(included by …)` trail comes last, so it never widens
+/// the aligned columns.
 fn row_tail(row: &CardRow, w1: usize, w2: usize) -> String {
     let loc = pad_to(&row.loc, w1);
     if row.fix.is_empty() {
@@ -845,9 +721,8 @@ fn row_tail(row: &CardRow, w1: usize, w2: usize) -> String {
     }
 }
 
-/// The one severity palette shared across `validate` and `doctor`: `✗`→red (error),
-/// `⚠`→yellow (warning), `✓`→green (success); any other char has no severity colour.
-/// The single source of truth for glyph colours, so every surface stays consistent.
+/// The one severity palette shared across `validate` and `doctor`: `✗` red, `⚠` yellow,
+/// `✓` green; any other char has no severity colour.
 fn glyph_color(glyph: char) -> Option<Color> {
     match glyph {
         '✗' => Some(Color::Red),
@@ -857,12 +732,8 @@ fn glyph_color(glyph: char) -> Option<Color> {
     }
 }
 
-/// Write one line to a color-aware sink, colouring **only** the leading severity glyph
-/// (the first char [`glyph_color`] recognizes) in place and leaving the prefix, the
-/// tail, and the newline plain. A line carrying no severity glyph is written wholly
-/// plain. Production sinks are opened `Never` off a terminal and `Auto` on one (see
-/// [`color_choice`]), so a piped capture is exactly `line + "\n"` — the byte-for-byte
-/// plain lock every helper guards — and `NO_COLOR` still suppresses on a TTY.
+/// Write one line, colouring only its leading severity glyph; a piped capture is exactly
+/// `line + "\n"`.
 fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
     if let Some((idx, glyph, color)) = line
         .char_indices()
@@ -881,20 +752,9 @@ fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
     writeln!(out)
 }
 
-/// Write the unified findings card to a color-aware sink, colouring **only** the glyph
-/// (`✗` red, `⚠` yellow, via [`glyph_color`]) and leaving the aligned tail plain.
-/// Degrades exactly as the existing banner (the sink is opened `Never` off a terminal,
-/// `Auto` on one — see [`color_choice`]), so a piped capture is the plain aligned block
-/// [`findings_rows`] returns.
-///
-/// The **one** card the `validate` surface renders (ADR-0074 §4): the `✓` path calls it
-/// with a rows list carrying no `✗` rather than through a second per-variant renderer, so a
-/// warnings-only config gets the same aligned, source-sorted block minus the `✗` rows.
-///
-/// A v2 row writes its §18.1 block in its place, uncoloured and unindented, exactly as the
-/// config language renders it. A file's errors past the first
-/// [`MAX_ERRORS_PER_FILE`](afkd_app::MAX_ERRORS_PER_FILE) collapse into one plain
-/// `... and N more in <file>` line after its last row ([`afkd_app::card_lines`]).
+/// Write the findings card, colouring only the glyph. A file's errors past
+/// [`MAX_ERRORS_PER_FILE`](afkd_app::MAX_ERRORS_PER_FILE) collapse into one
+/// `... and N more in <file>` line.
 fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result<()> {
     let lines = afkd_app::card_lines(rows);
     let (w1, w2) = card_widths(&lines);
@@ -913,8 +773,7 @@ fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result
     Ok(())
 }
 
-/// The card's rows in the chosen form: the aligned card ([`write_findings_card`]), or, for
-/// `--log-format json`, each row's §18.1 JSON object on a line of its own.
+/// The card's rows as the aligned card, or as one JSON object per line.
 fn write_findings(out: &mut dyn WriteColor, rows: &[CardRow], json: bool) -> io::Result<()> {
     if !json {
         return write_findings_card(out, rows);
@@ -925,14 +784,9 @@ fn write_findings(out: &mut dyn WriteColor, rows: &[CardRow], json: bool) -> io:
     Ok(())
 }
 
-/// The **wiring-seam** warnings — an unrecognized worker `model`
-/// ([`ConfigWarning::UnknownModel`]) and an unbundled `skills` name
-/// ([`ConfigWarning::UnbundledSkill`]) — as plain per-line `{w}` strings: the
-/// run/doctor stderr emit, matching the app's own plain `eprintln!` warning idiom (no
-/// glyph, no aligned card). Filtered to those two so the config-layer warnings the
-/// run path already emits through its `load()` call are not double-printed; neither is
-/// produced by `load()`, so without this filter entry the bare `afkd` run would stay
-/// silent about a skill it is about to drop.
+/// The wiring-seam warnings (an unrecognized `model`, an unbundled `skills` name) as plain
+/// lines. Only those two: `load()` emits the config-layer ones, and does not produce these,
+/// so without this the bare run would stay silent about a skill it is about to drop.
 pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
     warnings
         .iter()
@@ -946,16 +800,8 @@ pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
         .collect()
 }
 
-/// **Every** validation warning as a plain per-line `{w}` string — the all-warnings
-/// sibling of [`worker_warning_lines`], and `doctor`'s single warning emit. `doctor`
-/// is the one surface that presents config-layer warnings itself (the app's `doctor()`
-/// stays silent), so it prints the whole union — config-layer *and* worker warnings —
-/// as one block ahead of the host section, in the config core's own [`Display`] wording
-/// (no glyph, no aligned card), matching the run path's plain-`eprintln!` idiom.
-///
-/// A config language v2 warning prints as its whole §18.1 block, as `validate` shows it; with
-/// `json` (`--log-format json`) every warning is its §18.1 JSON object instead, the form
-/// `validate` writes it in.
+/// Every validation warning as plain lines, for `doctor`, the one surface that prints the
+/// config-layer warnings itself; under `json`, one JSON object each.
 pub(crate) fn warning_lines(warnings: &[ConfigWarning], json: bool) -> Vec<String> {
     if json {
         return afkd_app::card_rows(&[], warnings, "")
@@ -972,42 +818,15 @@ pub(crate) fn warning_lines(warnings: &[ConfigWarning], json: bool) -> Vec<Strin
         .collect()
 }
 
-/// The `doctor` readiness report (ADR-0014 §8), for **both** the ready and the
-/// not-ready verdicts. The caller derives the exit code from the report's own
-/// `is_ready()` (0 / 3) and hands the same report here; this renderer derives every
-/// row's glyph/columns and the readiness line from the findings, so there is
-/// **one** presentation path rather than two near-identical entry points.
-///
-/// The shape mirrors the sibling `validate` reformat (`2a0160a`, "option D"): a
-/// fixed-position glyph column (`✓`/`✗`), a per-check label (and, for a sandbox
-/// check, its policy name in its own aligned column), an aligned detail strip, and
-/// a trailing readiness line. `doctor` is a *host-readiness* check, so it renders
-/// **no** config verdict / checked-file listing — that block belongs to `validate`;
-/// any validation warning the CLI has is printed as its own block ahead of this
-/// section. An empty probe set (no construct declared a host need) drops straight to
-/// a `✓ ready — 0 of 0 checks passed` readiness line — truthful about the *empty* set
-/// rather than claiming checks passed.
-///
-/// Slice C distinction (ADR-0014 §12) is preserved in the readiness line rather
-/// than a per-row marker: both failing outcomes flip the row glyph to `✗` and gate
-/// exit 3, but a [`ProbeOutcome::Indeterminate`] probe (the probe itself could not
-/// run) still adds a "could not be determined" caveat to the summary — so the
-/// operator knows part of the gap is "investigate the probe", not "provision a
-/// tool".
+/// Print the `doctor` readiness report, for both verdicts: the check rows, then the
+/// readiness line. An indeterminate probe adds a caveat there, so the operator knows part of
+/// the gap is "investigate the probe", not "provision a tool".
 pub(crate) fn report(report: &ReadinessReport) {
     let _ = write_report(&mut stdout_stream(), report);
 }
 
-/// Render a readiness report to any color-aware sink (ADR-0014 §8) — the implementation
-/// behind [`report`], split out so the prose and glyphs are testable against an
-/// in-memory buffer. Composes the aligned check rows ([`readiness_rows`]), a blank
-/// separator when any row was written, then the readiness line ([`readiness_line`]).
-/// Each row and the summary line routes through [`write_severity_line`], so a passing
-/// `✓` is green and a failing `✗` red on a TTY and plain when piped. The empty-probe-set
-/// case writes no rows and no separator, dropping straight to the readiness line.
-///
-/// No config verdict or checked-file listing is written here — `doctor` reports host
-/// readiness only; the `✓ valid` block is `validate`'s (see [`validate_report`]).
+/// Render a readiness report to any color-aware sink: the rows, a blank line when there
+/// were any, then the readiness line.
 fn write_report(out: &mut dyn WriteColor, report: &ReadinessReport) -> io::Result<()> {
     let rows = readiness_rows(&report.findings);
     for row in &rows {
@@ -1019,19 +838,8 @@ fn write_report(out: &mut dyn WriteColor, report: &ReadinessReport) -> io::Resul
     write_severity_line(out, &readiness_line(&report.findings))
 }
 
-/// The aligned readiness check rows — one `{glyph} {label}  [{target}  → ]{detail}`
-/// line per finding, returning strings so a unit test pins them exactly (mirrors
-/// [`findings_rows`]). Empty input renders no lines.
-///
-/// The glyph is `✓` when the check passed the gate (`is_ready()`) and `✗` otherwise
-/// — the fixed-position left column a reader scans for faults. The `label` column is
-/// padded to the widest label; a sandbox finding then names its policy in a second
-/// column (padded to the widest target across the sandbox rows) and leads its detail
-/// with `→`. An executable finding carries no target, so its detail follows the
-/// label column directly — no spurious empty target column that would misalign it.
-/// The aligned "detail strip" is therefore the `→`/detail alignment **across the
-/// sandbox rows**; widths are measured in **terminal columns** ([`pad_to`]), so
-/// neither the multi-byte glyphs nor a wide (CJK) target skews the columns.
+/// The aligned readiness rows, one `{glyph} {label}  [{target}  → ]{detail}` per finding.
+/// An executable finding has no target, so its detail follows the label column directly.
 pub(crate) fn readiness_rows(findings: &[ProbeFinding]) -> Vec<String> {
     let label_w = findings.iter().map(|f| f.label.width()).max().unwrap_or(0);
     let target_w = findings
@@ -1057,29 +865,18 @@ pub(crate) fn readiness_rows(findings: &[ProbeFinding]) -> Vec<String> {
         .collect()
 }
 
-/// `text` right-padded with spaces to `width` **terminal columns** — the
-/// column-correct `{:<w$}`, which pads by `char` count and so under-pads any string
-/// holding a double-width character. A skill name is an arbitrary relative path and
-/// may well be CJK (`team/校閲`), as may a service name quoted into a finding's body,
-/// so a doctor row or a findings row would otherwise ragged its `→` column the moment
-/// one appears. The single padding helper for **both** cards ([`readiness_rows`] and
-/// [`row_tail`]), so the two measure alike by construction. Never truncates: over-wide
-/// text simply pushes its row's tail right, exactly as `{:<w$}` does.
+/// `text` right-padded to `width` terminal columns: `{:<w$}` pads by `char` count and
+/// under-pads a CJK skill or service name. The one padding helper for both cards, so they
+/// measure alike. Never truncates.
 fn pad_to(text: &str, width: usize) -> String {
     let mut padded = text.to_string();
     padded.extend(std::iter::repeat_n(' ', width.saturating_sub(text.width())));
     padded
 }
 
-/// The readiness summary line (ADR-0014 §8/§12), the second of the two trailing
-/// lines. A ready report (no failing check) says `✓ ready — N of M checks passed`
-/// (covering the empty set as `✓ ready — 0 of 0 checks passed`). A not-ready report
-/// says `✗ not ready — K of M checks passed (J failed: <names>)`, where `<names>`
-/// lists each failing check's identity ([`finding_id`]) in finding order so the
-/// operator knows which one(s) to act on. When ≥1 probe was *indeterminate*, the
-/// parenthetical appends `; N could not be determined` — preserving the Slice C
-/// caveat that part of the gap is "investigate the probe", not "provision a tool",
-/// even though both count toward the same exit 3.
+/// The readiness summary line: `✓ ready — N of M checks passed`, or `✗ not ready — K of M
+/// checks passed (J failed: <names>)`, plus `; N could not be determined` when a probe was
+/// indeterminate.
 pub(crate) fn readiness_line(findings: &[ProbeFinding]) -> String {
     let total = findings.len();
     let passed = findings.iter().filter(|f| f.outcome.is_ready()).count();
@@ -1103,9 +900,7 @@ pub(crate) fn readiness_line(findings: &[ProbeFinding]) -> String {
     format!("✗ not ready — {passed} of {total} checks passed ({detail})")
 }
 
-/// One failing check's identity for the readiness-line name list, sharing the row's
-/// `label`/`target` pair: `sandbox/<policy>` for a sandbox finding, the bare tool
-/// name for an executable.
+/// One failing check's identity: `sandbox/<policy>`, or the bare tool name.
 fn finding_id(finding: &ProbeFinding) -> String {
     match &finding.target {
         Some(target) => format!("{}/{}", finding.label, target),
@@ -1113,35 +908,16 @@ fn finding_id(finding: &ProbeFinding) -> String {
     }
 }
 
-/// Render an error escaping to the top boundary: the pre-config load banner for the
-/// two genuinely pre-config, app-owned faults (`$HOME` unset, bootstrap I/O) that fail
-/// before there is a config path to validate, otherwise the generic unexpected-error
-/// path with its cause chain.
-///
-/// A config-core `ConfigError` no longer reaches here: `run`/`doctor`/`validate` all
-/// validate up front and render every load/construct fault through the aligned findings
-/// card ([`validate_report`] / [`config_fault`]). Should one somehow escape, it falls
-/// through to the generic unexpected-error banner.
+/// Render an error escaping to the top: the config banner for the two pre-config faults
+/// (HOME unset, bootstrap I/O), else the generic unexpected-error banner with its causes.
 pub(crate) fn error(err: &anyhow::Error) {
     if let Some(path_err) = err.downcast_ref::<DefaultConfigPathError>() {
-        // The app's "$HOME unset ⇒ no default config path" fault (ADR-0020 §7) is a
-        // distinct, app-owned type — `$HOME`/home-path resolution is not a config-core
-        // concern — but it is a configuration-loading failure to the user, so it routes
-        // to the SAME "Could not load configuration:" banner (exit 1) the config faults
-        // use. `config_message` writes the banner from any Display, so HOME-unset still
-        // renders identically without the core learning about `$HOME`.
+        // An app-owned type, but to the user a configuration-loading failure.
         config_message(path_err);
     } else if let Some(boot_err) = err.downcast_ref::<BootstrapError>() {
-        // A first-run bootstrap failure (ADR-0020 §3) — `$HOME` unset or an I/O
-        // fault while seeding `~/.config/afkd/`. It is an app-owned type (the CLI carries
-        // no `$HOME`/asset knowledge), but to the user it is a setup failure that
-        // blocks the run, so it routes to the SAME "Could not load configuration:"
-        // banner (exit 1) the config faults use — `config_message` formats any
-        // Display, so the offending path renders without the CLI learning anything.
         config_message(boot_err);
     } else {
-        // The bold-red "An unexpected error occurred" banner, a generic suggested fix,
-        // and the indented cause chain (the only diagnostic available here).
+        // The cause chain is the only diagnostic available here.
         let mut out = stderr_stream();
         bold_red(&mut out, "An unexpected error occurred");
         let _ = writeln!(out);
@@ -1153,43 +929,27 @@ pub(crate) fn error(err: &anyhow::Error) {
     }
 }
 
-/// Write the bold-red "Could not load configuration:" banner with `err`'s Display
-/// message. The banner the two pre-config, app-owned faults (`$HOME`-unset path
-/// resolution and bootstrap I/O) route through, so a pre-config failure renders
-/// identically whatever opaque error type carries it (ADR-0020 §7) — the renderer
-/// only formats a `Display`, learning nothing of `$HOME`. Config-core faults no
-/// longer reach here: they render through the aligned findings card ([`validate_report`]).
+/// Write the bold-red "Could not load configuration:" banner with `err`'s message.
 fn config_message(err: &dyn std::fmt::Display) {
     let mut out = stderr_stream();
     bold_red(&mut out, "Could not load configuration:");
     let _ = writeln!(out, " {err}");
 }
 
-/// Render a single load/construct `ConfigError` from the run/doctor path through the
-/// **same** aligned findings card [`validate_report`] produces, wrapping it as a
-/// one-[`Finding`] report so a config fault is *always* the card, never the generic
-/// unexpected-error banner.
-///
-/// `run_mode`/`doctor_mode` validate up front with the accumulating `validate_report`
-/// and render its findings directly; this is the fallback for the rare fault the strict
-/// `load`/`doctor` raises that the collecting pass recovered from, keeping the two
-/// paths on one card and off the unexpected-error banner. The fault's `file` is the
-/// config the run tried to load (its own path), so the row carries no
-/// `(included by …)` trail.
+/// Render a single `ConfigError` from the run or doctor path on the findings card: the
+/// fallback for the rare fault the strict load raises that the collecting pass recovered from.
 pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool) {
     let finding = Finding {
         file: path.to_path_buf(),
         error: err,
     };
-    // A fatal (structural) fault means the count is not exhaustive, mirroring the
-    // `validate` card's `stopped early` shape for the same class of break.
+    // A fatal fault means the count is not exhaustive.
     let stopped_early = finding.error.is_fatal();
     let report = ValidationReport {
         errors: vec![finding],
         warnings: Vec::new(),
         stopped_early,
-        // The `✗` card carries no file listing, and this fallback ran no collecting
-        // walk: empty is the honest value.
+        // This fallback ran no collecting walk, so empty is the honest value.
         files: Vec::new(),
     };
     validate_report(&path.display().to_string(), &report, json);

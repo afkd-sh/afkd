@@ -1,22 +1,9 @@
-//! Turning a plugin **name** into the source its author publishes (ADR-0082 §11).
-//!
-//! **afkd hosts names, not code.** afkd stores no binaries and serves no uploads; a name
-//! resolves to a source and [`crate::fetch`] fetches that source from its author's host.
-//! Publishing is therefore a pull request against this repository, and moderation is code
-//! review.
-//!
-//! **The index is a phone book, not a gatekeeper.** Being listed is not review and not
-//! endorsement, and there is still no signature, no checksum and no publisher identity
-//! (ADR-0082 §12). Nothing here is reachable from a running daemon: only `afkd install`
-//! calls it, and only for a word that is a bare name — `update` advances the source
-//! recorded in the installed manifest and never comes back here, so a third party's edit
-//! to an entry cannot re-point a live service's trigger provider.
-//!
-//! **Four failure shapes, four sentences.** "Not listed", "the index did not answer", "the
-//! index did not parse" and "the source the index named did not fetch" are different facts
-//! about different machines, and an operator who is told the wrong one looks in the wrong
-//! place. The first three are [`IndexFault`]'s variants; the fourth belongs to the caller
-//! that did the fetching ([`crate::install::PluginVerbError::IndexedSource`]).
+//! Turning a plugin name into the source its author publishes. The index is one static file
+//! on afkd.sh mapping names to git or tarball URLs elsewhere: afkd hosts names, not code, and
+//! listing is neither review nor endorsement. Only `afkd install` calls it, for a bare name;
+//! `update` advances the recorded source, so an edit to an entry cannot re-point a live
+//! service's provider. "Not listed", "did not answer" and "did not parse" are
+//! [`IndexFault`]'s three variants, each pointing the operator at a different machine.
 
 use std::collections::BTreeMap;
 
@@ -29,56 +16,48 @@ use crate::fetch::{PluginSource, CONNECT_TIMEOUT, FETCH_TIMEOUT};
 /// The published index.
 pub(crate) const INDEX_URL: &str = "https://afkd.sh/plugins.json";
 
-/// Test-only override of [`INDEX_URL`], so the e2e suite can serve an index on loopback.
-/// Not an operator knob: it is in no manual and no config key, because an operator who can
-/// point afkd at a different index can equally type the source it would have resolved to.
+/// Test-only override of [`INDEX_URL`] for the e2e suite. Not an operator knob: an operator
+/// who could repoint the index could as well type the source.
 const INDEX_URL_ENV: &str = "AFKD_PLUGIN_INDEX_URL";
 
-/// The index format this build reads, carried in the file's own `index` member — the
-/// manifest's `proto` idiom. A file from the future is refused saying so rather than
-/// half-read.
+/// The index format this build reads; a file from the future is refused, not half-read.
 const INDEX_FORMAT: u32 = 1;
 
-/// The most an index may weigh, enforced on the streamed body. A names-only phone book is
-/// kilobytes; anything near this is not one.
+/// The most an index may weigh, enforced while it streams.
 const MAX_INDEX_BYTES: u64 = 1024 * 1024;
 
 /// The whole file: a format version and the names.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Index {
-    /// The format version, which must be [`INDEX_FORMAT`].
+    /// The format version.
     index: u32,
-    /// Name → where its author publishes it. A `BTreeMap` so the listed spellings a
-    /// "did you mean" offers are in a stable order whatever the file's own is.
+    /// Name → source; sorted, so a "did you mean" is stable.
     plugins: BTreeMap<String, Entry>,
 }
 
-/// One listed plugin. Deliberately one field: an entry that carried a description, a
-/// homepage or a maintainer would be afkd making a claim about somebody else's code.
+/// One listed plugin, deliberately one field: a description or a maintainer would be afkd
+/// making a claim about somebody else's code.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
-    /// The git or tarball URL `install` is handed. Never a path — a local path in a
-    /// published index is nonsense on every host but its author's.
+    /// The git or tarball URL, never a path, which would mean nothing off its author's host.
     source: String,
 }
 
-/// Why a name did not resolve.
+/// Why a name did not resolve. A listed name whose source then fails to fetch is the
+/// caller's fault to report, not the index's.
 #[derive(Debug, thiserror::Error)]
 pub enum IndexFault {
-    /// No usable response: a status that is not a success, a timeout, or no connection at
-    /// all. The index is a static file on a site, so this is nearly always the network.
+    /// No usable response, nearly always the network.
     #[error("the plugin index at {url} could not be reached: {reason}")]
     Unreachable {
         /// The URL that was requested.
         url: String,
-        /// Why, worded by the transport or by the status it answered.
+        /// Why, from the transport or the status.
         reason: String,
     },
-    /// The request succeeded and the **bytes** are the problem: not UTF-8, over
-    /// [`MAX_INDEX_BYTES`], not JSON, a member afkd does not know, a format version this
-    /// build does not read, or an entry whose `source` is not a URL.
+    /// The response arrived and its bytes are the problem.
     #[error("the plugin index at {url} could not be read: {problem}")]
     Unreadable {
         /// The URL that was requested.
@@ -86,8 +65,7 @@ pub enum IndexFault {
         /// The one-line problem, naming the offending entry where there is one.
         problem: String,
     },
-    /// The index parsed and lists no such name. **Never** produced for a name that is
-    /// listed, whatever its source then does.
+    /// The index parsed and lists no such name; never for a listed name.
     #[error("no plugin named `{name}` is listed in the index at {url}{}", match hint {
         Some(nearest) => format!(" (did you mean `{nearest}`?)"),
         None => String::new(),
@@ -102,21 +80,10 @@ pub enum IndexFault {
     },
 }
 
-/// Whether `word` is a plugin **name** — bare, or scoped as `@scope/leaf` — which is the
-/// only shape that is ever looked up.
-///
-/// Decided from the string alone, never from the network and never from a probe: a URL and
-/// an existing path have already been used as-is by the time this is asked, so what is left
-/// is either a name or a path that is not there. A word opening with a `.` or a `~`, or
-/// carrying a `/` that is not a scope's, was an attempt at a path and keeps the path fault —
-/// which is what makes `afkd install ./nope` still read as a mistyped path rather than as an
-/// unlisted plugin.
-///
-/// Deliberately **looser** than [`is_plugin_name`](crate::plugins::is_plugin_name), and
-/// not narrowed to `[a-z0-9-]`: `Linear` and `linéar` reach the index and earn the nearest
-/// listed spelling, which is more use than "not a directory on this host". What is looked
-/// up still has to be placeable, but that is the *index's* rule ([`parse`] holds every key
-/// to the placement grammar), not the typed word's.
+/// Whether `word` is a plugin name, bare or `@scope/leaf`, decided from the string alone.
+/// A word opening with `.` or `~`, or holding a non-scope `/`, keeps the path fault, so
+/// `afkd install ./nope` reads as a mistyped path. Looser than
+/// [`is_plugin_name`](crate::plugins::is_plugin_name), so `Linear` still earns a suggestion.
 pub(crate) fn is_name(word: &str) -> bool {
     let bare = |w: &str| {
         !w.is_empty()
@@ -127,9 +94,7 @@ pub(crate) fn is_name(word: &str) -> bool {
     };
     match word.split_once('/') {
         None => bare(word),
-        // `@scope/leaf` and nothing else (ADR-0082 §9): a slash with no scope in front of
-        // it is still a path attempt, which is what keeps `afkd install ./nope` — and
-        // `sources/linear` — a mistyped path rather than an unlisted name.
+        // `@scope/leaf` and nothing else; a slash with no scope is a path attempt.
         Some((scope, leaf)) => {
             scope.starts_with('@')
                 && scope.len() > 1
@@ -140,10 +105,8 @@ pub(crate) fn is_name(word: &str) -> bool {
     }
 }
 
-/// Resolve `name` through the index at `url` to the source its entry points at.
-///
-/// The URL is the caller's, read once from [`index_url`], so the `Resolving` progress event
-/// and the request provably name the same index.
+/// Resolve `name` through the index at `url`, which the caller read once so its progress
+/// event and the request name the same index.
 pub(crate) fn resolve(url: &str, name: &str) -> Result<String, IndexFault> {
     let body = fetch_index(url)?;
     let index = parse(url, &body)?;
@@ -158,11 +121,7 @@ pub(crate) fn index_url() -> String {
         .unwrap_or_else(|| INDEX_URL.to_string())
 }
 
-/// GET the index, capped while it streams.
-///
-/// The same connect and whole-call budgets the tarball leg spends, rather than a second
-/// pair to keep in step: both are one anonymous GET at a static file, and an operator who
-/// waits differently for the two learns nothing from the difference.
+/// GET the index, capped while it streams, on the tarball leg's budgets.
 fn fetch_index(url: &str) -> Result<String, IndexFault> {
     let agent = ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
@@ -179,8 +138,7 @@ fn fetch_index(url: &str) -> Result<String, IndexFault> {
             reason: other.to_string(),
         },
     })?;
-    // A body that is over the cap or is not UTF-8 both surface here: the request worked and
-    // the bytes are the problem, which is the `Unreadable` half of the split.
+    // Over the cap or not UTF-8: the bytes are the problem.
     response
         .into_body()
         .into_with_config()
@@ -194,11 +152,7 @@ fn fetch_index(url: &str) -> Result<String, IndexFault> {
         })
 }
 
-/// Parse and validate `body` in one pass, so every shape fault reads the same way.
-///
-/// Split from the fetch for the reason [`crate::fetch`]'s own grammar is: the whole
-/// judgement is pure over a string, so an adversarial index is a unit test rather than a
-/// server.
+/// Parse and validate `body` in one pure pass, so an adversarial index is a unit test.
 fn parse(url: &str, body: &str) -> Result<Index, IndexFault> {
     let unreadable = |problem: String| IndexFault::Unreadable {
         url: url.to_string(),
@@ -213,11 +167,8 @@ fn parse(url: &str, body: &str) -> Result<Index, IndexFault> {
         )));
     }
     for (name, entry) in &index.plugins {
-        // The key is the name an operator types **and** the directory the plugin is
-        // placed at, so it is held to the placement grammar, exactly as a manifest's own
-        // `name` is. Checked before the source because a key that can never be looked up
-        // is the more fundamental of the two faults — and `BTreeMap`'s sorted iteration
-        // makes which entry is named deterministic.
+        // The key is both the typed name and the placement directory, so it is held to the
+        // placement grammar, before the source.
         if !crate::plugins::is_plugin_name(name) {
             return Err(unreadable(format!(
                 "it lists `{name}`, which is not a plugin name: a key is one directory \

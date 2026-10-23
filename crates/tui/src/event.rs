@@ -1,10 +1,6 @@
-//! The view-model adapter over the engine's [`Reporter`] vocabulary (ADR-0024).
-//!
-//! The engine defines the observer seam; this module consumes it, defining **no**
-//! parallel vocabulary of its own beyond the [`ServiceEvent`] value the channel
-//! carries (a one-to-one transcription of a [`Reporter`] call). The daemon's host
-//! transcribes each engine call onto the wire, and `afkd top` decodes each wire event
-//! back into a `ServiceEvent` the shell folds on the main thread.
+//! The view-model adapter over the engine's [`Reporter`] vocabulary: [`ServiceEvent`] is a
+//! one-to-one transcription of a `Reporter` call, decoded off the wire by `afkd top` and
+//! folded on the main thread.
 
 use std::time::Duration;
 
@@ -12,27 +8,10 @@ use std::time::Duration;
 #[cfg(doc)]
 use afkd_engine::report::Reporter;
 
-/// One observed event folded into the dashboard model.
-///
-/// **Two groups, one fold.** Most variants are a direct one-to-one transcription of a
-/// [`Reporter`] method call: each is the client-side image of one engine call (the
-/// engine seam is clock-free, so the shell stamps an arrival [`std::time::Instant`]
-/// when it folds the event).
-///
-/// The **reconcile group** ([`Added`](ServiceEvent::Added),
-/// [`Orphaned`](ServiceEvent::Orphaned), [`Adopted`](ServiceEvent::Adopted),
-/// [`Staled`](ServiceEvent::Staled)) is different
-/// (ADR-0028): these are **app-synthesized** by the cold-reload wiring and applied
-/// **app-side** via [`DashboardModel::apply`](crate::model::DashboardModel::apply) — the
-/// *same* single fold reducer the Reporter transcriptions take, so every model transition
-/// stays in one auditable place. They are **never** transcribed from a [`Reporter`]
-/// call; the engine `Reporter` trait is untouched. Routing them through `apply` (rather
-/// than a second pure-model method) keeps the model's one-pathway boundary intact.
-///
-/// `Eq` is **not** derived: [`ServiceEvent::AgentFinished`] carries a
-/// `cost: Option<f64>` (the run cost from the provider envelope), and `f64` is not
-/// `Eq`. Only `PartialEq` is used (the tests' `assert_eq!`); no `Eq`/`Hash` use of
-/// `ServiceEvent` exists.
+/// One observed event folded into the dashboard model. Most variants transcribe one
+/// [`Reporter`] call; the optimistic and reconcile groups are synthesized app-side and go
+/// through the same [`DashboardModel::apply`](crate::model::DashboardModel::apply), so every
+/// model transition stays in one reducer. Not `Eq`: `AgentFinished` carries an `f64` cost.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServiceEvent {
     /// [`Reporter::service_armed`].
@@ -54,16 +33,15 @@ pub enum ServiceEvent {
         /// The resolved lane it is waiting on.
         queue: String,
     },
-    /// [`Reporter::check_started`] — the beat holds its lane (or needed none) and is about
-    /// to ask its vendor for work. Also the close of any [`Queued`](ServiceEvent::Queued)
-    /// wait that preceded it.
+    /// [`Reporter::check_started`]: the beat holds its lane and is about to ask its vendor
+    /// for work. Also closes any [`Queued`](ServiceEvent::Queued) wait before it.
     Checking {
         /// The service whose beat is looking at its board.
         service: String,
     },
-    /// [`Reporter::check_finished`] — the beat is done touching its vendor. It may land
-    /// after the run the check started already finished, so the fold is a compare-and-set
-    /// on the card still reading [`Checking`](crate::model::Badge::Checking).
+    /// [`Reporter::check_finished`]. It may land after the run the check started already
+    /// finished, so the fold only moves a card still reading
+    /// [`Checking`](crate::model::Badge::Checking).
     CheckDone {
         /// The service whose check is over.
         service: String,
@@ -84,8 +62,7 @@ pub enum ServiceEvent {
     RunOk {
         /// The service whose run finished cleanly.
         service: String,
-        /// The engine-measured run duration (authoritative; the model folds it
-        /// rather than subtracting arrival instants).
+        /// The engine-measured run duration, folded rather than subtracting arrival instants.
         elapsed: Duration,
     },
     /// [`Reporter::run_failed`].
@@ -94,13 +71,10 @@ pub enum ServiceEvent {
         service: String,
         /// The fault's message.
         reason: String,
-        /// The engine-measured run duration (authoritative; the model folds it
-        /// rather than subtracting arrival instants).
+        /// The engine-measured run duration.
         elapsed: Duration,
     },
-    /// [`Reporter::agent_finished`]: one `run_agent` step finished, carrying the
-    /// provider-confirmed per-run usage the model folds into the service's running
-    /// token/turn/cost totals (and, summed across services, the header total).
+    /// [`Reporter::agent_finished`]: one `run_agent` step finished, with its usage.
     AgentFinished {
         /// The service the agent run belongs to.
         service: String,
@@ -111,197 +85,144 @@ pub enum ServiceEvent {
         /// The run cost in USD, when the envelope reported it.
         cost: Option<f64>,
     },
-    /// [`Reporter::service_error`]: afkd's own trigger/service diagnostic — surfaced as a
-    /// visible error indicator without counting it as a failed run.
+    /// [`Reporter::service_error`]: afkd's own diagnostic, shown without counting it as a
+    /// failed run.
     Errored {
         /// The service whose trigger/service diagnostic fired.
         service: String,
         /// The diagnostic's message.
         reason: String,
     },
-    /// [`Reporter::service_crashed`] **and** [`Reporter::service_abandoned`]: the service
-    /// is no longer running — either its `init` faulted (a plain, re-armable crash) or it
-    /// was force-abandoned mid-stop (a **poisoned**, non-re-armable terminal). Both fold to
-    /// the terminal `crashed` badge; `poisoned` carries the abandon so the model suppresses
-    /// `[s]` and the re-arm dispatch refuses it (Decision 1/2).
+    /// [`Reporter::service_crashed`] and [`Reporter::service_abandoned`]: an `init` fault (a
+    /// re-armable crash) or a force-abandon mid-stop (poisoned, never re-armable).
     Crashed {
         /// The service that crashed.
         service: String,
         /// The crash / poison message.
         reason: String,
-        /// Whether this is a poisoned force-abandon (non-re-armable) rather than an
-        /// init-fault crash (re-armable).
+        /// Whether this is a poisoned force-abandon rather than a re-armable crash.
         poisoned: bool,
     },
-    /// [`Reporter::service_stopping`]: a graceful drain is transitioning this running
-    /// service to stopping. Distinct from the optimistic `Stopping` below: this one is
-    /// engine-transcribed (the drain flipped the token), not an app-side guess, and it
-    /// folds to the same `Badge::Stopping` / `Paused(true) → Stopped` settle path.
+    /// [`Reporter::service_stopping`]: a graceful drain is stopping this service. Unlike the
+    /// optimistic `Stopping`, this one is engine-transcribed.
     Draining {
         /// The service being drained to stopping.
         service: String,
     },
-    /// [`Reporter::quit_requested`]: the `afkd_quit` step raised
-    /// daemon-wide quit intent (ADR-0049 §4). Folds the dashboard into
-    /// `Quitting`; the app also raises the drain interrupt on the same path
-    /// `q` uses, so the drain then plays out exactly as a quit. The process
-    /// manager relaunches the daemon into the new binary.
+    /// [`Reporter::quit_requested`]: an `afkd_quit` step raised daemon-wide quit intent,
+    /// which drains exactly as a `q` does.
     QuitRequested {
-        /// The service whose body ran `afkd_quit` (carried for the
-        /// bound-name idiom; the intent is process-wide).
+        /// The service whose body ran `afkd_quit`; the intent is process-wide.
         service: String,
     },
-    // --- optimistic transitional group (ADR-0026): app-synthesized, never
-    // Reporter-transcribed, never channel-carried. The dashboard owns the control
-    // channel, so when it sends a `Start`/`Stop` it folds one of these to reflect the
-    // in-flight transition *immediately*; the engine's later `Armed` / `Paused(true)`
-    // confirmation settles the terminal `idle` / `stopped`. Folded app-side via
-    // `DashboardModel::apply` so every transition stays in the one reducer. ---
-    /// A start is in flight (the dashboard sent a `Start`): show the `starting`
-    /// transitional badge until `Armed` confirms `idle` (or `Crashed` overrides it).
+    // The optimistic group: when the dashboard sends a verb it folds one of these at once,
+    // and the engine's later `Armed` / `Paused(true)` settles the badge.
+    /// A start is in flight: `starting` until `Armed` confirms `idle`.
     Starting {
         /// The service being started.
         service: String,
     },
-    /// A stop is in flight (the dashboard sent a `Stop`): show the `stopping`
-    /// transitional badge until `Paused(true)` confirms `stopped`.
+    /// A stop is in flight: `stopping` until `Paused(true)` confirms `stopped`.
     Stopping {
         /// The service being stopped.
         service: String,
     },
-    /// The daemon resolved the command that minted one of the two edges above a **no-op**
-    /// — it did nothing, and will therefore never send the `Armed` / `Paused(true)` that
-    /// would settle the badge. The bet's losing branch: restore the card to the state the
-    /// optimistic `enter` overwrote, rather than leave it mid-transition forever. Driven
-    /// by the daemon's own outcome (a `control_no_op` frame), never by a client-side
-    /// timeout; inert on a card whose badge a real event already moved.
+    /// The daemon resolved the command behind an optimistic edge as a no-op, so no settle
+    /// event is coming: restore the card to the state the edge overwrote. Inert on a card
+    /// a real event already moved.
     ControlNoOp {
         /// The service whose command no-op'd.
         service: String,
     },
-    /// A **quitting** daemon refused the command that minted one of the two edges above
-    /// (ADR-0026's 2026-10-07 amendment): that service's quit stage has begun, so it will
-    /// not start again before the restart. Like [`ControlNoOp`](Self::ControlNoOp) no
-    /// settle event is coming, so the card's optimistic edge is taken back — and the
-    /// daemon's reason is flashed, since the refusal is a decision, not a no-op. Driven by
-    /// a `control_refused` frame.
+    /// A quitting daemon refused the command behind an optimistic edge: that service's quit
+    /// stage has begun. The edge is taken back, as for a no-op, and the reason flashed.
     ControlRefused {
         /// The service whose command was refused.
         service: String,
         /// The daemon's reason, to flash: `The daemon is shutting down`.
         message: String,
     },
-    // --- reconcile group (ADR-0028): app-synthesized, never Reporter-transcribed,
-    // never channel-carried; folded app-side via `DashboardModel::apply`. ---
-    /// A new service from a reload (the reconcile "added" case): append a card seeded
-    /// as Stopped (not auto-started), with its whole [`ServiceSpec`] — trigger label and
-    /// detail, sandbox indicator, group, icon, sentence and lane — so a reconcile-added
-    /// service renders under its true header with full detail, never a husk.
+    // The reconcile group, synthesized by the cold-reload wiring.
+    /// A new service from a reload: a Stopped card with its whole [`ServiceSpec`], so it
+    /// renders under its true header with full detail.
     Added {
         /// The new service's name.
         service: String,
         /// The new service's config-derived card metadata.
         spec: ServiceSpec,
     },
-    /// A surviving service whose wire metadata drifted across a reload (the reconcile
-    /// "changed" case): overwrite the existing card's [`ServiceSpec`] **in place**, leaving
-    /// its badge/ring/timing untouched — so a regroup or cadence change updates the row
-    /// without disturbing its live state, and a re-worded or recoloured service reaches an
-    /// already-attached client (cosmetic, not identity, so a `Changed` rather than a stale
-    /// mark or an orphan+re-add).
+    /// A surviving service whose metadata drifted across a reload: overwrite its
+    /// [`ServiceSpec`] in place, leaving its live state untouched.
     Changed {
         /// The changed service's name; a no-op when no card carries it.
         service: String,
         /// The fresh config-derived card metadata.
         spec: ServiceSpec,
     },
-    /// A removed-but-still-running service (the reconcile "orphaned" case): flag the
-    /// card orphan; its running badge is left untouched.
+    /// A removed but still running service: flag the card orphan.
     Orphaned {
         /// The orphaned service's name.
         service: String,
     },
-    /// A returning id re-bound to its running orphan (the reconcile "adopted" case):
-    /// clear the orphan flag.
+    /// A returning id re-bound to its running orphan: clear the orphan flag.
     Adopted {
         /// The re-bound service's name.
         service: String,
     },
-    /// A changed-but-still-running service (the reconcile "stale" case): flag the card
-    /// stale (the 🕸️ marker). A cold reload never bounces a running instance (ADR-0028), so
-    /// its badge is left untouched — the new recipe is staged, and the flag is cleared on the
-    /// next re-arm ([`Armed`](ServiceEvent::Armed)), not by a reconcile event (there is no
-    /// "un-stale" verdict — adoption is a runtime act).
+    /// A changed but still running service: flag it stale (🕸️). A cold reload never bounces
+    /// a running instance; the flag clears on the next [`Armed`](ServiceEvent::Armed).
     Staled {
         /// The stale service's name.
         service: String,
     },
-    /// A removed-and-not-running service (the reconcile "dropped" case): remove its
-    /// card from the dashboard entirely (ADR-0028) — a no-longer-configured service
-    /// with dead controls is a lie, not a status.
+    /// A removed and not running service: drop its card, since dead controls would lie.
     Dropped {
         /// The dropped service's name.
         service: String,
     },
-    /// A **queue lane's** capacity changed on the daemon — an operator's `+`/`-` (from any
-    /// attached dashboard, including this one) or a reload putting the declared capacity back.
-    ///
-    /// Lane-named, not service-named — the only such event here, and for the reason the
-    /// datum is the lane's: the fold re-stamps **every** card on that lane, so the number is
-    /// the same whichever member service the operator had selected. (`Queued`'s lane-carrying
-    /// payload is the precedent for a lane crossing this seam at all.)
+    /// A queue lane's capacity changed on the daemon. Lane-named, not service-named: the
+    /// fold re-stamps every card on the lane.
     QueueCapacity {
-        /// The lane, spelled with the resolved canonical name the cards carry.
+        /// The lane, by the resolved canonical name the cards carry.
         queue: String,
         /// How many runs it now admits at once.
         capacity: u32,
     },
 }
 
-/// A service's **config-derived** card metadata, as a reload's reconcile carries it
-/// ([`ServiceEvent::Added`] seeds a card with it, [`ServiceEvent::Changed`] re-stamps one).
+/// A service's config-derived card metadata, as a reload's reconcile carries it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ServiceSpec {
-    /// The trigger·cadence label (the compact list cell).
+    /// The trigger·cadence label for the list cell.
     pub trigger_label: String,
-    /// The expanded info-view trigger string (ADR-0034), parallel to `trigger_label`.
+    /// The expanded trigger string for the info view.
     pub trigger_detail: String,
-    /// The **structured** trigger config as ordered `(key, value)` sub-fields (the info view
-    /// lays each on its own row), parallel to `trigger_detail`. Empty for a kind outside the
-    /// expansion set → the info view falls back to the flat line.
+    /// The structured trigger config as ordered `(key, value)` rows; empty for a kind the
+    /// info view shows as the flat line.
     pub trigger_fields: Vec<(String, String)>,
-    /// Whether the service applies an `in_sandbox` scope (the indicator).
+    /// Whether the service applies an `in_sandbox` scope.
     pub confined: bool,
-    /// The dashboard group (ADR-0066) — buckets the card. Carrying the real group (not `""`)
-    /// is what keeps a reload-added service under its true header instead of hoisting it to
-    /// the top level (the un-namespaced opt-out, ADR-0066 amendment).
+    /// The dashboard group. The real group, not `""`, keeps a reload-added service under
+    /// its true header.
     pub group: String,
-    /// The service icon — paints the service cell (empty ⇒ the 🔹 default).
+    /// The service icon; empty for the 🔹 default.
     pub icon: String,
-    /// The service's own sentence — the info view's `About` band. Empty for a service naming
-    /// no description, which draws no band at all.
+    /// The service's own sentence, the info view's `About` band; empty draws none.
     pub description: String,
-    /// The `queue NAME` lane, resolved — the info view's `Queue` row. Empty for a service
-    /// naming no lane, which renders no row at all.
+    /// The resolved `queue NAME` lane; empty renders no `Queue` row.
     pub queue: String,
-    /// The level the service waits at on that lane, spelled with the config word
-    /// (`low`/`normal`/`high`) — the parenthetical the `Queue` row suffixes the lane with.
-    /// Empty ⇒ the row shows the bare lane.
+    /// The level the service waits at on that lane (`low`/`normal`/`high`).
     pub queue_priority: String,
-    /// How many runs that lane admits at once — the daemon's **live** capacity, which the
-    /// `Queue` row suffixes with ` · capacity N`. `None` ⇒ the daemon sent none (wire skew,
-    /// or a lane with no live slot), and the row shows the bare lane.
+    /// The lane's live capacity; `None` when the daemon sent none, and the row shows the
+    /// bare lane.
     pub queue_capacity: Option<u32>,
-    /// Whether the service's trigger is a poller (ADR-0070 §4b) — carried onto the card but
-    /// **render-unused**: the `~` sigil it once drew on the `Next` cell was dropped, so a
-    /// poller renders the bare countdown.
+    /// Whether the service's trigger is a poller. Carried, but not rendered.
     pub is_poller: bool,
 }
 
 impl ServiceEvent {
-    /// The service this event names, or `None` for the one lane-named event
-    /// ([`QueueCapacity`](Self::QueueCapacity)). The model reads it to find the
-    /// multi-copy family a copy's event lands on.
+    /// The service this event names, or `None` for the lane-named
+    /// [`QueueCapacity`](Self::QueueCapacity).
     pub fn service(&self) -> Option<&str> {
         match self {
             ServiceEvent::Armed { service }

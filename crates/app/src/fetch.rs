@@ -1,21 +1,8 @@
-//! Getting a plugin's tree onto this host from the source an operator named (ADR-0082 §11).
-//!
-//! Three legs, one signature: a local directory is copied, a git URL is cloned, and a
-//! `.tar.gz` URL is streamed through a decoder into a directory. Each lands a tree in a
-//! **caller-owned staging directory** and returns the directory the plugin actually lives
-//! in — `stage` itself, or, for the archive shape every forge serves, the single wrapper
-//! directory inside it. Nothing here places, validates or records anything: that is
-//! [`crate::install`]'s, and keeping the two apart is what lets the guards below
-//! (a `..`-bearing tar member, an oversized body, a clone that hangs) be tested over a
-//! tempdir with no verb around them.
-//!
-//! **This module owns afkd's only anonymous binary download and its only `git` spawn
-//! outside a worktree.** The `git` spawn goes through [`ChildProcessGroups`], the
-//! ADR-0008 §7 chokepoint, like every other child this product starts.
-//!
-//! **An archive is untrusted input.** A tar member may name an absolute path or climb out
-//! of the directory it is unpacked into, so every entry is checked *before* it is written
-//! and a body is capped while it streams — never buffered and then judged.
+//! Getting a plugin's tree onto this host from the source an operator named: a directory is
+//! copied, a git URL cloned, a `.tar.gz` URL streamed through a decoder, each into a
+//! caller-owned staging directory. Nothing here places, validates or records anything, so the
+//! guards can be tested over a tempdir. An archive is untrusted: every member is checked
+//! before it is written, and a body is capped while it streams, never buffered and judged.
 
 use std::fs;
 use std::io;
@@ -28,64 +15,47 @@ use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::install::{wait_bounded, Bounded, InstallProgress};
 
-/// How long `git clone` may take before the fetch gives up on it (ADR-0082 §11).
-///
-/// A bound has to exist: without one an unreachable host wedges `afkd install` with no way
-/// for the operator to reach the child's process group, which is the same reason
-/// `doctor`'s probes carry theirs. Two minutes covers a shallow clone over a slow link.
+/// How long `git clone` may take: without a bound an unreachable host would wedge
+/// `afkd install` with no way to reach the child.
 pub(crate) const CLONE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// How long an anonymous GET may spend dialling. Shared with [`crate::pluginindex`]: both
-/// are one unauthenticated request at a static file, and two budgets to keep in step would
-/// teach an operator nothing the one does not.
+/// How long an anonymous GET may spend dialling, shared with [`crate::pluginindex`].
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The whole-call budget for an anonymous GET, measured from the request's start — the
-/// only budget that also covers a peer which accepts and then goes silent mid-body. Shared
-/// with [`crate::pluginindex`], like [`CONNECT_TIMEOUT`].
+/// The whole-call budget for an anonymous GET, the one that also covers a peer that goes
+/// silent mid-body. Shared with [`crate::pluginindex`].
 pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The most a plugin tarball may weigh. Enforced on the **streamed** reader, so an
-/// oversized archive is refused without ever being held in memory. Far above any plausible
-/// plugin and far below a memory or disk hazard.
+/// The most a plugin tarball may weigh, enforced on the streamed reader.
 const MAX_TARBALL_BYTES: u64 = 64 * 1024 * 1024;
 
-/// How many tarball bytes pass between two [`InstallProgress::Downloaded`] events, so a
-/// fast loopback body does not drown the observer in one event per read.
+/// How many tarball bytes pass between two progress events.
 const REPORT_STEP: u64 = 64 * 1024;
 
 /// The archive extensions that make an `http(s)` URL a tarball rather than a clone.
 const TARBALL_SUFFIXES: [&str; 2] = [".tar.gz", ".tgz"];
 
-/// Where a plugin is being installed from, decided from the operator's word alone.
-///
-/// Classification is **pure over the string** — no host is touched — so the whole grammar
-/// is unit-testable, and so a typo is refused by the same fault whatever the network is
-/// doing. A bare *name* is resolved through the published index by [`crate::pluginindex`]
-/// before it ever reaches here (ADR-0082 §11); this is the primitive that one resolves down
-/// to, which is why an index outage never blocks an install someone can spell.
+/// Where a plugin is being installed from, decided from the operator's word alone: pure over
+/// the string, so a typo faults the same whatever the network does. A bare name is resolved
+/// through the index before it gets here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PluginSource {
-    /// A directory on this host — a checkout the operator already has.
+    /// A directory on this host.
     Path(PathBuf),
-    /// A git remote: a `git://`/`ssh://`/`file://` URL, a `git@host:path` scp-form, a URL
-    /// ending `.git`, or any other `http(s)` URL (a bare forge URL is a clone, which is
-    /// what makes `https://github.com/example/afkd-linear` work).
+    /// A git remote: a `git://`, `ssh://` or `file://` URL, a `git@host:path`, a URL ending
+    /// `.git`, or any other `http(s)` URL, so a bare forge URL clones.
     Git(String),
     /// An `http(s)` URL ending `.tar.gz` or `.tgz`.
     Tarball(String),
 }
 
 impl PluginSource {
-    /// Classify `raw`. Total: anything that is not recognisably a URL is a path, which is
-    /// what makes `afkd install ./afkd-linear` and `afkd install /srv/plugins/linear` read
-    /// the way an operator expects.
+    /// Classify `raw`. Total: anything not recognisably a URL is a path.
     pub(crate) fn classify(raw: &str) -> Self {
         let word = raw.trim();
         let lower = word.to_ascii_lowercase();
         let http = lower.starts_with("http://") || lower.starts_with("https://");
-        // Order matters: an archive URL is a tarball even though it is also an `http` URL
-        // the clone rule below would otherwise claim.
+        // An archive URL is a tarball even though the clone rule would claim it too.
         if http && TARBALL_SUFFIXES.iter().any(|ext| lower.ends_with(ext)) {
             return PluginSource::Tarball(word.to_string());
         }
@@ -98,12 +68,8 @@ impl PluginSource {
         PluginSource::Path(PathBuf::from(word))
     }
 
-    /// What goes into the installed manifest's `source`, so `update` can re-resolve it
-    /// later from an arbitrary working directory.
-    ///
-    /// A URL is recorded verbatim; a path is **canonicalised to an absolute one**, and a
-    /// path that does not resolve to a directory is where an unrecognised word finally
-    /// fails — naming exactly what afkd tried to open.
+    /// The installed manifest's recorded `source`, for `update` to re-resolve: a URL verbatim,
+    /// a path canonicalised, which is where an unrecognised word finally fails.
     pub(crate) fn recorded(&self) -> Result<String, FetchFault> {
         match self {
             PluginSource::Path(path) => {
@@ -122,9 +88,8 @@ impl PluginSource {
     }
 }
 
-/// Whether `word` is git's scp-like remote form, `user@host:path` — the one remote
-/// spelling that carries no scheme at all, and so the one a path would otherwise swallow.
-/// A `/` before the colon rules out a relative path that merely contains an `@`.
+/// Whether `word` is git's scp-like `user@host:path`, the one remote form with no scheme. A
+/// `/` before the colon makes it a relative path that merely contains an `@`.
 fn is_scp_form(word: &str) -> bool {
     if word.contains("://") {
         return false;
@@ -135,11 +100,7 @@ fn is_scp_form(word: &str) -> bool {
     }
 }
 
-/// Why a fetch did not land a tree.
-///
-/// Every variant names the source it was working on or the entry it refused: a failed
-/// install's whole value is the sentence it leaves behind, and "could not fetch" is not
-/// one.
+/// Why a fetch did not land a tree; each variant names the source or entry involved.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FetchFault {
     /// The word names no URL afkd understands and no directory on this host.
@@ -159,7 +120,7 @@ pub(crate) enum FetchFault {
         /// The underlying I/O fault.
         source: io::Error,
     },
-    /// `git` itself could not be started — it is not on `PATH`, or not executable.
+    /// `git` could not be started.
     #[error("git could not be run to clone `{url}`: {reason} (is git installed?)")]
     GitMissing {
         /// The remote the clone was for.
@@ -172,12 +133,12 @@ pub(crate) enum FetchFault {
     Git {
         /// The remote.
         url: String,
-        /// How git worded its exit — its own status, or a signal note.
+        /// How git worded its exit: a status or a signal note.
         status: String,
         /// git's captured stderr, folded to one line.
         stderr: String,
     },
-    /// The clone outlived [`CLONE_TIMEOUT`] and its whole process group was ended.
+    /// The clone outlived [`CLONE_TIMEOUT`], and its process group was ended.
     #[error("git clone of `{url}` did not finish within {}s and was cut short", seconds.as_secs())]
     GitTimedOut {
         /// The remote.
@@ -238,17 +199,9 @@ pub(crate) enum FetchFault {
     },
 }
 
-/// Land `source`'s tree under `stage` and return the directory the plugin lives in.
-///
-/// Usually that is `stage` itself. A tarball whose only top-level entry is a directory —
-/// the shape every `git archive` and every forge's archive endpoint produces — returns
-/// that directory instead, so the wrapper is stepped through rather than shuffled on disk.
-///
-/// `stage` must exist and be empty: the git leg hands it straight to `git clone`, which
-/// refuses a directory holding anything.
-///
-/// `progress` hears which leg ran (`Copying`, `Cloning` or `Downloading`), and the tarball
-/// leg's running byte count.
+/// Land `source`'s tree under `stage`, which must exist and be empty, and return the
+/// directory the plugin lives in: `stage`, or a tarball's single wrapper directory, stepped
+/// through rather than moved. `progress` hears the leg and the running byte count.
 pub(crate) fn fetch_into(
     source: &PluginSource,
     stage: &Path,
@@ -269,9 +222,8 @@ pub(crate) fn fetch_into(
         PluginSource::Git(url) => {
             progress(InstallProgress::Cloning { url: url.clone() });
             clone_into(url, stage, groups)?;
-            // A checkout in the operator's config directory is a surprise and a size cost,
-            // and `update` re-resolves the recorded source rather than pulling, so nothing
-            // downstream ever wants it.
+            // A checkout is a size cost, and `update` re-resolves the source rather than
+            // pulling.
             let _ = fs::remove_dir_all(stage.join(".git"));
             Ok(stage.to_path_buf())
         }
@@ -282,18 +234,9 @@ pub(crate) fn fetch_into(
     }
 }
 
-/// Copy the directory `src` onto `dst`, preserving each file's permission bits — a
-/// scripting plugin's `exec` is a `+x` script, and a copy that dropped the bit would
-/// install a plugin that cannot run.
-///
-/// The top-level `.git` is **skipped**, for the same reason the clone leg drops its own.
-///
-/// Deliberately not `afkd_system`'s `copy_dir_all`: that one is `pub(crate)` to its own
-/// crate and copies everything, and widening a crate's public API only to then diverge
-/// from it on policy is the worse trade. A symlink is resolved and its target copied —
-/// afkd never reproduces a stranger's link into the operator's config directory.
-///
-/// The error carries the offending entry, so a half-copy says which file stopped it.
+/// Copy the directory `src` onto `dst`, keeping permission bits (a plugin's `exec` may be a
+/// `+x` script) and skipping the top-level `.git`. A symlink's target is copied, so a
+/// stranger's link is never reproduced in the config directory. The error names the entry.
 fn copy_tree(src: &Path, dst: &Path) -> Result<(), (PathBuf, io::Error)> {
     copy_tree_inner(src, dst, true)
 }
@@ -319,15 +262,10 @@ fn copy_tree_inner(src: &Path, dst: &Path, top: bool) -> Result<(), (PathBuf, io
     Ok(())
 }
 
-/// `git clone --depth 1` the remote `url` into `stage`, through the spawn chokepoint and
-/// under [`CLONE_TIMEOUT`].
-///
-/// Argv-exec, no shell: the URL is an argument, never a word in a command line, so a
-/// remote spelled with a shell metacharacter is a remote and not an injection. The empty
-/// [`SandboxStack`] composes to an identity plan — `install` is an operator-typed verb and
-/// does not confine the code it was asked to fetch — and routing through the chokepoint
-/// anyway is what makes that a stated decision rather than an omission, and what puts the
-/// clone in a killable process group.
+/// `git clone --depth 1` `url` into `stage`, through the chokepoint, under
+/// [`CLONE_TIMEOUT`]. Argv-exec, so a URL is never shell words. The empty stack is a stated
+/// decision not to confine an operator-typed fetch, and the chokepoint puts the clone in a
+/// killable group.
 fn clone_into(url: &str, stage: &Path, groups: &Arc<ChildProcessGroups>) -> Result<(), FetchFault> {
     let spec = SpawnSpec::new("git")
         .args(["clone", "--depth", "1", "--quiet"])
@@ -353,14 +291,8 @@ fn clone_into(url: &str, stage: &Path, groups: &Arc<ChildProcessGroups>) -> Resu
     }
 }
 
-/// GET `url` and stream its body through gunzip into `stage`.
-///
-/// Nothing is buffered: the capped reader feeds the decoder, which feeds the archive
-/// walker, which writes each member out. So an archive far over the cap costs one read
-/// buffer, and a member that would escape `stage` is refused before any of it is written.
-///
-/// `progress` hears `Downloading` once the response headers are in — with the length the
-/// server stated, if any — and then the running count from the [`CapWatch`].
+/// GET `url` and stream its body through gunzip into `stage`, buffering nothing: a member
+/// that would escape `stage` is refused before any of it is written.
 fn unpack_tarball(
     url: &str,
     stage: &Path,
@@ -386,17 +318,15 @@ fn unpack_tarball(
         },
     })?;
 
-    // Read before `into_body()` consumes the response. ureq answers `None` for a body with
-    // no stated length and for one it is decompressing, whose stated length is not the
-    // count of bytes this side will read.
+    // Read before `into_body()` consumes it. ureq answers `None` for a decompressed body,
+    // whose stated length is not what this side reads.
     progress(InstallProgress::Downloading {
         url: url.to_string(),
         total: response.body().content_length(),
     });
 
-    // The cap is ureq's, so the bytes never accumulate anywhere. The watch is ours,
-    // because `flate2` and `tar` are each free to fold an inner `io::Error` into one of
-    // their own — and the fault an operator reads has to say "too large", not "corrupt".
+    // `flate2` and `tar` may fold an inner `io::Error` into their own, so the watch is what
+    // lets the fault say "too large" rather than "corrupt".
     let capped = response
         .into_body()
         .into_with_config()
@@ -437,9 +367,7 @@ fn unpack_tarball(
                 entry: path.to_string_lossy().into_owned(),
             });
         }
-        // `unpack_in` applies tar's own containment rule too, and answers `false` when it
-        // declines. Both guards are kept: ours names the member in the fault an operator
-        // sees, and tar's is the one that has been read by more eyes than this file.
+        // Both guards are kept: ours names the member, and tar's has had more eyes.
         let written = entry
             .unpack_in(stage)
             .map_err(|err| unpack_fault(err.to_string()))?;
@@ -450,25 +378,21 @@ fn unpack_tarball(
             });
         }
     }
-    // `tar` stops at the end-of-archive blocks and never reads the gzip trailer or the
-    // record padding, so without this the count would end short of the stated length and a
-    // download bar would never fill. The tree is already written: a drain fault changes
-    // nothing an operator needs, and the cap and the whole-call budget still bound it.
+    // `tar` stops before the gzip trailer and padding; drain them so the byte count reaches
+    // the stated length and a download bar fills.
     let mut watched = archive.into_inner().into_inner();
     let _ = io::copy(&mut watched, &mut io::sink());
     Ok(())
 }
 
-/// Whether an archive member's path stays inside the directory it is unpacked into: no
-/// leading separator, no drive prefix, and no upward component anywhere along it.
+/// Whether a member's path stays inside its directory: no root, no prefix, no `..`.
 fn is_contained(path: &Path) -> bool {
     path.components()
         .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
 }
 
-/// The directory a freshly unpacked archive's plugin lives in: the single top-level
-/// directory when that is all there is (the shape `git archive` and every forge's archive
-/// endpoint produce), else `stage` itself.
+/// The directory a freshly unpacked archive's plugin lives in: its single top-level
+/// directory, else `stage`.
 fn archive_root(stage: &Path) -> PathBuf {
     let Ok(dir) = fs::read_dir(stage) else {
         return stage.to_path_buf();
@@ -480,17 +404,9 @@ fn archive_root(stage: &Path) -> PathBuf {
     }
 }
 
-/// A reader that remembers whether the cap underneath it was the thing that failed.
-///
-/// `flate2` and `tar` both re-word an inner `io::Error`, and ureq signals a breached limit
-/// by wrapping [`ureq::Error::BodyExceedsLimit`] in one — so by the time the archive walk
-/// gives up, the original is two layers down and may not be recoverable at all. Observing
-/// it here, at the one read that can raise it, costs a flag and keeps the fault honest.
-///
-/// It is also the one read every body byte passes, which is why the download's running
-/// count lives here rather than in a second wrapper stacked on top: it reports
-/// [`InstallProgress::Downloaded`] each time the count crosses a [`REPORT_STEP`], and once
-/// more at the end of the body.
+/// A reader that remembers whether the cap beneath it tripped: `flate2` and `tar` re-word
+/// the inner error, so by the walk's end the original may be lost. The one read every body
+/// byte passes, so it also reports the running count each [`REPORT_STEP`].
 struct CapWatch<'a, R> {
     inner: R,
     tripped: Arc<AtomicBool>,
@@ -545,9 +461,7 @@ fn exit_note(status: &std::process::ExitStatus) -> String {
     }
 }
 
-/// Fold a child's captured output onto one line, so a fault fits the one-sentence contract
-/// every message in this crate honours. An empty capture becomes a stated absence rather
-/// than a trailing colon.
+/// Fold a child's captured output onto one line; an empty capture is a stated absence.
 pub(crate) fn one_line(text: &str) -> String {
     let folded = text
         .lines()

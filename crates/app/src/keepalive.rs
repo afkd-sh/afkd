@@ -1,24 +1,8 @@
-//! TCP keepalive for the control wire (ADR-0060 §4).
-//!
-//! The streaming control loop deliberately clears its read timeout once the
-//! handshake succeeds (`host.rs`/`top.rs` both `set_read_timeout(None)`): an
-//! *attached* client is legitimately silent for long stretches, so a read
-//! timeout there would be wrong. But a silent socket with no timeout and no
-//! keepalive never learns its peer is **gone** — a half-open TCP connection
-//! (a laptop that sleeps, a NAT that drops state) leaves the server leaking a
-//! mux/writer thread per dead client, and the client blocked in a `read` that
-//! never errors, so its "reconnecting" banner never appears.
-//!
-//! A read timeout cannot fix this without breaking the sit-and-wait-for-frames
-//! semantics; the right tool is an out-of-band liveness probe at the kernel.
-//! [`arm_tcp_keepalive`] turns on `SO_KEEPALIVE` and tightens the three timers
-//! so a vanished peer is detected in ~2 min (vs. the Linux default of ~2 h idle)
-//! — the read/write then errors out and the loop unwinds normally.
-//!
-//! This is a **TCP-only** concern: a UDS peer death is visible immediately as an
-//! EOF, so the UDS arms never call this. Best-effort at every call site (a failed
-//! `setsockopt` degrades to today's no-keepalive behaviour, never a refused
-//! connection), Linux-only like the termios use in `top.rs`.
+//! TCP keepalive for the control wire. An attached client is legitimately silent for long
+//! stretches, so the loop clears its read timeout, and a half-open connection (a sleeping
+//! laptop, a NAT dropping state) would then leak a server thread per dead client and block
+//! the client forever. [`arm_tcp_keepalive`] makes the kernel probe instead, so a vanished
+//! peer errors out in about two minutes. TCP only: a UDS peer death is an immediate EOF.
 
 use std::io;
 use std::net::TcpStream;
@@ -29,13 +13,11 @@ use std::time::Duration;
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
 /// Gap between successive keepalive probes once probing has begun.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
-/// Unanswered probes before the connection is declared dead. With the idle and
-/// interval above this bounds dead-peer detection at 60 + 15·4 = ~120 s.
+/// Unanswered probes before the connection is declared dead: about 120 s in all.
 const KEEPALIVE_COUNT: i32 = 4;
 
-/// Arm TCP keepalive on a control-wire socket: enable `SO_KEEPALIVE` and set the
-/// idle/interval/count timers so a half-open peer is detected within ~2 min.
-/// Called at accept (host) / connect (top) on the `Tcp` transport only.
+/// Arm TCP keepalive on a control-wire socket. Best-effort at every call site: a failed
+/// `setsockopt` degrades to no keepalive, never a refused connection.
 pub(crate) fn arm_tcp_keepalive(stream: &TcpStream) -> io::Result<()> {
     let fd = stream.as_raw_fd();
     set_sockopt(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1)?;
@@ -55,12 +37,10 @@ pub(crate) fn arm_tcp_keepalive(stream: &TcpStream) -> io::Result<()> {
     Ok(())
 }
 
-/// Set one integer socket option, mapping a failed `setsockopt` to the last OS
-/// error. A thin wrapper so [`arm_tcp_keepalive`] reads as four option sets.
+/// Set one integer socket option, mapping a failure to the last OS error.
 fn set_sockopt(fd: i32, level: i32, name: i32, value: i32) -> io::Result<()> {
-    // SAFETY: `fd` is a live socket fd owned by the caller's `TcpStream`, and
-    // `&value` points at a valid `i32` for the whole call — the exact contract
-    // `setsockopt` requires for an integer option.
+    // SAFETY: `fd` is a live socket owned by the caller's `TcpStream`, and `&value` is a valid
+    // `i32` for the whole call, as `setsockopt` requires for an integer option.
     let rc = unsafe {
         libc::setsockopt(
             fd,

@@ -1,11 +1,7 @@
-//! The **worker protocol** (ADR-0082 §5): run one agent step through an installed
-//! plugin's executable, behind the same `dyn Worker` the compiled-in providers sit
-//! behind.
-//!
-//! One child per task, as `crates/claude` and `crates/codex` behave (§7). Per task:
-//! spawn the manifest's `exec` through the **one** spawn chokepoint, write the task as a
-//! single JSON line to its stdin, read one outcome envelope from its stdout, tee its
-//! stderr into the service log, and map the envelope onto [`RunOutcome`].
+//! The worker protocol: run one agent step through an installed plugin's executable, behind
+//! the same `dyn Worker` as the compiled-in providers. One child per task, spawned through the
+//! one chokepoint with the task's token and sandbox stack, so confinement wraps the plugin and
+//! everything it forks; the task goes in as one JSON line and one outcome envelope comes out:
 //!
 //! ```text
 //! → {"call":"run","proto":2,"task":{…},"settings":{…}}
@@ -13,46 +9,11 @@
 //!      "text":"LGTM","fields":{"score":4}}
 //! ```
 //!
-//! Its two halves (lang-v2 §9.3):
-//!
-//! - the request's `settings` are the agent's own keys typed as an action's arguments
-//!   are, each manifest default filled in, and afkd's common agent keys (`timeout`,
-//!   `skills`, `session`) never cross; `task.worker_kind` is the kind as the manifest
-//!   names it, never afkd's `<install>.<kind>` routing key;
-//! - a `finished` envelope may carry `text`, the reply's `text`, and `fields`, an object
-//!   holding the manifest's `[[kind.reply]]` fields. Each declared field is read as its
-//!   declared type: one left out reads as its type's zero, one of the wrong type is a
-//!   malformed envelope, and an undeclared member is ignored.
-//!
-//! A reply's `ok`, `duration` and `error` stay afkd's, as they are for the compiled-in
-//! kinds: `ok` is "it finished", `duration` the span afkd measured, and `error` afkd's own
-//! words for why it did not.
-//!
-//! **What stays afkd's, and never moves into the plugin:**
-//!
-//! - *The timeout.* Core-guaranteed by ADR-0006 OQ1 and enforced by the engine:
-//!   `Interpreter::run_within_deadline` races this `run` against the agent's deadline
-//!   and, on expiry, ends the `run_token` process group and returns
-//!   [`RunOutcome::CutShort`] whatever this worker later says. Accepting `cut_short` on
-//!   the wire (below) does not move that: the plugin may *classify* a run it abandoned,
-//!   it can never *enforce* the bound.
-//! - *The process-group kill*, on the same terms — which is why the spawn goes through
-//!   [`ChildProcessGroups::spawn_in_group`] with the task's own token and stack, so
-//!   confinement wraps the plugin and everything it forks, and a sandboxed service on a
-//!   host with no backend still fails closed (ADR-0011 §5, ADR-0082 §5).
-//! - *The prompt and the scratch dir.* The plugin receives them; it does not compose
-//!   them.
-//!
-//! **Six of `WorkerTask`'s eighteen fields do not cross** (§5's table), each with a
-//! disposition rather than a gap: `sandbox` and `sandbox_context` are inputs to afkd's
-//! own composition at the chokepoint; `log_capture` is a live sink handle afkd itself
-//! tees the child's stderr into; and `trace`, `trace_parent` and `inbox` are live
-//! in-process handles with no data form, explicitly out of the first cut — a plugin
-//! worker projects no tool nodes and receives no mid-run message.
-//!
-//! **stdout is protocol; stderr is the debug channel** (§6). A plugin that prints a
-//! diagnostic to stderr is legible in the service log; one that prints it to stdout has
-//! written a malformed envelope, and is told so by name.
+//! `settings` are the agent's own keys, defaults filled; afkd's common agent keys never cross.
+//! Each declared reply field reads as its type, absent as its zero. The timeout and the
+//! process-group kill stay afkd's: the engine races `run` against the deadline, so a plugin may
+//! classify a run as `cut_short` but never enforce the bound. stdout is protocol and stderr the
+//! debug channel, teed into the service log.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -74,37 +35,30 @@ use crate::plugins::PluginKind;
 use crate::plugintrigger::exit_sentence;
 use crate::proto::MAX_LINE;
 
-/// The one call this protocol makes. A worker child is task-scoped, so there is no
-/// `hello` to carry the settings ahead of it — they ride beside the task.
+/// The one call this protocol makes. A task-scoped child has no `hello`, so the settings ride
+/// beside the task.
 const CALL: &str = "run";
 
-/// A worker backed by an installed plugin's executable.
-///
-/// Shaped after [`CodexWorker`](afkd_codex::CodexWorker): one shared worker for every
-/// service, per-agent configuration keyed by agent name, no per-service state, and one
-/// child per task.
+/// A worker backed by an installed plugin's executable: one shared worker for every service,
+/// configured per agent, one child per task.
 pub(crate) struct PluginWorker {
-    /// The plugin providing this kind — named in every sentence this worker composes, so
-    /// an operator knows which directory to open.
+    /// The plugin providing this kind, named in every sentence this worker composes.
     plugin: String,
-    /// The worker kind as the manifest names it — what the request's `worker_kind` says.
+    /// The worker kind as the manifest names it.
     kind: String,
-    /// The plugin protocol its manifest declares, which the request and the envelope
-    /// speak.
+    /// The plugin protocol the request and the envelope speak.
     proto: u32,
-    /// The reply fields beyond the core ones the manifest declares for the kind, by name.
+    /// The kind's declared reply fields beyond the core ones.
     reply: BTreeMap<String, ValueType>,
-    /// The program to spawn, already resolved against the plugin's directory.
+    /// The program to spawn, resolved against the plugin's directory.
     exec: PathBuf,
-    /// Each agent's validated settings block, lowered to JSON once at construction so a
-    /// task costs no conversion. An agent absent here (only reachable in a narrow test;
-    /// the wiring registers every agent of the kind) runs with an empty object.
+    /// Each agent's settings block, lowered to JSON once; an absent agent sends `{}`.
     settings: BTreeMap<String, serde_json::Value>,
     process_groups: Arc<ChildProcessGroups>,
 }
 
 impl PluginWorker {
-    /// The worker for `decl`'s kind, with `settings` already lowered per agent name.
+    /// The worker for `decl`'s kind.
     pub(crate) fn new(
         decl: &PluginKind,
         settings: BTreeMap<String, serde_json::Value>,
@@ -127,13 +81,8 @@ impl PluginWorker {
         }
     }
 
-    /// The operator-facing sentence for one failure shape, leading with the kind and the
-    /// plugin that provides it.
-    ///
-    /// Every shape lands here as a [`WorkerError::Unavailable`] — the variant whose own
-    /// doc makes its `String` "the whole operator-facing sentence, composed by the wiring
-    /// layer". The interpreter renders it as `agent 'bot' did not finish its run: …` and
-    /// narrates `[ERR] … (no reply)`: a fault, never a success and never a panic.
+    /// The operator-facing sentence for one failure, leading with the kind and the plugin:
+    /// always a [`WorkerError::Unavailable`], a fault and never a panic.
     fn fault(&self, problem: impl std::fmt::Display) -> WorkerError {
         WorkerError::Unavailable(format!(
             "worker kind `{}` is provided by plugin `{}`: {problem}",
@@ -141,9 +90,8 @@ impl PluginWorker {
         ))
     }
 
-    /// The declared reply fields of a `finished` envelope's `fields`, each read as its
-    /// declared type: absent is its type's zero, the wrong type a fault naming it, and a
-    /// member the manifest does not declare is ignored (§6's tolerance rule).
+    /// The declared reply fields of a `finished` envelope: absent is the type's zero, the
+    /// wrong type a fault, an undeclared member ignored.
     fn reply_fields(
         &self,
         reported: &serde_json::Map<String, serde_json::Value>,
@@ -167,11 +115,7 @@ impl PluginWorker {
     }
 }
 
-/// What a reply field of type `ty` reads when it was not reported: its type's zero, as a
-/// compiled-in reply's unreported `session` is `""` and its `turns` 0.
-///
-/// A reply field is a scalar, a list or a map (the manifest refuses an `enum`), so the
-/// last arm is unreachable and only keeps this total.
+/// What an unreported reply field of type `ty` reads as: its type's zero.
 fn blank(ty: &ValueType) -> Value {
     match ty {
         ValueType::Int { .. } => Value::Int(0),
@@ -185,8 +129,7 @@ fn blank(ty: &ValueType) -> Value {
     }
 }
 
-/// `json` as a fault quotes it, cut to a line an operator can read: a plugin may report
-/// a whole document where a number belongs.
+/// `json` as a fault quotes it, cut to a readable line.
 pub(crate) fn clipped(json: &serde_json::Value) -> String {
     const MAX: usize = 60;
     let text = json.to_string();
@@ -198,28 +141,20 @@ pub(crate) fn clipped(json: &serde_json::Value) -> String {
 
 impl Worker for PluginWorker {
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
-        // The chokepoint builds the `Command` from this spec (ADR-0008 §7, mechanism
-        // (b)), exactly as the in-tree workers describe theirs: program, working dir,
-        // structural dirs, env, and the duplex stdio this wire needs — stdin a pipe we
-        // write and MUST close, stdout the reply, stderr the debug channel.
+        // Stdin is a pipe we must close; stdout the reply, stderr the debug channel.
         let spec = SpawnSpec::new(&self.exec)
             .current_dir(&task.working_dir)
-            // The engine-tracked granted dirs as STRUCTURAL spawn dirs (ADR-0008 §4): a
-            // confining backend binds them read-write beside the working dir without
-            // their being named in the policy.
+            // Structural grants a confining backend binds read-write without the policy
+            // naming them.
             .granted_dirs(task.granted_dirs.clone())
-            // Read-only islands inside that grant (ADR-0015 §6), carried blindly.
             .read_only_carveouts(task.read_only_carveouts.clone())
             .envs(task.extra_env.clone())
-            // The run context the composer late-binds a `@{run:scratch_dir}` policy path
-            // against (ADR-0011 §4.3) — from the run's `RunContext`, not this env.
+            // What the composer late-binds a `@{run:scratch_dir}` policy path against.
             .sandbox_context(task.sandbox_context.clone())
             .stdio(SpawnStdio::PipedDuplex);
 
-        // Spawn through the one shared chokepoint with the task's stack unchanged: the
-        // plugin runs *inside* whatever confinement the service declared and cannot opt
-        // out, and the tracked group under `run_token` is what lets the engine's deadline
-        // reach this child (ADR-0082 §5).
+        // The task's stack unchanged, so the plugin cannot opt out of its confinement, and
+        // the group under `run_token` is what the engine's deadline reaches.
         let (mut child, pgid) = self
             .process_groups
             .spawn_in_group(&task.run_token, &spec, &task.sandbox)
@@ -230,17 +165,12 @@ impl Worker for PluginWorker {
                 ))
             })?;
 
-        // The drains start BEFORE the request is written. A resolved prompt can exceed a
-        // pipe buffer, so a plugin that writes before it reads would wedge afkd against
-        // its own unread stdout — and stderr needs its own thread for the same reason the
-        // in-tree workers give it one: a child blocked mid-write to an unread stderr pipe
-        // never reaches stdout EOF.
+        // The drains start before the request is written: a prompt can exceed a pipe buffer,
+        // and a child blocked writing an unread pipe never reaches EOF.
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let stdin = child.stdin.take();
-        // The plugin's stderr is teed into the service log through the existing
-        // `LogSink` with the `[<agent>:err]` source tag, exactly as an in-tree worker's
-        // is (ADR-0027/0063). `None` headless ⇒ the drain still runs, nothing is written.
+        // Teed under `[<agent>:err]`; `None` headless still drains.
         let err_capture = task.log_capture.as_ref().map(|capture| {
             (
                 Arc::clone(&capture.sink),
@@ -268,22 +198,18 @@ impl Worker for PluginWorker {
             let _ = tx.send((reply, status));
         });
 
-        // Now the request, and then the close: `PipedDuplex`'s documented obligation is
-        // that the caller closes stdin, and a plugin that reads to EOF depends on it. A
-        // write error is deliberately NOT raised — a child that exited early gives us
-        // `EPIPE` here, and the envelope (or its absence) is the verdict that names what
-        // actually happened.
+        // The request, then the close a reading-to-EOF plugin depends on. A write error is not
+        // raised: an early exit gives `EPIPE`, and the envelope, or its absence, is the
+        // verdict.
         if let Some(mut stdin) = stdin {
-            // Encoded through the control wire's own `to_line`: the product has one
-            // protocol idiom and not two (ADR-0082 §6), and compact JSON with every
-            // interior newline escaped is what makes a multi-line prompt one line.
+            // The control wire's own `to_line`: compact JSON, so a multi-line prompt is one
+            // line.
             let empty = serde_json::Value::Object(serde_json::Map::new());
             let request = crate::proto::to_line(&RunRequest {
                 call: CALL,
                 proto: self.proto,
                 task: TaskEnvelope::of(task, &self.kind),
-                // An agent with no settings sends `{}`, never `null`: a plugin reading
-                // `settings["model"]` gets a miss rather than a type error.
+                // `{}`, never `null`, so a plugin's lookup misses rather than type-errors.
                 settings: self.settings.get(&task.agent_name).unwrap_or(&empty),
             });
             let _ = stdin.write_all(request.as_bytes());
@@ -291,16 +217,14 @@ impl Worker for PluginWorker {
             let _ = stdin.flush();
         }
 
-        // Block on the reaper: the engine bounds this call against the agent's deadline
-        // on a thread above us and, on expiry, ends our process group, which makes the
-        // child exit and the reaper return.
+        // The engine bounds this against the deadline and, on expiry, ends our group, which
+        // makes the reaper return.
         let (reply, status) = rx.recv().unwrap_or((None, None));
         let _ = reaper.join();
         self.process_groups.deregister(pgid);
 
         let Some(reply) = reply else {
-            // No code means a signal ended it — the engine's own deadline kill reaching a
-            // plugin that had not replied yet is exactly this row.
+            // No code means a signal: the engine's deadline kill, among others.
             let ended = status.map_or_else(|| "it could not be reaped".to_string(), exit_sentence);
             return Err(self.fault(format!("{ended} without writing an outcome envelope")));
         };
@@ -313,11 +237,8 @@ impl Worker for PluginWorker {
             )));
         }
         match envelope.outcome.as_str() {
-            // The three metadata fields are `Some` only when the envelope confirmed them
-            // — the envelope-verification rule `RunOutcome::Finished`'s own doc states, so
-            // a plugin that reports no cost shows no cost rather than zero. The
-            // protocol carries no conversation id, so a plugin kind's reply reads its
-            // `session` empty.
+            // The metadata fields are `Some` only when confirmed, so an unreported cost shows
+            // none rather than zero.
             "finished" => Ok(RunOutcome::Finished {
                 turns: envelope.turns,
                 cost: envelope.cost,
@@ -329,9 +250,8 @@ impl Worker for PluginWorker {
             "unfinished" => Ok(RunOutcome::Unfinished),
             "no_reply" => Ok(RunOutcome::NoReply),
             "cut_short" => Ok(RunOutcome::CutShort),
-            // A tag from a newer plugin decodes rather than erroring (§6), and is then a
-            // named fault quoting what it said: coercing an outcome we cannot read into a
-            // success would be the one reading nobody can recover from.
+            // A newer plugin's tag decodes, then faults by name: coercing an unreadable
+            // outcome into a success is the reading nobody can recover from.
             unknown => Err(self.fault(format!("it reported an unknown outcome `{unknown}`"))),
         }
     }
@@ -344,18 +264,9 @@ impl Worker for PluginWorker {
     }
 }
 
-/// Read the child's **first** stdout line — the reply — then drain the rest to EOF and
-/// discard it.
-///
-/// `None` when the child wrote nothing at all, which is what makes "exited without
-/// writing an envelope" a fault an early-exiting plugin actually gets. The first line is
-/// read through a [`MAX_LINE`] cap, so a peer that sends an unbounded line with no
-/// newline cannot make this buffer unboundedly (the control wire's own posture,
-/// `crate::proto`) — an over-cap line is cut at the cap and therefore fails to decode.
-///
-/// Draining the remainder is deliberate: stdout is protocol, but a chatty plugin that
-/// keeps writing *after* a good envelope is not punished for it, and the drain is what
-/// lets it reach EOF rather than blocking on a full pipe forever.
+/// The child's first stdout line, through a [`MAX_LINE`] cap so a peer cannot make it buffer
+/// without bound; the rest is drained to EOF, so a chatty plugin cannot block on a full pipe.
+/// `None` when it wrote nothing.
 fn read_reply(mut reader: impl BufRead) -> Option<String> {
     let mut line = Vec::new();
     let read = std::io::Read::take(reader.by_ref(), MAX_LINE as u64)
@@ -365,8 +276,7 @@ fn read_reply(mut reader: impl BufRead) -> Option<String> {
     (read > 0).then(|| String::from_utf8_lossy(&line).into_owned())
 }
 
-/// The one request line: the call, the protocol version, the task, and the agent's
-/// settings block.
+/// The one request line.
 #[derive(Debug, Serialize)]
 struct RunRequest<'a> {
     call: &'static str,
@@ -375,11 +285,8 @@ struct RunRequest<'a> {
     settings: &'a serde_json::Value,
 }
 
-/// The twelve [`WorkerTask`] fields that cross the pipe (ADR-0082 §5's table), borrowed
-/// from the task so the prompt is never cloned.
-///
-/// The three optional fields serialize as `null` rather than being skipped, so a plugin
-/// reading `task["thread"]` gets a value whether or not the run carries one.
+/// The [`WorkerTask`] fields that cross the pipe, borrowed so the prompt is never cloned. The
+/// optional ones serialize as `null`, so a plugin's lookup always finds a value.
 #[derive(Debug, Serialize)]
 struct TaskEnvelope<'a> {
     agent_name: &'a str,
@@ -392,17 +299,15 @@ struct TaskEnvelope<'a> {
     scratch_dir: Option<String>,
     read_only_carveouts: Vec<String>,
     skill_staging_dir: Option<String>,
-    /// Wire spelling kept for the published plugins; manifest v2 (ADR-0083 steps 16–19)
-    /// renames it.
+    /// The wire spelling the published plugins read.
     #[serde(rename = "thread")]
     claim: Option<&'a str>,
     service_name: Option<&'a str>,
 }
 
 impl<'a> TaskEnvelope<'a> {
-    /// The crossing fields of `task`, run by worker kind `kind` as its manifest names it:
-    /// the task's own `worker_kind` is afkd's routing key, `<install>.<kind>`, which is no
-    /// name of the plugin's.
+    /// The crossing fields of `task`, `kind` as the manifest names it rather than afkd's
+    /// `<install>.<kind>` routing key.
     fn of(task: &'a WorkerTask, kind: &'a str) -> Self {
         let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
         Self {
@@ -422,20 +327,13 @@ impl<'a> TaskEnvelope<'a> {
     }
 }
 
-/// The one reply line.
-///
-/// No `deny_unknown_fields`: §6's tolerance rule keeps a newer plugin's extra field from
-/// becoming a fault, and `proto` is the one version gate. `proto` is **required** —
-/// absent is a malformed envelope (a serde missing-field fault), present and different is
-/// the distinct skew sentence, so the two are two faults rather than one.
+/// The one reply line. Unknown members are tolerated, so a newer plugin's extra field is no
+/// fault; `proto` is required, so absent and different are two distinct faults.
 #[derive(Debug, Deserialize)]
 struct OutcomeEnvelope {
     proto: u32,
-    /// [`RunOutcome`]'s four variants as the wire spells them —
-    /// `finished`/`unfinished`/`no_reply`/`cut_short`. Kept as the **written string**
-    /// rather than an enum with a `#[serde(other)]` catch-all, because a tag from a
-    /// newer plugin must decode (§6 tolerates an unknown message) *and* be quotable in
-    /// the fault that names it, and a catch-all variant discards what it caught.
+    /// The outcome tag, kept as written rather than a `#[serde(other)]` enum, so an unknown
+    /// one decodes and can be quoted in its fault.
     outcome: String,
     /// The number of agent turns, when the plugin reported it.
     #[serde(default)]
@@ -446,11 +344,10 @@ struct OutcomeEnvelope {
     /// The total tokens consumed, when the plugin reported it.
     #[serde(default)]
     tokens: Option<u64>,
-    /// The agent's final message — the reply's `text`; empty when left out.
+    /// The agent's final message; empty when left out.
     #[serde(default)]
     text: String,
-    /// The manifest-declared reply fields, read by
-    /// [`PluginWorker::reply_fields`].
+    /// The manifest-declared reply fields.
     #[serde(default)]
     fields: serde_json::Map<String, serde_json::Value>,
 }

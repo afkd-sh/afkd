@@ -1,35 +1,18 @@
-//! **Pure** key-glyph seam (no TTY, **no `ratatui`**): the one place a rendered key
-//! glyph is derived from the effective [`Keymap`], so the footer and the `?` help
-//! overlay always advertise the key dispatch actually listens for (keybindings slice
-//! 3). Slice 1 lowered a `keys { … }` block onto a [`Keymap`], slice 2 made it drive
-//! [`translate_key`](crate::shell); here the *display* side reads the same table.
-//!
-//! The rule is uniform: **every character that names a pressable key is keymap-sourced**,
-//! whether it sits in a [`Hint::Key`] cell or inside a `Bare`/`Note` label (the `/` in
-//! `/ filter:` is `overview.filter` exactly as much as the `esc` beside it is
-//! `overview.filter_clear`). What stays literal is *composition* — the `/` joiner, the
-//! two-space gap in `k/↑  j/↓`, the ` or ` in the log scroll cell — and the labels.
-//!
-//! An action is named by an [`Action`] const from the block below (never a bare string at
-//! a call site, so a typo is a compile error), and an action with **no** bound chord
-//! renders **no hint at all** — a footer must never advertise an unpressable key. An action
-//! that *is* bound but whose gate is closed for the current selection is a different case:
-//! it renders **dim**, not absent ([`Keys::hint_gated`]), because the glyph exists and only
-//! this instant's state withholds it.
+//! The one place a rendered key glyph is derived from the effective [`Keymap`], so the
+//! footer and the `?` overlay advertise the keys dispatch actually listens for. Every
+//! character that names a pressable key is keymap-sourced; only composition (the `/`
+//! joiner, the ` or `) and the labels are literal. An unbound action renders no hint at
+//! all; a bound one whose gate is closed renders dim ([`Keys::hint_gated`]).
 
 use afkd_lang::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 
 use crate::legend::Hint;
 
-/// One keymap action: its [`Scope`] plus the `&'static str` action name from the config
-/// crate's `DEFAULT_KEYS` table. Call sites name actions only through the [`act`] consts.
+/// One keymap action: its [`Scope`] and its name in the config crate's `DEFAULT_KEYS`.
 pub type Action = (Scope, &'static str);
 
-/// The action vocabulary the render surfaces name, a 1:1 mirror of the config crate's
-/// `DEFAULT_KEYS` table (51 rows). Naming an action through a const rather than a string
-/// literal makes a typo a compile error, and [`act::ALL`] lets a unit test assert every
-/// referenced action is really bound in [`Keymap::default`] — an unknown pair would
-/// silently render no hint at all.
+/// The actions the render surfaces name, mirroring the config crate's `DEFAULT_KEYS`: a
+/// const makes a typo a compile error, where an unknown string would silently render no hint.
 pub(crate) mod act {
     use super::Action;
     use afkd_lang::Scope;
@@ -144,10 +127,7 @@ pub(crate) mod act {
     /// Cancel the confirm modal.
     pub(crate) const CONFIRM_CANCEL: Action = (Scope::Confirm, "cancel");
 
-    /// Every action the render surfaces name — the smell guard's input (an action absent
-    /// from the config table binds nothing, so it would silently render no hint) and the
-    /// total-rebind parity fixture's source. Test-only: production reaches each action
-    /// through its own const.
+    /// Every action the render surfaces name, for the tests that check each is bound.
     #[cfg(test)]
     pub(crate) const ALL: &[Action] = &[
         QUIT,
@@ -204,21 +184,12 @@ pub(crate) mod act {
     ];
 }
 
-/// The canonical display glyph for one chord — the single source of the key-glyph
-/// vocabulary the help overlay's dialog convention (ADR-0032's amendment) fixes: named
-/// keys spelled out and Title-cased, arrows as arrows, `Ctrl+<X>` with the letter
-/// uppercased, and a printable char verbatim (its case is semantic — `g` and `G` are two
-/// keys). `legend::assert_canonical_key_glyphs` polices the resulting cells.
-///
-/// Uppercasing a chord's letter is **lossless**, not merely conventional: the binding
-/// grammar admits only the lowercase spelling ([`ConfigError::KeyCtrlUppercase`] refuses
-/// `ctrl-U`), so `Ctrl+R` can only ever have come from `ctrl-r`.
-///
-/// [`ConfigError::KeyCtrlUppercase`]: afkd_lang::ConfigError::KeyCtrlUppercase
+/// The display glyph for one chord: named keys Title-cased, arrows as arrows, `Ctrl+<X>`
+/// with the letter uppercased, and a printable char verbatim, since `g` and `G` are two
+/// keys. Uppercasing is lossless: the binding grammar admits only `ctrl-r`, never `ctrl-R`.
 fn glyph(chord: KeyChord) -> String {
     let key = match chord.key {
         KeyToken::Named(named) => named_glyph(named).to_string(),
-        // A `ctrl-` chord names its letter uppercase (`Ctrl+R`); a bare char keeps its case.
         KeyToken::Char(c) if chord.ctrl => c.to_ascii_uppercase().to_string(),
         KeyToken::Char(c) => c.to_string(),
     };
@@ -246,31 +217,20 @@ fn named_glyph(named: NamedKey) -> &'static str {
     }
 }
 
-/// The actions the input side **refuses while the daemon is draining** — the display half
-/// of `top_command`'s quitting refusal (`crates/app/src/top.rs`), which turns away the
-/// global reload: the restart reads the config anyway. The operator verbs and the lane keys
-/// are deliberately absent (ADR-0026's 2026-10-07 amendment): a quit stops services band by
-/// band, a service whose band has not been reached still works, and the daemon itself
-/// answers a verb it will not serve with a refusal the dashboard flashes. One table,
-/// consulted by both sides through [`refused_while_quitting`] (dispatch reaches it via
-/// `crate::shell::quitting_refuses`), so a footer can never advertise a key the drain would
-/// swallow, nor hide one that still works.
+/// The actions the input side refuses while the daemon drains: the reload, since the
+/// restart reads the config anyway. The operator verbs stay: a quit stops services band by
+/// band, and a service not yet reached still works. Both dispatch and display consult this
+/// one table, so a footer never advertises a key the drain would swallow.
 pub(crate) const REFUSED_WHILE_QUITTING: &[Action] = &[act::RELOAD];
 
-/// Whether `action` is one the drain refuses — see [`REFUSED_WHILE_QUITTING`].
+/// Whether `action` is one the drain refuses.
 pub(crate) fn refused_while_quitting(action: Action) -> bool {
     REFUSED_WHILE_QUITTING.contains(&action)
 }
 
-/// A cheap, `Copy` display view over the effective [`Keymap`]: the composers every footer
-/// and help legend builds its key cells from. Held by reference — the shell builds one per
-/// frame from its own keymap and hands it to the pure view builders, exactly as it hands
-/// them `now` and the viewport.
-///
-/// It also carries the frame's `quitting` bit ([`quitting`](Self::quitting)): while a drain
-/// is in flight a [`REFUSED_WHILE_QUITTING`] action reads as **unbound**, so every composer
-/// below drops its row by the existing "no chord ⇒ no hint" rule. That is deliberately the
-/// only place the suppression lives — no call site filters, so no future hint can forget to.
+/// A `Copy` display view over the effective [`Keymap`], built per frame by the shell. While
+/// `quitting`, a refused action reads as unbound, so every composer drops its row by the
+/// "no chord, no hint" rule; this is the only place that suppression lives.
 #[derive(Clone, Copy, Debug)]
 pub struct Keys<'a> {
     map: &'a Keymap,
@@ -287,8 +247,7 @@ impl<'a> From<&'a Keymap> for Keys<'a> {
 }
 
 impl Keys<'_> {
-    /// This frame's drain bit: with `yes`, the actions the input side refuses while quitting
-    /// render no hint at all. The shell sets it from `model.is_quitting()` per frame.
+    /// This frame's drain bit: with `yes`, the refused actions render no hint.
     pub fn quitting(self, yes: bool) -> Self {
         Keys {
             quitting: yes,
@@ -296,8 +255,7 @@ impl Keys<'_> {
         }
     }
 
-    /// `action`'s bound chords — **empty** when the drain refuses it, which is what makes a
-    /// refused action indistinguishable from an unbound one to every composer below.
+    /// `action`'s bound chords; empty when the drain refuses it.
     fn chords(&self, action: Action) -> &[KeyChord] {
         if self.quitting && refused_while_quitting(action) {
             return &[];
@@ -305,15 +263,13 @@ impl Keys<'_> {
         self.map.chords(action.0, action.1)
     }
 
-    /// The display glyph for `action`'s **first** chord, or `None` when it is unbound. The
-    /// display convention for a multi-bound action: one glyph per action (`q`, not
-    /// `q/Ctrl+C` — the alias is an escape hatch, not an advertisement).
+    /// The glyph for `action`'s first chord, or `None` when unbound. One glyph per action:
+    /// an alias is an escape hatch, not an advertisement.
     pub(crate) fn primary(&self, action: Action) -> Option<String> {
         self.chords(action).first().copied().map(glyph)
     }
 
-    /// Every chord bound to `action`, `/`-joined (`Enter/Space`, `h/←`) — the cells that
-    /// deliberately teach both spellings. `None` when the action is unbound.
+    /// Every chord bound to `action`, `/`-joined (`Enter/Space`); `None` when unbound.
     pub(crate) fn all(&self, action: Action) -> Option<String> {
         let chords = self.chords(action);
         if chords.is_empty() {
@@ -329,10 +285,8 @@ impl Keys<'_> {
         )
     }
 
-    /// Two actions paired into one cell as `a/b` (`g/G`, `Ctrl+U/D`) — the footer's compact
-    /// "these two keys do the opposite thing" shape. A `Ctrl+` prefix shared by both is
-    /// elided on the second glyph (`Ctrl+U/D`, not `Ctrl+U/Ctrl+D`). `None` when **either**
-    /// action is unbound: half a pair would advertise an unpressable key.
+    /// Two actions paired as `a/b` (`g/G`, `Ctrl+U/D`, a shared `Ctrl+` elided). `None`
+    /// when either is unbound: half a pair would advertise an unpressable key.
     pub(crate) fn pair(&self, first: Action, second: Action) -> Option<String> {
         let (a, b) = (self.primary(first)?, self.primary(second)?);
         let b = match (a.strip_prefix("Ctrl+"), b.strip_prefix("Ctrl+")) {
@@ -342,9 +296,7 @@ impl Keys<'_> {
         Some(format!("{a}/{b}"))
     }
 
-    /// The glyphs of `action`'s chords **after** the first, concatenated — the alternative
-    /// spellings the log scroll cell tacks on (`k/j or ↑↓`). Empty when the action has one
-    /// chord or none.
+    /// The glyphs of `action`'s chords after the first, concatenated (`↑↓`).
     pub(crate) fn alts(&self, action: Action) -> String {
         self.chords(action)
             .iter()
@@ -354,18 +306,14 @@ impl Keys<'_> {
             .collect()
     }
 
-    /// [`primary`](Self::primary) wrapped in a [`Hint::Key`] with `label` — the shape a
-    /// footer call site uses. `None` (an unbound action) means the caller omits the hint.
+    /// [`primary`](Self::primary) as a [`Hint::Key`] with `label`; `None` when unbound.
     pub(crate) fn hint(&self, action: Action, label: impl Into<String>) -> Option<Hint> {
         self.primary(action).map(|keys| Hint::key(keys, label))
     }
 
-    /// [`hint`](Self::hint) for a **state-gated** cell: the hint is composed either way, and
-    /// `live` only picks the weight the shell paints it at. The two "not now" cases are
-    /// deliberately different — an **unbound** action still yields `None` (there is no glyph
-    /// to print), while a bound key the selection cannot take *right now* yields a dim cell
-    /// that holds its slot, so the footer's shape stops tracking the badge. Every
-    /// state-gated call site goes through here, so no call site hand-builds a dim hint.
+    /// [`hint`](Self::hint) for a state-gated cell: `live` only picks the weight. An unbound
+    /// action is still `None`, while a bound key the selection cannot take now is a dim cell
+    /// that holds its slot, so the footer's shape stops tracking the badge.
     pub(crate) fn hint_gated(
         &self,
         action: Action,
@@ -396,8 +344,7 @@ impl Keys<'_> {
         self.pair(first, second).map(|keys| Hint::key(keys, label))
     }
 
-    /// A two-column movement cell — `all(up)`, two spaces, `all(down)` (`k/↑  j/↓`) — the
-    /// help overlay's one non-join composition. `None` when either half is unbound.
+    /// A two-column movement cell, `k/↑  j/↓`; `None` when either half is unbound.
     pub(crate) fn hint_move(
         &self,
         up: Action,

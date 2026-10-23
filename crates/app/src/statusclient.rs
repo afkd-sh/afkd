@@ -1,23 +1,8 @@
-//! The `afkd status` read, both transports (ADR-0079 §2b): the local per-home snapshot
-//! file plus the run-lock, and the same question asked of another daemon over the control
-//! wire.
-//!
-//! Which one runs is [`client::remote`]'s decision, the very precedence `afkd top` and the
-//! one-shot control verbs take — an explicit `@host[:port]` wins over a configured `top {
-//! endpoint }`, and neither means the local UDS. The local arm is byte-for-byte the read
-//! it always was; the remote arm attaches, asks [`Command::Status`], and renders the
-//! daemon's answer.
-//!
-//! Two things make the remote arm more than a socket read, and each is a pure function
-//! below so the whole table is testable without a daemon:
-//!
-//! - **The answer arrives behind a burst.** A TCP attach replays the snapshot and the whole
-//!   served run-tree/log backfill before it ever reads the command, so [`drive`] must read
-//!   past every frame that is not the answer rather than settle on the first thing it sees.
-//! - **The clock must not cross the machine.** The document is absolute epoch stamps, so the
-//!   daemon's own `now_ms` rides with it and [`report_from_document`] passes that straight
-//!   through as [`render_status`]'s `now`. Nothing here ever subtracts a local
-//!   `SystemTime` from a remote stamp.
+//! The `afkd status` read on both transports: the local snapshot file plus the run-lock, or
+//! the same question asked of another daemon over the control wire, chosen as `afkd top`
+//! chooses. The remote answer arrives behind the attach's backfill burst, so [`drive`] reads
+//! past every other frame; and the document's stamps are the daemon's, so its own `now_ms`
+//! renders them and no local clock is ever subtracted from a remote stamp.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -27,47 +12,24 @@ use crate::proto::{Command, Frame, Meta};
 use crate::status::render_status;
 use crate::StatusReport;
 
-/// How long the daemon has to answer the query, from the moment it is written. Generous
-/// because a TCP attach's backfill burst is served ahead of it, and matched to the
-/// dashboard's own `HANDSHAKE_TIMEOUT`: nothing within it means the daemon is not
-/// answering — which is also what an **older** daemon produces, since it decodes the query
-/// to `Command::Unknown` and ignores it (§3 skew).
+/// How long the daemon has to answer, matched to the dashboard's handshake timeout, since a
+/// TCP attach serves its backfill first. An older daemon ignores the query, so this is also
+/// how skew reads.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
-/// What one `afkd status` invocation resolved to: a report to print, or a diagnostic about
-/// the daemon it could not get one from. The CLI prints either and exits — keeping the
-/// printing there is what leaves the local arm's output byte-identical to what it has
-/// always been.
+/// What one `afkd status` resolved to: a report, or a diagnostic about the daemon. The CLI
+/// prints either, which keeps the local output byte-identical.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusAnswer {
     /// The report to print, on stdout; the exit code follows its `running` bit.
     Report(StatusReport),
-    /// No report: the daemon was unreachable, refused, or never answered. The text goes to
-    /// stderr and the command exits 1.
+    /// No report: the daemon was unreachable, refused, or never answered. Exit 1.
     Unanswered(String),
 }
 
-/// Read one daemon's status (ADR-0059, ADR-0079 §2b) — the local snapshot when the resolved
-/// target is the local socket, else the document the named daemon serves over its control
-/// wire.
-///
-/// The endpoint is resolved exactly as `afkd top` resolves it: the invocation's
-/// `@host[:port]` target wins, else the client `top { endpoint }`, else the local socket. So
-/// a config carrying `top { endpoint }` sends a bare `afkd status` to *that* daemon — one
-/// rule for every daemon-facing verb, documented in `docs/cli.md` rather than special-cased
-/// here.
-///
-/// Infallible, unlike `run_top`/`run_control`: neither arm needs the socket **path**, so
-/// there is no `DefaultConfigPathError` to propagate. A home that does not resolve degrades
-/// the local read to its truthful "not running" report (exit 1), exactly as it always
-/// has — this command's answer to a missing home is the report, not the config banner.
-///
-/// coverage: Category-A effectful exclusion — this body needs a live daemon socket (and, on
-/// a gated endpoint, a real terminal for the password prompt). The liftable logic is
-/// [`local`], [`report_from_document`] and the [`drive`] loop over a plain channel, all
-/// unit-tested below; `resolve_target` and `attach` are `top.rs`'s, already covered; and
-/// `crates/cli/tests/e2e_status.rs` drives the whole thing against a real daemon over a real
-/// TCP bind.
+/// Read one daemon's status: the local snapshot for the local socket, else the document the
+/// named daemon serves. Infallible: neither arm needs the socket path, and a home that does
+/// not resolve reads as "not running".
 pub fn query_status(target: Option<String>) -> StatusAnswer {
     let Some(mut target) = client::remote(target) else {
         return local();
@@ -83,9 +45,7 @@ pub fn query_status(target: Option<String>) -> StatusAnswer {
     }
 }
 
-/// The **local** read (ADR-0059), unchanged: the per-home status snapshot file plus the
-/// run-lock for liveness, rendered with this machine's own clock — which is the right clock,
-/// because the daemon that wrote the file shares it.
+/// The local read, with this machine's clock, which the daemon that wrote the file shares.
 fn local() -> StatusAnswer {
     let snapshot = crate::status_file_path()
         .ok()
@@ -99,14 +59,9 @@ fn local() -> StatusAnswer {
     ))
 }
 
-/// Render a served status document into the report `afkd status` prints. `now_ms` is the
-/// **daemon's** clock, carried on the answering frame, so every relative age lands in its
-/// domain rather than this client's.
-///
-/// A daemon that answered is running, so liveness is read off the document's own `pid`
-/// rather than off a run-lock on a filesystem this client cannot see. The defensive
-/// `unwrap_or` on a field `StatusModel::new` always stamps is `render_service_line`'s idiom
-/// throughout: a garbled document degrades to a truthful-shaped report, never a panic.
+/// Render a served status document. `now_ms` is the daemon's clock, so every age lands in its
+/// domain; liveness comes from the document's own `pid`, since a daemon that answered is
+/// running. A garbled document degrades to a truthful-shaped report, never a panic.
 fn report_from_document(json: &str, now_ms: u64, endpoint: &str) -> StatusReport {
     let pid = serde_json::from_str::<serde_json::Value>(json)
         .ok()
@@ -115,14 +70,8 @@ fn report_from_document(json: &str, now_ms: u64, endpoint: &str) -> StatusReport
     render_status(Some(json), Some(pid), now_ms, Some(endpoint))
 }
 
-/// Read frames until the daemon's answer arrives: `Ok((document, daemon clock))` for a
-/// [`Meta::Status`], `Err(text)` for a refusal it sent or a deadline that expired.
-///
-/// **Everything else is ignored** — the attach snapshot, the served backfill burst, live
-/// events and log lines all flow on this same connection, and none of them is an answer.
-/// Held apart from [`query_status`]'s socket work so it is drivable from a plain channel,
-/// which is how the timeout path is tested without a daemon (and why `wait` is a parameter
-/// rather than an `AFKD_*_MS` knob).
+/// Read frames until the answer: `Ok((document, daemon clock))`, or `Err(text)` for a refusal
+/// or an expired deadline. Everything else is ignored.
 fn drive(
     frames: &mpsc::Receiver<Frame>,
     wait: Duration,
@@ -130,8 +79,7 @@ fn drive(
 ) -> Result<(String, u64), String> {
     client::await_frame(frames, wait, |frame| match frame {
         Frame::Meta(Meta::Status { json, now_ms }) => Some(Ok((json, now_ms))),
-        // The daemon considered the query and refused it — no status handle, or a document
-        // too large to frame. Its own text is what the operator reads.
+        // A refusal, in the daemon's own text.
         Frame::Meta(Meta::Error { message }) => Some(Err(message)),
         _ => None,
     })

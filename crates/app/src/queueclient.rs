@@ -1,33 +1,10 @@
-//! The one-shot **queue client** (ADR-0079 §2e): `afkd queue [NAME] [CAPACITY]`, the seventh
-//! operator verb — and the scripted twin of the dashboard's `+`/`-`.
-//!
-//! It is [`run_reload`](crate::run_reload)'s shape — the same [`client`](crate::client) dial,
-//! the same single-prompt redial, the same reader seam — with three forms rather than one, and
-//! each decision-shaped step is a pure function below so the whole table is testable without a
-//! daemon:
-//!
-//! - **The two read forms send no frame at all.** The attach already hands back the snapshot,
-//!   and every [`ServiceState`] on it carries its lane *and* that lane's live capacity (the
-//!   daemon stamps `queue_capacity` off the registry on the way out, never off the config).
-//!   So `afkd queue` folds that snapshot into one row per lane and `afkd queue heavy` reads one
-//!   number out of it — both reporting the daemon's **runtime** capacity, and both answerable
-//!   while the daemon is draining, since neither reaches the inbound-command drain guard.
-//! - **Absence is the silence, not `0`.** `queue_capacity` is an `Option` on the wire
-//!   (ADR-0079 §2h): the key is missing when the daemon sent none — wire skew, or a husk entry
-//!   that learned its lane from a live `Queued` event. Printing a capacity for a lane nobody
-//!   reported one for would hand a script a number off nothing, so a read that folds to
-//!   absence is a reason at exit 1 instead. A reported `0` is a capacity like any other and is
-//!   printed as `0`.
-//! - **The set form's answer is broadcast, not addressed.** [`Meta::QueueCapacity`] goes to
-//!   every attached client, so [`classify`] matches on the **lane** and reads past a frame
-//!   naming a different one. A concurrent change to the *same* lane by another operator is
-//!   read as this one's answer — the coalescing `reloadclient` already accepts and documents,
-//!   and the reason the wire is absolute rather than a delta.
-//!
-//! A lane **declared but named by no service** is invisible to the two read forms (the
-//! snapshot is per service) while the set form still reaches it (the registry mints a slot for
-//! every declared lane at boot). That asymmetry is deliberate: the reads report the lanes work
-//! is actually queued on, and the set reports what the daemon did.
+//! `afkd queue [NAME] [CAPACITY]`: the scripted twin of the dashboard's `+`/`-`. The two read
+//! forms send no frame: the attach snapshot already carries each service's lane and its live
+//! capacity, so they answer off it, a drain in progress included. A missing capacity is
+//! reported as the silence it is, never as `0`. The set form's answer is broadcast, so
+//! [`classify`] matches on the lane, and a concurrent set of the same lane reads as this one's
+//! answer, which is why the wire is absolute. A lane no service names is invisible to the reads
+//! but reachable by the set: the reads report the lanes work is queued on.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc;
@@ -42,38 +19,17 @@ use crate::proto::{Command, Frame, Meta, ServiceState};
 use crate::top::{write_frame, Attached, Target};
 use crate::{socket_path, DefaultConfigPathError, Outcome};
 
-/// How long the daemon has to broadcast the lane's effective capacity, from the moment the
-/// command is written. [`statusclient`](crate::statusclient)'s 5s rather than
-/// [`reloadclient`](crate::reloadclient)'s 30s: this bounds one mutex write and a broadcast,
-/// not a config rebuild.
-///
-/// It is also the **skew** path. A daemon predating the wire command decodes it to
-/// `Command::Unknown` and ignores it, which is indistinguishable from a daemon that is simply
-/// not answering — so [`silent`] says only what it knows.
+/// How long the daemon has to broadcast the lane's capacity: one mutex write, not a rebuild.
+/// A daemon predating the command ignores it, which reads the same, so [`silent`] claims
+/// nothing more.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
-/// The gutter between the lane column and its capacity in the bare listing — `runs`' two spaces.
+/// The gutter between the lane column and its capacity.
 const GUTTER: usize = 2;
 
-/// Read or set a queue lane's capacity on a running daemon (ADR-0079 §2e) — one line per
-/// fact on stdout (exit 0) or one reason on stderr (exit 1), no terminal, no dashboard.
-///
-/// Three forms, chosen by what was typed: no lane lists every lane the daemon's services name
-/// with its current capacity, a lane alone prints that capacity as a bare number (a script's whole
-/// reason for calling this), and a lane with a capacity sets it — **absolutely**, matching the
-/// wire, so two callers in the same second cannot stack.
-///
-/// The endpoint is resolved exactly as `afkd top` resolves it: the invocation's `@host[:port]`
-/// target wins, else the client `top { endpoint }`, else the local control socket. HOME-unset
-/// propagates through `socket_path`'s `?` to `main`'s config banner (exit 1), like every other
-/// mode.
-///
-/// coverage: Category-A effectful exclusion — this body needs a live daemon socket (and, on a
-/// gated endpoint, a real terminal for the password prompt). The liftable decision logic is
-/// [`lanes`], [`list_report`], [`read_report`], [`classify`] and the [`drive`] loop over a
-/// plain channel, all unit-tested below; `resolve_target` and `attach` are `top.rs`'s, already
-/// covered; and `crates/cli/tests/e2e_queue.rs` drives the whole thing against a real daemon
-/// over both a real socket and a real TCP bind.
+/// Read or set a queue lane's capacity on a running daemon: every lane, one lane's capacity as
+/// a bare number, or a set, absolute so two callers cannot stack. Needs a live daemon, so
+/// `e2e_queue.rs` covers this body.
 pub fn run_queue(
     queue: Option<String>,
     capacity: Option<u32>,
@@ -94,13 +50,11 @@ pub fn run_queue(
     };
     let endpoint = target.label();
 
-    // Canonicalize the operand once, before anything reads or writes it — see
-    // [`canonical_lane`].
+    // Canonicalize once, before anything reads or writes it.
     let queue = queue.map(|written| canonical_lane(&services, written));
 
     let report = match (queue, capacity) {
-        // The read forms are answered off the snapshot already in hand: no frame is written,
-        // no reader thread is spawned, and nothing waits.
+        // The read forms answer off the snapshot in hand: no frame, no wait.
         (None, _) => list_report(&services, &endpoint),
         (Some(queue), None) => read_report(&services, &queue, &endpoint),
         (Some(queue), Some(capacity)) => {
@@ -124,15 +78,9 @@ pub fn run_queue(
     }
 }
 
-/// The operand as the **daemon** spells it: the snapshot lane whose name folds equal to
-/// `written`, or `written` itself when the snapshot names no such lane.
-///
-/// A lane name is a name, so `afkd queue Develop` addresses lane `develop`. Done once, at the
-/// top of [`run_queue`], because one rebind fixes all three things the operand feeds — the
-/// read ([`read_report`]), the [`Command::QueueCapacity`] frame, and the answer match
-/// ([`classify`]) — and because it keeps the daemon's own lane registry byte-exact: what it is
-/// handed is already the spelling it minted, so the daemon still never folds a lane. A lane
-/// nothing on the snapshot names is left exactly as typed, so the refusal quotes the operator.
+/// The operand as the daemon spells it: the snapshot lane whose name folds equal to
+/// `written`, else `written` as typed, so a refusal quotes the operator. Done once, for the
+/// read, the frame and the answer match alike, so the daemon never folds a lane.
 fn canonical_lane(services: &[ServiceState], written: String) -> String {
     lanes(services)
         .into_iter()
@@ -141,14 +89,9 @@ fn canonical_lane(services: &[ServiceState], written: String) -> String {
         .unwrap_or(written)
 }
 
-/// Every lane the snapshot's services name, deduplicated and sorted by name, each folded to
-/// the **largest** capacity its services report (`None` ⇒ no service on it reported one).
-///
-/// Widest rather than first: a husk entry that learned its lane from a live `Queued` event
-/// reports nothing beside a real card reporting `3`, and the lane's truth is `3`. `Option`'s
-/// own `Ord` ranks `None < Some(0)`, so the same `max` folds absence away without a special
-/// case and a reported `Some(0)` still beats it. The empty name is not a lane — it is how a
-/// lane-less service spells "none" — so it never becomes a row.
+/// Every lane the snapshot's services name, sorted, each at the largest capacity its services
+/// report: a husk reporting nothing beside a real card's `3` is still `3`, and `None` ranks
+/// below `Some(0)`. The empty name is no lane.
 fn lanes(services: &[ServiceState]) -> Vec<(String, Option<u32>)> {
     let mut capacities: BTreeMap<&str, Option<u32>> = BTreeMap::new();
     for service in services.iter().filter(|s| !s.queue.is_empty()) {
@@ -161,13 +104,8 @@ fn lanes(services: &[ServiceState]) -> Vec<(String, Option<u32>)> {
         .collect()
 }
 
-/// The bare `afkd queue` listing — one aligned row per lane — or the reason there is none.
-///
-/// Two reasons, both exit 1 rather than an empty table (`runsclient`'s rule: an empty listing
-/// is a reason, not a bare header). A daemon whose services name no lane at all has nothing to
-/// list; a listing with **any** unknown capacity refuses as a whole, because the only thing that
-/// produces one today is a whole-daemon skew and a table that silently dropped a lane would
-/// contradict the promise that this lists every lane.
+/// The bare `afkd queue` listing, or the reason there is none. Any unknown capacity refuses
+/// the whole listing, since a table that dropped a lane would break its promise.
 fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
     let lanes = lanes(services);
     if lanes.is_empty() {
@@ -175,9 +113,7 @@ fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
             "afkd queue: the daemon at {endpoint} has no queues"
         ));
     }
-    // Every lane's capacity, or nothing at all: the `collect` short-circuits on the first lane
-    // no service reported one for, so the refusal is decided before a single row is formatted
-    // and the print path never has to unwrap.
+    // Every capacity or nothing, decided before a row is formatted.
     let Some(lanes): Option<Vec<(&str, u32)>> = lanes
         .iter()
         .map(|(lane, capacity)| capacity.map(|capacity| (lane.as_str(), capacity)))
@@ -185,7 +121,7 @@ fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
     else {
         return Report::fail(unreported(endpoint));
     };
-    // Terminal cells, not bytes: a wide-unicode lane name must not shear the column.
+    // Terminal cells, so a wide lane name cannot shear the column.
     let column = lanes
         .iter()
         .map(|(lane, _)| lane.width())
@@ -201,14 +137,8 @@ fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
     Report::ok(rows.join("\n"))
 }
 
-/// One lane's capacity as a **bare number** — what `$(afkd queue heavy)` captures — or the reason
-/// there is none.
-///
-/// The lane is matched byte-exact against the spelling the daemon uses (the resolved,
-/// canonical name the listing prints). The operand *becomes* that spelling before it gets
-/// here: [`run_queue`] folds it onto the snapshot's lane by case first, so the match itself
-/// resolves nothing and a lane the daemon does not name arrives — and is reported — exactly
-/// as the operator wrote it.
+/// One lane's capacity as a bare number, what `$(afkd queue heavy)` captures, matched
+/// byte-exact against the canonicalized operand.
 fn read_report(services: &[ServiceState], queue: &str, endpoint: &str) -> Report {
     let Some((_, capacity)) = lanes(services).into_iter().find(|(lane, _)| lane == queue) else {
         return Report::fail(format!(
@@ -221,18 +151,13 @@ fn read_report(services: &[ServiceState], queue: &str, endpoint: &str) -> Report
     Report::ok(capacity.to_string())
 }
 
-/// The reason a read has no number to print: the daemon stamped no capacity at all. Absence is
-/// not a capacity, so it is reported as the silence it is rather than printed — a script that
-/// read a number off it would be reading one off nothing.
+/// The reason a read has no number: the daemon stamped no capacity at all.
 fn unreported(endpoint: &str) -> String {
     format!("afkd queue: the daemon at {endpoint} does not report queue capacities")
 }
 
-/// The capacity **this** frame reports for **this** lane, or `None` when it reports none.
-///
-/// The fact held apart from the wording, so [`crate::parity`]'s criterion 19 can compare the
-/// number this verb reads off one frame with the number the dashboard's card fold takes from
-/// the same frame — rather than two hand-written expected strings.
+/// The capacity this frame reports for this lane, held apart from the wording for the parity
+/// test against the dashboard's fold.
 pub(crate) fn answered_capacity(frame: &Frame, queue: &str) -> Option<u32> {
     match frame {
         Frame::Meta(Meta::QueueCapacity {
@@ -243,29 +168,15 @@ pub(crate) fn answered_capacity(frame: &Frame, queue: &str) -> Option<u32> {
     }
 }
 
-/// What one inbound frame means for the set in flight — `None` for everything that is not an
-/// answer, which is most of the connection (the attach snapshot, a TCP attach's whole backfill
-/// burst, live events and log lines all flow here), **including** a lane broadcast naming a
-/// different lane.
-///
-/// The answer frame carries a lane and a number and no prose — unlike `Meta::Reloaded`, whose
-/// message is the daemon's own sentence — so the success line is composed here, from the
-/// answer frame's own two fields — [`answered_capacity`] for the number, so the wording is
-/// composed on top of the very seam the parity criterion compares, and the lane is the
-/// daemon's spelling (the two are byte-equal, since that is what makes the frame an answer at
-/// all). A refusal is the daemon's own text, prefixed `afkd queue: ` as a statement about the
-/// invocation.
-///
-/// Takes no endpoint, unlike [`reloadclient::classify`](crate::reloadclient): neither verdict
-/// here is a statement about the daemon — the answer is the lane's and the refusal is the
-/// daemon's own sentence — so only [`drive`]'s timeout has an endpoint to name.
+/// What one inbound frame means for the set in flight, `None` for everything else, a
+/// broadcast for another lane included. The success line is composed from the frame's own lane
+/// and [`answered_capacity`]; a refusal is the daemon's text, prefixed `afkd queue: `.
 pub(crate) fn classify(frame: &Frame, queue: &str) -> Option<Report> {
     if let Some(capacity) = answered_capacity(frame, queue) {
         return Some(Report::ok(format!("{queue}: capacity {capacity}")));
     }
     match frame {
-        // The daemon considered the command and refused it — an unknown lane, and a drain in
-        // progress, are the two that reach here. Its own text is what the operator reads.
+        // A refusal, an unknown lane or a drain, in the daemon's own text.
         Frame::Meta(Meta::Error { message }) => {
             Some(Report::fail(format!("afkd queue: {message}")))
         }
@@ -273,27 +184,19 @@ pub(crate) fn classify(frame: &Frame, queue: &str) -> Option<Report> {
     }
 }
 
-/// Read frames until the daemon's broadcast for `queue` arrives, or the wait expires.
-///
-/// Held apart from [`run_queue`]'s socket work so it is drivable from a plain channel, which
-/// is how the timeout path is tested without a daemon (and why `wait` is a parameter rather
-/// than an `AFKD_*_MS` knob).
+/// Read frames until the broadcast for `queue` arrives, or the wait expires.
 fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, queue: &str, endpoint: &str) -> Report {
     client::await_frame(frames, wait, |frame| classify(&frame, queue))
         .unwrap_or_else(|| silent(endpoint))
 }
 
-/// The verdict for a daemon that took the command and said nothing within the wait, and for
-/// one that hung up. One sentence for both — and for a daemon too old to know the command at
-/// all, which is the one thing this verb cannot tell apart, so the line claims nothing about
-/// the lane.
+/// The verdict for a daemon that said nothing, hung up, or is too old to know the command;
+/// it claims nothing about the lane.
 fn silent(endpoint: &str) -> Report {
     Report::fail(format!("afkd queue: {}", client::silent(endpoint)))
 }
 
-/// Print a diagnostic **about the invocation** — an unreachable daemon, a missing password, a
-/// socket that would not take the command — and fail. Prefixed `afkd queue: ` like
-/// `afkd reload: `, the shape every one-shot verb's diagnostics take.
+/// Print a diagnostic about the invocation, prefixed `afkd queue: `, and fail.
 fn refuse(message: &str) -> Outcome {
     eprintln!("afkd queue: {message}");
     Outcome::Failure

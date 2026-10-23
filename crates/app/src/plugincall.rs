@@ -1,60 +1,23 @@
-//! **A child for one call** (lang-v2 §16.3): a plugin action that no running trigger child
-//! serves — called from an interval service, a proc, or another plugin's trigger service —
-//! goes to a child of its plugin started for that one call, behind the engine's
-//! [`PluginCalls`] seam.
-//!
-//! One child per call, no pooling, and no `hello`: the request carries the `proto` a
-//! `hello` would have, and the reply is a trigger child's `call` reply, so a plugin answers
-//! both with one code path:
+//! A child for one call: a plugin action no running trigger child serves goes to a child of
+//! its plugin started for that one call, behind the engine's [`PluginCalls`] seam. No pooling
+//! and no `hello`: the request carries the `proto`, and the reply is a trigger child's `call`
+//! reply, so a plugin answers both with one code path. A withable's scope is one child for its
+//! block, `enter` first and `exit` last:
 //!
 //! ```text
-//! → {"call":"call","proto":2,"action":"note",
-//!      "args":{"text":"digest ran in /home/me/inbox/queue","labels":["digest"]},
-//!      "settings":{"token":"…","refresh":60000}}
+//! → {"call":"call","proto":2,"action":"note","args":{…},"settings":{…}}
 //! ← {"ok":true}                           or {"ok":false,"error":"the board is archived"}
+//! → {"call":"enter","proto":2,"withable":"lock","args":{…},"settings":{}}
+//! → {"call":"exit","withable":"lock","args":{…}}
 //! ```
 //!
-//! **`settings` is the provider's own settings file** (lang-v2 §16.4): its
-//! `plugins/@scope/name.afkd`, typed by its manifest's `[config]` as a companion's `hello`
-//! settings are, defaults filled; `{}` for a provider that declares no `[config]`. Nothing
-//! else of the config reaches this child. The table is read at each call from
-//! [`ProviderSettings`], which an applied reload swaps, so a changed file reaches the
-//! next call of every service without restarting one: the child holds no state to lose.
-//!
-//! **The calling context's confinement reaches the child.** [`Live::spawn`] goes through
-//! [`ChildProcessGroups::spawn_in_group`] with the [`RunContext`]'s working dir, env,
-//! backing-store grants and sandbox stack, field for field as a `$` line's spawn — so the
-//! service's `work_dir`, `env` and `sandbox`, and a `with sandbox(...)` around the call,
-//! apply to it, and a confined call fails closed on a host with no backend (ADR-0011 §5).
-//!
-//! **The child is always ended, on every path.** After the reply, or on any failure, its
-//! stdin is closed and its group SIGKILLed **by pgid**, never by token: a `parallel` runs
-//! its branches under one run token, so a token-wide kill would reach a sibling's child.
-//! The group is still registered under the run token, so the run's deadline and an
-//! operator's force-stop reach a wedged child. Nothing is latched: the next call starts a
-//! fresh child.
-//!
-//! **stdout is protocol; stderr is the debug channel** (ADR-0082 §6). The child's stderr is
-//! teed into the run's captured output under the `[<install name>:err]` tag.
-//!
-//! **A withable's scope is one child for its block** (lang-v2 §15.2). Its `enter` is the
-//! first request, carrying the `proto` and `settings` as a call's does, and its `exit` the
-//! second and last, with the same `withable` and `args`; the block runs between them, and
-//! its own actions get children of their own:
-//!
-//! ```text
-//! → {"call":"enter","proto":2,"withable":"lock","args":{"card":{"id":"42","key":"kanban:42"},"ttl":300000},"settings":{}}
-//! ← {"ok":true}                           or {"ok":false,"error":"card 42 is locked"}
-//! → {"call":"exit","withable":"lock","args":{"card":{"id":"42","key":"kanban:42"},"ttl":300000}}
-//! ← {"ok":true}
-//! ```
-//!
-//! That child is registered under `scope~<run token>`, which no kill aimed at the run
-//! [covers](afkd_engine::context::RunToken::covers): an agent deadline, a cancelled
-//! `parallel` branch or a force-abandon would otherwise end it mid-block, and its `exit`,
-//! the teardown the plugin is owed however the block ended, would never arrive. It is
-//! still bounded: each request by the per-call deadline, its group ended by pgid after
-//! `exit` or when its scope is dropped, and every group by `kill_all` at shutdown.
+//! `settings` is the provider's own settings file, read at each call from
+//! [`ProviderSettings`], so a reload reaches the next call. The calling context's working dir,
+//! env, grants and sandbox reach the child, so a confined call fails closed with no backend.
+//! The child is always ended, its group killed by pgid, never by token, since a `parallel`'s
+//! branches share one token. A scope's child is registered under a token no run kill covers,
+//! so its owed `exit` still arrives however the block ended. stderr is teed into the run's
+//! output under `[<install>:err]`.
 
 use std::collections::BTreeMap;
 use std::io::BufReader;
@@ -80,24 +43,16 @@ use crate::plugintrigger::{spawn_framer, Pipe};
 /// The one call this wire makes: the trigger child's `call`, by the same name.
 const CALL: &str = "call";
 
-/// How long one call may take before afkd gives up on its child — ADR-0082 §7's per-call
-/// deadline, the same minute a trigger's calls get. Read into a field rather than at the
-/// call site, so the hang tests inject a short one instead of sleeping a minute.
+/// How long one call may take before afkd gives up on its child. A field rather than read at
+/// the call site, so the hang tests inject a short one.
 pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(60);
 
-/// How long a call's [`Pipe`] waits for a child whose stdout just closed to be reaped, so a
-/// crash reports its exit status rather than "it closed its stdout". Short enough that a
-/// child which closed stdout and stayed alive is not waited on meaningfully; the path is
-/// already failing, so it costs nothing anyone waits on.
+/// How long a call waits to reap a child whose stdout just closed, so a crash reports its exit
+/// status. The path is already failing, so it costs nothing anyone waits on.
 const REAP_GRACE: Duration = Duration::from_millis(250);
 
-/// Each provider's settings file as the JSON a child for one of its calls is sent, by
-/// install name (lang-v2 §16.4): the one live table every [`PluginCallAdapter`] reads at
-/// call time.
-///
-/// Minted once by `build_first` and handed to every build, as the queue registry is, so
-/// every service of every generation reads the same table. It is written only where a
-/// reload is **applied**, never by a build: a refused reload changes nothing.
+/// Each provider's settings file as the JSON its call children are sent, by install name. Minted
+/// once and shared by every build; written only where a reload is applied.
 #[derive(Debug, Default)]
 pub(crate) struct ProviderSettings(RwLock<BTreeMap<String, serde_json::Value>>);
 
@@ -116,9 +71,8 @@ impl ProviderSettings {
             .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
     }
 
-    /// Hold `table` from now on, and return, in install-name order, the providers whose
-    /// settings it changes. A provider arriving or leaving is no change of settings: no
-    /// adapter built before can call one its build did not know.
+    /// Hold `table` from now on, and return the providers whose settings it changes. A provider
+    /// arriving or leaving is no change: no older adapter can call one it did not know.
     pub(crate) fn apply(&self, table: BTreeMap<String, serde_json::Value>) -> Vec<String> {
         let old = std::mem::replace(&mut *write_lock(&self.0), table.clone());
         table
@@ -129,12 +83,8 @@ impl ProviderSettings {
     }
 }
 
-/// Runs a plugin action in a child of its own, for the plugin that declares it.
-///
-/// Holds the providers' table rather than borrowing the registry: the adapter outlives the
-/// build, and the provider's record is all a call needs (the program to spawn, and the
-/// schema its arguments bind against). Its settings are read from the shared
-/// [`ProviderSettings`] at each call instead, so a reload reaches the next one.
+/// Runs a plugin action in a child of its own. It holds the providers' table, since it outlives
+/// the build, and reads settings at each call.
 pub(crate) struct PluginCallAdapter {
     providers: BTreeMap<String, ActionProvider>,
     settings: Arc<ProviderSettings>,
@@ -143,8 +93,7 @@ pub(crate) struct PluginCallAdapter {
 }
 
 impl PluginCallAdapter {
-    /// The adapter over every provider `providers` found installed that declares actions
-    /// or withables, each child sent its provider's entry in `settings`.
+    /// The adapter over every installed provider that declares actions or withables.
     pub(crate) fn new(
         providers: &ProviderRegistry,
         settings: Arc<ProviderSettings>,
@@ -158,16 +107,14 @@ impl PluginCallAdapter {
         }
     }
 
-    /// The same adapter with a shortened per-call deadline, so the hang case is a test
-    /// rather than a minute of waiting.
+    /// The same adapter with a shortened per-call deadline, for the hang tests.
     #[cfg(test)]
     pub(crate) fn with_call_deadline(mut self, deadline: Duration) -> Self {
         self.call_deadline = deadline;
         self
     }
 
-    /// Start `provider`'s child in `ctx`, send it `line`, read its reply, and end it —
-    /// whichever way the exchange went.
+    /// Start `provider`'s child in `ctx`, exchange `line`, and end it whichever way it went.
     fn exchange(
         &self,
         provider: &ActionProvider,
@@ -182,8 +129,8 @@ impl PluginCallAdapter {
             &self.process_groups,
         )?;
         let reply = live.call(CALL, line, self.call_deadline);
-        // Unconditional: ok, refused, malformed, crashed and timed-out alike. A per-call
-        // child that outlived its call would accumulate for the life of the daemon.
+        // Unconditional: a per-call child that outlived its call would accumulate for the
+        // daemon's life.
         live.end();
         decoded(reply, CALL)
     }
@@ -197,9 +144,7 @@ impl PluginCalls for PluginCallAdapter {
         args: Vec<(Option<String>, Value)>,
         ctx: &RunContext,
     ) -> Result<ActionEnd, String> {
-        // Unreachable after the checker, which refuses an action of a plugin the file
-        // does not import or this host has not installed. Answered as a fault of the call
-        // rather than a panic of a live daemon, and before anything spawns.
+        // Unreachable after the checker; a fault of the call, not a panic, before any spawn.
         let provider = self.providers.get(install).ok_or_else(|| {
             format!("{install}.{action}: no installed plugin {install} declares actions")
         })?;
@@ -228,8 +173,7 @@ impl PluginCalls for PluginCallAdapter {
         })
     }
 
-    /// Start a child for the scope, under a token no run kill covers, and send it `enter`;
-    /// the child is ended on any failure, and otherwise held by the scope until `exit`.
+    /// Start a child for the scope, under a token no run kill covers, and send it `enter`.
     fn enter(
         &self,
         install: &str,
@@ -237,7 +181,7 @@ impl PluginCalls for PluginCallAdapter {
         args: Vec<(Option<String>, Value)>,
         ctx: &RunContext,
     ) -> Result<Box<dyn PluginScope>, String> {
-        // Unreachable after the checker, answered as `call` answers it.
+        // Unreachable after the checker.
         let provider = self.providers.get(install).ok_or_else(|| {
             format!("{install}.{withable}: no installed plugin {install} declares withables")
         })?;
@@ -296,10 +240,10 @@ fn decoded(line: Result<String, String>, call: &str) -> Result<CallReply, String
         .map_err(|err| format!("it wrote a malformed `{call}` reply: {err}"))
 }
 
-/// A withable's scope set up in a child of its own: the child, held for the block, and
-/// the `exit` line that tears the scope down, built at `enter` from the same arguments.
+/// A withable's scope in a child of its own, held for the block, with its `exit` line built
+/// at `enter`.
 struct CallScope {
-    /// Taken by `exit`; still held on drop only when the scope was never exited.
+    /// Taken by `exit`; held on drop only when the scope was never exited.
     live: Option<Live>,
     exit: String,
     /// `<install>.<withable>`, as a teardown failure names it.
@@ -321,8 +265,7 @@ impl PluginScope for CallScope {
 }
 
 impl Drop for CallScope {
-    /// A scope dropped unexited still ends its child, with no `exit` sent: the child is
-    /// ended on every path.
+    /// A scope dropped unexited still ends its child, with no `exit` sent.
     fn drop(&mut self) {
         if let Some(live) = self.live.take() {
             live.end();
@@ -330,8 +273,7 @@ impl Drop for CallScope {
     }
 }
 
-/// The request for one call: the trigger child's `call` request, plus the `proto` no
-/// `hello` carried and the provider's own settings.
+/// The request for one call: a `call` plus the `proto` and the provider's settings.
 #[derive(Debug, Serialize)]
 struct CallRequest<'a> {
     call: &'static str,
@@ -341,15 +283,14 @@ struct CallRequest<'a> {
     settings: serde_json::Value,
 }
 
-/// A plugin child spawned for one exchange: its wire, and the groups teardown ends it in.
+/// A plugin child spawned for one exchange.
 struct Live {
     pipe: Pipe,
     process_groups: Arc<ChildProcessGroups>,
 }
 
 impl Live {
-    /// Spawn `exec` through the one chokepoint with `ctx`'s own stack, its group registered
-    /// under `token`, and arm its two reader threads; its stderr is teed under `[<tag>:err]`.
+    /// Spawn `exec` through the chokepoint with `ctx`'s stack, its group under `token`.
     fn spawn(
         exec: &Path,
         tag: &str,
@@ -357,12 +298,8 @@ impl Live {
         ctx: &RunContext,
         process_groups: &Arc<ChildProcessGroups>,
     ) -> Result<Self, String> {
-        // Field for field the `run_cmd` spec (`system::command`), which is what confines
-        // this child exactly as the command beside it: the working dir, the worktree
-        // backing store as structural grants with its read-only islands, the run's env,
-        // and the run-context map the composer late-binds a `@{run:scratch_dir}` policy
-        // path against. Stdio is duplex — stdin a pipe we write and MUST close, stdout
-        // the reply, stderr the debug channel.
+        // Field for field the `run_cmd` spec, which confines this child exactly as a command
+        // beside it. Stdin is a pipe we must close.
         let spec = SpawnSpec::new(exec)
             .current_dir(&ctx.working_dir)
             .granted_dirs(ctx.backing_store.read_write.to_vec())
@@ -371,16 +308,12 @@ impl Live {
             .sandbox_context(ctx.run_context_map())
             .stdio(SpawnStdio::PipedDuplex);
 
-        // The run's own token for a call, so the run deadline and the supervisor's
-        // force-abandon still reach a wedged child; the teardown below is pgid-precise for
-        // exactly the reason this registration is token-wide. A scope's child passes a
-        // token of its own (see the module doc).
+        // The run's token, so its deadline and a force-abandon reach a wedged child.
         let (mut child, pgid) = process_groups
             .spawn_in_group(token, &spec, &ctx.sandbox)
             .map_err(|err| format!("its executable {} could not be run: {err}", exec.display()))?;
         let Some(stdin) = child.stdin.take() else {
-            // Unreachable with `PipedDuplex`, but a child with no write half is a child
-            // nothing can ever talk to — ended here rather than left to outlive the run.
+            // Unreachable with `PipedDuplex`; a child nothing can talk to is ended here.
             process_groups.kill_pgid_now(pgid);
             let _ = child.wait();
             process_groups.deregister(pgid);
@@ -388,9 +321,7 @@ impl Live {
         };
         let (replies, framer) = spawn_framer(child.stdout.take());
         let stderr = child.stderr.take();
-        // Teed into the run's captured output under `[<tag>:err]`, exactly as a plugin
-        // worker's stderr is. `None` headless ⇒ the drain still runs and writes nothing,
-        // which is what keeps the child from wedging on a full stderr pipe.
+        // `None` headless still drains, so the child never wedges on a full stderr pipe.
         let capture = ctx.captured_output.as_ref().map(|capture| {
             (
                 Arc::clone(&capture.sink),
@@ -423,20 +354,15 @@ impl Live {
         })
     }
 
-    /// Write one call line and read its reply, strictly one-in-one-out — the trigger's
-    /// rule, unchanged. Nothing is latched here, so a miss and a broken wire are the same
-    /// failed call.
+    /// Write one call line and read its reply, strictly one in, one out.
     fn call(&mut self, call: &str, line: &str, deadline: Duration) -> Result<String, String> {
         self.pipe
             .call(call, line, deadline)
             .map_err(|failure| failure.reason().to_string())
     }
 
-    /// Take the child down — **one** exit path, taken on every outcome.
-    ///
-    /// [`ChildProcessGroups::kill_pgid_now`] rather than the escalation ladder: this child
-    /// has already given its answer, or forfeited it, so there is nothing left to flush —
-    /// and a plugin that ignores SIGINT would otherwise hold the call for seconds.
+    /// Take the child down, on every outcome: killed outright, since it has already answered
+    /// or forfeited and a plugin ignoring SIGINT would hold the call for seconds.
     fn end(self) {
         let Self {
             pipe,

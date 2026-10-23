@@ -1,73 +1,44 @@
-//! **Pure** structured footer/legend model (no TTY, **no `ratatui`**): a footer is a flat
-//! `Vec<Hint>` the shell's styler turns into styled spans. A [`Hint::Key`] carries its
-//! `keys` and `label` as separate fields, so the shell whitens the key **structurally** —
-//! no `[…]` delimiter is ever emitted or scanned.
-//!
-//! Dropping the brackets is a *look experiment* that is cheap to reverse precisely because
-//! the key is whitened by *being* the `keys` field: re-bracketing is a one-line change in
-//! the shell's `hint_line` (wrap the key span in `[`/`]`), with no re-parse and no
-//! re-plumbing here.
-//!
-//! Wrapping lives here too ([`wrap_hints`]) — the single footer-wrap source of truth,
-//! shared by the shell's height math and its render. A [`Hint::Bare`] (dynamic prose: the
-//! drain/filter/flash message, or the list footer's affordance) is **glued** to its
-//! neighbour: it carries its own connector spacing inside the string and is never split
-//! from the hint beside it, so the wrap points match the old flat-string tokenisation —
-//! the list footer's whole ` · /needle (esc)` affordance stays one wrap atom with the last
-//! key.
-//!
-//! So does the **column grid** ([`grid_rows`]): a footer whose builder marked its category
-//! seams with [`Hint::Break`] lays each category down a short column instead of wrapping
-//! greedily. The grid is a *ladder* — the widest (shortest) shape that fits the terminal, so
-//! the seams hold still **within a width band** and step to a shorter, wider shape at each
-//! band edge. [`GRID_ROWS`] is the ceiling: a terminal too narrow for even that rung hides
-//! the hotkeys ([`hidden_rows`]) rather than reflowing to a fourth row. The flat wrap stays
-//! the fallback for a footer that carries no seam, and strips the markers first — the flat
-//! projection of a marked-up footer is byte-for-byte the unmarked one.
+//! The structured footer and legend model: a footer is a flat `Vec<Hint>`, and a
+//! [`Hint::Key`] carries its keys apart from its label, so the shell whitens the key
+//! structurally with no `[…]` delimiter. The one footer wrap ([`wrap_hints`]) and the
+//! column grid ([`grid_rows`]) live here too: a footer with [`Hint::Break`] seams lays each
+//! category down a column, at the fewest rows that fit, and a terminal too narrow for
+//! [`GRID_ROWS`] hides the hotkeys ([`hidden_rows`]) rather than reflowing further.
 
 use unicode_width::UnicodeWidthStr;
 
-/// One footer/legend entry. `pub` because it rides the `pub footer` field of each view
-/// struct ([`ListView`](crate::layout::ListView) and friends); its constructors and the
-/// wrap/width helpers stay crate-internal.
+/// One footer or legend entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hint {
-    /// A pressable key: `keys` (whitened by the styler) + `label`, rendered `keys label`
-    /// with **no** brackets.
+    /// A pressable key, rendered `keys label`.
     Key {
-        /// The key glyph(s) — whitened structurally by the styler (`q`, `Ctrl+R`, `k/j or ↑↓`).
+        /// The key glyphs, whitened by the styler (`q`, `Ctrl+R`, `k/j or ↑↓`).
         keys: String,
         /// The action label, rendered in the calm base tone.
         label: String,
-        /// Whether the key is pressable **right now**. A state-gated key the selection
-        /// cannot take is still composed — the cell holds its slot, so the footer's shape is
-        /// a constant of the arm rather than of the badge — and only the *weight* the shell
-        /// paints it at tracks the gate (`shell::hint_line`). An **unbound** action is a
-        /// different thing entirely: it has no glyph to print, so it yields no `Hint` at all
-        /// (`keys::Keys::hint_gated`).
+        /// Whether the key is pressable right now. A gated key is still composed, so its
+        /// cell holds its slot and the footer's shape does not track the badge; only the
+        /// weight it is painted at does. An unbound action yields no `Hint` at all.
         live: bool,
     },
-    /// A legend row that occupies the key column but is **not** a key — the list 🪦
-    /// orphan marker. Rendered `glyph label`, never whitened, so the key-vs-legend
-    /// distinction survives on colour alone.
+    /// A legend row in the key column that is not a key (the 🪦 orphan marker), never
+    /// whitened.
     Note {
-        /// The marker glyph aligned in the key column (the 🪦 orphan marker) — never whitened.
+        /// The marker glyph, never whitened.
         glyph: String,
         /// The explanation label, rendered in the base tone.
         label: String,
     },
-    /// Free prose: the drain/filter/flash message, or the list footer's dynamic
-    /// affordance. Never whitened, and **glued** to its neighbour (no wrap break;
-    /// its own connector spacing lives inside the string).
+    /// Free prose, never whitened, and glued to its neighbour: its own connector spacing
+    /// lives inside the string, so no wrap breaks beside it.
     Bare(String),
-    /// A zero-width category seam, emitted by a footer builder *between* two categories.
-    /// It carries nothing — the grouping is positional — and paints nothing: [`grid_rows`]
-    /// splits on it, [`wrap_hints`] and [`render_text`] strip it first.
+    /// A zero-width category seam between two categories: [`grid_rows`] splits on it, and
+    /// the flat paths strip it.
     Break,
 }
 
 impl Hint {
-    /// A pressable-key hint (`keys label`, key whitened, no brackets).
+    /// A pressable-key hint.
     pub(crate) fn key(keys: impl Into<String>, label: impl Into<String>) -> Self {
         Hint::Key {
             keys: keys.into(),
@@ -76,8 +47,8 @@ impl Hint {
         }
     }
 
-    /// The same cell for a key the selection **cannot take right now** — composed and
-    /// measured exactly like a live one, painted muted (see [`Hint::Key::live`]).
+    /// The same cell for a key the selection cannot take right now: measured like a live
+    /// one, painted muted.
     pub(crate) fn dim_key(keys: impl Into<String>, label: impl Into<String>) -> Self {
         Hint::Key {
             keys: keys.into(),
@@ -86,7 +57,7 @@ impl Hint {
         }
     }
 
-    /// A non-key legend row aligned in the key column (the 🪦 orphan marker).
+    /// A non-key legend row in the key column.
     pub(crate) fn note(glyph: impl Into<String>, label: impl Into<String>) -> Self {
         Hint::Note {
             glyph: glyph.into(),
@@ -94,21 +65,14 @@ impl Hint {
         }
     }
 
-    /// A free-prose, glued hint (dynamic drain/filter/flash text or a list affordance).
+    /// A free-prose, glued hint.
     pub(crate) fn bare(s: impl Into<String>) -> Self {
         Hint::Bare(s.into())
     }
 }
 
-/// Test-only drift guard: assert every `Hint::Key` glyph in a footer uses the help
-/// overlay's canonical Title-case spelling for named/modifier keys — the lowercase forms
-/// (`ctrl-`, `enter`, `esc`, `pgup`, `pgdn`) must never reappear in a key cell, and no key
-/// cell wears a `[…]` bracket (keys whiten **structurally** via the `Hint` enum, never with
-/// a delimiter — the retired `[y]` modal holdout must not creep back). Scoped to the `keys`
-/// field so the deliberately-lowercase `(esc)` filter affordance (a `Bare`) is untouched.
-/// Each surface's footer test calls this so a re-drift fails a unit test. The single
-/// key-glyph contract feeding `layout.rs` / `help.rs` / `treeview.rs` / `logview.rs` /
-/// `infoview.rs` — see `docs/tui-style.md`.
+/// Drift guard: every `Hint::Key` glyph uses the canonical spelling (`Ctrl+`, `Enter`,
+/// `Esc`, `PgUp`) and no key cell wears a `[…]` bracket. Each surface's footer test calls it.
 #[cfg(test)]
 pub(crate) fn assert_canonical_key_glyphs(footer: &[Hint]) {
     for hint in footer {
@@ -131,15 +95,8 @@ pub(crate) fn assert_canonical_key_glyphs(footer: &[Hint]) {
     }
 }
 
-/// Test-only casing guard: assert no label in `labels` is all-lowercase — the Title-case
-/// contract (ADR-0032) that status *values* and column/field *labels* obey. The **one**
-/// source for the five Title-case label sets (`Badge::label`, `Column::label`,
-/// `QueueColumn::label`, the info-view field labels, and the host-load strip's
-/// `layout::LOAD_CPU_LABEL`/`LOAD_MEM_LABEL`/`LOAD_NET_LABEL`), so a new Title-case label set
-/// has an obvious guard to copy.
-/// Scoped to label sets that are Title-case *by contract* — never applied to the
-/// deliberately-lowercase key hints or the `orphan`/`stale` config-state tags (role, not
-/// word) — see `docs/tui-style.md`.
+/// Casing guard: no label in `labels` is all-lowercase. The one guard for every Title-case
+/// label set, so a new set has an obvious guard to copy.
 #[cfg(test)]
 pub(crate) fn assert_title_case_labels(labels: &[&str]) {
     for &label in labels {
@@ -152,14 +109,8 @@ pub(crate) fn assert_title_case_labels(labels: &[&str]) {
     }
 }
 
-/// Test-only casing guard: assert every dialog *title* in `titles` is **Sentence case** — a
-/// leading capital and no interior capitalized word (`Disconnected`, `Help`, `Force-stop`,
-/// `Start 5 services?`). The counterpart of [`assert_title_case_labels`] for the popup
-/// surfaces (`shell::render_popup`), which are prose phrases rather than field labels — see
-/// `docs/tui-style.md` §8. Scoped to titles that name no proper noun: a title interpolating
-/// a *service* name would need that word exempted, the way the label guard exempts the
-/// lowercase config-key vocabulary. No title does today (the fan-out titles interpolate a
-/// count).
+/// Casing guard: every dialog title is Sentence case, a leading capital and no interior
+/// capitalized word (`Start 5 services?`).
 #[cfg(test)]
 pub(crate) fn assert_sentence_case_titles(titles: &[&str]) {
     for &title in titles {
@@ -179,12 +130,10 @@ pub(crate) fn assert_sentence_case_titles(titles: &[&str]) {
     }
 }
 
-/// The rendered width of one hint in display columns — brackets-free. A `Key`/`Note`
-/// renders `field label` with a single joining space; a `Bare` is its raw text; a `Break`
-/// is a marker and takes no columns.
+/// The rendered width of one hint in display columns; a `Break` takes none.
 pub(crate) fn hint_width(h: &Hint) -> usize {
     match h {
-        // A dim cell measures like any other — that is what holds the slot still.
+        // A dim cell measures like any other: that is what holds the slot still.
         Hint::Key {
             keys: lead, label, ..
         }
@@ -196,15 +145,12 @@ pub(crate) fn hint_width(h: &Hint) -> usize {
     }
 }
 
-/// The load-bearing separator between two adjacent `Key`/`Note` hints — and, in the column
-/// grid, between the columns of one category that spilled past [`GRID_ROWS`].
+/// The separator between two adjacent `Key`/`Note` hints, and between the columns of one
+/// category that spilled past [`GRID_ROWS`].
 const COLUMN_GAP: usize = 2;
 
-/// The gap in spaces between two consecutive hints. A hint **glues** to its neighbour and
-/// takes 0 on either side when it is a `Bare` — which carries its own connector spacing
-/// inside the string, so it is never split from the hint beside it — or a `Break`: the wrap
-/// strips it, and a marker that somehow survived must not inject a gap either. Two
-/// `Key`/`Note` hints take the load-bearing two-space separator.
+/// The gap between two consecutive hints: 0 beside a glued `Bare` or a `Break`, else
+/// [`COLUMN_GAP`].
 pub(crate) fn gap(prev: &Hint, next: &Hint) -> usize {
     let glued = |h: &Hint| matches!(h, Hint::Bare(_) | Hint::Break);
     if glued(prev) || glued(next) {
@@ -214,7 +160,6 @@ pub(crate) fn gap(prev: &Hint, next: &Hint) -> usize {
     }
 }
 
-/// The total rendered width of a hint row: each hint's width plus the inter-hint gaps.
 fn row_width(hints: &[Hint]) -> usize {
     let mut w = 0;
     for (i, h) in hints.iter().enumerate() {
@@ -226,7 +171,7 @@ fn row_width(hints: &[Hint]) -> usize {
     w
 }
 
-/// A footer's hints without its category seams — what the flat projection works on.
+/// A footer's hints without its category seams.
 fn strip_breaks(hints: &[Hint]) -> Vec<Hint> {
     hints
         .iter()
@@ -235,16 +180,10 @@ fn strip_breaks(hints: &[Hint]) -> Vec<Hint> {
         .collect()
 }
 
-/// Wrap a footer's hints to rows of at most `width` display columns, breaking only
-/// between two-space-gap hints so a `Key`/`Note` (or a glued `Bare` and the hint it hugs)
-/// is never split. When the whole row already fits it is returned as one row (the
-/// fits-case, identity). Otherwise glued runs pack as one atom, greedily filled two-space
-/// separated, breaking before an atom that would overflow; a lone over-wide atom takes its
-/// own row (the caller clips). Always returns ≥ 1 row. **Pure** — the sole footer-wrap
-/// source of truth.
-///
-/// [`Hint::Break`] markers are stripped first, so a categorised footer's flat fallback is
-/// byte-for-byte the uncategorised one's.
+/// Wrap a footer's hints to rows of at most `width` columns, breaking only at two-space
+/// gaps so a glued run is never split; a lone over-wide atom takes its own row and the
+/// caller clips. Always at least one row. Seams are stripped first, so a categorised
+/// footer's flat fallback is byte-for-byte the uncategorised one's.
 pub(crate) fn wrap_hints(hints: &[Hint], width: usize) -> Vec<Vec<Hint>> {
     let hints = &strip_breaks(hints)[..];
     if hints.is_empty() {
@@ -253,9 +192,7 @@ pub(crate) fn wrap_hints(hints: &[Hint], width: usize) -> Vec<Vec<Hint>> {
     if row_width(hints) <= width {
         return vec![hints.to_vec()];
     }
-    // Group hints into atoms: a maximal run joined by 0-gap glue never breaks internally,
-    // so a `Bare` affordance stays welded to the last key. Gluing is two-sided — a leading
-    // `Bare` would weld to the first key — but no footer supplies that side any more.
+    // Group hints into atoms: a run joined by 0-gap glue never breaks internally.
     let mut atoms: Vec<Vec<Hint>> = Vec::new();
     for (i, h) in hints.iter().enumerate() {
         match atoms.last_mut() {
@@ -263,12 +200,10 @@ pub(crate) fn wrap_hints(hints: &[Hint], width: usize) -> Vec<Vec<Hint>> {
             _ => atoms.push(vec![h.clone()]),
         }
     }
-    // Greedy-pack atoms into rows, two-space separated (the only inter-atom gap).
     let mut rows: Vec<Vec<Hint>> = Vec::new();
     let mut current: Vec<Hint> = Vec::new();
     let mut current_w = 0usize;
     for atom in atoms {
-        // A glued atom's hints are joined by 0-gap glue, so its width is theirs summed.
         let aw: usize = atom.iter().map(hint_width).sum();
         if current.is_empty() {
             current_w = aw;
@@ -285,53 +220,41 @@ pub(crate) fn wrap_hints(hints: &[Hint], width: usize) -> Vec<Vec<Hint>> {
     if !current.is_empty() {
         rows.push(current);
     }
-    // A degenerate width never leaves us with zero rows — the whole legend still occupies
-    // its one (clipped) line.
+    // A degenerate width still leaves the one clipped row.
     if rows.is_empty() {
         rows.push(hints.to_vec());
     }
     rows
 }
 
-/// The **tallest** rung of the grid ladder: the most rows of hotkeys a footer ever paints,
-/// and so the tallest one category's column runs before it spills into a sibling column
-/// beside it. It is also a hard limit — a terminal too narrow for this rung does not reflow
-/// to a fourth row, it hides the hotkeys ([`hidden_rows`]).
+/// The tallest rung of the grid ladder, and a hard limit: a terminal too narrow for it hides
+/// the hotkeys rather than reflowing to a fourth row.
 const GRID_ROWS: usize = 3;
 
-/// The gutter carrying a category seam — wide enough to read as a break without a rule or a
-/// label, against the ordinary [`COLUMN_GAP`] inside a category that spilled.
+/// The gutter at a category seam, wide enough to read as a break without a rule.
 const CATEGORY_GUTTER: usize = 4;
 
-/// The label of the help hint, shared by the four categorised footer builders
-/// (`layout::footer`'s three arms and `treeview::split_footer`) and by [`hidden_rows`], which
-/// matches a cell against it to find the one key it keeps. One constant so the match cannot
-/// drift from what the builders emit.
+/// The help hint's label, shared by the footer builders and [`hidden_rows`], which keeps the
+/// one cell carrying it.
 pub(crate) const HELP_LABEL: &str = "help";
 
-/// A categorised footer split into the parts that are never grid cells and the cells that
-/// are — the single decomposition [`grid_rows`] and [`hidden_rows`] share, so the hide branch
-/// cannot compose a different header or lose a note.
+/// A categorised footer split into its non-cell parts and its cells, the one decomposition
+/// [`grid_rows`] and [`hidden_rows`] share.
 struct FooterParts {
-    /// The header row: the trailing `Bare` affordance alone, its leading ` · ` connector
-    /// shed. No categorised footer opens with a `Bare`, so nothing precedes it.
+    /// The header row: the trailing `Bare` affordance, its leading ` · ` shed.
     header: Option<String>,
     /// The [`Hint::Note`] rows, in source order.
     notes: Vec<Hint>,
-    /// The remaining hints — notes and the trailing affordance removed, the
-    /// [`Hint::Break`] seams retained.
+    /// The remaining hints, seams retained.
     cells: Vec<Hint>,
 }
 
-/// Split a footer into its non-cell parts and its cells. `None` for an uncategorised footer
-/// (no [`Hint::Break`]: the info footer, a flash, the filter prompt) — the single gate both
-/// entry points share.
+/// Split a footer into its parts; `None` for an uncategorised footer, with no seam.
 fn decompose(hints: &[Hint]) -> Option<FooterParts> {
     if !hints.iter().any(|h| matches!(h, Hint::Break)) {
         return None;
     }
-    // Lift the rows that are never cells. The notes go first, so a mid-list note (the poison
-    // ✕ line) cannot hide the trailing affordance behind it.
+    // Lift the notes first, so a mid-list note cannot hide the trailing affordance.
     let notes: Vec<Hint> = hints
         .iter()
         .filter(|h| matches!(h, Hint::Note { .. }))
@@ -342,9 +265,8 @@ fn decompose(hints: &[Hint]) -> Option<FooterParts> {
         .filter(|h| !matches!(h, Hint::Note { .. }))
         .cloned()
         .collect();
-    // The affordance *is* the header row — nothing precedes it (no categorised footer opens
-    // with a `Bare`, pinned by `no_categorised_footer_opens_with_a_bare`) — so it sheds the
-    // leading ` · ` connector it carries for the wrap.
+    // The affordance is the header row and nothing precedes it, so it sheds its leading
+    // ` · ` connector.
     let header = match cells.last() {
         Some(Hint::Bare(s)) => {
             let header = s.strip_prefix(" · ").unwrap_or(s).to_string();
@@ -360,11 +282,8 @@ fn decompose(hints: &[Hint]) -> Option<FooterParts> {
     })
 }
 
-/// The categories of a decomposed footer: the cells split on their seams, a category with no
-/// cells at all simply a column that is not there. A *dim* cell is still a cell — only a
-/// shed footer ([`shed_dim`]) or an arm that composes no such category leaves the column out.
-/// Free rather than an inherent fn so the caller can move the other [`FooterParts`] fields
-/// out while this still borrows `cells`.
+/// The categories of a decomposed footer: the cells split on their seams. Free rather than
+/// inherent, so the caller can move the other [`FooterParts`] fields out meanwhile.
 fn categories_of(cells: &[Hint]) -> Vec<&[Hint]> {
     cells
         .split(|h| matches!(h, Hint::Break))
@@ -372,12 +291,9 @@ fn categories_of(cells: &[Hint]) -> Vec<&[Hint]> {
         .collect()
 }
 
-/// One rung of the ladder: the grid block laid out at an explicit `rows` count — the painted
-/// rows (padding baked in as whitespace `Bare`s, no trailing spacer) and the block's total
-/// rendered width. Measured against nothing; the caller decides whether that width fits.
+/// One rung of the ladder: the grid laid out at `rows` rows, and its rendered width.
 fn grid_shape(categories: &[&[Hint]], rows: usize) -> (Vec<Vec<Hint>>, usize) {
-    // (gutter before this column, its cells) — a category past `rows` continues in a sibling
-    // column at the ordinary gap rather than at the category gutter.
+    // A category past `rows` continues in a sibling column at the ordinary gap.
     let columns: Vec<(usize, &[Hint])> = categories
         .iter()
         .flat_map(|cat| cat.chunks(rows).enumerate())
@@ -400,8 +316,8 @@ fn grid_shape(categories: &[&[Hint]], rows: usize) -> (Vec<Vec<Hint>>, usize) {
     let mut out: Vec<Vec<Hint>> = Vec::with_capacity(rows);
     for r in 0..rows {
         let mut row: Vec<Hint> = Vec::new();
-        // The pad owed to the row so far — flushed as one spacer before the next cell, and
-        // dropped at the end of the row, so a short column costs no trailing whitespace.
+        // Pad owed so far, flushed before the next cell and dropped at row end, so a short
+        // column costs no trailing whitespace.
         let mut pad = 0usize;
         for (col, (gutter, cells)) in columns.iter().enumerate() {
             pad += gutter;
@@ -421,28 +337,11 @@ fn grid_shape(categories: &[&[Hint]], rows: usize) -> (Vec<Vec<Hint>>, usize) {
     (out, total)
 }
 
-/// Lay a footer whose builder marked its category seams ([`Hint::Break`]) out as a **column
-/// grid**: each category runs *down* a column, the columns sit side by side. The grouping is
-/// spatial, so it costs no label.
-///
-/// The shape is a **ladder**: the fewest rows in `1..=natural` whose measured block fits
-/// `width`, where `natural` is the tallest category capped at [`GRID_ROWS`]. So a wide
-/// terminal collapses the legend onto fewer, wider rows and gives the body back the rest,
-/// while within a width band nothing moves at all — the gutters are constants, only the rung
-/// changes, and it changes only at a band edge.
-///
-/// `None` — the caller falls back to [`shed_dim`], then to [`hidden_rows`], then to
-/// [`wrap_hints`] — when the footer carries no seam (the info footer, a flash, the filter
-/// prompt), when it has no cells at all, or when even the `natural` rung overflows `width`.
-/// There is no taller shape to fall back to: [`GRID_ROWS`] is the ceiling.
-///
-/// Not grid cells: a trailing `Bare` affordance is the **header row** above the grid (its
-/// leading ` · ` shed), and each [`Hint::Note`] takes its own full-width row under it. Only
-/// the grid block is measured against `width`, so a long filter needle riding that
-/// affordance can never flip the footer's shape.
-///
-/// Padding is baked in as whitespace `Bare`s — glued, so the shell's `hint_line` paints a
-/// grid row like any other row and injects nothing. No trailing spacer is emitted.
+/// Lay a footer with category seams out as a column grid: each category runs down a column,
+/// at the fewest rows in `1..=natural` that fit `width`, so the shape holds still within a
+/// width band. A trailing `Bare` affordance is the header row and each note its own row;
+/// only the grid block is measured, so a long filter needle never flips the shape. `None`
+/// with no seam, no cells, or no rung that fits.
 pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> {
     let FooterParts {
         header,
@@ -451,10 +350,8 @@ pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> 
     } = decompose(hints)?;
     let categories = categories_of(&cells);
     let natural = categories.iter().map(|c| c.len()).max()?.min(GRID_ROWS);
-    // Walk up from the shortest rung and take the first that fits. The measure is monotone on
-    // every footer that ships (a taller rung is never wider), so this is also the *fewest*
-    // rows that fit — but taking the first fit rather than trusting monotonicity means a
-    // future chunking edge case cannot pick a wrong rung.
+    // Take the first rung that fits rather than trusting monotonicity, so a chunking edge
+    // case cannot pick a wrong one.
     for rows in 1..=natural {
         let (block, total) = grid_shape(&categories, rows);
         if total <= width {
@@ -467,17 +364,9 @@ pub(crate) fn grid_rows(hints: &[Hint], width: usize) -> Option<Vec<Vec<Hint>>> 
     None
 }
 
-/// The categorised footer with its hotkeys **hidden**: the shape a terminal too narrow for
-/// even the [`GRID_ROWS`] rung — or too short for any rung — paints instead of reflowing to a
-/// fourth row or truncating a flat wrap mid-legend. Three things survive, in painted order:
-/// the header row (a confirmed filter still shows its needle), then one row per
-/// [`Hint::Note`] in source order (the poisoned card's ✕
-/// recovery line), then one row holding the help hint alone — so the way *into* the hotkeys
-/// is never lost, at the effective keymap's own glyph.
-///
-/// `None` for an uncategorised footer, the same gate [`grid_rows`] uses. Takes no `width`:
-/// nothing here is measured, the terminal clips. May be empty, when a footer has no header,
-/// no note and no help hint (only reachable with the help action unbound).
+/// The categorised footer with its hotkeys hidden, for a terminal too narrow or short for
+/// any rung: the header row, then each note, then the help hint alone, so the way into the
+/// hotkeys is never lost. `None` for an uncategorised footer.
 pub(crate) fn hidden_rows(hints: &[Hint]) -> Option<Vec<Vec<Hint>>> {
     let FooterParts {
         header,
@@ -486,8 +375,7 @@ pub(crate) fn hidden_rows(hints: &[Hint]) -> Option<Vec<Vec<Hint>>> {
     } = decompose(hints)?;
     let mut out: Vec<Vec<Hint>> = header.map(|h| vec![Hint::bare(h)]).into_iter().collect();
     out.extend(notes.into_iter().map(|n| vec![n]));
-    // Searched among the cells, so a `Bare` affordance carrying the word can never masquerade
-    // as the key.
+    // Searched among the cells, so a `Bare` carrying the word never passes for the key.
     out.extend(
         cells
             .into_iter()
@@ -497,15 +385,8 @@ pub(crate) fn hidden_rows(hints: &[Hint]) -> Option<Vec<Vec<Hint>>> {
     Some(out)
 }
 
-/// The footer with its **unavailable** key cells dropped — the rung between the full grid
-/// and the hide (`shell::footer_rows`). A terminal too narrow for the whole block sheds the
-/// cells that cannot be pressed *before* it hides the ones that can, so a narrow terminal
-/// keeps exactly the footer it has always had (the shed cell set is the old build-time
-/// gate's) rather than losing every hotkey to the ceiling.
-///
-/// Everything that is not a state-gated key is untouched — a `Note`, a `Bare` and the seam
-/// markers all survive — so a category shed empty is dropped by [`categories_of`] exactly as
-/// an all-gated one was before.
+/// The footer with its unavailable key cells dropped: the rung between the full grid and
+/// the hide, so a narrow terminal sheds the cells it cannot press before the ones it can.
 pub(crate) fn shed_dim(hints: &[Hint]) -> Vec<Hint> {
     hints
         .iter()
@@ -514,23 +395,13 @@ pub(crate) fn shed_dim(hints: &[Hint]) -> Vec<Hint> {
         .collect()
 }
 
-/// The footer a live flash composes: the notice's whole line as one [`Hint::bare`], which
-/// replaces the view's contextual footer for its [`FLASH_TIMEOUT`] window. The **one**
-/// composer the list, run and info views all call, so "a flash owns the footer" cannot read
-/// differently on one of them (`docs/tui-style.md` §7). A `Bare` never whitens, and a footer
-/// with no seam wraps flat through [`wrap_hints`], so a long line wraps rather than clips.
-///
-/// [`FLASH_TIMEOUT`]: crate::model::FLASH_TIMEOUT
+/// The footer a live flash composes: its line as one [`Hint::bare`], replacing the view's
+/// footer. The one composer every view calls.
 pub(crate) fn flash_footer(message: &str) -> Vec<Hint> {
     vec![Hint::bare(message)]
 }
 
-/// Render a footer's hints to plain text — the styled `hint_line` output stripped of
-/// styling (and, by construction, of brackets): `keys label` / `glyph label` joined by the
-/// [`gap`] rule (two spaces between keys, glued around a `Bare`). Lets the pure footer
-/// tests assert against a flat string with bracket-free needles, mirroring what the shell
-/// paints. [`Hint::Break`] markers are stripped first, like [`wrap_hints`].
-/// **Test-only** — the shell renders via `hint_line`, never this.
+/// A footer rendered to plain text, as the shell paints it minus styling, for the tests.
 #[cfg(test)]
 pub(crate) fn render_text(hints: &[Hint]) -> String {
     let hints = &strip_breaks(hints)[..];

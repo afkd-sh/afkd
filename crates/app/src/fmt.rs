@@ -1,21 +1,12 @@
-//! The `afkd fmt` command: rewrite `.afkd` files in the one canonical style
-//! [`afkd_lang::format`] prints, in place, or — under `--check` — only say which would change.
+//! `afkd fmt`: rewrite `.afkd` files in the canonical style, or under `--check` only say
+//! which would change. The printer is chosen by path alone: a `top.afkd` or a plugin's config
+//! file is a settings file, everything else a package file. No fallback tries the other
+//! parser, since a package file whose typo parses as settings would hide its error.
 //!
-//! **Which printer a file gets is decided by its path alone.** A settings file is a
-//! `top.afkd`, or a plugin's config file at `plugins/@scope/name.afkd` (§16.4); every other
-//! file is a package file. There is deliberately no fallback that tries the other parser on a
-//! syntax error: a package file with a typo that happens to parse as settings would be
-//! "formatted" and its error hidden.
-//!
-//! **The walk.** A directory is walked recursively for `.afkd` files, skipping dot-named
-//! entries, any directory named `plugins` (installed plugins are not the operator's source)
-//! and any symlink to a directory, in name order so the listing is deterministic. Those rules
-//! apply only to what the walk *finds*: a root the operator names is always used, and a file
-//! they name is formatted whatever its extension.
-//!
-//! A file is written only when its text changes, with [`fs::write`] in place — rustfmt's
-//! choice, which keeps the inode, the mode and any symlink. Every file is attempted even after
-//! an earlier one faults, so one broken file never hides the state of the rest.
+//! A walk skips dot-named entries, `plugins` directories and symlinked directories, in name
+//! order; a root or file the operator names is always used. A file is written in place only
+//! when it changes, keeping the inode, mode and any symlink, and one faulting file never stops
+//! the rest.
 
 use std::fmt;
 use std::fs;
@@ -29,11 +20,11 @@ pub const STDIN_NAME: &str = "<stdin>";
 /// Why one file was not formatted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FmtFault {
-    /// The file does not parse; each diagnostic already rendered in the §18.1 text shape.
+    /// The file does not parse; each diagnostic already rendered.
     Syntax(Vec<String>),
     /// The file (or a directory on the way to it) could not be read or written.
     Io(String),
-    /// The printed text failed the check named here — a printer bug, so nothing was written.
+    /// The printed text failed the check named here, a printer bug, so nothing was written.
     Unsound(String),
 }
 
@@ -59,17 +50,16 @@ impl fmt::Display for FmtFault {
 pub enum FmtOutcome {
     /// It was already canonical; nothing was written.
     Unchanged,
-    /// It was rewritten — or, under `--check`, would have been.
+    /// It was rewritten, or under `--check` would have been.
     Changed,
     /// It was left as it was, for this reason.
     Faulted(FmtFault),
 }
 
-/// One file `afkd fmt` visited, named as the operator will read it: the argument as typed, or
-/// joined with the path the walk found under it.
+/// One file `afkd fmt` visited, named as the operator will read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FmtFile {
-    /// The path as printed — also the `file` of every diagnostic about it.
+    /// The path as printed, also every diagnostic's `file`.
     pub path: String,
     /// What happened to it.
     pub outcome: FmtOutcome,
@@ -98,8 +88,8 @@ impl FmtReport {
     }
 }
 
-/// `src`'s canonical text, through the settings printer when `settings` is set and the package
-/// printer otherwise. A syntax error comes back with its diagnostics rendered against `name`.
+/// `src`'s canonical text through the settings or the package printer; a syntax error comes
+/// back rendered against `name`.
 pub fn format_text(name: &str, settings: bool, src: &str) -> Result<String, FmtFault> {
     let printed = match settings {
         true => afkd_lang::format_settings(src),
@@ -114,13 +104,12 @@ pub fn format_text(name: &str, settings: bool, src: &str) -> Result<String, FmtF
     })
 }
 
-/// Format every file `args` names — a directory recursively, `.` when `args` is empty — writing
-/// each one that changes unless `check` is set.
+/// Format every file `args` names, `.` when empty, writing each change unless `check`.
 pub fn format_paths(args: &[String], check: bool) -> FmtReport {
     let mut targets = Vec::new();
     let mut report = FmtReport::default();
     if args.is_empty() {
-        // The no-argument form prints paths relative to the cwd, without a `./` in front.
+        // Paths relative to the cwd, with no `./` in front.
         walk(Path::new("."), Path::new(""), &mut targets, &mut report);
     }
     for arg in args {
@@ -166,9 +155,8 @@ fn format_file(path: &Path, shown: &str, check: bool) -> FmtOutcome {
     FmtOutcome::Changed
 }
 
-/// Whether `path` is a settings file (§16.4): a `top.afkd`, or a plugin's config file at
-/// `plugins/@scope/name.afkd`. Judged on the absolute path, so a file named from inside its
-/// scope directory (`afkd fmt web_ui.afkd` in `plugins/@examples/`) is still recognized.
+/// Whether `path` is a settings file, judged on the absolute path so a file named from inside
+/// its scope directory is still recognized.
 fn is_settings_file(path: &Path) -> bool {
     fn name(path: Option<&Path>) -> Option<&str> {
         path.and_then(Path::file_name)
@@ -183,9 +171,8 @@ fn is_settings_file(path: &Path) -> bool {
         && name(scope.and_then(Path::parent)) == Some("plugins")
 }
 
-/// Collect the `.afkd` files under `dir` into `targets`, each paired with its name as shown —
-/// `shown` joined with the path below `dir`. A directory that cannot be listed is a fault in
-/// `report`, and the walk goes on without it.
+/// Collect the `.afkd` files under `dir` into `targets`, each with its shown name. A directory
+/// that cannot be listed is a fault, and the walk goes on.
 fn walk(dir: &Path, shown: &Path, targets: &mut Vec<(PathBuf, String)>, report: &mut FmtReport) {
     let listed = fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>());
     let mut entries = match listed {
@@ -206,8 +193,7 @@ fn walk(dir: &Path, shown: &Path, targets: &mut Vec<(PathBuf, String)>, report: 
             continue;
         }
         let (path, below) = (entry.path(), shown.join(name));
-        // `DirEntry::file_type` does not follow a symlink, so a link is told apart here and
-        // only ever kept when it leads to a file — never walked into.
+        // `DirEntry::file_type` does not follow a link: one is kept only when it leads to a file.
         let is_dir = match entry.file_type() {
             Ok(kind) if kind.is_symlink() => match fs::metadata(&path) {
                 Ok(meta) if meta.is_dir() => continue,
@@ -226,7 +212,7 @@ fn walk(dir: &Path, shown: &Path, targets: &mut Vec<(PathBuf, String)>, report: 
     }
 }
 
-/// How a walked directory is named in a fault: its display path, or `.` for the cwd itself.
+/// How a walked directory is named in a fault: its display path, or `.`.
 fn shown_path(dir: &Path, shown: &Path) -> String {
     match shown.as_os_str().is_empty() {
         true => dir.display().to_string(),

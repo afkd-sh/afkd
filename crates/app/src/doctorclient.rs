@@ -1,32 +1,8 @@
-//! The `afkd @host doctor` read (ADR-0079 §2f): the readiness pass a daemon runs on **its
-//! own** host against **its own** config, asked over the control wire and rendered by the
-//! same renderer a local `doctor` uses.
-//!
-//! The [`statusclient`](crate::statusclient) / [`runsclient`](crate::runsclient) twin, with
-//! one grammar difference that shapes this whole module: `doctor` goes remote **only** on an
-//! explicit `@host[:port]` target. It is one of the two target-consuming commands that keep a
-//! local `[PATH]` ([`validateclient`](crate::validateclient) is the other, on the same terms),
-//! so letting a configured `top { endpoint }` redirect a bare invocation would make
-//! `afkd doctor ./my.conf` silently probe another machine against a file it never read. So
-//! there is no local arm here at all — `main` keeps the local pass where it always was — and
-//! [`query_doctor`] takes the host by value. The stored `top { password }` is still read, for
-//! a gated endpoint.
-//!
-//! Two things make the remote arm more than a socket read, and each is a pure function below
-//! so the whole table is testable without a daemon:
-//!
-//! - **The answer arrives behind a burst.** A TCP attach replays the snapshot and the whole
-//!   served run-tree/log backfill before it ever reads the command, so [`drive`] must read
-//!   past every frame that is not the answer rather than settle on the first thing it sees.
-//! - **The report crosses as a mirror, not as the type.** [`ReadinessReport`] lives in
-//!   `afkd-system`, which carries no serde and should not grow one for a wire concern (the
-//!   tree's own direction: `proto::NodeStatus` is a mirror of the engine's, precisely so the
-//!   lower crate stays serde-free). So [`to_document`]/[`from_document`] map it through the
-//!   [`WireFinding`] mirror here, exactly as `runs::to_document` does for a row.
-//!
-//! No clock rides with the answer. A readiness report is entirely present-tense — a verdict
-//! about the host as it is right now — so, unlike a status document or a run listing, it
-//! carries no absolute stamp for a client to render an age from (see [`Meta::Doctor`]).
+//! `afkd @host doctor`: the readiness pass a daemon runs on its own host against its own
+//! config, rendered by the same renderer as a local `doctor`. Remote only on an explicit
+//! target, as for `validate`: a configured endpoint must not make `afkd doctor ./my.conf`
+//! probe another machine. [`ReadinessReport`] lives in serde-free `afkd-system`, so it
+//! crosses through the [`WireFinding`] mirror here.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -37,49 +13,27 @@ use crate::client;
 use crate::proto::{Command, Frame, Meta};
 use crate::{ProbeFinding, ProbeOutcome, ReadinessReport};
 
-/// How long the daemon has to answer the query, from the moment it is written. Longer than
-/// the 5s its two read-only siblings pay, and deliberately **longer than the daemon's own
-/// `DOCTOR_DEADLINE`**: this query makes the daemon do real work (a `--version`-class spawn
-/// per declared requirement, each bounded by the probe timeout), and a client that gave up
-/// first would report "did not answer" about a daemon that was about to answer — turning a
-/// slow host into an unreachable one. Nothing within it means the daemon is not answering,
-/// which is also what an **older** daemon produces (it decodes the query to
-/// `Command::Unknown` and ignores it, §3 skew).
+/// How long the daemon has to answer: longer than its own `DOCTOR_DEADLINE`, since the pass
+/// spawns a probe per requirement, and a client that gave up first would turn a slow host
+/// into an unreachable one.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
-/// What one `afkd @host doctor` invocation resolved to: a readiness report to print, or a
-/// diagnostic about the daemon it could not get one from. The CLI prints either and exits —
-/// the report through the same `render::report` a local pass prints, so the two transports
-/// cannot describe one host differently.
+/// What one `afkd @host doctor` resolved to: a report, printed through the same renderer as a
+/// local pass, or a diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DoctorAnswer {
-    /// The report to print, on stdout; the exit code follows its `is_ready()` verdict — 0
-    /// ready, 3 not, exactly as a local `doctor`'s does.
+    /// The report; the exit code follows `is_ready()`, 0 or 3, as locally.
     Report(ReadinessReport),
-    /// No report: the daemon was unreachable, refused the query, or never answered it. The
-    /// text goes to stderr and the command exits **1** — "could not ask" and "not ready" are
+    /// No report: the daemon did not answer. Exit 1: "could not ask" and "not ready" are
     /// different answers, and only the second is a 3.
     Unanswered(String),
 }
 
-/// Ask the daemon at `host` whether **its** host can still run **its** config (ADR-0079 §2f).
-///
-/// The endpoint is resolved through `resolve_target` like every other daemon-facing verb, so
-/// a portless target gains `:8788` and a stored `top { password }` is sent — but the target
-/// itself is required rather than optional, so a configured `top { endpoint }` can never
-/// redirect this command (see the module docs).
-///
-/// coverage: Category-A effectful exclusion — this body needs a live daemon socket (and, on a
-/// gated endpoint, a real terminal for the password prompt). The liftable logic is
-/// [`from_document`] and the [`drive`] loop over a plain channel, both unit-tested below;
-/// `resolve_target` and `attach` are `top.rs`'s, already covered; and
-/// `crates/cli/tests/e2e_doctor.rs` drives the whole thing against a real daemon over a real
-/// TCP bind.
+/// Ask the daemon at `host` whether its host can still run its config. The target is
+/// required, so a configured endpoint can never redirect it. Needs a live daemon, so
+/// `e2e_doctor.rs` covers this body.
 pub fn query_doctor(host: String) -> DoctorAnswer {
-    // The configured `endpoint` cannot win here — `resolve_target` prefers the explicit
-    // target, and this command always has one — so `None` is unreachable in practice. Kept
-    // truthful rather than `expect`-ed, since a parser that let an empty target through would
-    // panic here.
+    // `None` is unreachable with an explicit target; kept truthful rather than `expect`-ed.
     let Some(mut target) = client::remote(Some(host)) else {
         return DoctorAnswer::Unanswered("no daemon to ask: name one with @host[:port]".into());
     };
@@ -94,29 +48,19 @@ pub fn query_doctor(host: String) -> DoctorAnswer {
     }
 }
 
-/// Read frames until the daemon's answer arrives: `Ok(document)` for a [`Meta::Doctor`],
-/// `Err(text)` for a refusal it sent or a deadline that expired.
-///
-/// **Everything else is ignored** — the attach snapshot, the served backfill burst, live
-/// events and log lines all flow on this same connection, and none of them is an answer. Held
-/// apart from [`query_doctor`]'s socket work so it is drivable from a plain channel, which is
-/// how the timeout path is tested without a daemon.
+/// Read frames until the answer, `Ok(document)` or `Err(text)`; everything else is ignored.
 fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> Result<String, String> {
     client::await_frame(frames, wait, |frame| match frame {
         Frame::Meta(Meta::Doctor { json }) => Some(Ok(json)),
-        // The daemon considered the query and refused it — an unauthenticated endpoint, a pass
-        // already in flight, a config that no longer builds, its own deadline, or a report too
-        // large to frame. Its own text is what the operator reads.
+        // A refusal, in the daemon's own text.
         Frame::Meta(Meta::Error { message }) => Some(Err(message)),
         _ => None,
     })
     .unwrap_or_else(|| Err(client::silent(endpoint)))
 }
 
-/// The report as the compact JSON document [`Meta::Doctor`] carries. An object rather than a
-/// bare array so a later field has somewhere to land without a version bump, and — like
-/// `runs::to_document` — a serialization that cannot fail in practice degrades to the empty
-/// document rather than propagating an error nobody could act on.
+/// The report as the JSON document [`Meta::Doctor`] carries: an object, so a later field has
+/// somewhere to land. A failed serialization degrades to the empty document.
 pub(crate) fn to_document(report: &ReadinessReport) -> String {
     let document = Document {
         findings: report.findings.iter().map(WireFinding::from).collect(),
@@ -124,11 +68,7 @@ pub(crate) fn to_document(report: &ReadinessReport) -> String {
     serde_json::to_string(&document).unwrap_or_else(|_| String::from(r#"{"findings":[]}"#))
 }
 
-/// Read a served document back into a report, degrading a garbled one to an **empty** report
-/// rather than panicking — `runs::from_document`'s posture. An empty report renders as the
-/// honest `✓ ready — 0 of 0 checks passed` the local pass prints for a config that declares
-/// no host need; the client only ever reaches this past a successful frame decode, so the
-/// degenerate case is a daemon serving a document this build cannot read at all.
+/// Read a served document back into a report, a garbled one degrading to the empty report.
 pub(crate) fn from_document(json: &str) -> ReadinessReport {
     let findings = serde_json::from_str::<Document>(json)
         .map(|document| document.findings.iter().map(ProbeFinding::from).collect())
@@ -142,25 +82,20 @@ struct Document {
     findings: Vec<WireFinding>,
 }
 
-/// The wire mirror of one [`ProbeFinding`] — the serde spelling `afkd-system` deliberately
-/// does not carry (see the module docs). Field-for-field, so a row the wire drops is a row
-/// the two transports would render differently.
+/// The wire mirror of one [`ProbeFinding`], field for field.
 #[derive(Serialize, Deserialize)]
 struct WireFinding {
     label: String,
-    /// Omitted when absent, so an executable row's document is the shape it always was; a
-    /// sandbox/skill row carries the policy or skill name it certifies.
+    /// Omitted when absent, so an executable row's document keeps its shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<String>,
     outcome: WireOutcome,
     reason: String,
 }
 
-/// The wire mirror of [`ProbeOutcome`]. An unrecognised tag decodes to
-/// [`Unknown`](WireOutcome::Unknown) (§3 skew) and folds to
-/// [`Indeterminate`](ProbeOutcome::Indeterminate): semantically exact — this client could not
-/// determine the outcome — and fail-closed, since indeterminate fails the readiness gate
-/// (ADR-0014 §6). A newer daemon's new verdict can therefore never read as "ready".
+/// The wire mirror of [`ProbeOutcome`]. An unrecognised tag folds to
+/// [`Indeterminate`](ProbeOutcome::Indeterminate), which fails the gate, so a newer daemon's
+/// new verdict can never read as "ready".
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum WireOutcome {

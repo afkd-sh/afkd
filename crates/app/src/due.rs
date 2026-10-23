@@ -1,25 +1,10 @@
-//! The file-backed due journal (`catch_up`): the effectful
-//! [`DueJournal`](afkd_engine::duejournal::DueJournal) adapter a headless run installs,
-//! persisting each opted-in timed service's **next-due instant** to
-//! `~/.local/state/afkd/due.json` so its schedule survives the daemon not running.
-//!
-//! **The epoch lives here.** The port speaks in *remaining wait* so the engine gains no
-//! third notion of time; this adapter is the only place that turns a gap into an absolute
-//! instant and back, through [`crate::status::now_ms`]. A recorded instant that has passed
-//! reads back as [`Duration::ZERO`] — the trigger's "one run fell due while afkd was down"
-//! signal — and an unrecorded owner reads back `None`.
-//!
-//! **Pruned at load.** Only owners named by the loaded config survive the load, so a
-//! renamed service or a retired `instances auto` pool copy cannot grow the file unbounded
-//! (and a recycled `pool.1` never inherits the retired copy's due instant). The prune
-//! flushes only when it actually dropped something, so a config with no stale owners —
-//! including every `catch_up`-free config — leaves the file byte-identical.
-//!
-//! **Process-global.** A run installs one journal for the whole process (via
-//! [`set_due_journal`]); the four time-trigger factories read it ([`current_due_journal`])
-//! and bind a tracker per service, and the supervisor takes the same handle to clear a
-//! record at the stop edge. This mirrors [`crate::claims`] — the per-home journal, like
-//! the per-home lock, has exactly one writer.
+//! The file-backed due journal for `catch_up`: persists each opted-in timed service's next
+//! due instant to `due.json`, so its schedule survives the daemon not running. The engine port
+//! speaks in remaining waits; this is the one place that converts to absolute instants and
+//! back, and a passed instant reads back as zero, the "a run fell due while afkd was down"
+//! signal. Owners the config no longer names are pruned at load, so a retired pool copy
+//! neither grows the file nor bequeaths its instant; the prune writes only when it dropped
+//! something. One journal per process, like the per-home lock.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -29,19 +14,15 @@ use std::time::Duration;
 use afkd_engine::duejournal::DueJournal;
 use afkd_engine::sync::lock;
 
-/// The process-wide due journal a headless run installs. Unset on the hermetic
-/// `validate` / `doctor` build, so nothing is ever read or written there.
+/// The process-wide due journal; unset on the `validate` and `doctor` builds.
 static DUE_JOURNAL: OnceLock<Arc<dyn DueJournal>> = OnceLock::new();
 
-/// Install the process due journal (idempotent; a second install is ignored). Called
-/// once by `run_headless` before the services are built.
+/// Install the process due journal; a second install is ignored.
 pub(crate) fn set_due_journal(journal: Arc<dyn DueJournal>) {
     let _ = DUE_JOURNAL.set(journal);
 }
 
-/// The installed process due journal, if any — read by the four time-trigger factories to
-/// bind a `catch_up` service's tracker, and by `run_headless` to hand the supervisor the
-/// same handle. `None` off the headless run path.
+/// The installed process due journal, if any.
 pub(crate) fn current_due_journal() -> Option<Arc<dyn DueJournal>> {
     DUE_JOURNAL.get().cloned()
 }
@@ -50,16 +31,13 @@ pub(crate) fn current_due_journal() -> Option<Arc<dyn DueJournal>> {
 #[derive(Debug)]
 pub struct FileDueJournal {
     path: PathBuf,
-    /// `owner` → the epoch-ms instant that owner is next due. Guarded by a plain mutex:
-    /// every access is a map lookup plus (on a write) one small atomic file write.
+    /// `owner` → the epoch-ms instant it is next due.
     due: Mutex<BTreeMap<String, u64>>,
 }
 
 impl FileDueJournal {
-    /// Load (or start empty) the journal at `path`, keeping only the owners in
-    /// `known_owners`. A missing/garbled file is an empty journal (a first run, or a
-    /// corrupt file we decline to trust) — never a fault. The pruned map is flushed only
-    /// when an entry was actually dropped, so an unchanged config writes nothing.
+    /// Load the journal at `path`, keeping only `known_owners`. A missing or garbled file is
+    /// an empty journal, never a fault.
     pub fn load(path: PathBuf, known_owners: &[String]) -> Self {
         let mut due = std::fs::read_to_string(&path)
             .ok()
@@ -79,9 +57,7 @@ impl FileDueJournal {
         journal
     }
 
-    /// Persist the map to `path` as `{ "<owner>": <epoch-ms>, … }`, atomically (temp +
-    /// rename) and best-effort. Pretty: an operator `cat`s due.json to see when each timer
-    /// is next due.
+    /// Persist the map atomically and best-effort, pretty for an operator's `cat`.
     fn flush(&self, due: &BTreeMap<String, u64>) {
         crate::atomic::write_pretty_json(&self.path, due);
     }
@@ -91,8 +67,7 @@ impl DueJournal for FileDueJournal {
     fn due_in(&self, owner: &str) -> Option<Duration> {
         let due = lock(&self.due);
         let at_ms = *due.get(owner)?;
-        // A passed instant is `ZERO`, never a negative gap: that is the trigger's
-        // "one run fell due while afkd was down" signal.
+        // A passed instant is zero, never a negative gap.
         Some(Duration::from_millis(
             at_ms.saturating_sub(crate::status::now_ms()),
         ))
@@ -110,8 +85,7 @@ impl DueJournal for FileDueJournal {
     fn clear(&self, owner: &str) {
         let mut due = lock(&self.due);
         if due.remove(owner).is_none() {
-            // Nothing recorded for this owner: the overwhelmingly common case (every stop
-            // of a `catch_up`-free service goes through here), so it must not write.
+            // The common case, every stop of a `catch_up`-free service: write nothing.
             return;
         }
         let snapshot = due.clone();
@@ -120,9 +94,8 @@ impl DueJournal for FileDueJournal {
     }
 }
 
-/// Parse a journal map from JSON (`None` on any structural fault, treated as empty). A
-/// single non-numeric entry poisons the whole file rather than being skipped: a due
-/// instant we cannot read is not one we should guess at.
+/// Parse a journal map; one unreadable entry poisons the whole file, since a due instant we
+/// cannot read is not one to guess at.
 fn parse(s: &str) -> Option<BTreeMap<String, u64>> {
     serde_json::from_str(s).ok()
 }

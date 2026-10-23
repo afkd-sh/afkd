@@ -1,31 +1,8 @@
-//! First-run config bootstrap (ADR-0020 §3/§4, ADR-0062 amendment, ADR-0075): seed the
-//! default config into afkd's config directory and expose the compiled-in bundled skills.
-//!
-//! The repo's `skills/` tree and the default config template are **compiled into
-//! the binary** (ADR-0020 §4), so afkd is self-contained — nothing need sit on disk
-//! beside it. On every `run`, [`bootstrap_home`] seeds `~/.config/afkd/`:
-//!
-//! - the config is **fill-missing** (written only when absent, never overwritten);
-//! - the user `~/.config/afkd/skills` tier (search root 2) is **not created** — afkd
-//!   never creates, seeds, or overwrites it, so a user override there is safe. It exists
-//!   only once something puts content in it (`afkd unpack-skills`, or the user by
-//!   hand), and resolution simply skips it while it is absent.
-//!
-//! It seeds the **config** family only: afkd's state directory is created by its own
-//! writers (the run lock's `create_dir_all`, the run-dir writer), so the
-//! bootstrap never leaves an empty directory behind (ADR-0075).
-//!
-//! **Bundled skills are sourced from the binary (ADR-0062 amendment).** The persistent
-//! `skills_system` reconcile tier is retired: bundled skills reach a run by
-//! being extracted straight from the embed into the per-run scratch (a virtual
-//! lowest-precedence search root, wired through [`EmbeddedSkills`]). A user who wants
-//! to own the whole set runs `afkd unpack-skills`, which extracts every bundled skill
-//! into `~/.config/afkd/skills`. So this module no longer reconciles/prunes a system
-//! tier; it just seeds the config and provides the embed.
-//!
-//! This module owns that bootstrap concern; the directory vocabulary it seeds against
-//! (`config_dir`, `ENTRY_FILENAME`) is the separate config-path concern that lives in
-//! the sibling `crate::paths` module.
+//! First-run config bootstrap: seed the default config into afkd's config directory, and
+//! expose the bundled skills compiled into the binary. The config is written only when absent;
+//! the user `skills` tier is never created, only skipped while absent, so an override there is
+//! safe. Bundled skills reach a run by extraction from the embed into its scratch, or all at
+//! once through `afkd unpack-skills`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,102 +11,51 @@ use afkd_engine::skills::BundledSkills;
 
 use crate::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, RETIRED_ENTRY_FILENAME};
 
-/// The repo's bundled `skills/` tree, **compiled into the binary** (ADR-0020 §4).
-/// `afkd-app` is `crates/app`, so the repo `skills/` is two levels up; this captures
-/// the bundled skills tree (each a directory holding a `SKILL.md` plus its helper
-/// scripts) as file *bytes* (not Unix modes — see [`extract_bundled_skill`]'s chmod
-/// fix-up). Bundled skills are extracted from this embed on demand (per-run staging
-/// or `afkd unpack-skills`, ADR-0062 amendment), so the binary is self-contained:
-/// nothing need sit on disk beside it.
+/// The repo's bundled `skills/` tree, compiled into the binary as file bytes, not modes (see
+/// [`extract_bundled_skill`]'s chmod), so nothing need sit on disk beside it.
 static BUNDLED_SKILLS: include_dir::Dir<'static> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../skills");
 
-/// The self-contained, commented config template (ADR-0020 §5), **compiled into the
-/// binary** (ADR-0020 §4) from the asset co-located with this bootstrap. The
-/// bootstrap writes it verbatim to `~/.config/afkd/daemon.afkd` when neither that file nor
-/// a retired v1 `afkd.conf` is there.
+/// The commented config template, compiled in and written verbatim to `daemon.afkd` when
+/// neither it nor a retired v1 `afkd.conf` is there.
 pub(crate) const CONFIG_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/default-config.afkd"
 ));
 
-/// A first-run bootstrap failure (ADR-0020 §3). Bootstrap runs at the very top of
-/// `run`, before any config load; a genuine I/O failure (a directory cannot be
-/// created, a seed file cannot be written) aborts the run rather than proceeding to
-/// load a config directory it just failed to seed, and no anchor at all (neither
-/// `$AFKD_HOME`, nor `$XDG_CONFIG_HOME`, nor `$HOME`; ADR-0075) is likewise a failure (§2).
-///
-/// Like [`crate::paths::DefaultConfigPathError`], `$HOME`/home-path resolution is an **app**
-/// concern, so this fault lives here beside [`bootstrap_home`]. It is `pub` and
-/// implements [`std::error::Error`] so it propagates through the binary's `anyhow`
-/// boundary and the CLI's render layer downcasts it onto the same config banner
-/// (exit 1) — the CLI keeps zero `$HOME`/asset knowledge.
+/// A first-run bootstrap failure. Bootstrap runs before any config load, so a failed seed
+/// aborts the run rather than loading a directory it just failed to seed. `pub`, so the CLI
+/// renders it on the same config banner as the other pre-config faults.
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
-    /// No anchor is set — neither `$AFKD_HOME`, nor `$XDG_CONFIG_HOME`, nor `$HOME`
-    /// (ADR-0075) — so afkd's config directory cannot be located to seed it. The message
-    /// is the shared [`anchor_unset`] opening (all three vars, and the directory that
-    /// could not be resolved) plus this fault's own tail, mirroring
-    /// [`crate::paths::DefaultConfigPathError::HomeUnset`].
+    /// No home anchor is set, so the config directory cannot be located.
     #[error("{} to seed it", anchor_unset(Family::Config))]
     HomeUnset,
-    /// A filesystem effect failed while seeding the config directory — creating it or
-    /// writing a seed file. The offending `path` is carried so the operator knows
-    /// exactly what could not be written.
+    /// A filesystem effect failed while seeding the config directory.
     #[error("could not seed afkd's config directory at {}: {source}", path.display())]
     Io {
-        /// The path whose creation/write failed.
+        /// The path whose creation or write failed.
         path: PathBuf,
         /// The underlying I/O fault.
         source: std::io::Error,
     },
 }
 
-/// Seed afkd's config directory `~/.config/afkd/` on every `run` (ADR-0020 §3,
-/// ADR-0062 amendment, ADR-0075): ensure the directory itself and write the embedded
-/// config template if absent (never overwriting an existing config, and never creating
-/// the user's `skills` tier). It is idempotent — a second run on a seeded directory
-/// writes nothing.
-///
-/// This is the `run`-only step (ADR-0020 §3 "why run only"): `validate`/`doctor`
-/// are read-only diagnostics and never call it. `run` calls it **unconditionally**,
-/// even when an explicit `[PATH]` is given (the positional overrides only the config
-/// *location*, never whether the directory is seeded — ADR-0020 §9). It resolves
-/// [`config_dir`] (`$AFKD_HOME`, else `$XDG_CONFIG_HOME`, else `$HOME`) and
-/// delegates to `bootstrap_into`; no anchor at all is a [`BootstrapError::HomeUnset`].
-/// The thin wrapper exists so the seeding logic is unit-testable against a temp
-/// directory without mutating the process environment.
+/// Seed `~/.config/afkd/` on every run, even with an explicit `[PATH]`: the directory, and
+/// the config template if absent. Idempotent. `validate` and `doctor` never call it.
 pub fn bootstrap_home() -> Result<(), BootstrapError> {
     let config_dir = config_dir().ok_or(BootstrapError::HomeUnset)?;
     bootstrap_into(&config_dir)
 }
 
-/// The testable core of [`bootstrap_home`]: perform the seeding against an explicit
-/// config directory (so unit tests drive it against a `TempDir` rather than the process
-/// environment).
-///
-/// In order (ADR-0020 §3, ADR-0062 amendment, ADR-0062 §13):
-/// 1. `create_dir_all` for `<config dir>/` **only** — never the state or data
-///    directories, which their own writers create (ADR-0075).
-/// 2. Seed `<config dir>/daemon.afkd` with the embedded [`CONFIG_TEMPLATE`] iff
-///    neither it nor a v1 `afkd.conf` ([`RETIRED_ENTRY_FILENAME`]) exists: an existing
-///    file — edited/empty/malformed — is left untouched, and a home still holding a v1
-///    config gets no starter config to run in its place, so its load fails naming
-///    `daemon.afkd`.
-///
-/// The user tier `<config dir>/skills/` is **not** created (ADR-0062 §13): it is made
-/// by whatever puts content in it — `afkd unpack-skills`, or the user dropping an
-/// override by hand — never by the bootstrap, which would only ever leave it empty.
-///
-/// No skills are materialized here either: the persistent `skills_system` reconcile
-/// tier is retired (ADR-0062 amendment). Bundled skills reach a run by being extracted
-/// from the embed into the per-run scratch, and `afkd unpack-skills` writes the full
-/// set into `~/.config/afkd/skills` on demand.
+/// The testable core of [`bootstrap_home`], against an explicit config directory: create
+/// that directory only, never the state or data ones, and seed the template iff neither it
+/// nor a v1 config exists, so a home still holding a v1 config fails its load naming
+/// `daemon.afkd` rather than running a starter in its place.
 pub(crate) fn bootstrap_into(config_dir: &Path) -> Result<(), BootstrapError> {
-    // 1. Ensure the config directory itself (create_dir_all is a no-op when present).
     create_dir_all(config_dir)?;
 
-    // 2. Seed the config only when absent — never clobber the user's file.
+    // Never clobber the user's file.
     let config_path = config_dir.join(ENTRY_FILENAME);
     if !config_path.exists() && !config_dir.join(RETIRED_ENTRY_FILENAME).exists() {
         write_file(&config_path, CONFIG_TEMPLATE.as_bytes())?;
@@ -137,22 +63,10 @@ pub(crate) fn bootstrap_into(config_dir: &Path) -> Result<(), BootstrapError> {
     Ok(())
 }
 
-/// Extract the bundled skill named `name` (its embed `relpath`) as a flat unit into
-/// `dst`, mode-preserving and **never overwriting** (ADR-0062 amendment). This is the
-/// single materialization primitive shared by per-run staging (through
-/// [`EmbeddedSkills::extract`]) and `afkd unpack-skills` (through [`crate::unpack_skills`]).
-///
-/// - **Never-overwrite:** if `dst` already exists, return `Ok(())` untouched — the
-///   caller's already-staged/owned copy wins, mirroring `link_skill`'s guard.
-/// - Otherwise, for each file in the skill, create its parents, write the embed
-///   bytes, and re-apply the executable bit to `*.sh`/`*.py` helpers (ADR-0020 §4 —
-///   `include_dir!` captures bytes, not modes).
-///
-/// A `name` the embed does not carry is a no-op `Ok(())` (resolution only extracts a
-/// name the embed `contains`, so this is defensive). Every I/O fault maps to a
-/// path-bearing [`BootstrapError::Io`].
+/// Extract the bundled skill `name` into `dst`, never overwriting an existing copy, and
+/// re-apply the executable bit to `*.sh`/`*.py` helpers, since the embed holds bytes, not
+/// modes. The one primitive per-run staging and `afkd unpack-skills` share.
 pub(crate) fn extract_bundled_skill(name: &str, dst: &Path) -> Result<(), BootstrapError> {
-    // Never overwrite an existing dest — the already-present copy is authoritative.
     if dst.exists() {
         return Ok(());
     }
@@ -173,10 +87,7 @@ pub(crate) fn extract_bundled_skill(name: &str, dst: &Path) -> Result<(), Bootst
     Ok(())
 }
 
-/// The app's [`BundledSkills`] provider over the compiled-in embed (ADR-0062
-/// amendment): the seam the engine's [`SkillPrep`](afkd_engine::skills::SkillPrep)
-/// resolves and stages a bundled skill through, without the engine ever naming
-/// `include_dir!`. A unit struct — the embed is a static.
+/// The [`BundledSkills`] provider over the embed, so the engine never names `include_dir!`.
 #[derive(Debug)]
 struct EmbeddedSkills;
 
@@ -197,9 +108,7 @@ impl BundledSkills for EmbeddedSkills {
     }
 
     fn extract(&self, name: &str, dst: &Path) -> std::io::Result<()> {
-        // Map the path-bearing BootstrapError back to a bare io::Error at the engine
-        // seam boundary (the engine's trait speaks io::Result); the extract failure is
-        // logged-and-skipped there, so the path detail is not needed.
+        // The engine's trait speaks `io::Result`, and logs and skips a failure.
         extract_bundled_skill(name, dst).map_err(|err| match err {
             BootstrapError::Io { source, .. } => source,
             other => std::io::Error::other(other.to_string()),
@@ -207,50 +116,35 @@ impl BundledSkills for EmbeddedSkills {
     }
 }
 
-/// The compiled-in bundled skills as a [`BundledSkills`] provider, for the wiring to
-/// attach to a [`SkillPrep`](afkd_engine::skills::SkillPrep) as the lowest-precedence
-/// virtual root (ADR-0062 amendment).
+/// The bundled skills as a provider, attached as the lowest-precedence virtual root.
 pub(crate) fn embedded_skills() -> Arc<dyn BundledSkills> {
     Arc::new(EmbeddedSkills)
 }
 
-/// A bundled skill located in the embed: its path relative to the embed root (e.g.
-/// `telegram`) and every file it carries (each file's path relative to the
-/// skill dir, e.g. `SKILL.md`/`post_comment.py`, plus its embedded bytes).
+/// A bundled skill in the embed: its relative path and every file it carries.
 pub(crate) struct BundledSkill<'a> {
     pub(crate) relpath: PathBuf,
     pub(crate) files: Vec<BundledFile<'a>>,
 }
 
-/// One file inside a [`BundledSkill`]: its path relative to the skill directory and
-/// its embedded bytes.
+/// One file of a [`BundledSkill`]: its path in the skill and its bytes.
 pub(crate) struct BundledFile<'a> {
     pub(crate) relpath: PathBuf,
     pub(crate) contents: &'a [u8],
 }
 
-/// Enumerate every bundled skill in the embed (ADR-0020 §3/§4) — a *skill* is a
-/// directory containing a `SKILL.md` manifest, named by the local [`SKILL_MANIFEST`]
-/// const ("SKILL.md") which matches the engine's private `SKILL.md` manifest
-/// convention (kept in lock-step with the engine's own resolution). Walks the
-/// embedded tree recursively; for each directory that holds a `SKILL.md`, yields its
-/// path relative to the embed root plus the full set of files beneath it. The walk is
-/// done over the compiled-in [`include_dir::Dir`], so it touches no real filesystem.
+/// Every bundled skill in the embed: each directory holding a `SKILL.md`, with all its files.
 pub(crate) fn bundled_skills() -> Vec<BundledSkill<'static>> {
     let mut skills = Vec::new();
     collect_bundled_skills(&BUNDLED_SKILLS, &mut skills);
     skills
 }
 
-/// The marker filename that identifies a skill directory, kept in lock-step with the
-/// engine's `SKILL_MANIFEST` ("SKILL.md"). Named here so the embed walk uses the
-/// same manifest convention the engine's resolution does.
+/// The marker filename of a skill directory, the same as the engine's.
 const SKILL_MANIFEST: &str = "SKILL.md";
 
-/// Recurse into `dir`, appending every skill directory (one holding a `SKILL.md`)
-/// found at or below it. A skill dir's whole subtree is captured as its files; the
-/// walk does not descend *past* a skill into nested sub-skills (skills are leaves in
-/// this tree — the bundled `telegram` is a flat leaf, not a nested skill).
+/// Append every skill directory at or below `dir`; the walk does not descend past a skill,
+/// since skills are leaves.
 fn collect_bundled_skills<'a>(dir: &'a include_dir::Dir<'a>, out: &mut Vec<BundledSkill<'a>>) {
     let is_skill = dir
         .files()
@@ -270,17 +164,14 @@ fn collect_bundled_skills<'a>(dir: &'a include_dir::Dir<'a>, out: &mut Vec<Bundl
     }
 }
 
-/// Gather every file beneath a skill `dir`, each as a path **relative to the skill
-/// root** (`skill_root`) plus its embedded bytes — recursing into helper
-/// subdirectories so the whole skill subtree is captured.
+/// Every file beneath a skill `dir`, relative to `skill_root`, helper subdirectories included.
 fn collect_skill_files<'a>(
     dir: &'a include_dir::Dir<'a>,
     skill_root: &Path,
     out: &mut Vec<BundledFile<'a>>,
 ) {
     for file in dir.files() {
-        // `file.path()` is relative to the embed root; strip the skill root so the
-        // destination is anchored under `<config dir>/skills/<relpath>/`.
+        // Strip the skill root, so the destination anchors under `skills/<relpath>/`.
         let rel = file
             .path()
             .strip_prefix(skill_root)
@@ -296,15 +187,12 @@ fn collect_skill_files<'a>(
     }
 }
 
-/// Whether `path` names a helper script (a `*.sh` or `*.py` file) that must carry
-/// the executable bit (ADR-0020 §4). A `SKILL.md` is a normal file and is excluded.
+/// Whether `path` is a `*.sh` or `*.py` helper that needs the executable bit.
 fn is_executable_helper(path: &Path) -> bool {
     matches!(path.extension().and_then(|e| e.to_str()), Some("sh" | "py"))
 }
 
-/// `create_dir_all`, mapping any I/O fault to a [`BootstrapError::Io`] carrying the
-/// offending `path` (ADR-0020 §3 structured failure). Idempotent: an existing dir is
-/// a no-op, not an error.
+/// `create_dir_all`, a fault mapped to a path-bearing [`BootstrapError::Io`].
 fn create_dir_all(path: &Path) -> Result<(), BootstrapError> {
     std::fs::create_dir_all(path).map_err(|source| BootstrapError::Io {
         path: path.to_path_buf(),
@@ -312,8 +200,7 @@ fn create_dir_all(path: &Path) -> Result<(), BootstrapError> {
     })
 }
 
-/// Write `bytes` to `path`, mapping any I/O fault to a [`BootstrapError::Io`]
-/// carrying the offending `path`.
+/// Write `bytes` to `path`, a fault mapped to a path-bearing [`BootstrapError::Io`].
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), BootstrapError> {
     std::fs::write(path, bytes).map_err(|source| BootstrapError::Io {
         path: path.to_path_buf(),
@@ -321,12 +208,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), BootstrapError> {
     })
 }
 
-/// Set mode `0o755` on `path` (ADR-0020 §4 executable-bit fix-up). On unix — this
-/// workspace's target — it applies the bit via
-/// [`PermissionsExt`](std::os::unix::fs::PermissionsExt), matching how the existing
-/// `fs::copy` paths preserve a helper script's executable bit; on any non-unix target it
-/// is a no-op (see the shim below), so [`extract_bundled_skill`]'s call site stays
-/// cfg-free and the crate compiles on every target.
+/// Set mode `0o755` on `path`.
 #[cfg(unix)]
 fn set_executable(path: &Path) -> Result<(), BootstrapError> {
     use std::os::unix::fs::PermissionsExt;
@@ -337,10 +219,7 @@ fn set_executable(path: &Path) -> Result<(), BootstrapError> {
     })
 }
 
-/// Non-unix no-op shim for [`set_executable`]: there is no unix mode bit to set, so
-/// the executable-bit fix-up is simply a no-op here. It exists so
-/// [`extract_bundled_skill`]'s call site needs no `#[cfg]` and the crate compiles
-/// on every target (this workspace targets unix, where the real impl above runs).
+/// The non-unix no-op, so the call site needs no `#[cfg]`.
 #[cfg(not(unix))]
 fn set_executable(_path: &Path) -> Result<(), BootstrapError> {
     Ok(())

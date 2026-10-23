@@ -1,54 +1,21 @@
-//! The **companion supervisor** (ADR-0082 §1/§7): the daemon runs one child per installed
-//! companion, keeps it alive, tells it where the control socket is, and ends it on the way
-//! down.
-//!
-//! Installing a companion is the opt-in (lang-v2 §16.1). That is the whole trust boundary
-//! (§12): the config directory the operator installed it into, whose
-//! `plugins/@scope/name.afkd` configures it, and nothing afkd places on disk outside it is
-//! ever a silent code-execution channel.
-//!
-//! One line in, one line out, in the framing §6 already fixes — newline-delimited JSON,
-//! [`MAX_LINE`] capped, unknown fields ignored, `proto` equality:
+//! The companion supervisor: one child per installed companion, kept alive, told where the
+//! control socket is, and ended on the way down. Installing a companion is the opt-in. One
+//! line in, one line out, then afkd says nothing more: the child's work is on the control
+//! socket, as any `afkd top` client, so a companion costs no new protocol surface. The socket
+//! crosses as data, so a companion never re-derives the home precedence.
 //!
 //! ```text
-//! → {"call":"hello","proto":2,"name":"@acme/webui",
-//!    "socket":"/home/you/.local/state/afkd/sock",
-//!    "settings":{"port":8770}}
+//! → {"call":"hello","proto":2,"name":"@acme/webui","socket":"…/sock","settings":{"port":8770}}
 //! ← {"ok":true,"proto":2}
 //! ```
 //!
-//! Then afkd says nothing more, ever. **The child's work is on the control socket**, where
-//! it attaches as any `afkd top` does (ADR-0060) — which is what keeps this shape's
-//! extension point "the control socket, as a client" and costs afkd no new protocol
-//! surface. The socket path crosses as *data* rather than being left for the child to
-//! re-derive: a companion must never re-implement ADR-0075's precedence, and one under
-//! `AFKD_HOME=/var/lib/afkd` has to reach the right daemon.
-//!
-//! **stdout is protocol only until the handshake; stderr never is.** After the reply both
-//! streams are the debug channel and are pumped line-by-line into the daemon log under the
-//! plugin's own tag, exactly as a trigger child's stderr is pumped into its service's sink
-//! — a companion has no service, so [`DaemonLog`](crate::DaemonLog) is its sink.
-//!
-//! **Lifetime.** A child that exits is restarted on a doubling backoff, and the backoff
-//! resets once it has stayed up for [`Limits::survival`]; a child that will not stay up is
-//! **parked** after [`FAILURE_BOUND`] consecutive failures with one line naming it, rather
-//! than restarted forever. A reload re-arms a parked companion for free, because a reload
-//! restarts the companions whose settings changed — deliberately **not** ADR-0028's
-//! restart-to-adopt exception, which exists to protect a running service's in-flight work:
-//! a companion has none, its state is a page a browser will re-fetch.
-//!
-//! **Shutdown closes stdin first.** EOF on stdin is the companion's signal to close its
-//! listener and its streams; after [`Limits::stdin_grace`] the tracked group is ended with
-//! `kill_group_now`, and `kill_all` at process exit stays the backstop it already is. The
-//! grace is **per companion, serially**: N companions cost up to N × grace on a drain,
-//! which is acceptable at today's N (one companion is the realistic case) and simpler than a
-//! join-all fan-out.
-//!
-//! **The lock is never held across a join.** [`Companions::stop_all`] takes the entries out
-//! of the map under the lock and *releases it* before it touches a child: joining a
-//! supervision thread while holding `live` would deadlock against a thread reaching for the
-//! same lock, and this suite reports a deadlock as a timeout with no output rather than as
-//! a red assertion. The ordering is written here, not only in the code.
+//! After the handshake both streams are the debug channel, pumped into the daemon log under
+//! the plugin's tag. A child that exits restarts on a doubling backoff, reset once it stays up
+//! for [`Limits::survival`], and is parked after [`FAILURE_BOUND`] straight failures rather
+//! than restarted forever; a reload that changes its settings re-arms it. Shutdown closes
+//! stdin first, the companion's signal to close down, then ends its group after a grace, per
+//! companion and serially. The `live` lock is never held across a join, which would deadlock
+//! against a thread reaching for it.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -73,29 +40,23 @@ use crate::DaemonLog;
 /// The one call this protocol makes.
 const HELLO: &str = "hello";
 
-/// How many consecutive failures — with no [`Limits::survival`] of uptime between them —
-/// park a companion. A silently absent web UI is bad; a log line every minute forever is
-/// worse. Not a constructor argument: the number is the policy, and no test needs it
-/// smaller than the ladder it already rides.
+/// How many consecutive failures without a survival between them park a companion: a
+/// silently absent web UI is bad, a log line every minute forever worse.
 const FAILURE_BOUND: u32 = 5;
 
-/// The timings the supervisor runs on.
-///
-/// Constructor arguments rather than bare constants read at the call site, for the reason
-/// [`CALL_DEADLINE`](crate::plugintrigger)'s own doc gives: the restart/park test injects
-/// milliseconds instead of sleeping out a minute of wall clock.
+/// The timings the supervisor runs on, constructor arguments so the restart test injects
+/// milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Limits {
-    /// How long the `hello` reply may take before the child is given up on — the same
-    /// 60 s deadline the trigger protocol gives every call (ADR-0082 §7).
+    /// How long the `hello` reply may take, the trigger protocol's per-call 60 s.
     pub(crate) call_deadline: Duration,
     /// The first wait after a child exits, doubled on each further failure.
     pub(crate) backoff_base: Duration,
-    /// The ceiling that doubling stops at. A web UI whose port is taken must not become a
-    /// fork bomb; one killed by an OOM sweep must still come back.
+    /// The ceiling the doubling stops at: a web UI whose port is taken must not fork-bomb,
+    /// and one an OOM sweep killed must still come back.
     pub(crate) backoff_ceiling: Duration,
-    /// How long a child must stay up for its run to count as a success, resetting the
-    /// failure count and the backoff.
+    /// How long a child must stay up to count as a success, resetting the failures and the
+    /// backoff.
     pub(crate) survival: Duration,
     /// How long a child gets, after its stdin closes, before its group is ended.
     pub(crate) stdin_grace: Duration,
@@ -114,14 +75,8 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// The production limits, with each one overridable from the environment.
-    ///
-    /// **Test-only, like `AFKD_FAKE_NOW`** and like `AFKD_CONTROL_ACCEPT_MS`
-    /// ([`control`](crate::control)), whose doc states this same bargain for this same
-    /// reason: paying a minute of wall clock per restart leg would be worse for the suite
-    /// than a read of the environment here. Not documented in `docs/cli.md` — these are
-    /// not operator knobs, and a malformed value falls back to the constant rather than
-    /// refusing a daemon over a variable nobody was supposed to set.
+    /// The production limits, each overridable from the environment for the tests only: not
+    /// operator knobs, so a malformed value falls back rather than refusing a daemon.
     pub(crate) fn from_env() -> Self {
         let base = Self::default();
         let ms = |key: &str, fallback: Duration| millis_or(std::env::var(key).ok(), fallback);
@@ -135,20 +90,14 @@ impl Limits {
     }
 }
 
-/// Whole milliseconds out of one [`Limits::from_env`] variable (or one of `afkd stop`'s two
-/// waits), or the constant behind it.
-///
-/// Split out so the fallback is decidable without touching process-global environment,
-/// which every test in this binary shares. A malformed value takes the **same** arm an
-/// absent one does: refusing a daemon over a variable nobody was supposed to set would be
-/// the worse failure.
+/// Whole milliseconds from one test override variable, or the fallback, a malformed value
+/// included. Split out so it is decidable without the shared process environment.
 pub(crate) fn millis_or(raw: Option<String>, fallback: Duration) -> Duration {
     raw.and_then(|raw| raw.parse::<u64>().ok())
         .map_or(fallback, Duration::from_millis)
 }
 
-/// Where one companion's restart policy stands: how many times in a row it has failed, and
-/// how long the next wait is.
+/// Where one companion's restart policy stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Restarts {
     failures: u32,
@@ -165,7 +114,7 @@ enum AfterRun {
 }
 
 impl Restarts {
-    /// The state a freshly started companion is in.
+    /// A freshly started companion's state.
     fn new(limits: &Limits) -> Self {
         Self {
             failures: 0,
@@ -173,11 +122,8 @@ impl Restarts {
         }
     }
 
-    /// Fold one ended run into the policy and say what happens next.
-    ///
-    /// `survived` is "the child stayed up at least [`Limits::survival`]", which is the one
-    /// thing that resets both counters — a restart on its own resets nothing, or a child
-    /// crash-looping every 200 ms would never park.
+    /// Fold one ended run in and say what happens next. Only `survived` resets the counters,
+    /// or a child crash-looping every 200 ms would never park.
     fn after(&mut self, survived: bool, limits: &Limits) -> AfterRun {
         if survived {
             self.failures = 0;
@@ -194,28 +140,23 @@ impl Restarts {
     }
 }
 
-/// One configured companion, resolved once per start or reload from the carried registry
-/// by [`companion_specs`](crate::factories::companion_specs).
-///
-/// [`PartialEq`] is the reload's whole diff: two specs compare equal exactly when nothing
-/// about the child would change, and `settings` is compared **by value** (a duration is
-/// typed, its milliseconds), so `refresh 1m` against `refresh 60s` is not a change.
+/// One configured companion, resolved per start or reload. [`PartialEq`] is the reload's whole
+/// diff, `settings` compared by value, so `refresh 1m` against `refresh 60s` is no change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompanionSpec {
     /// The companion's install name, `@scope/name`.
     pub(crate) name: String,
-    /// The program to spawn — the manifest's `exec`, already joined onto the plugin's own
-    /// directory by discovery.
+    /// The program to spawn, joined onto the plugin's directory.
     pub(crate) exec: PathBuf,
-    /// The plugin's own directory, which is the child's working directory.
+    /// The plugin's directory, the child's working directory.
     pub(crate) dir: PathBuf,
-    /// The plugin protocol its manifest declares, which `hello` speaks.
+    /// The plugin protocol `hello` speaks.
     pub(crate) proto: u32,
     /// Its `plugins/@scope/name.afkd`, typed by its manifest, defaults filled.
     pub(crate) settings: serde_json::Value,
 }
 
-/// What one [`Companions::reconcile`] did, for the reload's per-companion detail lines.
+/// What one reconcile did, for the reload's detail lines.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Reconciled {
     /// Companions newly installed.
@@ -230,29 +171,27 @@ pub(crate) struct Reconciled {
 pub(crate) struct Companions {
     /// The control socket the daemon just bound, handed to every child as data.
     socket: PathBuf,
-    /// The one spawn chokepoint (ADR-0011 §7).
+    /// The one spawn chokepoint.
     groups: Arc<ChildProcessGroups>,
     /// A companion has no service, so the daemon log is its sink.
     daemon: Arc<DaemonLog>,
     limits: Limits,
-    /// The live set, keyed by plugin name. **Never** locked across a join — see the module
-    /// doc.
+    /// The live set by plugin name. Never locked across a join.
     live: Mutex<HashMap<String, Live>>,
 }
 
 /// One live companion's handles, held by the set and never by its own thread.
 struct Live {
-    /// What it was started from — the reload compares against this.
+    /// What it was started from, for the reload to compare.
     spec: CompanionSpec,
-    /// The tracked process group's token, `plugin:<name>`, so the forced-shutdown reap
-    /// finds the child.
+    /// The tracked group's token, `plugin:<name>`, so the forced-shutdown reap finds it.
     token: String,
     /// Flipped to tell the supervision thread to stop restarting.
     stop: StopToken,
-    /// Flipped by the supervision thread on its way out, so a stop can wait for the child
-    /// to go without blocking on a `join` it cannot time out.
+    /// Flipped by the supervision thread on its way out, so a stop can wait with a timeout
+    /// rather than on a `join`.
     done: StopToken,
-    /// The child's write half. Dropping it is the companion's shutdown signal.
+    /// The child's write half; dropping it is the shutdown signal.
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     thread: JoinHandle<()>,
 }
@@ -274,11 +213,8 @@ impl Companions {
         }
     }
 
-    /// Start one companion: spawn its supervision thread and record its handles.
-    ///
-    /// A name already live is left alone — the reload reaches every transition through
-    /// [`Self::reconcile`], and starting a second child under one name would leave the
-    /// first untracked.
+    /// Start one companion; a name already live is left alone, since a second child under
+    /// one name would leave the first untracked.
     pub(crate) fn start(&self, spec: CompanionSpec) {
         let mut live = lock(&self.live);
         if live.contains_key(&spec.name) {
@@ -313,10 +249,8 @@ impl Companions {
         );
     }
 
-    /// Stop every companion, in one pass.
-    ///
-    /// The entries come **out of the map under the lock**, and the lock is released before
-    /// any child is touched; see the module doc for why that ordering is load-bearing.
+    /// Stop every companion: the entries leave the map under the lock, which is released
+    /// before any child is touched.
     pub(crate) fn stop_all(&self) {
         let entries: Vec<Live> = std::mem::take(&mut *lock(&self.live))
             .into_values()
@@ -334,12 +268,9 @@ impl Companions {
         }
     }
 
-    /// Bring the live set in line with `specs`: start what is new, stop what left, and
-    /// restart what changed by value — and only that.
-    ///
-    /// A restart re-arms a **parked** companion for free: its supervision thread has
-    /// already returned, so the stop half joins a finished thread and the start half spawns
-    /// a fresh one.
+    /// Bring the live set in line with `specs`: start the new, stop the gone, and restart only
+    /// what changed by value. A restart re-arms a parked companion, whose thread has already
+    /// returned.
     pub(crate) fn reconcile(&self, specs: Vec<CompanionSpec>) -> Reconciled {
         let held: HashMap<String, CompanionSpec> = lock(&self.live)
             .iter()
@@ -361,10 +292,8 @@ impl Companions {
     }
 
     /// End one companion: close its stdin, give it the grace, then end its group and join.
-    ///
-    /// `kill_group_now` runs unconditionally — it is a no-op on a group that has already
-    /// gone — and it is what unblocks the supervision thread's `wait`, so the `join` below
-    /// it can never be the thing that hangs.
+    /// The group kill is unconditional and unblocks the thread's `wait`, so the `join` cannot
+    /// hang.
     fn end(&self, entry: Live) {
         let Live {
             spec,
@@ -375,12 +304,10 @@ impl Companions {
             thread,
         } = entry;
         stop.stop();
-        // A companion whose supervision thread has already returned — one this run parked —
-        // has no child to signal and never sees an EOF. Read that *before* the wait, so the
-        // line says what happened instead of reporting the latch as a clean goodbye.
+        // A parked companion has no child and never sees an EOF; read that before the wait,
+        // so the line does not report a clean goodbye.
         let already_gone = done.is_stopped();
-        // The shutdown signal: EOF on stdin, so a cooperative companion closes its listener
-        // and its streams before anything is signalled at it.
+        // EOF on stdin, so a cooperative companion closes down before anything is signalled.
         drop(lock(&stdin).take());
         let how = match (already_gone, done.wait_timeout(self.limits.stdin_grace)) {
             (true, _) => "was not running".to_string(),
@@ -395,9 +322,7 @@ impl Companions {
     }
 }
 
-/// The panic-unwind backstop: no companion outlives the daemon even when the run path
-/// never reached its `stop_all`. `kill_all` at forced shutdown stays the process-exit
-/// backstop it already is.
+/// The panic-unwind backstop: no companion outlives the daemon.
 impl Drop for Companions {
     fn drop(&mut self) {
         for entry in lock(&self.live).values() {
@@ -407,11 +332,8 @@ impl Drop for Companions {
     }
 }
 
-/// The three-way diff one [`Companions::reconcile`] applies — decided over values alone, so
-/// the rule is pinned without a child: a name only the config has starts, a name only the
-/// live set has stops, and a name in both restarts **iff** its spec differs by value.
-///
-/// Both lists are sorted, so the reload narrates a stable order rather than a hash one.
+/// The three-way diff a reconcile applies, over values alone: config only starts, live only
+/// stops, both restarts iff the spec differs. Sorted, so the reload narrates a stable order.
 fn diff(held: &HashMap<String, CompanionSpec>, specs: &[CompanionSpec]) -> Reconciled {
     let mut out = Reconciled::default();
     let named: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
@@ -433,9 +355,8 @@ fn diff(held: &HashMap<String, CompanionSpec>, specs: &[CompanionSpec]) -> Recon
     out
 }
 
-/// Everything one supervision thread owns. Deliberately **not** a handle on
-/// [`Companions`]: the thread never touches the live map, which is what makes a stop's
-/// take-then-join ordering sufficient rather than merely conventional.
+/// Everything one supervision thread owns. Not a handle on [`Companions`]: the thread never
+/// touches the live map, which is what makes a stop's take-then-join ordering sufficient.
 struct Supervision {
     spec: CompanionSpec,
     socket: PathBuf,
@@ -449,8 +370,7 @@ struct Supervision {
 }
 
 impl Supervision {
-    /// Spawn, greet, pump and restart until the set stops this companion or the failures
-    /// bound parks it.
+    /// Spawn, greet, pump and restart until stopped or parked.
     fn run(self) {
         let mut restarts = Restarts::new(&self.limits);
         while !self.stop.is_stopped() {
@@ -501,16 +421,13 @@ impl Supervision {
         self.done.stop();
     }
 
-    /// One run of the child: spawn it, greet it, pump both its streams into the daemon log,
-    /// and wait for it to end. `Ok` is how it ended; `Err` is a **start** failure, and the
-    /// group has already been ended by the time it is returned.
+    /// One run of the child, to its end. `Err` is a start failure, its group already ended.
     fn attempt(&self) -> Result<String, String> {
         let spec = SpawnSpec::new(&self.spec.exec)
             .current_dir(&self.spec.dir)
             .stdio(SpawnStdio::PipedDuplex);
-        // Unconfined, in a tracked group under `plugin:<name>` — the posture ADR-0082 §7
-        // fixes for the trigger child, for the same reason (no seam carries a confinement
-        // stack here) and recorded the same way.
+        // Unconfined, in a tracked group, as the trigger child is: no seam carries a stack
+        // here.
         let (mut child, pgid) = self
             .groups
             .spawn_in_group(&self.token, &spec, &SandboxStack::default())
@@ -522,16 +439,13 @@ impl Supervision {
             })?;
         let pid = child.id();
         let Some(mut stdin) = child.stdin.take() else {
-            // Unreachable with `PipedDuplex`, but a child nothing can ever talk to is one
-            // that would never hear its own shutdown either.
+            // Unreachable with `PipedDuplex`; such a child would never hear its shutdown.
             self.groups.kill_group_now(&self.token);
             let _ = child.wait();
             self.groups.deregister(pgid);
             return Err("its stdin could not be opened".to_string());
         };
-        // Bounded at one, exactly as the trigger wire's is. Between the handshake and the
-        // drain thread below, that park is the only backpressure there is, and it lasts
-        // microseconds.
+        // Bounded at one, as the trigger wire's is.
         let (replies, framer) = spawn_framer(child.stdout.take());
         let stderr = child.stderr.take();
 
@@ -545,8 +459,7 @@ impl Supervision {
             return Err(problem);
         }
 
-        // Greeted: the write half becomes the set's, so a stop can drop it, and both
-        // streams become the debug channel.
+        // Greeted: the set takes the write half, so a stop can drop it.
         *lock(&self.stdin) = Some(stdin);
         self.daemon
             .companion(&self.spec.name, "started", Some(&format!("pid={pid}")));
@@ -588,23 +501,17 @@ impl Supervision {
             },
             Err(err) => format!("it could not be reaped: {err}"),
         };
-        // The child is gone, so both pipes are at EOF and both pumps end on their own.
         let _ = out_pump.join();
         let _ = err_pump.join();
         let _ = framer.join();
         self.groups.deregister(pgid);
-        // Dropped only now: holding the write half open past the child's exit would leave a
-        // stop's EOF with nothing to close.
+        // Dropped only now, so a stop's EOF has something to close until the child exits.
         *lock(&self.stdin) = None;
         Ok(ended)
     }
 
-    /// The `hello` call: the protocol version, the plugin's own name, the socket the daemon
-    /// bound, and its settings.
-    ///
-    /// Every failure here is a **start** failure. A `proto` disagreement names **both**
-    /// versions, because "this afkd speaks 2" is the half of the sentence that tells the
-    /// author which build to target.
+    /// The `hello` call. Every failure here is a start failure; a `proto` disagreement names
+    /// both versions, so the author knows which build to target.
     fn greet(
         &self,
         stdin: &mut ChildStdin,
@@ -617,8 +524,8 @@ impl Supervision {
             socket: &self.socket.to_string_lossy(),
             settings: &self.spec.settings,
         });
-        // A write error is deliberately not raised: a child that exited before reading gives
-        // us `EPIPE` here, and the reply's absence is the verdict that names what happened.
+        // A write error is not raised: an early exit gives `EPIPE`, and the missing reply is
+        // the verdict.
         let _ = stdin.write_all(request.as_bytes());
         let _ = stdin.write_all(b"\n");
         let _ = stdin.flush();
@@ -654,13 +561,8 @@ impl Supervision {
     }
 }
 
-/// Stream one of the child's pipes into the daemon log, one line per event, each bounded at
-/// [`MAX_LINE`] so a child writing without newlines cannot grow a buffer.
-///
-/// Deliberately not [`drain_capturing`](afkd_system::drain_capturing): that writes **bytes** to a
-/// `dyn LogSink`, and the daemon log is not one — adapting it would reformat bytes back into
-/// a string to hand to a verb that already takes `&str`, and would step around the
-/// `--log-format` framing `DaemonLog` owns.
+/// Stream one of the child's pipes into the daemon log, each line capped at [`MAX_LINE`].
+/// Not `drain_capturing`: the daemon log is no `LogSink`, and owns its own framing.
 fn pump_lines(mut reader: impl BufRead, daemon: &DaemonLog, name: &str, verb: &str) {
     loop {
         let mut line = Vec::new();
@@ -673,7 +575,7 @@ fn pump_lines(mut reader: impl BufRead, daemon: &DaemonLog, name: &str, verb: &s
     }
 }
 
-/// The `hello` request. `socket` crosses as data so a companion never re-derives it.
+/// The `hello` request.
 #[derive(Debug, Serialize)]
 struct HelloRequest<'a> {
     call: &'static str,
@@ -683,7 +585,7 @@ struct HelloRequest<'a> {
     settings: &'a serde_json::Value,
 }
 
-/// The `hello` reply. Unknown fields are ignored (§6's tolerance rule).
+/// The `hello` reply; unknown fields are ignored.
 #[derive(Debug, Deserialize)]
 struct HelloReply {
     proto: u32,

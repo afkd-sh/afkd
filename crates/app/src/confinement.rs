@@ -1,62 +1,29 @@
-//! Platform-selected confinement wiring (ADR-0011 §5/§6/§8): the **one** place
-//! that names a confinement backend (`bwrap`), probes the environment for it, and
-//! decides whether a run can be confined or must be **refused** (fail-closed).
-//!
-//! ## Why this lives in `afkd-app` and not the core
-//!
-//! ADR-0011 §8 keeps backend *selection* in the wiring crate, keyed on the
-//! **environment** (Linux + `bwrap` available → `bwrap`), never on a config token.
-//! `config`/`engine`/`system`/`afkd-sandbox` name no backend; this module is
-//! where the vendor name `bwrap` and the platform choice finally appear, exactly
-//! as the provider registry is the only place that names Claude. The
-//! `app → bwrap` crate edge is the analogue of `app → claude`.
-//!
-//! ## Why selection runs at RUN time, not in `build_services`
-//!
-//! ADR-0010 makes `build_services` **hermetic** (no network, no spawn, no probe)
-//! so `validate` and the `shipped_example_parses_and_validates` guard stay
-//! offline-safe. Tool **availability** (is `bwrap` installed?) is a *liveness*
-//! concern — the class ADR-0010 excludes. So [`select_confiner`] is called from
-//! [`crate::run`] at the start of a run, **after** the hermetic construction path
-//! (which already validated every policy's well-formedness offline, via
-//! `afkd_sandbox::validate`) and **before** the supervisor blocks; it never runs
-//! under `validate`.
-//!
-//! ## Fail-closed is unconditional (ADR-0011 §5)
-//!
-//! `enforcement` is gone: there is no `best_effort` opt-out. If **any** service
-//! declares a (non-empty) sandbox and **no** backend is available on this
-//! platform, the run is **refused** — never run unconfined. The refusal is a
-//! *liveness* error, not a [`afkd_lang::ConfigError`] (the config is
-//! well-formed; the platform simply cannot enforce it — the line ADR-0010 draws).
+//! Platform-selected confinement: the one place that names a backend (`bwrap`), probes for
+//! it and decides whether a run can be confined or must be refused. Selection runs at run
+//! time, never in the hermetic `build_services`, since tool availability is liveness. Fail
+//! closed, unconditionally: a declared sandbox with no backend refuses the run rather than
+//! running it unconfined, and that refusal is not a config error.
 
 use afkd_lang::Config;
 use afkd_sandbox::Confiner;
 
 use crate::{sandbox_registry, uses_in_sandbox};
 
-/// The `bwrap` program this wiring probes for on `PATH`. Named here (the wiring)
-/// and in `afkd-bwrap` alone — never in `config`/`engine`/`system`/`sandbox`
-/// (ADR-0011 §6/§8).
+/// The `bwrap` program this wiring probes for on `PATH`.
 const BWRAP: &str = "bwrap";
 
-/// Why a run was **refused before it started** because a sandbox could not be
-/// honored on this platform (ADR-0011 §5 fail-closed). This is a *liveness*
-/// refusal — the config is well-formed (it validated through `build_services`);
-/// the platform simply cannot enforce the declared sandbox. It is therefore
-/// **not** a [`afkd_lang::ConfigError`] (that would couple config
-/// well-formedness to platform availability, the exact line ADR-0010 draws): the
-/// caller renders it to stderr and exits failure, refusing to run unconfined.
+/// Why a run was refused before it started: a sandbox this platform cannot honor. Not a
+/// [`afkd_lang::ConfigError`], which would couple well-formedness to the platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfinementUnavailable {
     /// The service whose sandbox could not be honored.
     service: String,
-    /// Why the platform cannot confine (no backend selected, with the reason).
+    /// Why the platform cannot confine.
     reason: String,
 }
 
 impl ConfinementUnavailable {
-    /// The fail-closed message the binary prints to stderr.
+    /// The fail-closed message printed to stderr.
     pub fn message(&self) -> String {
         format!(
             "sandbox isolation required but unavailable on this platform: \
@@ -76,53 +43,24 @@ impl std::fmt::Display for ConfinementUnavailable {
 
 impl std::error::Error for ConfinementUnavailable {}
 
-/// The outcome of platform/capability selection for a run's confinement needs
-/// (ADR-0011 §5/§6). Decided at **run time** from the environment + whether any
-/// service declares a sandbox, then turned into the chokepoint's confiner.
+/// The outcome of a run's confinement selection.
 pub enum ConfinerSelection {
-    /// No service needs confinement (no sandbox declared anywhere): the chokepoint
-    /// keeps its no-backend default and nothing changes (ADR-0011 §2). An
-    /// unsandboxed spawn composes to `None` and runs unchanged.
+    /// No service applies a sandbox, so the chokepoint keeps its no-backend default.
     Unconfined,
-    /// A backend was selected and at least one service needs confinement: install
-    /// this confiner on the chokepoint so every policy-carrying spawn is confined.
-    /// One stateless confiner serves all services (it maps any composed policy →
-    /// plan).
+    /// A backend serves every service: one stateless confiner maps any composed policy to a
+    /// plan.
     Confiner(Box<dyn Confiner>),
-    /// A declared sandbox cannot be honored here (no backend available): the run is
-    /// **refused** (ADR-0011 §5 fail-closed) rather than run unconfined.
+    /// A declared sandbox cannot be honored here, so the run is refused.
     Refused(ConfinementUnavailable),
 }
 
-/// Select the chokepoint confiner for `config`'s services at **run time**
-/// (ADR-0011 §5/§6). This is the liveness decision `build_services` deliberately
-/// does not make (ADR-0010 hermeticity).
-///
-/// Steps:
-/// 1. Find the services that **apply** a sandbox — i.e. whose reachable bodies use
-///    an `in_sandbox` or `with sandbox(…)` scope, or name a sandbox in reachable v2
-///    code, referencing a defined policy (ADR-0015 §2), reusing
-///    the crate's key-blind `uses_in_sandbox` walk — **no key reads**, no
-///    enforcement (it is gone, §5).
-/// 2. Probe the environment for a backend ([`bwrap_available`]): Linux + `bwrap`
-///    on `PATH` → the `bwrap` backend; otherwise none.
-/// 3. Map the two together:
-///    - no service applies a sandbox → [`ConfinerSelection::Unconfined`].
-///    - a backend is available → install [`afkd_bwrap::BwrapConfiner`]
-///      ([`ConfinerSelection::Confiner`]); it confines the policy-carrying spawns
-///      and is identity for no-policy spawns.
-///    - no backend, but some service applies a sandbox →
-///      [`ConfinerSelection::Refused`] (fail closed, unconditional — ADR-0011 §5).
+/// Select the chokepoint confiner for `config`'s services at run time: find the services
+/// whose reachable code applies a sandbox, probe for a backend, and map the two.
 pub fn select_confiner(config: &Config) -> ConfinerSelection {
-    // Build the name→policy registry **once** and reuse it across every service:
-    // `uses_in_sandbox` resolves sandbox names through it, so threading the
-    // prebuilt registry in keeps this an O(services + sandboxes) walk rather than
-    // rebuilding the registry per service. Behavior is identical (same resolution).
+    // One registry for every service, so the walk is O(services + sandboxes).
     let registry = sandbox_registry(&config.sandboxes);
 
-    // The services that apply a sandbox via a `with sandbox(…)` scope or their own
-    // `sandbox`. The walk is key-blind (it inspects IR shape, reads no policy key); a
-    // service that names no sandbox is unsandboxed (ADR-0015 §3).
+    // Key-blind: it inspects IR shape and reads no policy key.
     let sandboxed: Vec<&str> = config
         .services
         .iter()
@@ -130,74 +68,43 @@ pub fn select_confiner(config: &Config) -> ConfinerSelection {
         .map(|service| service.name.as_str())
         .collect();
 
-    // Thin wrapper: probe the host (impure), then defer the whole selection
-    // decision to the pure core below. Probing here keeps the one host touch
-    // (`bwrap_available`) out of the decision logic so the core is unit-testable
-    // with synthetic facts on any host (the host-gated arms are otherwise
-    // unreachable from this Linux-with-bwrap box).
+    // The one host touch stays out of the pure decision, so its arms are testable anywhere.
     decide_confiner(sandboxed.first().map(|s| s.to_string()), bwrap_available())
 }
 
-/// The **pure** confiner-selection decision (ADR-0011 §5/§6), factored out of
-/// [`select_confiner`] so it can be unit-tested with synthetic host facts (the
-/// fail-closed `Refused` arm and the non-Linux reason are otherwise unreachable
-/// from a Linux box with `bwrap` installed). Takes the decision *facts* — whether
-/// any service applies a sandbox (`sandboxed_service`, the first such service
-/// name, or `None` when none does) and whether a backend is available on this
-/// host (`backend_available`) — and maps them to a [`ConfinerSelection`],
-/// touching neither the OS nor `PATH`. `Refused` is returned unconditionally when
-/// a sandbox is declared but no backend exists — there is no best_effort fallback
-/// (§5).
+/// The pure selection over the host facts: the first sandboxed service, if any, and whether
+/// a backend exists. A declared sandbox with no backend is always `Refused`.
 fn decide_confiner(
     sandboxed_service: Option<String>,
     backend_available: bool,
 ) -> ConfinerSelection {
     let Some(service) = sandboxed_service else {
-        // "No sandbox applied anywhere" is unsandboxed (ADR-0011 §2): the
-        // chokepoint needs no backend.
         return ConfinerSelection::Unconfined;
     };
 
     if backend_available {
-        // Linux + bwrap: install the real backend. It is stateless wrt service —
-        // one instance maps any composed policy → plan, and is never consulted for
-        // an unsandboxed (empty-stack) spawn — so one installed confiner serves
-        // every service.
         return ConfinerSelection::Confiner(Box::new(afkd_bwrap::BwrapConfiner));
     }
 
-    // No backend on this platform, but a sandbox is declared: fail closed —
-    // unconditionally, for the first such service (ADR-0011 §5). There is no
-    // best_effort warn-and-continue path.
     ConfinerSelection::Refused(ConfinementUnavailable {
         service,
         reason: unavailable_reason(),
     })
 }
 
-/// Whether the `bwrap` confinement backend is available **in this environment**
-/// (ADR-0011 §6): Linux with the `bwrap` binary on `PATH`.
-///
-/// A cheap capability probe — an OS check plus a `PATH` lookup, no spawn. (The
-/// stronger "do unprivileged user namespaces actually work?" check is left to the
-/// kernel: a spawn that bwrap cannot set up fails the spawn closed at the
-/// chokepoint, ADR-0011 §5, rather than silently under-confining.) Runs at run
-/// time only, never in the hermetic `build_services` (ADR-0010).
+/// Whether `bwrap` is available here: Linux with it on `PATH`. No spawn: a host whose user
+/// namespaces do not work fails the spawn closed at the chokepoint instead.
 pub fn bwrap_available() -> bool {
     cfg!(target_os = "linux") && afkd_system::readiness::which_on_path(BWRAP).is_some()
 }
 
-/// The human-readable reason no backend was selected, for the fail-closed
-/// message (ADR-0011 §5). Thin wrapper: reads the live platform, then defers to
-/// the pure [`unavailable_reason_for`] so both wordings stay testable on one host.
+/// The reason no backend was selected, for the fail-closed message.
 fn unavailable_reason() -> String {
     unavailable_reason_for(cfg!(target_os = "linux"))
 }
 
-/// The **pure** fail-closed reason wording (ADR-0011 §5), parameterised on
-/// `is_linux` so both arms are exercisable on a single host (the non-Linux arm is
-/// otherwise unreachable on a Linux box). On Linux the backend is present but the
-/// tool is absent from PATH; off Linux there is no backend for the OS at all.
+/// The fail-closed reason, on `is_linux`: on Linux the tool is missing from `PATH`, elsewhere
+/// there is no backend for the OS.
 fn unavailable_reason_for(is_linux: bool) -> String {
     if is_linux {
         format!("the `{BWRAP}` sandbox tool is not installed (not found on PATH)")

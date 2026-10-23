@@ -1,26 +1,9 @@
-//! **Pure** run-tree view layout (ADR-0068): a [`DashboardModel`] in the tree view
-//! (plus the viewport height, passed as data) → a neutral [`TreeView`] of collapsible
-//! [`TreeRow`]s the shell turns into styled terminal widgets.
-//!
-//! No TTY and **no rendering-toolkit types** (the pure-core boundary the whole
-//! module upholds, ADR-0025): the flatten, the collapse rollup, the
-//! per-kind icon and per-status glyph maps, the OUT/TOOK/ST metadata rail (ADR-0068), and
-//! the cursor-anchored viewport window are plain data over a service's
-//! [`TraceTree`](crate::tracetree::TraceTree) and the
-//! [`UiState`](crate::model::UiState)'s node-id collapse override map + cursor, so the whole thing
-//! is unit-tested without a terminal (mirroring [`crate::logview`] for the log view and
-//! [`crate::layout`] for the list view). The civil `now` the *ticking* TOOK of a running
-//! node is measured against is threaded in as **data** (like `now: Instant` for the list),
-//! never read from a live clock here. The shell maps each neutral [`TreeRow`] to a
-//! styled line — the connectors/guides/chevrons/icons to glyphs, the status to a hue — so
-//! the pure/effectful boundary (ADR-0025) holds exactly as it does for the list.
-//!
-//! The flatten is a **single** DFS pre-order walk (matching the row count the scroll
-//! clamp reads to the row count the renderer produces): a **collapsed** node emits its own
-//! row and **skips its subtree**, so a collapsed subtree contributes exactly one row. A
-//! collapsed parent rolls the worst status in its hidden subtree up onto its own row — so
-//! collapsing never buries a failure — and surfaces a **recovered** marker when its subtree
-//! failed but the run itself came back green.
+//! The pure run-tree view layout: a [`DashboardModel`] in the run view to a neutral
+//! [`TreeView`] of collapsible [`TreeRow`]s, with the `OUT`/`TOOK`/`ST` metadata rail and a
+//! cursor-anchored window. The civil `now` a running node's `TOOK` ticks against is passed
+//! in as data. The flatten is one pre-order walk in which a collapsed node emits its own
+//! row and skips its subtree; it rolls the worst hidden status up onto its row, so
+//! collapsing never buries a failure.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -40,62 +23,47 @@ use crate::model::{DashboardModel, Pane};
 use crate::scrollbar::{scrollbar, Scrollbar};
 use crate::tracetree::{Node, NodeStatus, TraceTree};
 
-/// The rail's fixed cell widths (ADR-0068): the format `{out:>7}  {took:>6}  {st:1}` is
-/// **18** rendered cells (7 + 2 + 6 + 2 + 1).
+/// The rail's cell widths: `{out:>7}  {took:>6}  {st:1}`, right-flushed so `ST` lands on one
+/// screen column at every depth.
 const RAIL_OUT_W: usize = 7;
 const RAIL_TOOK_W: usize = 6;
 const RAIL_ST_W: usize = 1;
-/// The two-space gap between adjacent rail cells — also reserved between a maximally
-/// truncated label's `…` and the rail's leading cell, so a shed label never butts the rail.
+/// The gap between adjacent rail cells, also kept between a truncated label's `…` and the
+/// rail.
 pub(crate) const RAIL_GAP: usize = 2;
 
-/// The minimum pane width at which the full rail (`OUT` + `TOOK` + `ST`) shows — the
-/// 18-cell rail plus a useful label. Below it `OUT` is shed first (the narrow-pane policy,
-/// ADR-0068: shed `OUT`, then `TOOK`, never `ST`).
+/// The narrowest pane that shows the full rail. Below it `OUT` is shed first, then `TOOK`;
+/// `ST` never.
 const TREE_RAIL_SHOW_OUT: usize = 64;
-/// The minimum pane width at which `TOOK` still shows (below it only `ST` remains): the
-/// 9-cell `TOOK`+`ST` rail plus a minimal label. `ST` is never shed.
+/// The narrowest pane that still shows `TOOK`.
 const TREE_RAIL_SHOW_TOOK: usize = 44;
 
-/// The box-drawing connector a row draws in front of its own glyphs: `├─ ` for a
-/// non-last sibling, `└─ ` for the last, and none for a root (which has no parent line
-/// above it). The shell maps [`Mid`](Connector::Mid)/[`Last`](Connector::Last) to
-/// [`TREE_CONNECTOR_MID`](crate::layout::TREE_CONNECTOR_MID)/[`TREE_CONNECTOR_LAST`](crate::layout::TREE_CONNECTOR_LAST).
+/// The connector a row draws before its glyphs: `├─ ` for a non-last sibling, `└─ ` for
+/// the last, none for a root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Connector {
     /// A non-last sibling (`├─ `).
     Mid,
     /// The last sibling of its parent (`└─ `).
     Last,
-    /// A root row — no connector.
+    /// A root row: no connector.
     None,
 }
 
-/// One ancestor **guide column** above a row: whether it draws a `│` continuation, and how
-/// many cells wide it is. The width is per-surface, because the two surfaces nest differently:
-///
-/// - The **run tree** ([`flatten`]) emits [`Guide::fixed`] — every column is
-///   [`TREE_GUIDE_W`] cells, matching a connector's width, so a child's elbow descends from
-///   its parent's chevron.
-/// - The service-view **peek** ([`active_branch_peek`]) draws no box-drawing at all: every
-///   column is a uniform [`Guide::pad`] of [`PEEK_INDENT_W`] cells, so a row simply sits two
-///   spaces right of its parent.
-///
-/// A width-0 column renders as nothing at all — not a space. `bar` is ignored at width 0;
-/// no caller produces one today, so no `│` is swallowed.
+/// One ancestor guide column above a row: whether it draws a `│`, and its width. The run
+/// tree's columns are [`Guide::fixed`], a connector's width, so a child's elbow descends
+/// from its parent's chevron; the peek's are a uniform [`Guide::pad`]. A width-0 column
+/// renders as nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Guide {
-    /// `true` draws a `│` continuation (that ancestor has a sibling still below it), `false`
-    /// a blank.
+    /// Whether this column draws a `│`: that ancestor has a sibling still below it.
     pub bar: bool,
     /// The column's display width in cells.
     pub width: usize,
 }
 
 impl Guide {
-    /// The run tree's fixed [`TREE_GUIDE_W`]-cell column — one connector's width. The
-    /// **only** constructor [`flatten`] calls, which is what keeps the run view's geometry
-    /// byte-identical while the peek indents on its own [`PEEK_INDENT_W`] rule.
+    /// The run tree's fixed [`TREE_GUIDE_W`]-cell column, the only one [`flatten`] emits.
     pub fn fixed(bar: bool) -> Guide {
         Guide {
             bar,
@@ -103,133 +71,97 @@ impl Guide {
         }
     }
 
-    /// A pure padding column of `width` cells, drawing no bar — the peek's uniform indent
-    /// column ([`PEEK_INDENT_W`] cells), the only shape [`active_branch_peek`] emits.
+    /// A padding column of `width` cells with no bar, the peek's indent.
     pub fn pad(width: usize) -> Guide {
         Guide { bar: false, width }
     }
 }
 
-/// One flattened, renderable row of the run tree (ADR-0068): the neutral value the shell
-/// maps to a styled line. It carries only **facts** — the ancestor guides, its own
-/// connector, the collapse chevron, the kind, the label, the display status, and whether
-/// the row is the cursor / a recovered rollup — never a rendered span or a hue (the neutral
-/// `Row`/`Badge` idiom: carry the fact, the shell owns the colour via `status_style`).
+/// One flattened run-tree row. It carries only facts; the shell owns the glyphs and colour.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeRow {
-    /// The node's per-service id — the cursor key, and the identity the model's
-    /// navigation resolves a row back to (never rendered).
+    /// The node's id: the cursor key, never rendered.
     pub id: u64,
-    /// One column per ancestor between the root's children and this node's parent
-    /// (`guides.len() == depth - 1` — a root contributes none, since it draws no connector):
-    /// a `│  ` continuation guide when that ancestor has a sibling still below it, else a
-    /// blank `   `. Every column [`flatten`] emits is a fixed [`Guide::fixed`]
-    /// ([`TREE_GUIDE_W`] cells) — the **run tree** stays on fixed columns because `gutter`
-    /// draws a chevron between an ancestor's connector and its icon. The peek's
-    /// [`PeekLine::guides`] follow a different, uniform [`PEEK_INDENT_W`] rule.
+    /// One column per ancestor between the root's children and this node's parent, so a
+    /// root has none.
     pub guides: Vec<Guide>,
     /// This node's own connector (`├─`/`└─`/none for a root).
     pub connector: Connector,
-    /// `Some(collapsed)` when the node has children (so it draws a chevron); `None` for a
-    /// leaf. `true` ⇒ collapsed (`⊞`), `false` ⇒ expanded (`⊟`).
+    /// `Some(collapsed)` when the node has children and draws a chevron (`⊞`/`⊟`); `None`
+    /// for a leaf.
     pub chevron: Option<bool>,
-    /// The node's step kind — the shell maps it to an icon glyph.
+    /// The node's step kind, which the shell maps to an icon.
     pub kind: NodeKind,
-    /// The node's label: its headline, plus a space then its `detail` when the node carries one.
-    /// [`tree_view`] rewrites this to the **width-budgeted** (possibly `…`-elided) label,
-    /// so the shell renders it verbatim into the label region without re-measuring.
+    /// The node's headline, plus its `detail` when it has one. [`tree_view`] rewrites it to
+    /// the width-budgeted label the shell renders verbatim.
     pub label: String,
-    /// The subtree's agent cost in USD (from the `Closed`), or `None` — the raw fact the
-    /// `OUT` cell renders `$x.xx` from on a `Workflow`/`Agent` row.
+    /// The subtree's agent cost in USD, for the `OUT` cell on a workflow or agent row.
     pub cost: Option<f64>,
-    /// The node's output size (from the `Closed`), or `None` — the raw fact the `OUT` cell
-    /// renders `N ln` / `+N −N` from on a `Cmd`/`Tool`/`Fs` row.
+    /// The node's output size, for the `OUT` cell on a command, tool or fs row.
     pub out: Option<OutSize>,
-    /// The engine-measured span the node took, in milliseconds (0 until closed) — the raw
-    /// fact a **closed** node's `TOOK` cell renders.
+    /// The engine-measured span in milliseconds, for a closed node's `TOOK`.
     pub elapsed_ms: u64,
-    /// The civil time the node opened — the anchor a **running** node's *ticking* `TOOK`
-    /// (`now − at`) is measured against.
+    /// When the node opened, the anchor a running node's ticking `TOOK` measures from.
     pub at: StampTime,
-    /// The rendered `OUT` cell (right-justified to [`RAIL_OUT_W`], or empty when the narrow
-    /// pane shed the column), filled by [`tree_view`]. The shell styles it dim.
+    /// The rendered `OUT` cell, empty when shed; filled by [`tree_view`].
     pub out_cell: String,
-    /// The rendered `TOOK` cell (right-justified to [`RAIL_TOOK_W`], or empty when shed),
-    /// filled by [`tree_view`]. The shell styles it dim.
+    /// The rendered `TOOK` cell, empty when shed; filled by [`tree_view`].
     pub took_cell: String,
-    /// The **display** status: a leaf/expanded node shows its own status; a collapsed
-    /// node shows the worst of its (hidden) subtree, so a failure is never buried.
+    /// The display status: a collapsed node shows the worst of its hidden subtree.
     pub status: NodeStatus,
-    /// Whether this row is a **recovered** rollup: a collapsed node that itself succeeded
-    /// but whose hidden subtree held a failure that was retried green. The shell draws the
-    /// recovered marker (`↻`) instead of the plain `status` glyph.
+    /// Whether this row is a recovered rollup: a collapsed node that succeeded over a
+    /// subtree failure that was retried green, drawn `↻`.
     pub recovered: bool,
-    /// Whether this row is under the cursor (`id == tree_cursor`).
+    /// Whether this row is under the cursor.
     pub selected: bool,
 }
 
-/// How many of a leaf's body lines show before the `… N more` elision (ADR-0068). The full
-/// output stays readable in the log view (jumped to with `o`).
+/// How many of a leaf's body lines show before the `… N more` elision; the full output
+/// stays in the log view.
 pub(crate) const BODY_ELIDE: usize = 5;
 
-/// One row of a **leaf** node's own output, rendered indented beneath its node row
-/// (ADR-0068). Carries only facts — the parent leaf's continuation guides and the body
-/// content; the shell draws the dim `▏` bar + text, the `tree_view` pass budget-truncates.
+/// One row of a leaf's own output, indented beneath its node row.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BodyRow {
-    /// The leaf node this output belongs to — the ring filter key and the `o`/`enter`
-    /// jump-to-log anchor.
+    /// The leaf node this output belongs to, also the jump-to-log anchor.
     pub node: u64,
-    /// The leaf's continuation guides (its ancestors' `│`/blank columns plus its own
-    /// level), so the body's `▏` bar lands at the leaf's content depth — never in a
-    /// gutter `│` column.
+    /// The leaf's continuation guides plus its own level, so the body's `▏` bar lands at
+    /// the leaf's content depth.
     pub guides: Vec<Guide>,
-    /// The body content: one output line, or the elision tail.
     pub kind: BodyKind,
 }
 
-/// A body row's content (ADR-0068): one of the leaf's output lines (width-budgeted by
-/// [`tree_view`]) or the `… N more` elision row.
+/// A body row's content: an output line, or the `… N more` elision.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum BodyKind {
-    /// One output line of the leaf.
     Line(String),
-    /// `N` output lines beyond the shown first [`BODY_ELIDE`] were elided.
+    /// `N` lines beyond the first [`BODY_ELIDE`] were elided.
     More(usize),
 }
 
-/// A visible run-tree row (ADR-0068): a node row, or one of a leaf's own body rows.
+/// A visible run-tree row: a node, or one of a leaf's body rows. The one walk both the
+/// scroll clamp and the renderer read, so the two counts cannot desync.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum TreeVisibleRow {
-    /// A flattened tree node row.
     Node(TreeRow),
-    /// One body row beneath an expanded/failed leaf.
+    /// One body row beneath a leaf.
     Body(BodyRow),
 }
 
-/// The neutral run-tree view (ADR-0068): the visible window of rows and its scrollbar. The
-/// shell renders it as the **tree pane** of the combined run view (ADR-0071) — a fixed
-/// `Tree` pane title over the rows + scrollbar; the split's single focus-aware footer is
-/// owned by the shell ([`split_footer`]), not this pane.
+/// The neutral run-tree view: the visible window of rows and its scrollbar, rendered as the
+/// run view's tree pane.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TreeView {
-    /// The visible rows (the window `[top, top+viewport)` over the interleaved
-    /// node-plus-body walk).
+    /// The visible rows of the interleaved node-and-body walk.
     pub rows: Vec<TreeVisibleRow>,
-    /// The scrollbar geometry for the body chunk (ADR-0027), driven by the *same*
-    /// [`scrollbar`] helper the log view uses over the tree's own `total`/`viewport`/`top`.
-    /// `None` when the whole tree fits (no scrollbar drawn). Under follow mode `top` is the
-    /// frontier anchor, so the thumb rides the growing edge.
+    /// The scrollbar, or `None` when the tree fits. Under follow `top` is the frontier, so
+    /// the thumb rides the growing edge.
     pub scrollbar: Option<Scrollbar>,
 }
 
-/// Interleave each leaf's own output as indented body rows beneath its node row (ADR-0068).
-/// A **leaf** (`Cmd`/`Tool`, no children) shows a body when it `Failed`/`Killed`
-/// (auto-expand) **or** its id is in `expanded`; the body is the first [`BODY_ELIDE`]
-/// lines the `log` ring holds for that node, then a `… N more` row when more remain.
-/// An evicted node's lines are simply absent from the filtered walk, so it shows nothing —
-/// never another node's lines. This is the one walk `tree_view` slices and the shell
-/// renders, so the clamp count and the render count are equal by construction.
+/// Interleave each leaf's own output beneath its node row: a leaf shows a body when it
+/// failed or was killed, or when `expanded` holds it, up to [`BODY_ELIDE`] lines then a
+/// `… N more` row. An evicted node's lines are simply gone, never another node's.
 pub(crate) fn with_bodies(
     node_rows: Vec<TreeRow>,
     log: &LogRing,
@@ -247,10 +179,7 @@ pub(crate) fn with_bodies(
         if !shown {
             continue;
         }
-        // A node's own body lines: the ring entries tagged with its id, via the shared
-        // [`node_entries`](LogRing::node_entries) filter the scoped log pane also folds
-        // (ADR-0071). Drop-oldest eviction means an aged-out node's lines are gone from the
-        // walk — no side index to desync.
+        // The shared filter the scoped log pane folds too.
         let lines: Vec<&str> = log.node_entries(node).map(|e| e.text.as_str()).collect();
         for text in lines.iter().take(BODY_ELIDE) {
             out.push(TreeVisibleRow::Body(BodyRow {
@@ -271,11 +200,8 @@ pub(crate) fn with_bodies(
     out
 }
 
-/// The guides a row's children — and a leaf's body rows — draw (ADR-0068): the row's own
-/// `guides` plus, for every non-root, a column for the row's level: a bar (draw `│`) when it
-/// has a sibling below it (a `Mid` connector), a blank when it was the last (`Last`). A root
-/// contributes no guide (its own connector is `None`). One rule for both, so a body indents
-/// exactly where a child would, and its `▏` bar sits one column past the leaf's own `│`.
+/// The guides a row's children and a leaf's body rows draw: the row's own, plus a column
+/// for its level unless it is a root. One rule, so a body indents exactly where a child would.
 fn child_guides(guides: &[Guide], connector: Connector) -> Vec<Guide> {
     let mut g = guides.to_vec();
     if !matches!(connector, Connector::None) {
@@ -284,7 +210,8 @@ fn child_guides(guides: &[Guide], connector: Connector) -> Vec<Guide> {
     g
 }
 
-/// The body row's gutter (ADR-0068): the leaf's continuation guides then the `▏ ` body bar.
+/// The body row's gutter: the leaf's guides, then the `▏ ` bar, from the same consts the
+/// shell renders, so the budgeted width and the drawn width cannot drift.
 pub(crate) fn body_gutter(guides: &[Guide]) -> String {
     let mut s = String::new();
     push_guides(&mut s, guides);
@@ -292,10 +219,8 @@ pub(crate) fn body_gutter(guides: &[Guide]) -> String {
     s
 }
 
-/// Draw the ancestor guide columns into `s` — the **one** place a [`Guide`] becomes cells,
-/// shared by [`body_gutter`] and [`connector_prefix`] so the body indent and the row indent
-/// cannot drift. Each column is its continuation glyph (or a space) padded out to its own
-/// `width`; a width-0 column draws nothing at all (see [`Guide`]).
+/// Draw the guide columns into `s`: the one place a [`Guide`] becomes cells, so the body
+/// indent and the row indent cannot drift.
 fn push_guides(s: &mut String, guides: &[Guide]) {
     for g in guides {
         if g.width == 0 {
@@ -306,27 +231,20 @@ fn push_guides(s: &mut String, guides: &[Guide]) {
     }
 }
 
-/// The rendered text of a `… N more` elision row (ADR-0068).
+/// The text of a `… N more` elision row.
 pub(crate) fn more_text(n: usize) -> String {
     format!("… {n} more")
 }
 
-/// Whether a node kind is **collapsed by default** in the run tree (ADR-0068 amendment).
-/// An `Agent`'s tool-call subtree is deep detail you opt into, so an agent lands folded; the
-/// `sandbox ▸ workflow ▸ agent` skeleton (every other kind) lands expanded. This is the
-/// per-kind default the [`overrides`](is_row_collapsed) map inverts: absent from the map, a
-/// node reads this default; present, it reads the user's stored choice.
+/// Whether a node kind lands collapsed: an agent's tool calls are detail you opt into,
+/// while the skeleton of every other kind lands expanded. The user's overrides invert it.
 pub(crate) fn collapse_default(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Agent)
 }
 
-/// Whether `node`'s row renders **collapsed** (ADR-0068 amendment). Precedence:
-/// `override > failing-subtree > per-kind default`. A leaf (no children) never collapses. An
-/// explicit user [`override`](overrides) (`id → collapsed?`) wins in either direction. Absent
-/// an override a node reads its [`collapse_default`], except a default-collapsed agent whose
-/// subtree failed auto-expands so the `✗` is reachable — the `&&` short-circuits so the
-/// failure walk runs *only* for the sole default-collapsed kind (Agent), never for an
-/// already-expanded kind.
+/// Whether `node`'s row renders collapsed: a user override wins, else the kind's default,
+/// except that a default-collapsed agent whose subtree failed expands so the `✗` is
+/// reachable. A leaf never collapses.
 pub(crate) fn is_row_collapsed(
     tree: &TraceTree,
     node: &Node,
@@ -341,25 +259,21 @@ pub(crate) fn is_row_collapsed(
     }
 }
 
-/// Flatten `tree` into its renderable row sequence (ADR-0068), honouring the per-kind
-/// collapse default + user `overrides` (see [`is_row_collapsed`]) and marking the `cursor`
-/// row. **One** DFS pre-order walk over [`roots`](TraceTree::roots), iterative (an explicit
-/// stack, so a deep run never overflows) — a collapsed node (with children) emits its own row
-/// and skips its subtree, so the collapsed subtree is exactly one row. The row count this
-/// produces is the single source of truth both the scroll clamp and the renderer read.
+/// Flatten `tree` into its rows: one iterative pre-order walk in which a collapsed node
+/// emits its own row and skips its subtree. Its count is what the scroll clamp and the
+/// renderer both read.
 pub fn flatten(
     tree: &TraceTree,
     overrides: &BTreeMap<u64, bool>,
     cursor: Option<u64>,
 ) -> Vec<TreeRow> {
-    // A pending node: its id, its own connector, and the ancestor guides above it.
     struct Frame {
         id: u64,
         connector: Connector,
         guides: Vec<Guide>,
     }
     let mut out = Vec::new();
-    // Seed the roots in reverse so the stack pops them oldest-first (open order).
+    // Reversed, so the stack pops in open order.
     let mut stack: Vec<Frame> = tree
         .roots()
         .iter()
@@ -389,8 +303,7 @@ pub fn flatten(
             out: node.out,
             elapsed_ms: node.elapsed_ms,
             at: node.at,
-            // The display cells are filled per-visible-row by `tree_view` (which knows the
-            // pane width); `flatten` carries only the raw facts.
+            // `tree_view` fills the cells, since it knows the pane width.
             out_cell: String::new(),
             took_cell: String::new(),
             status,
@@ -400,14 +313,12 @@ pub fn flatten(
         if is_collapsed {
             continue;
         }
-        // Every [`child_guides`] column is a **fixed** [`Guide::fixed`], and a root gets no
-        // slot — the run view deliberately does *not* widen columns by the parent's icon the
-        // way the peek does. [`gutter`] draws a 2-cell chevron between an ancestor's connector and its
-        // icon, so a child's elbow here descends from the parent's *chevron*, a clean
-        // `│`→`└` join; widening would move it into the blank between chevron and icon.
+        // Fixed columns, not widened by the parent's icon as the peek's are: the chevron
+        // sits between an ancestor's connector and its icon, so a child's elbow descends
+        // from it in a clean `│`→`└` join.
         let child_guides = child_guides(&frame.guides, frame.connector);
         let n = node.children.len();
-        // Push children in reverse so they pop in open order (the leftmost first).
+        // Reversed, so children pop in open order.
         for (i, &child) in node.children.iter().enumerate().rev() {
             let connector = if i + 1 == n {
                 Connector::Last
@@ -424,11 +335,9 @@ pub fn flatten(
     out
 }
 
-/// The display status + recovered flag for a row. A leaf or expanded node shows its own
-/// status (never recovered). A **collapsed** node rolls its whole hidden subtree up: if
-/// the subtree held a failure but the node itself came back `Ok`, it reads recovered
-/// (`↻`); otherwise it shows the worst of its own status and the subtree's, so a hidden
-/// `✗` surfaces on the collapsed parent (ADR-0068).
+/// The display status and recovered flag. A collapsed node rolls its hidden subtree up:
+/// recovered (`↻`) when the subtree failed but the node came back `Ok`, else the worst of
+/// the two.
 fn display_status(tree: &TraceTree, node: &Node, is_collapsed: bool) -> (NodeStatus, bool) {
     if !is_collapsed {
         return (node.status, false);
@@ -441,9 +350,8 @@ fn display_status(tree: &TraceTree, node: &Node, is_collapsed: bool) -> (NodeSta
     }
 }
 
-/// Walk the whole subtree under `node` (regardless of inner collapse) and return the worst
-/// descendant status plus whether any descendant failed (`Failed`/`Killed`). Iterative, so
-/// a deep subtree never overflows the stack. An empty subtree returns `(Ok, false)`.
+/// The worst status under `node`, whatever the inner collapse, and whether any descendant
+/// failed or was killed. Iterative; an empty subtree is `(Ok, false)`.
 fn subtree_worst(tree: &TraceTree, node: &Node) -> (NodeStatus, bool) {
     let mut worst_status = NodeStatus::Ok;
     let mut any_failed = false;
@@ -460,9 +368,7 @@ fn subtree_worst(tree: &TraceTree, node: &Node) -> (NodeStatus, bool) {
     (worst_status, any_failed)
 }
 
-/// The more severe of two statuses, by the rollup severity ladder
-/// `Failed > Killed > Unknown > Running > Skipped > Ok` (ADR-0068): a collapsed parent
-/// surfaces the loudest thing in its subtree.
+/// The more severe of two statuses: `Failed > Killed > Unknown > Running > Skipped > Ok`.
 fn worst(a: NodeStatus, b: NodeStatus) -> NodeStatus {
     if severity(a) >= severity(b) {
         a
@@ -471,7 +377,7 @@ fn worst(a: NodeStatus, b: NodeStatus) -> NodeStatus {
     }
 }
 
-/// The rollup severity of a status (higher = louder). See [`worst`].
+/// The rollup severity of a status, higher louder.
 fn severity(status: NodeStatus) -> u8 {
     match status {
         NodeStatus::Ok => 0,
@@ -483,11 +389,8 @@ fn severity(status: NodeStatus) -> u8 {
     }
 }
 
-/// The cursor-anchored viewport window (ADR-0068): the new `top` so `cursor_row` sits
-/// inside `[top, top+viewport)`, clamped to `[0, total - viewport]`. **Pure** — used both
-/// when the cursor moves (a keypress) and on read (so a tree growing below or inserting
-/// rows above the cursor keeps it visible with no keypress), the log view's clamp-on-read
-/// discipline in node-cursor flavour.
+/// The cursor-anchored window: the `top` that keeps `cursor_row` inside the viewport,
+/// clamped. Run on read too, so a growing tree keeps the cursor visible with no keypress.
 pub fn window(total: usize, cursor_row: usize, viewport: usize, prev_top: usize) -> usize {
     let viewport = viewport.max(1);
     let mut top = prev_top;
@@ -499,36 +402,19 @@ pub fn window(total: usize, cursor_row: usize, viewport: usize, prev_top: usize)
     top.min(total.saturating_sub(viewport))
 }
 
-/// The expand-reveal viewport anchor (ADR-0068): the new `top` that pulls a just-expanded
-/// `node_row` to the top of the viewport so the subtree it revealed shows below it, clamped
-/// to `[0, total - viewport]`. **Pure**, and reads the same `total` (the full nodes+bodies
-/// walk length) [`window`] and the renderer read, so the clamp==render invariant holds
-/// exactly. Because the toggled node was on screen before the toggle, `node_row >= prev_top`,
-/// so this only ever scrolls *down* — never up — to bring children into view; it therefore
-/// needs no `prev_top`.
-///
-/// Follow mode (run-tree) composes with this by routing its frontier anchor through the
-/// *same* helper: while following, [`DashboardModel::tree_scroll_top`] passes the frontier
-/// row as `node_row`; an expand/collapse while frozen re-anchors on the toggled node via
-/// this one rule, so the two never fight — one scroll-anchor rule, not two.
+/// The expand-reveal anchor: the `top` that pulls a just-expanded `node_row` to the top of
+/// the viewport so its subtree shows below, clamped. The toggled row was on screen, so this
+/// only scrolls down and needs no `prev_top`. Follow routes its frontier through it too, so
+/// there is one scroll-anchor rule, not two.
 pub fn reveal(total: usize, node_row: usize, viewport: usize) -> usize {
     let viewport = viewport.max(1);
     node_row.min(total.saturating_sub(viewport))
 }
 
-/// Lay the run-tree view out into a neutral [`TreeView`] (ADR-0068). `viewport` is the
-/// visible body height (rows) the window is sliced to; `now` is the client's civil clock
-/// (threaded as data, so the core stays a deterministic fold) a running node's *ticking*
-/// TOOK is measured against; `pane_w` is the render width the rail is laid out to. Returns
-/// `None` when the model is not in the tree view or the service is unknown. The visible
-/// window is re-clamped here (clamp-on-read), so a tree that grew below the cursor — or
-/// inserted rows above it — keeps the cursor on screen without a keypress.
-///
-/// Per visible row it fills the fixed-width OUT/TOOK cells (honouring the narrow-pane shed
-/// policy) and budget-truncates the label so the rail can right-flush without the label
-/// ever overwriting it — the deepest rows (the widest gutters, the smallest budgets) elide
-/// first (ADR-0068). The rail's internal cell widths are uniform across rows, so `ST` lands
-/// on one fixed screen column at every depth.
+/// Lay the run-tree view out at `viewport` rows and `pane_w` columns, a running node's
+/// `TOOK` measured against `now`; `None` when the model is not in the tree view or the
+/// service is unknown. The window is re-clamped on read. Each row's label is budgeted so the
+/// right-flushed rail is never overwritten, and the deepest rows elide first.
 pub(crate) fn tree_view(
     model: &DashboardModel,
     viewport: usize,
@@ -539,15 +425,13 @@ pub(crate) fn tree_view(
     let rows = model.tree_rows();
     let total = rows.len();
     let viewport = viewport.max(1);
-    // The cursor's row — the node row carrying `selected` (a body row is never the cursor);
-    // the top of the tree when the cursor is gone (fell out of the visible set).
+    // The cursor's row, or the top when the cursor fell out of the visible set.
     let cursor_row = rows
         .iter()
         .position(|r| matches!(r, TreeVisibleRow::Node(n) if n.selected))
         .unwrap_or(0);
-    // While **following**, anchor on the frontier the getter already resolved (`reveal` on
-    // the growing edge) — the one place the render stops chasing the cursor. Otherwise
-    // window on the cursor, the clamp-on-read discipline for a hand-scrolled tree.
+    // While following, anchor on the frontier: the one place the render stops chasing the
+    // cursor.
     let top = if model.ui.tree_scroll().is_following() {
         model.tree_scroll_top()
     } else {
@@ -558,17 +442,14 @@ pub(crate) fn tree_view(
         match vrow {
             TreeVisibleRow::Node(row) => {
                 (row.out_cell, row.took_cell) = rail_cells(&row.rail(), pane_w, now);
-                // The label's remaining room is the pane minus the drawn gutter minus the
-                // rail (right-flushed) minus a `RAIL_GAP` so a shed label's `…` never butts
-                // the rail. Both the budget here and the shell's drawn gutter read the one
-                // `gutter(row)` string, so the two can never drift.
+                // The label's room is the pane minus the gutter, the rail and a `RAIL_GAP`;
+                // budget and drawn gutter read one `gutter(row)` string.
                 let rail_w = rail_width(&row.out_cell, &row.took_cell);
                 let gutter_w = UnicodeWidthStr::width(gutter(row).as_str());
                 let budget = pane_w.saturating_sub(gutter_w + rail_w + RAIL_GAP).max(1);
                 row.label = truncate_width(&row.label, budget);
             }
-            // A body row carries no rail; its text budget is the pane minus its gutter (the
-            // continuation guides + `▏ ` bar), width-truncated with a trailing `…`.
+            // A body row carries no rail: its budget is the pane minus its gutter.
             TreeVisibleRow::Body(body) => {
                 let gutter_w = UnicodeWidthStr::width(body_gutter(&body.guides).as_str());
                 let budget = pane_w.saturating_sub(gutter_w).max(1);
@@ -578,8 +459,7 @@ pub(crate) fn tree_view(
             }
         }
     }
-    // The scrollbar rides the *already-computed* `total`/`viewport`/`top` — no recount, so
-    // the clamp count and the thumb's track are the one number (the single-walk invariant).
+    // Reuses `total`/`viewport`/`top` with no recount, so the thumb and the clamp agree.
     let scrollbar = scrollbar(total, viewport, top);
     Some(TreeView {
         rows: visible,
@@ -587,24 +467,11 @@ pub(crate) fn tree_view(
     })
 }
 
-/// Render a **completed** run's tree offline to plain text lines (the `afkd trace`
-/// read-back, ADR-0068 decision 5): flatten `tree` under the **default** collapse policy
-/// (an empty override map — so the output is byte-identical to a fresh `afkd top` open:
-/// agents fold, a failing agent auto-expands), fill each row's OUT/TOOK cells at `pane_w`,
-/// and assemble each node row to one `String`. It is the text counterpart of the shell's
-/// span assembler (`tree_row_line`): it reuses the very same [`flatten`], [`gutter`],
-/// [`out_content`]/[`took_content`], [`rail_width`], [`truncate_width`], and
-/// [`status_glyph`] helpers — only the final row → text join is new, because the shell's
-/// assembler emits styled spans and a text surface needs plain bytes.
-///
-/// `now` is the civil clock a still-**open** node's ticking TOOK measures against. A
-/// completed run has all nodes closed (TOOK reads `elapsed_ms`), so it is immaterial there;
-/// the offline reader passes the file's max `at` so a truncated/killed file's leftover
-/// `Running`/`Unknown` node reads ~`0.0s`, not a bogus multi-year span.
-///
-/// **No body rows.** A leaf's own output text lives in the live log ring, which
-/// `trace.jsonl` never persists — so the offline tree is the node rows only (nesting +
-/// OUT/TOOK/ST), never a leaf's body lines.
+/// Render a finished run's tree offline to plain lines, for `afkd trace`: the default
+/// collapse policy, so it matches a fresh `afkd top` open, through the same helpers as the
+/// shell's styled rows. `now` anchors a leftover open node's `TOOK`; the reader passes the
+/// file's last `at`, so a killed file's open node reads ~`0.0s`. No body rows: `trace.jsonl`
+/// never persists a leaf's output.
 pub fn render_offline(tree: &TraceTree, pane_w: usize, now: StampTime) -> Vec<String> {
     let rows = flatten(tree, &BTreeMap::new(), None);
     rows.iter()
@@ -621,14 +488,9 @@ pub fn render_offline(tree: &TraceTree, pane_w: usize, now: StampTime) -> Vec<St
         .collect()
 }
 
-/// The shared full-width line layout for a rail-bearing row ([`TreeRow`] or [`PeekLine`]):
-/// the `gutter`, the width-budgeted `label` (sheds to `…` first, with a reserved [`RAIL_GAP`]
-/// so its `…` never butts the rail), a pad, then the right-flushed rail cells (`OUT`/`TOOK` —
-/// empty when the narrow pane shed them via [`tree_columns`] — and the always-present `ST`
-/// glyph) joined by [`RAIL_GAP`] gaps. The label budget and pad read the same [`rail_width`]
-/// the shell does, so the rail's `ST` lands on the fixed rightmost column at `pane_w` — the
-/// single layout the offline text dump, the styled tree view, and the activity peek all
-/// reuse, so they cannot drift.
+/// The full-width line for a rail-bearing row: the gutter, the width-budgeted label, a pad,
+/// then the right-flushed rail cells. The one layout the offline dump, the tree view and the
+/// peek share, so `ST` lands on the same column in all three.
 fn rail_line(
     gutter: &str,
     label: &str,
@@ -640,13 +502,12 @@ fn rail_line(
     let (out_cell, took_cell) = rail_cells(rail, pane_w, now);
     let rail_w = rail_width(&out_cell, &took_cell);
     let gutter_w = UnicodeWidthStr::width(gutter);
-    // Reserve a `RAIL_GAP` so a maximally truncated label's `…` keeps its gap before the rail.
+    // Keep a `RAIL_GAP` between a truncated label's `…` and the rail.
     let budget = pane_w.saturating_sub(gutter_w + rail_w + RAIL_GAP).max(1);
     let label = truncate_width(label, budget);
     let label_w = UnicodeWidthStr::width(label.as_str());
     let pad = pane_w.saturating_sub(gutter_w + label_w + rail_w);
-    // The present rail cells, in OUT ▸ TOOK ▸ ST order, joined by the two-space gap — the
-    // same layout `rail_width` measured, so `ST` lands on the fixed right column.
+    // The present rail cells, in OUT, TOOK, ST order, as `rail_width` measured them.
     let mut cells: Vec<String> = Vec::new();
     if !out_cell.is_empty() {
         cells.push(out_cell);
@@ -662,8 +523,7 @@ fn rail_line(
     )
 }
 
-/// A row's `OUT` and `TOOK` cells at `pane_w`, each right-justified to its fixed width, or
-/// empty where the narrow pane shed the column ([`tree_columns`]).
+/// A row's `OUT` and `TOOK` cells at `pane_w`, right-justified, or empty where shed.
 fn rail_cells(rail: &Rail, pane_w: usize, now: StampTime) -> (String, String) {
     let (show_out, show_took) = tree_columns(pane_w);
     let out_cell = if show_out {
@@ -679,16 +539,13 @@ fn rail_cells(rail: &Rail, pane_w: usize, now: StampTime) -> (String, String) {
     (out_cell, took_cell)
 }
 
-/// Which rail columns show at `pane_w` (ADR-0068 narrow-pane policy): `OUT` is shed first,
-/// then `TOOK`; `ST` is never shed (status is the last thing given up). Returns
-/// `(show_out, show_took)`.
+/// Which rail columns show at `pane_w`, as `(show_out, show_took)`; `ST` is never shed.
 pub(crate) fn tree_columns(pane_w: usize) -> (bool, bool) {
     (pane_w >= TREE_RAIL_SHOW_OUT, pane_w >= TREE_RAIL_SHOW_TOOK)
 }
 
-/// The rendered width of the rail given its present cells: the non-empty OUT/TOOK cells
-/// plus the always-present ST cell, joined by [`RAIL_GAP`] gaps. Uniform across rows at a
-/// given `pane_w`, so `ST` lands on one screen column.
+/// The rail's rendered width: the present cells joined by [`RAIL_GAP`]. Uniform across rows
+/// at one `pane_w`, so `ST` lands on one column.
 fn rail_width(out_cell: &str, took_cell: &str) -> usize {
     let mut widths: Vec<usize> = Vec::new();
     if !out_cell.is_empty() {
@@ -701,28 +558,25 @@ fn rail_width(out_cell: &str, took_cell: &str) -> usize {
     widths.iter().sum::<usize>() + RAIL_GAP * (widths.len() - 1)
 }
 
-/// The per-node facts the OUT/TOOK/ST rail reads (ADR-0068), shared by the **two** surfaces
-/// that draw it: a run-tree [`TreeRow`] ([`TreeRow::rail`]) and a service-view [`PeekLine`].
-/// The shared [`out_content`]/[`took_content`] read this one value, so the two can never drift
-/// into a parallel rail.
+/// The per-node facts the rail reads, shared by a run-tree [`TreeRow`] and a peek
+/// [`PeekLine`], so the two cannot drift into parallel rails.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Rail {
-    /// The node's step kind (drives the OUT cell's cost/size/diff branch).
+    /// The node's step kind, which picks the `OUT` cell's metric.
     pub kind: NodeKind,
-    /// The node's display status (gates the OUT/TOOK cells and the ST glyph).
+    /// The node's display status.
     pub status: NodeStatus,
-    /// The subtree agent cost in USD, or `None` (the `$x.xx` OUT source).
+    /// The subtree agent cost in USD, or `None`.
     pub cost: Option<f64>,
-    /// The node's output size, or `None` (the `N ln`/`+N −N` OUT source).
+    /// The node's output size, or `None`.
     pub out: Option<OutSize>,
-    /// The engine-measured span in milliseconds (a closed node's TOOK).
+    /// The engine-measured span in milliseconds.
     pub elapsed_ms: u64,
-    /// The civil time the node opened (a running node's ticking TOOK anchor).
+    /// When the node opened, a running node's `TOOK` anchor.
     pub at: StampTime,
 }
 
 impl TreeRow {
-    /// The row's rail facts.
     pub(crate) fn rail(&self) -> Rail {
         Rail {
             kind: self.kind,
@@ -735,14 +589,9 @@ impl TreeRow {
     }
 }
 
-/// The `OUT` cell **content** for a row (unpadded, ADR-0068). A cell is *ongoing* or a *real
-/// value* — there is no "not applicable → dash" third state. A running node has no known
-/// output yet (blank); a skipped or `Unknown` node never measured one (blank). Otherwise the
-/// closed value by kind — and *"nothing happened" is a number*: `Workflow`/`Agent` show
-/// `$x.xx` cost (blank when the cost is unknown, but a real `Some(0.0)` is `$0.00`),
-/// `Cmd`/`Tool` show `N ln`/`N B` and `0 ln` when they ran silent, an `Fs` edit shows its
-/// `+N −N` diff (a U+2212 minus, matching the mock). A kind with no OUT metric of its own
-/// (a `Sleep`, a container) is blank — never a misleading `0 ln`.
+/// The `OUT` cell content, unpadded: blank while running or for a node that never measured
+/// one, else the closed value by kind. Nothing happened is a number: `$0.00`, `0 ln`. A kind
+/// with no metric of its own (a sleep, a container) is blank, never a misleading `0 ln`.
 pub(crate) fn out_content(rail: &Rail) -> String {
     if matches!(
         rail.status,
@@ -767,12 +616,8 @@ pub(crate) fn out_content(rail: &Rail) -> String {
     }
 }
 
-/// The `TOOK` cell **content** for a row (unpadded, ADR-0068). A **running** node ticks: its
-/// span is `now − at` (never negative — [`StampTime::millis_since`] saturates), so a redraw
-/// advances it. A **skipped** or **`Unknown`** node never ran, so it is blank (not a false `0.0s`).
-/// Every other *closed* node took real wall time — including a `Sleep`, an `Fs` edit, and the
-/// containers — so it shows its engine-measured `elapsed_ms` (incl. `0.0s`); the old
-/// per-kind dash masked those durations.
+/// The `TOOK` cell content, unpadded: a running node ticks `now − at`, a skipped or unknown
+/// one never ran and is blank, and every other closed node shows its measured span.
 pub(crate) fn took_content(rail: &Rail, now: StampTime) -> String {
     match rail.status {
         NodeStatus::Running => format_took(Duration::from_millis(now.millis_since(rail.at))),
@@ -781,15 +626,8 @@ pub(crate) fn took_content(rail: &Rail, now: StampTime) -> String {
     }
 }
 
-/// The rail's duration formatter (ADR-0068). Its **sub-minute** band stays deliberately its
-/// own: `{:.1}s` one-decimal tool precision (`0.0s`, `47.2s`), distinct from the other three
-/// (`logview::format_elapsed` clock-form `MM:SS`, `layout::format_elapsed` integer `{secs}s`,
-/// `narrate::format_duration` two-decimal). Its **composite** (≥ 60s) tiers, however, share the
-/// one canonical `Xm Ys` shape via [`crate::layout::format_two_units`] — space, no zero-pad,
-/// trailing-zero dropped — so a `1m 1s` here is byte-identical to the `Last Activity` cell's.
-/// Under an hour → `{m}m {s}s` (`2m 4s`, `12m 22s`, `10m`); an hour or more → `{h}h {m}m`
-/// (`1h 5m`, `1h`), the minimal tier that keeps the `:>6` column from overflowing on a
-/// multi-hour run.
+/// The rail's duration formatter: one decimal under a minute (`47.2s`), then the shared
+/// two-unit shape (`2m 4s`, `1h 5m`), which keeps the `:>6` column from overflowing.
 pub(crate) fn format_took(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     if secs < 60 {
@@ -801,11 +639,8 @@ pub(crate) fn format_took(elapsed: Duration) -> String {
     }
 }
 
-/// The guides-then-connector prefix a row draws before its chevron/glyph — the ancestor
-/// `│  `/`   ` guide columns followed by this node's own `├─`/`└─` connector (nothing for a
-/// root). Extracted from [`gutter`] as the **single** connector implementation, so the
-/// service-view peek ([`active_branch_peek`]) reuses it rather than reimplementing the indent —
-/// it passes [`Connector::None`] on every row, which reduces this to the guide columns alone.
+/// The guides then the connector a row draws before its chevron: the one connector
+/// implementation, which the peek reuses with [`Connector::None`].
 pub(crate) fn connector_prefix(guides: &[Guide], connector: Connector) -> String {
     let mut s = String::new();
     push_guides(&mut s, guides);
@@ -817,8 +652,8 @@ pub(crate) fn connector_prefix(guides: &[Guide], connector: Connector) -> String
     s
 }
 
-/// The row's gutter — the guides + connector + chevron + kind icon + trailing space the
-/// shell draws *before* the label.
+/// The row's gutter, everything the shell draws before the label, from the same consts it
+/// renders, so the label budget and the drawn width cannot drift.
 pub(crate) fn gutter(row: &TreeRow) -> String {
     let mut s = connector_prefix(&row.guides, row.connector);
     if let Some(collapsed) = row.chevron {
@@ -834,21 +669,14 @@ pub(crate) fn gutter(row: &TreeRow) -> String {
     s
 }
 
-/// Display-width-aware truncation to `budget` cells, eliding with a trailing `…` (U+2026)
-/// when the string overruns (ADR-0068). Returns the string unchanged when it fits; floors
-/// `budget` to 1. This is the shared truncation helper the tree needs and the codebase
-/// otherwise lacks (the list gets truncation for free from the render toolkit's fixed-width
-/// column constraint, which clips *without* an ellipsis). **Deliberately the opposite of the
-/// log view**, which
-/// wraps and never elides (`logview` pins that for the *log* surface); both stay true to
-/// their own surface — a tree row is one node on one row, so a long command must elide, and
-/// a log line must wrap so no character is ever lost.
+/// Truncate to `budget` display cells with a trailing `…`; unchanged when it fits. The
+/// opposite of the log view on purpose: a tree row is one node on one row, so a long command
+/// elides, while a log line wraps so no character is lost.
 pub(crate) fn truncate_width(s: &str, budget: usize) -> String {
     if UnicodeWidthStr::width(s) <= budget {
         return s.to_string();
     }
     let budget = budget.max(1);
-    // One cell is reserved for the ellipsis.
     let target = budget - 1;
     let mut out = String::new();
     let mut w = 0usize;
@@ -864,11 +692,7 @@ pub(crate) fn truncate_width(s: &str, budget: usize) -> String {
     out
 }
 
-/// The **tree pane's** own nav-key hints for the combined run-view footer (ADR-0071):
-/// cursor move, the collapse toggle, directional collapse/expand, bulk fold, top/frontier,
-/// and the `f follow ●/○` indicator (only `f` whitens; the live `●`/`○` glyph stays in the
-/// label, free to change with the follow state). The shared `Tab`/back/help/quit tail is
-/// appended by [`split_footer`] — these are only the keys that drive the *focused* tree pane.
+/// The tree pane's own nav-key hints for the run-view footer.
 pub(crate) fn tree_nav_hints(following: bool, keys: Keys<'_>) -> Vec<Hint> {
     let follow = if following {
         "follow ●"
@@ -887,26 +711,9 @@ pub(crate) fn tree_nav_hints(following: bool, keys: Keys<'_>) -> Vec<Hint> {
     .collect()
 }
 
-/// The combined run-view footer (ADR-0071/ADR-0076): the **shown** pane's nav-key hints
-/// ([`Pane::Tree`] → [`tree_nav_hints`], [`Pane::Log`] → [`crate::logview::log_nav_hints`])
-/// then the two frame keys and the shared `o/Esc back · ? help · q quit` tail. One footer for
-/// the whole view (the pane renders no footer of its own). `following` is the shown pane's own
-/// follow state. Bracket-free and `NO_COLOR`-safe — keys whiten structurally via the [`Hint`]
-/// enum.
-///
-/// Both frame keys name their **destination**, the ADR-0066 §2 / `docs/tui-style.md` §7
-/// pattern: `Tab tree` while the log is shown, `Tab log` while the tree is shown; `s node
-/// output` on the tree (the key goes somewhere), plain `s scope` on the log (it toggles in
-/// place, and the live scope is in that pane's own title).
-///
-/// Two [`Hint::Break`] markers cut it into the categories the shell's column grid lays out
-/// ([`crate::legend::grid_rows`]): the shown pane's nav keys · the frame · the globals. The
-/// contextual footer composes no [`Hint::bare`] at all, so it contributes no grid header row.
-///
-/// A live `flash` (the model's [`flash_message`](crate::model::DashboardModel::flash_message))
-/// replaces the whole footer for its window, exactly as it does on the list
-/// ([`crate::legend::flash_footer`], the one composer) — so a reload verdict or a refusal
-/// posted while the run view is up is read here rather than lost.
+/// The run-view footer: the shown pane's nav keys, the two frame keys, and the shared
+/// tail, cut by [`Hint::Break`] into three grid categories. The frame keys name their
+/// destination: `Tab log` while the tree is shown. A live `flash` replaces the footer.
 pub(crate) fn split_footer(
     focus: Pane,
     following: bool,
@@ -920,11 +727,8 @@ pub(crate) fn split_footer(
         Pane::Tree => tree_nav_hints(following, keys),
         Pane::Log => crate::logview::log_nav_hints(following, keys),
     };
-    // Category seams (`Hint::Break`) for the shell's column grid: navigate the shown pane ·
-    // the frame · the daemon. The nav category is five hints, so it spills into a second
-    // column beside itself.
+    // Category seams: navigate the shown pane, the frame, the daemon.
     hints.push(Hint::Break);
-    // `Tab` swaps which pane is on screen, so its label names the pane it lands on.
     hints.extend(keys.hint(
         act::RUN_FOCUS_NEXT,
         match focus {
@@ -932,9 +736,8 @@ pub(crate) fn split_footer(
             Pane::Log => "tree",
         },
     ));
-    // `s` scopes the log to the tree cursor's node (ADR-0071 slice C). From the tree it also
-    // shows the log, so it names that destination; on the log it toggles in place and the
-    // *current* scope lives in the pane's own title (`Log · <node>` vs `Log · all`).
+    // From the tree, `s` also shows the log, so it names that destination; on the log it
+    // toggles in place and the pane title shows the scope.
     hints.extend(keys.hint(
         act::RUN_SCOPE,
         match focus {
@@ -955,14 +758,8 @@ pub(crate) fn split_footer(
     hints
 }
 
-/// The text after the kind glyph for one node: its label, or `label detail` when the node
-/// carries a detail. Shared by the run-tree render ([`flatten`]) and the service-view peek
-/// (`model::refresh_peek`) so the two surfaces cannot drift. Each caller prepends
-/// [`kind_glyph`] itself (the tree row carries `kind` separately; the peek stringifies it).
-///
-/// The headline is the node's live [`relabel`](Node::relabel) when it carries one (a
-/// `times` loop's pass counter, `times 2/3`), else the label it opened with — so both
-/// surfaces track a running loop through this one seam.
+/// The text after the kind glyph for one node: its live relabel or its label, then its
+/// detail. Shared by the run tree and the peek, so the two cannot drift.
 pub fn node_line(node: &Node) -> String {
     let label = node.relabel.as_deref().unwrap_or(&node.label);
     let composed = if node.detail.is_empty() {
@@ -973,14 +770,9 @@ pub fn node_line(node: &Node) -> String {
     sanitize_label(&composed)
 }
 
-/// Flatten a composed node label to a single logical line so the two surfaces render
-/// identically. The tree render puts the label in a ratatui `Span` (which collapses an embedded
-/// `\n` inline) while the peek puts it in a table `Cell` (which honours the `\n` but clips to the
-/// one-row height) — same raw string, different output. Folding here, upstream of every
-/// [`truncate_width`] call on both surfaces, kills the drift and lets the width budget and `…`
-/// land on the final text. Each whitespace-or-control char folds to a single space and
-/// consecutive such chars collapse to one, so a continuation line's indentation doesn't leave a
-/// long gap; single spaces inside the command are preserved.
+/// Fold a label onto one logical line: a `Span` and a table `Cell` render an embedded `\n`
+/// differently, so folding before either truncates keeps the two surfaces identical. Runs of
+/// whitespace or control chars collapse to one space.
 fn sanitize_label(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_space = false;
@@ -995,53 +787,31 @@ fn sanitize_label(s: &str) -> String {
             prev_space = false;
         }
     }
-    // Trim the single trailing fold, if any; leading was never emitted.
     if out.ends_with(' ') {
         out.pop();
     }
     out
 }
 
-/// The service-view activity peek's per-line render datum (ADR-0068/ADR-0070): the untruncated
-/// `{kind_glyph} {node_line}` label plus the per-node facts the shared OUT/TOOK/ST rail reads.
-/// Built by [`PeekLine::from_node_at`] so both the label formatting and the rail cells come from
-/// the same helpers the run tree uses — the peek and the tree can never drift into two rails.
+/// The peek's per-line datum: the untruncated label and the rail facts, built from the same
+/// helpers as the run tree, so the two cannot drift.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeekLine {
-    /// The untruncated peek label: the kind glyph then the shared `label detail`
-    /// ([`node_line`]). [`peek_row_line`] budget-truncates it so the right-flushed rail
-    /// lands after it.
+    /// The untruncated label, kind glyph then [`node_line`].
     pub label: String,
-    /// The node's rail facts. Its `status` is also the layout layer's key for the peek's ST
-    /// hue ([`shell::peek_row_spans`]), reusing the tree's `status_cell`/`status_style` rather
-    /// than a second colour map.
+    /// The node's rail facts.
     pub(crate) rail: Rail,
-    /// The ancestor indent columns above this peek row — the same fact a [`TreeRow`] carries,
-    /// drawn by the shared [`connector_prefix`] so the peek nests without a second rail.
-    /// Empty for a depth-0 (flat/not-yet-nested) row.
-    ///
-    /// **One column per ancestor, the root included** (`guides.len() == depth`, *not* the
-    /// tree's `depth - 1`), every one a uniform [`Guide::pad`] of [`PEEK_INDENT_W`] cells: a
-    /// row sits exactly two spaces right of its parent, at any depth and any icon width.
+    /// The indent columns above this row, one per ancestor, the root included: each a
+    /// [`Guide::pad`] of [`PEEK_INDENT_W`], so a row sits two spaces right of its parent.
     pub guides: Vec<Guide>,
-    /// Always [`Connector::None`] — the peek **indents**, it draws no box-drawing. Its
-    /// ancestor chain is linear and its one leaf level is glyph-distinguished, so `├─`/`└─`
-    /// carried no information while costing the label its columns. The field stays (rather
-    /// than the peek forking its own prefix builder) so [`connector_prefix`] is shared with
-    /// the run tree verbatim.
+    /// Always [`Connector::None`]: the peek indents and draws no box-drawing. Kept so
+    /// [`connector_prefix`] is shared with the run tree verbatim.
     pub connector: Connector,
 }
 
 impl PeekLine {
-    /// Build a [`PeekLine`] from a folded [`Node`] at a known depth in the active-branch
-    /// mini-tree, carrying the `guides` and `connector` the shell draws to nest the row (empty
-    /// and [`Connector::None`] for a flat depth-0 row). The rail facts are read straight off
-    /// the node.
-    ///
-    /// The label is `{kind_glyph} {node_line}` — the indent then the icon, with **nothing
-    /// between them** (no chevron, unlike the run tree's [`gutter`]), so the kind glyph is
-    /// what distinguishes the rows the flat indent no longer connects. The parity guard
-    /// compares this label to the tree's, so the label formatting stays shared.
+    /// A [`PeekLine`] from a folded node at a known depth. Nothing sits between indent and
+    /// icon, so the kind glyph is what distinguishes the rows.
     pub fn from_node_at(node: &Node, guides: Vec<Guide>, connector: Connector) -> PeekLine {
         PeekLine {
             label: format!("{} {}", kind_glyph(node.kind), node_line(node)),
@@ -1059,41 +829,12 @@ impl PeekLine {
     }
 }
 
-/// The service-view peek's **active-branch** selector (the card's hierarchy peek): instead of
-/// the flat newest-N nodes, render the branch from the run's root down to the innermost active
-/// container, then that container's newest `max_leaves` children as the rolling leaf level —
-/// each row carrying the `guides`/`connector` the shell nests it with, so the peek reads as a
-/// scoped slice of the run tree rather than a flat list.
-///
-/// The active branch is a *linear* chain (each ancestor the only node shown at its level) plus
-/// one sibling group of leaves, so a row's indent is fully determined by its index — there is
-/// no cross-sibling `│` continuation to track, and no connector worth drawing (see
-/// [`PeekLine::connector`]). Every level is a flat [`PEEK_INDENT_W`] pad, which spends the
-/// peek's scarce width on the label rather than on box-drawing. The **full** path renders, root to
-/// innermost container — one row per ancestor, no elision — so the height is bounded at
-/// `depth + PEEK_LINES` rows (the ancestor depth is small by construction; the rolling leaf
-/// level is the only true explosion axis and keeps its `max_leaves` cap). An empty tree yields
-/// `vec![]` (the `empty` placeholder); a not-yet-nested run (leaves at top level) degrades to
-/// [`TraceTree::latest_run_roots`] at depth 0 — never one row per remembered run, since the
-/// tree unions a service's whole retained history. `O(depth + leaf window)` — no worse than the old
-/// `recent()`, so the heartbeat/in-band cadence is unchanged.
-///
-/// The container is anchored on the **newest node with children**
-/// ([`TraceTree::peek_container`]), not the newest-*opened* node: on a finished run the last
-/// node to open is often a shallow childless guard beside the interesting container, so
-/// rolling its siblings would rest one level too shallow (the agent's tool leaves would
-/// vanish). Descending to the newest container keeps the live growing edge (the streaming
-/// agent is still the newest container) while giving a finished run the same nested shape —
-/// and, when the newest run is still a bare root, keeps the last run that has content on
-/// screen instead of blanking to one row (see [`TraceTree::peek_container`]).
+/// The peek's active-branch selector: the run's root down to the innermost active
+/// container, one row per ancestor, then that container's newest `max_leaves` children. The
+/// branch is linear, so each row's indent follows from its index. The container is
+/// [`TraceTree::peek_container`]; with none, the peek rolls
+/// [`TraceTree::latest_run_roots`] at depth 0, never one row per remembered run.
 pub(crate) fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<PeekLine> {
-    // The rolling leaf group + the innermost container. Anchor on the newest node *with
-    // children* ([`TraceTree::peek_container`]) so a finished run descends past a trailing
-    // childless guard to the real container (the agent) and rolls its tool leaves — reading
-    // like its live self. No container means *nothing* retained has children, i.e. every root is
-    // a childless single-node step → roll [`TraceTree::latest_run_roots`] (the depth-0 degrade
-    // case), with no ancestor path. Deliberately not `tree.roots()`: a tree unions all of a
-    // service's runs, so rolling every root paints one bare row per remembered run, not a run.
     let (container, rolling_group): (Option<u64>, &[u64]) = match tree.peek_container() {
         Some(c) => (
             Some(c),
@@ -1102,7 +843,6 @@ pub(crate) fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<Pee
         None => (None, tree.latest_run_roots()),
     };
 
-    // The ancestor path, root first: walk `parent` pointers up from the container.
     let mut path: Vec<u64> = Vec::new();
     let mut cur = container;
     while let Some(id) = cur {
@@ -1111,16 +851,11 @@ pub(crate) fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<Pee
     }
     path.reverse();
 
-    // The indent columns, one per ancestor in `path` — computed **once** here and sliced per
-    // row, so the ancestor rows and the rolling leaves cannot drift into two different
-    // indents. Every column is the same `PEEK_INDENT_W` pad, the root's included: no bar (the
-    // ancestor chain is linear, so there is no cross-sibling continuation to carry) and no
-    // connector width (see [`PeekLine::connector`] — the peek draws no box-drawing at all).
+    // One indent column per ancestor, computed once and sliced per row, so the ancestors
+    // and the leaves cannot drift into two indents.
     let columns: Vec<Guide> = vec![Guide::pad(PEEK_INDENT_W); path.len()];
 
     let mut out: Vec<PeekLine> = Vec::new();
-    // Ancestor rows: the full chain, root first, one row per ancestor (no elision), each
-    // indented by the columns of the ancestors above it.
     for (i, &id) in path.iter().enumerate() {
         let guides = columns[..i].to_vec();
         if let Some(node) = tree.get(id) {
@@ -1128,9 +863,7 @@ pub(crate) fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<Pee
         }
     }
 
-    // The rolling leaf level: the newest `max_leaves` children off the tail of the group,
-    // preserving open order. A leaf hangs off the innermost container, so it carries the full
-    // `columns` set — every ancestor above it, root included.
+    // The newest `max_leaves` children, in open order, under every ancestor.
     let level = path.len();
     let start = rolling_group.len().saturating_sub(max_leaves);
     let window = &rolling_group[start..];
@@ -1146,17 +879,8 @@ pub(crate) fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<Pee
     out
 }
 
-/// The full-width service-view peek line (ADR-0068/ADR-0070): the finished `String` the
-/// shell overpaints into the row's full-content-width rect. A thin wrapper over the shared
-/// [`rail_line`], so the peek's `gutter` + width-budgeted label + right-flushed OUT/TOOK/ST
-/// rail land on exactly the same columns as the run tree (`ST` on the rightmost content
-/// column at `pane_w`, `OUT`/`TOOK` shed via [`tree_columns`], the label sheds to `…`
-/// first) — the same layout, not a parallel rail. A peek is never a recovered rollup, so
-/// `recovered = false`.
-///
-/// `now` is the client's civil clock a **running** node's ticking TOOK measures against;
-/// `None` (before the shell's first `draw_list` has stamped a clock) anchors it on the node's
-/// own `at`, so a still-open node reads ~`0.0s` for at most one frame rather than a bogus span.
+/// The full-width peek line: [`rail_line`] over the peek's label, so it lands on the run
+/// tree's columns. With no `now` yet, a running node's `TOOK` anchors on its own `at`.
 pub(crate) fn peek_row_line(
     line: &PeekLine,
     now: Option<StampTime>,
@@ -1173,13 +897,8 @@ pub(crate) fn peek_row_line(
     )
 }
 
-/// The icon glyph for a node kind (ADR-0068). Pure (the shell owns only the hue).
-///
-/// Every glyph is *alignment-safe*: its `unicode_width` measurement equals what a
-/// terminal paints, so the right-flushed rail (OUT/TOOK/ST) lands on one column on
-/// every row. The genuine width-2 emoji (`🤖 🔧 🌿 🚀 🔒 🌀`) already paint 2; every width-1
-/// symbol carries a trailing VS15 (`\u{fe0e}`) forcing *text* presentation, so an
-/// emoji-presentation-default terminal paints 1 (measured) instead of 2.
+/// The icon glyph for a node kind. Every glyph's measured width is what a terminal paints:
+/// the width-1 symbols carry a VS15 for text presentation, so the rail stays on one column.
 pub fn kind_glyph(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Workflow => "🚀",
@@ -1197,24 +916,15 @@ pub fn kind_glyph(kind: NodeKind) -> &'static str {
     }
 }
 
-/// The display column `icon` starts at on a rendered line — the peek's geometry, measured off
-/// the rendered string rather than recomputed. Shared by the treeview and layout tests so both
-/// surfaces read the rule (**level *n*'s icon starts [`PEEK_INDENT_W`]`* n` cells past the
-/// root's**) one way, each relative to its own outer gutter.
+/// The display column `icon` starts at on a rendered line, for the peek indent tests.
 #[cfg(test)]
 pub(crate) fn icon_col(line: &str, icon: &str) -> usize {
     let at = line.find(icon).expect("the row draws its kind icon");
     UnicodeWidthStr::width(&line[..at])
 }
 
-/// The status glyph for a row (ADR-0068): the named set `✓ ✗ ⋯ ⊘` plus the derived
-/// recovered marker `↻`. A `Killed` folds into the failure `✗` (a kill is a non-success);
-/// `Running`/`Unknown` both read `⋯` (no known terminal outcome — never a false `✓`/`✗`).
-/// The shell's `status_style` owns the hue on top of this.
-///
-/// Each glyph carries a trailing VS15 (`\u{fe0e}`): it sits *in* the `ST` cell, so an
-/// emoji-presentation terminal painting `✓`/`✗` 2 columns wide would over-fill the rail
-/// and shift it. VS15 forces text presentation (painted 1 == measured 1, alignment-safe).
+/// The status glyph: `✓ ✗ ⋯ ⊘`, and `↻` for recovered. `Killed` reads `✗`, and `Running` and
+/// `Unknown` both `⋯`, never a false outcome. Each carries a VS15 so it paints one column.
 pub(crate) fn status_glyph(status: NodeStatus, recovered: bool) -> &'static str {
     if recovered {
         return "↻\u{fe0e}";

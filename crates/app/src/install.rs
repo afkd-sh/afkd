@@ -1,42 +1,12 @@
-//! The three install verbs: `afkd install <source>`, `afkd update [NAME]` and
-//! `afkd uninstall <NAME>` (ADR-0082 §10).
-//!
-//! [`crate::plugins`] discovers what is already under `<config dir>/plugins`; this module
-//! is what puts it there, advances it, and takes it away. It is the **only** writer of
-//! that tree, and it is reachable from an operator on a terminal and from nowhere else:
-//! no daemon path, no config key and no reload calls anything here (ADR-0082 §12), so an
-//! install is never a side effect of a running service.
-//!
-//! **Placement is atomic.** Every fetch lands in a staging directory under the config
-//! directory, is validated there, and reaches the plugins root by a single `rename(2)`.
-//! Every early return — a refused manifest, a failed fetch, a failed build, a panic —
-//! drops [`StagingDir`], which clears the whole tree. So an interrupted install leaves
-//! either the previous plugin or nothing, and never a half-written directory a later
-//! `afkd plugins` trips over.
-//!
-//! **Installing runs a stranger's code, and says so.** A manifest may declare a `build`
-//! line, which runs — through the ADR-0008 §7 spawn chokepoint, under a bound, in the
-//! staged directory. There is no signature, no checksum and no publisher identity in this
-//! cut; the one thing standing between an operator and a stranger's executable is that
-//! they typed the source themselves. `docs/cli.md` and `docs/security-review.md` both say
-//! so plainly rather than implying otherwise.
-//!
-//! **A name is resolved before anything else happens.** `install` takes a bare name too,
-//! which [`crate::pluginindex`] turns into a source before this module's first effect — so
-//! the index is read at most once per install, is never read for a URL or a path the
-//! operator can spell, and is never read at all by `update` or `uninstall`, which work from
-//! the source the placed manifest recorded.
-//!
-//! **An unscoped plugin is installed under `@local`** (lang-v2 §16.2): a manifest named
-//! `inbox` is placed at `plugins/@local/inbox/` and is `@local/inbox` to every verb from
-//! then on. A flat `plugins/inbox/` placed before `@local` existed keeps its name and is
-//! updated where it is. Two plugins may share a leaf (`@acme/kanban` and `@other/kanban`):
-//! nothing here keys on the leaf, and a proto 2 plugin's kinds live in its own namespace.
-//!
-//! `update` and `uninstall` both read the config-of-record and refuse while a service
-//! holds one of the plugin's kinds, naming that service. `install` needs no such check:
-//! nothing is installed under that name yet, which is why it refuses an already-installed
-//! plugin rather than swapping it silently.
+//! The three install verbs: `afkd install`, `afkd update` and `afkd uninstall`, the only
+//! writer of the plugins tree, reachable from an operator's terminal alone: no daemon path,
+//! config key or reload calls here. Placement is atomic: every fetch lands in a staging
+//! directory, is validated there, and arrives by one `rename(2)`; any early return, a panic
+//! included, drops [`StagingDir`] and clears it. Installing runs a stranger's `build` line,
+//! and says so; nothing but the operator typing the source stands in the way. A bare name
+//! resolves through the index first, once, and never for `update` or `uninstall`, which use
+//! the recorded source. An unscoped plugin installs under `@local`. `update` and `uninstall`
+//! refuse while a service holds one of the plugin's kinds.
 
 use std::fs;
 use std::io;
@@ -62,49 +32,33 @@ use crate::plugins::{
 };
 use crate::reconcile::{collect_reachable_refs, ReachableRefs};
 
-/// How long a manifest-declared `build` may run before the install gives up on it.
-///
-/// Ten minutes covers a cold-cache release build of a compiled plugin, the realistic worst
-/// case an author declares. A bound has to exist at all for the same reason the clone's
-/// does — an unbounded child wedges the verb with no way to reach its process group — and
-/// the number is documented in `docs/cli.md` so a timeout reads as a stated limit.
+/// How long a manifest's `build` may run: a cold-cache release build of a compiled plugin.
+/// Without a bound the child would wedge the verb; the number is in `docs/cli.md`.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The staging root's leaf, under the **config directory** rather than inside the plugins
-/// root: a staging tree carries a manifest, and a concurrent `afkd plugins` walking the
-/// plugins root would report it as a plugin whose name disagrees with its directory. It is
-/// still on the same filesystem as the plugins root, which is what makes the final
-/// `rename(2)` atomic. The leading dot keeps it out of an operator's `ls`.
+/// The staging root's leaf, under the config directory rather than the plugins root, where
+/// a concurrent `afkd plugins` would report a staged manifest; the same filesystem, so the
+/// final `rename(2)` is atomic.
 pub(crate) const STAGING_LEAF: &str = ".plugin-staging";
 
-/// A successful `afkd install`: what was placed, and where it came from.
-///
-/// Data, not lines — the CLI owns the wording and the stream each part goes to (the
-/// [`crate::ValidateCard`] idiom rather than [`crate::PluginsReport`]'s), because a
-/// warning and a confirmation do not share a stream.
+/// A successful `afkd install`, as data: the CLI owns the wording and the streams.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallReport {
-    /// The plugin's install name, which is also its directory under the plugins root: an
-    /// unscoped manifest's name under `@local`.
+    /// The install name, also its directory: an unscoped one under `@local`.
     pub name: String,
     /// The version its manifest declares.
     pub version: String,
-    /// What it is — `provider`, `companion` or `conf-pack`.
+    /// What it is: `provider`, `companion` or `conf-pack`.
     pub shape: String,
-    /// The source as it was **recorded**: a URL verbatim, a local path canonicalised.
+    /// The source as recorded: a URL verbatim, a local path canonicalised.
     pub source: String,
 }
 
-/// A step of an `afkd install` or `afkd update` as it happens, handed to the caller's
-/// observer while the verb is still running.
-///
-/// Data, not lines, like [`InstallReport`]: the CLI owns the wording, the stream and whether
-/// anything is drawn at all. A phase carries **no end event** — the next phase, the report
-/// or the error is what ends one. Every event is emitted on the calling thread.
+/// A step of an install or update as it happens, on the calling thread. A phase has no end
+/// event: the next phase, the report or the error ends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallProgress {
-    /// A bare name is being looked up in the published index at `index` — the URL actually
-    /// asked, test override included.
+    /// A bare name is being looked up in the index at `index`.
     Resolving {
         /// The name as the operator typed it.
         name: String,
@@ -125,12 +79,10 @@ pub enum InstallProgress {
     Downloading {
         /// The URL requested.
         url: String,
-        /// The body's length when the server stated one and it is not being decompressed on
-        /// the way in; `None` otherwise.
+        /// The stated body length, unless it is being decompressed; `None` otherwise.
         total: Option<u64>,
     },
-    /// Bytes of the tarball body read so far — cumulative, repeated while the body streams
-    /// (at most once per 64 KiB) and once more when it ends.
+    /// Tarball bytes read so far, at most once per 64 KiB and once at the end.
     Downloaded {
         /// The running count.
         bytes: u64,
@@ -147,17 +99,12 @@ pub enum InstallProgress {
 pub struct UninstallReport {
     /// The plugin that was removed.
     pub name: String,
-    /// Advisory sentences for stderr — today, that the config-of-record could not be read,
-    /// so whether a service still names one of the plugin's kinds could not be checked.
+    /// Advisory sentences for stderr: that the config of record could not be read.
     pub warnings: Vec<String>,
 }
 
-/// How one plugin fared in an `afkd update`.
-///
-/// A sweep is **per plugin**: a refusal or a fault on one is that one's outcome and the
-/// next plugin is still attempted, because a plugin an operator installed is normally
-/// named in their config — an aborting sweep would leave the no-argument form inert on
-/// exactly the hosts it is for.
+/// How one plugin fared in an `afkd update`. Each plugin is attempted whatever befell the
+/// last, or the no-argument form would be inert on exactly the hosts it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateOutcome {
     /// It advanced from one version to another.
@@ -167,8 +114,7 @@ pub enum UpdateOutcome {
         /// The version now installed.
         to: String,
     },
-    /// Its source declares the version already installed: nothing was built, nothing was
-    /// swapped, and the placed tree was not touched.
+    /// Its source declares the installed version; nothing was touched.
     AlreadyCurrent {
         /// The version both sides agree on.
         version: String,
@@ -178,8 +124,7 @@ pub enum UpdateOutcome {
         /// One sentence per holder, each naming the service that holds the kind.
         holders: Vec<String>,
     },
-    /// The fetch, the manifest, the validation or the build failed. The plugin is exactly
-    /// as it was.
+    /// The fetch, manifest, validation or build failed; the plugin is as it was.
     Failed {
         /// The named fault, worded by the error that raised it.
         problem: String,
@@ -205,9 +150,7 @@ pub struct UpdateReport {
 }
 
 impl UpdateReport {
-    /// How many plugins ended in each of the four outcomes, in
-    /// `(advanced, already current, refused, failed)` order — what the CLI's trailing
-    /// summary line is composed from.
+    /// How many plugins ended `(advanced, already current, refused, failed)`.
     pub fn tally(&self) -> [usize; 4] {
         let mut counts = [0; 4];
         for entry in &self.plugins {
@@ -222,21 +165,16 @@ impl UpdateReport {
         counts
     }
 
-    /// Whether the whole sweep succeeded: every plugin advanced or was already current.
-    ///
-    /// `false` is exit 1 even when some plugins advanced — a script gating on
-    /// `afkd update` must not read "most of them worked" as success, and ADR-0082 §10
-    /// mints no new exit code for the partial case.
+    /// Whether every plugin advanced or was already current. Partial is exit 1: a script
+    /// must not read "most of them worked" as success.
     pub fn ok(&self) -> bool {
         let [_, _, refused, failed] = self.tally();
         refused == 0 && failed == 0
     }
 }
 
-/// Why one of the three verbs did not do what it was asked.
-///
-/// Every variant names the plugin, the path or the command it is about: a refusal an
-/// operator cannot act on is worse than none.
+/// Why one of the three verbs did not do what it was asked; every variant names what it is
+/// about.
 #[derive(Debug, thiserror::Error)]
 pub enum PluginVerbError {
     /// No anchor resolves, so the plugins root cannot be located.
@@ -245,9 +183,8 @@ pub enum PluginVerbError {
         anchor_unset(Family::Config)
     )]
     HomeUnset,
-    /// A plugin of that name is already installed. **Never** an upgrade: a plugin can be a
-    /// live service's trigger provider, and a silent swap would change what a running
-    /// daemon does as a side effect of a command that reads like a first install.
+    /// A plugin of that name is already installed. Never an upgrade: it may be a live
+    /// service's provider, and a silent swap would change a running daemon.
     #[error(
         "plugin `{name}` is already installed at {}; use `afkd update {name}` to advance \
          it, or `afkd uninstall {name}` first",
@@ -270,36 +207,26 @@ pub enum PluginVerbError {
         /// The nearest installed name, when one is close enough to suggest.
         hint: Option<String>,
     },
-    /// The source could not be fetched, or is not a source at all.
-    ///
-    /// Carried as the fetch layer's own **sentence** rather than its type: `fetch` is a
-    /// private module, and every caller of these verbs prints the fault rather than
-    /// matching it, so re-exporting eleven transport variants would widen this crate's
-    /// public API for nobody.
+    /// The source could not be fetched, or is not one: the fetch layer's own sentence, since
+    /// every caller prints it rather than matching.
     #[error("{0}")]
     Fetch(String),
-    /// A bare name did not resolve through the published index — it is not listed, the
-    /// index did not answer, or the index did not parse.
+    /// A bare name did not resolve through the index: carried as its own type, since its
+    /// three shapes send the operator to three different places.
     #[error(transparent)]
     Index(#[from] IndexFault),
-    /// The index resolved the name, and **that** source then failed to fetch.
-    ///
-    /// Worded so it can never be read as "no such plugin": the name *was* listed, and the
-    /// URL it was listed at is named beside the fault the fetch left behind, so an operator
-    /// knows the entry is fine and its author's host is not.
+    /// The index resolved the name and that source then failed to fetch: worded so it never
+    /// reads as "no such plugin".
     #[error("the index resolves `{name}` to {resolved}, which could not be fetched: {problem}")]
     IndexedSource {
         /// The name as the operator typed it.
         name: String,
-        /// The source the index resolved it to. Not spelled `source`, which `thiserror`
-        /// reserves for the underlying error a variant wraps.
+        /// The source the index resolved it to (`source` is `thiserror`'s reserved name).
         resolved: String,
         /// The fetch layer's own sentence, unchanged.
         problem: String,
     },
-    /// The fetched tree's manifest is missing, unreadable, or afkd cannot believe it. The
-    /// `problem` is worded exactly as `afkd plugins` words a broken installed manifest, so
-    /// an operator meets one vocabulary either way.
+    /// The fetched manifest is missing, unreadable or unbelievable, in `afkd plugins`' words.
     #[error("{}: {problem}", path.display())]
     Manifest {
         /// The manifest that was read.
@@ -307,19 +234,18 @@ pub enum PluginVerbError {
         /// The one-line problem.
         problem: String,
     },
-    /// The manifest's declared `build` line ran and failed. Its whole captured output is
-    /// carried: an install that says only "the build failed" has thrown away the one thing
-    /// the operator needs.
+    /// The declared `build` ran and failed, with its whole output: "the build failed" alone
+    /// throws away what the operator needs.
     #[error("the declared build `{command}` failed ({status}):\n{output}")]
     Build {
         /// The line, as the manifest declares it.
         command: String,
         /// Its exit code, the signal that ended it, or why it never started.
         status: String,
-        /// Everything it wrote, stdout and stderr together, in the order they were read.
+        /// Everything it wrote, stdout and stderr together, in reading order.
         output: String,
     },
-    /// The build outlived [`BUILD_TIMEOUT`] and its whole process group was ended.
+    /// The build outlived [`BUILD_TIMEOUT`], and its process group was ended.
     #[error(
         "the declared build `{command}` did not finish within {}s and was cut short",
         seconds.as_secs()
@@ -330,16 +256,14 @@ pub enum PluginVerbError {
         /// The budget it exceeded.
         seconds: Duration,
     },
-    /// The recorded source now declares a **different** plugin than the one installed under
-    /// that name. Advancing it would place a tree under a name this verb was never asked
-    /// about — and, if something is already installed there, take that one out — so it is
-    /// refused rather than guessed at.
+    /// The recorded source now declares a different plugin: advancing would place a tree
+    /// under a name nobody asked about, so it is refused.
     #[error(
         "its recorded source now declares plugin `{declared}`, not `{installed}`; \
          uninstall `{installed}` and install `{declared}` if that is what you meant"
     )]
     Renamed {
-        /// The plugin as it is installed — the directory `update` was pointed at.
+        /// The plugin as installed.
         installed: String,
         /// The name the fetched manifest declares now.
         declared: String,
@@ -356,11 +280,9 @@ pub enum PluginVerbError {
         /// One sentence per holder.
         holders: Vec<String>,
     },
-    /// A file of the config-of-record still `import`s the conf pack, whose files are loaded
-    /// by the import that names it — the conf-pack shape's counterpart to [`Self::InUse`],
-    /// and refused for the same reason. Removing the pack under a live import turns the
-    /// next load into an unknown-plugin fault, so the refusal names each importing file and
-    /// line, which the operator has to edit (afkd never edits their config).
+    /// A config file still `import`s the conf pack, which removing would turn into an
+    /// unknown-plugin fault; names each importing file and line, since afkd never edits a
+    /// config.
     #[error(
         "plugin `{plugin}` is a conf pack the config still imports — {}; take the \
          `import` out first, then try again",
@@ -372,7 +294,7 @@ pub enum PluginVerbError {
         /// One sentence per importing file and line.
         imports: Vec<String>,
     },
-    /// A filesystem effect failed. The offending path is carried.
+    /// A filesystem effect failed.
     #[error("{}: {source}", path.display())]
     Io {
         /// The path whose creation, rename or removal failed.
@@ -382,31 +304,17 @@ pub enum PluginVerbError {
     },
 }
 
-/// Install the plugin at `source` — a bare name, a local path, a git URL or a `.tar.gz`
-/// URL — into `<config dir>/plugins/<name>`, an unscoped `name` as `@local/<name>`
-/// (ADR-0082 §10, §11; lang-v2 §16.2).
-///
-/// A **name** is resolved through the published index first (see [`Requested`]); everything
-/// else is used exactly as it was typed, and the index is never asked.
-///
-/// **Never an upgrade.** A plugin already installed under that name is refused, naming
-/// `afkd update`; see [`PluginVerbError::AlreadyInstalled`] for why a silent swap is the
-/// wrong default here.
-///
-/// The whole sequence runs in staging and reaches the plugins root by one `rename(2)`, so
-/// every failure below leaves nothing behind: the fetch, the manifest peek, the recorded
-/// source, the validation against this build's own kind vocabulary, and finally the
-/// manifest's declared `build`.
-///
-/// `progress` sees each step as it starts ([`InstallProgress`]); pass `&|_| {}` to ignore it.
+/// Install the plugin at `source`, a bare name, a path, a git URL or a `.tar.gz` URL, into
+/// `<config dir>/plugins`. Never an upgrade. Everything runs in staging: fetch, manifest
+/// peek, recorded source, validation, then the declared `build`, and one `rename(2)` places
+/// it. `progress` sees each step.
 pub fn install_plugin(
     source: &str,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<InstallReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
     let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
-    // The one place a name becomes a source and an unrecognised word finally fails, before
-    // anything is created — and the only place the index is ever read.
+    // The one place a name becomes a source, before anything is created.
     let requested = Requested::from_word(source, progress)?;
     let recorded = requested.recorded.clone();
 
@@ -417,8 +325,7 @@ pub fn install_plugin(
 
     let place = install_name(&facts.name);
     let live = plugins_root.join(&place);
-    // A flat `plugins/<name>/` from before `@local` is the same plugin: installing beside it
-    // would list the one plugin twice, as `name` and `@local/name`.
+    // A flat `plugins/<name>/` is the same plugin; installing beside it would list it twice.
     let flat = plugins_root.join(&facts.name);
     if let Some(path) = [&live, &flat].into_iter().find(|path| path.exists()) {
         return Err(PluginVerbError::AlreadyInstalled {
@@ -434,9 +341,8 @@ pub fn install_plugin(
     mkdir_parent(&live)?;
     rename(&prepared, &live)?;
 
-    // Nothing is placed on `PATH`, for any shape (ADR-0082 §10): a companion is run by the
-    // daemon, which is what keeps the install path from ever being a silent code-execution
-    // channel (§12).
+    // Nothing is placed on `PATH`: a companion is run by the daemon, so install is never a
+    // silent code-execution channel.
     Ok(InstallReport {
         name: place,
         version: facts.version,
@@ -445,24 +351,9 @@ pub fn install_plugin(
     })
 }
 
-/// Re-resolve each installed plugin's recorded source and advance it (ADR-0082 §10).
-///
-/// `Some(name)` advances that one plugin; `None` sweeps **every** installed plugin in
-/// `afkd plugins` order. Either way the machinery is the same one-plugin path over a list,
-/// so `afkd update linear` on a held `linear` is exactly the refusal the sweep would have
-/// recorded for it.
-///
-/// **Nothing aborts the list.** A held plugin is skipped with its own refusal and a failed
-/// one is left exactly as it was, while every other plugin still advances; ADR-0082 §10's
-/// guarantee that nothing is half-placed is a *per plugin* one, and each placement is
-/// independently atomic. The whole sweep is exit 1 if any plugin was refused or failed
-/// ([`UpdateReport::ok`]).
-///
-/// The only failures that escape as an `Err` are the ones that make the question
-/// unanswerable: no anchor, or a name nobody has installed.
-///
-/// `progress` sees each plugin's steps as they start, handed the plugin's name beside the
-/// [`InstallProgress`]; a held plugin emits nothing, since it is never fetched.
+/// Re-resolve each installed plugin's recorded source and advance it: `name`, or every plugin
+/// in listing order. Nothing aborts the list: a held plugin is refused and a failed one left
+/// as it was, each placement atomic on its own. Only no anchor or an unknown name is `Err`.
 pub fn update_plugins(
     name: Option<&str>,
     progress: &dyn Fn(&str, InstallProgress),
@@ -497,8 +388,7 @@ pub fn update_plugins(
     Ok(UpdateReport { plugins, warnings })
 }
 
-/// Advance one installed plugin, or say why it did not move. The sweep's unit of work, and
-/// the reason a refusal or a fault here never becomes the whole verb's error.
+/// Advance one installed plugin, or say why not: the sweep's unit of work.
 fn advance_one(
     entry: &InstalledPlugin,
     plugins_root: &Path,
@@ -507,8 +397,7 @@ fn advance_one(
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
 ) -> UpdateOutcome {
-    // The refusal comes first: a plugin whose kind a service holds must not even be
-    // fetched, let alone built.
+    // A plugin whose kind a service holds is not even fetched.
     let holders = config_holders(&entry.name, plugins_root, config);
     if !holders.is_empty() {
         return UpdateOutcome::Refused { holders };
@@ -521,8 +410,7 @@ fn advance_one(
     }
 }
 
-/// The fetch-and-swap half of [`advance_one`], split out so its many `?`s read as one
-/// sequence and the sweep keeps its per-plugin isolation in one place.
+/// The fetch-and-swap half of [`advance_one`].
 fn advance(
     entry: &InstalledPlugin,
     plugins_root: &Path,
@@ -535,12 +423,8 @@ fn advance(
     let stage = StagingDir::new(config_dir)?;
     let (root, facts) = fetch_and_peek(&resolved, &stage, groups, progress)?;
 
-    // The plugin being advanced is the one whose directory this is. A source that has since
-    // renamed itself is a *different* plugin: placing it would write under a name this verb
-    // was never asked about, and the swap below would take out whatever is installed there.
-    // Checked before the version comparison, so a rename is never mistaken for a no-op.
-    // Discovery's own predicate: `@local/x` is still manifest `x`, and a flat `x` stays
-    // where it is rather than moving under `@local`.
+    // A source that has renamed itself is a different plugin: placing it would write under a
+    // name nobody asked about. Checked before the version, so a rename is never a no-op.
     if !same_plugin(&entry.name, &facts.name) {
         return Err(PluginVerbError::Renamed {
             installed: entry.name.clone(),
@@ -548,10 +432,8 @@ fn advance(
         });
     }
 
-    // "Already current" is decided on the declared version alone, before any build runs
-    // and before anything is swapped — so a no-op update costs a fetch and nothing else.
-    // The documented consequence: a local checkout edited without a version bump does not
-    // advance, and `docs/cli.md` says so rather than leaving it to be discovered.
+    // Decided on the declared version alone, before any build, so a no-op update costs one
+    // fetch. A checkout edited without a version bump does not advance; `docs/cli.md` says so.
     if facts.version == entry.version {
         return Ok(UpdateOutcome::AlreadyCurrent {
             version: entry.version.clone(),
@@ -568,9 +450,8 @@ fn advance(
         progress,
     )?;
 
-    // The swap: old out, new in. Between the two renames the plugin directory does not
-    // exist, which is exactly the guarantee — either the previous plugin or nothing, never
-    // a half-written tree. A failed second rename puts the first one back.
+    // Old out, new in: between the two renames there is no plugin directory, never a
+    // half-written one. A failed second rename puts the first back.
     let live = plugins_root.join(&entry.name);
     let parked = stage.trash().join(&entry.name);
     mkdir_parent(&parked)?;
@@ -589,17 +470,9 @@ fn advance(
     })
 }
 
-/// Remove the installed plugin `name` — its directory under the plugins root, and nothing
-/// else (ADR-0082 §10).
-///
-/// Refuses while the config-of-record names one of its kinds, naming the service that
-/// holds it (and, for a worker kind, the agent it sits on) — a kind must not vanish out
-/// from under a config that still spells it — and, on the same terms, while that config
-/// still `include`s files from the plugin's own directory or, for a conf pack, while one of
-/// its files still `import`s it, naming the including or importing file and line.
-///
-/// The directory is `rename(2)`d into staging and cleared from there, so the plugins root
-/// never holds a half-cleared tree.
+/// Remove the installed plugin `name`'s directory and nothing else, by `rename(2)` into
+/// staging. Refused while the config of record names one of its kinds, includes files from
+/// its directory, or, for a conf pack, imports it, naming the service or file and line.
 pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
     let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
@@ -616,9 +489,7 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
     }
 
     let live = plugins_root.join(&entry.name);
-    // …and the same question for the shape whose payload is config: does any file of the
-    // config still import this conf pack? The other shapes' imports are not asked about
-    // here.
+    // A conf pack's payload is config: is it still imported?
     if entry.shape == PluginShape::ConfPack {
         let imports = match crate::default_config_path() {
             Ok(path) => config_imports(
@@ -641,11 +512,8 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
     mkdir_parent(&parked)?;
     rename(&live, &parked)?;
 
-    // A scope the last plugin just left is litter afkd made, so afkd takes it: the same
-    // idiom `StagingDir::drop` sweeps its own root with. `remove_dir` refuses a non-empty
-    // directory, so a scope still holding a sibling survives untouched, and a failure for
-    // any other reason is ignored rather than failing an uninstall that has already
-    // happened.
+    // A scope the last plugin just left is litter afkd made; `remove_dir` leaves a scope
+    // still holding a sibling, and a failure here is ignored.
     if let Some(scope) = live
         .parent()
         .filter(|parent| *parent != plugins_root.as_path())
@@ -653,9 +521,7 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
         let _ = fs::remove_dir(scope);
     }
 
-    // `~/.local/bin` is deliberately not looked in: afkd no longer writes there, so an
-    // `afkd-*` file left by a pre-companion install is the operator's to delete
-    // (`docs/cli.md` says so).
+    // `~/.local/bin` is not looked in: afkd no longer writes there.
     Ok(UninstallReport {
         name: entry.name,
         warnings,
@@ -668,24 +534,15 @@ impl From<FetchFault> for PluginVerbError {
     }
 }
 
-/// The staging tree one verb works in: `<config dir>/.plugin-staging/<pid>-<n>/`.
-///
-/// Three rooms. `work/` is what the fetch produces, under whatever name the source
-/// happened to use. `named/<name>/` is that tree renamed under the name it will be placed
-/// at — the rename is what lets discovery's [`Plugins::load_from`](crate::plugins::Plugins)
-/// validate a staged plugin *verbatim*, since it requires the manifest's `name` to fit its
-/// directory name. `trash/` is where a plugin being replaced or removed is parked, so the
-/// plugins root never holds a half-cleared tree.
-///
-/// [`Drop`] clears the lot. That is the mechanism behind "an interrupted install leaves
-/// either the previous plugin or nothing": a refused manifest, a failed fetch, a failed
-/// build, an `?` anywhere, and even a panic all unwind through it.
+/// The staging tree one verb works in, `<config dir>/.plugin-staging/<pid>-<n>/`: `work/` is
+/// what the fetch produces, `named/<name>/` that tree renamed so discovery can validate it
+/// verbatim, `trash/` where a replaced or removed plugin is parked. [`Drop`] clears it all, a
+/// panic included.
 struct StagingDir {
     root: PathBuf,
 }
 
-/// Distinguishes two staging trees in one process — the `update` sweep builds one per
-/// plugin, and two of them must never share a `work/`.
+/// Distinguishes the staging trees of one process, one per plugin in an update sweep.
 static STAGE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 impl StagingDir {
@@ -695,8 +552,7 @@ impl StagingDir {
             std::process::id(),
             STAGE_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        // A tree left by a process that died between the `rename` and the `Drop` — a
-        // SIGKILL, a power cut — is cleared rather than joined.
+        // A tree a killed process left is cleared rather than joined.
         let _ = fs::remove_dir_all(&root);
         mkdir(&root)?;
         Ok(Self { root })
@@ -721,29 +577,24 @@ impl StagingDir {
 impl Drop for StagingDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
-        // Sweep the staging root itself when this was the last tree in it. `remove_dir`
-        // refuses a non-empty directory, so a concurrent verb's tree is safe.
+        // The staging root goes too when this was its last tree; `remove_dir` spares a
+        // concurrent verb's.
         if let Some(parent) = self.root.parent() {
             let _ = fs::remove_dir(parent);
         }
     }
 }
 
-/// What `afkd install` was actually asked for: the operator's word, the source it means,
-/// and whether the index is what decided that.
-///
-/// The resolution order lives here and nowhere else (ADR-0082 §11). It is decided from the
-/// **string plus one `exists` probe**, never from the network, so every URL and every real
-/// path installs with the index unreachable — and a word that was an attempt at a path
-/// keeps the path fault rather than being looked up.
+/// What `afkd install` was asked for: the word, the source it means, and whether the index
+/// decided that. Decided from the string and one `exists` probe, never the network, so every
+/// URL and real path installs with the index down.
 struct Requested {
-    /// The word as the operator typed it, trimmed. What an index fault has to name.
+    /// The word as typed, trimmed, for an index fault to name.
     word: String,
     /// The source the rest of the install works over.
     source: PluginSource,
-    /// What goes into the placed manifest — and so what `update` re-resolves later. For a
-    /// name-installed plugin this is the **resolved** URL, which is why `update` never
-    /// needs the index again.
+    /// What goes into the placed manifest: for a name, the resolved URL, so `update` never
+    /// needs the index.
     recorded: String,
     /// Whether [`Self::source`] came from the index rather than from the operator.
     via_index: bool,
@@ -754,19 +605,16 @@ impl Requested {
     fn from_word(word: &str, progress: &dyn Fn(InstallProgress)) -> Result<Self, PluginVerbError> {
         let word = word.trim();
         let direct = PluginSource::classify(word);
-        // `recorded` is the whole probe: it canonicalises a path and refuses one that is
-        // not a directory, so its `Ok` is exactly "a URL, or a path that is really there".
+        // `recorded` is the whole probe: `Ok` is a URL, or a path that is really there.
         match direct.recorded() {
-            // The operator's own spelling. Used as typed, with no request made — which is
-            // what keeps every URL and path install working while the index is down.
+            // Used as typed, with no request made.
             Ok(recorded) => Ok(Requested {
                 word: word.to_string(),
                 source: direct,
                 recorded,
                 via_index: false,
             }),
-            // Only a bare name goes to the index. `./nope`, `/srv/nope` and `~/x` keep the
-            // fetch layer's sentence, so a mistyped path still reads as a mistyped path.
+            // Only a bare name goes to the index; a mistyped path keeps the path fault.
             Err(fault) if !is_name(word) => Err(fault.into()),
             Err(_) => Self::through_the_index(word, progress),
         }
@@ -783,8 +631,7 @@ impl Requested {
             index: index.clone(),
         });
         let source = PluginSource::classify(&resolve(&index, name)?);
-        // Infallible in practice — the index parser refuses an entry whose source is not a
-        // URL — but taken through the same door as every other source rather than unwrapped.
+        // The index refuses a non-URL source, but this goes through the same door.
         let recorded = source.recorded()?;
         Ok(Requested {
             word: name.to_string(),
@@ -794,10 +641,8 @@ impl Requested {
         })
     }
 
-    /// Re-word a fetch failure when the **index** chose the source.
-    ///
-    /// Only a fetch fault is re-worded — a manifest afkd cannot believe, or a build that
-    /// failed, is the plugin's own problem and already says so.
+    /// Re-word a fetch failure when the index chose the source, so a listed name whose host
+    /// is down never reads as "no such plugin". Other faults already say so themselves.
     fn blame(&self, err: PluginVerbError) -> PluginVerbError {
         match err {
             PluginVerbError::Fetch(problem) if self.via_index => PluginVerbError::IndexedSource {
@@ -810,10 +655,8 @@ impl Requested {
     }
 }
 
-/// Fetch `source` into staging and read the manifest at the tree's root.
-///
-/// The peek is deliberately early and cheap: the name it yields is what decides whether
-/// the plugin is already installed, and refusing there costs no build and no swap.
+/// Fetch `source` into staging and read its manifest: early and cheap, so an already
+/// installed plugin is refused before any build or swap.
 fn fetch_and_peek(
     source: &PluginSource,
     stage: &StagingDir,
@@ -837,15 +680,9 @@ fn fetch_and_peek(
     Ok((root, facts))
 }
 
-/// Everything between the peek and the placement: name the staged tree `place`, the name
-/// it is placed under, record the source it came from, validate it, and run its declared
-/// build. Returns the directory to place.
-///
-/// **Validation runs before the build**, which is the one place this departs from the
-/// obvious order. A manifest afkd is going to refuse anyway must not first get a
-/// stranger's build line run on this host — and discovery deliberately does not check that
-/// `exec` exists (ADR-0082 §8), so nothing about validating first depends on the build
-/// having happened.
+/// Name the staged tree `place`, record its source, validate it, and run its declared
+/// build. Validation runs first: a manifest afkd will refuse must not get a stranger's build
+/// run on this host.
 fn prepare(
     root: &Path,
     facts: &ManifestFacts,
@@ -863,8 +700,8 @@ fn prepare(
     record_source(&staged.join(MANIFEST_FILENAME), facts, recorded)?;
     validate_staged(&named, &staged, facts)?;
 
-    // No `build` line ⇒ nothing is compiled and nothing about a toolchain is even looked
-    // at, so a scripting plugin installs on a host with no compiler (ADR-0082 §10).
+    // No `build` line: nothing about a toolchain is looked at, so a scripting plugin installs
+    // without a compiler.
     if let Some(line) = &facts.build {
         progress(InstallProgress::Building {
             command: line.clone(),
@@ -874,24 +711,17 @@ fn prepare(
     Ok(staged)
 }
 
-/// Hold the staged plugin against the rules a placed one is held against — discovery's
-/// own [`Plugins::load_from`](crate::plugins::Plugins), over the one-entry `named/` root.
-///
-/// Going through discovery rather than re-checking by hand is the point: a manifest that
-/// installs is a manifest that resolves, because the same code said so.
+/// Hold the staged plugin to discovery's own [`Plugins::load_from`](crate::plugins::Plugins):
+/// a manifest that installs is one that resolves, because the same code said so.
 fn validate_staged(
     named: &Path,
     staged: &Path,
     facts: &ManifestFacts,
 ) -> Result<(), PluginVerbError> {
     let manifest_path = staged.join(MANIFEST_FILENAME);
-    // `exec` is relative to the plugin's own directory (ADR-0082 §8). Discovery *tolerates*
-    // one that climbs out of it — it never runs anything, and deliberately does not
-    // canonicalise — but install is what *places* the tree, so an `exec` resolving outside
-    // the plugin's own directory means afkd recorded, and would run, a file the plugin does
-    // not own and `uninstall` would not remove.
-    // Refuse it where the writing happens, for every shape that has one — a conf pack has
-    // no path to escape with, and discovery below is what refuses it for declaring any.
+    // Discovery tolerates an `exec` that climbs out of the plugin, since it runs nothing; but
+    // install places the tree, and such an `exec` names a file the plugin does not own and
+    // `uninstall` would not remove.
     if let Some(exec) = &facts.exec {
         let target = lexically_normal(&staged.join(exec));
         if !target.starts_with(lexically_normal(staged)) {
@@ -925,13 +755,9 @@ fn validate_staged(
     Ok(())
 }
 
-/// Rewrite the staged manifest's `source` value — those bytes and no others — to the
-/// source that was actually resolved, so `update` can re-resolve it later (ADR-0082 §8).
-///
-/// A splice rather than a serde round-trip: the workspace's `toml` is taken `parse`+`serde`
-/// only and has no writer to round-trip through, and a round-trip would drop the comments,
-/// the key order and the unknown fields the manifest schema deliberately tolerates. `source`
-/// is a required field, so the span always exists.
+/// Rewrite the staged manifest's `source` value, those bytes and no others, to the resolved
+/// source. A splice: `toml` here has no writer, and a round-trip would lose comments, key
+/// order and unknown fields.
 fn record_source(
     manifest_path: &Path,
     facts: &ManifestFacts,
@@ -939,8 +765,7 @@ fn record_source(
 ) -> Result<(), PluginVerbError> {
     let text = read(manifest_path)?;
     let span = facts.source_span.clone();
-    // The span came from parsing this very file moments ago; a mismatch would mean the
-    // staging tree changed under us, which is a fault and not something to splice through.
+    // A mismatch would mean the staging tree changed under us.
     if span.end > text.len() || !text.is_char_boundary(span.start) {
         return Err(PluginVerbError::Manifest {
             path: manifest_path.to_path_buf(),
@@ -956,8 +781,8 @@ fn record_source(
     write(manifest_path, &out)
 }
 
-/// `value` as a TOML basic string, quotes and all — a path may hold a quote or a backslash,
-/// and a manifest afkd wrote that afkd cannot re-read would be the worst possible bug here.
+/// `value` as a TOML basic string, quotes and all: a manifest afkd cannot re-read would be the
+/// worst possible bug here.
 fn toml_quoted(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
@@ -978,17 +803,8 @@ fn toml_quoted(value: &str) -> String {
     out
 }
 
-/// Run the manifest's declared `build` line in the staged plugin's own directory, under
-/// `budget`.
-///
-/// A `build` is a **command line**, so it runs as `/bin/sh -c <line>` — the house spelling
-/// for a configured command — through the ADR-0008 §7 chokepoint, which is what puts the
-/// whole build in a killable process group. A `make -j` leaves children; ending the group
-/// rather than the shell is the difference between a cut-short build and a runaway one.
-///
-/// `budget` is a parameter rather than [`BUILD_TIMEOUT`] read here, so the expiry branch is
-/// testable in milliseconds — the split `readiness.rs`'s own bounded probe makes, for the
-/// same reason.
+/// Run the declared `build` as `/bin/sh -c <line>` in the staged directory, through the
+/// chokepoint, under `budget`, so a runaway `make -j` is ended with its whole group.
 fn run_build(
     line: &str,
     dir: &Path,
@@ -1022,30 +838,16 @@ fn run_build(
 
 /// Why a bounded child did not come back with an exit status.
 pub(crate) enum Bounded {
-    /// The spawn itself failed — the program is absent, or not executable.
+    /// The spawn failed: the program is absent or not executable.
     SpawnFailed(String),
-    /// It outlived its budget and its whole process group was ended.
+    /// It outlived its budget, and its process group was ended.
     TimedOut,
 }
 
-/// Spawn `spec` through the chokepoint and wait at most `budget`, reaping it on a thread so
-/// the wait can be bounded; on expiry, end the whole group and return [`Bounded::TimedOut`].
-///
-/// The helper both of this verb family's children share — the `git clone` and the declared
-/// build. It is **re-stated rather than shared** with `afkd_system`'s own bounded probe:
-/// that one is a private `fn` behind a `pub(crate)` constant and is shaped for a probe,
-/// folding every exit status into "ran" and returning stdout alone, where an install needs
-/// the status (a non-zero build is a fault) and the output (the fault's body). The
-/// duplicated part is the `recv_timeout` plumbing; the part that genuinely must not be
-/// duplicated — the spawn — is not.
-///
-/// The expiry uses [`ProcessGroups::kill_group_now`], **not** the escalation ladder the
-/// probe uses. That ladder opens with a polite `SIGINT` and a five-second grace, and a
-/// non-interactive shell sets its background children to ignore `SIGINT` — so a runaway
-/// build's backgrounded grandchild would get five more seconds to finish the very side
-/// effect the bound exists to prevent. A build has nothing to flush and an operator is
-/// waiting at a terminal, which is the same argument `kill_group_now`'s own doc makes for
-/// the manual force-stop.
+/// Spawn `spec` through the chokepoint and wait at most `budget`, ending the whole group on
+/// expiry. Shared by the clone and the build. On expiry the group is killed outright, not
+/// laddered: a non-interactive shell's background children ignore `SIGINT`, and the ladder's
+/// grace would hand a runaway build seconds more.
 pub(crate) fn wait_bounded(
     groups: &Arc<ChildProcessGroups>,
     token: &str,
@@ -1082,8 +884,7 @@ fn exit_note(status: &std::process::ExitStatus) -> String {
     }
 }
 
-/// Everything a build wrote, stdout then stderr, kept multi-line: a compiler's diagnostic
-/// is the thing an operator has to read, and folding it onto one line would destroy it.
+/// Everything a build wrote, stdout then stderr, kept multi-line for a compiler diagnostic.
 fn captured(output: &Output) -> String {
     let joined = [&output.stdout, &output.stderr]
         .into_iter()
@@ -1112,38 +913,23 @@ fn lexically_normal(path: &Path) -> PathBuf {
     out
 }
 
-/// The config `update` and `uninstall` check a kind against: the **config-of-record**, the
-/// default `<config dir>/daemon.afkd` (or the v1 `afkd.conf` it falls back to) every other
-/// client verb resolves.
-///
-/// No daemon is contacted, and that is sound rather than a race (ADR-0082 §9): a running
-/// daemon never rescans, and an armed service keeps its handshaken child until it is
-/// restarted, so the question that matters is "is this kind named in the config that will
-/// next be loaded".
-///
-/// An absent config is simply no holders — a fresh host installing its first plugin must
-/// not be nagged. A config that exists and does **not** load yields no holders *and* a
-/// warning, and the verb proceeds: a refusal derived from a config nobody can read would be
-/// unfalsifiable.
+/// The config `update` and `uninstall` check a kind against: the config of record. No daemon
+/// is asked: a running daemon never rescans, so what matters is the config next loaded. An
+/// absent config is no holders; one that does not load warns, and the verb proceeds, since a
+/// refusal from an unreadable config would be unfalsifiable.
 pub(crate) fn config_of_record() -> (Option<afkd_lang::Config>, Vec<String>) {
     match crate::default_config_path() {
-        // The installed tier, faults and all: a v2 config's plugin imports resolve against
-        // it, and a broken neighbour is not this verb's business.
+        // A broken neighbour plugin is not this verb's business.
         Ok(path) => config_at(&path, &ProviderRegistry::installed().0),
-        // No anchor at all: the verb already failed on the plugins root if it needed one,
-        // so there is nothing to warn about here.
         Err(_) => (None, Vec::new()),
     }
 }
 
-/// [`config_of_record`] over an explicit path — split out so the warn-rather-than-refuse
-/// branch is drivable without moving a process-global environment variable.
+/// [`config_of_record`] over an explicit path, for the tests.
 fn config_at(
     path: &Path,
     providers: &ProviderRegistry,
 ) -> (Option<afkd_lang::Config>, Vec<String>) {
-    // An absent config is no holders and no warning: a fresh host installing its first
-    // plugin must not be nagged about a file it has not written yet.
     if !path.is_file() {
         return (None, Vec::new());
     }
@@ -1165,14 +951,13 @@ struct Holder {
     service: String,
     role: &'static str,
     kind: String,
-    /// The agent carrying a `worker` kind; `None` for a `trigger`, which a service names
-    /// directly.
+    /// The agent carrying a worker kind; `None` for a trigger.
     via: Option<String>,
 }
 
 impl Holder {
-    /// The sentence a refusal prints: the kind, then the service that holds it, then — for
-    /// a worker — the agent it sits on, because that is the block an operator has to edit.
+    /// The refusal's sentence: the kind, the service, and for a worker the agent, the block to
+    /// edit.
     fn sentence(&self) -> String {
         match &self.via {
             Some(agent) => format!(
@@ -1187,19 +972,9 @@ impl Holder {
     }
 }
 
-/// Every sentence naming a service that holds one of `plugin`'s kinds, empty when none does.
-///
-/// Each kind the config names is looked up the way the build looks it up —
-/// [`Plugins::trigger`](crate::plugins::Plugins::trigger) and its worker twin, as the
-/// lowered `<install>.<kind>` — and held when
-/// the declaration that answers belongs to `plugin`. So the check reads structure and not
-/// the `"trigger linear"` strings `afkd plugins` displays, and a same-named kind under
-/// another install is a different kind. The sentence names the manifest's own kind, which
-/// no file's `as` alias changes.
-///
-/// A worker kind sits on an *agent*, so the service that holds it is found through the same
-/// reachability walk the reload's staleness model uses — an agent reached only through a
-/// `run_workflow` nested inside an `in_sandbox`, or a v2 proc a slot calls, still counts.
+/// Every sentence naming a service holding one of `plugin`'s kinds: each looked up as the
+/// build looks it up, by structure, not display strings. A worker kind's agent is found
+/// through the reload's reachability walk, so one reached only through a nested proc counts.
 fn config_holders(
     plugin: &str,
     plugins_root: &Path,
@@ -1209,7 +984,6 @@ fn config_holders(
         return Vec::new();
     };
     let (plugins, _) = Plugins::load_from(plugins_root);
-    // The config's agents on one of the plugin's worker kinds, each with that kind.
     let workers: Vec<(&str, &str)> = config
         .agents
         .iter()
@@ -1256,18 +1030,8 @@ fn config_holders(
     holders.iter().map(Holder::sentence).collect()
 }
 
-/// Every sentence naming a loaded `.afkd` file that imports the conf pack `pack` (its
-/// install name, `@scope/name`), empty when none does — [`config_holders`]'s sibling for a
-/// shape whose payload is config rather than kinds.
-///
-/// Read off [`LoadOutcome::imports`](afkd_lang::LoadOutcome), so an import inside a
-/// package file the entry imports — or inside another pack — names that file, not the entry
-/// that led there.
-///
-/// **Edges, not validity.** The outcome's errors are ignored: a config broken for an
-/// unrelated reason still names what it imports, and letting a stray fault swallow the
-/// refusal would make it silently conditional. An absent config is no sentences, the same
-/// rule [`config_at`] follows — a host that has written no config is not nagged about one.
+/// Every sentence naming a loaded file that imports the conf pack `pack`. The load's errors
+/// are ignored, so an unrelated break cannot silently swallow the refusal.
 fn config_imports(pack: &str, config_path: &Path, providers: &ProviderRegistry) -> Vec<String> {
     if !config_path.is_file() {
         return Vec::new();
@@ -1288,16 +1052,14 @@ fn config_imports(pack: &str, config_path: &Path, providers: &ProviderRegistry) 
         .collect()
 }
 
-/// The plugins installed under `root`, faults and all — a broken sibling manifest is not
-/// this verb's business, and refusing to uninstall a good plugin because a *different* one
-/// is broken would be the wrong way round.
+/// The plugins installed under `root`, faults and all: a broken sibling must not block
+/// uninstalling a good plugin.
 fn installed_under(root: &Path) -> Vec<InstalledPlugin> {
     Plugins::load_from(root).0.installed().to_vec()
 }
 
-/// The installed plugin named `name`, or the fault that names the nearest spelling — the
-/// "did you mean …?" idiom the config layer already uses for an unknown name. A bare
-/// `inbox` installed as `@local/inbox` names that, which no edit distance would reach.
+/// The installed plugin `name`, or the fault naming the nearest spelling; a bare `inbox`
+/// finds `@local/inbox`.
 fn find_installed<'a>(
     installed: &'a [InstalledPlugin],
     name: &str,
@@ -1326,22 +1088,13 @@ fn mkdir(path: &Path) -> Result<(), PluginVerbError> {
     })
 }
 
-/// `create_dir_all` over the directory `path` will be created **in** — the one invariant
-/// every `rename(2)` below needs: a plugin's parent exists before the plugin is moved into
-/// it.
-///
-/// For a flat name the parent **is** the root, so this degenerates to the `mkdir(root)` it
-/// replaces; for `@scope/leaf` it is the scope directory nobody else creates. The
-/// `unwrap_or` fallback cannot be taken: every `path` here is a root joined with a name
-/// [`is_plugin_name`](crate::plugins::is_plugin_name) has already held to at least one
-/// non-empty segment, so it always has a parent. (`expect` is denied by this crate's
-/// `clippy::expect_used`.)
+/// `create_dir_all` over `path`'s parent: for `@scope/leaf` the scope nobody else creates.
+/// The fallback is unreachable, since every name holds a non-empty segment.
 fn mkdir_parent(path: &Path) -> Result<(), PluginVerbError> {
     mkdir(path.parent().unwrap_or(path))
 }
 
-/// `rename`, with the offending path in the fault. The one call that moves a plugin into or
-/// out of the plugins root, so it is also the one place atomicity lives.
+/// `rename`, with the path in the fault: the one place atomicity lives.
 fn rename(from: &Path, to: &Path) -> Result<(), PluginVerbError> {
     fs::rename(from, to).map_err(|source| PluginVerbError::Io {
         path: to.to_path_buf(),

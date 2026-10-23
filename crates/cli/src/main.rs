@@ -1,15 +1,6 @@
-//! The `afkd` binary: a thin shell over `afkd-app`.
-//!
-//! It parses arguments first (ADR-0003/0029), dispatches to a mode, and renders
-//! any escaping error. Running is the **default action**: a bare `afkd` supervises
-//! the services **headlessly** (the server/daemon path); the live dashboard is the
-//! separate `afkd top` client (ADR-0060), not a flag on the run. The run path and the
-//! `validate`/`doctor` modes load configuration through the CLI (ADR-0010/0014); `top`,
-//! `status`, `reload`, `runs`, `queue` and the five service control verbs
-//! (`start`/`stop`/`restart`/`run` and `stop --abandon`, ADR-0079 §2a/§2b/§2d/§2e) read it best-effort
-//! inside `afkd-app` for their client defaults, and `self-uninstall` for the directories
-//! its services used, while `trace`/`unpack-skills` never load config (they do read the home), and `fmt` reads and writes only the files it is given. The version and help paths resolve entirely from the
-//! parsed arguments and the compile-time version string, and never touch the filesystem.
+//! The `afkd` binary: a thin shell over `afkd-app`. It parses arguments, dispatches to a
+//! mode, and renders any error that escapes. A bare `afkd` supervises the services
+//! headlessly; the dashboard is the separate `afkd top` client.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
@@ -28,13 +19,9 @@ use anyhow::Result;
 use crate::args::Route;
 use crate::progress::Progress;
 
-/// Resolve the config path a command operates on: an explicit positional `[PATH]`
-/// (ADR-0018) wins unchanged; otherwise the default `daemon.afkd` under the home anchor
-/// (`$AFKD_HOME` when set, else `$HOME` — `crates/app/src/paths.rs`, ADR-0020 §2). All
-/// afkd-directory knowledge lives in `afkd-app::default_config_path`; the CLI only
-/// chooses override-or-default and propagates its structured "HOME unset"
-/// `DefaultConfigPathError` through `main`'s banner (exit 1). The `?` keeps that the
-/// *only* place the default can fail.
+/// The config path a command operates on: an explicit `[PATH]` unchanged, else the default
+/// `daemon.afkd` under the home. A HOME-unset `DefaultConfigPathError` propagates to
+/// `main`'s banner, so this `?` is the only place the default can fail.
 fn resolve_config_path(path: Option<String>) -> Result<PathBuf> {
     match path {
         Some(explicit) => Ok(PathBuf::from(explicit)),
@@ -42,7 +29,6 @@ fn resolve_config_path(path: Option<String>) -> Result<PathBuf> {
     }
 }
 
-/// The compile-time version string (e.g. `0.1.0`).
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Exit 0 when the mode's question came back clean, 1 when it did not.
@@ -53,7 +39,7 @@ fn verdict(ok: bool) -> Outcome {
     }
 }
 
-/// `doctor`'s gate (ADR-0014 §6/§8): a ready host exits 0, any failed or indeterminate probe 3.
+/// `doctor`'s gate: a ready host exits 0, any failed or indeterminate probe 3.
 fn readiness_outcome(readiness: &afkd_app::ReadinessReport) -> Outcome {
     match readiness.is_ready() {
         true => Outcome::Success,
@@ -72,12 +58,8 @@ fn main() -> ExitCode {
     ExitCode::from(outcome.exit_code())
 }
 
-/// Parse arguments and dispatch. Returns the exit intent; any error escaping here is
-/// rendered by `main` — the two pre-config, app-owned faults (`DefaultConfigPathError`
-/// from resolving a home-derived path, `BootstrapError` from seeding the home) through
-/// the config banner, anything else through the generic unexpected-error path. No
-/// `ConfigError` escapes: every config fault is rendered on the aligned card by the mode
-/// that raised it.
+/// Parse arguments and dispatch. No `ConfigError` escapes: every config fault is rendered by
+/// the mode that raised it, so only the pre-config faults reach `main`'s banner.
 fn run() -> Result<Outcome> {
     match args::parse()? {
         Route::Help => {
@@ -97,12 +79,8 @@ fn run() -> Result<Outcome> {
             json,
             managed,
         } => {
-            // Running is the default action: the headless (console) supervisor — the
-            // server/daemon path. `--log-format` governs afkd's *own* records — the
-            // headless stdout stream AND the `~/.local/state/afkd/daemon.log` file (ADR-0065) —
-            // `json` choosing the structured form; child output is passed through as-is
-            // (so `run.log` ignores the flag). The live dashboard is the separate `afkd
-            // top` client (ADR-0060).
+            // `--log-format` governs afkd's own records, on stdout and in `daemon.log`; child
+            // output is passed through as-is, so `run.log` ignores it.
             let format = if json {
                 afkd_app::LogFormat::Json
             } else {
@@ -113,9 +91,8 @@ fn run() -> Result<Outcome> {
         Route::Validate { path, target, json } => validate_mode(path, target, json),
         Route::Doctor { path, target, json } => doctor_mode(path, target, json),
         Route::Status { target } => status_mode(target),
-        // `run_top`, `run_reload` and `run_control` have one fallible pre-flight each:
-        // resolving the socket path (HOME-unset), whose `DefaultConfigPathError` propagates
-        // through the `?` to `main`'s config banner (exit 1).
+        // These verbs' one fallible pre-flight is resolving the socket path; its HOME-unset
+        // `DefaultConfigPathError` propagates to `main`'s banner.
         Route::Top { target } => Ok(afkd_app::run_top(target)?),
         Route::UnpackSkills => unpack_skills_mode(),
         Route::Plugins => plugins_mode(),
@@ -145,13 +122,8 @@ fn run() -> Result<Outcome> {
 }
 
 /// The `afkd self-uninstall` mode: list everything afkd left on this machine, decide what
-/// goes — `--yes`, or one question per item on a terminal — stop the daemon, and remove
-/// it. The survey, the stop and every removal live in `afkd-app`; the CLI only asks and
-/// renders.
-///
-/// Nothing changes, the daemon included, under `--dry-run` (exit 0) or off a terminal
-/// without `--yes` (the list, a usage line, exit 2). Exit 1 when the daemon would not stop
-/// — nothing is removed then — or when anything chosen was left behind.
+/// goes (`--yes`, or one question per item on a terminal), stop the daemon, and remove it.
+/// The configuration goes before the binary, which unlinks itself last.
 fn self_uninstall_mode(yes: bool, config: bool, dry_run: bool) -> Result<Outcome> {
     let survey = afkd_app::survey_self_uninstall()?;
     render::self_uninstall_list(&survey);
@@ -164,8 +136,7 @@ fn self_uninstall_mode(yes: bool, config: bool, dry_run: bool) -> Result<Outcome
     } else if yes {
         unattended(&survey.items, config)
     } else if io::stdin().is_terminal() {
-        // `--config` turns the configuration's default to yes; every other default is the
-        // item's own.
+        // `--config` turns the configuration's default to yes.
         let questions: Vec<(&str, bool)> = survey
             .items
             .iter()
@@ -234,10 +205,8 @@ fn unattended(items: &[Item], config: bool) -> Vec<bool> {
         .collect()
 }
 
-/// Ask each `(label, default)` question in turn on `prompt`, reading the answers from
-/// `input`: an empty reply takes the default, `y`/`yes` and `n`/`no` in any case answer
-/// it, and anything else asks again. The end of input answers no for that question and
-/// every one after it.
+/// Ask each `(label, default)` question in turn: an empty reply takes the default, anything
+/// but yes/no asks again, and the end of input answers no to every question left.
 fn choose(
     questions: &[(&str, bool)],
     input: &mut impl BufRead,
@@ -271,17 +240,9 @@ fn choose(
     answers
 }
 
-/// The `afkd fmt` mode: rewrite `.afkd` files in the canonical style, in place — or, under
-/// `--check`, only list what would change. The walk, the printer choice and the writes live in
-/// `afkd-app::format_paths`; the CLI only routes here and prints.
-///
-/// Each changed path goes to stdout, one per line; a syntax error prints its §18.1 diagnostics
-/// and any other fault one `afkd fmt: <path>: <reason>` line, both to stderr. Exit 1 when any
-/// file faulted, or when `--check` found one to change; 0 otherwise.
-///
-/// A lone `-` is stdin, read as a package file: the formatted text goes to stdout whether or
-/// not it changed, so an editor can always replace its buffer with it. Under `--check` no text
-/// is written, and `<stdin>` is listed when it would change.
+/// The `afkd fmt` mode: rewrite `.afkd` files in place, or under `--check` only list what
+/// would change. A lone `-` is stdin: its formatted text always goes to stdout, so an editor
+/// can replace its buffer with it.
 fn fmt_mode(paths: Vec<String>, check: bool) -> Result<Outcome> {
     use afkd_app::{FmtFault, FmtOutcome, STDIN_NAME};
     if paths == ["-"] {
@@ -320,22 +281,16 @@ fn fmt_mode(paths: Vec<String>, check: bool) -> Result<Outcome> {
     Ok(verdict(!report.faulted() && !(check && report.changed())))
 }
 
-/// All the resolve/read/render logic lives in `afkd-app::query_runs`; the CLI only routes here
-/// and prints.
-///
-/// No usage refusal to make: the service is optional, and omitting it lists every service that
-/// has runs. Exit 0 when there was a listing to print, 1 when there was a reason instead — an
-/// unlistable corpus, or a daemon that could not be reached. Like `status_mode` there is no
-/// HOME-unset `?`: neither arm needs the socket path, and a home that does not resolve is one
-/// of the reasons.
+/// The `afkd runs` mode: list the runs on this host's disk, or on the daemon the invocation
+/// names. There is no HOME-unset `?`: neither arm needs the socket path, and a home that
+/// does not resolve is one of the reasons it prints.
 fn runs_mode(service: Option<String>, target: Option<String>) -> Result<Outcome> {
     match afkd_app::query_runs(service, target) {
         afkd_app::RunsAnswer::Report(report) => {
             render::runs_report(&report);
             Ok(Outcome::Success)
         }
-        // No listing at all: the corpus's own reason, or a statement about the daemon that
-        // would not answer — on stderr, and exit 1 rather than an empty table.
+        // No listing at all: the reason goes to stderr, and exit 1 rather than an empty table.
         afkd_app::RunsAnswer::Unanswered(message) => {
             render::fault("afkd runs", message);
             Ok(Outcome::Failure)
@@ -343,14 +298,8 @@ fn runs_mode(service: Option<String>, target: Option<String>) -> Result<Outcome>
     }
 }
 
-/// The one-shot control modes (ADR-0079 §2a): `afkd start|stop|restart|run <service>` and
-/// `afkd stop --abandon <service>`, each sending one operator verb to a running daemon over the same control wire
-/// `afkd top` attaches to. All the resolve/attach/send/report logic lives in
-/// `afkd-app::run_control`; the CLI only routes here.
-///
-/// A missing service name is a usage refusal (exit 2), like `trace`: a control verb needs to
-/// be told *which* service. Given one, the outcome line and the exit code are the app's
-/// (0 when the daemon did what was asked — or had already done it — 1 otherwise).
+/// The one-shot control modes: `afkd start|stop|restart|run <service>` and
+/// `afkd stop --abandon <service>`. A missing service name is a usage refusal (exit 2).
 fn control_mode(
     verb: afkd_app::ControlVerb,
     service: Option<String>,
@@ -360,19 +309,12 @@ fn control_mode(
         render::control_usage(verb);
         return Ok(Outcome::Usage);
     };
-    // HOME-unset propagates through this `?`, as `run()`'s note on `run_top` says.
     Ok(afkd_app::run_control(verb, &service, target)?)
 }
 
-/// The queue-lane mode (ADR-0079 §2e): `afkd queue [NAME] [CAPACITY]`, reading a running daemon's
-/// lanes off its attach snapshot or setting one lane's capacity over the control wire — the
-/// scripted counterpart of the dashboard's `+`/`-`. All the resolve/attach/send/report logic
-/// lives in `afkd-app::run_queue`; the CLI only routes here and owns the one refusal below.
-///
-/// The capacity arrives **as typed** (the parser is a pure classifier, ADR-0003), so this is
-/// where it becomes a number. One that is not a whole number in `0..=MAX_QUEUE_CAPACITY` is
-/// a usage refusal (exit 2) printed *before* anything dials: the daemon would clamp it and
-/// answer with a capacity the operator never asked for.
+/// The `afkd queue [NAME] [CAPACITY]` mode. The capacity arrives as typed, so this is where
+/// it becomes a number: one outside `0..=MAX_QUEUE_CAPACITY` is refused before anything
+/// dials, since the daemon would clamp it to a capacity the operator never asked for.
 fn queue_mode(
     queue: Option<String>,
     capacity: Option<String>,
@@ -391,17 +333,11 @@ fn queue_mode(
         }
         None => None,
     };
-    // HOME-unset propagates through this `?`, as `run()`'s note on `run_top` says.
     Ok(afkd_app::run_queue(queue, capacity, target)?)
 }
 
-/// The `afkd trace` mode (ADR-0068 decision 5): render a completed run's tree from its
-/// persisted `trace.jsonl`, **offline** — no daemon, no socket. All the resolve/read/fold/
-/// render logic lives in `afkd-app::render_run_tree`; the CLI only routes here and prints.
-///
-/// A missing positional is a usage refusal (exit 2): `trace` needs to be told *which* run.
-/// Given one, a well-formed (or gracefully-degraded) trace prints its tree to stdout and
-/// exits 0; an unresolvable/unreadable target renders the error to stderr and exits 1.
+/// The `afkd trace` mode: render a finished run's tree from its `trace.jsonl`, offline. A
+/// missing positional is a usage refusal (exit 2).
 fn trace_mode(arg: Option<String>) -> Result<Outcome> {
     let Some(arg) = arg else {
         render::trace_usage();
@@ -421,11 +357,7 @@ fn trace_mode(arg: Option<String>) -> Result<Outcome> {
     }
 }
 
-/// The `afkd unpack-skills` mode (ADR-0062 amendment): bulk-unpack every bundled skill
-/// into `~/.config/afkd/skills`. All the extraction + git-clone-semantics logic lives in
-/// `afkd-app::unpack_skills`; the CLI only routes here and renders the outcome. A
-/// successful unpack prints one confirmation line (count + dest) and exits 0; a refusal
-/// (non-empty tier / HOME-unset) or I/O fault renders to stderr and exits 1.
+/// The `afkd unpack-skills` mode: unpack every bundled skill into `~/.config/afkd/skills`.
 fn unpack_skills_mode() -> Result<Outcome> {
     match afkd_app::unpack_skills() {
         Ok(report) => {
@@ -439,15 +371,8 @@ fn unpack_skills_mode() -> Result<Outcome> {
     }
 }
 
-/// The `afkd plugins` mode (ADR-0082): list the plugins installed under this host's config
-/// directory — name, version, shape, the kinds each provides, and where it came from.
-///
-/// Discovery and composition live in `afkd-app::installed_plugins`; the CLI only routes
-/// here and prints. Nothing is fetched and nothing is spawned: the manifests are read.
-///
-/// Rows go to stdout and each broken manifest to stderr, and **any** fault is exit 1 — a
-/// manifest afkd could not believe is never a silently ignored directory. With nothing
-/// installed (including no `plugins` root at all) it prints one line and exits 0.
+/// The `afkd plugins` mode: list the installed plugins. Any broken manifest is exit 1, so a
+/// manifest afkd could not believe is never a silently ignored directory.
 fn plugins_mode() -> Result<Outcome> {
     let report = afkd_app::installed_plugins();
     render::plugins_report(&report);
@@ -457,18 +382,9 @@ fn plugins_mode() -> Result<Outcome> {
     Ok(verdict(report.faults.is_empty()))
 }
 
-/// The `afkd install` mode (ADR-0082 §10): fetch a plugin from a source and place it under
-/// this host's plugins root. The fetch/validate/build/place logic lives wholly in
-/// `afkd-app::install_plugin`; the CLI only routes here and renders.
-///
-/// A missing source is a usage refusal (exit 2), like `trace`: `install` needs to be told
-/// *what* to install, and there is no default. Every named fault — an unresolvable source,
-/// a manifest afkd cannot believe, a build that failed, a plugin already installed — is
-/// stderr and exit 1.
-///
-/// On a terminal each step is drawn live on stderr ([`Progress`]); off one nothing is, so a
-/// pipe reads exactly the report or the fault. The progress is finished before either
-/// renders, so both start on a clean line.
+/// The `afkd install` mode: fetch a plugin from a source and place it under the plugins
+/// root. A missing source is a usage refusal (exit 2). Progress is drawn only on a terminal
+/// and finished before the report or fault renders, so both start on a clean line.
 fn install_mode(source: Option<String>) -> Result<Outcome> {
     let Some(source) = source else {
         eprintln!("{}", render::INSTALL_USAGE);
@@ -495,18 +411,9 @@ fn install_mode(source: Option<String>) -> Result<Outcome> {
     }
 }
 
-/// The `afkd update` mode (ADR-0082 §10): re-resolve installed plugins' recorded sources
-/// and advance them — one named plugin, or every one of them.
-///
-/// **No usage refusal to make.** The name is optional and omitting it sweeps the lot, which
-/// is what makes a bare `afkd update` mean *update your plugins* — never afkd itself, whose
-/// own update is a git pull and a rebuild (`docs/cli.md` says so where a reader will look).
-///
-/// Exit 0 only when every plugin advanced or was already current; a sweep in which any
-/// plugin was refused or failed is exit 1, however much else moved, so a script gating on
-/// this verb cannot read a partial run as success.
-///
-/// Progress is drawn as `install_mode`'s is, each header prefixed with its plugin.
+/// The `afkd update` mode: advance one named plugin, or every one. A bare `afkd update`
+/// updates plugins, never afkd itself. Any refused or failed plugin is exit 1, so a script
+/// gating on it cannot read a partial sweep as success.
 fn update_mode(name: Option<String>) -> Result<Outcome> {
     let mut progress = io::stderr().is_terminal().then(Progress::stderr);
     let result = afkd_app::update_plugins(name.as_deref(), &|plugin, event| {
@@ -529,12 +436,8 @@ fn update_mode(name: Option<String>) -> Result<Outcome> {
     }
 }
 
-/// The `afkd uninstall` mode (ADR-0082 §10): remove an installed plugin — its directory
-/// under the plugins root, which is all afkd ever placed.
-///
-/// A missing name is a usage refusal (exit 2), `install`'s twin. A refusal because a
-/// service still names one of the plugin's kinds is a *fault* — stderr, exit 1 — naming
-/// that service.
+/// The `afkd uninstall` mode: remove an installed plugin's directory. A service still
+/// naming one of its kinds is a fault (exit 1) naming that service.
 fn uninstall_mode(name: Option<String>) -> Result<Outcome> {
     let Some(name) = name else {
         eprintln!("{}", render::UNINSTALL_USAGE);
@@ -552,24 +455,17 @@ fn uninstall_mode(name: Option<String>) -> Result<Outcome> {
     }
 }
 
-/// The status mode (ADR-0059, ADR-0079 §2b): report a daemon's liveness and per-service
-/// state — the local per-home snapshot plus the run-lock, or, when the invocation names a
-/// daemon, the status document that daemon serves over its control wire. All the
-/// resolve/read/render logic lives in `afkd-app::query_status`; the CLI only routes here and
-/// prints, which is what keeps the local report's bytes exactly what they were.
-///
-/// Exit 0 when a daemon answered (locally: is running), 1 when none did — so a scripted
-/// `afkd status && …` gates on liveness, aimed at this host or another. Unlike the other
-/// daemon-facing modes there is no HOME-unset `?` here: neither arm needs the socket path,
-/// and a home that does not resolve degrades the local read to its "not running" report.
+/// The `afkd status` mode: a daemon's liveness and per-service state, this host's or the
+/// named daemon's. Exit 0 when a daemon answered, 1 when none did, so `afkd status && …`
+/// gates on liveness. There is no HOME-unset `?`: a home that does not resolve reads as
+/// "not running".
 fn status_mode(target: Option<String>) -> Result<Outcome> {
     match afkd_app::query_status(target) {
         afkd_app::StatusAnswer::Report(report) => {
             render::status_report(&report);
             Ok(verdict(report.running))
         }
-        // No report at all: an unreachable, refusing or silent daemon is a diagnostic about
-        // the invocation, on stderr, and exit 1.
+        // No report at all: a diagnostic about the invocation, on stderr, and exit 1.
         afkd_app::StatusAnswer::Unanswered(message) => {
             render::fault("afkd status", message);
             Ok(Outcome::Failure)
@@ -577,29 +473,12 @@ fn status_mode(target: Option<String>) -> Result<Outcome> {
     }
 }
 
-/// The offline validation mode (ADR-0010): load + construct the config through
-/// both layers, discard the built runtime, and confirm. Like `run` (and unlike
-/// help/version), it loads config, so a config fault here is the *expected* output:
-/// this mode renders it itself on the aligned findings card → exit 1, and the only
-/// thing that escapes to `main`'s banner is HOME-unset from `resolve_config_path`'s
-/// `?`. A clean config prints the `✓ valid` verdict, plus any warning notices and the
-/// include-closure listing, and exits 0. The supervisor is never started, so this
-/// returns immediately (no polling/working mode).
-///
-/// A `target` sends the whole question to that daemon instead (ADR-0079 §2g): it re-reads
-/// **its own** config off its own disk and serves the findings card, which the same
-/// `render::validate_card` prints under the same 0/1 gate. The remote arm resolves no config
-/// path and reads no local file — the local arm below is untouched, which is what keeps a bare
-/// `afkd validate`'s bytes exactly what they were.
+/// The `afkd validate` mode: load and construct the config, discard the runtime, and print
+/// the findings card (exit 1 on any error). The supervisor is never started. A `target`
+/// asks that daemon to validate its own config instead.
 fn validate_mode(path: Option<String>, target: Option<String>, json: bool) -> Result<Outcome> {
-    // A `target` sends the whole question to that daemon instead (ADR-0079 §2g): it re-reads
-    // **its own** config off its own disk and prints the findings card it composed through the
-    // same `render::validate_card` the local arm uses — so the card is byte-identical, and the
-    // endpoint is named only when there is no card to print. A daemon that could not be
-    // reached, refused the query, never answered, or served a card this build cannot read is
-    // also exit **1**, with its reason on stderr and **nothing** on stdout — so a script can
-    // never read "could not ask" as "invalid". No HOME-unset `?` on this arm: it resolves no
-    // config path.
+    // A daemon that could not be asked is exit 1 with its reason on stderr and nothing on
+    // stdout, so a script never reads "could not ask" as "invalid".
     if let Some(host) = target {
         return Ok(match afkd_app::query_validate(host) {
             afkd_app::ValidateAnswer::Card(card) => {
@@ -612,49 +491,21 @@ fn validate_mode(path: Option<String>, target: Option<String>, json: bool) -> Re
             }
         });
     }
-    // `validate PATH` validates the named file; omitted ⇒ the same default
-    // `~/.config/afkd/daemon.afkd` (ADR-0020 §2) `run`/`doctor` use. The validation logic
-    // lives wholly in `afkd-app`; the CLI only routes and renders (no
-    // provider/keyword knowledge, and — via `resolve_config_path` — no `$HOME` or
-    // afkd-directory knowledge here).
-    //
-    // `validate_report` is infallible w.r.t. the config: a missing/broken main file is
-    // a *finding* rendered in the aligned card (not the run-path banner). HOME-unset
-    // still surfaces through `resolve_config_path`'s `?` (the banner, exit 1). Exit 1
-    // on any error, 0 otherwise (AC A/B/I).
+    // A missing or broken main file is a finding on the card, not the run-path banner.
     let path = resolve_config_path(path)?;
-    // Discover the installed-plugin tier (ADR-0082), accumulating: a broken manifest is a
-    // located finding on this very card, spliced **ahead** of the config's own errors,
-    // because the environment is broken before the config is read. The registry it hands
-    // back is what the wiring pass resolves kinds through, so a config naming an installed
-    // plugin's kind validates.
+    // A broken plugin manifest is a finding spliced ahead of the config's own errors: the
+    // environment is broken before the config is read.
     let (report, _providers) = afkd_app::validate_report_installed(&path);
     render::validate_report(&path.display().to_string(), &report, json);
     Ok(verdict(report.errors.is_empty()))
 }
 
-/// The host-readiness mode (ADR-0014): `validate` plus a readiness pass. It drives
-/// the SAME load + construct front-half as `validate` (an invalid config renders the
-/// aligned findings card — byte-for-byte identical to `afkd validate` — and exits 1,
-/// the host never probed), then asks whether this host can run the config and gates the
-/// exit code on the verdict (ADR-0014 §6/§8): a ready host exits 0; a host with ≥1
-/// failed or indeterminate probe exits 3.
-///
-/// Routing and rendering only — all readiness orchestration (gathering the
-/// constructs' declarations and driving the system-side probes) lives in
-/// `afkd-app`; the CLI carries no probe logic, no vendor name, and no keyword
-/// list (ADR-0014 §7). The supervisor is never started, so this returns promptly.
-///
-/// A `target` sends the whole question to that daemon instead (ADR-0079 §2f): it runs the
-/// pass on **its** host against **its own** config and serves the report, which the same
-/// `render::report` prints under the same 0/3 gate. The remote arm resolves no config path,
-/// validates nothing and reads no local file — the local arm below is untouched, which is
-/// what keeps a bare `afkd doctor`'s bytes exactly what they were.
+/// The `afkd doctor` mode: `validate`, then a readiness pass whose verdict gates the exit
+/// code (0 ready, 3 not, 1 for an invalid config). A `target` asks that daemon to run the
+/// pass on its own host instead.
 fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Result<Outcome> {
-    // A `target` sends the whole question to that daemon instead (ADR-0079 §2f), under the
-    // same 0/3 gate. A daemon that could not be reached, refused the query, or never answered
-    // is exit **1** with its reason on stderr and nothing on stdout — "could not ask" and "not
-    // ready" are different answers, and only the second may be a 3.
+    // A daemon that could not be asked is exit 1: "could not ask" and "not ready" are
+    // different answers, and only the second may be a 3.
     if let Some(host) = target {
         return Ok(match afkd_app::query_doctor(host) {
             afkd_app::DoctorAnswer::Report(readiness) => {
@@ -668,27 +519,18 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
         });
     }
     let path = resolve_config_path(path)?;
-    // Same up-front gate as the run path: a load/construct fault renders through the SAME
-    // aligned findings card `validate` produces (byte-for-byte, all findings source-
-    // ordered, exit 1), never the old single-error banner.
     let (report, providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
         render::validate_report(&path.display().to_string(), &report, json);
         return Ok(Outcome::Failure);
     }
-    // Validation section, always FIRST and only when it has content: print ALL validation
-    // warnings (config-layer + worker) as one plain-stderr block before any host output.
-    // `doctor()` no longer emits its own config-layer warnings, so this single source is
-    // the whole union with no double-print — and every validation line precedes every host
-    // row (stderr is unbuffered and written here, strictly before `render::report` issues
-    // any stdout write, so a combined `2>&1` capture sees the warnings above the host rows).
+    // Every validation warning goes to stderr before `render::report` writes any stdout, so
+    // a `2>&1` capture sees the warnings above the host rows.
     for line in render::warning_lines(&report.warnings, json) {
         eprintln!("{line}");
     }
-    // Clean report ⇒ run the readiness pass. A `doctor` load/construct fault here is the
-    // same rare collecting-vs-strict gap the run path guards — a fault the collecting
-    // pass recovered from that the strict load raises: render it through the same card,
-    // never the generic unexpected-error banner.
+    // The collecting pass can recover from a fault the strict load raises; render that one
+    // through the same card too.
     let readiness = match afkd_app::doctor(&path, &providers) {
         Ok(readiness) => readiness,
         Err(err) => {
@@ -696,81 +538,45 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
             return Ok(Outcome::Failure);
         }
     };
-    // One renderer for both verdicts (ADR-0014 §12): it derives the ready/not-ready
-    // prose and per-row markers from the findings. The CLI still owns the exit-code
-    // gate — `is_ready()` maps to 0 / 3 — but the wording lives wholly in `render`.
     render::report(&readiness);
-    // Config valid but host not ready (ADR-0014 §8): every gap is listed, exit 3.
     Ok(readiness_outcome(&readiness))
 }
 
-/// The working mode: the only path that loads and validates configuration.
-///
-/// A bare `afkd` supervises headlessly on the console — the server/daemon path
-/// (ADR-0060); the live dashboard is the separate `afkd top` client, not a backend
-/// selected here. `afkd [PATH]` runs the named file; omitted ⇒ the same
-/// `~/.config/afkd/daemon.afkd` (ADR-0020 §2) that `validate`/`doctor` default to
-/// (ADR-0018). The path only changes *which* file is loaded; everything
-/// downstream — planning and supervising — is otherwise identical.
+/// The working mode: the only path that bootstraps the home and supervises.
 fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) -> Result<Outcome> {
-    // Take the single-instance lock FIRST, before any filesystem mutation: a start
-    // refused because another afkd already runs on this state directory must be a no-op
-    // on the config directory (it must not seed the config template or the skills tier
-    // the running daemon owns — ADR-0062). `acquire_instance_lock` creates only afkd's
-    // state dir to place the `lock` file, then flocks it; the held lock is threaded into
-    // `run_headless` and kept for the whole run. A would-be second instance never
-    // validates, loads, or bootstraps — the running daemon owns these directories.
+    // Take the single-instance lock before any filesystem mutation: a second afkd refused
+    // here must not seed the config directory the running daemon owns.
     let lock = match afkd_app::acquire_instance_lock() {
         Ok(lock) => lock,
         Err(afkd_app::InstanceLockError::HomeUnset) => {
-            // No anchor to place the lock == no config directory to seed either. Raise
-            // the identical pre-config setup fault `bootstrap_home` would, so `main`'s
-            // config banner renders unchanged; `state_dir()` resolved to `None` before
-            // touching disk, so nothing was written.
+            // No anchor for the lock means no config directory to seed either: raise the
+            // same fault `bootstrap_home` would. Nothing was written.
             return Err(afkd_app::BootstrapError::HomeUnset.into());
         }
         Err(err) => {
-            // Another afkd holds the state dir (or an I/O fault): print the one-line
-            // reason and exit 1. The refusal precedes bootstrap, so the config directory
-            // is untouched.
+            // Another afkd holds the state dir, or an I/O fault. Nothing was touched.
             render::fault("afkd", err);
             return Ok(Outcome::Failure);
         }
     };
-    // ADR-0020 §3 / ADR-0062 §3: seed `~/.config/afkd/` (the config template) under the
-    // lock, BEFORE resolving/loading — the run only (validate/doctor are read-only
-    // diagnostics and do NOT bootstrap). It runs unconditionally, even when an explicit
-    // `[PATH]` is given: the bootstrap fills the config directory regardless of which
-    // file the run then loads. A bootstrap I/O failure is a structured `BootstrapError`
-    // rendered by `main` through the config banner (exit 1); the CLI keeps zero
-    // `$HOME`/asset knowledge (ADR-0020 §7).
+    // Seed `~/.config/afkd/` under the lock, even when an explicit `[PATH]` is given.
     afkd_app::bootstrap_home()?;
     let path = resolve_config_path(path)?;
-    // Validate + construct the whole config UP FRONT, before the supervisor starts, and
-    // render any fault through the SAME aligned findings card `afkd validate` produces —
-    // byte-for-byte identical, all findings source-ordered, exit 1. `validate_report` is
-    // the accumulating pass, and it runs the wiring stage too, so it also catches a bad
-    // vendor/trigger setting here (surfaced up front) rather than after the run has
-    // begun. A missing/unreadable main file is a *finding* on this same card, not the
-    // pre-config banner (only the two pre-config faults above keep that banner).
+    // Validate the whole config before the supervisor starts, so a bad vendor or trigger
+    // setting faults on the findings card rather than after the run has begun.
     let json = matches!(format, afkd_app::LogFormat::Json);
     let (report, providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
         render::validate_report(&path.display().to_string(), &report, json);
         return Ok(Outcome::Failure);
     }
-    // The wiring-seam warnings — an unrecognized `model` and an unbundled `skills` name —
-    // ride the clean report: emit them plainly to stderr before supervising. The
-    // config-layer warnings are emitted once by the `load()` below on the clean path, so
-    // this filtered emit does not double-print.
+    // The wiring-seam warnings; `load()` below emits the config-layer ones, so this
+    // filtered emit does not double-print.
     for line in render::worker_warning_lines(&report.warnings) {
         eprintln!("{line}");
     }
-    // A clean report almost always implies a clean `load`, but the collecting pass is not
-    // a *provable* superset of the strict one: where it recovers, `load` may still reject.
-    // Render THAT fault through the same card too (a single finding) so a config fault is
-    // never the generic unexpected-error banner. `load` also emits the config warnings
-    // once on the clean path.
+    // The collecting pass is not a provable superset of the strict `load`: where it
+    // recovers, `load` may still reject, and that fault goes on the same card too.
     let config = match afkd_app::load(&path, &providers) {
         Ok(config) => config,
         Err(err) => {
@@ -784,17 +590,7 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
             Ok(Outcome::Failure)
         }
         RunPlan::Describe(services) => {
-            // A bad vendor setting has already faulted through the aligned findings
-            // card above (the up-front `validate_report` gate) before the supervisor
-            // starts. The single-instance `lock` was taken at the very top of `run_mode`
-            // (before bootstrap) and is handed to `run_headless`, which keeps it for the
-            // whole run.
-            //
-            // The headless (console or JSON) supervisor — the server/daemon path. The
-            // plain-console form prints the `[name]`-prefixed service plan first; JSON
-            // suppresses it (the stream must be pure JSON). Then hand off: a first
-            // SIGINT/SIGTERM drains gracefully -> Success; a second forces -> exit 130;
-            // a SIGHUP reloads the config; `afkd_quit` drains and exits 0.
+            // JSON suppresses the service plan: the stream must be pure JSON.
             if matches!(format, afkd_app::LogFormat::Console) {
                 render::service_plan(&services);
             }

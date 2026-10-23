@@ -5,12 +5,8 @@ use std::path::Path;
 
 use serde::Serialize;
 
-/// Write `bytes` to `path` atomically (sibling temp file + rename), best-effort.
-///
-/// The bytes land in `path.with_extension("json.tmp")` first, then rename over
-/// `path` so a reader never sees a half-written file. Every error is ignored —
-/// callers use this for state they can afford to lose on a crashed write — so it
-/// returns nothing.
+/// Write `bytes` to `path` through a sibling temp file and a rename, so a reader never sees
+/// a half-written file. Best-effort: callers use it for state they can afford to lose.
 pub(crate) fn write_atomic_json(path: &Path, bytes: &[u8]) {
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, bytes).is_ok() {
@@ -18,9 +14,8 @@ pub(crate) fn write_atomic_json(path: &Path, bytes: &[u8]) {
     }
 }
 
-/// [`write_atomic_json`] of `value`, pretty-printed and ending in a newline: these are
-/// operator-`cat`ed files, and every reader parses them with `from_str`, which ignores the
-/// newline. Serializing a map with string keys cannot fail, so there is no error to drop.
+/// [`write_atomic_json`] of `value`, pretty-printed with a trailing newline, since operators
+/// `cat` these files.
 pub(crate) fn write_pretty_json(path: &Path, value: &impl Serialize) {
     let mut json = serde_json::to_string_pretty(value).unwrap_or_default();
     json.push('\n');

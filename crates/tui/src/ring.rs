@@ -1,12 +1,5 @@
-//! A generic bounded ring buffer, oldest evicted first (ADR-0024/ADR-0027).
-//!
-//! **Pure**: no TTY, no clock — it only stores values and wraps. It backs a
-//! service's recent log lines ([`LogRing`](crate::logring::LogRing), over
-//! `Ring<String>`): one push appends a value, and once capacity is reached the
-//! **oldest** falls off the front.
-//!
-//! Backed by a [`VecDeque`] so eviction is `O(1)` (`pop_front`) rather than the
-//! `O(n)` shift a `Vec::remove(0)` would cost on every push past capacity.
+//! A generic bounded ring buffer, oldest evicted first, backing a service's recent log
+//! lines. A [`VecDeque`], so eviction is an `O(1)` `pop_front`.
 
 use std::collections::VecDeque;
 
@@ -14,8 +7,7 @@ use std::collections::VecDeque;
 #[derive(Debug, Clone)]
 pub struct Ring<T> {
     capacity: usize,
-    /// Values in arrival order (front = oldest, back = newest). A `VecDeque` so the
-    /// at-capacity eviction is an `O(1)` `pop_front`.
+    /// Values in arrival order, front oldest.
     values: VecDeque<T>,
 }
 
@@ -30,8 +22,7 @@ impl<T> Ring<T> {
         }
     }
 
-    /// Append `value`, evicting the oldest (`O(1)` `pop_front`) when already at
-    /// capacity (drop-oldest).
+    /// Append `value`, evicting the oldest when already at capacity.
     pub fn push(&mut self, value: T) {
         if self.values.len() == self.capacity {
             self.values.pop_front();
@@ -39,10 +30,8 @@ impl<T> Ring<T> {
         self.values.push_back(value);
     }
 
-    /// An iterator over the retained values, oldest → newest. The `&self` reader every
-    /// consumer uses (the log window): a `VecDeque` can wrap, so it
-    /// exposes an iterator rather than a contiguous `&[T]` (which would force a `&mut`
-    /// `make_contiguous`). Callers that genuinely need a slice collect it.
+    /// The retained values, oldest first. An iterator rather than a slice: a `VecDeque` can
+    /// wrap, and a slice would need a `&mut` `make_contiguous`.
     pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, T> {
         self.values.iter()
     }

@@ -1,38 +1,17 @@
-//! The dashboard TCP transport's default port (ADR-0060 §5/§6).
-//!
-//! Both ends of `afkd top`'s TCP wire name an address: the daemon's
-//! `bind { listen … }` (parsed in `host.rs`) and the client's `afkd @<ip> top` /
-//! `top { endpoint … }` (resolved in `top.rs`). Requiring an explicit `:port` on
-//! both meant repeating the same number in two places, and the two ends could
-//! silently disagree about which number that was.
-//!
-//! [`with_default_port`] is the one seam both sides normalize through, so
-//! "portless" means the same thing on each: an address that carries no port —
-//! a bare IP or a bare hostname — gains [`DEFAULT_TOP_PORT`], anything already
-//! carrying a port is passed through untouched. The listener and the dialer
-//! therefore agree by construction — there is a single constant, applied by a
-//! single function.
+//! The dashboard TCP transport's default port, applied by one function on both ends, so the
+//! daemon's `bind { listen … }` and the client's `@host` agree on what a portless address
+//! means.
 
 use std::borrow::Cow;
 use std::net::IpAddr;
 
-/// The port the dashboard TCP transport binds and dials when the address omits
-/// one. Distinct from the webhook trigger's `127.0.0.1:8787` (a different
-/// subsystem, which keeps its own default).
+/// The port the dashboard TCP transport binds and dials when the address omits one.
 pub(crate) const DEFAULT_TOP_PORT: u16 = 8788;
 
-/// Normalize a dashboard TCP address, appending `:`[`DEFAULT_TOP_PORT`] when it
-/// carries no port. Total and infallible — it only ever *adds* a port:
-///
-/// - A bare `IpAddr` (`0.0.0.0`, `::1`) has no port by definition, so it gains the
-///   default; IPv6 is re-joined bracketed (`[::1]:8788`) so the result parses back
-///   as a `SocketAddr`.
-///
-/// Note that an unbracketed `::1:9000` is a valid IPv6 address, so it reads as a
-/// bare *address* and gains the default port — RFC 3986 already requires brackets to
-/// disambiguate a v6 address from a host:port pair. The `IpAddr` parse running
-/// *first* is what keeps that true: every bare v6 contains a `:`, so it is judged
-/// as an address, never as a portless host.
+/// Append `:`[`DEFAULT_TOP_PORT`] to an address that carries no port: a bare IP (IPv6
+/// re-bracketed so it parses back as a `SocketAddr`) or a bare hostname. Anything else passes
+/// through. The `IpAddr` parse runs first, so an unbracketed `::1:9000` is an address, as
+/// RFC 3986 requires.
 pub(crate) fn with_default_port(addr: &str) -> Cow<'_, str> {
     match addr.parse::<IpAddr>() {
         Ok(IpAddr::V4(ip)) => Cow::Owned(format!("{ip}:{DEFAULT_TOP_PORT}")),

@@ -1,24 +1,8 @@
-//!
-//! Which one runs is [`client::remote`]'s decision, the very precedence `afkd top`, `afkd
-//! status` and the one-shot control verbs take — an explicit `@host[:port]` wins over a
-//! configured `top { endpoint }`, and neither means the local disk. The [`statusclient`] twin:
-//! the dial and the wait loop are [`client`]'s, and only the frame each one reads for is its
-//! own.
-//!
-//! Three things make the remote arm more than a socket read, and each is a pure function below
-//! so the whole table is testable without a daemon:
-//!
-//! - **The answer arrives behind a burst.** A TCP attach replays the snapshot and the whole
-//!   served run-tree/log backfill before it ever reads the command, so [`drive`] must read past
-//!   every frame that is not the answer rather than settle on the first thing it sees.
-//! - **The clock must not cross the machine.** The rows are absolute epoch stamps, so the
-//!   daemon's own `now_ms` rides with them and [`report_from_document`] passes that straight
-//!   through as [`render_runs`]'s `now`. Nothing here ever subtracts a local `SystemTime` from
-//!   a remote stamp.
-//! - **An empty listing is a reason, not a bare header.** The daemon refuses a corpus it cannot
-//!   list with its own [`RunsError`] text, so the only way an empty document reaches this client
-//!   is a garbled one — which becomes the same class of diagnostic rather than a table with
-//!   nothing in it.
+//! The `afkd runs` read on both transports: this host's run corpus, or the same question
+//! asked of another daemon, chosen as `afkd top` chooses. As in `afkd status`, the remote
+//! answer arrives behind the backfill burst and its stamps render on the daemon's own clock.
+//! An empty served listing can only be a garbled document, since the daemon refuses an
+//! unlistable corpus with its own reason, so it becomes a diagnostic, never a bare header.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -28,41 +12,22 @@ use crate::proto::{Command, Frame, Meta};
 use crate::runs::{self, render_runs, RunsReport, RUNS_LIMIT};
 use crate::{client, status};
 
-/// How long the daemon has to answer the query, from the moment it is written — [`statusclient`
-/// ](crate::statusclient)'s wait, for the same reasons: a TCP attach's backfill burst is served
-/// ahead of it, and nothing within it means the daemon is not answering, which is also what an
-/// **older** daemon produces (it decodes the query to `Command::Unknown` and ignores it, §3
-/// skew). The listing itself is a bounded readdir plus at most `RUNS_LIMIT` small trace reads
-/// per service, not work worth a longer budget.
+/// How long the daemon has to answer, as for `afkd status`; the listing is bounded work.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
-/// What one `afkd runs` invocation resolved to: a listing to print, or a diagnostic about the
-/// corpus (or the daemon) it could not get one from. The CLI prints either and exits.
+/// What one `afkd runs` resolved to: a listing, or a diagnostic about the corpus or daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunsAnswer {
     /// The listing to print, on stdout; the command exits 0.
     Report(RunsReport),
-    /// No listing: an unlistable corpus, or a daemon that was unreachable, refused, or never
-    /// answered. The text goes to stderr and the command exits 1.
+    /// No listing: an unlistable corpus, or a daemon that did not answer. Exit 1.
     Unanswered(String),
 }
 
-///
-/// The endpoint is resolved exactly as `afkd top` resolves it: the invocation's `@host[:port]`
-/// target wins, else the client `top { endpoint }`, else the local disk. So a config carrying
-/// `top { endpoint }` sends a bare `afkd runs` to *that* daemon — one rule for every
-/// daemon-facing verb.
-///
-/// Infallible, like `query_status`: the local arm needs no socket path, so there is no
-/// `DefaultConfigPathError` to propagate — a home that does not resolve is the
-/// [`AnchorUnset`](crate::RunsError::AnchorUnset) reason, printed at exit 1.
-///
-/// coverage: Category-A effectful exclusion — this body needs a live daemon socket (and, on a
-/// gated endpoint, a real terminal for the password prompt). The liftable logic is [`local`],
-/// [`report_from_document`] and the [`drive`] loop over a plain channel, all unit-tested below;
-/// `resolve_target` and `attach` are `top.rs`'s, already covered; `runs::collect` and
-/// `render_runs` are covered in `runs.rs` and `parity.rs`; and `crates/cli/tests/e2e_runs.rs`
-/// drives the whole thing against a real daemon over a real TCP bind.
+/// List a daemon's run corpus: this host's, or the named daemon's, served off its disk.
+/// Infallible: a home that does not resolve is the
+/// [`AnchorUnset`](crate::RunsError::AnchorUnset) reason. Needs a live daemon, so
+/// `e2e_runs.rs` covers this body.
 pub fn query_runs(service: Option<String>, target: Option<String>) -> RunsAnswer {
     let Some(mut target) = client::remote(target) else {
         return local(service.as_deref());
@@ -78,10 +43,9 @@ pub fn query_runs(service: Option<String>, target: Option<String>) -> RunsAnswer
     }
 }
 
-///
-/// The base is the **default** one, ignoring a `runs_dir` relocation: this command loads no
-/// config for its corpus, exactly as `afkd trace` does not, so the two stay consistent and a
-/// relocated daemon answers the "no run corpus at …" reason rather than a half-truth.
+/// The local read, with this machine's clock. It uses the default base and loads no config,
+/// as `afkd trace` does, so a relocated daemon answers "no run corpus" rather than a
+/// half-truth.
 fn local(service: Option<&str>) -> RunsAnswer {
     let base = state_dir().map(|state| state.join(RUNS_LEAF));
     match runs::collect(base.as_deref(), service, RUNS_LIMIT) {
@@ -90,13 +54,7 @@ fn local(service: Option<&str>) -> RunsAnswer {
     }
 }
 
-/// Render a served listing into the report `afkd runs` prints. `now_ms` is the **daemon's**
-/// clock, carried on the answering frame, so every `WHEN` lands in its domain rather than this
-/// client's.
-///
-/// A document that yields no rows is a diagnostic, not a table: the daemon refuses every corpus
-/// it cannot list with its own reason, so an empty listing here can only be a garbled document
-/// — and printing a bare header for it would be the one shape this command refuses to print.
+/// Render a served listing, on the daemon's clock. No rows is a diagnostic, not a table.
 fn report_from_document(json: &str, now_ms: u64, endpoint: &str) -> RunsAnswer {
     let rows = runs::from_document(json);
     if rows.is_empty() {
@@ -105,13 +63,8 @@ fn report_from_document(json: &str, now_ms: u64, endpoint: &str) -> RunsAnswer {
     RunsAnswer::Report(render_runs(&rows, now_ms, Some(endpoint)))
 }
 
-/// Read frames until the daemon's answer arrives: `Ok((document, daemon clock))` for a
-/// [`Meta::Runs`], `Err(text)` for a refusal it sent or a deadline that expired.
-///
-/// **Everything else is ignored** — the attach snapshot, the served backfill burst, live events
-/// and log lines all flow on this same connection, and none of them is an answer. Held apart
-/// from [`query_runs`]'s socket work so it is drivable from a plain channel, which is how the
-/// timeout path is tested without a daemon.
+/// Read frames until the answer, `Ok((document, daemon clock))` or `Err(text)`; everything
+/// else is ignored.
 fn drive(
     frames: &mpsc::Receiver<Frame>,
     wait: Duration,
@@ -119,8 +72,7 @@ fn drive(
 ) -> Result<(String, u64), String> {
     client::await_frame(frames, wait, |frame| match frame {
         Frame::Meta(Meta::Runs { json, now_ms }) => Some(Ok((json, now_ms))),
-        // The daemon considered the query and refused it — an unlistable corpus, or a listing
-        // too large to frame. Its own text is what the operator reads.
+        // A refusal, in the daemon's own text.
         Frame::Meta(Meta::Error { message }) => Some(Err(message)),
         _ => None,
     })

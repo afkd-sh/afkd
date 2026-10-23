@@ -1,44 +1,13 @@
-//! The `instances auto` pool controller (ADR-0047's `auto` amendment): keep one copy
-//! idle and warm, grow while every copy is busy, retire a spare that has cooled.
-//!
-//! One invariant drives everything here:
-//!
-//! > **one copy is always idle and ready.** The moment none is — *and none is waiting at
-//! > a lane's door* — afkd mints another; a copy that has been idle for
-//! > [`IDLE_COOL_DOWN`] while another idle copy exists is stopped, and dropped once it is
-//! > stopped.
-//!
-//! The door clause is [`Member::Queued`]'s. A copy parked at a queue's door is proof the
-//! **lane** is the bottleneck, not the pool: a minted copy would join the same line one
-//! deeper and could not run any sooner, so the pool holds where it is until the lane
-//! admits somebody. That makes a narrowed lane a real throttle — `afkd_queue <lane>
-//! { capacity 0 }` stops the pools on it, and widening it starts them again.
-//!
-//! The service the config expands is the pool's **base** — copy 0, named `<base>.0`
-//! from the start (lang-v2 §12.5), never minted and never retired. Everything above it
-//! is ephemeral: `<base>.1 … <base>.9`, named through the one [`instance_name`] rule a
-//! fixed `instances N` expands with, so a grown pool and a declared one agree name for
-//! name. The pool is keyed on copy 0's service name, so every sibling name is minted
-//! from the family base that name carries, through [`sibling`] alone.
-//!
-//! The invariant is a **live** pool's. Stopping the base parks the pool: it mints nothing
-//! more, and every ephemeral retires on its own cool-down, the last one included — there
-//! is nothing left to keep a spare warm for, and stopping the service has to stop the
-//! work.
-//!
-//! [`Autoscale`] is a [`Reporter`] **decorator**: it wraps the broadcasting observer, so
-//! it sees every engine event, forwards each untouched, and folds the ones it cares about
-//! into a per-pool table. Growing and retiring then ride the seams that already exist —
-//! [`ServiceControl`] into the supervisor, `seed_status`/`drop_status` into the status
-//! snapshot, a card frame onto the wire — so a minted copy is indistinguishable
-//! downstream from a configured one. The recipe itself comes out of
-//! [`crate::build_selected`] — the very body boot and reload build every service
-//! through, over the very config they hand it — so it cannot drift from a configured
-//! service either.
-//!
-//! **Where the policy lives**: one pure function, [`decide`], over a snapshot of one
-//! pool. Everything above it is plumbing (fold, mint, retire, narrate); everything the
-//! card argues about is in there, and that is where the tests point.
+//! The `instances auto` pool controller: one copy is always idle and ready. The moment none
+//! is, and none waits at a lane's door, afkd mints another; a copy idle for
+//! [`IDLE_COOL_DOWN`] while another idle copy exists is stopped and dropped. A copy queued at
+//! a door proves the lane is the bottleneck, so a narrowed lane throttles the pool. The base
+//! is copy 0, `<base>.0`, never minted or retired; copies above it are named through the one
+//! [`instance_name`] rule. Stopping the base parks the pool: it mints nothing and every
+//! ephemeral retires on its cool-down. [`Autoscale`] decorates the [`Reporter`], forwarding
+//! every event and folding the ones it needs, and grows and retires through the existing
+//! seams, building each copy through [`crate::build_selected`], so a minted copy is
+//! indistinguishable from a configured one. The policy is the one pure [`decide`].
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,114 +33,82 @@ use crate::plugincall::ProviderSettings;
 use crate::reconcile::Reconcile;
 use crate::{sandbox_registry, DaemonLog, LogFormat};
 
-/// How long a **spare** copy must sit idle before it is retired. Not authorable in v1
-/// (`instances auto 10m` is not a spelling): the controller takes its cool-down as a
-/// constructor argument so tests drive a short one, and the daemon always passes this.
+/// How long a spare copy must sit idle before it is retired. Not authorable; a constructor
+/// argument, so tests drive a short one.
 pub(crate) const IDLE_COOL_DOWN: Duration = Duration::from_secs(600);
 
-/// How often the controller re-decides. Only the cool-down needs a clock at all, so the
-/// tick is coarse: a second's latency on a mint is invisible beside a run.
+/// How often the controller re-decides: only the cool-down needs a clock.
 const TICK: Duration = Duration::from_secs(1);
 
-/// How many consecutive mints may crash on `init` before the pool stops minting. The
-/// card's edge — "if mints keep crashing, the pool stops trying, loudly" — needs a
-/// number; three is enough to ride out a transient and few enough to stop fast. Any mint
-/// that reaches `armed` clears the count.
+/// How many consecutive mints may crash on `init` before the pool stops minting, loudly.
+/// A mint that arms clears the count.
 const MINT_CRASH_LIMIT: u32 = 3;
 
-/// How long a committed retire may go unsettled before the pool takes its slot back.
-///
-/// A `Stop` is cooperative and open-ended: the copy finishes the run it is in, runs its
-/// `cleanup`, and only then parks — for an agent service, tens of minutes. So the bound is
-/// generous rather than tight. It exists for one failure only: a stop that *never* settles
-/// — a wedged `cleanup`, a leaked thread — must not disable this pool's retiring for the
-/// rest of the daemon's life. Not authorable, for the same reason [`IDLE_COOL_DOWN`] is
-/// not.
+/// How long a committed retire may go unsettled before the pool takes its slot back. A stop
+/// finishes the run and its `cleanup`, tens of minutes for an agent, so the bound is generous;
+/// it exists so a stop that never settles cannot disable retiring for the daemon's life.
 const RETIRE_SETTLE_LIMIT: Duration = Duration::from_secs(3600);
 
-/// One pool member's live state, folded from the engine events.
-///
-/// `Idle` is the only state that counts as **capacity**, and the only one that carries a
-/// clock. A poll is deliberately *not* occupation: a claim-bearing poller oscillates
-/// idle → checking → idle on every beat, and reading a check as busy would mint a copy
-/// on every beat of an idle pool.
+/// One pool member's live state. `Idle` alone is capacity and alone carries a clock. A poll
+/// is not occupation: a poller cycles idle, checking, idle every beat, and reading that as
+/// busy would mint on every beat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Member {
-    /// Armed and unoccupied since this instant — the pool's spare capacity.
+    /// Armed and unoccupied since this instant: the pool's spare capacity.
     Idle {
-        /// When this idle spell began. Refreshed by a real state change (an arm, a
-        /// finished run), **never** by a poll: a beat that restarted the clock would
-        /// keep a spare poller from ever cooling down.
+        /// When this idle spell began, refreshed by a real state change, never by a poll,
+        /// or a spare poller would never cool down.
         since: Instant,
     },
     /// Occupied: a run is running.
     Busy,
-    /// Parked at a queue's door, waiting for the lane to admit its run. Neither capacity
-    /// nor something to mint against — another copy joins the same line one deeper — and
-    /// deliberately clockless: a wait starts no idle spell, and a waiter is never retired
-    /// for age. Named for the word the rest of the system already uses on this edge
-    /// ([`Reporter::queue_waiting`], the `Queued` badge, `status.queued`).
+    /// Parked at a lane's door: neither capacity nor reason to mint, and clockless, so a
+    /// waiter is never retired for age.
     Queued,
-    /// A `Stop` is in flight — the retire's first half. Not capacity, not retirable
-    /// again.
+    /// A `Stop` is in flight: not capacity, not retirable again.
     Retiring,
     /// Its `init` faulted. Never capacity; dropped like a retired copy.
     Crashed,
 }
 
-/// The one action a tick may take on one pool. Both are **indices**, resolved to names
-/// through [`sibling`] at the seam, so no name is ever spelled twice.
+/// The one action a tick may take on one pool, by index, resolved to a name only at the seam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
-    /// Mint the copy at this index (always `>= 1`: the base is never minted).
+    /// Mint the copy at this index, never 0.
     Spawn(usize),
-    /// Stop the copy at this index, to be dropped on its `Stopped` edge (always `>= 1`:
-    /// the base is never retired).
+    /// Stop the copy at this index, dropped on its `Stopped` edge; never 0.
     Retire(usize),
 }
 
 /// One elastic pool: a base service and the copies grown above it.
 #[derive(Debug, Clone)]
 struct Pool {
-    /// Copy 0's service name (`bosse.0`), and the pool's identity. Not the family base
-    /// the copies are named from: that is [`instance_base`] of this, which [`sibling`]
-    /// reads.
+    /// Copy 0's service name (`bosse.0`), the pool's identity; [`sibling`] names the rest.
     base: String,
-    /// The live members by index (`0` is the base). A member appears when it **arms**,
-    /// so an `autostart false` or operator-parked base parks the pool with no special
-    /// case — it mints nothing, and sheds what it has — and disappears when it drops.
-    /// A member arms whoever started it, so a copy the reload adopted from an
-    /// `instances N → auto` change, or one an operator restarted by hand, is an
-    /// ordinary member and drains with the rest when the base parks.
+    /// The live members by index. A member appears when it arms, whoever started it, so a
+    /// parked base parks the pool with no special case, and an adopted or hand-restarted copy
+    /// drains with the rest.
     members: BTreeMap<usize, Member>,
-    /// Every index the pool must not mint onto: its members', plus any index whose name
-    /// is live but **unowned** — a force-abandoned ex-member whose thread is leaked, or a
-    /// copy left running by an `instances N → auto` reload. `Insert` is a documented
-    /// no-op on an existing name, so minting onto one of those would silently wedge the
-    /// pool.
+    /// Every index not to mint onto: the members', plus a live name the pool does not own (a
+    /// leaked force-abandoned ex-member, a copy an `instances N → auto` reload left running).
+    /// `Insert` is a no-op on an existing name, so minting there would wedge the pool.
     taken: BTreeSet<usize>,
-    /// The index of the copy being **minted**, if any; cleared on its `armed` edge, or by
-    /// a build fault or an `init` crash. Two mints must never overlap: a second one
-    /// before the first arms would take a second index for capacity nobody asked for.
+    /// The copy being minted, until it arms, faults or crashes: two overlapping mints would
+    /// take capacity nobody asked for.
     minting: Option<usize>,
-    /// The index of the copy being **retired** and the instant that was committed, if any;
-    /// cleared when it drops, when an operator force-abandons it, or — the bound that keeps
-    /// an unsettled stop from disabling this pool's shrinking forever — when it has been
-    /// held past [`RETIRE_SETTLE_LIMIT`]. Kept apart from `minting` deliberately: a drain
-    /// is graceful and open-ended, so serialising a mint behind one would pause the pool's
-    /// invariant for as long as that copy's run plus `cleanup` takes — see [`decide`].
+    /// The copy being retired and when, until it drops, is abandoned, or passes
+    /// [`RETIRE_SETTLE_LIMIT`]. Apart from `minting`, so a long drain never pauses the mint
+    /// side.
     retiring: Option<(usize, Instant)>,
-    /// Set by a reload whose base changed or left the config: retire every ephemeral,
-    /// one at a time, regardless of idleness and cool-down. New mints (once the flag
-    /// clears with the last ephemeral) use the new recipe.
+    /// Set by a reload whose base changed or left: retire every ephemeral, one at a time,
+    /// whatever their idleness.
     retire_all: bool,
-    /// Consecutive mints that crashed on `init`. At [`MINT_CRASH_LIMIT`] the pool stops
-    /// minting; any mint that arms clears it.
+    /// Consecutive mints that crashed on `init`.
     mint_crashes: u32,
 }
 
 impl Pool {
-    /// A fresh pool for `base`, with no members (they appear as they arm).
+    /// A fresh pool for `base`, empty until members arm.
     fn new(base: String) -> Self {
         Self {
             base,
@@ -184,19 +121,17 @@ impl Pool {
         }
     }
 
-    /// The service name of this pool's copy `index` — the shared naming rule, never a
-    /// second `format!`.
+    /// The service name of copy `index`.
     fn name(&self, index: usize) -> String {
         sibling(&self.base, index)
     }
 
-    /// The index of the copy being retired, without the instant it was committed — what
-    /// every caller that compares an index against the slot wants.
+    /// The index being retired.
     fn retiring_index(&self) -> Option<usize> {
         self.retiring.map(|(index, _)| index)
     }
 
-    /// This pool's **ephemerals** (every member above the base), ascending by index.
+    /// The ephemerals, every member above the base, by index.
     fn ephemerals(&self) -> impl Iterator<Item = (usize, &Member)> {
         self.members
             .iter()
@@ -205,26 +140,14 @@ impl Pool {
     }
 }
 
-/// The service name of copy `index` in the pool whose copy 0 is `copy0` — the **only**
-/// place this module mints a name. A pool is keyed on copy 0's name (`bosse.0`), so
-/// [`instance_name`] over the key itself would answer `bosse.0.1`; the sibling is named
-/// from the family base instead.
-///
-/// Validate only ever stamps [`PoolSpec::Auto`] on a copy it named `<family>.0`, so the
-/// fallback to `copy0` itself is never taken; it keeps the fn total rather than
-/// panicking.
+/// The name of copy `index` in the pool whose copy 0 is `copy0`, from the family base: the
+/// only place this module mints a name. The fallback keeps it total.
 fn sibling(copy0: &str, index: usize) -> String {
     instance_name(instance_base(copy0).unwrap_or(copy0), index)
 }
 
-/// The index of `name` within the pool whose copy 0 is `base` — `Some(k)` for
-/// `<family>.<k>`, copy 0 included, and `None` when the name belongs to another service
-/// entirely.
-///
-/// The inverse of [`sibling`], read through the one [`instance_split`] parser, and the
-/// reason a pool never has to be told its members' names: the reservation check
-/// (`validate`) guarantees no *other* definition can take a `<family>.<index>` name, so
-/// this mapping is unambiguous.
+/// The index of `name` in the pool whose copy 0 is `base`, or `None` for another service:
+/// [`sibling`]'s inverse, unambiguous since validation reserves every `<family>.<index>`.
 fn instance_index(base: &str, name: &str) -> Option<usize> {
     let family = instance_base(base)?;
     instance_split(name)
@@ -232,80 +155,35 @@ fn instance_index(base: &str, name: &str) -> Option<usize> {
         .map(|(_, index)| index)
 }
 
-/// **The policy**, whole and pure: what one pool should do this tick, given the moment
-/// and the cool-down. Every rule the card argues about is a numbered arm here, in order.
+/// The policy, whole and pure: what one pool does this tick.
 ///
-/// 1. **One mint and one retire at a time — tracked apart** (`minting`, `retiring`).
-///    Not an arm of its own: each gate sits on the arm it guards, so a mint in flight
-///    blocks rule 5 and a retire in flight blocks rules 2 and 6. A retire does **not**
-///    block a mint. The retiring copy keeps its index in `taken` until it drops, so a
-///    concurrent mint takes a different, free index and cannot `Insert` onto a name the
-///    supervisor still holds — the hazard `taken` exists for. Serialising the mint behind
-///    the drain instead would pause the invariant for as long as that copy's run plus
-///    `cleanup` takes, and forever if the stop wedges. Overshoot is accepted and
-///    self-correcting: if the drain lands just after the mint the pool briefly holds two
-///    spares and the cool-down sheds one, which is the ordinary shrink path. A copy with
-///    its stop on the wire is never counted as idle, whatever its last folded edge said —
-///    a late `run_ok` must not let a doomed copy pose as the pool's warm spare. The
-///    retire slot is **bounded**: a stop unsettled for [`RETIRE_SETTLE_LIMIT`] releases it
-///    ([`Autoscale::expire_retire`]), so a copy that never parks cannot disable this
-///    pool's shrinking for the rest of the run.
-/// 2. A reload-forced drain (`retire_all`) ⇒ retire the next ephemeral, idleness and
-///    cool-down ignored — the recipe those copies run no longer exists. Gated on
-///    `retiring`. A copy parked at a lane's door counts as stoppable here, or a drain
-///    declared while the lane is shut would find nothing to stop, never clear the flag,
-///    and answer `None` for the rest of the run. The `Stop` cuts the wait cleanly — the
-///    waiter is dropped and the run simply never starts — which is what a forced drain
-///    wants.
-/// 3. A base that is absent (never armed, or parked/stopped by the operator), retiring or
-///    crashed ⇒ **no mint**. The pool is parked: it is out of service, so it grows for
-///    nobody. A base at a lane's door is *in service*, not parked — it is waiting to work
-///    — so it keeps the pool live, and its warm spare with it. A parked pool still sheds,
-///    though — see rule 6. The controller never arms, stops or retires the base itself: an
-///    `autostart false` pool stays parked until the operator's `s`, and stopping the base
-///    parks the pool rather than dropping it.
-/// 4. Too many mints have crashed ⇒ no mint, and terminally so for this pool: at the
-///    limit no further mint is issued, so no mint can arm to clear the run. Only a reload
-///    that drops and re-creates the pool starts it over. The base keeps running. A *live*
-///    pool freezes whole here — capacity it can never mint back must not be shed — but a
-///    **parked** one has no capacity to keep, so it drains through rule 6 like any other.
-/// 5. **No member idle**, **none at a lane's door**, and room under the ceiling ⇒ mint at
-///    the lowest free index. This is the invariant: the pool grows the instant its last
-///    spare is taken — unless a copy is already queued, in which case the *lane* is the
-///    bottleneck and a minted copy would only join the same line one deeper. Gated on
-///    `minting`; a `Retiring` member still counts against the ceiling, so a pool that
-///    grows mid-drain stays conservative at [`MAX_INSTANCES`]. Hence the door-shaped
-///    bound: on a lane of `N` a pool settles at N running copies plus one waiting — that
-///    copy is its next-in-line spare, and no `N+2` is minted behind it — and on a paused
-///    lane it never grows at all.
-/// 6. **More than one member idle** and the longest-idle *ephemeral* has cooled past
-///    `cool_down` ⇒ retire it. "More than one" is what keeps the last spare warm
-///    forever, and "ephemeral" is what keeps the base out of it. Gated on `retiring`.
-///    A **parked** pool drops the "more than one": the warm spare is kept for a live
-///    base to hand work to, and a parked pool has nothing to be warm for, so it sheds
-///    every cooled copy down to and including the last — stopping the base stops the
-///    work. Still one at a time, still on the clocks: a copy that is `Busy` or `Queued`
-///    when its base parks finishes its run — or waits the lane out — and goes when it
-///    next reads idle. A `Queued` copy is never *chosen* here: it is not idle, so it holds
-///    no clock this rule could read, and nothing retires it for age.
+/// 1. One mint and one retire at a time, tracked apart: a retire never blocks a mint, since
+///    the retiring copy keeps its index in `taken`; a brief second spare is shed by the
+///    cool-down. A copy whose stop is on the wire is never idle, whatever its last edge.
+/// 2. A reload-forced drain retires the next ephemeral regardless, a queued one included, or
+///    a drain declared while the lane is shut would never clear its flag.
+/// 3. A base absent, retiring or crashed parks the pool: no mint. A base at a lane's door is
+///    in service. The controller never arms, stops or retires the base itself.
+/// 4. Too many crashed mints: no mint, for good until a reload re-creates the pool. A live
+///    pool freezes whole; a parked one still drains through rule 6.
+/// 5. No member idle, none at a door, and room under the ceiling: mint at the lowest free
+///    index. So on a lane of N a pool settles at N running plus one waiting.
+/// 6. More than one member idle and the longest-idle ephemeral cooled past `cool_down`:
+///    retire it, which keeps the last spare warm. A parked pool drops "more than one" and
+///    sheds every cooled copy; a busy or queued one goes when it next reads idle.
 /// 7. Otherwise nothing.
 fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
     if pool.retire_all {
         if pool.retiring.is_some() {
             return None;
         }
-        // The lowest ephemeral that is still stoppable — a copy at a lane's door included,
-        // or a drain declared while that lane is shut would never clear its flag; a
-        // `Retiring` one is already going and a `Crashed` one drops on its own edge.
+        // The lowest still-stoppable ephemeral, a queued one included.
         return pool
             .ephemerals()
             .find(|(_, m)| matches!(m, Member::Idle { .. } | Member::Busy | Member::Queued))
             .map(|(k, _)| Action::Retire(k));
     }
-    // The base is what puts the pool **in service**: absent, retiring or crashed, the
-    // pool is parked, and both gates below are gates on the *mint* alone. A base at a
-    // lane's door is in service — waiting to work, not parked — so it keeps the warm spare
-    // rule 6 would otherwise shed.
+    // The base puts the pool in service; both gates below gate the mint alone.
     let base_live = matches!(
         pool.members.get(&0),
         Some(Member::Idle { .. } | Member::Busy | Member::Queued)
@@ -316,21 +194,16 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
     let idle: Vec<(usize, Instant)> = pool
         .members
         .iter()
-        // The copy whose `Stop` is on the wire is not capacity, whatever its last folded
-        // edge said: a trigger that wins a run before the drive loop observes the token
-        // folds it back to `Idle`, and counting that as the pool's spare would decline
-        // the mint — for as long as the drain takes, and forever if the stop wedges.
+        // The copy whose stop is on the wire is not capacity, or a run it won before the
+        // drive loop saw the token would decline the mint for the whole drain.
         .filter(|(k, _)| Some(**k) != pool.retiring_index())
         .filter_map(|(k, m)| match m {
             Member::Idle { since } => Some((*k, *since)),
             _ => None,
         })
         .collect();
-    // A copy at a lane's door proves the *lane* is the bottleneck, not the pool: a minted
-    // copy would join the same line behind it, one deeper, and could not run any sooner.
-    // So the pool holds where it is until the lane admits somebody. No `retiring_index`
-    // filter, unlike `idle` above: the states are exclusive, so a member whose `Stop` is on
-    // the wire reads `Retiring` and can never also read `Queued`.
+    // A copy at a door proves the lane is the bottleneck. Retiring and queued are exclusive,
+    // so no `retiring_index` filter here.
     let queued = pool.members.values().any(|m| matches!(m, Member::Queued));
     if idle.is_empty() {
         if !base_live || queued {
@@ -342,13 +215,12 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
         if pool.members.len() >= MAX_INSTANCES {
             return None;
         }
-        // The lowest index not already spoken for — which is not simply
-        // `members.len()`: a retired copy frees its index, and an abandoned one does not.
+        // Not `members.len()`: a retired copy frees its index, an abandoned one does not.
         return (1..MAX_INSTANCES)
             .find(|k| !pool.taken.contains(k))
             .map(Action::Spawn);
     }
-    // The warm spare, kept for a live base only: a parked pool sheds its last copy too.
+    // The warm spare is for a live base only.
     if base_live && idle.len() <= 1 {
         return None;
     }
@@ -362,13 +234,8 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
         .map(|(k, _)| Action::Retire(k))
 }
 
-/// Every service name in dashboard order: config order, with each live ephemeral spliced
-/// in directly after its base, ascending by index.
-///
-/// One helper, three callers — the mint's card frame, the retire's, and the reload
-/// broadcast — because an ephemeral appears in no config, so any order built from
-/// `config.services` alone ranks it last and sweeps the whole pool to the bottom of the
-/// dashboard.
+/// Every service name in dashboard order, each live ephemeral after its base: an ephemeral
+/// is in no config, so an order from `config.services` alone would sink the pool.
 fn pool_order(config: &Config, ephemerals: &BTreeMap<String, BTreeSet<usize>>) -> Vec<String> {
     let mut order = Vec::with_capacity(config.services.len());
     for svc in &config.services {
@@ -380,15 +247,9 @@ fn pool_order(config: &Config, ephemerals: &BTreeMap<String, BTreeSet<usize>>) -
     order
 }
 
-/// The build handles retained for the whole run, which a mint builds its copy against:
-/// the same chokepoint, active-run registry and queue lanes every configured service
-/// holds, so a minted copy shares the daemon's one process group table and its lanes.
-///
-/// The provider registry rides along for the same reason (ADR-0082): a mint rebuilds one
-/// service on a **live** path, so it reuses the registry the boot build already discovered
-/// rather than walking `<config dir>/plugins` again inside a scale-up. So does the providers'
-/// settings table, so a copy's per-call children read the file the last applied reload
-/// left, as every other service's do.
+/// The build handles retained for the run, which a mint builds its copy against: the same
+/// chokepoint, run registry, lanes, provider registry and settings table, so a scale-up walks
+/// no plugin directory.
 struct Retained {
     providers: Arc<ProviderRegistry>,
     process_groups: Arc<ChildProcessGroups>,
@@ -398,47 +259,40 @@ struct Retained {
     format: LogFormat,
 }
 
-/// The pool controller: a [`Reporter`] decorator that folds the events it sees into a
-/// per-pool table and drives that table on a tick.
+/// The pool controller: a [`Reporter`] decorator folding events into a per-pool table and
+/// acting on it each tick.
 pub(crate) struct Autoscale {
-    /// A handle to itself, so a minted copy's recipe reports **through the fold** rather
-    /// than straight to the broadcast reporter. Built with [`Arc::new_cyclic`]; the
-    /// upgrade can fail only during teardown, where abandoning the mint is correct.
+    /// A handle to itself, so a minted copy reports through the fold. The upgrade fails only
+    /// in teardown, where abandoning the mint is correct.
     me: Weak<Autoscale>,
-    /// The wrapped observer. Every [`Reporter`] method forwards here first, untouched.
+    /// The wrapped observer, forwarded every event first, untouched.
     inner: Arc<dyn Reporter>,
-    /// The status snapshot half (`afkd status`): a mint seeds an entry, a retire removes
-    /// one.
+    /// The status snapshot: a mint seeds an entry, a retire removes one.
     status: Arc<HeadlessReporter>,
     /// The write side of the supervisor seam.
     control: ControlSender,
-    /// The daemon transcript: every spawn, retire and drop is narrated with its reason.
+    /// The daemon transcript: every spawn, retire and drop with its reason.
     daemon: Arc<DaemonLog>,
-    /// The client host, when a control socket bound: a mint pushes a full card, a retire
-    /// pulls it.
+    /// The client host, when a socket bound: a mint pushes a card, a retire pulls it.
     host: Option<Arc<SocketHost>>,
     /// The clock the cool-down is measured on and the tick waits on.
     clock: Arc<dyn Clock + Send + Sync>,
-    /// How long a spare idles before it is retired ([`IDLE_COOL_DOWN`] in the daemon).
+    /// How long a spare idles before it is retired.
     cool_down: Duration,
     /// The retained build handles, attached once `build_first` has run.
     build: OnceLock<Retained>,
-    /// The config-of-record a mint copies its base out of; swapped on each applied reload.
+    /// The config a mint copies its base out of; swapped on each applied reload.
     config: Mutex<Arc<Config>>,
     /// Every pool, keyed by base name.
     pools: Mutex<BTreeMap<String, Pool>>,
-    /// Whether the daemon is draining. Suppresses **both** halves: no decision is taken,
-    /// and the drop fold returns early — so `q`/SIGTERM leaves every ephemeral's card in
-    /// place and sends no `Remove` into a supervisor that is already joining threads.
+    /// Whether the daemon is draining: no decisions, and no drops, so a quit leaves every
+    /// card and sends no `Remove` into a supervisor already joining threads.
     draining: AtomicBool,
 }
 
 impl Autoscale {
-    /// Wrap `inner` in a controller seeded from `config`'s `instances auto` services.
-    ///
-    /// Installed unconditionally, pools or not: a reload may *add* an `auto` service, and
-    /// a controller that only exists when boot saw one could never grow it. With no pool
-    /// the fold is one forwarding call and the tick is one map read.
+    /// Wrap `inner` in a controller seeded from `config`'s pools. Installed with or without
+    /// pools, since a reload may add an `auto` service.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn install(
         inner: Arc<dyn Reporter>,
@@ -467,9 +321,8 @@ impl Autoscale {
         })
     }
 
-    /// Hand the controller the run's retained build handles, once `build_first` has minted
-    /// them. Idempotent; a mint before this lands is refused (there is nothing to build
-    /// against), which cannot happen — the tick thread starts after it.
+    /// Hand the controller the run's build handles, once `build_first` minted them; the tick
+    /// thread only starts after.
     pub(crate) fn attach_build(
         &self,
         providers: Arc<ProviderRegistry>,
@@ -489,17 +342,15 @@ impl Autoscale {
         });
     }
 
-    /// Run the decision loop until `stop` is flipped: one [`decide`] per pool per
-    /// [`TICK`], each acted on outside the pool lock.
+    /// Run the decision loop until `stop`: one [`decide`] per pool per [`TICK`].
     pub(crate) fn run_ticks(&self, stop: &StopToken) {
         while self.clock.wait(TICK, stop) == WaitOutcome::Elapsed {
             self.tick();
         }
     }
 
-    /// One pass: decide for each pool and act. The lock is taken only to snapshot a pool
-    /// and to record the action — never across a build, a control send, a card frame or a
-    /// daemon-log write.
+    /// One pass. The pool lock is held only to snapshot and to record, never across a build,
+    /// a send, a frame or a log write.
     fn tick(&self) {
         if self.draining.load(Ordering::SeqCst) {
             return;
@@ -508,8 +359,7 @@ impl Autoscale {
         let config = self.config();
         let bases: Vec<String> = self.pools().keys().cloned().collect();
         for base in bases {
-            // Before the snapshot, so a slot released here is already free when `decide`
-            // reads the pool and this very tick can choose a fresh retire.
+            // Before the snapshot, so a slot released here is free for this tick's decision.
             self.expire_retire(&base, now);
             let Some(pool) = self.snapshot(&base, &config) else {
                 continue;
@@ -538,20 +388,12 @@ impl Autoscale {
         }
     }
 
-    /// Commit a chosen retire **under the pool lock**, re-confirming it first: the fold
-    /// may have turned the member `Busy` between this tick's snapshot and this instant,
-    /// and a copy that has just taken work must not be stopped for being idle. Answers
-    /// the copy's name and the reason to narrate, or `None` when the retire is abandoned
-    /// — no slot taken, no `Stop` sent, and the next tick decides afresh.
-    ///
-    /// A reload-forced drain retires whatever the member is doing, by design (rule 2), so
-    /// it is not re-confirmed. The reason is read from the **live** pool rather than the
-    /// snapshot, for the same reason the confirm exists: a reload may have landed in
-    /// between.
+    /// Commit a chosen retire under the pool lock, re-confirmed: a copy that took work since
+    /// the snapshot must not be stopped for being idle. `None` abandons it for the next tick.
+    /// A reload-forced drain is not re-confirmed; its reason is read from the live pool.
     fn commit_retire(&self, base: &str, index: usize) -> Option<(String, &'static str)> {
-        // Read the clock before the lock — nothing under it may touch anything but the
-        // pool table — and stamp the slot with it, so [`RETIRE_SETTLE_LIMIT`] is measured
-        // from the moment the `Stop` was committed and from nothing else.
+        // Read before the lock, and stamped on the slot, so the settle limit measures from
+        // the commit.
         let now = self.clock.now();
         let mut pools = self.pools();
         let pool = pools.get_mut(base)?;
@@ -568,15 +410,9 @@ impl Autoscale {
         Some((pool.name(index), reason))
     }
 
-    /// Take back a retire slot whose `Stop` has not settled within [`RETIRE_SETTLE_LIMIT`],
-    /// and say so once — a pool that has quietly stopped shrinking must name the copy it is
-    /// waiting on, the treatment [`Self::narrate_give_up`] gives the mint side.
-    ///
-    /// The wedged copy is left exactly as it is: still `Member::Retiring`, so it is never
-    /// counted as capacity and never re-chosen while it drains, and still in `taken`, so no
-    /// mint can `Insert` onto a name the supervisor still holds. It drops on its own
-    /// `service_paused(true)`/`service_abandoned` edge whenever that arrives, as today —
-    /// the pool is simply no longer waiting for it before shedding another spare.
+    /// Take back a retire slot whose stop has not settled in [`RETIRE_SETTLE_LIMIT`], and say
+    /// so once. The wedged copy stays `Retiring` and in `taken`, and drops on its own edge
+    /// whenever that comes; the pool just stops waiting for it.
     fn expire_retire(&self, base: &str, now: Instant) {
         let expired = match self.pools().get_mut(base) {
             Some(pool) => take_expired_retire(pool, now),
@@ -591,13 +427,9 @@ impl Autoscale {
         }
     }
 
-    /// Snapshot `base`'s pool for this tick's decision, settling the one piece of
-    /// bookkeeping a tick owns: a reload-forced drain is **over** once the last ephemeral
-    /// is gone, so the flag clears and the pool grows again — this time on the reloaded
-    /// recipe. Only while the base is still an `auto` service, though: a pool whose base
-    /// left the config has nothing to mint from, so it keeps the flag and stays inert
-    /// (`retire_all` with no ephemeral left ⇒ [`decide`] answers `None` forever) rather
-    /// than minting against a recipe that no longer exists.
+    /// Snapshot `base`'s pool for this tick. A reload-forced drain ends with the last
+    /// ephemeral, so the flag clears, but only while the base is still `auto`: one whose base
+    /// left keeps it and stays inert.
     fn snapshot(&self, base: &str, config: &Config) -> Option<Pool> {
         let survives = config
             .services
@@ -611,19 +443,10 @@ impl Autoscale {
         Some(pool.clone())
     }
 
-    /// Mint copy `index` of `base`: build it through the **one** build path, park it, arm
-    /// it, and give it a status entry and a card.
-    ///
-    /// The recipe is built through [`crate::build_selected`] over the **whole**
-    /// config-of-record with this copy spliced into it ([`mint_config`]), selecting the
-    /// copy alone: only this copy's own trigger factory runs, so a mint does not
-    /// re-register every *other* service's `webhook` id against the shared bind registry
-    /// or re-open an `fswatch`'s watches — while every config-wide fact the build reads
-    /// still sees the whole daemon. That second half is load-bearing: a copy built
-    /// against a config holding only itself cannot tell a **sibling's** parked item
-    /// from an abandoned one (the park-owner gate tests the marker against the
-    /// service roster), and pads its `[name]` label to its own name rather than the
-    /// daemon-wide column.
+    /// Mint copy `index` of `base` through the one build path, over the whole config with
+    /// this copy spliced in and selected alone: only its own trigger factory runs, so no other
+    /// service's webhook re-registers, while every config-wide fact, the service roster and the
+    /// label width included, still sees the whole daemon.
     fn mint(&self, base: &str, index: usize) {
         let config = self.config();
         let Some(source) = config.services.iter().find(|s| s.name == base) else {
@@ -634,10 +457,9 @@ impl Autoscale {
         let Some(build) = self.build.get() else {
             return self.mint_failed(base, index, "the build handles are not attached");
         };
-        // The controller hands **itself** as the reporter, so the copy's own events reach
-        // the fold — without it a minted copy would never be seen to arm, run or park.
+        // Itself as the reporter, or a minted copy would never be seen to arm.
         let Some(me) = self.me.upgrade() else {
-            return; // Teardown: abandoning the mint is correct.
+            return;
         };
         let built = crate::build_selected(
             &build.providers,
@@ -659,8 +481,7 @@ impl Autoscale {
         let name = copy.name.clone();
         self.daemon
             .service(&name, "spawned", Some("no idle copy left in the pool"));
-        // Exactly what a reload-added service takes: parked with its recipe, then armed —
-        // which is what runs its `init`.
+        // As a reload-added service: parked with its recipe, then armed.
         self.control.send(ServiceControl::Insert(Box::new(recipe)));
         self.control.send(ServiceControl::Start {
             name: name.clone(),
@@ -676,9 +497,8 @@ impl Autoscale {
         }
     }
 
-    /// A mint that never reached a recipe: narrate it, count it, and free the index. The
-    /// same accounting a crashed mint takes, so a build fault and an `init` fault both
-    /// stop a hopeless pool after [`MINT_CRASH_LIMIT`] tries.
+    /// A mint that never reached a recipe, counted like a crashed mint, so build faults and
+    /// `init` faults alike stop a hopeless pool.
     fn mint_failed(&self, base: &str, index: usize, why: &str) {
         self.daemon
             .service(&sibling(base, index), "spawn failed", Some(why));
@@ -696,9 +516,7 @@ impl Autoscale {
         self.narrate_give_up(base, gave_up);
     }
 
-    /// Narrate the moment a pool gives up on minting — once, on the edge, so a wedged pool
-    /// says so and then goes quiet. Split from [`count_mint_crash`] because the counting
-    /// happens under the pool lock and no daemon-log write may.
+    /// Narrate a pool giving up on minting, once, outside the pool lock.
     fn narrate_give_up(&self, base: &str, gave_up: bool) {
         if gave_up {
             self.daemon
@@ -706,82 +524,59 @@ impl Autoscale {
         }
     }
 
-    /// Drop a retired (or crashed) ephemeral: remove its entry from the supervisor's
-    /// table, its row from `afkd status`, and its card from the dashboard. Called on the
-    /// `Stopped` edge — the one state `Remove` acts from — with the pool lock **released**.
+    /// Drop a retired or crashed ephemeral from the supervisor, `afkd status` and the
+    /// dashboard, on its `Stopped` edge, with the pool lock released.
     fn drop_member(&self, name: &str, reason: &str) {
         self.control.send(ServiceControl::Remove(name.to_string()));
         self.status.drop_status(name);
         match &self.host {
             Some(host) => host.drop_service(name, reason),
-            // Without a socket there is no card to pull, but the transcript still records
-            // the drop — `drop_card` is what narrates it on the other branch.
+            // No card to pull, but the transcript still records the drop.
             None => self.daemon.service(name, "dropped", Some(reason)),
         }
     }
 
-    /// Apply an **applied** reload's verdict (ADR-0028): swap the config-of-record, then
-    /// per pool —
-    ///
-    /// - the base is no longer an `auto` service (it left the config, or its `instances`
-    ///   changed) ⇒ **forget the pool** and send nothing. Whatever is running is now
-    ///   ordinary reconcile's business, and the operator's.
-    /// - the base survived but its definition **changed** ⇒ `retire_all`: an ephemeral
-    ///   copies a recipe that no longer exists, and a fresh mint beats staging one. The
-    ///   base itself stays stale until the operator restarts it (ADR-0028), so the pool
-    ///   briefly runs a mixed generation exactly as a manual `instances N` pool does.
-    /// - otherwise ⇒ leave it alone. An unrelated reload must not touch a live pool.
-    ///
-    /// A newly-`auto` service gets a fresh pool whose `taken` is pre-loaded with any
-    /// live `<family>.<k>` the previous config declared, so the first mint cannot collide
-    /// with a service the reload left running.
+    /// Apply an applied reload: swap the config, then per pool forget it if the base is no
+    /// longer `auto`, retire every ephemeral if the base's definition changed, else leave it
+    /// alone. A new pool pre-loads `taken` with the live copies the old config declared.
     pub(crate) fn on_reload(&self, new: &Config, result: &Reconcile, running: &HashSet<String>) {
         *lock(&self.config) = Arc::new(new.clone());
         let mut pools = self.pools();
         pools.retain(
             |base, pool| match new.services.iter().find(|s| s.name == *base) {
-                // Still a pool: retire everything only if the recipe the copies clone drifted.
                 Some(svc) if svc.pool == Some(PoolSpec::Auto) => {
                     pool.retire_all |= result.changed.contains(base);
                     true
                 }
-                // The service stopped being `auto`: forget the pool and touch nothing. Its
-                // copies become ordinary services — reconcile's business, and the operator's.
+                // No longer `auto`: its copies become ordinary services.
                 Some(_) => false,
-                // The base left the config entirely: the copies clone a recipe that is gone,
-                // so drain them. The base itself is reconcile's orphan, not the pool's.
+                // The base left: its copies clone a recipe that is gone. The base itself is
+                // reconcile's orphan.
                 None => {
                     pool.retire_all = true;
                     true
                 }
             },
         );
-        // A newly-`auto` service gets a pool whose `taken` is pre-loaded with the copy
-        // indices something already answers to — the `instances N → auto` case, where the
-        // previous config's copies are still running under the names this pool would mint.
         for (base, seeded) in pools_of(new, &live_by_base(new, running)) {
             pools.entry(base).or_insert(seeded);
         }
     }
 
-    /// The dashboard order this daemon's cards belong in: `config` order with every live
-    /// ephemeral spliced in after its base. Read by the reload broadcast.
+    /// This daemon's dashboard order, every live ephemeral after its base.
     pub(crate) fn live_order(&self, config: &Config) -> Vec<String> {
         pool_order(config, &self.live_indices())
     }
 
-    /// [`Self::live_order`] with `base`'s copy `index` counted as live — the order a
-    /// **mint** ships, since the minted member does not join the table until it arms and
-    /// an order that omitted it would rank the brand-new card last, which is the very
-    /// sweep the splice exists to prevent.
+    /// [`Self::live_order`] counting `base`'s copy `index` as live: a mint's order, since the
+    /// member joins the table only when it arms.
     fn minting_order(&self, config: &Config, base: &str, index: usize) -> Vec<String> {
         let mut live = self.live_indices();
         live.entry(base.to_string()).or_default().insert(index);
         pool_order(config, &live)
     }
 
-    /// The live ephemeral **indices** by base, ascending. Indices rather than names so a
-    /// caller can add one (the mint's own) without spelling a name a second time.
+    /// The live ephemeral indices by base, ascending.
     fn live_indices(&self) -> BTreeMap<String, BTreeSet<usize>> {
         self.pools()
             .values()
@@ -794,8 +589,7 @@ impl Autoscale {
             .collect()
     }
 
-    /// The pool table, with a poisoned lock recovered rather than propagated (a fold must
-    /// never panic on the engine's hot path).
+    /// The pool table, a poisoned lock recovered: a fold must never panic on the hot path.
     fn pools(&self) -> MutexGuard<'_, BTreeMap<String, Pool>> {
         lock(&self.pools)
     }
@@ -812,8 +606,8 @@ impl Autoscale {
             .find_map(|pool| instance_index(&pool.base, service).map(|k| (pool.base.clone(), k)))
     }
 
-    /// Fold a member's new state in, clearing a matching in-flight mint. Returns nothing:
-    /// every side effect a fold triggers happens in the caller, outside the lock.
+    /// Fold a member's new state in, clearing a matching in-flight mint; side effects happen
+    /// in the caller, outside the lock.
     fn set_member(&self, service: &str, state: Member) {
         let Some((base, index)) = self.locate(service) else {
             return;
@@ -822,19 +616,17 @@ impl Autoscale {
         let Some(pool) = pools.get_mut(&base) else {
             return;
         };
-        // A poll must not restart an idle spell's clock, or a spare poller would never
-        // cool down: an already-idle member keeps the instant it has.
+        // An already-idle member keeps its instant, or a spare poller would never cool down.
         if let (Member::Idle { .. }, Some(Member::Idle { .. })) = (state, pool.members.get(&index))
         {
             return;
         }
         pool.members.insert(index, state);
-        // `taken` is a superset of the member indices by contract: a member that arrived
-        // without a mint of ours behind it — an `instances N → auto` copy the reload
-        // adopted, or a copy an operator restarted — must still be off the spawn search.
+        // A member that arrived without our mint (adopted, or operator-restarted) must still
+        // be off the spawn search.
         pool.taken.insert(index);
         if matches!(state, Member::Idle { .. }) && pool.minting == Some(index) {
-            // The mint arrived: the pool is free to mint again, and the crash run is over.
+            // The mint arrived.
             pool.minting = None;
             pool.mint_crashes = 0;
         }
@@ -848,20 +640,15 @@ impl Autoscale {
     }
 }
 
-/// Spend one of a pool's mint attempts, answering whether that was the last: at
-/// [`MINT_CRASH_LIMIT`] the pool stops minting until a reload or a manual start clears it.
-/// A free function so it can run under the pool lock while the narration it earns happens
-/// outside ([`Autoscale::narrate_give_up`]).
+/// Spend one of a pool's mint attempts, answering whether it was the last. Free, so it runs
+/// under the pool lock while its narration happens outside.
 fn count_mint_crash(pool: &mut Pool) -> bool {
     pool.mint_crashes += 1;
     pool.mint_crashes == MINT_CRASH_LIMIT
 }
 
-/// Release a retire slot held past [`RETIRE_SETTLE_LIMIT`], answering the index released.
-/// The boundary is inclusive, like rule 6's cool-down. A free function so it runs under the
-/// pool lock while the narration it earns happens outside ([`Autoscale::expire_retire`]) —
-/// and because the slot is cleared in the same critical section that answers the index, no
-/// later tick can narrate the same release a second time.
+/// Release a retire slot held past [`RETIRE_SETTLE_LIMIT`], answering its index. Cleared in
+/// the same critical section, so no later tick narrates it twice.
 fn take_expired_retire(pool: &mut Pool, now: Instant) -> Option<usize> {
     let (index, since) = pool.retiring?;
     if now.duration_since(since) < RETIRE_SETTLE_LIMIT {
@@ -871,8 +658,8 @@ fn take_expired_retire(pool: &mut Pool, now: Instant) -> Option<usize> {
     Some(index)
 }
 
-/// Seed a pool per `instances auto` service in `config`, pre-loading each pool's `taken`
-/// with the indices `live` already spells for that base.
+/// Seed a pool per `instances auto` service, `taken` pre-loaded with the indices `live`
+/// already spells.
 fn pools_of(config: &Config, live: &BTreeMap<String, Vec<usize>>) -> BTreeMap<String, Pool> {
     config
         .services
@@ -888,9 +675,8 @@ fn pools_of(config: &Config, live: &BTreeMap<String, Vec<usize>>) -> BTreeMap<St
         .collect()
 }
 
-/// Which copy indices of each `instances auto` base are already spoken for by a **live or
-/// configured** service of that name — the `instances N → auto` case, where the previous
-/// config's copies are still running under the names the new pool would mint.
+/// The copy indices of each `auto` base already spoken for by a live or configured service:
+/// the `instances N → auto` case.
 fn live_by_base(config: &Config, running: &HashSet<String>) -> BTreeMap<String, Vec<usize>> {
     config
         .services
@@ -909,9 +695,8 @@ fn live_by_base(config: &Config, running: &HashSet<String>) -> BTreeMap<String, 
         .collect()
 }
 
-/// The copy of `source` (the pool's copy 0) a mint arms: renamed through [`sibling`], its
-/// `AFKD_INSTANCE` rewritten to its own index, and its `pool` cleared — a copy is not a
-/// base, and must never be pooled itself.
+/// The copy of `source` a mint arms: renamed, its `AFKD_INSTANCE` rewritten, and its `pool`
+/// cleared, since a copy is never pooled itself.
 fn instance_copy(source: &Service, index: usize) -> Service {
     let mut copy = source.clone();
     copy.name = sibling(&source.name, index);
@@ -924,15 +709,9 @@ fn instance_copy(source: &Service, index: usize) -> Service {
     copy
 }
 
-/// The config a mint builds against: the config of record with this copy in it, so every
-/// config-wide fact the build reads — the service roster a claim-bearing trigger's
-/// park-owner gate tests a marker against, the `[name]` console column — still sees the whole daemon. Only the
-/// copy is built out of it ([`crate::build_selected`]), so no other service's trigger
-/// factory re-runs.
-///
-/// A service already carrying the copy's name is **replaced** in place rather than
-/// duplicated — an `instances N → auto` expansion can have authored the `.N` name the
-/// pool is minting, and a roster (or a build) must not see it twice.
+/// The config a mint builds against: the config of record with this copy in it, replacing a
+/// service already carrying its name, since an `instances N → auto` expansion may have
+/// authored it.
 fn mint_config(config: &Config, copy: &Service) -> Config {
     let mut cfg = config.clone();
     match cfg.services.iter_mut().find(|s| s.name == copy.name) {
@@ -942,10 +721,8 @@ fn mint_config(config: &Config, copy: &Service) -> Config {
     cfg
 }
 
-/// Every method forwards to `inner` **first and untouched** — the decorator is
-/// transparent to the dashboard, the status file and the daemon log — and only then folds
-/// what the pool cares about. Forwarding first also keeps the fold off the host's registry
-/// lock while the broadcast holds it.
+/// Every method forwards to `inner` first and untouched, then folds; forwarding first also
+/// keeps the fold off the host's registry lock.
 impl Reporter for Autoscale {
     fn service_armed(&self, service: &str) {
         self.inner.service_armed(service);
@@ -958,19 +735,16 @@ impl Reporter for Autoscale {
             self.set_member(service, self.idle_now());
             return;
         }
-        // The terminal stop edge — a retire's second half, and the same edge an operator's
-        // own stop of an ephemeral produces, which is why an operator stop drops the copy
-        // too. Suppressed while draining: a shutdown parks every service in turn, and
-        // dropping the pool's cards there would erase them from a dashboard watching the
-        // daemon wind down.
+        // The terminal stop edge: a retire's second half, and an operator's stop of an
+        // ephemeral, which drops it too. Not while draining, so a winding-down dashboard
+        // keeps its cards.
         if self.draining.load(Ordering::SeqCst) {
             return;
         }
         let Some((base, index)) = self.locate(service) else {
             return;
         };
-        // The base parks the pool rather than leaving it: no new mints (rule 3), and the
-        // ephemerals retire on their own clocks. It is never removed or un-carded.
+        // The base parks the pool; it is never removed.
         if index == 0 {
             let mut pools = self.pools();
             if let Some(pool) = pools.get_mut(&base) {
@@ -994,13 +768,9 @@ impl Reporter for Autoscale {
 
     fn service_stopping(&self, service: &str) {
         self.inner.service_stopping(service);
-        // Every drain lands here, including the one an operator `r` on a pool copy now
-        // announces (ADR-0026's 2026-09-06 amendment) — the same shape an operator `x` on
-        // one has always had. Transient by construction on that path: `pool.retiring` is
-        // untouched (only `commit_retire` sets it, so the one-retire-at-a-time gate does not
-        // engage), and the re-arm's `service_paused(false)` puts the member straight back to
-        // idle. What it buys for the window is what it buys for a stop: a draining copy is
-        // not counted as capacity.
+        // Every drain lands here, an operator's `r` on a copy included; transient there,
+        // since the re-arm puts the member back to idle. Meanwhile a draining copy is not
+        // capacity.
         self.set_member(service, Member::Retiring);
     }
 
@@ -1042,16 +812,9 @@ impl Reporter for Autoscale {
         let Some((base, index)) = self.locate(service) else {
             return;
         };
-        // A crashed copy is never capacity, and it is dropped exactly like a retired one
-        // — but **not on the first announcement**. An init fault is announced twice: once
-        // by the crashing thread itself, while the supervisor entry is still `Running`
-        // and its `cleanup` has not run, and again at the settle, once `finish_stop` has
-        // parked the entry `Stopped`. Only the second edge may drop: `Remove` acts from
-        // `Stopped` alone, so dropping on the first would no-op the removal and leave the
-        // entry behind forever (and pull the card mid-`cleanup`).
-        //
-        // The two are told apart by the member's own state, a compare-and-set on
-        // "already crashed" — the same shape every doubled edge in this fold takes.
+        // Dropped like a retired copy, but not on the first announcement: an init fault is
+        // announced while the entry is still `Running`, and again once it is `Stopped`, and
+        // `Remove` acts from `Stopped` alone. Told apart by the member's own state.
         let mut gave_up = false;
         let settled = {
             let mut pools = self.pools();
@@ -1063,9 +826,8 @@ impl Reporter for Autoscale {
                 pool.members.remove(&index);
                 pool.taken.remove(&index);
             } else {
-                // The crash edge: a mint that never armed is not in the table at all, so
-                // this inserts as well as sets. The pool is released and its patience
-                // spent — a mint that keeps crashing must stop the pool, not spin it.
+                // A never-armed mint is not in the table, so this inserts; its patience is
+                // spent, so a crashing mint stops the pool rather than spinning it.
                 pool.members.insert(index, Member::Crashed);
                 pool.taken.insert(index);
                 if pool.minting == Some(index) {
@@ -1076,9 +838,7 @@ impl Reporter for Autoscale {
             settled
         };
         self.narrate_give_up(&base, gave_up);
-        // The base is left alone on both edges — the operator's `s` recovers it, and the
-        // pool is parked until then: no mint (rule 3), and its ephemerals retire on their
-        // own clocks (rule 6). Draining likewise: a shutdown's cards stay.
+        // The base is left alone on both edges; the operator's `s` recovers it.
         if settled && index > 0 && !self.draining.load(Ordering::SeqCst) {
             self.drop_member(service, "pool copy crashed");
         }
@@ -1092,11 +852,8 @@ impl Reporter for Autoscale {
         if index == 0 {
             return;
         }
-        // The thread is leaked but alive, so this copy is neither capacity nor removable:
-        // forget the member (it will never report again) but **keep its index taken**, or
-        // the next mint would `Insert` onto a name the supervisor still holds — a
-        // documented no-op that would silently wedge the pool. The index comes back only
-        // if the leaked thread's late `service_paused(true)` reclaim ever arrives.
+        // Leaked but alive: forget the member but keep its index taken, or the next mint
+        // would `Insert` onto a name the supervisor still holds.
         let mut pools = self.pools();
         if let Some(pool) = pools.get_mut(&base) {
             pool.members.remove(&index);
@@ -1130,23 +887,14 @@ impl Reporter for Autoscale {
 
     fn queue_waiting(&self, service: &str, queue: &str) {
         self.inner.queue_waiting(service, queue);
-        // **A wait at a door is not work.** Folding this `Busy` would make the pool grow
-        // against a lane that admits nothing: each held run takes the last idle copy, the
-        // tick mints another, and its first beat parks at the same door. Both closes
-        // already exist and stay as written — `run_started` when the lane admits the run
-        // (`QueuedRunner` sits outside `ReportingRunner`, so the order is strictly
-        // `Idle → Queued → Busy`), and `check_started` when a claim-bearing beat wins the
-        // lane. A wait a stop cuts short is closed by neither, by contract; the drain's own
-        // `service_stopping` folds `Retiring` microseconds later.
+        // A wait at a door is not work: folding it `Busy` would grow the pool against a lane
+        // that admits nothing. `run_started` or `check_started` closes it.
         self.set_member(service, Member::Queued);
     }
 
     fn check_started(&self, service: &str) {
         self.inner.check_started(service);
-        // **A poll is not occupation.** A claim-bearing poller oscillates
-        // idle → checking → idle on every beat, so reading a check as busy would mint a
-        // copy on every beat of a pool with nothing to do. It also closes a
-        // `queue_waiting`: the lane is won, and the beat has claimed nothing yet.
+        // A poll is not occupation. It also closes a `queue_waiting`.
         self.set_member(service, self.idle_now());
     }
 

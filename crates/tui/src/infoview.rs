@@ -1,11 +1,5 @@
-//! **Pure** info/detail-view layout (ADR-0030): a [`DashboardModel`] in the info view
-//! → a neutral [`InfoView`] the shell turns into `ratatui` widgets.
-//!
-//! No TTY, no clock, and **no `ratatui` types**: the detail rows are plain
-//! `(label, value)` pairs the shell owns all alignment/styling for (the ADR-0024
-//! boundary), so the whole thing is unit-tested without a terminal (mirroring
-//! [`crate::logview`] for the log view). The info view is a **static** detail page —
-//! no scrollback, no scrollbar — so it is simpler than the log view.
+//! The pure info-view layout: a [`DashboardModel`] in the info view to a neutral
+//! [`InfoView`] of labelled sections, a static detail page with no scrollback.
 
 use std::time::{Duration, Instant};
 
@@ -14,51 +8,38 @@ use crate::layout::{format_elapsed, format_tokens};
 use crate::legend::Hint;
 use crate::model::{Badge, CardModel, DashboardModel, POISON_RECOVERY};
 
-/// Seconds in a day — the modulus the wall-clock projection wraps on (ADR-0034).
+/// Seconds in a day, the modulus the wall-clock projection wraps on.
 const SECS_PER_DAY: u32 = 86_400;
 
-/// The header on the full-width `About` band (ADR-0030 amendment, 2026-09-01). Hoisted so
-/// the shell that draws it and the Title-case drift guard read one source, the way every
-/// other info-view header does.
+/// The header on the full-width `About` band, shared with the Title-case drift guard.
 pub(crate) const ABOUT_HEADER: &str = "About";
 
-/// How many rows the `About` band wraps to before it elides. Two: the band is one
-/// sentence, and the info page's height budget is already tight (a one-line band costs 3
-/// body rows, a two-line one 4).
+/// How many rows the `About` band wraps to before it elides: it is one sentence, and the
+/// info page's height budget is tight.
 pub(crate) const ABOUT_MAX_ROWS: usize = 2;
 
-/// One labelled group of detail rows in the info view (ADR-0030): a Title-case section
-/// `header` followed by its laid-out [`Row`]s. The shell draws each section as a bordered
-/// panel with the header riding its top border (the k9s/lazygit look), pads each `Field`
-/// label to **this panel's own** widest label so its values line up independently, and lays a
-/// `Pair`'s two short scalars two-up on one line. Purely `String` — no `ratatui` type leaks
-/// into the pure core (the ADR-0024 boundary), so it is unit-tested without a terminal.
+/// One labelled group of detail rows, drawn as a bordered panel whose `Field` labels pad to
+/// this panel's own widest label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
-    /// The section header, one of `Overview` / `Trigger` / `Activity` / `Usage` / `Health`.
+    /// The section header: `Overview`, `Trigger`, `Activity`, `Usage` or `Health`.
     pub header: String,
     /// The section's laid-out detail rows.
     pub rows: Vec<Row>,
 }
 
-/// One laid-out row in an info-view [`Section`]: either a single labelled field on its own
-/// line, or two short scalar fields paired two-up on one line (the Usage counters), so the
-/// page reads as a laid-out detail card rather than one field per line. Purely `String` — no
-/// `ratatui` type — so the pure core stays terminal-free (the ADR-0024 boundary).
+/// One row in a [`Section`]: a field on its own line, or two short scalars paired two-up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
-    /// A single `(label, value)` field on its own line — the value aligned to its panel's own
-    /// label column.
+    /// A single `(label, value)` field on its own line.
     Field((String, String)),
-    /// Two `(label, value)` cells paired two-up on one line (short scalars, e.g. the Usage
-    /// `Runs`/`Tokens` counters), so the page stays compact.
+    /// Two `(label, value)` cells on one line, such as `Runs`/`Tokens`.
     Pair([(String, String); 2]),
 }
 
 impl Row {
-    /// This row's 1–2 `(label, value)` cells, in display order — the flat cell stream both
-    /// the value-lookup surface ([`InfoView::rows`]) and the render walk, so a `Pair`'s two
-    /// scalars are found by label exactly like a `Field`.
+    /// This row's one or two cells, in display order, so a `Pair`'s scalars are found by
+    /// label exactly like a `Field`.
     pub fn cells(&self) -> &[(String, String)] {
         match self {
             Row::Field(cell) => std::slice::from_ref(cell),
@@ -67,34 +48,25 @@ impl Row {
     }
 }
 
-/// The neutral info/detail view (ADR-0030): a title bar, the grouped detail
-/// [`Section`]s, and a footer of info-view keys. The shell pins the title/footer, draws
-/// each section header, and renders the rows (aligned `label  value`) between them. The
-/// `State` row's value carries a badge-consistent accent (`state_badge`) — the one
-/// colored accent on the page; every other row is neutral.
+/// The neutral info view: a title, the grouped [`Section`]s and a footer. The `State` row's
+/// badge accent is the one coloured cell on the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InfoView {
     /// The title-bar text: `afkd › <name> · <state>`.
     pub title: String,
-    /// The service's own sentence (its `description` key) for the full-width `About` band
-    /// above the panel grid, or `None` when the service names none — then no band is drawn
-    /// and no row is spent on it. Deliberately **not** a [`Section`]: the band is not a
-    /// row, so ADR-0034 §C's locked row set is untouched. Raw and unwrapped — the shell
-    /// hands the width to [`wrap_about`], which keeps this side terminal-free.
+    /// The service's own sentence for the full-width `About` band, or `None` for no band.
+    /// Unwrapped: the shell hands the width to [`wrap_about`].
     pub about: Option<String>,
-    /// The grouped detail sections, in display order (Overview → Health).
+    /// The detail sections, in display order.
     pub sections: Vec<Section>,
-    /// The detailed service's badge — the accent the shell layers on the `State` row value
-    /// (via `badge_style`), so no `ratatui`/`Color` type leaks into the pure core.
+    /// The service's badge, the accent the shell layers on the `State` row.
     pub state_badge: Badge,
     /// The footer of info-view keybindings.
     pub footer: Vec<Hint>,
 }
 
 impl InfoView {
-    /// Flatten every section's rows into one label→value stream — the section-aware value
-    /// lookup the pure tests and the [`crate::layout`] poisoned-recovery parity test use, so a
-    /// `(label, value)` can be found regardless of which section owns it.
+    /// Every section's rows as one label→value stream, for lookup regardless of section.
     pub fn rows(&self) -> impl Iterator<Item = &(String, String)> {
         self.sections
             .iter()
@@ -102,52 +74,35 @@ impl InfoView {
     }
 }
 
-/// Lay the info view out into a neutral [`InfoView`] (ADR-0030). `now` is the shell's
-/// tick clock (mirroring [`log_view`](crate::logview::log_view)'s hand-off): the total
-/// run time is the cumulative **completed**-run `busy_total` *plus* the live remainder
-/// of any still-in-flight run, so a long-running service mid-run reads an honest
-/// running total rather than `0s`. Returns `None` when the model is not in the info view
-/// or the detailed service is unknown. `keys` is the effective keymap the footer sources
-/// its glyphs from (keybindings slice 3), handed in as data like `now`.
+/// Lay the info view out at `now`; `None` when the model is not in the info view or the
+/// service is unknown.
 pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> Option<InfoView> {
     let card = model.info_card()?;
 
     let title = format!("afkd › {} · {}", card.name, card.badge.label());
 
-    // Total run time = completed-run wall time + the live tail of an in-flight run, so
-    // a busy service is not summarized as `0s` (impl-feedback #3). `saturating_*` keeps a
-    // backwards clock from underflowing.
+    // The live tail of an in-flight run counts, so a busy service is not summarized as
+    // `0s`.
     let total_run_time = match card.in_flight_since {
         Some(since) => card.busy_total + now.saturating_duration_since(since),
         None => card.busy_total,
     };
 
-    // **Overview** — who the service is and when it runs, at a glance: the accented state
-    // phrase, its dashboard group, its `queue` exclusion lane when it joined one, and the live
-    // next-run countdown (`Next run`, the same datum the list `Next` cell shows, routed through
-    // the one `format_elapsed` formatter). The `Icon` row is intentionally gone — the diamond
-    // already rides the list row and is not detail worth a line. The trigger block is its own
-    // **Trigger** section now (below), so these at-a-glance scalars no longer sit level with
-    // loose config keys.
+    // Overview: who the service is and when it runs, at a glance.
     let overview = Section {
         header: "Overview".to_string(),
         rows: overview_rows(card, model, now),
     };
 
-    // **Trigger** — the trigger kind + its structured config, pulled out of Overview into a
-    // block of its own so the config keys read as one trigger group, not loose Overview fields.
+    // Trigger: the kind and its structured config, one key per row; with no structured
+    // fields it degrades to the flat line.
     let trigger = Section {
         header: "Trigger".to_string(),
         rows: trigger_rows(card),
     };
 
-    // **Activity** — the timing rows (`Started`/`Last run`, ADR-0034) projected from the
-    // wall-clock anchor, plus the two run-time totals: the typical run (`Avg run time`) and the
-    // running total that folds the live in-flight tail. The average sits *with* the timings it
-    // belongs to rather than compressed into the Usage box's `Stats` cell, and both route
-    // through the one `format_elapsed`, so the two durations are spelled identically at every
-    // tier. Both read the daemon's whole run history (seeded on attach), so the page cannot
-    // show a lifetime average above a session `Total run time` of `0s`.
+    // Activity: the timings and both run-time totals, read from the daemon's whole run
+    // history, so a lifetime average never sits above a `0s` session total.
     let activity = Section {
         header: "Activity".to_string(),
         rows: vec![
@@ -161,12 +116,7 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
         ],
     };
 
-    // **Usage** — the counters (runs, tokens, cost) plus one derived `Stats` row the flat view
-    // lacked: the ok/fail success rate, a cheap fold of the existing counters. The average run
-    // time it used to share this cell with has its own Activity row above, where the timings
-    // live. The four short scalars pair two-up (`Runs`/`Tokens`, then `Cost`/`Stats`) so the
-    // section reads as a laid-out card and reclaims two body rows. A never-run (or non-agent)
-    // service reads a calm `0` / `$0.00` / `n/a`.
+    // Usage: the counters and the success rate, paired two-up.
     let usage = Section {
         header: "Usage".to_string(),
         rows: vec![
@@ -181,11 +131,8 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
         ],
     };
 
-    // **Health** — the fault signals. `Failures` is the per-run fault count; this detail
-    // page is the lone place afkd's swallowed-trigger `Diagnostics` count is surfaced, on its
-    // own explicitly-labelled row, so the two signals stay distinct without making a healthy
-    // service read as broken in the list (ADR-0030 §B). The conditional `Config` (orphan) and
-    // `Recovery` (poisoned) rows append here when present.
+    // Health: the fault signals. This page is the one place the swallowed-trigger
+    // `Diagnostics` count shows, so a healthy service never reads broken in the list.
     let mut health = Section {
         header: "Health".to_string(),
         rows: vec![
@@ -201,9 +148,7 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
         ],
     };
 
-    // The ADR-0028 reconcile state, only when the service was orphaned (removed but still
-    // running). A healthy service has no `Config` row, so the fixed-label contract sees it
-    // only when present; the value sentence is actionable and lowercase.
+    // Only an orphaned service has a `Config` row.
     if card.orphan {
         health.rows.push(field(
             "Config",
@@ -211,22 +156,16 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
         ));
     }
 
-    // A force-abandoned (poisoned) `Crashed` service is the lone unstartable crash: while its
-    // leaked thread runs it can't be re-armed, so `[s]` and `[r]` are both gated off
-    // (Decision 2). This row states why the missing keys are correct and what lifts the gate
-    // — that thread finishing, which reclaims the service with no daemon restart — in the
-    // same wording as the force-abandon modal (`shell.rs`) so the surfaces agree. Independent of
-    // the orphan branch (the two facts are orthogonal). `poisoned ⟹ Crashed`, so no badge
-    // guard is needed; a plain init-fault crash stays re-armable and has no Recovery row.
+    // A poisoned crash is the one unstartable one: while its leaked thread runs it cannot
+    // re-arm. The row says why `s` and `r` are missing and what lifts the gate, in the
+    // force-abandon modal's words.
     if card.poisoned {
         health.rows.push(field("Recovery", POISON_RECOVERY));
     }
 
     Some(InfoView {
         title,
-        // The card's own sentence, when it has one. Empty ⇒ `None` ⇒ no band: the same
-        // "empty means absent" key the conditional `Queue` row folds on, so a husk card
-        // (which carries no config metadata) draws nothing rather than an empty box.
+        // Empty means absent, so a husk card draws no empty box.
         about: (!card.description.is_empty()).then(|| card.description.clone()),
         sections: vec![overview, trigger, activity, usage, health],
         state_badge: card.badge,
@@ -234,25 +173,13 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
     })
 }
 
-/// Wrap the `About` band's sentence to at most [`ABOUT_MAX_ROWS`] rows of `width` display
-/// cells, greedy word wrap; when text is left over, the leftover words are re-joined onto
-/// the last row and that row is ellipsized through [`treeview::truncate_width`], so the `…`
-/// appears exactly when something was lost. Every emitted row goes through the same
-/// truncation (identity when it fits), so a single word wider than the band elides rather
-/// than overflowing its panel.
-///
-/// Width is **display** width, not `chars`, so a CJK or emoji sentence breaks where it
-/// paints. A zero `width` or a whitespace-only text yields no rows at all and the shell
-/// then draws no band. **Pure** — the width is data, exactly as
-/// [`legend::wrap_hints`](crate::legend) takes it for the footer, so this is unit-tested
-/// without a terminal.
-///
-/// [`treeview::truncate_width`]: crate::treeview
+/// Wrap the `About` sentence to at most [`ABOUT_MAX_ROWS`] rows of `width` display cells,
+/// ellipsizing the last row exactly when something was lost; a single over-wide word elides
+/// rather than overflowing. Zero width or blank text yields no rows, and no band.
 pub(crate) fn wrap_about(text: &str, width: usize) -> Vec<String> {
     use unicode_width::UnicodeWidthStr;
 
-    // Validation forbids control characters, so `split_whitespace` loses nothing but runs
-    // of spaces — there are no newlines or tabs to preserve.
+    // Validation forbids control characters, so only runs of spaces are lost here.
     let words: Vec<&str> = text.split_whitespace().collect();
     if width == 0 || words.is_empty() {
         return Vec::new();
@@ -262,8 +189,6 @@ pub(crate) fn wrap_about(text: &str, width: usize) -> Vec<String> {
     let mut current = String::new();
     let mut leftover: Vec<&str> = Vec::new();
     for (i, word) in words.iter().enumerate() {
-        // The cost of appending: the word, plus the separating space when the row is
-        // already non-empty.
         let addition = UnicodeWidthStr::width(*word)
             + usize::from(!current.is_empty())
             + UnicodeWidthStr::width(current.as_str());
@@ -274,8 +199,8 @@ pub(crate) fn wrap_about(text: &str, width: usize) -> Vec<String> {
             current.push_str(word);
             continue;
         }
-        // The word does not fit: close the row. If that was the last row we may draw,
-        // everything from here on rides it and gets elided away.
+        // The word does not fit. On the last row allowed, everything left rides it and is
+        // elided.
         if rows.len() + 1 == ABOUT_MAX_ROWS {
             leftover = words[i..].to_vec();
             break;
@@ -298,9 +223,7 @@ fn field(label: &str, value: impl Into<String>) -> Row {
     Row::Field((label.to_string(), value.into()))
 }
 
-/// The `Group` row value (ADR-0066): the card's dashboard group, or `top-level` for an
-/// empty group (an un-namespaced service is a top-level row, not a bucket header — the same
-/// empty == top-level convention the tree view folds on).
+/// The `Group` row value: the card's group, or `top-level` for an empty one.
 fn group_label(card: &CardModel) -> String {
     if card.group.is_empty() {
         "top-level".to_string()
@@ -309,36 +232,17 @@ fn group_label(card: &CardModel) -> String {
     }
 }
 
-/// The Overview section's rows (ADR-0030): the `State`/`Group`/`Next run` at-a-glance
-/// scalars, plus the conditional `Queue` lane between the two bucket rows. The trigger block
-/// moved out to its own [`trigger_rows`] section, so Overview holds only these — no
-/// variable-length key list to shift them.
+/// The Overview rows: `State`, `Group`, the conditional `Queue` lane, and `Next run`.
 fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<Row> {
     let mut rows = vec![
         field("State", state_phrase(card, model, now)),
         field("Group", group_label(card)),
     ];
-    // The `queue NAME` lane, only when the service joined one — a lane-less service is the
-    // common case and a `none` row would be noise (the `Config`/`Recovery` shape below). The
-    // value is the daemon's **resolved** canonical name, rendered verbatim: two cards reading
-    // the same string are provably on the same lane. It sits under `Group` so the namespace
-    // bucket and the exclusion bucket read as a pair. The lane carries the **level** it
-    // waits at as a parenthetical (`ops.heavy (high)`, the shape `Next run`/`Last run`
-    // already use), because a place on a lane is the pair: the level is what decides when a
-    // waiting service actually gets its turn, so it is the fact that explains a long
-    // `Queued` dwell. Shown for `normal` too — a bare `queue NAME` *is* normal, and hiding
-    // it would leave the operator guessing whether the daemon knows the level. A card whose
-    // lane is known but whose level is not (wire skew, or a husk that learned its lane from
-    // a live `Queued` event) renders the bare lane, with no empty parenthetical.
-    //
-    // The lane's **capacity** — how many runs it admits at once — follows on a ` · `
-    // suffix, because it is the operator's aim before pressing `+`/`-`: the keys send an
-    // absolute target computed from this very number. It is the daemon's *live* capacity, not
-    // the declared one, so a lane widened at runtime reads what it currently is. A card whose
-    // daemon sent **none** (wire skew, or a lane with no live slot) renders the bare lane with
-    // no trailing separator, exactly as a missing level renders no parenthetical. A capacity of
-    // `0` is not that case — it is a capacity the lane holds, so it reads `· capacity 0`
-    // (ADR-0079 §2h).
+    // The lane, only when the service joined one, as the daemon's resolved name so two
+    // cards reading the same string are on the same lane. The level follows in parentheses,
+    // `normal` too, since it decides when a waiting service gets its turn. The live capacity
+    // follows on ` · `: it is the operator's aim before pressing `+`/`-`, whose target is
+    // computed from it. A missing level or capacity renders nothing, not an empty slot.
     if !card.queue.is_empty() {
         let mut lane = if card.queue_priority.is_empty() {
             card.queue.clone()
@@ -354,15 +258,11 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
     rows
 }
 
-/// The Trigger section's rows (ADR-0030): the trigger **kind** on a `Kind` row, then the
-/// **structured** config keys. The sub-field labels are **prettified** to sentence case
-/// ([`pretty_key`]) so they read like every other Title-case field label (`docs/tui-style.md`),
-/// not raw `snake_case`; a URL-shaped value (a board link) is trimmed to its meaningful tail
-/// ([`trim_url_tail`]) so a long link does not dominate the panel — the render layer
-/// width-ellipsizes whatever is still too wide.
+/// The Trigger rows: a `Kind` row, then one row per structured config key, labels in
+/// sentence case and URLs trimmed to their tail; with no structured fields, a lone `Kind`
+/// row with the flat line.
 fn trigger_rows(card: &CardModel) -> Vec<Row> {
     if card.trigger_fields.is_empty() {
-        // Fallback: no structured fields (older daemon or a bare-kind trigger) → the flat line.
         return vec![field("Kind", card.trigger_detail.clone())];
     }
     let mut rows = vec![field("Kind", trigger_kind(card))];
@@ -372,11 +272,7 @@ fn trigger_rows(card: &CardModel) -> Vec<Row> {
     rows
 }
 
-/// Prettify a raw config key to a sentence-case field label: `_`→space and the first char
-/// upper-cased (`pick_from`→`Pick from`, `require_member`→`Require member`, `board`→`Board`),
-/// so a trigger sub-label reads like every other Title-case label instead of raw `snake_case`.
-/// Only the first character is touched — an already-lowercase remainder is a word, not an
-/// acronym, so `poll_interval`→`Poll interval` (not `Poll Interval`).
+/// A raw config key as a sentence-case label: `pick_from` → `Pick from`.
 fn pretty_key(key: &str) -> String {
     let spaced = key.replace('_', " ");
     let mut chars = spaced.chars();
@@ -386,10 +282,7 @@ fn pretty_key(key: &str) -> String {
     }
 }
 
-/// Returns the value unchanged when it carries no `://` scheme, or when the URL has no path
-/// after the host (nothing to trim). Lossy on purpose, like the other pure info formatters
-/// (`format_elapsed`/`format_tokens`); the render layer then width-ellipsizes whatever remains
-/// over-long inside its panel.
+/// Unchanged without a scheme or a path.
 fn trim_url_tail(value: &str) -> String {
     if let Some(scheme) = value.find("://") {
         let host_start = scheme + 3;
@@ -400,10 +293,8 @@ fn trim_url_tail(value: &str) -> String {
     value.to_string()
 }
 
-/// The bare trigger **kind** for the structured `Trigger` row — the leading segment of the
-/// flat `trigger_detail` (`"kanban · board …"` → `"kanban"`), which the app always builds as
-/// `<kind>` + ` · <key> <value>` pairs, so the two projections name the same kind by
-/// construction. Falls back to the whole string when it carries no ` · ` separator.
+/// The bare trigger kind: the leading segment of the flat `trigger_detail`, which the app
+/// builds as `<kind>` then ` · <key> <value>` pairs.
 fn trigger_kind(card: &CardModel) -> String {
     card.trigger_detail
         .split(" · ")
@@ -412,12 +303,8 @@ fn trigger_kind(card: &CardModel) -> String {
         .to_string()
 }
 
-/// The `Next run` row value (ADR-0070): the parked service's next-run moment as
-/// `HH:MM (in <countdown>)` — the wall-clock time projected from the launch anchor plus the
-/// two-unit countdown [`format_elapsed`] renders, so the info countdown and the list
-/// `Next` cell are one formatter by construction (no divergent variant). Shown **only**
-/// for an `Idle` card carrying a live `next_run_at` (mirroring the list `next_cell` gate);
-/// every other case — running, stopped, crashed, or a no-schedule idle — reads `none`.
+/// The `Next run` row value, `HH:MM (in <countdown>)` through the list `Next` cell's own
+/// formatter. Only an `Idle` card with a live `next_run_at` has one; the rest read `none`.
 fn next_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
     match card.next_run_at {
         Some(deadline) if card.badge == Badge::Idle => {
@@ -429,13 +316,8 @@ fn next_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> St
     }
 }
 
-/// The derived `Stats` row value: the ok/fail **success rate** over the daemon's whole run
-/// history as `"<pct>% ok"` (e.g. `"75% ok"`). A service with no run on record reads a calm
-/// `"n/a"` — no runs to derive from. The rate is `(runs - failures) * 100 / runs`, both sides
-/// seeded off the wire; `saturating_sub` because a peer's counters are not an invariant this
-/// client can enforce, so an impossible `failures > runs` reads `0% ok` rather than panicking.
-/// The average run time this cell used to carry lives on its own Activity row
-/// ([`avg_run_phrase`]), beside the timings it belongs with.
+/// The `Stats` row value: the success rate over the whole run history (`75% ok`), or `n/a`
+/// with no runs. The counters come off the wire, so `failures > runs` reads `0% ok`.
 fn stats_phrase(runs: u64, fail: u64) -> String {
     if runs == 0 {
         return "n/a".to_string();
@@ -444,29 +326,19 @@ fn stats_phrase(runs: u64, fail: u64) -> String {
     format!("{pct}% ok")
 }
 
-/// The `Avg run time` row value: the **mean wall time of a successful run** over the daemon's
-/// whole run history — `ok_busy_total / (runs - fail)` — formatted through the same
-/// [`format_elapsed`] as `Total run time`, so the two durations are spelled identically at
-/// every tier.
-///
-/// So a service whose every recorded run failed reads `"n/a"`, never a misleading `0s` — as
-/// does one with no runs at all. `saturating_sub` for the same reason [`stats_phrase`] uses it:
-/// both sides arrive off the wire, and an impossible `fail > runs` must read `"n/a"`, not
-/// panic. Completed runs only — a still-in-flight run's live tail is not counted here (it lives
-/// on `Total run time`).
+/// The `Avg run time` row value: the mean wall time of a successful run over the whole
+/// history. Failed runs do not count toward how long a run usually takes, so a service whose
+/// every run failed reads `n/a`, never `0s`.
 fn avg_run_phrase(runs: u64, fail: u64, ok_busy_total: Duration) -> String {
     let ok = runs.saturating_sub(fail);
     if ok == 0 {
         return "n/a".to_string();
     }
-    // The divisor arrives off the wire, so clamp rather than `as u32`: a count past `u32::MAX`
-    // cannot happen on a real daemon, but a truncating cast could wrap one to a zero divisor.
+    // The divisor is off the wire: a truncating cast could wrap it to zero.
     format_elapsed(ok_busy_total / u32::try_from(ok).unwrap_or(u32::MAX))
 }
 
-/// The sandbox/scope label for the info view's `sandbox` row (bonus context): whether
-/// the service applies an `in_sandbox`/`in_worktree` scope (ADR-0024 §0.5), seeded from
-/// config and never probed.
+/// The `sandbox` row value: whether the service applies a sandbox or worktree scope.
 fn sandbox_label(confined: bool) -> &'static str {
     if confined {
         "scoped"
@@ -475,20 +347,10 @@ fn sandbox_label(confined: bool) -> &'static str {
     }
 }
 
-/// The `State` row phrase for `card`'s current badge (ADR-0034 §4), one of four
-/// families keyed off the badge:
-/// - **active/transitional** (`Starting`/`Idle`/`Stopping`) →
-///   `<Word> for <elapsed>`;
-/// - **in flight** (`Busy`) → `Busy <elapsed> (running)`;
-/// - **terminal** (`Stopped`/`Crashed`) → `<Word> since <HH:MM> (<elapsed> ago)`, the
-///   wall-clock moment the service settled, at minute precision.
-///
-/// `<elapsed>` is always the time in the current state (`now − state_entered_at`),
-/// falling back to the model launch instant if the anchor is somehow unset — the same
-/// anchor the list's `State` cell reads for this badge, so the two surfaces cannot drift.
-///
-/// A **multi-copy family**'s row describes the service once, so its `State` row is the
-/// family's breakdown instead — `3 copies: 2 busy, 1 idle` ([`crate::family::copies_breakdown`]).
+/// The `State` row phrase for `card`'s badge: `<Word> for <elapsed>` while active,
+/// `Busy <elapsed> (running)`, `Queued for <elapsed> (waiting on <lane>)`, or
+/// `<Word> since <HH:MM> (<elapsed> ago)` once terminal. The elapsed reads the same anchor
+/// as the list's `State` cell. A family's row reads its breakdown instead.
 fn state_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
     if let Some(count) = &card.family {
         return crate::family::copies_breakdown(count);
@@ -511,9 +373,7 @@ fn state_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> Strin
     }
 }
 
-/// The `Started` row value (ADR-0034): the service's last (re)start as
-/// `HH:MM:SS (<elapsed> ago)`, the wall-clock time projected from the launch anchor and
-/// the elapsed since. Falls back to the model launch instant when `started_at` is unset.
+/// The `Started` row value, `HH:MM:SS (<elapsed> ago)`.
 fn started_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
     let at = card.started_at.unwrap_or(model.started);
     let tod = format_hms(time_of_day_secs(model, at));
@@ -521,13 +381,8 @@ fn started_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> Str
     format!("{tod} ({ago} ago)")
 }
 
-/// The `Last run` row value (ADR-0034): the last **completed** run as
-/// `HH:MM:SS (<outcome>, <duration>)` — the lowercase `ok`/`failed` word (a compact
-/// value, not a status state). A completed run always wins; when there is none but a run
-/// is in flight, show the current run as `HH:MM:SS (running, <elapsed>)` — its start time
-/// plus the live tail `Total run time` folds from the same `in_flight_since` seam — so a
-/// service running its first run never reads `none`. Only a never-run idle service reads
-/// `none`.
+/// The `Last run` row value, `HH:MM:SS (<outcome>, <duration>)`. With no completed run, an
+/// in-flight one reads `(running, <elapsed>)`, so a first run never reads `none`.
 fn last_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> String {
     match card.last_run {
         Some(run) => {
@@ -549,17 +404,9 @@ fn last_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> St
     }
 }
 
-/// The time of day (seconds since local midnight) at instant `t`, projected **purely**
-/// from the launch anchor (`started_tod`) plus the monotonic delta since `started`
-/// (ADR-0034). No clock read — `t` is the shell's `now` (or a stored per-card instant),
-/// handed in as data; the result wraps at midnight.
-///
-/// The projection is signed: a stored anchor can sit *before* `model.started` (a card
-/// seeded from the snapshot back-dates its state/activity instants to the daemon's real
-/// transition, which predates the attach), so `t < started` projects *backwards* rather
-/// than clamping to the launch minute — otherwise a service stopped two hours ago would
-/// render the self-contradicting `Stopped since <attach HH:MM> (2h ago)`. Wraps at
-/// midnight in both directions.
+/// The time of day at `t`, projected from the launch anchor and the monotonic delta, with
+/// no clock read. Signed: a snapshot-seeded instant can predate the attach, and clamping it
+/// would render `Stopped since <attach HH:MM> (2h ago)`. Wraps at midnight both ways.
 fn time_of_day_secs(model: &DashboardModel, t: Instant) -> u32 {
     let day = u64::from(SECS_PER_DAY);
     let tod = u64::from(model.started_tod);
@@ -567,34 +414,26 @@ fn time_of_day_secs(model: &DashboardModel, t: Instant) -> u32 {
         let delta = t.duration_since(model.started).as_secs();
         ((tod + delta) % day) as u32
     } else {
-        // Subtract modulo a day: add a whole day before taking the remainder so a
-        // pre-midnight anchor wraps to the previous day's clock instead of underflowing.
+        // Add a whole day before the remainder, so a pre-midnight anchor wraps rather than
+        // underflowing.
         let delta = model.started.duration_since(t).as_secs() % day;
         ((tod + day - delta) % day) as u32
     }
 }
 
-/// Format a time of day (seconds since midnight) as `HH:MM:SS` (ADR-0034) — the second
-/// precision the `Started` / `Last run` rows show.
+/// A time of day as `HH:MM:SS`.
 fn format_hms(tod: u32) -> String {
     let tod = tod % SECS_PER_DAY;
     format!("{:02}:{:02}:{:02}", tod / 3600, (tod % 3600) / 60, tod % 60)
 }
 
-/// Format a time of day (seconds since midnight) as `HH:MM` (ADR-0034) — the minute
-/// precision the terminal `State`-row "since" anchor shows.
+/// A time of day as `HH:MM`.
 fn format_hm(tod: u32) -> String {
     let tod = tod % SECS_PER_DAY;
     format!("{:02}:{:02}", tod / 3600, (tod % 3600) / 60)
 }
 
-/// The info-view footer (ADR-0030): `i`/`Esc` back to the list, `?` help, `q` quits.
-/// Stateless — the info view is a detail page with no scroll/follow surface — but not
-/// static: each glyph comes from the effective keymap through [`Keys`], so a rebind shows
-/// here too (an unbound action drops its hint).
-///
-/// A live `flash` replaces the whole footer for its window, as on the list and the run view
-/// ([`crate::legend::flash_footer`], the one composer).
+/// The info-view footer; a live `flash` replaces it for its window.
 fn footer(keys: Keys<'_>, flash: Option<&str>) -> Vec<Hint> {
     if let Some(message) = flash {
         return crate::legend::flash_footer(message);

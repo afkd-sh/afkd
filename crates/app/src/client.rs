@@ -1,7 +1,5 @@
-//! The dial every one-shot CLI verb shares (`status`, `runs`, `doctor`, `validate`, `reload`,
-//! `queue` and the five control verbs): resolve the endpoint as `afkd top` does, attach with
-//! the single-prompt redial, and read the daemon's frames off a reader thread until an answer
-//! or a deadline.
+//! The dial every one-shot CLI verb shares: resolve the endpoint as `afkd top` does, attach
+//! with the single password prompt, and read frames until an answer or a deadline.
 
 use std::io::BufReader;
 use std::sync::mpsc;
@@ -15,11 +13,8 @@ use crate::top::{
     attach, prompt_password, read_loop, resolve_target, write_frame, Attached, Target,
 };
 
-/// The TCP endpoint `target` resolves to, or `None` when it resolves to the local daemon —
-/// each caller's own local arm.
-///
-/// afkd.conf is read best-effort for the client `top { }` defaults, exactly as `run_top`
-/// does: a load failure just means no configured endpoint/password, not a fatal.
+/// The TCP endpoint `target` resolves to, or `None` for the local daemon. The config is read
+/// best-effort for the `top { }` defaults.
 pub(crate) fn remote(target: Option<String>) -> Option<Target> {
     let config = default_config_path().ok().and_then(crate::load_quiet);
     let spec = resolve_target(target, config.as_ref());
@@ -29,14 +24,9 @@ pub(crate) fn remote(target: Option<String>) -> Option<Target> {
     })
 }
 
-/// Attach to `target`, or the sentence saying why not.
-///
-/// A gated endpoint dialled with no password (ADR-0060 §6 amendment) is prompted once and
-/// redialled, the two-step `run_top` takes. `prompt_password` is best-effort about the
-/// terminal, so a piped secret works — but an **empty** answer (an EOF on a scripted
-/// invocation, which reads back as `Ok("")`) must not be redialled with: that would send an
-/// empty password and report the daemon's generic reject instead of the missing-credential
-/// fault the operator actually has.
+/// Attach to `target`, or the sentence saying why not. A gated endpoint dialled with no
+/// password is prompted once and redialled, but not on an empty answer (a scripted EOF): that
+/// would report the daemon's generic reject instead of the missing credential.
 pub(crate) fn dial(target: &mut Target) -> Result<Attached, String> {
     match attach(target) {
         Ok(attached) => Ok(attached),
@@ -57,12 +47,8 @@ pub(crate) fn dial(target: &mut Target) -> Result<Attached, String> {
     }
 }
 
-/// The daemon's frames, read on a thread named `thread`.
-///
-/// A reader thread over the client's one line reader, rather than a read timeout on the
-/// socket: a timeout mid-line would leave `read_line`'s partial bytes in an unspecified state,
-/// while `read_loop` already caps every line and skips malformed ones. It is detached and dies
-/// with this one-shot process.
+/// The daemon's frames, read on a detached thread named `thread`, rather than a socket read
+/// timeout, which mid-line would leave `read_line`'s partial bytes unspecified.
 pub(crate) fn listen(reader: BufReader<ControlStream>, thread: &str) -> mpsc::Receiver<Frame> {
     let (frames_tx, frames_rx) = mpsc::channel::<Frame>();
     thread::Builder::new()
@@ -88,12 +74,9 @@ pub(crate) fn ask(
     Ok(listen(reader, thread))
 }
 
-/// The first frame `pick` answers for within `wait`, or `None` when none did.
-///
-/// **Everything `pick` passes on is ignored** — the attach snapshot, a TCP attach's served
-/// backfill burst, live events and log lines all flow on this same connection, and none of
-/// them is an answer. A silent daemon and one that closed the connection are the same verdict:
-/// no answer came.
+/// The first frame `pick` answers for within `wait`, or `None`. Everything else on the
+/// connection (the snapshot, backfill, live events) is ignored; a closed connection and a
+/// silent daemon are the same verdict.
 pub(crate) fn await_frame<T>(
     frames: &mpsc::Receiver<Frame>,
     wait: Duration,
@@ -108,8 +91,8 @@ pub(crate) fn await_frame<T>(
     }
 }
 
-/// The diagnostic for a daemon that took the query and said nothing — which is also what an
-/// **older** daemon produces, having decoded the query to `Command::Unknown` and ignored it.
+/// The diagnostic for a daemon that took the query and said nothing, as an older daemon
+/// that decoded it to `Command::Unknown` does.
 pub(crate) fn silent(endpoint: &str) -> String {
     format!("the daemon at {endpoint} did not answer")
 }

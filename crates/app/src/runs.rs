@@ -1,34 +1,12 @@
-//! The run-corpus listing (`afkd runs`): which runs are on a daemon's disk, and how each
-//! went.
-//!
-//! Every run persists a `trace.jsonl` and a `run.log` under `<state dir>/runs/<service>/<run>/`
-//! (ADR-0068) and the daemon keeps no ring, so that directory tree *is* the durable record of
-//! what a daemon has done. Until this command nothing named a run: `afkd trace` has to be told
-//! which one, and `afkd status` carries counters but no run identity — so the only way to learn
-//! a run id was to read the disk yourself, which works on the daemon's own host and nowhere
-//! else.
-//!
-//! Three things shape the module:
-//!
-//! - **The reader is the existing one.** [`collect`] composes
-//!   [`backfill::run_listing`](crate::backfill::run_listing), which is itself
-//!   `recent_run_dirs` + `records_a_run` + `run_verdict` — the same three primitives the tree
-//!   backfill, the boot activity seed and the info view's run counters run on. There is no
-//!   parallel walk, so `runs`, `trace` and the dashboard cannot disagree about what a run is.
-//! - **The `SERVICE` column is the on-disk segment**, the identity folded to lowercase, not
-//!   the spelling an operator authored. The fold is not reversible (case), so the table cannot
-//!   spell the authored name. It costs nothing: `name_segment` is idempotent, so the printed
-//!   `<service>/<run>` pair is an `afkd trace` argument as-is — and it is the only spelling that
-//!   can name an `instances auto` pool copy (`afkd.discuss.1`), which no config lists.
-//! - **Nothing to list is a reason, never an empty table.** Each of the five ways a corpus can
-//!   fail to produce rows is its own [`RunsError`] with its own sentence, printed to stderr at
-//!   exit 1 — so a script reads a diagnosis rather than a header with nothing under it.
-//!
-//! The wire half (ADR-0079 §2d) is `Command::Runs` → `Meta::Runs`: the daemon resolves the query
-//! against **its own** `runs_base` under the same [`RUNS_LIMIT`], serializes the rows through
-//! [`to_document`], and the client renders them through the very same [`render_runs`] the local
-//! arm uses. The daemon's clock rides on the frame, so every `WHEN` is computed in the answering
-//! daemon's domain and this client never subtracts its own wall clock from another host's.
+//! `afkd runs`: which runs are on a daemon's disk, and how each went. The run directories
+//! are the durable record, and [`collect`] reads them through the same
+//! [`backfill::run_listing`](crate::backfill::run_listing) the dashboard uses, so `runs`,
+//! `trace` and `afkd top` cannot disagree about what a run is. The `SERVICE` column is the
+//! on-disk segment, not the authored spelling: the case fold is not reversible, and the
+//! printed `<service>/<run>` pair is an `afkd trace` argument as-is. Nothing to list is
+//! always a [`RunsError`] reason, never an empty table. Over the wire the daemon serializes
+//! the rows through [`to_document`] and its own clock rides the frame, so every `WHEN` is
+//! computed in the answering daemon's domain.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -42,39 +20,30 @@ use crate::backfill;
 use crate::paths::{anchor_unset, Family};
 use crate::status::human_duration;
 
-/// How many runs a service lists by default, newest first — the bound both transports apply,
-/// and the number `docs/cli.md` and the help screen interpolate rather than restate (so the
-/// documented bound cannot drift from the code).
-///
-/// Twenty is a screenful: enough to reach past a morning's failures to the last good run,
-/// short enough that a service running every five minutes does not bury the other services in
-/// the all-services listing. A corpus is not pruned by afkd (`afkd::prune_runs` is a service,
-/// not a verb), so the bound is the only thing standing between a year-old daemon and a
-/// thousand-line table.
+/// How many runs a service lists, newest first, on both transports: a screenful, enough to
+/// reach past a morning's failures, and the only bound between a year-old corpus and a
+/// thousand-line table. The help screen and `docs/cli.md` interpolate it.
 pub const RUNS_LIMIT: usize = 20;
 
 /// The gutter between two rendered columns.
 const GUTTER: usize = 2;
 
-/// The cell for a figure the run dir does not record — an unstattable stamp, or the duration of
-/// a run whose spine never closed.
+/// The cell for a figure the run dir does not record.
 const UNKNOWN: &str = "-";
 
-/// The column headers, in order. `SERVICE` and `RUN` first because their concatenation is the
-/// argument the operator retypes into `afkd trace`.
+/// The column headers, `SERVICE` and `RUN` first: together they are the `afkd trace` argument.
 const HEADERS: [&str; 5] = ["SERVICE", "RUN", "WHEN", "TOOK", "OUTCOME"];
 
-/// One listed run. Both the in-memory row and the wire row: the remote arm serializes exactly
-/// what the local arm renders, so a field the wire drops is a field the two transports would
-/// disagree about — which is what the parity assertion over [`to_document`] pins.
+/// One listed run, both in memory and on the wire, so a field the wire dropped would make the
+/// transports disagree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRow {
     /// The service's **on-disk segment** (`lunchbox.develop`, `afkd.discuss.1`).
     pub service: String,
     /// The run dir's name (`260905-101831-card-DW0mkCWQ-1`).
     pub run: String,
-    /// When the run last wrote output, epoch ms in the **producing daemon's** clock domain; `0`
-    /// when neither of its files could be stat'd, which renders as [`UNKNOWN`].
+    /// When the run last wrote output, epoch ms in the producing daemon's clock; `0` when
+    /// neither file could be stat'd.
     pub at_ms: u64,
     /// The run's wall time, or `None` for a run whose spine never closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,18 +53,13 @@ pub struct RunRow {
     pub ok: Option<bool>,
 }
 
-/// Why a run corpus could not be listed. Five distinct reasons rather than one empty table:
-/// "this host has no afkd directory", "that daemon has never run anything", "you named a
-/// service with no runs" and "you named a service that has only ever armed" are four different
-/// things to do next, and a header with no rows under it says none of them.
+/// Why a run corpus could not be listed: each reason points at a different next step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunsError {
-    /// No anchor is set (`$AFKD_HOME` / `$XDG_STATE_HOME` / `$HOME`), so there is no
-    /// `<state dir>/runs` to walk.
+    /// No home anchor is set.
     AnchorUnset,
-    /// The anchor resolves but its `runs/` directory does not exist — a daemon that has never
-    /// ran, or one whose `runs_dir` directive relocated the corpus (which this reader, like
-    /// `trace` and the backfill, deliberately does not follow: it loads no config).
+    /// The corpus directory does not exist: a daemon that never ran, or a relocated
+    /// `runs_dir`, which this reader does not follow since it loads no config.
     NoRunsBase(PathBuf),
     /// A service was named and has no directory under the corpus.
     NoSuchService {
@@ -104,9 +68,7 @@ pub enum RunsError {
         /// The directory that was looked for.
         path: PathBuf,
     },
-    /// A service was named and has run dirs, but none of them recorded a run — a bare arming
-    /// dir, or the `init`/`cleanup` lifecycle dir a reload persists. The same
-    /// `records_a_run` filter the dashboard's `Last Activity` column applies.
+    /// A service was named whose run dirs recorded no run: only arming or lifecycle dirs.
     NoRecordedRuns {
         /// The service as the operator spelled it.
         service: String,
@@ -137,17 +99,10 @@ impl fmt::Display for RunsError {
 
 impl std::error::Error for RunsError {}
 
-/// Fold a run corpus into the rows a listing prints: the newest `n` run-bearing runs of one
-/// service, or of every service that has any.
-///
-/// A pure seam — the base is a parameter and the env read (`paths::state_dir`) lives in the
-/// caller, the convention [`crate::runs_base`] and `tracefile::resolve_target` already set — so
-/// the whole reason table below is testable against a temp corpus with no daemon and no home.
-///
-/// `service` is named as the operator knows it and folded through `afkd_lang::name_segment`
-/// before the lookup, so `Lunchbox.Develop` and `lunchbox.develop` are one query (the fold
-/// is idempotent). Ordering is grouped: services by their newest listed run, newest
-/// first, ties broken by segment name; rows within a service newest first.
+/// Fold a run corpus into rows: the newest `n` run-bearing runs of one service, or of every
+/// service, grouped by each service's newest run. The base is a parameter, so the reason
+/// table is testable on a temp corpus. `service` is folded before the lookup, so any
+/// spelling is one query.
 pub(crate) fn collect(
     runs_base: Option<&Path>,
     service: Option<&str>,
@@ -158,8 +113,7 @@ pub(crate) fn collect(
         return Err(RunsError::NoRunsBase(base.to_path_buf()));
     }
     let Some(service) = service else {
-        // Every service with a corpus. A service whose dirs recorded no run is **absent**,
-        // not present with zero rows — the same filter the named query turns into a reason.
+        // A service whose dirs recorded no run is absent, not listed with zero rows.
         let mut groups: Vec<Vec<RunRow>> = backfill::service_segments(base)
             .into_iter()
             .map(|segment| rows_for(base, &segment, n))
@@ -168,7 +122,6 @@ pub(crate) fn collect(
         if groups.is_empty() {
             return Err(RunsError::Empty(base.to_path_buf()));
         }
-        // Each group is already newest-first, so its head is the service's newest run.
         groups.sort_by(|a, b| {
             b[0].at_ms
                 .cmp(&a[0].at_ms)
@@ -193,9 +146,7 @@ pub(crate) fn collect(
     Ok(rows)
 }
 
-/// One service segment's rows, newest first — [`backfill::run_listing`] mapped onto the wire
-/// shape, with the absolute stamp flattened to epoch ms (`0` when the dir had none, which
-/// renders as [`UNKNOWN`] rather than as a 1970 age).
+/// One service segment's rows, newest first, a missing stamp flattened to `0`.
 fn rows_for(base: &Path, segment: &str, n: usize) -> Vec<RunRow> {
     backfill::run_listing(&base.join(segment), n)
         .into_iter()
@@ -212,27 +163,16 @@ fn rows_for(base: &Path, segment: &str, n: usize) -> Vec<RunRow> {
         .collect()
 }
 
-/// A rendered run listing — the lines `afkd runs` prints. Rendering-agnostic so the CLI owns
-/// the terminal and this stays unit-testable, the [`StatusReport`](crate::StatusReport) shape.
+/// A rendered run listing: the lines `afkd runs` prints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunsReport {
-    /// The lines to print: the column header, then one per run — preceded, for a listing that
-    /// came off the wire, by one line naming the daemon that answered.
+    /// The lines: a remote listing's daemon line, the header, then one per run.
     pub lines: Vec<String>,
 }
 
-/// Render rows into the table both transports print (ADR-0079 §2d's parity rule: one renderer,
-/// two transports). `now_ms` is the clock the `WHEN` column is computed against — the local
-/// arm's own, or the **answering daemon's** for a listing that crossed a wire.
-///
-/// Column widths are measured from the rows in terminal cells (`unicode-width`), so a CJK or
-/// emoji-bearing service segment does not shear the columns to its right. Neither the
-/// `SERVICE` nor the `RUN` cell is ever elided: a shortened run id is not an argument
-/// `afkd trace` accepts, and the pair those two columns spell is the whole point of the table.
-///
-/// `endpoint` names the daemon that answered when the rows came off the wire, and buys exactly
-/// one extra line at the top — `render_status`'s `who` posture: the table itself is one
-/// document rendered one way on both transports.
+/// Render rows into the table both transports print, `WHEN` against `now_ms`, the answering
+/// daemon's clock for a remote listing. Neither `SERVICE` nor `RUN` is ever elided: a
+/// shortened run id is no `afkd trace` argument.
 pub fn render_runs(rows: &[RunRow], now_ms: u64, endpoint: Option<&str>) -> RunsReport {
     let body: Vec<[String; 5]> = rows.iter().map(|row| cells(row, now_ms)).collect();
     let mut lines = Vec::with_capacity(body.len() + 2);
@@ -250,9 +190,8 @@ pub fn render_runs(rows: &[RunRow], now_ms: u64, endpoint: Option<&str>) -> Runs
     RunsReport { lines }
 }
 
-/// `headers` and `rows` as aligned lines, the header first — the table `afkd runs` and
-/// `afkd plugins` both print. Widths are measured in terminal cells (`unicode-width`), so a
-/// CJK or emoji-bearing cell does not shear the columns to its right.
+/// `headers` and `rows` as aligned lines, measured in terminal cells, for `afkd runs` and
+/// `afkd plugins`.
 pub(crate) fn table(headers: &[&str; 5], rows: &[[String; 5]]) -> Vec<String> {
     let mut widths = headers.map(UnicodeWidthStr::width);
     for row in rows {
@@ -279,16 +218,14 @@ fn cells(row: &RunRow, now_ms: u64) -> [String; 5] {
         match row.ok {
             Some(true) => "ok",
             Some(false) => "failed",
-            // A run that has not ended: in flight, or a daemon that went away mid-run.
-            // It lists — it is exactly the run an operator most wants to `trace`.
+            // Not ended: the very run an operator most wants to `trace`.
             None => "unfinished",
         }
         .to_string(),
     ]
 }
 
-/// Join `cells` into one line, each padded to its column's width plus the gutter. The last
-/// column is written bare, so no line carries trailing blanks.
+/// Join `cells` into one line, padded; the last column bare, so no trailing blanks.
 fn padded(cells: &[String; 5], widths: &[usize; 5]) -> String {
     let mut line = String::new();
     for (index, cell) in cells.iter().enumerate() {
@@ -309,10 +246,8 @@ pub(crate) fn plural(count: usize) -> &'static str {
     }
 }
 
-/// The rows as the compact JSON document [`Meta::Runs`](crate::proto::Meta::Runs) carries. An
-/// object rather than a bare array so a later field has somewhere to land without a version
-/// bump; the daemon's clock is **not** in it — that rides on the frame, as it does for
-/// `Meta::Status`, so there is one place a reader looks for it.
+/// The rows as the JSON document [`Meta::Runs`](crate::proto::Meta::Runs) carries. The
+/// daemon's clock rides the frame, not the document.
 pub(crate) fn to_document(rows: &[RunRow]) -> String {
     serde_json::to_string(&Document {
         rows: rows.to_vec(),
@@ -320,9 +255,7 @@ pub(crate) fn to_document(rows: &[RunRow]) -> String {
     .unwrap_or_else(|_| String::from(r#"{"rows":[]}"#))
 }
 
-/// Read a served document back into rows, degrading a garbled one to an **empty** listing
-/// rather than panicking — `report_from_document`'s posture. The client turns an empty listing
-/// into the daemon's own "nothing to list" reason, so this never prints a bare header.
+/// Read a served document back into rows, a garbled one degrading to none.
 pub(crate) fn from_document(json: &str) -> Vec<RunRow> {
     serde_json::from_str::<Document>(json)
         .map(|document| document.rows)

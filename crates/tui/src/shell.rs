@@ -1,16 +1,8 @@
-//! The **only effectful module**: the `ratatui`/`crossterm` terminal shell
-//! (ADR-0024, ADR-0025).
-//!
-//! It owns raw-mode enter/leave (an RAII guard restoring the terminal on drop —
-//! including during a panic unwind), the redraw of the list view, and keypress
-//! reading translated to a [`Control`]. It holds **no** domain logic: the pure core
-//! (model, layout) has zero TTY/`ratatui` deps and this module
-//! is the lone place they touch a terminal *and* the lone place `ratatui` appears.
-//! It never `unwrap`/`expect`s — every fallible call maps to an [`io::Result`], and
-//! the RAII guard always restores the terminal.
-//!
-//! `crossterm` is reached only through `ratatui::crossterm::`, so the backend and the
-//! raw-mode/key calls are the one crate version `ratatui` itself resolved (no clash).
+//! The only effectful module: the `ratatui`/`crossterm` terminal shell. It owns raw mode
+//! (an RAII guard that restores the terminal on drop, during a panic unwind too), the
+//! redraw, and keypresses translated to a [`Control`], and holds no domain logic. Every
+//! fallible call maps to an [`io::Result`]. `crossterm` is reached only through
+//! `ratatui::crossterm`, so it is the one version `ratatui` resolved.
 
 use std::ffi::OsStr;
 use std::io::{self, Stdout};
@@ -21,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use afkd_engine::logclock::{LogClock, StampTime};
 use afkd_lang::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
-// `CellWidth` is a trait: it must be in scope for `cell.cell_width()`. The buffer `Cell` is
-// deliberately **not** imported — `ratatui::widgets::Cell` already owns that name below.
+// `CellWidth` is a trait, in scope for `cell.cell_width()`; the buffer `Cell` is not
+// imported, since `ratatui::widgets::Cell` owns that name.
 use ratatui::buffer::{CellDiffOption, CellWidth};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::crossterm::terminal::{
@@ -59,89 +51,53 @@ use crate::treeview::{
     TreeVisibleRow,
 };
 
-/// A control the user asked of the shell, handed back to the app.
-///
-/// `Quit` is returned to the app (ADR-0024 §0.2). `Intent` carries a pure
-/// [`UiIntent`] (selection/filter) the caller applies to the model.
-/// `StartSelected`/`StopSelected`/`RunSelected` are the per-service control requests
-/// (`s`/`x`/`t`,
-/// ADR-0026): the shell emits them **neutrally** (it knows no engine control type);
-/// the app resolves the selected service name from the model and translates them to
-/// an engine `ServiceControl`. `Continue` covers a redraw tick with no actionable key
-/// (or a key that is inert in the current surface); `Redraw` is the terminal itself
-/// changing shape — no key at all, but the frame on screen is stale.
+/// A control the user asked of the shell, handed back to the app. The shell emits them
+/// neutrally, knowing no engine control type; the app resolves the selected service and
+/// translates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
-    /// The user asked to **gracefully** quit (`q` or Ctrl-C): the app raises the
-    /// **first** interrupt onto the existing shutdown machine and the model enters
-    /// quitting mode (ADR-0026). The dashboard keeps rendering the drain until the
-    /// supervisor finishes.
+    /// `q` or Ctrl-C: quit gracefully. The dashboard keeps rendering the drain.
     Quit,
-    /// `s`: start the **selected** service (the app resolves the name + sends the
-    /// engine `ServiceControl::Start`). Neutral — no engine type reaches the shell.
+    /// `s`: start the selected service.
     StartSelected,
-    /// `x`: stop the **selected** service (the app resolves the name + sends the
-    /// engine `ServiceControl::Stop`). Neutral — no engine type reaches the shell.
+    /// `x`: stop the selected service.
     StopSelected,
-    /// `t`: run the **selected** service — forces one run of any idle service, whatever
-    /// its trigger kind. The app resolves the name + gates it (idle only) and sends the
-    /// engine `ServiceControl::Run`. Neutral — no engine type reaches the shell; a `t`
-    /// on a non-idle service is a gated no-op app-side.
+    /// `t`: force one run of the selected idle service, whatever its trigger.
     RunSelected,
-    /// `Ctrl-R`: reload the config (ADR-0028 cold reload). The app rebuilds against the
-    /// retained chokepoint, reconciles against the running set, and applies — neutral
-    /// here (no config/engine type reaches the shell).
+    /// `Ctrl-R`: reload the config.
     Reload,
-    /// `r`: restart the **selected** service (ADR-0028). The app stop-and-restarts a
-    /// running service onto the current config, stop-and-drops an orphan, or starts a
-    /// stopped one — neutral here (the app resolves the selected name + state).
+    /// `r`: restart the selected service: a running one onto the current config, an orphan
+    /// dropped, a stopped one started.
     RestartSelected,
-    /// The **force-emit** control, synthesized in dispatch (not by a key) when the confirm
-    /// modal's `y` resolves a [`ConfirmVerb::Force`](crate::model::ConfirmVerb::Force)
-    /// (ADR-0026). The app re-gates the captured `Stopping` targets and emits one
-    /// `Command::Force` per survivor. The key that accepts the modal is [`ConfirmAccepted`].
+    /// The force emit, synthesized in dispatch when the confirm modal accepts a force: the
+    /// app re-gates the captured `Stopping` targets and forces each survivor.
     ForceConfirmed,
-    /// The confirm modal's `y`: the user accepted the pending action. The app reads the
-    /// captured verb (`take_confirm`), synthesizes the matching emit control ([`ForceConfirmed`]
-    /// for a force, [`RunSelected`] for a run), and writes it. Only reachable while up.
+    /// The confirm modal's `y`: the app synthesizes the emit control for the captured verb.
     ConfirmAccepted,
-    /// The confirm modal's `n`/`Esc`: the user declined. The app dismisses the modal
-    /// (`cancel_confirm`); nothing reaches the wire.
+    /// The confirm modal's `n`/`Esc`: nothing reaches the wire.
     ConfirmCancelled,
-    /// `+`: widen the **selected** service's queue lane by one. Neutral — no lane type
-    /// reaches the shell: the app resolves the selected card's lane and the capacity it is
-    /// currently showing, and sends one absolute `Command::QueueCapacity`. A selection that
-    /// names no lane (a lane-less service, a group header) is a gated no-op app-side.
+    /// `+`: widen the selected service's queue lane by one, sent as an absolute capacity.
     QueueWiden,
-    /// `-`: narrow the **selected** service's queue lane by one — [`QueueWiden`]'s twin, on
-    /// the same terms. Narrowing never stops an in-flight run; the lane simply admits nobody
-    /// new until it is back under the new capacity.
-    ///
-    /// [`QueueWiden`]: Control::QueueWiden
+    /// `-`: narrow the selected service's queue lane by one. Narrowing never stops an
+    /// in-flight run; the lane admits nobody new until it is under capacity.
     QueueNarrow,
     /// A pure selection/filter intent the caller applies to the model.
     Intent(UiIntent),
-    /// The terminal changed shape (`Event::Resize`): nothing to dispatch, but the frame
-    /// on screen was laid out for the old geometry and is stale. The only [`Control`] that
-    /// asks for paint without touching the model or the wire — so the repaint reflows the
-    /// layout and nothing else (the held render clock carries through, timers stay put).
+    /// The terminal changed shape: repaint with the new geometry, touching neither the model
+    /// nor the wire.
     Redraw,
     /// No actionable control this tick.
     Continue,
 }
 
-/// Whether a draining daemon refuses `control` — the [`Control`]-keyed face of the display
-/// side's [`keys::REFUSED_WHILE_QUITTING`] table. The app's `top_command` gates on this
-/// rather than on its own list, so the keys the footer hides while quitting are *exactly*
-/// the ones dispatch turns away. A control with no key action behind it (`Quit`, the
-/// confirm answers, `Intent`, `Redraw`, `Continue`) is never refused.
+/// Whether a draining daemon refuses `control`, read off the same table the footer hides
+/// keys by, so the hidden keys are exactly the refused ones.
 pub fn quitting_refuses(control: &Control) -> bool {
     control_action(control).is_some_and(keys::refused_while_quitting)
 }
 
-/// The keymap action a dispatchable [`Control`] is advertised as — the join between the
-/// two sides. `ForceConfirmed` shares `service_stop`'s action: the footer advertises the
-/// force gesture as the second press of that same key.
+/// The keymap action a [`Control`] is advertised as. `ForceConfirmed` shares
+/// `service_stop`'s: the force is the second press of that key.
 fn control_action(control: &Control) -> Option<keys::Action> {
     match control {
         Control::StartSelected => Some(act::LIST_START),
@@ -160,21 +116,15 @@ fn control_action(control: &Control) -> Option<keys::Action> {
     }
 }
 
-/// Best-effort restore of the terminal: show the cursor, leave the alternate screen,
-/// and disable raw mode — whatever state it is in. Idempotent (each call is a no-op if
-/// already restored) so the RAII [`TermGuard`] drop and the panic hook ([`PanicGuard`])
-/// can both run it without a double-restore hazard: leaving an already-left alternate
-/// screen and disabling already-disabled raw mode are harmless. Never panics (all
-/// errors are swallowed), so it is safe to call from a panic hook and from `Drop`.
+/// Best-effort restore of the terminal: show the cursor, leave the alternate screen and
+/// raw mode. Idempotent and never panics, so both the guard's drop and the panic hook run it.
 fn restore_terminal() {
     let mut out = io::stdout();
     let _ = execute!(out, cursor::Show, LeaveAlternateScreen);
     let _ = disable_raw_mode();
 }
 
-/// An RAII guard that puts the terminal into raw mode + the alternate screen on
-/// creation and restores it on drop. Dropping during a panic unwind still runs, so
-/// the terminal is never left in raw mode.
+/// An RAII guard: raw mode and the alternate screen on creation, restored on drop.
 struct TermGuard;
 
 impl TermGuard {
@@ -182,8 +132,7 @@ impl TermGuard {
         enable_raw_mode()?;
         let mut out = io::stdout();
         if let Err(e) = execute!(out, EnterAlternateScreen, cursor::Hide) {
-            // Roll back raw mode if entering the alternate screen failed, so we do
-            // not leave the terminal half-configured.
+            // Roll back raw mode, so a failure does not leave the terminal half-configured.
             let _ = disable_raw_mode();
             return Err(e);
         }
@@ -193,66 +142,34 @@ impl TermGuard {
 
 impl Drop for TermGuard {
     fn drop(&mut self) {
-        // Best-effort restore (never panic in drop), shared with the panic hook.
         restore_terminal();
     }
 }
 
-/// Whether the terminal-restoring panic hook should **stand down** for the current
-/// panic: true when the panicking thread is recovering its own panic — a trigger
-/// catching a unit panic to keep polling (ADR-0024) marks that window with an
-/// [`afkd_engine::recover::RecoveryScope`]. For those panics the session is still
-/// live, so the hook must not restore the terminal (it would drop out of the
-/// alternate screen and dump the message into the running dashboard). Only the
-/// hook calls this; factored out so the policy is unit-testable without a terminal.
+/// Whether the panic hook should stand down: the panicking thread is recovering its own
+/// panic (a trigger catching a unit panic to keep polling), so the session is still live and
+/// restoring would drop out of the alternate screen mid-dashboard.
 fn panic_hook_stands_down() -> bool {
     afkd_engine::recover::recovering()
 }
 
-/// An RAII guard that installs a panic hook restoring the terminal **before** the
-/// previous hook prints, for the duration of the interactive session (slice 5).
-///
-/// Without this, a panic inside the `ratatui` draw loop prints its message onto the
-/// **alternate screen**, which [`TermGuard`]'s drop then wipes on the unwind — so the
-/// user is dropped back to a silently-restored prompt with no diagnostic. On
-/// [`install`](PanicGuard::install) it takes the previous hook and **moves it into** a
-/// new hook that runs [`restore_terminal`] (leave the alternate screen, disable raw
-/// mode, show the cursor) *first*, then calls the moved-in previous hook — so the panic
-/// message lands on the **restored** primary screen where it is visible. Composing with
-/// [`TermGuard`] is safe: [`restore_terminal`] is idempotent, so the hook running before
-/// `TermGuard`'s drop never double-restores.
-///
-/// The hook is **process-global** and fires for a panic on *any* thread, including the
-/// supervised service threads. A thread that recovers its own panic to keep running (the
-/// tracker trigger catching a unit panic, ADR-0024) marks that window with a
-/// [`RecoveryScope`](afkd_engine::recover::RecoveryScope); the hook consults
-/// [`recovering`](afkd_engine::recover::recovering) and stands down for those panics, so a
-/// swallowed unit panic never tears the live session's screen down mid-poll.
-///
-/// On drop the terminal-restoring hook must not outlive the session. The previous hook
-/// was **moved into** the installed hook (not cloned — no `Arc`-rebox), so it cannot be
-/// handed back verbatim; instead drop reinstalls the **default** hook. That is correct
-/// for the one caller: an interactive session owns the process and ends it, so no later
-/// code observes the swapped-back hook. Drop only needs to ensure the
-/// terminal-restoring hook is gone.
+/// An RAII guard installing a panic hook that restores the terminal before the previous hook
+/// prints, so a panic's message lands on the primary screen rather than on the alternate one
+/// the unwind wipes. The hook is process-global and stands down for recovered panics. The
+/// previous hook is moved into the new one, so drop reinstalls the default instead; the
+/// session owns and ends the process, so nothing observes that.
 struct PanicGuard;
 
 impl PanicGuard {
-    /// Install the terminal-restoring panic hook, moving the previous hook into it so the
-    /// panic message still prints (on the restored screen) after the terminal is back.
+    /// Install the hook, moving the previous one into it.
     fn install() -> Self {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            // Stand down for a panic the panicking thread is about to catch itself
-            // (a trigger swallowing a unit panic to keep polling, ADR-0024): the
-            // session is still live, so restoring the terminal here would drop us
-            // out of the alternate screen and dump the message into the running
-            // dashboard. The thread's `RecoveryScope` marks exactly that window.
+            // A recovered panic: the session is still live.
             if panic_hook_stands_down() {
                 return;
             }
-            // Restore the terminal FIRST so the previous hook's message prints on the
-            // primary screen, not the about-to-be-wiped alternate screen.
+            // First, so the previous hook prints on the primary screen.
             restore_terminal();
             previous(info);
         }));
@@ -262,149 +179,70 @@ impl PanicGuard {
 
 impl Drop for PanicGuard {
     fn drop(&mut self) {
-        // The previous hook was moved into the installed one, so it cannot be handed
-        // back verbatim. `take_hook` removes the terminal-restoring hook AND reinstalls
-        // the default hook as its documented side effect — exactly what we want, so a
-        // single call leaves the default hook in place. Correct for the one caller: an
-        // interactive session owns + ends the process, so nothing observes the
-        // swapped-back hook.
+        // `take_hook` removes ours and reinstalls the default as its documented side effect.
         let _ = std::panic::take_hook();
     }
 }
 
-/// The terminal shell: a `ratatui` redraw + a `crossterm` input surface over the
-/// pure list view.
+/// The terminal shell: a `ratatui` redraw and a `crossterm` input surface.
 pub struct Shell {
     terminal: Terminal<CrosstermBackend<Stdout>>,
-    /// Held only for its `Drop` (restores the terminal); the `ratatui` backend draws
-    /// to its own `Stdout` handle.
+    /// Held for its `Drop`, which restores the terminal.
     _guard: TermGuard,
-    /// Held only for its `Drop`: installed on enter so a panic in the draw loop
-    /// restores the terminal and prints visibly (slice 5); reinstalls the default hook
-    /// on drop. Fields drop in declaration order, so this drops **before** `_guard`;
-    /// the order is immaterial here because both restore idempotently (the panic hook
-    /// only swaps the hook table; `restore_terminal` is safe to run any number of times).
+    /// Held for its `Drop`, which reinstalls the default panic hook. Drop order against
+    /// `_guard` is immaterial: both restore idempotently.
     _panic_guard: PanicGuard,
-    /// The palette depth every render paints from, resolved once at
-    /// [`enter`](Shell::enter): the depth the client's config asked for, flattened to
-    /// [`Palette::Plain`] when the `NO_COLOR` convention suppresses colour. Colour is
-    /// strictly **additive** over the bold/dim baseline — under [`Palette::Plain`] every
-    /// render is byte-for-byte the no-color look, and the two coloured arms differ only
-    /// in which hue the same cells carry.
+    /// The palette depth every render paints from, resolved at [`enter`](Shell::enter) and
+    /// flattened to [`Palette::Plain`] under `NO_COLOR`. Colour is strictly additive over the
+    /// bold/dim baseline.
     palette: Palette,
-    /// The table's scroll/selection state. Synced each frame from the pure model's
-    /// selection (via the layout's `selected`) — the model is the source of truth;
-    /// this is ratatui's mirror so the `> ` cursor highlight and scrolling follow it.
+    /// ratatui's mirror of the model's selection, synced each frame.
     table_state: TableState,
-    /// Session start, set once at [`enter`](Shell::enter). The heartbeat clock is anchored
-    /// here so its floored-second buckets ([`heartbeat_bucket`](Self::heartbeat_bucket))
-    /// have a fixed phase — a change-driven paint in between never shifts the phase the way
-    /// an advance-to-`now` cursor would under tick jitter.
+    /// Session start: anchors the heartbeat's floored-second buckets to a fixed phase, which
+    /// an advance-to-`now` cursor would shift under tick jitter.
     anchor: Instant,
-    /// The last floored-second bucket the shell painted in. On each [`draw`](Shell::draw)
-    /// the shell advances this to the current bucket, and the drive loop's
-    /// [`heartbeat_due`](Shell::heartbeat_due) fires once per new bucket so the `now`-fed
-    /// cells (elapsed/uptime timers) tick at most once per wall-second when nothing else
-    /// changed. The cadence decision lives here, in the lone effectful module; the model
-    /// stays clock-free (it receives `now` as data).
+    /// The last floored-second bucket painted in; [`heartbeat_due`](Shell::heartbeat_due)
+    /// fires once per new bucket, so timers tick at most once per wall-second.
     heartbeat_bucket: u64,
-    /// The **civil** clock the peek/run-tree *ticking* TOOK is measured against (ADR-0068):
-    /// a running node's live elapsed is `now_local() − node.at`, both local civil stamps.
-    /// Sampled once per [`draw`](Shell::draw) through [`quantized`] and threaded
-    /// into the pure builders as data, so they stay clock-free.
-    /// Injected at [`enter`](Shell::enter) (production passes the real `SystemLogClock`), the
-    /// same seam the log-line stamping reads.
+    /// The civil clock a running node's `TOOK` measures against, sampled once per draw and
+    /// passed to the pure builders as data.
     clock: Arc<dyn LogClock>,
-    /// The **held**, heartbeat-quantized civil stamp of the frame currently on screen: the
-    /// civil twin of the drive loop's held `render_now` (see [`render_clock`](Shell::render_clock)).
-    /// It advances only when a new [`heartbeat_bucket`](Self::heartbeat_bucket) rolls, so a
-    /// nav/event repaint between ticks re-renders fresh *content* against the same civil stamp
-    /// and no peek/tree duration can jump sub-second — the two clock domains (monotonic
-    /// `Instant` for the list columns, civil `StampTime` for the TOOK cells) tick in lockstep.
-    /// Seeded at [`enter`](Shell::enter) from `clock`, so the draw path needs no `Option`.
+    /// The held, heartbeat-quantized civil stamp of the frame on screen. It advances only on
+    /// a new bucket, so a repaint between ticks cannot jump a `TOOK` sub-second, and the
+    /// monotonic and civil clocks tick in lockstep.
     civil_now: StampTime,
-    /// The lowered keymap that drives dispatch (keybindings slice 2) **and display**
-    /// (slice 3): every keypress is looked up here for the active scope instead of matching
-    /// a literal `KeyCode`, and every key glyph a footer/help overlay shows is derived from
-    /// this same table through [`Keys`] — so what is advertised and what is obeyed can never
-    /// disagree. Set once at [`enter`](Shell::enter) from the loaded
-    /// [`Config`](afkd_lang::Config); a config with no `keys { }` block yields
-    /// [`Keymap::default`], so both stay byte-identical to the hardcoded tables. Held on
-    /// `Shell` (like `palette`/`clock`) so every [`poll_control`](Shell::poll_control) call
-    /// site stays unchanged.
+    /// The lowered keymap behind both dispatch and every displayed key glyph, so what is
+    /// advertised and what is obeyed cannot disagree.
     keymap: Keymap,
 }
 
-/// The list header's leading prefix for a **default-build** model: `afkd <version> · `,
-/// where the version is the workspace package version resolved at compile time
-/// (`env!("CARGO_PKG_VERSION")`, the same source the CLI `--version` reads). Production
-/// now builds the prefix from the model's own `version` field (`afkd top` stamps the
-/// daemon's wire version there); this const is the local-build baseline the render tests
-/// assert against, so it stays byte-identical to what a default-version model renders.
+/// The list header's prefix for a default-build model, for the render tests.
 #[cfg(test)]
 const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
 
-/// The recede [`render_popup`] lays over the **whole frame** before it paints a popup, so a
-/// modal reads as modal: the dashboard behind it drops a weight step and the popup — painted
-/// after, over a `Clear`ed rect — is the only thing left at full weight.
-///
-/// It is the `DIM` half of [`recede_style`], and deliberately **not** `recede_style` itself.
-/// That helper is *per-cell and selection-aware*: its `DarkGray` fg is exactly the leg it
-/// disables on the selection bar, where the muted fg sinks into
-/// [`SELECTION_BG`](crate::palette::SELECTION_BG) and reads as a bold+dim muddle. A whole-frame
-/// `set_style` is one rect and one style — it cannot pick a leg per cell, so reusing the helper
-/// would apply that very leg to the bar, and would flatten the status hues (Green/Red/DarkGray) the
-/// operator is reading *while* answering a confirm ("stop **which** services?" is answered by the
-/// board behind). So the backdrop takes the shared `DIM` and none of the fg — the same recede
-/// notion at frame granularity, not a second one. If it ever reads too weak, a `.fg()` off
-/// [`Hue::Muted`] here is the one knob.
-///
-/// **Not gated on `color`.** `DIM` is an SGR attribute, not a colour, and `NO_COLOR` is where
-/// the popup has the *fewest* other cues — gating it off there removes the only recede channel
-/// available (the same reasoning [`recede_style`] records: wherever the fg is dropped, the
-/// `DIM` still carries the signal). A terminal that ignores `DIM` degrades to today's render,
-/// which is acceptable because the recede is reinforcement, not load-bearing: the popup keeps
-/// its border, its `Clear`ed interior, and its captured keys.
+/// The recede laid over the whole frame before a popup paints, so a modal reads as modal.
+/// Only `DIM`, not [`recede_style`]'s muted fg: a whole-frame style cannot pick a leg per
+/// cell, so the fg would sink into the selection bar and flatten the status hues the operator
+/// reads while answering. Not gated on colour: `DIM` is an attribute, and under `NO_COLOR` it
+/// is the only recede channel there is.
 const BACKDROP_RECEDE: Style = Style::new().add_modifier(Modifier::DIM);
 
-/// The two body lines of the disconnected overlay (ADR-0060), drawn as a centered popup
-/// while `afkd top` is detached and re-probing. The board behind it is frozen (the driver
-/// pins the render clock), so the overlay is the one moving-looking element the operator
-/// sees — it must be unmistakable that the screen is *not* connected. The second line
-/// carries the "Reconnecting" the `cli` e2e asserts on (case-insensitively).
+/// The disconnected overlay's two lines, drawn while `afkd top` is detached and re-probing
+/// over a frozen board. The `cli` e2e asserts on "Reconnecting".
 const DISCONNECTED_LINE: &str = "Lost connection to the daemon";
 const RECONNECTING_LINE: &str = "Reconnecting…";
 
-/// The fixed render widths of the list's non-flex columns, read **only** through
-/// [`column_width`] so the `widths` array in [`render_list`] has one source. `Service` has no
-/// fixed width: it is content-fit per-frame ([`service_col_width`]) down to its
-/// [`SERVICE_COL_MIN`] floor, so the fixed columns hug the names rather than being shoved right
-/// (ADR-0070 — the old Activity *sparkline* that used to be the sink is gone; unrelated to the
-/// ADR-0030 `Last Activity` last-output-age column, which is a fixed-width cell here).
-///
-/// The `State` column width: the glyph + space + widest label — but the widest cell is no
-/// longer a bare label. Five badges append an elapsed as `{label} {elapsed}` (ADR-0030): a
-/// live `▶ Busy` run (its run age), a transitional `Starting`/`Stopping` and a poller's
-/// pre-run `Queued`/`Checking` (each its dwell time). The widest composite at the
-/// 3-digit-day ceiling is `■ Stopping 365d 23h` —
-/// `■`(1), ` `(1), `Stopping`(8), ` `(1), `365d 23h`(8) = 19 (`Starting` is identical width,
-/// and `◎ Checking 365d 23h` ties it, so the reserve is unchanged rather than merely still
-/// sufficient) — which also clears the shorter `▶ Busy`/`▷ Queued` composites and the bare
-/// labels. A `Constraint::Length`
-/// cell truncates without an ellipsis, so [`every_fixed_column_holds_its_widest_cell`] pins this
-/// against drift.
+/// The fixed render widths of the list's non-flex columns, read only through
+/// [`column_width`]; `Service` is content-fit. The `State` column holds its widest
+/// composite, `■ Stopping 365d 23h`: a `Length` cell clips without an ellipsis, so
+/// [`every_fixed_column_holds_its_widest_cell`] pins each of these against drift.
 const STATE_COL_WIDTH: u16 = 19;
-/// The `State` column width on a board holding a **multi-copy family** (ADR-0047 #8, as amended
-/// 2026-10-20): a busy family's badge carries its busy share between the label and the
-/// elapsed, and the widest composite is `▶ Busy 10/10 365d 23h` — `▶`(1), ` `(1), `Busy`(4),
-/// ` `(1), `10/10`(5, both counts at `MAX_INSTANCES`), ` `(1), `365d 23h`(8) = 21. The two
-/// cells over [`STATE_COL_WIDTH`] come out of the `Service` column's room
-/// ([`service_col_width`]'s `extra`), so the shed ladder and every rung stay where they are,
-/// and a board with no family keeps [`STATE_COL_WIDTH`] and every position it had.
+/// The `State` column width on a board holding a multi-copy family, for
+/// `▶ Busy 10/10 365d 23h`. The two extra cells come out of the `Service` column, so the shed
+/// ladder stays where it is.
 const FAMILY_STATE_COL_WIDTH: u16 = 21;
 
-/// The cells a family board adds to the `State` column — `0` on a board with no multi-copy
-/// family, so its layout is byte-identical to one that never heard of families.
+/// The cells a family board adds to the `State` column; `0` without one.
 fn family_extra(families_on_board: bool) -> u16 {
     if families_on_board {
         FAMILY_STATE_COL_WIDTH - STATE_COL_WIDTH
@@ -412,105 +250,40 @@ fn family_extra(families_on_board: bool) -> u16 {
         0
     }
 }
-/// The `Trigger` column width. A **vocabulary-derived** reserve: it holds the widest described
-/// cadence the app's `headless::trigger_label` can emit — `Monthly at 09:15` (16) — which
-/// exactly saturates it, with the `"Trigger"` header (7) well under. The app builds that string
-/// with no knowledge of this width, and a config-sourced duration (`every 100ms..500ms`) can
-/// exceed any budget, so the [`Column::Trigger`] cell elides through `treeview::truncate_width`
-/// rather than clipping mid-token the way a bare `Constraint::Length` does. Two guards hold the
-/// reserve: [`every_fixed_column_holds_its_widest_cell`] pins the saturation here, and the app-side
-/// `trigger_label_names_every_registered_kind` — which imports this const — pins that no label
-/// in the vocabulary exceeds it. So a future label one cell wider (a longer vendor noun) fails a
-/// test rather than eliding in silence.
+/// The `Trigger` column width: the widest cadence `headless::trigger_label` can emit,
+/// `Monthly at 09:15`. A config-sourced duration can exceed any budget, so the cell elides
+/// rather than clipping; the app-side label test imports this to pin the vocabulary under it.
 pub const TRIGGER_COL_WIDTH: u16 = 16;
-/// The `Last Activity` column width (ADR-0030): the age since the service last emitted output.
-/// The in-flight run's elapsed moved onto the `▶ Busy` badge (see [`STATE_COL_WIDTH`]), so this
-/// cell is now a bare `{age}`, not the old folded composite. The widest content
-/// (`365d 23h` = 8) fits well under the `"Last Activity"` header (13), which sets the floor.
-/// A `Constraint::Length` cell truncates without an ellipsis, so
-/// [`every_fixed_column_holds_its_widest_cell`] pins this against drift; a >3-digit-day age
-/// clips like every `Length` cell (unchanged precedent).
+/// The `Last Activity` column width, set by its 13-cell header.
 const LIVENESS_COL_WIDTH: u16 = 13;
-/// The `Next Run` column width (ADR-0070, amended). A **format-derived**, stable reserve: it
-/// holds the `"Next Run"` header (8 — ratatui does not auto-fit headers) and the widest two-unit
-/// countdown the shared `format_elapsed` can emit (`365d 23h` = 8; the tier ceilings below it are
-/// narrower — `59m 59s`/`23h 59m` = 7) — poller and scheduler render the identical bare token.
-/// Header and widest value now **coincide**, so the reserve is exactly saturated, with no dead
-/// cells taken off the content-fit `Service` column. A `Constraint::Length` cell truncates
-/// without an ellipsis, so [`every_fixed_column_holds_its_widest_cell`] pins this against drift —
-/// it asserts the
-/// saturation too, so a future shape that adds one cell fails there instead of clipping silently.
-/// A >3-digit-day countdown clips like every `Length` cell (the [`LIVENESS_COL_WIDTH`]
-/// precedent), and is not reachable from any afkd schedule.
+/// The `Next Run` column width: its header and the widest countdown, `365d 23h`, coincide.
 const NEXT_COL_WIDTH: u16 = 8;
 
-/// The cell spacing between adjacent table columns ([`render_list`]'s
-/// `Table::column_spacing`), applied to both the header row and every body row. Widened from 1
-/// to 3 so adjacent headers/cells stop touching — the worst pair is `Last Activity`↔`Next Run`,
-/// where the 13-wide `"Last Activity"` label fills its [`LIVENESS_COL_WIDTH`] cell exactly and
-/// the `"Next Run"` header fills its own, leaving only the gutter between them. The fixed
-/// cluster grows `COLUMN_SPACING * (n − 1)` cells; the content-fit `Service` column absorbs the
-/// squeeze toward its [`SERVICE_COL_MIN`] floor ([`service_col_width`] derives its `gaps` term
-/// from this same const, so the column layout stays in lockstep).
-///
-/// `pub(crate)` because the `Queues` section spends the identical gutter between its **own**
-/// five columns ([`layout::QueueColumn`](crate::layout::QueueColumn)) — one const, so the two
-/// tables' gutters cannot drift apart even though the section no longer rides this grid.
+/// The gutter between adjacent table columns. The `Queues` section spends the same one
+/// between its own columns.
 pub(crate) const COLUMN_SPACING: u16 = 3;
 
-/// The info view's minimum body width before it opens a second column ([`render_info`]'s
-/// grid). Below this the detail page stacks its panels in one column; at or above it a second
-/// column opens with the fixed left/right section assignment. There is no longer a
-/// content-aware collapse gate — each section is an independently-sized bordered panel, so a
-/// long value ellipsizes **inside** its panel rather than forcing the whole page to one column.
+/// The info view's minimum body width before it opens a second column.
 const INFO_TWO_COL_MIN_WIDTH: u16 = 100;
 /// The horizontal gutter between the info view's grid columns ([`render_info`]).
 const INFO_COL_GUTTER: u16 = 2;
 
-/// The idle-repaint cadence: how often the shell repaints when nothing else changed, so
-/// the `now`-fed cells (elapsed/uptime timers) tick. A steady 1 s bucket
-/// ([`heartbeat_bucket`](Shell::heartbeat_bucket)), read by
-/// [`heartbeat_due`](Shell::heartbeat_due).
+/// The idle-repaint cadence, so the `now`-fed timers tick.
 const HEARTBEAT_CADENCE: Duration = Duration::from_secs(1);
 
-/// The `Service` name budget the narrow shed protects — the width the ladder *assumes* a real
-/// row needs before it will keep one more fixed column. 22 cells: 2 of the grouped tree's
-/// top-level lead-in (`layout::TREE_TOP_LEVEL_INDENT`, the widest of the two boards — the flat
-/// overview flushes to column 0) + 2 for the wide status icon + 2 for the gap after it + a
-/// 16-cell `package.leaf`, a real row's width (`  🔷  lunchbox.digests`, a grouped-board
-/// row). Folded through [`column_reserve`] it puts the
-/// [`visible_columns`] rungs at **90** (all five), **71** (no `Trigger`) and **60** (no
-/// `Next Run`), below which only `Service`+`State` remain — and 90 is exactly the width
-/// at which the five-column layout stops truncating that name today, so no terminal that
-/// renders correctly now changes.
-///
-/// **Assumed, never measured**: the visible set is a pure function of the terminal width, so
-/// adding a long-named service can never drop a column and a resize across a threshold flips
-/// the set straight back (the deterministic shape [`treeview::tree_columns`]'s thresholds
-/// have). Not to be confused with [`SERVICE_COL_MIN`], the *floor* the column may shrink to:
-/// this is what the shed tries to leave it, and [`service_col_width`] still measures the real
-/// content within whatever the chosen set leaves.
+/// The `Service` budget the narrow shed protects: the width it assumes a real row needs
+/// before it keeps one more fixed column, putting the rungs at 90, 71 and 60. Assumed, never
+/// measured, so the visible set is a pure function of the terminal width and a long name can
+/// never drop a column.
 const SERVICE_COL_WANT: u16 = 22;
 
-/// The order [`visible_columns`] sheds in on a narrow terminal — **static configuration before
-/// the live clocks**. `Trigger` goes first: it is the cadence the `.conf` already states, it
-/// does not change while afkd runs, and it is also the widest reserve of the three
-/// ([`TRIGGER_COL_WIDTH`] 16 against [`LIVENESS_COL_WIDTH`] 13 and [`NEXT_COL_WIDTH`] 8), so
-/// dropping it buys the most width per column shed. The two that outlive it are what the
-/// dashboard is *open* for: `Next Run` is the countdown to the next run or check (ADR-0070 §3)
-/// and `Last Activity` the age since the service last emitted (ADR-0030), which goes last as
-/// the longest-lived live signal. Shedding any of them stays non-lossy — all three are shown in
-/// full on the info view (`i`, ADR-0034). `Service` and `State` are absent by construction, the
-/// same "`ST` is never shed" rule [`treeview::tree_columns`] states for the run tree's rail: the
-/// identity and what it is doing are the irreducible core.
+/// The order [`visible_columns`] sheds in: static configuration before live clocks.
+/// `Trigger` goes first, the widest and the one that never changes while afkd runs; every
+/// shed column is still shown on the info view. `Service` and `State` are never shed.
 const SHED_ORDER: [Column; 3] = [Column::Trigger, Column::Next, Column::Liveness];
 
-/// The render width a set of columns reserves: their fixed [`column_width`]s plus one
-/// [`COLUMN_SPACING`] gap between each adjacent pair (n − 1 gaps). The content-fit `Service`
-/// contributes nothing, so this is exactly what is *not* left for it. **The** place those two
-/// consts are combined, so the shed ladder ([`visible_columns`]) and the `Service` sizing
-/// ([`service_col_width`]) read one source and widening any column moves every threshold with
-/// it. **Pure**.
+/// The width a set of columns reserves: their fixed widths plus the gaps between them. The
+/// one place those are combined, so the shed ladder and the `Service` sizing agree.
 fn column_reserve(cols: impl Iterator<Item = Column>) -> u16 {
     let (fixed, n) = cols.fold((0u16, 0u16), |(fixed, n), col| {
         (fixed + column_width(col).unwrap_or(0), n + 1)
@@ -518,19 +291,10 @@ fn column_reserve(cols: impl Iterator<Item = Column>) -> u16 {
     fixed + COLUMN_SPACING * n.saturating_sub(1)
 }
 
-/// The list columns visible in the table at terminal width `term_w`, in [`COLUMN_ORDER`].
-/// **The** definition of the column set: the header row, the `widths` array, and the body
-/// cells ([`row_cell`]) are all projections of this one iterator, so they cannot drift apart.
-///
-/// On a narrow terminal it sheds whole columns along [`SHED_ORDER`] — `Trigger`, then
-/// `Next Run`, then `Last Activity` — so the survivors keep their full named width instead of
-/// every `Length` being crushed together (all of them carry the same solver strength, so an
-/// over-constrained table clips the badge and the headers, not just the names). A column is
-/// dropped while the set it belongs to would not leave `Service` its [`SERVICE_COL_WANT`]
-/// budget — the thresholds are *derived* from [`column_reserve`], never written down.
-/// `Service`/`State` are not in the ladder, so no rung can drop them; below ~30 cols the
-/// ladder is exhausted and the table clips as it always did ("identity last", the
-/// [`plan_header`] rule). **Pure** — unit-tested without a terminal.
+/// The list columns visible at terminal width `term_w`, in order: the one definition the
+/// header, the widths and the body cells all project. A narrow terminal sheds whole columns
+/// along [`SHED_ORDER`] while the set would not leave `Service` its [`SERVICE_COL_WANT`], so
+/// the survivors keep full width rather than all being crushed together.
 fn visible_columns(term_w: u16) -> impl Iterator<Item = Column> {
     let mut shed = 0;
     while shed < SHED_ORDER.len() && term_w < column_reserve(kept_columns(shed)) + SERVICE_COL_WANT
@@ -540,32 +304,21 @@ fn visible_columns(term_w: u16) -> impl Iterator<Item = Column> {
     kept_columns(shed)
 }
 
-/// The set left in [`COLUMN_ORDER`] once the first `shed` of [`SHED_ORDER`] are dropped — the
-/// ladder's state is "how many are dropped", so every rung is a pure function of that count
-/// (the `plan_header` level walk, keyed on width). Named rather than a local closure so a test
-/// can fold the *same* set [`visible_columns`] weighs and derive a rung instead of writing the
-/// number down ([`shed_rung`]). **Pure**.
+/// The columns left once the first `shed` of [`SHED_ORDER`] are dropped.
 fn kept_columns(shed: usize) -> impl Iterator<Item = Column> {
     COLUMN_ORDER
         .into_iter()
         .filter(move |c| !SHED_ORDER[..shed].contains(c))
 }
 
-/// The ladder rung at which the set with the first `shed` of [`SHED_ORDER`] dropped **first
-/// fits**: the narrowest terminal `visible_columns` leaves that set at. Exactly the arithmetic
-/// its `while` condition tests, over the same [`kept_columns`] fold — one source, so a guard
-/// naming a rung cannot drift from the ladder that produces it, and widening any column moves
-/// every guard with it. `shed_rung(0)` is [`stretch_floor`] by construction. A test helper:
-/// production has no use for a rung by index, it walks the ladder by width.
+/// The narrowest terminal at which the set with `shed` columns dropped first fits, for the
+/// tests to derive rungs rather than write them down.
 #[cfg(test)]
 fn shed_rung(shed: usize) -> u16 {
     column_reserve(kept_columns(shed)) + SERVICE_COL_WANT
 }
 
-/// The reserved render width of one column, or `None` for `Service` — the content-fit column,
-/// whose width is computed per-frame by [`service_col_width`] (ADR-0070). The named
-/// `*_COL_WIDTH` consts land here **once**, so [`render_list`]'s `Constraint`s (via
-/// [`column_constraint`]) read one source. **Pure**.
+/// The reserved width of one column, or `None` for the content-fit `Service`.
 fn column_width(col: Column) -> Option<u16> {
     match col {
         Column::State => Some(STATE_COL_WIDTH),
@@ -576,52 +329,32 @@ fn column_width(col: Column) -> Option<u16> {
     }
 }
 
-/// The width at or above which the table **stretches** to fill the terminal: the ladder's top
-/// rung, where [`visible_columns`] first keeps all five columns ([`column_reserve`] over
-/// [`COLUMN_ORDER`] plus the [`SERVICE_COL_WANT`] name budget — 90 today). *Derived*, never
-/// written down, so widening any column moves the floor with it, and it is exactly the rung the
-/// shed ladder already stops at: every shed rung is strictly below it, so nothing about the
-/// narrow end changes (ADR-0070's 2026-09-09 amendment). A fn rather than a const because
-/// [`column_reserve`] folds an iterator. **Pure**.
+/// The width at or above which the table stretches to fill the terminal: the ladder's top
+/// rung, derived so that widening any column moves it.
 fn stretch_floor() -> u16 {
     column_reserve(COLUMN_ORDER.into_iter()) + SERVICE_COL_WANT
 }
 
-/// The spare cells the table has to spend at terminal width `term_w` — **the** definition of
-/// "slack", zero at and below [`stretch_floor`]. A pure function of the terminal width and of
-/// nothing else: no row, no name, no lane feeds it, which is what keeps a stretched column from
-/// floating as services come and go. **Pure**.
+/// The spare cells at terminal width `term_w`. A function of the width alone, so a stretched
+/// column cannot float as services come and go.
 fn list_slack(term_w: u16) -> u16 {
     term_w.saturating_sub(stretch_floor())
 }
 
-/// The share of the slack the `Trigger` column takes: a quarter, with `Service` — the identity
-/// column, and the one that runs out of room first — taking the rest.
+/// The share of the slack the `Trigger` column takes; `Service` takes the rest.
 const TRIGGER_SLACK_SHARE: u16 = 4;
 
-/// The cap on the `Trigger` column's growth: it never stretches past **double** its named
-/// [`TRIGGER_COL_WIDTH`] reserve. Format-derived in the same style as the const it caps — past
-/// 32 cells nothing `headless::trigger_label` can emit uses another cell, including a
-/// config-sourced `every 100ms..500ms` range — so every further cell is better spent on the
-/// identity column. The cap also bounds by a constant the one cost of a width-pure `Service`:
-/// a name too long for the column renders whole at most this many terminal columns later than
-/// it did when the column was content-fit at every width.
+/// The cap on the `Trigger` column's growth: past double its reserve no label uses another
+/// cell, so the rest is better spent on the identity column.
 const TRIGGER_STRETCH_MAX: u16 = TRIGGER_COL_WIDTH;
 
-/// The `Trigger` column's render width at terminal width `term_w`: its named reserve plus its
-/// share of the slack, capped. **The** definition — read by [`column_constraint`] *and* by
-/// [`row_cell`]'s eliding budget, so the cell can never elide against a width the column did
-/// not get. **Pure**.
+/// The `Trigger` column's render width at `term_w`, read by both its constraint and its
+/// cell's eliding budget.
 fn trigger_col_width(term_w: u16) -> u16 {
     TRIGGER_COL_WIDTH + (list_slack(term_w) / TRIGGER_SLACK_SHARE).min(TRIGGER_STRETCH_MAX)
 }
 
-/// The **reserved** render width of one column at `term_w`, or `None` for the content-fit
-/// `Service` — [`column_width`] for the three format-saturated columns (`State`, `Last
-/// Activity`, `Next Run`: their widest value equals their header, so a cell added to them is
-/// dead), and the stretched [`trigger_col_width`] for `Trigger`. [`column_width`] itself stays
-/// the one home of the named `*_COL_WIDTH` consts — this is the *rendered* width, which above
-/// the floor is more than the reserve. **Pure**.
+/// The rendered width of one reserved column at `term_w`, or `None` for `Service`.
 fn reserved_col_width(col: Column, term_w: u16) -> Option<u16> {
     match col {
         Column::Trigger => Some(trigger_col_width(term_w)),
@@ -629,13 +362,9 @@ fn reserved_col_width(col: Column, term_w: u16) -> Option<u16> {
     }
 }
 
-/// **The** on-screen width of one column at terminal width `term_w`, given the precomputed
-/// `Service` `content` width: [`reserved_col_width`] for every reserved column and
-/// [`service_col_width`] for `Service`. One fn, so the header labels, the width `Constraint`s
-/// and the body cells' own budgets are three projections of one number. At or above
-/// [`stretch_floor`] these sum with the [`COLUMN_SPACING`] gutters to exactly `term_w`.
-/// `extra` is [`family_extra`]: the cells a family board moves from `Service` to `State`.
-/// **Pure**.
+/// The on-screen width of one column at `term_w`: the one number its header label, its
+/// `Constraint` and its body cells project. Above [`stretch_floor`] the columns and gutters sum
+/// to exactly `term_w`.
 fn column_render_width(col: Column, content: u16, term_w: u16, extra: u16) -> u16 {
     match col {
         Column::State => STATE_COL_WIDTH + extra,
@@ -644,19 +373,12 @@ fn column_render_width(col: Column, content: u16, term_w: u16, extra: u16) -> u1
     }
 }
 
-/// The `ratatui` `Constraint` for one column: a `Length` of its [`column_render_width`]. Below
-/// [`stretch_floor`] that is the named reserve for every fixed column and the content-fit
-/// `Service` width, and the un-consumed remainder parks on the right edge under the table's
-/// `Flex::Start`; at or above the floor the remainder is **consumed** instead — `Trigger` takes
-/// a capped quarter and `Service` the rest, so the row saturates the terminal (ADR-0070 §6, as
-/// amended). The lone `ratatui`-typed member of the column family, hence shell-side (ADR-0024).
+/// The `ratatui` `Constraint` for one column.
 fn column_constraint(col: Column, content: u16, term_w: u16, extra: u16) -> Constraint {
     Constraint::Length(column_render_width(col, content, term_w, extra))
 }
 
-/// The `ratatui` `Alignment` for one column — the width's twin: [`column_constraint`] maps
-/// [`column_width`], this maps [`Column::align`]. The second `ratatui`-typed member of the
-/// column family, hence shell-side (ADR-0024); the axis itself is vendor-blind.
+/// The `ratatui` `Alignment` for one column.
 fn column_alignment(col: Column) -> Alignment {
     match col.align() {
         Align::Left => Alignment::Left,
@@ -664,45 +386,20 @@ fn column_alignment(col: Column) -> Alignment {
     }
 }
 
-/// One `col`-aligned table cell from its content `line` — **the** place the column-header row
-/// and every body cell ([`row_cell`], [`badge_cell`]) resolve their edge, so the two surfaces
-/// can never flush opposite ways and no arm hand-spells an `Alignment`. A `Cell::style` applied
-/// afterwards (the recede/badge tints) cascades over the cell rect and leaves the line's own
-/// alignment alone.
+/// One aligned table cell: the one place the header row and the body cells resolve their
+/// edge, so the two cannot flush opposite ways.
 fn aligned_cell<'a>(line: Line<'a>, col: Column) -> Cell<'a> {
     Cell::from(line.alignment(column_alignment(col)))
 }
 
-/// The content floor for the `Service` column ([`service_col_width`]'s clamp). It must hold
-/// the `"Service"` header label (7 cells) plus one cell of breathing room: ratatui `Table`
-/// does **not** auto-fit headers, so a narrower column clips the header even with no rows.
-/// `Service` sizes to its widest visible name above this floor (up to the available width, so
-/// a long name still truncates only when the terminal genuinely can't hold it); a narrow one
-/// squeezes it toward this floor.
+/// The `Service` column's floor: its header plus one cell, since ratatui does not auto-fit
+/// headers.
 const SERVICE_COL_MIN: u16 = 8;
 
-/// The content width of one row's `Service` cell — the cells [`row_cell`] draws in the
-/// `Service` column, so [`service_col_width`] sizes the column to exactly what renders.
-/// **Mirrors `row_cell`'s `Service` arm** (the one drift surface): a `Service` row carries its
-/// composed `service` string raw — the reconcile marker, emitted by [`layout::service_row`] only
-/// on an orphan/stale row, is baked into it, so measuring `row.service` already accounts for
-/// whatever that row carries (nothing extra when unmarked); a `Group`
-/// header and an **empty** `Peek` likewise carry `row.service` raw; a **real** `Peek` empties
-/// its Service cell (its rail overpaints past the column, [`render_peek_rails`]) so its long
-/// trace text must **not** inflate the column — it counts as zero. The `Queues` header and a
-/// lane row count as zero for the same reason: the section is its **own** table, laid from
-/// column 0 and overpainted whole ([`render_queue_rows`]), so its `Service` cell is empty —
-/// and a lane name is not a service name, with no business sizing the column every service row
-/// shares. It sizes nothing **in the list**: the only column a lane name reaches is the
-/// section's own `Queue` one, folded over the section's own lanes and the width the shell
-/// stamps ([`layout::queue_cols`](crate::layout::queue_cols)). The section's blank separator
-/// measures its empty cell — 0 — so the column never reflows for it.
-/// The span split that arm draws ([`service_prefix_spans`]) is **colour-only**: it is a byte
-/// partition that concatenates back to `row.service`, so measuring the string still measures
-/// exactly the spans that render. **Pure**.
-///
-/// `pub(crate)` so [`layout::list_view`](crate::layout::list_view) can fold the same width over
-/// the **fully-expanded** row set (one drift surface — the measurement matches what renders).
+/// The content width of one row's `Service` cell, mirroring `row_cell`'s `Service` arm. A
+/// real peek, the `Queues` header and a lane row overpaint past the column with an empty cell,
+/// so they count as zero: a trace text or a lane name must not size the column every service
+/// row shares.
 pub(crate) fn service_cell_content_width(row: &Row) -> u16 {
     let width = |s: &str| s.width() as u16;
     match row.kind {
@@ -714,69 +411,27 @@ pub(crate) fn service_cell_content_width(row: &Row) -> u16 {
     }
 }
 
-/// The `Service` column's width at terminal width `term_w`, given the precomputed `content`
-/// width — the widest Service-cell content over the **fully-expanded** row set (indent +
-/// reconcile marker included, via [`service_cell_content_width`]), folded once by
-/// [`layout::list_view`](crate::layout::list_view) and stamped on the view. `avail` is the width
-/// left for `Service` once the columns **visible at `term_w`** and their inter-column gaps are
-/// subtracted from the table's content region; the arithmetic reproduces ratatui's own column
-/// layout exactly — the content region is the whole `term_w`, [`column_reserve`] is what
-/// the other columns and gaps consume — and it is folded over the *same* width-keyed
-/// [`visible_columns`] the table lays out, so a `Length` here never clips a fixed column.
-///
-/// Two regimes, split at [`stretch_floor`]:
-///
-/// - **Below it** (every shed rung) the column is **content-fit**, clamped to
-///   `[SERVICE_COL_MIN, avail]`. Measuring over the expanded set (not the collapse-filtered
-///   visible rows) makes it collapse-independent: a folded group's members — often the longest
-///   names — still count, so an expand/collapse never reflows the table. When the content fits,
-///   the un-consumed remainder parks on the right under `Flex::Start`; when it doesn't, it
-///   floors at `avail` and fills the row. That holds all the way down to 30 cols — the width at
-///   which the last rung's reserve (22) plus the [`SERVICE_COL_MIN`] floor (8) exactly saturates
-///   the terminal. Below 30 the floor wins over `avail`, the table is over-constrained and every
-///   `Length` cell clips together — "identity last", as [`plan_header`] does; there is no
-///   further fallback.
-/// - **At and above it** the column is the **flex sink** again (ADR-0070 §6 as amended
-///   2026-09-09): it takes the whole remainder `Trigger`'s capped share of the slack leaves, so
-///   the table's right edge is the terminal's. `content` is deliberately **ignored** there —
-///   the width is a pure function of `term_w`, so no column moves as a service is added,
-///   renamed, filtered or collapsed. The content-fit fold above therefore governs the shed
-///   rungs alone.
-///
-/// `extra` is the cells a family board's wider `State` column takes ([`family_extra`]). They
-/// come off `avail` **before** either regime, so a name that fits what is left keeps its full
-/// width below the floor, and the row still sums to `term_w` above it.
-///
-/// **Pure** — unit-tested without a terminal.
+/// The `Service` column's width at `term_w`, given the widest content over the fully expanded
+/// rows. Below [`stretch_floor`] it is content-fit, clamped to what the visible columns leave,
+/// so a collapse never reflows it. At and above the floor it is the flex sink and ignores
+/// `content`, so no column moves as a service is added or renamed. `extra` comes off first.
 fn service_col_width(content: u16, term_w: u16, extra: u16) -> u16 {
-    // Derived from the visible set at this width so it can't drift from the actual columns.
     let avail = term_w
         .saturating_sub(column_reserve(visible_columns(term_w)))
         .saturating_sub(extra);
     if term_w < stretch_floor() {
         return content.clamp(SERVICE_COL_MIN, avail.max(SERVICE_COL_MIN));
     }
-    // At and above the floor the column is the **remainder**: everything `avail` leaves once
-    // `Trigger` has taken its share of the slack. Computing it as the leftover — rather than as
-    // `SERVICE_COL_WANT` plus a second share — is what makes the exact fill arithmetic instead
-    // of a rounding argument: `column_reserve + trigger_stretch + service == avail + reserve ==
-    // term_w`. No underflow: above the floor `avail >= SERVICE_COL_WANT` (22) while the trigger
-    // stretch is at most a quarter of `avail - 22`.
+    // The remainder, which makes the exact fill arithmetic rather than a rounding argument.
+    // No underflow: above the floor `avail >= SERVICE_COL_WANT` and the stretch is a quarter.
     avail - (trigger_col_width(term_w) - TRIGGER_COL_WIDTH)
 }
 
 impl Shell {
-    /// Enter raw mode and the alternate screen, restoring on drop. `clock` is the civil
-    /// clock the run-tree's ticking TOOK is measured against (production passes the real
-    /// `SystemLogClock`). `keymap` is the lowered keymap dispatch reads (keybindings slice
-    /// 2); production passes the loaded config's, or the default when no config loaded.
-    /// `requested` is the palette depth the client's own config asked for
-    /// (`top { color … }`, already resolved to a decided depth by the caller); the
-    /// `NO_COLOR` convention still overrides it here, so the precedence `NO_COLOR` →
-    /// `top { color }` → [`Palette::Ansi`] is enforced in this one place.
+    /// Enter raw mode and the alternate screen, restoring on drop. `NO_COLOR` overrides the
+    /// `requested` palette here, the one place that precedence is enforced.
     pub fn enter(clock: Arc<dyn LogClock>, keymap: Keymap, requested: Palette) -> io::Result<Self> {
-        // Install the panic hook before raw mode, so even a panic during `Terminal`
-        // construction below restores the terminal and prints visibly.
+        // Before raw mode, so a panic during construction still restores and prints.
         let panic_guard = PanicGuard::install();
         let guard = TermGuard::enter()?;
         let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
@@ -788,26 +443,18 @@ impl Shell {
             table_state: TableState::default(),
             anchor: Instant::now(),
             heartbeat_bucket: 0,
-            // Seed the held civil stamp before the clock moves into the struct: the first
-            // `draw` sits in bucket 0 (nothing painted yet), so it holds this enter-time
-            // stamp — sub-second stale and in the same bucket, i.e. already correct.
+            // The first draw sits in bucket 0, so this enter-time stamp is already correct.
             civil_now: clock.now_local(),
             clock,
             keymap,
         })
     }
 
-    /// Redraw the current view for `model`, measuring uptime/elapsed against
-    /// `now`. In the **list** view the header and footer are pinned and the table
-    /// flexes (ADR-0025 flex+pin); in the **log** view (ADR-0027) the title and footer
-    /// are pinned and the log lines + scrollbar flex. `model` is `&mut` so the log
-    /// view can stamp its measured viewport height back onto the model — the pure
-    /// scroll math clamps against it (the same data hand-off `now` is).
+    /// Redraw the current view for `model` at `now`. `&mut`, so a view can stamp its measured
+    /// geometry back onto the model for the scroll math.
     pub fn draw(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
-        // Advance the held civil stamp **before** re-sampling the bucket below: `heartbeat_bucket`
-        // still describes the frame on screen here, which is the only signal that says whether a
-        // new bucket rolled. (Same ordering footgun `render_clock` warns about — moved after the
-        // re-sample, `bucket_due` is permanently false and the peek/tree TOOK freezes forever.)
+        // Before re-sampling the bucket: moved after, `bucket_due` is always false and every
+        // `TOOK` freezes.
         self.civil_now = quantized(
             self.anchor,
             now,
@@ -816,10 +463,6 @@ impl Shell {
             self.clock.now_local(),
             HEARTBEAT_CADENCE,
         );
-        // Advance the heartbeat bucket to `now`'s floored-second slot: the drive loop's
-        // `heartbeat_due` fires once per new bucket to force an idle repaint, so the
-        // `now`-fed cells (elapsed/uptime timers) tick. The cadence decision lives here in
-        // the lone effectful module; the model stays clock-free.
         self.heartbeat_bucket = sample_bucket(self.anchor, now, HEARTBEAT_CADENCE);
         let civil = self.civil_now;
         if model.is_info_view() {
@@ -831,24 +474,15 @@ impl Shell {
         self.draw_list(model, now, civil)
     }
 
-    /// Whether the 1 Hz idle heartbeat is due at `now`: a new floored-second bucket has
-    /// begun since the last paint. The drive loop reads this to paint at most once per
-    /// wall-second when nothing else changed, so the `now`-fed cells (elapsed/uptime
-    /// timers) tick. Trivial effect-free glue over the tested [`bucket_due`]; touches no
-    /// terminal (the shell stays the lone effectful module).
+    /// Whether the 1 Hz idle heartbeat is due at `now`: a new floored-second bucket has begun
+    /// since the last paint.
     pub fn heartbeat_due(&self, now: Instant) -> bool {
         bucket_due(self.anchor, now, self.heartbeat_bucket, HEARTBEAT_CADENCE)
     }
 
-    /// The instant the live loop should feed to [`draw`](Self::draw): a 1 Hz-quantized render
-    /// clock that advances only when a new heartbeat bucket begins, holding `render_now` (the
-    /// bucket instant of the frame currently on screen) between ticks. Nav/event redraws thus
-    /// repaint fresh *content* but read the held instant for every `now`-fed cell, so the
-    /// elapsed/age/uptime/Next timers tick at exactly 1 Hz instead of racing per keypress. The
-    /// live generalization of `await_reconnect`'s `frozen` pin: pinned *between* ticks here,
-    /// released each second. Must be called **before** `draw`, mirroring
-    /// [`heartbeat_due`](Self::heartbeat_due): `heartbeat_bucket` reflects the on-screen frame,
-    /// so calling after `draw` would compare against the just-stamped bucket and never advance.
+    /// The instant to feed [`draw`](Self::draw): a render clock that advances only when a new
+    /// heartbeat bucket begins, so a keypress repaints content but no timer races ahead. Call
+    /// it before `draw`, which stamps the bucket it compares against.
     pub fn render_clock(&self, render_now: Instant, now: Instant) -> Instant {
         quantized(
             self.anchor,
@@ -860,10 +494,7 @@ impl Shell {
         )
     }
 
-    /// Render the **list** view (the default, and the log/info fallback). `Service` is the
-    /// lone column with no named reserve (ADR-0070): ratatui lays out the fixed columns and
-    /// `Service` takes what is left — its measured content below [`stretch_floor`], the whole
-    /// remainder at and above it. The layout still owns the vertical flex/pin.
+    /// Render the list view, also the log and info fallback.
     fn draw_list(
         &mut self,
         model: &mut DashboardModel,
@@ -872,27 +503,16 @@ impl Shell {
     ) -> io::Result<()> {
         let size = self.terminal.size()?;
         let term_w = size.width;
-        // Stamp the full list content width before laying out, so the activity-peek renderer
-        // budgets each full-width line against the region the overpaint fills (mirrors
-        // `draw_split`'s `set_log_content_width`). Selection is carried entirely by the per-row
-        // background bar ([`row_style`]), so no highlight gutter is carved off the left: the
-        // table's content region — the span the fixed columns, their gaps and the flex
-        // `Service` column fill — is the whole terminal width, whose right edge is exactly
-        // where the run tree flushes its rail. Pure column math, so the budget and the drawn
-        // width agree and the right-flushed rail lands on the last content column.
+        // Stamp the content width, which the peek's full-width lines budget against: no
+        // highlight gutter is carved off, so it is the whole terminal width.
         model.set_list_content_width(usize::from(term_w));
-        // Stamp the civil clock too, so the activity-peek rail measures a running node's ticking
-        // TOOK against the **held, heartbeat-quantized** stamp `draw` sampled — the civil twin of
-        // the quantized `now`, so a nav repaint inside a bucket moves no peek duration either.
-        // Threaded in as data — the pure core stays clock-free.
+        // The held civil stamp, so a repaint inside a bucket moves no peek duration.
         model.set_civil_now(civil);
         let keys = Keys::from(&self.keymap);
         let view = list_view(model, now, keys);
-        // The run state drives the header dot accent (color path only).
         let run_state = model.run_state;
         let palette = self.palette;
-        // Sync ratatui's TableState selection from the model's selection (the layout
-        // already clamped it to the visible set) — model stays the source of truth.
+        // The layout already clamped the selection to the visible set.
         self.table_state.select(view.selected);
         let table_state = &mut self.table_state;
         let overlay: &DashboardModel = model;
@@ -903,16 +523,9 @@ impl Shell {
         Ok(())
     }
 
-    /// Redraw the combined **run view** (ADR-0071): a pinned list-row header over exactly one
-    /// full-screen pane — the log or the tree, whichever [`Pane`] is focused (ADR-0076). The
-    /// pane geometries come from the terminal size through the pure [`split_geometry`]; each
-    /// pane's viewport height + the log content width are stamped onto the model (so both
-    /// scroll clamps / the physical-row eviction stay right) **before** the pure builders read
-    /// them — both panes' views are built every frame, even the hidden one. The civil clock
-    /// arrives **held and heartbeat-quantized** from [`draw`](Self::draw) and is threaded
-    /// into both builders and the header — the civil twin of the quantized
-    /// render-clock hand-off, so nav keypresses never advance a timer. Falls back to the
-    /// list if the service vanished (a stable seed never lets that happen).
+    /// Redraw the run view: the pinned list-row header over the focused pane. Each pane's
+    /// geometry is stamped onto the model before the builders read it, and both panes are
+    /// built every frame. Falls back to the list if the service vanished.
     fn draw_split(
         &mut self,
         model: &mut DashboardModel,
@@ -927,20 +540,14 @@ impl Shell {
         let footer = run_footer(model, focus, now, keys);
         let footer_h = footer_rows(&footer, size.width, size.height).len() as u16;
 
-        // The three bands' geometry, computed once from the terminal size (which equals
-        // `frame.area()`, so the viewport stamps here match what `render_split` draws). The
-        // shown pane owns the whole body; the hidden pane's viewport naturally stamps 0.
+        // The same size `render_split` draws, so the stamps match; the hidden pane stamps 0.
         let geom = split_geometry(Rect::new(0, 0, size.width, size.height), footer_h, focus);
         model.set_tree_viewport(geom.tree_body_h);
         model.set_log_viewport(geom.log_body_h);
-        // The physical-row eviction math in `apply_log` needs the log content width (ADR-0042).
         model.set_log_content_width(geom.log_content_w);
-        // The held civil clock, threaded into both builders + the header row (the tree's ticking
-        // TOOK and the header's liveness/elapsed cells all measure against it).
         model.set_civil_now(civil);
 
-        // Build both panes' neutral views + the shared list-row header. `tree_card()` resolves
-        // the run service regardless of which pane is focused, so both build for one service.
+        // `tree_card()` resolves the run service whichever pane is focused.
         let Some(tree) = treeview::tree_view(model, geom.tree_body_h, civil, geom.tree_content_w)
         else {
             return self.draw_list(model, now, civil);
@@ -951,16 +558,11 @@ impl Shell {
         let Some(card) = model.tree_card() else {
             return self.draw_list(model, now, civil);
         };
-        // The header is the run service's list row through the SHARED `service_row` seam
-        // (empty connector — a header sits at column 0, not under a group), so it can never
-        // drift from the list row it mirrors (the header↔list parity guarantee). It keeps the
-        // QUALIFIED name: no group header sits above it, and the split view's pane titles are
-        // fixed `Trace`/`Log · …` labels, so this row is the only thing naming the service —
-        // a leaf alone would leave two namespaces sharing it indistinguishable.
+        // The run service's list row through the shared `service_row`, so it cannot drift
+        // from the row it mirrors. Qualified, since nothing else in this view names the
+        // service.
         let header_row = layout::service_row(model, card, "", layout::NameStyle::Qualified, now);
-        // Keyed on the terminal width, not the header band's — they are the same number (the
-        // band is `bands[0]` of a vertical split), which is what makes the header shed exactly
-        // the columns the list sheds at that width.
+        // Keyed on the terminal width, so the header sheds exactly what the list sheds.
         let cols: Vec<Column> = visible_columns(size.width).collect();
         let extra = family_extra(model.has_families());
 
@@ -983,10 +585,7 @@ impl Shell {
         Ok(())
     }
 
-    /// Redraw the per-service info/detail view (ADR-0030). A static detail page — no
-    /// viewport stamping or scrollbar geometry, unlike [`draw_split`](Self::draw_split).
-    /// If the detailed service vanished (cannot happen with a stable seed) it falls back
-    /// to the list rather than drawing nothing, exactly as `draw_split` does.
+    /// Redraw the info view, falling back to the list if the service vanished.
     fn draw_info(
         &mut self,
         model: &mut DashboardModel,
@@ -1006,12 +605,8 @@ impl Shell {
         Ok(())
     }
 
-    /// Poll for a key for up to `timeout`, translating it to a [`Control`] in the surface
-    /// `ctx` names ([`KeyContext::of`] reads it off the model — the single source of truth
-    /// for which surface owns the keys; the shell holds no parallel flag). With no key (or a
-    /// not-yet-wired one) it returns [`Control::Continue`]; a terminal resize returns
-    /// [`Control::Redraw`]. The classification itself lives in the pure [`translate_event`]
-    /// — this holds only the effects (`event::poll`, `event::read`).
+    /// Poll for a key for up to `timeout` and translate it in the surface `ctx` names: no key
+    /// is [`Control::Continue`], a resize [`Control::Redraw`].
     pub fn poll_control(&mut self, timeout: Duration, ctx: KeyContext) -> io::Result<Control> {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
@@ -1020,9 +615,8 @@ impl Shell {
     }
 }
 
-/// Which surface owns the keys at a poll — the facts [`translate_key`] dispatches on. The
-/// **confirm modal** takes precedence over every other surface, then the capturing help
-/// overlay; `log`/`tree` are the combined run view's pane focus.
+/// Which surface owns the keys at a poll. The confirm modal takes precedence, then the help
+/// overlay; `log`/`tree` are the run view's pane focus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyContext {
     /// The confirm modal is up ([`DashboardModel::is_confirming`]).
@@ -1056,13 +650,8 @@ impl KeyContext {
     }
 }
 
-/// The depth a session actually paints at: the `requested` one, unless `NO_COLOR`
-/// suppresses colour — in which case **every** requested depth flattens to
-/// [`Palette::Plain`]. Colour is suppressed by the `NO_COLOR` convention (no-color.org) iff
-/// the variable is **present and non-empty**; unset or empty leaves it on. **Pure** — the env
-/// value arrives as data ([`Shell::enter`] reads it once, `var_os` keeping a non-UTF8
-/// `NO_COLOR` counting as "present"), so the precedence `NO_COLOR` → `top { color }` →
-/// [`Palette::Ansi`] is unit-testable without a terminal or the process environment.
+/// The depth a session paints at: `requested`, unless `NO_COLOR` is present and non-empty,
+/// which flattens every depth to [`Palette::Plain`].
 fn session_depth(requested: Palette, no_color: Option<&OsStr>) -> Palette {
     match no_color {
         Some(v) if !v.is_empty() => Palette::Plain,
@@ -1070,37 +659,19 @@ fn session_depth(requested: Palette, no_color: Option<&OsStr>) -> Palette {
     }
 }
 
-/// The accent style for a badge's `state` cell. The bold/dim **baseline** is applied
-/// unconditionally (`crashed` and `busy` bold; `stopped` and `queued` dim) so the no-color render
-/// still carries the signal. When `color`, the palette fg is layered on **additively**
-/// (the modifier stays): `starting`/`stopping` are yellow (transitional/caution), `busy` is
-/// the one accent, `queued`/`checking` are the accent's **pre-run step** — the work exists,
-/// nothing is running — which the palette spells per depth: at `ansi` that is `busy`'s own cyan
-/// (sixteen colours hold no darker one), so the **dim** alone tells the tier apart, and at
-/// `truecolor` it is a darker blue of its own with the same dim kept over it. Either way `busy`
-/// stays the only thing that shouts, and under `NO_COLOR` the dim carries it alone, as
-/// `stopped`'s does. `crashed` is red, and the two resting states recede in two
-/// shades: `idle` is light gray (on, at rest) and `stopped` is a darker gray (off) — distinct
-/// side by side.
-/// All `Color` decisions live here, never on the neutral `Row`.
-///
-/// `selected` is read for the `stopped` de-emphasis alone ([`stopped_recede`], the one source
-/// [`row_line_style`] reads too, so the badge can never stay gray on a bar the rest of the row
-/// has left): under the cursor the whole stopped row lifts to full weight, so this cell adds
-/// nothing. Every other arm ignores the flag — `crashed`'s red and `busy`'s cyan are status
-/// hues, and selection changes weight, never a hue (the rule [`status_style`] already states).
+/// The accent style for a badge's `state` cell. The bold/dim baseline always applies, so the
+/// no-color render still carries the signal, and the palette fg layers on top: caution for
+/// transitions, the accent for `busy` alone, its dimmer step for the pre-run tier, red for a
+/// crash, and two grays for the resting states. `selected` only lifts a stopped row's recede.
 fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
-    // The one cell that patches over the row's line style, so it reads the same predicate: a
-    // selected stopped row is not receded, here or on its line.
+    // Reads the same predicate as the row's line style.
     if matches!(badge, Badge::Stopped) && !stopped_recede(badge, selected) {
         return Style::default();
     }
     let base = match badge {
-        // `crashed` is the alarm, `busy` the one transient worth catching — bold so both
-        // read even with color off.
+        // Bold, so both read with colour off.
         Badge::Crashed | Badge::Busy => Style::default().add_modifier(Modifier::BOLD),
-        // A voluntarily `stopped` service reads dimmed — and so do the two pre-run states,
-        // which is what keeps their cyan from competing with the `busy` they sit beside.
+        // Dimmed, which keeps the pre-run states' accent from competing with `busy`.
         Badge::Stopped | Badge::Queued | Badge::Checking => {
             Style::default().add_modifier(Modifier::DIM)
         }
@@ -1110,41 +681,22 @@ fn badge_style(badge: Badge, selected: bool, palette: Palette) -> Style {
         return base;
     }
     let role = match badge {
-        // The arming/draining states pop in caution — transitional against the dimmed table
-        // (a wedged `Stopping {elapsed}` in yellow flags a stuck drain).
+        // A wedged `Stopping {elapsed}` in yellow flags a stuck drain.
         Badge::Starting | Badge::Stopping => Hue::Caution,
-        // `busy` is the lone accent — it reads "in progress", not a health verdict.
         Badge::Busy => Hue::Accent,
-        // A `queued` run and a `checking` beat are the same family (each is about to be
-        // that work, or looking for it), one step back from it: their own role, which the
-        // palette spells as the accent itself at `ansi` — nothing darker exists there, so
-        // the DIM the baseline above applied is the whole separation — and as a darker step
-        // of the accent at `truecolor`, where the tier stops resting on an attribute a
-        // terminal may drop.
+        // The accent itself at `ansi`, where only the baseline's DIM separates it, and a
+        // darker step at `truecolor`.
         Badge::Queued | Badge::Checking => Hue::AccentDim,
         Badge::Crashed => Hue::Alarm,
-        // The two resting states recede in two named shades so they read below the
-        // active/transitional badges yet stay distinct on vs off. Where a theme collapses
-        // ANSI 7/8 into one gray, `top { color truecolor }` spells both as explicit
-        // triples instead ([`crate::palette`]'s RGB arm).
+        // Two shades, so on and off stay distinct below the active badges.
         Badge::Idle => Hue::Idle,
         Badge::Stopped => Hue::Muted,
     };
     palette.hue(role).map_or(base, |c| base.fg(c))
 }
 
-/// The `State`-cell for a `badge`: its glyph + label, styled by [`badge_style`]. Shared by a
-/// service row and a **crashed** group header (which renders [`Badge::Crashed`]), so the two
-/// state cells can never drift (ADR-0064). Owns its strings (`glyph().to_string()`; `label()`
-/// is `'static`), so the cell borrows nothing from the row.
-///
-/// When `elapsed` is `Some` (ADR-0030), it appends to the label as `{label} {elapsed}` — the
-/// signal reads next to its badge instead of at the far-right `Last Activity` cell. The whole
-/// label inherits the badge's own accent ([`badge_style`], unchanged), so the elapsed carries
-/// the same tint; `selected` is passed straight through, read there for the stopped row's
-/// selection lift alone. The caller passes a `Some` for a live `▶ Busy` run (its run age) and a
-/// transitional `Starting`/`Stopping` (its dwell time); every other state is passed `None` and
-/// grows no composite label.
+/// The `State` cell for a `badge`, shared by a service row and a crashed group header so
+/// the two cannot drift. An `elapsed` appends as `{label} {elapsed}`, in the badge's tint.
 fn badge_cell(
     badge: Badge,
     busy: Option<(usize, usize)>,
@@ -1152,9 +704,6 @@ fn badge_cell(
     selected: bool,
     palette: Palette,
 ) -> Cell<'static> {
-    // Definitionally the `State` cell (ADR-0064 single-sources it across a service row and a
-    // crashed group header), so it names its own column rather than taking an edge parameter
-    // with one possible value: the glyph stays flush at the column's left edge.
     aligned_cell(
         Line::from(badge_state_text(badge, busy, elapsed)),
         Column::State,
@@ -1162,12 +711,8 @@ fn badge_cell(
     .style(badge_style(badge, selected, palette))
 }
 
-/// The exact text a `State` cell renders — `"{glyph} {label}"`, then a busy family's share
-/// (`▶ Busy 2/3`, [`crate::family::busy_share`]) and the elapsed, each when the caller supplies
-/// one ([`badge_cell`]). Factored out so the
-/// [`every_fixed_column_holds_its_widest_cell`](tests::every_fixed_column_holds_its_widest_cell)
-/// width-pin measures the same
-/// string the cell paints, not a re-typed copy of the composition.
+/// The exact text a `State` cell renders, factored out so the width pin measures the very
+/// string the cell paints.
 fn badge_state_text(badge: Badge, busy: Option<(usize, usize)>, elapsed: Option<&str>) -> String {
     let mut text = format!("{} {}", badge.glyph(), badge.label());
     if let Some((busy, copies)) = busy {
@@ -1181,19 +726,11 @@ fn badge_state_text(badge: Badge, busy: Option<(usize, usize)>, elapsed: Option<
     text
 }
 
-/// The accent style for the header status dot, by run state (the palette's header
-/// element). Plain when `color` is off — the dot **glyph** alone carries the state, as
-/// today — so the no-color title is unchanged.
-///
-/// A drain is a drain: the quitting accent is [`Badge::Stopping`]'s own style, asked for
-/// rather than hand-copied, so re-hueing the badge moves the header with it (the
-/// single-source discipline [`recede_style`] and [`status_cell`] follow). The header's quit
-/// glyph is sourced from the same badge in `list_view`.
+/// The accent style for the header status dot; the quitting accent is [`Badge::Stopping`]'s
+/// own, so re-hueing the badge moves the header with it.
 fn header_accent_style(run_state: RunState, palette: Palette) -> Style {
     match run_state {
-        // Plain under `NO_COLOR` on both arms: `badge_style` already degrades to a bare
-        // `Style::default()` for `Stopping`, matching the running arm's contract. `selected`
-        // is `false`: the header never sits on a selection bar (and `Stopping` ignores it).
+        // The header never sits on a selection bar.
         RunState::Quitting { .. } => badge_style(Badge::Stopping, false, palette),
         RunState::Running => palette
             .hue(Hue::Ok)
@@ -1201,17 +738,9 @@ fn header_accent_style(run_state: RunState, palette: Palette) -> Style {
     }
 }
 
-/// How far that accent reaches past the dot, into the header's left rest
-/// (` <state> <elapsed> …`). A **total** match, because "which states paint their whole
-/// segment" is a decision every future [`RunState`] has to answer:
-///
-/// - `Quitting` tints the whole segment — glyph, word, elapsed and the ` (<n> busy)` drain
-///   suffix read as one coloured run, the way the `Stopping` badge colours its whole cell.
-/// - `Running` stays deliberately calm: a green dot with plain text. Painting a healthy
-///   header green every tick would be noise, so the accent stops at the glyph.
-///
-/// Style only — the drawn strings are untouched, so `plan_header`'s pad math still describes
-/// the row the shell paints.
+/// How far that accent reaches into the header's left rest: quitting tints the whole
+/// segment, while running stays calm, a green dot with plain text. Style only, so the pad
+/// math still describes the drawn row.
 fn header_rest_style(run_state: RunState, palette: Palette) -> Style {
     match run_state {
         RunState::Quitting { .. } => header_accent_style(run_state, palette),
@@ -1219,10 +748,8 @@ fn header_rest_style(run_state: RunState, palette: Palette) -> Style {
     }
 }
 
-/// The style for the header's `top <version>` skew segment: **dim** when `color` is on,
-/// plain when off. afkd patch-bumps on every commit, so a skewed client is the normal
-/// steady state, not an alarm — the segment stays dim (never a status fg), and degrades
-/// under `NO_COLOR` to plain legible text like the rest of the header.
+/// The header's `top <version>` skew segment: dim, never a status fg, since afkd bumps on
+/// every commit and a skewed client is the normal steady state.
 fn skew_style(palette: Palette) -> Style {
     if !palette.on() {
         return Style::default();
@@ -1230,30 +757,10 @@ fn skew_style(palette: Palette) -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
-/// Render one wrapped footer row of [`Hint`]s into a styled `Line`, joining with the same
-/// [`legend::gap`] rule the wrapper uses (two spaces between `Key`/`Note` neighbours, glued
-/// around a `Bare`), so the rendered row is byte-identical to the old flat string **minus
-/// the brackets**. Shared by all four footers — the list, log, info, and tree — with `base`
-/// the calm DIM legend baseline.
-///
-/// The `Key`'s `keys` span is **whitened structurally** — [`Hue::Bright`] (DIM
-/// dropped, so the key pops over the dim label) under `color`, `base + BOLD` under
-/// `NO_COLOR` (the degraded distinction; brackets were the sole `NO_COLOR` marker before).
-/// A `Note`/`Bare` renders in `base` (never whitened), so the key-vs-legend distinction
-/// survives on colour alone.
-///
-/// A key the selection **cannot take right now** ([`Hint::Key::live`] `false`) recedes
-/// instead: under `color` its key span *and* its label carry `DarkGray` over the `DIM` base —
-/// the same muted vocabulary `recede_style` uses for a receded `Last Activity` cell and for
-/// the `Stopped` badge, spelled locally because the footer never sits on the selection bar
-/// and needs none of that fn's on-bar legs. Under `NO_COLOR` it is simply the base, so the
-/// distinction degrades to "the key is not bold" and no hue is emitted. Those are the
-/// footer's **two** style axes — whitening a live key cell, receding an unavailable one —
-/// and nothing on the line is hued beyond them.
-///
-/// Reversibility (this is a *look experiment*): because the key whitens by *being* the
-/// `keys` field, re-bracketing later is a one-line change here — wrap the key span in
-/// `Span::styled("[", base)` / `"]"`. No re-parse, no re-plumbing.
+/// Render one footer row of [`Hint`]s into a styled `Line`, joined by the wrapper's own
+/// [`legend::gap`] rule. A live key's span whitens ([`Hue::Bright`], or bold under
+/// `NO_COLOR`); a key the selection cannot take recedes, its key and label muted together.
+/// Those are the footer's only two style axes.
 fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
     let key_style = palette.hue(Hue::Bright).map_or_else(
         || base.add_modifier(Modifier::BOLD),
@@ -1263,8 +770,6 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
     let dim_style = palette.hue(Hue::Muted).map_or(base, |c| base.fg(c));
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (i, h) in row.iter().enumerate() {
-        // The two-space hint separator between adjacent `Key`/`Note`; a glued `Bare`
-        // carries its own connector, so nothing is emitted around it.
         if i > 0 && legend::gap(&row[i - 1], h) == 2 {
             spans.push(Span::styled("  ".to_string(), base));
         }
@@ -1283,22 +788,15 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
                 spans.push(Span::styled(format!(" {label}"), base));
             }
             Hint::Bare(s) => spans.push(Span::styled(s.clone(), base)),
-            // A category seam is a marker for the layout pass ([`legend::grid_rows`]), never
-            // a painted cell — both row builders strip it before we get here.
+            // A layout-pass marker, stripped before here.
             Hint::Break => {}
         }
     }
     Line::from(spans)
 }
 
-/// Render the neutral [`ListView`] into the frame: a pinned header line, the flexing
-/// service table, and a pinned footer hint — no outer frame. The
-/// header is pinned by a `Constraint::Length(LIST_TITLE_ROWS)` band (the title, the host-load
-/// strip, then a blank spacer) and
-/// the footer by a `Constraint::Length` chunk; the table fills the
-/// `Constraint::Min(0)` chunk, so with fewer services the area below the last row is
-/// simply left blank (no filler rows). With more services than fit, the table body
-/// scrolls within that chunk.
+/// Render the neutral [`ListView`]: the pinned title band (title, host-load strip, spacer),
+/// the flexing table, and the pinned footer; no outer frame.
 fn render_list(
     frame: &mut ratatui::Frame,
     view: &ListView,
@@ -1306,15 +804,8 @@ fn render_list(
     run_state: RunState,
     palette: Palette,
 ) {
-    // The split title bar, pinned as the top row (no outer box): identity/health left,
-    // telemetry right-flushed. `plan_header` (pure) sheds whole telemetry segments and
-    // measures the pad against this pane width — the very spans we draw here — so the right
-    // cluster lands on the pane edge exactly and can't overwrite the left (the `tree_row_line`
-    // discipline). The shell only maps three style kinds onto the resolved strings: the skew
-    // segment is dim (`skew_style`), the state dot carries the run-state accent
-    // (`header_accent_style`, colour path only) and the left rest carries as much of it as
-    // that state warrants (`header_rest_style` — the whole drain segment while quitting,
-    // nothing while running), everything else renders plain.
+    // `plan_header` sheds and pads against this pane width, measuring the very spans drawn
+    // here, so the right cluster lands on the edge and cannot overwrite the left.
     let area = frame.area();
     let plan = plan_header(&view.header, area.width as usize);
     let mut spans = vec![Span::raw(plan.prefix)];
@@ -1333,15 +824,8 @@ fn render_list(
     spans.push(Span::raw(plan.right));
     let title = Line::from(spans);
 
-    // The host-load strip (ADR-0080), row 1 of the band: the daemon's own machine, already
-    // sized and shed to this pane by `plan_load_strip` (pure — the shell decides nothing about
-    // its content). The style mapping is one bool: every run is DIM except each lane's newest
-    // cell and the value it produced, which paint at normal weight. No `Color` is set on any
-    // span at either colour
-    // mode — `render_list`'s `color` parameter is deliberately not consulted here — so the
-    // strip carries its information through weight alone and reads identically under
-    // `NO_COLOR` (`docs/tui-style.md` §5: no threshold hue). With no strip to draw the line
-    // is empty and row 1 renders blank, the band still three rows tall.
+    // The host-load strip, already sized by `plan_load_strip`. One bool per run, weight only
+    // and never a colour, so it reads identically under `NO_COLOR`; with none the row is blank.
     let strip = match &view.load {
         Some(load) => Line::from(
             load.spans
@@ -1359,13 +843,9 @@ fn render_list(
         None => Line::default(),
     };
 
-    // The footer wraps to as many lines as its legend needs at this width (ADR-0036:
-    // geometry resolved shell-side), capped so the table keeps its body floor; the table
-    // flexes against whatever height that takes.
+    // The footer wraps to as many lines as it needs, capped to keep the table's body floor.
     let footer_rows = footer_rows(&view.footer, area.width, area.height);
 
-    // title band(pinned, LIST_TITLE_ROWS: title + load strip + spacer) · table(flex) ·
-    // footer(pinned, 1..N rows)
     let chunks = Layout::vertical([
         Constraint::Length(LIST_TITLE_ROWS),
         Constraint::Min(0),
@@ -1373,27 +853,12 @@ fn render_list(
     ])
     .split(area);
 
-    // Two lines into a three-row rect: ratatui lands them on rows 0 and 1 and leaves row 2
-    // blank for free — the same trick the one-line title `Paragraph` in a `TITLE_ROWS` rect
-    // already relies on.
+    // Two lines into a three-row rect leave row 2 blank.
     frame.render_widget(Paragraph::new(vec![title, strip]), chunks[0]);
 
-    // The visible column set ([`visible_columns`]: the full [`COLUMN_ORDER`] on a terminal wide
-    // enough for it, shedding `Trigger` → `Next Run` → `Last Activity` as it narrows — the
-    // static cadence label before the two live clocks — `Service`/`State` never). The header
-    // labels, the width `Constraint`s, and the body cells are three projections of this one
-    // set, so none can drift from what the table lays out — and `service_col_width` below folds
-    // the same set, so the reserve it subtracts is the reserve ratatui charges.
+    // The header labels, the widths and the body cells all project this one set.
     let cols: Vec<Column> = visible_columns(area.width).collect();
 
-    // Column widths, all through the one `column_constraint` ladder. Below `stretch_floor` every
-    // fixed cell is a `Length` of its named `*_COL_WIDTH` and `Service` is content-fit — sized to
-    // the widest name over the **fully-expanded** tree (folded once by `list_view` into
-    // `service_content_width`) so the fixed columns hug the names and a collapse/expand never
-    // reflows the column, with the freed width parked on the right under `Flex::Start` (see the
-    // `.flex`). At and above the floor the table **stretches**: `Trigger` takes a capped quarter
-    // of the slack and `Service` the rest, so the widths saturate the row and the content-fit
-    // fold is inert (ADR-0070 §6 as amended).
     let widths: Vec<Constraint> = cols
         .iter()
         .map(|c| {
@@ -1406,16 +871,11 @@ fn render_list(
         })
         .collect();
 
-    // The header flushes to the same edge as the cells beneath it (`aligned_cell`), so a future
-    // width change can never leave a label flushed one way and its column's values the other.
-    // Both duration labels saturate their reserves today, so this is a no-op on screen.
+    // The header flushes to the same edge as the cells beneath it.
     let header = TableRow::new(cols.iter().map(|c| aligned_cell(Line::from(c.label()), *c)))
         .style(Style::default().add_modifier(Modifier::BOLD));
 
-    // Each row renders plain except the selected one, which carries a filled background bar
-    // (`SELECTION_BG` under color, `REVERSED` under NO_COLOR) so the selection is unmistakable
-    // — the per-cell `badge_style` and status tint keep their fg on top of the bar, so a
-    // selected row keeps its status color instead of flattening to white.
+    // The selected row carries a background bar; the per-cell status fgs stay on top of it.
     let body: Vec<TableRow> = view
         .rows
         .iter()
@@ -1423,27 +883,16 @@ fn render_list(
         .map(|(i, r)| render_row(r, &cols, Some(i) == view.selected, palette, area.width))
         .collect();
 
-    // Selection is carried entirely by the per-row background bar (`row_style`, applied in
-    // `render_row`), so no highlight symbol or gutter is reserved: the `Service` column starts
-    // flush at column 0 and every row shares that left origin whether or not it is selected (the
-    // bar is a style, not a width, so nothing shifts as the selection or filter moves).
+    // Selection is a style, not a width, so no highlight gutter is reserved and nothing shifts
+    // as it moves.
     let table = Table::new(body, widths)
         .header(header)
         .column_spacing(COLUMN_SPACING)
-        // `Flex::Start` (the default, pinned here as a now load-bearing dependency) parks the
-        // freed width on the right edge — load-bearing on every **shed** rung, where `Service` is
-        // content-fit and there is a remainder to park. At and above `stretch_floor` the widths
-        // saturate the row, so it is a no-op there.
+        // Parks the freed width on the right on every shed rung; a no-op once stretched.
         .flex(Flex::Start);
 
-    // Bias the scroll offset down far enough that a selected, expanded service's trailing peek
-    // tail clears the viewport floor (ratatui's `TableState` follows the *selected* row, and a
-    // peek is non-selectable, so nothing else drags the tail into view — worst on the last
-    // service, where no selectable row follows). `peek_floor_offset` bounds the bias by the
-    // service's own row, so the service never scrolls off the top, and only ever bumps the offset
-    // **down** — a natural offset that already shows the tail, and every unexpanded frame, is
-    // untouched. ratatui *retains* a pre-set offset that keeps the selected row visible
-    // (`get_row_bounds`), so this survives the render and `render_peek_rails` inherits it.
+    // Bias the offset down so a selected service's trailing peek clears the floor; ratatui
+    // retains a pre-set offset that keeps the selected row visible.
     if let Some(sel) = view.selected {
         let body_rows = chunks[1].height.saturating_sub(1) as usize;
         if let Some(want) = peek_floor_offset(&view.rows, sel, body_rows) {
@@ -1455,25 +904,17 @@ fn render_list(
 
     frame.render_stateful_widget(table, chunks[1], table_state);
 
-    // Overpaint each real activity-peek row's full-width line into its full-content-width rect,
-    // so the OUT/TOOK/ST rail right-flushes to the list's right edge (a `Table` cell clips to
-    // its column, so the peek must escape the grid). Read the table's scroll offset *after* the
-    // render, when ratatui has clamped the selected row visible, so the geometry is authoritative.
+    // A `Table` cell clips to its column, so the peek rails escape the grid by overpainting.
+    // The scroll offset is read after the render, once ratatui has clamped the selection.
     render_peek_rails(frame, view, chunks[1], table_state.offset(), palette);
 
-    // Overpaint the `Queues` section's header row and its lane rows across the same
-    // full-content-width rect — the section is its own table, laid from column 0, so it takes
-    // the peek rail's escape one column further left, off the same offset.
+    // The `Queues` section is its own table, laid from column 0, overpainted the same way.
     render_queue_rows(frame, view, chunks[1], table_state.offset(), palette);
 
-    // Each wrapped row is styled independently via `hint_line`: the trailing
-    // ` · /needle (esc)` affordance is a glued `Bare` (not whitened, and nothing in the footer
-    // is hued), the keys whiten structurally, and wrap keeps the affordance on the last row.
     render_footer(frame, &footer_rows, chunks[2], palette);
 }
 
-/// Render a view's wrapped footer `rows` ([`footer_rows`]) into `area`, each row a DIM
-/// [`hint_line`].
+/// Render a view's wrapped footer `rows` into `area`.
 fn render_footer(frame: &mut ratatui::Frame, rows: &[Vec<Hint>], area: Rect, palette: Palette) {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let footer: Vec<Line> = rows
@@ -1483,19 +924,10 @@ fn render_footer(frame: &mut ratatui::Frame, rows: &[Vec<Hint>], area: Rect, pal
     frame.render_widget(Paragraph::new(footer), area);
 }
 
-/// Overpaint each **real** activity-peek row's pre-rendered full-width line
-/// ([`peek_row_line`](crate::treeview)) into its full-content-width rect, so the OUT/TOOK/ST
-/// rail right-flushes to the list's right edge like the run tree. A ratatui `Table` cell clips
-/// to its own column, so a peek that must reach the terminal's right edge cannot live in the
-/// flex `Service` cell (which stops at the Service-column boundary); the pure layer builds the
-/// line full-width (label left, rail right-flushed to the stamped list content width) and this
-/// paints it over the emptied Service cell into a rect the width of that same content region.
-///
-/// `table` is the body chunk ([`render_list`]'s `chunks[1]`) and `offset` is the table's scroll
-/// offset read **after** its render (ratatui clamps the selected row visible, so the offset is
-/// authoritative). A peek row's screen `y` is the body top, plus one for the column header, plus
-/// its distance below the scroll offset. The `empty` placeholder has no rail and is left to the
-/// normal Service cell (no overpaint).
+/// Overpaint each real peek row's full-width line over its emptied `Service` cell, so the
+/// rail right-flushes to the list's edge as in the run tree. A row's screen `y` is the body
+/// top, one for the column header, then its distance below the scroll `offset`. The `empty`
+/// placeholder has no rail and is not overpainted.
 fn render_peek_rails(
     frame: &mut ratatui::Frame,
     view: &ListView,
@@ -1504,16 +936,14 @@ fn render_peek_rails(
     palette: Palette,
 ) {
     for (d, row) in view.rows.iter().enumerate() {
-        // A real peek row (`Some(status)`); the `None` placeholder has no rail and is left to
-        // the normal Service cell (no overpaint). The status keys the ST glyph's hue.
+        // The status keys the ST glyph's hue.
         let RowKind::Peek {
             status: Some(status),
         } = row.kind
         else {
             continue;
         };
-        // Only rows in the visible window (below the scroll offset, above the body floor). The
-        // header eats the first body row, so a row's screen offset is `1 + (d - offset)`.
+        // Only rows in the visible window; the header eats the first body row.
         if d < offset {
             continue;
         }
@@ -1534,33 +964,12 @@ fn render_peek_rails(
     }
 }
 
-/// Overpaint the `Queues` section's two escaping row kinds — its column-header row
-/// ([`RowKind::QueuesHeader`]) and every lane row ([`RowKind::Queue`]) — across the list's
-/// full content width, so the section reads as its **own** five-column table laid from column
-/// 0 rather than clipping to whatever the `Service` column happens to be.
-///
-/// The rect is [`render_peek_rails`]' verbatim (`x: table.x, width: table.width`): the pure
-/// layer composes the whole line over the section's own columns
-/// ([`layout::queue_header_line`](crate::layout::queue_header_line),
-/// [`layout::queue_lane_line`](crate::layout::queue_lane_line)) over its own two elastic
-/// widths ([`layout::queue_cols`](crate::layout::queue_cols)) and this paints it over the
-/// emptied `Service` cell — the same escape the peek rail takes, one column further left. The
-/// section therefore borrows no geometry from the table above it, in either direction.
-///
-/// A lane's line carries one style axis besides the selection bar, built by
-/// [`queue_lane_spans`]: the `Usage` field's three runs hued from the badge roles the two
-/// rows above already state — held is `▶ Busy`'s accent, a waiting pip `▷ Queued`'s pre-run
-/// step, a free cell the muted recede. The header's line carries [`Modifier::BOLD`] instead,
-/// the same weight [`render_list`] gives the list's own column-header row. Both ride **here**
-/// rather than in a cell because the whole line escapes the grid: the spans are built from the
-/// composed string and only then clipped span-wise ([`elide_spans`]), never the other way
-/// around — eliding the string first would invalidate the byte offsets [`UsageRanges`]
-/// address and silently flatten the line back to one raw span.
-///
-/// Each row keeps `row_style(selected, palette)`, the neutral selection style its row takes
-/// ([`render_row`]), so a selected lane wears the selection bar across the **whole** table
-/// width exactly as a service row does. `offset` is the table's scroll offset read **after**
-/// its render, and the window arithmetic is the peek rail's verbatim.
+/// Overpaint the `Queues` header and lane rows across the list's full content width, so the
+/// section reads as its own table rather than clipping to the `Service` column. A lane hues
+/// its `Usage` runs from the badge roles the rows above state; the header is bold. The spans
+/// are built from the composed string and only then clipped span-wise: eliding the string
+/// first would invalidate the byte offsets [`UsageRanges`] address. Each row keeps its
+/// selection style, so a selected lane wears the bar across the whole width.
 fn render_queue_rows(
     frame: &mut ratatui::Frame,
     view: &ListView,
@@ -1569,16 +978,14 @@ fn render_queue_rows(
     palette: Palette,
 ) {
     for (d, row) in view.rows.iter().enumerate() {
-        // The section's two kinds, and which of them is the header: the one that spells no
-        // bar to hue, and carries its own weight instead.
+        // The header spells no bar to hue.
         let usage = match &row.kind {
             RowKind::QueuesHeader => None,
             RowKind::Queue { usage, .. } => Some(usage),
             _ => continue,
         };
         let header = usage.is_none();
-        // Only rows in the visible window (below the scroll offset, above the body floor). The
-        // header eats the first body row, so a row's screen offset is `1 + (d - offset)`.
+        // Only rows in the visible window; the header eats the first body row.
         if d < offset {
             continue;
         }
@@ -1607,21 +1014,10 @@ fn render_queue_rows(
     }
 }
 
-/// Clip a composed line's `spans` to `budget` display cells, **span-wise**: whole spans while
-/// they fit, then the crossing one cut through the tree's shared eliding helper (which spends
-/// the last cell on a single trailing `…`), and nothing after it.
-///
-/// Clipping the spans rather than the string is what lets [`render_queue_rows`] compose the
-/// line, split its `Usage` runs off it, and only *then* fit it to the rect: the shared
-/// helper returns a **new** `String`, so eliding first would leave [`UsageRanges`]
-/// addressing a string that no longer exists and [`styled_partition`] would degrade the whole
-/// line to one flat span — the bar's hues lost silently, at exactly the widths where part of
-/// it still paints.
-///
-/// A line that already fits comes back **unchanged** (same spans, same styles, concatenating
-/// back to the composed string byte for byte), so the common case costs nothing but a width
-/// fold. Every surviving span keeps its own style, so the `…` reads in the style of the span it
-/// cut. **Pure**.
+/// Clip `spans` to `budget` display cells span-wise: whole spans while they fit, then the
+/// crossing one cut with a trailing `…`. Clipping spans rather than the string keeps the
+/// [`UsageRanges`] valid, so the bar's hues survive a clip. A line that fits comes back
+/// unchanged.
 fn elide_spans(spans: Vec<Span<'static>>, budget: usize) -> Vec<Span<'static>> {
     let width = |span: &Span<'_>| span.content.as_ref().width();
     if spans.iter().map(width).sum::<usize>() <= budget {
@@ -1634,17 +1030,14 @@ fn elide_spans(spans: Vec<Span<'static>>, budget: usize) -> Vec<Span<'static>> {
     let mut spent = 0usize;
     for (i, span) in spans.iter().enumerate() {
         let w = width(span);
-        // Strictly less: one cell always has to be left for the `…` the crossing span carries,
-        // or a clip that happened to land on a span boundary would read as a whole line.
+        // Strictly less: one cell is always left for the crossing span's `…`.
         if spent + w < budget {
             spent += w;
             out.push(span.clone());
             continue;
         }
-        // The crossing span, cut through the tree's shared helper — fed the **rest of the
-        // line** so the helper always sees an overrun and always spends its last cell on the
-        // `…`. What comes back is never wider than this span's own content, so it can never
-        // swallow a later span's style.
+        // Fed the rest of the line, so the helper always sees an overrun and spends its last
+        // cell on the `…`.
         let tail: String = spans[i..].iter().map(|s| s.content.as_ref()).collect();
         out.push(Span::styled(
             treeview::truncate_width(&tail, budget - spent),
@@ -1655,21 +1048,11 @@ fn elide_spans(spans: Vec<Span<'static>>, budget: usize) -> Vec<Span<'static>> {
     out
 }
 
-/// The minimum table scroll offset that keeps the **selected** service's trailing activity-peek
-/// tail on-screen, or `None` when the selected row has no peek run beneath it (nothing to bias).
-///
-/// The list has no scroll of its own: ratatui's `TableState` owns the offset and only ever moves
-/// it to keep the *selected* row visible (`get_row_bounds`). Peek rows are non-selectable, so an
-/// expanded service's peek tail can spill below the viewport floor with no selectable row past it
-/// to drag the offset down — the bug is worst on the last service, where nothing follows. This
-/// pre-biases the offset so `render_list` can pull that tail into view without touching the
-/// selection-follows model (the caller only ever bumps the offset **down-scroll**, never up).
-///
-/// `body_rows` is the table body's height (the chunk height less the one header row, matching
-/// [`render_peek_rails`]'s `1 +` screen-offset arithmetic). `None` (no peek run) leaves the offset
-/// untouched, so every normal frame is unchanged. **Pure.**
+/// The least table scroll offset that keeps the selected service's trailing peek rows on
+/// screen, or `None` without a peek. ratatui only moves the offset to keep the selected row
+/// visible, and peek rows are not selectable, so a last service's peek would spill below the
+/// floor. Capped at `selected`, so the service itself never scrolls off the top.
 fn peek_floor_offset(rows: &[Row], selected: usize, body_rows: usize) -> Option<usize> {
-    // Walk the run of Peek rows immediately after the selected service to its tail index.
     let mut tail = selected;
     while tail + 1 < rows.len() && matches!(rows[tail + 1].kind, RowKind::Peek { .. }) {
         tail += 1;
@@ -1677,25 +1060,17 @@ fn peek_floor_offset(rows: &[Row], selected: usize, body_rows: usize) -> Option<
     if tail == selected {
         return None; // the selected row carries no trailing peek — nothing to bias.
     }
-    // The smallest offset that lands `tail` on the last body row, but never past `selected` (so
-    // the service stays visible and ratatui retains our pre-set offset across the render).
+    // Never past `selected`, so ratatui keeps the pre-set offset across the render.
     Some((tail + 1).saturating_sub(body_rows).min(selected))
 }
 
-/// The height of a run-view pane's title band (ADR-0071): a fixed `Tree`/`Log` label on the
-/// first row, a blank spacer on the second — the same `title + spacer` band ([`TITLE_ROWS`])
-/// every pinned title in the app uses, so a pane's body sits at the same offset under the
-/// header as every other view's does.
+/// The height of a run-view pane's title band, the same `title + spacer` every pinned title
+/// uses.
 const PANE_TITLE_ROWS: u16 = TITLE_ROWS;
 
-/// The resolved geometry of the combined run view's bands (ADR-0071), computed once from the
-/// terminal `area` + the wrapped `footer_h`, so the viewport stamps
-/// ([`draw_split`](Shell::draw_split)) and the render layout ([`render_split`]) read one
-/// source — the `draw_split` "measure the geometry you draw" discipline. The whole body
-/// between the header band ([`TITLE_ROWS`]) and the pinned footer goes to the **shown** pane
-/// (ADR-0076); it reserves a single [`PANE_TITLE_ROWS`] title band, leaving `*_body_h` rows
-/// for its content and `*_content_w` cols after the 1-col scrollbar gutter. Every quantity
-/// saturates, so a tiny terminal floors a pane to 0 rows rather than underflowing.
+/// The run view's band geometry, computed once from the terminal `area` and `footer_h`, so
+/// the viewport stamps and the render read one source. Every quantity saturates, so a tiny
+/// terminal floors a pane to 0 rows.
 #[derive(Debug, Clone, Copy)]
 struct SplitGeometry {
     /// The pinned list-row header band (title + blank spacer, [`TITLE_ROWS`] tall).
@@ -1716,10 +1091,7 @@ struct SplitGeometry {
     log_content_w: usize,
 }
 
-/// The combined run view's footer as [`Shell::draw_split`] composes it: the **focused**
-/// pane's follow state lights its `f ●/○`, and a live flash replaces the whole footer for its
-/// window, exactly as it does on the list ([`treeview::split_footer`]). One fn, so the render
-/// tests read the footer through the same wiring the shell paints with.
+/// The run view's footer as [`Shell::draw_split`] composes it, for the render tests too.
 fn run_footer(model: &DashboardModel, focus: Pane, now: Instant, keys: Keys<'_>) -> Vec<Hint> {
     let following = match focus {
         Pane::Tree => model.ui.tree_scroll().is_following(),
@@ -1728,13 +1100,8 @@ fn run_footer(model: &DashboardModel, focus: Pane, now: Instant, keys: Keys<'_>)
     treeview::split_footer(focus, following, model.flash_message(now).as_deref(), keys)
 }
 
-/// Lay the combined run view out into its bands (ADR-0071/ADR-0076): header · the one shown
-/// pane · footer. **Pure** — a `ratatui` `Layout` over the given `area`, unit-tested without a
-/// terminal (the run view's geometry twin of [`pane_content_width`]).
-///
-/// The whole body band goes to `focus` and the hidden pane gets a zero-**height** rect that
-/// keeps the full **width** — so its stamped `content_w` stays real (its builder can't hit a
-/// width-0 wrap edge) while its `*_body_h` falls to 0 through the existing `saturating_sub`.
+/// Lay the run view out into header, the shown pane and footer. The hidden pane gets a
+/// zero-height rect of full width, so its stamped content width stays real.
 fn split_geometry(area: Rect, footer_h: u16, focus: Pane) -> SplitGeometry {
     let bands = Layout::vertical([
         Constraint::Length(TITLE_ROWS),
@@ -1743,7 +1110,6 @@ fn split_geometry(area: Rect, footer_h: u16, focus: Pane) -> SplitGeometry {
     ])
     .split(area);
     let body = bands[1];
-    // The shown pane owns the whole body; the other collapses to zero height (full width).
     let empty = Rect::new(body.x, body.y, body.width, 0);
     let (tree, log) = match focus {
         Pane::Tree => (body, empty),
@@ -1761,10 +1127,8 @@ fn split_geometry(area: Rect, footer_h: u16, focus: Pane) -> SplitGeometry {
     }
 }
 
-/// A run-view pane's fixed title (`Tree`/`Log · …`, ADR-0071) — with one pane on screen
-/// (ADR-0076) it is the only thing saying which pane you are in, so it is always **BOLD**:
-/// there is no second title left to contrast a dim one against. Modifier-based, so the mark
-/// survives `NO_COLOR`.
+/// A run-view pane's title, always bold: with one pane on screen it is the only thing
+/// saying which pane you are in.
 fn pane_title(label: &str) -> Paragraph<'static> {
     Paragraph::new(Line::from(Span::styled(
         label.to_string(),
@@ -1772,9 +1136,7 @@ fn pane_title(label: &str) -> Paragraph<'static> {
     )))
 }
 
-/// Paint the `░` track / `█` thumb scrollbar (ADR-0027) down the 1-col `bar_area`, one
-/// glyph per row — the shared column both run-view panes (and the list peek) draw, so the
-/// tree and log read one thumb math. A `None` scrollbar (everything fits) draws nothing.
+/// Paint the `░` track and `█` thumb down the 1-col `bar_area`; `None` draws nothing.
 fn render_scrollbar(frame: &mut ratatui::Frame, scrollbar: Option<Scrollbar>, bar_area: Rect) {
     let Some(bar) = scrollbar else {
         return;
@@ -1796,10 +1158,8 @@ fn render_scrollbar(frame: &mut ratatui::Frame, scrollbar: Option<Scrollbar>, ba
     );
 }
 
-/// The body+scrollbar logic is byte-identical to the retired standalone `render_log`; only
-/// the footer is gone (the run view renders one) and the title is a fixed label rather than
-/// the `afkd › svc` line (the header row already names the service). The log lines are
-/// neutral text (no per-line hue), so — unlike the tree pane — this pane needs no `color`.
+/// Render the run view's log pane: a scope-aware `Log · <node>` title, then the lines with
+/// the scrollbar on the right.
 fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect) {
     let chunks =
         Layout::vertical([Constraint::Length(PANE_TITLE_ROWS), Constraint::Min(0)]).split(area);
@@ -1810,7 +1170,6 @@ fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect) {
     frame.render_widget(pane_title(&label), chunks[0]);
     let body = chunks[1];
 
-    // Split the body into the line content and a 1-col scrollbar gutter on the right.
     let cols = Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(body);
     let text_area = cols[0];
     let bar_area = cols[1];
@@ -1820,25 +1179,13 @@ fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect) {
     render_scrollbar(frame, view.scrollbar, bar_area);
 }
 
-/// Render the neutral [`InfoView`] into the frame (ADR-0030): a pinned title line, the grouped
-/// detail [`Section`]s laid out across the body as a grid of **bordered panels** (the k9s/lazygit
-/// look — the card's stop-wasting-width ask), and a pinned footer of info-view keys — no *outer*
-/// frame (the panels are inset from the perimeter by a horizontal body margin).
-/// Mirrors [`render_list`]'s pinning discipline (title band is `Constraint::Length(TITLE_ROWS)`
-/// — title + blank spacer — the footer a `Constraint::Length` chunk; the body flexes via
-/// `Constraint::Min(0)`) but has no scrollbar gutter — the info view is a static detail page.
-///
-/// The body opens a second column when it clears [`INFO_TWO_COL_MIN_WIDTH`], with a **fixed**
-/// section→column assignment ([`info_section_column`]: left Overview/Activity/Health, right
-/// Trigger/Usage); below the threshold every section stacks in one column. There is no
-/// content-aware collapse gate — each section is an independently-sized panel, so a long value
-/// ellipsizes *inside* its panel ([`section_body_lines`]) rather than forcing the whole page to
-/// one column. The `State` row carries the badge's accent glyph + hue ([`badge_style`]).
+/// Render the info view: a pinned title, the sections as a grid of bordered panels, and the
+/// footer. A second column opens at [`INFO_TWO_COL_MIN_WIDTH`], with a fixed section
+/// assignment; a long value ellipsizes inside its panel rather than collapsing the page.
 fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
     let area = frame.area();
     let footer = footer_rows(&view.footer, area.width, area.height);
 
-    // title band(pinned, TITLE_ROWS: title + spacer) · body(flex) · footer(pinned, 1..N rows)
     let chunks = Layout::vertical([
         Constraint::Length(TITLE_ROWS),
         Constraint::Min(0),
@@ -1850,29 +1197,18 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
         chunks[0],
     );
 
-    // The shared row styling handed to every panel's `section_body_lines`: the header is bold
-    // and color-independent (the accent degrades identically under NO_COLOR — cyan stays reserved
-    // for `Busy`), labels dim, values full-intensity, and the lone colored accent is the `State`
-    // row's badge glyph + value styled with the badge's own hue (`badge_style`), consistent with
-    // the list badge cell.
+    // Labels dim and values full-intensity; the `State` row's badge hue is the page's one
+    // coloured accent.
     let dim = Style::default().add_modifier(Modifier::DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    // `selected: false` — the info view's `State` row is a detail line, never a selection bar.
     let state_style = badge_style(view.state_badge, false, palette);
     let state_glyph = view.state_badge.glyph();
 
-    // Inset the body by one column each side so the panel borders never touch the terminal
-    // perimeter (the info view draws no *outer* frame —
-    // `every_view_pins_its_title_band_and_draws_no_outer_frame`).
+    // Inset by one column each side, so no panel border touches the terminal perimeter.
     let body = chunks[1].inner(Margin::new(1, 0));
 
-    // The full-width `About` band above the panel grid (ADR-0030 amendment, 2026-09-01):
-    // one wrapped sentence, at most `ABOUT_MAX_ROWS` rows, in a bordered panel spanning the
-    // whole body — *not* a row inside Overview, whose ~48-cell column would ellipsize a
-    // sentence into uselessness. Wrapped against the panel **interior** (`Block::inner`
-    // gives back the body minus its two border columns). A service naming no description
-    // has `about: None`: no split happens at all, so the grid starts on the same row it
-    // always did and no row is spent on the band.
+    // The full-width `About` band, not a row inside Overview, whose narrow column would
+    // ellipsize a sentence into uselessness. With no description no row is spent on it.
     let band = view
         .about
         .as_deref()
@@ -1890,9 +1226,7 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
         None => (None, body),
     };
     if let (Some(rows), Some(area)) = (&band, band_area) {
-        // The same bordered, un-padded panel a section gets — header bold and
-        // color-independent — but neutral throughout: `State` stays the page's one colored
-        // accent.
+        // A section's panel, but neutral: `State` stays the page's one coloured accent.
         let block = Block::default()
             .borders(Borders::ALL)
             .title(Span::styled(format!(" {ABOUT_HEADER} "), bold));
@@ -1908,7 +1242,7 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
         1
     };
 
-    // In a single column everything stacks left, in display order.
+    // A fixed section-to-column assignment, so the layout does not reflow with content.
     let mut columns: Vec<Vec<&InfoSection>> = vec![Vec::new(); cols];
     for section in &view.sections {
         let target = if cols == 2 {
@@ -1919,10 +1253,8 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
         columns[target].push(section);
     }
 
-    // Split the body into `cols` equal columns with the gutter between them; within each column
-    // stack its sections as bordered panels sized to their own row count (`rows + 2` for the
-    // borders — adjacent panels' borders read as separate boxes) and a trailing `Min(0)` soaking
-    // the slack.
+    // Equal columns, each stacking its panels at their own row count plus borders, with a
+    // trailing `Min(0)` soaking the slack.
     let areas = Layout::horizontal(vec![Constraint::Fill(1); cols])
         .spacing(INFO_COL_GUTTER)
         .split(body);
@@ -1934,14 +1266,8 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
             .collect();
         let panels = Layout::vertical(constraints).split(*col_area);
         for (section, panel) in col.iter().zip(panels.iter()) {
-            // The header rides the top border (bold, color-independent — a plain border needs no
-            // color), the classic k9s/lazygit panel look.
-            //
-            // Deliberately **no** `Padding` — unlike the `render_popup` dialogs, which carry a
-            // 2/1 gutter (`docs/tui-style.md` §8). These are persistent data panels sized to
-            // their own row count (`rows + 2` above), so a gutter would cost two field rows per
-            // panel across the whole grid; a modal overlay pays that cost once and reads better
-            // for it. The divergence is the rule for panels, not drift.
+            // No `Padding`, unlike the popup dialogs: a gutter would cost two field rows per
+            // panel across the whole grid, where a modal pays it once.
             let block = Block::default()
                 .borders(Borders::ALL)
                 .title(Span::styled(format!(" {} ", section.header), bold));
@@ -1956,10 +1282,8 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
     render_footer(frame, &footer, chunks[2], palette);
 }
 
-/// The grid column a section renders in when the info view is two-up (the card's fixed
-/// assignment): the `Trigger`/`Usage` pair goes right (`1`), everything else — Overview /
-/// Activity / Health, and any unknown header — goes left (`0`). Deterministic (no content-driven
-/// bin-pack), so the layout is stable for the render tests and the operator's eye.
+/// The grid column a section renders in when two-up: `Trigger` and `Usage` right, the rest
+/// left.
 fn info_section_column(header: &str) -> usize {
     match header {
         "Trigger" | "Usage" => 1,
@@ -1967,15 +1291,9 @@ fn info_section_column(header: &str) -> usize {
     }
 }
 
-/// Build one bordered panel's body lines for [`render_info`]: each `Field` a `label  value` line
-/// with the label padded to **this panel's own** widest label (independent alignment — a wide
-/// Trigger label no longer bloats Overview), a `Pair` its two short scalars two-up. A `Field`
-/// value that overruns the panel is width-ellipsized ([`treeview::truncate_width`]) so it clips *inside* the
-/// panel and never widens the column; `Pair` values are bounded short scalars (counters/stats), so
-/// they are not truncated. The label run is dimmed and the value full-intensity for a
-/// quiet-label/clear-value read. The `State` row is the lone colored accent: its badge glyph +
-/// value carry the badge's own hue (`state_style`) — the same degradation under NO_COLOR (bold,
-/// no fg) as the list badge cell.
+/// One panel's body lines: each `Field` a `label  value` line, padded to this panel's own
+/// widest label and ellipsized inside the panel; each `Pair` two short scalars two-up. Labels
+/// dim, values full-intensity, and the `State` row in its badge's hue.
 fn section_body_lines(
     section: &InfoSection,
     inner_w: usize,
@@ -1983,7 +1301,6 @@ fn section_body_lines(
     state_style: Style,
     state_glyph: char,
 ) -> Vec<Line<'static>> {
-    // This panel's own `Field` label column and `Pair` two-up widths (independent per panel).
     let field_label_w = section
         .rows
         .iter()
@@ -2018,12 +1335,9 @@ fn section_body_lines(
     for row in &section.rows {
         match row {
             InfoRow::Field((label, value)) => {
-                // The value starts after the padded label + a 3-space gutter; ellipsize whatever
-                // is still too wide so it clips inside the panel, never overwriting a border.
+                // Ellipsized, so it clips inside the panel and never overwrites a border.
                 if label == "State" {
-                    // The `State` row carries the badge glyph as a colored prefix (`● Idle …`) —
-                    // the one page accent — before its accented value; the glyph + trailing space
-                    // eat 2 cells of the value budget.
+                    // The badge glyph and its space eat two cells of the value budget.
                     let budget = inner_w.saturating_sub(field_label_w + 3 + 2);
                     lines.push(Line::from(vec![
                         Span::styled(format!("{label:<field_label_w$}   "), dim),
@@ -2039,9 +1353,7 @@ fn section_body_lines(
                 }
             }
             InfoRow::Pair([(la, va), (lb, vb)]) => {
-                // Lay two short scalars two-up: `la va` then a gap to the aligned second column
-                // and `lb vb`. Labels dim, values full-intensity (both neutral — the State accent
-                // is a `Field`, never a paired scalar). Bounded short scalars, so not truncated.
+                // Two short scalars two-up, never truncated.
                 let used = pair_label_w + 1 + va.chars().count();
                 let gap = pair_first_w.saturating_sub(used) + 3;
                 lines.push(Line::from(vec![
@@ -2057,26 +1369,16 @@ fn section_body_lines(
     lines
 }
 
-/// Render the **tree pane** of the combined run view (ADR-0071) into `area`: a focus-styled
-/// `Tree` pane title, then the visible run-tree rows — each a **single** full-width line of
-/// `gutter label … OUT TOOK ST` spans (the OUT/TOOK/ST metadata rail right-flushed after a
-/// pad). Mirrors [`render_log_pane`]'s pinning discipline (title `Constraint::Length`, body
-/// flexing via `Constraint::Min(0)`) *and* its content + 1-col scrollbar gutter split (`░`
-/// track / `█` thumb, the shared [`crate::scrollbar`] helper, hidden when the tree fits); the
-/// split renders the one footer, not the pane. Each row is one full-width `Line` so the rail
-/// sits flush-right *after* the budget-truncated label the pure layer produced; per-cell hues
-/// (`ST` the only colour) come from [`status_style`] (ST) and [`rail_cell_style`] (OUT/TOOK).
+/// Render the run view's tree pane: its title, then one full-width line per visible row,
+/// with the scrollbar on the right.
 fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, palette: Palette) {
     let chunks =
         Layout::vertical([Constraint::Length(PANE_TITLE_ROWS), Constraint::Min(0)]).split(area);
     frame.render_widget(pane_title("Tree"), chunks[0]);
     let body = chunks[1];
 
-    // Split the body into the row content and a 1-col scrollbar gutter on the right,
-    // exactly as `render_log_pane`. The pure layer budgeted the rail/label against this same
-    // reduced width (`draw_split` passes `pane_content_width(pane.width)`), so `pane_w` here
-    // is `text_area.width` — the rail can never overwrite the gutter and `ST` holds its
-    // column whether or not the thumb shows.
+    // The pure layer budgeted against this same reduced width, so the rail never overwrites
+    // the scrollbar gutter.
     let cols = Layout::horizontal([Constraint::Min(0), Constraint::Length(1)]).split(body);
     let text_area = cols[0];
     let bar_area = cols[1];
@@ -2094,19 +1396,10 @@ fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, pal
     render_scrollbar(frame, view.scrollbar, bar_area);
 }
 
-/// Render the pinned **list-row header** of the combined run view (ADR-0071) into `area`:
-/// the run service's [`Row`] (built by the shared [`layout::service_row`]) as a one-row
-/// `Table` — the *same* [`Column`]s + width `Constraint`s [`render_list`] uses (via
-/// [`render_row`]/[`column_constraint`]), but with **no** column-header line (the row is
-/// self-describing: `🔷 svc  ▶ Busy …  trigger  {age}`). Folding the header through
-/// [`render_row`] is why the header can never drift from the list row it mirrors.
-///
-/// `cols` arrives already shed for the terminal width ([`draw_split`](Shell::draw_split)); no
-/// second width parameter is needed because `area` is `bands[0]` of a full-width vertical
-/// split, i.e. `area.width` **is** that terminal width — so the [`service_col_width`] it
-/// computes here folds the very set it was handed, and the header sheds exactly what the list
-/// sheds. `extra` is the list's own [`family_extra`] for the board, so on a board holding a
-/// multi-copy family the header's `State` column is as wide as the list's.
+/// Render the run view's pinned list-row header: the run service's row as a one-row
+/// `Table` through [`render_row`] and the list's own constraints, with no column-header
+/// line, so it cannot drift from the row it mirrors. `area.width` is the terminal width,
+/// so it sheds exactly what the list sheds.
 fn render_split_header(
     frame: &mut ratatui::Frame,
     header_row: &Row,
@@ -2135,11 +1428,7 @@ fn render_split_header(
     frame.render_widget(table, area);
 }
 
-/// Render the whole combined **run view** (ADR-0071/ADR-0076) — the shell's run-draw entry:
-/// the bands ([`split_geometry`]) laid out and delegated to [`render_split_header`], the
-/// **one** shown pane ([`render_tree_pane`]/[`render_log_pane`]), and the single focus-aware
-/// footer ([`treeview::split_footer`], wrapped by the shared [`footer_rows`]). No pane draws
-/// its own footer — the run view owns the one legend.
+/// Render the run view: the header, the one shown pane, and the single footer.
 #[allow(clippy::too_many_arguments)]
 fn render_split(
     frame: &mut ratatui::Frame,
@@ -2157,8 +1446,6 @@ fn render_split(
     let geom = split_geometry(area, footer_lines.len() as u16, focus);
 
     render_split_header(frame, header_row, cols, extra, geom.header, palette);
-    // Exactly one pane is drawn; the other's rect is zero-height and would render nothing
-    // anyway, but matching on `focus` keeps the intent explicit.
     match focus {
         Pane::Tree => render_tree_pane(frame, tree, geom.tree, palette),
         Pane::Log => render_log_pane(frame, log, geom.log),
@@ -2167,15 +1454,9 @@ fn render_split(
     render_footer(frame, &footer_lines, geom.footer, palette);
 }
 
-/// Assemble one run-tree row (ADR-0068) as a single full-width [`Line`]: the dim
-/// [`gutter`](crate::treeview::gutter) (guides/connector/chevron/icon), the label
-/// ([`tree_label_style`] — normal, bold+white when selected — the pure layer already
-/// budget-truncated it), a pad span carrying the same label selection style (so no dim
-/// gutter runs through a selected row's band), then the right-flushed rail cells
-/// (`OUT`/`TOOK` dim, brightening with the label when selected; `ST` the only hue). The
-/// rail is measured from the very spans that draw it and the pad
-/// fills `pane_w − gutter − label − rail`, so `ST` lands on the fixed right column and the
-/// label can never overwrite the rail (the budget floored it short).
+/// One run-tree row as a single full-width [`Line`]: the dim gutter, the label, a pad in the
+/// label's style so no dim run crosses a selected band, then the rail cells. The pad fills
+/// `pane_w` minus the drawn spans, so `ST` lands on the fixed right column.
 fn tree_row_line(row: &TreeRow, pane_w: usize, palette: Palette) -> Line<'static> {
     let gutter = gutter(row);
     let gutter_w = UnicodeWidthStr::width(gutter.as_str());
@@ -2195,11 +1476,7 @@ fn tree_row_line(row: &TreeRow, pane_w: usize, palette: Palette) -> Line<'static
     Line::from(spans)
 }
 
-/// Assemble one run-tree **body** row (ADR-0068): a leaf node's own output line, indented
-/// under it. The dim continuation guides + `▏ ` bar (from [`body_gutter`], the same string
-/// the pure budget measured), then the dim body text — a [`BodyKind::Line`] verbatim
-/// (already `…`-truncated by the pure layer) or the [`BodyKind::More`] elision `… N more`.
-/// The whole row is dim (bar + text): a body is subordinate detail, and no OUT/TOOK/ST rail.
+/// One run-tree body row, all dim: the gutter and `▏ ` bar, then the line or `… N more`.
 fn tree_body_line(body: &BodyRow) -> Line<'static> {
     let text = match &body.kind {
         BodyKind::Line(text) => text.clone(),
@@ -2211,12 +1488,8 @@ fn tree_body_line(body: &BodyRow) -> Line<'static> {
     ])
 }
 
-/// The rail spans for a row (ADR-0068): the present `OUT`/`TOOK` cells (empty when the
-/// narrow pane shed them) and the always-present `ST` cell, joined by two-space gaps —
-/// exactly the layout the pure [`rail_width`](crate::treeview) measured. `OUT`/`TOOK` are
-/// dim **unless the row is selected**, when they brighten to the label's band via
-/// [`rail_cell_style`]; `ST` carries the one row hue via [`status_cell`] (bolding, but
-/// keeping its hue, when selected). So the selected row reads as one bright band.
+/// The rail spans for a row: the present `OUT`/`TOOK` cells and the `ST` cell, as the pure
+/// layer measured them. A selected row brightens the cells, so it reads as one band.
 fn tree_rail_spans(row: &TreeRow, palette: Palette) -> Vec<Span<'static>> {
     let mut cells: Vec<Span<'static>> = Vec::new();
     if !row.out_cell.is_empty() {
@@ -2237,7 +1510,6 @@ fn tree_rail_spans(row: &TreeRow, palette: Palette) -> Vec<Span<'static>> {
         row.selected,
         palette,
     ));
-    // Join the present cells with the two-space rail gap.
     let mut spans = Vec::with_capacity(cells.len() * 2);
     for (i, cell) in cells.into_iter().enumerate() {
         if i > 0 {
@@ -2248,10 +1520,8 @@ fn tree_rail_spans(row: &TreeRow, palette: Palette) -> Vec<Span<'static>> {
     spans
 }
 
-/// The `ST` cell for a row: the [`status_glyph`] styled by [`status_style`] (green/red/
-/// yellow, degrading to bold/dim under `NO_COLOR`) — the only coloured cell on the row, so
-/// the failing `✗` is the thing the eye lands on (ADR-0068). A `selected` row bolds it
-/// (band moves as one) while keeping its hue.
+/// The `ST` cell for a row, the only coloured cell on it, so a failing `✗` is where the eye
+/// lands.
 fn status_cell(
     status: NodeStatus,
     recovered: bool,
@@ -2264,26 +1534,18 @@ fn status_cell(
     )
 }
 
-/// The indent a dialog's **listed item** carries inside the popup gutter (`docs/tui-style.md`
-/// §8): a target name, and the `… and N more` tail that stands for the ones past the cap, sit
-/// one step in from the flush prose — a note (`N skipped`), the force consequence lines, and
-/// the hint legend all stay at the gutter. Expressed once here so "does a dialog list indent?"
-/// is a one-line answer rather than a literal repeated at each site.
+/// The indent a dialog's listed item carries inside the popup gutter; prose and notes stay
+/// flush.
 const DIALOG_ITEM_INDENT: &str = "  ";
 
-/// One listed item in a dialog body: `text` indented by [`DIALOG_ITEM_INDENT`]. **The** way a
-/// dialog lists an item — a call site never spells the indent itself.
+/// One listed item in a dialog body.
 fn dialog_item_line(text: String) -> Line<'static> {
     Line::from(format!("{DIALOG_ITEM_INDENT}{text}"))
 }
 
-/// A confirm-modal target line: the service name prefixed with its status diamond, looked up
-/// by name through [`DashboardModel::row_card`] — a multi-copy family by its base, so the
-/// modal names it once, as its row does — via [`card_icon`], the same resolver the tree/list
-/// service cell uses, so the modal reads identically to the tree (🔷 for a running clean
-/// service, 🔸 for a troubled one). Indented as a listed item via [`dialog_item_line`].
-/// Defensive: a target the model does not hold (never expected in prod) falls back to the bare
-/// name rather than panicking. Plain style — a name never dresses as a key.
+/// A confirm-modal target line: the name behind its status diamond, through the same
+/// [`card_icon`] as the list, a family by its base. A name the model does not hold falls back
+/// to the bare name.
 fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
     match model.row_card(name) {
         Some(card) => dialog_item_line(format!("{} {name}", card_icon(card))),
@@ -2291,9 +1553,8 @@ fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
     }
 }
 
-/// The single tail every draw closure ends with: layer the capturing overlay, then pin the
-/// frame's wide VS16 glyphs. One seam, so a fourth view cannot silently skip the pin — and the
-/// order matters, because an overlay repaints cells and the pin must see the finished frame.
+/// The tail every draw closure ends with: the capturing overlay, then the wide-glyph pin,
+/// which must see the finished frame.
 fn finish_frame(
     frame: &mut ratatui::Frame,
     model: &DashboardModel,
@@ -2304,46 +1565,17 @@ fn finish_frame(
     pin_wide_glyph_widths(frame.buffer_mut());
 }
 
-/// Declare, on every wide **VS16** cell of the finished frame, the width `unicode-width` already
-/// measured for it — the width afkd's whole column layout is budgeted against.
-///
-/// Without it such a row paints one column right of where afkd put it, from the space after the
-/// icon to the end of the line, until something repaints that line from column 0 (moving the
-/// selection onto it is the heal an operator sees). Two `ratatui` behaviours compose into that:
-/// the buffer diff does **not** skip a wide glyph's trailing column when the symbol contains
-/// U+FE0F — it re-emits that column whenever the previous frame held a non-space there, as a
-/// workaround for terminals that fail to blank the second half of a VS16 sequence — and the
-/// crossterm backend emits `MoveTo` only for a cell that is *not* contiguous with the last one.
-/// So on a terminal that does paint the glyph two columns wide, the cursor is already past the
-/// trailing column when that column is printed with no `MoveTo`, and every contiguous cell after
-/// it inherits the `+1`.
-///
-/// `CellDiffOption::ForcedWidth` is matched *before* the branch that owns the workaround, so a
-/// pinned cell's trailing column is skipped exactly as a VS16-free `🔹`/`📦` already is, the next
-/// emitted cell is non-contiguous, and the backend emits its `MoveTo`. Reading `cell_width()`
-/// *before* assigning is what keeps this honest: it yields the measurement the layout budgeted,
-/// so the pass declares nothing new — it only makes an existing assumption legible to the diff.
-/// The `NonZeroU16` + `> 1` guard leaves the degenerate cases alone (a lone VS16 measures 0, and
-/// a width-1 sequence owns no trailing column to claim).
-///
-/// Whole-frame rather than per-row, so [`STALE_MARKER`](crate::layout::STALE_MARKER) in the `?`
-/// legend, a VS16 glyph on the info page and an emoji arriving in a log line are all covered by
-/// the one loop, and no future surface has to remember it exists.
-///
-/// **The trade, stated.** The cursor's position after a VS16 glyph is the terminal's call, not
-/// afkd's, so no byte stream is right on both classes at once. Skipping the trailing column is
-/// what buys the `MoveTo` that re-synchronizes the row, and the price is paid by the *other*
-/// class: a terminal that **ignores** VS16 paints only the first of the two cells afkd reserved,
-/// and afkd no longer repaints the second — a pinned cell's trailing column is skipped by every
-/// diff, so ink an earlier view left there survives, redrawing the row included. The row's own
-/// columns hold, which is the point of the pin. That is one stale cell instead of a misaligned row
-/// and it lands on the same terminals [`STOPPED_ICON`](crate::layout::STOPPED_ICON) already
-/// names as the accepted caveat, which is why the trade is taken in this direction.
+/// Declare on every wide VS16 cell of the finished frame the width `unicode-width` measured,
+/// the width the layout budgets against. Otherwise ratatui's diff re-emits a VS16 glyph's
+/// trailing column (a workaround for terminals that fail to blank it) with no `MoveTo`, so
+/// on a terminal that paints the glyph two wide the rest of the row lands one column right
+/// until something repaints it. `ForcedWidth` makes the diff skip that column, so the next
+/// cell gets its `MoveTo`. The trade: a terminal that ignores VS16 keeps one stale cell where
+/// it used to keep a misaligned row. Whole-frame, so no surface has to remember it.
 fn pin_wide_glyph_widths(buf: &mut ratatui::buffer::Buffer) {
     for cell in &mut buf.content {
         let symbol = cell.symbol();
-        // The byte-length test short-circuits the blank/ASCII cell the frame is mostly made of,
-        // before the scan for the selector.
+        // The length test skips the blank and ASCII cells the frame is mostly made of.
         if symbol.len() > 1 && symbol.contains('\u{FE0F}') {
             if let Some(width) = NonZeroU16::new(cell.cell_width()).filter(|w| w.get() > 1) {
                 cell.set_diff_option(CellDiffOption::ForcedWidth(width));
@@ -2352,47 +1584,27 @@ fn pin_wide_glyph_widths(buf: &mut ratatui::buffer::Buffer) {
     }
 }
 
-/// Draw the active **capturing overlay** on top of the base frame, if any (the `?` help
-/// overlay). Called **last** by [`finish_frame`], which is the tail of each of the three draw
-/// closures (list/log/info) — and of both list-fallback frames — so the overlay layers over
-/// the base render in *every* mode (a second `terminal.draw` cannot layer over the first, and
-/// the help flag does not change `ViewMode`, so a single shared helper reached from all three
-/// closures is what makes `?` work in the log/info views, not only the list).
-///
-/// Each overlay is `Clear` + a bordered `Block` + a `Paragraph`, centered on the frame.
+/// Draw the active capturing overlay over the base frame. [`finish_frame`] calls it last in
+/// every draw closure, so `?` layers over every view: a second `terminal.draw` could not.
 fn render_overlays(
     frame: &mut ratatui::Frame,
     model: &DashboardModel,
     palette: Palette,
     keys: Keys<'_>,
 ) {
-    // The disconnected overlay outranks help: while detached help cannot be toggled (keys
-    // are swallowed), but if it was already open when the daemon died, the lost-connection
-    // notice is what the operator must see.
+    // The disconnected overlay outranks help: if help was open when the daemon died, the
+    // lost connection is what the operator must see.
     if model.is_disconnected() {
         let lines = vec![Line::from(DISCONNECTED_LINE), Line::from(RECONNECTING_LINE)];
         render_popup(frame, "Disconnected", lines, palette);
     } else if let Some(pending) = model.pending_confirm() {
-        // The verb-carrying confirm modal (ADR-0026): the same popup + capturing-key surface
-        // serves the force-stop `x`-twice gate and every group fan-out gate. The verb
-        // selects the wording; the accept/cancel keys whiten structurally via `hint_line` (the
-        // same renderer the footers use), so there is no `[…]` scan and the service-name line
-        // above is plain text by construction — a name can never dress as a key.
-        // `title` is a &'static str for force but an owned String for a fan-out; a `Cow` unifies
-        // the two arms without a clone on the force path.
+        // The confirm modal; the verb picks the wording. The keys whiten through
+        // `hint_line`, so a service name above them can never dress as a key.
         let (title, lines): (std::borrow::Cow<str>, Vec<Line>) = match &pending.verb {
             ConfirmVerb::Force => {
-                // The force-stop modal carries two honesty lines before the key hints, because
-                // the "do not oversell it" bar requires both the reach and the limitation to
-                // be stated *before* `y`: (1) the blast-radius count — how many stuck services
-                // `y` hits (Decision 5); and (2) what force does and does not do — it SIGKILLs
-                // the running work (the agent + its children, so no orphaned side effect,
-                // ADR-0026) but cannot kill a wedged *thread*, which it abandons/leaks — the
-                // service stays poisoned until that thread finishes on its own, and only then
-                // reclaims. Both halves are present so a future edit that drops either
-                // honesty half fails the render test.
-                // The `{Verb} {count} {noun}` shape off the one `Verb` table the footer's
-                // `Force-stopping 2 stuck services` ack reads, so the two cannot drift.
+                // Two honesty lines before `y`: how many stuck services it hits, and that it
+                // kills the running work but abandons a wedged thread, which keeps the
+                // service poisoned until that thread finishes.
                 let verb = pending.verb.verb();
                 let count = pending.targets.len();
                 let mut lines: Vec<Line> = vec![
@@ -2421,10 +1633,7 @@ fn render_overlays(
                 ));
                 ("Force-stop".into(), lines)
             }
-            // The four operator fan-out gates (`t`/`s`/`x`/`r` over >1 member) share one body —
-            // same title shape, same capped list, same skipped line — so the verb only picks
-            // its words, off the one `Verb` table the footer's ack reads, and the four modals
-            // cannot drift apart.
+            // The four fan-out gates share one body; the verb only picks its words.
             ConfirmVerb::Run { skipped }
             | ConfirmVerb::Start { skipped }
             | ConfirmVerb::Stop { skipped }
@@ -2439,9 +1648,7 @@ fn render_overlays(
         };
         render_popup(frame, &title, lines, palette);
     } else if model.is_help_open() {
-        // Like the footer, the `?` legend drops the rows a drain refuses — derived from the
-        // model here, so the overlay and `list_view`'s footer agree without the caller
-        // remembering to say so.
+        // Like the footer, the legend drops the rows a drain refuses.
         let hints = help_lines(
             model.ui.view(),
             model.is_flat(),
@@ -2452,15 +1659,9 @@ fn render_overlays(
     }
 }
 
-/// The confirm modal's accept/cancel key hints, `accept_label` naming what `y` does in
-/// this modal. The label is the **bare verb** (`force` / `run` / `start` / `stop` /
-/// `restart`, `docs/tui-style.md` §8) — the scope is already stated by the title one row up
-/// and enumerated by the list below, and the bare verb is the same vocabulary the list
-/// footer uses. Both glyphs come from the effective keymap's
-/// `confirm` scope — the same table [`translate_confirm_key`] dispatches on, so the modal
-/// can never advertise a key it would ignore. The cancel key's `Esc` alias stays
-/// unadvertised (one glyph per action, as everywhere else); an unbound action drops its
-/// hint.
+/// The confirm modal's accept and cancel hints, `accept_label` the bare verb (the title
+/// already states the scope). From the same `confirm` scope the modal dispatches on, so it
+/// never advertises a key it would ignore.
 fn confirm_hints(keys: Keys<'_>, accept_label: &str) -> Vec<Hint> {
     [
         keys.hint(act::CONFIRM_ACCEPT, accept_label),
@@ -2471,20 +1672,10 @@ fn confirm_hints(keys: Keys<'_>, accept_label: &str) -> Vec<Hint> {
     .collect()
 }
 
-/// The shared body of an operator **fan-out** confirm (`t`/`s`/`x`/`r` over >1 member):
-/// the title `<Verb> N service(s)?` whose count is authoritative, the target list capped at
-/// `NAME_CAP` names + a `… and N more` tail (the cap must live in the content, not be left
-/// to `Paragraph` clipping), a bare `N skipped` line when some selected members were
-/// ineligible so the shorter list doesn't read as a bug, and the `y <verb> / n cancel`
-/// legend. `verb` spells both: its sentence-cased [`imperative`](Verb::imperative) titles,
-/// its lower-case [`infinitive`](Verb::infinitive) labels the hint. The body opens and closes on **content**: the blank row inside each border belongs
-/// to [`render_popup`]'s `Padding`, never to a call site.
-///
-/// The title carries the **question mark** because the modal is a gate and the title is its
-/// only prompt — nothing has been sent to the daemon, and the body is a target list plus a
-/// key legend with no question in it. (The force-stop arm asks in its first body line
-/// instead, where its `stuck` qualifier fits; an accepted divergence, `docs/tui-style.md`
-/// §8.)
+/// The shared body of an operator fan-out confirm: `<Verb> N service(s)?`, the targets capped
+/// at `NAME_CAP` with a `… and N more` tail, an `N skipped` line so a shorter list does not
+/// read as a bug, and the key legend. The title asks the question, since nothing has been
+/// sent yet. The body opens and closes on content: [`render_popup`] owns the gutter.
 fn fanout_confirm_modal<'a>(
     model: &DashboardModel,
     keys: Keys<'_>,
@@ -2518,26 +1709,22 @@ fn fanout_confirm_modal<'a>(
     )
 }
 
-/// Render the `?` help overlay legend: each [`Hint`] is one aligned row — the `Key`/`Note`
-/// cell padded to the widest across the rows + a two-space gap, then the label. The `Key` cell
-/// whitens **structurally** ([`Hue::Bright`] under colour, bold under `NO_COLOR`); the `Note` (🪦
-/// marker) cell stays plain, so the key-vs-legend distinction holds on colour alone. Alignment
-/// moves out of the string literals and into this renderer, so no bracket columns are reserved.
+/// The `?` overlay's lines: each hint one row, its key column padded to the widest. Keys
+/// whiten; the 🪦 note stays plain.
 fn help_overlay_lines(hints: &[Hint], palette: Palette) -> Vec<Line<'static>> {
     let base = Style::default();
     let key_style = palette.hue(Hue::Bright).map_or_else(
         || base.add_modifier(Modifier::BOLD),
         |c| Style::default().fg(c),
     );
-    // The key column width: the widest `keys`/`glyph` across the rows (a `Bare`, if any,
-    // measured whole so it never under-reserves).
+    // The widest cell across the rows, a `Bare` measured whole.
     let cell_w = hints
         .iter()
         .map(|h| match h {
             Hint::Key { keys, .. } => UnicodeWidthStr::width(keys.as_str()),
             Hint::Note { glyph, .. } => UnicodeWidthStr::width(glyph.as_str()),
             Hint::Bare(s) => UnicodeWidthStr::width(s.as_str()),
-            // The `?` overlay carries no category seam (it is labelled, one hint per row).
+            // The overlay carries no category seam.
             Hint::Break => 0,
         })
         .max()
@@ -2545,8 +1732,7 @@ fn help_overlay_lines(hints: &[Hint], palette: Palette) -> Vec<Line<'static>> {
     hints
         .iter()
         .map(|h| match h {
-            // The overlay lists the whole keymap, so every one of its hints is live — one
-            // key style, no recede leg.
+            // The overlay lists the whole keymap, so every hint is live.
             Hint::Key { keys, label, .. } => {
                 let pad = cell_w.saturating_sub(UnicodeWidthStr::width(keys.as_str()));
                 Line::from(vec![
@@ -2567,29 +1753,10 @@ fn help_overlay_lines(hints: &[Hint], palette: Palette) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// Draw a centered overlay popup: recede the backdrop, `Clear` the cells under the popup,
-/// then a bordered `Block` titled `title` wrapping `lines`. The box is sized to its content
-/// (clamped to the frame) with a laid-out gutter — two blank columns each side and one blank
-/// row inside the top and bottom border — so the body reads as a dialog, not text crammed in
-/// a box.
-/// The title bolds under color; the body inherits the default style so it reads clearly
-/// over the cleared region. Shared by the disconnected notice, the confirm modals and the
-/// `?` help overlay so all of them center, pad, and frame identically.
-///
-/// **The backdrop recede is owned here too**, at the one choke point every popup funnels
-/// through: [`BACKDROP_RECEDE`] is laid over the whole frame *before* the `Clear`, so the
-/// dashboard behind a modal reads as receded and captured while the popup itself — painted
-/// after — stays at full weight. See that const for why it is `DIM` alone and ungated by
-/// `color`.
-///
-/// **The gutter is owned here** (`docs/tui-style.md` §8): a call site must never open or
-/// close its body with a blank line to pad it, because the two stack into a double gutter —
-/// `lines` starts and ends on content. Enforced from the outside by
-/// `every_popup_owns_exactly_one_gutter_row`, not by trimming here (a space-only line a
-/// width check would miss still fails the render guard).
-///
-/// `title` is **Sentence case** (`Disconnected` / `Help` / `Force-stop` / `Start 5
-/// services?`), guarded by `legend::assert_sentence_case_titles`.
+/// Draw a centered popup: recede the whole frame, `Clear` the popup's cells, then a bordered
+/// `Block` titled `title` with a two-column, one-row gutter. Every popup goes through here,
+/// so they all center, pad and recede alike. Call sites never pad their own `lines`: two
+/// gutters would stack. `title` is Sentence case.
 fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, palette: Palette) {
     let content_w = lines
         .iter()
@@ -2597,9 +1764,7 @@ fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, p
         .max()
         .unwrap_or(0)
         .max(title.chars().count());
-    // +2 for the borders, +4 for the two-column gutter each side (`Padding` L/R = 2).
     let width = (content_w as u16).saturating_add(6);
-    // +2 for the borders, +2 for the one blank row inside each border (`Padding` T/B = 1).
     let height = (lines.len() as u16).saturating_add(4);
     let full = frame.area();
     let area = centered_rect(width, height, full);
@@ -2612,17 +1777,14 @@ fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, p
         .borders(Borders::ALL)
         .padding(Padding::new(2, 2, 1, 1))
         .title(Span::styled(format!(" {title} "), title_style));
-    // Order is the whole trick. `set_style` **patches** every cell already in the buffer (fg/bg
-    // untouched, `DIM` unioned into the modifier), so the base view painted before this call
-    // recedes; `Clear` then **resets** every cell of `area` — modifier included — so the popup's
-    // own cells are painted after the dim and land byte-identical to an undimmed render.
+    // Order is the trick: `set_style` patches every painted cell, so the base view recedes;
+    // `Clear` then resets the popup's rect, modifier included, so the popup paints undimmed.
     frame.buffer_mut().set_style(full, BACKDROP_RECEDE);
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-/// Center a `width`×`height` rect within `area`, clamped to it (a popup never overflows
-/// the frame). Uses ratatui's [`Flex::Center`] on each axis.
+/// Center a `width`×`height` rect within `area`, clamped to it.
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     let [row] = Layout::vertical([Constraint::Length(height)])
         .flex(Flex::Center)
@@ -2633,19 +1795,9 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     cell
 }
 
-/// The row-level style by selection (point 1): the selected row carries a filled
-/// **background bar** ([`Hue::Selection`], the [`SELECTION_BG`](crate::palette::SELECTION_BG)
-/// steel-blue at the 16-colour depth) **plus** [`Modifier::BOLD`] under colour, and
-/// [`Modifier::REVERSED`] under `NO_COLOR` (no palette to fill) — the fzf/ranger/lazygit idiom.
-/// The BOLD is a **theme-independent** second cue: weight is palette-agnostic, so selection
-/// still reads even where a terminal renders the bar faintly, and it unions cleanly over the
-/// per-cell styles (`badge_style`/`GROUP_NAME_STYLE` already bold; a receded cell deliberately
-/// **drops** the bold so it still reads quieter than its neighbours on the bar, `recede_style`).
-/// An unselected row is **plain** (no DIM: the dim only existed to make the old
-/// white row pop; with a bar the rest of the board returns to full brightness and reads more
-/// legibly). Crucially the selected row keeps its foreground: no forced White, so the per-cell
-/// `badge_style` and the whole-row status tint survive on top of the bar. **Pure** — unit-tested
-/// without a terminal.
+/// The row style by selection: the selected row carries a background bar plus BOLD under
+/// colour, `REVERSED` under `NO_COLOR`. BOLD is a theme-independent second cue for a terminal
+/// that renders the bar faintly. No forced fg, so the per-cell status hues survive on the bar.
 fn row_style(selected: bool, palette: Palette) -> Style {
     if !selected {
         return Style::default();
@@ -2656,31 +1808,14 @@ fn row_style(selected: bool, palette: Palette) -> Style {
     )
 }
 
-/// The per-cell style for a **group/config-file header**'s name: **bold**, so the grouping
-/// structure reads as a section header distinct from the services beneath it (ADR-0066). It is
-/// a modifier only — no fg/bg — so it is `NO_COLOR`-safe (the weight survives without a palette)
-/// and it *cascades over* the row's own line style: on a selected group the
-/// [`SELECTION_BG`](crate::palette::SELECTION_BG) bar (or `REVERSED` under `NO_COLOR`) still
-/// fills the row, and this bold unions on top — so a
-/// selected group reads both the bar (selected) and the bold (a group), no ambiguity. Cell-scoped
-/// (only the Service cell) so it leaves the group's `Liveness`/`Next` cells on their own
-/// `recede_style` dim path instead of colliding into a bold+dim combo. **Pure** — unit-tested
-/// without a terminal.
+/// A group header's name style: bold, so it reads as a section title. A modifier only, so it
+/// survives `NO_COLOR` and unions over the selection bar; scoped to the `Service` cell, so the
+/// group's other cells keep their own recede.
 const GROUP_NAME_STYLE: Style = Style::new().add_modifier(Modifier::BOLD);
 
-/// The whole-line style for an activity-peek row: the same **recede** the `Liveness`/`Next`
-/// columns use off the bar — [`recede_style`]'s `DIM` + [`Hue::Muted`] fg under colour, `DIM`
-/// alone under `NO_COLOR` — plus [`Modifier::ITALIC`] when it is the `empty` placeholder. A peek is
-/// subordinate detail hanging off its service, so it has to recede on *both* rungs of the
-/// grayscale/weight ladder (tui-style.md §5): on a terminal that renders `DIM` weakly (or not at
-/// all) the fg still carries it. The shade is **not** re-literalised here — it comes from
-/// `recede_style`, so there stays exactly one knob for it; `selected` is `false` because a peek
-/// is never selected, and the palette is handed straight through so the branch where colour applies
-/// gets that helper's coloured off-bar leg. The hue is strictly additive, so the `NO_COLOR` render
-/// is byte-for-byte today's (as in [`row_line_style`]). The italic is orthogonal to the dim and
-/// survives either leg: it makes an expanded service with no captured activity read as a deliberate
-/// absence rather than a status word (a real activity line stays dim only).
-/// **Pure** — unit-tested without a terminal.
+/// The whole-line style for a peek row: [`recede_style`]'s muted dim, so it recedes even
+/// where `DIM` renders weakly, plus italic for the `empty` placeholder, which reads as a
+/// deliberate absence.
 fn peek_line_style(empty: bool, palette: Palette) -> Style {
     let base = if palette.on() {
         recede_style(true, false, palette)
@@ -2694,26 +1829,10 @@ fn peek_line_style(empty: bool, palette: Palette) -> Style {
     }
 }
 
-/// Split a peek row's gutter+body prefix so the **leading group-continuation guide** rides the
-/// structural [`connector_style`] while only the **peek body** recedes into the peek's own dim.
-/// A grouped member's [`peek_gutter`](crate::layout::peek_gutter)
-/// leads with a `TREE_GUIDE_BAR` (`│  `) / `TREE_GUIDE_BLANK` run — a *service-level* tree line
-/// owned by the list hierarchy — then the peek's own [`TREE_BODY_BAR`] (`▏ `) and content. The
-/// seam between the two is exactly that first `▏ ` body bar, so `split_once` peels the guide
-/// off the front:
-///   - a **non-empty** guide ⇒ two spans: the guide at [`connector_style`] — the *same* full
-///     weight a service row's `├─`/`└─` reads, so the `│` column runs unbroken across the
-///     service→peek→service boundary and the two can't drift into a second colour map — then the
-///     body (`▏ …`) at [`peek_line_style`] (dim, +italic for the `empty` placeholder). The peek's
-///     own dim, and the placeholder's italic, fall on the body alone.
-///   - otherwise (a **top-level** un-namespaced peek whose gutter leads straight with `▏ ` —
-///     the flat overview's, where the row spends no lead-in, and only for a **1-cell** icon,
-///     since a 2-cell one still reserves one space and so takes the two-span arm — or a
-///     degenerate line with no body bar) ⇒ one span, today's single dim run — byte-identical, so
-///     nothing changes for a guideless peek.
-///
-/// `split_once` takes the **first** `▏ ` — always the gutter's body bar, ahead of any connector
-/// or label — so a label that itself embeds a `▏ ` can't move the seam. **Pure**.
+/// Split a peek row's prefix at its first `▏ ` body bar: a grouped member's leading guide
+/// takes [`connector_style`], so the `│` column runs unbroken from service to peek, and only
+/// the body recedes. A guideless peek stays one dim span. The first `▏ ` is always the
+/// gutter's, so a label embedding one cannot move the seam.
 fn peek_prefix_spans(prefix: &str, empty: bool, palette: Palette) -> Vec<Span<'static>> {
     match prefix.split_once(TREE_BODY_BAR) {
         Some((guide, body)) if !guide.is_empty() => vec![
@@ -2730,17 +1849,10 @@ fn peek_prefix_spans(prefix: &str, empty: bool, palette: Palette) -> Vec<Span<'s
     }
 }
 
-/// Emit `cell` as a byte **partition** of spans: each of `runs` in its own style, everything
-/// between them raw. The shape both composed-line surfaces paint through, so the invariant they
-/// share — the spans concatenate back to `cell` exactly, hence `sum(span widths) ==
-/// cell.width()` and no measured column moves — is stated once here.
-///
-/// `runs` must be **ascending and disjoint**, which every caller has by construction (a lane's
-/// held/free/waiting runs are laid left to right). An
-/// **empty** run is skipped, so an absent one — a saturated lane's free cells, a bar-less lane's
-/// whole field — simply contributes no span. A run that is out of order, out of bounds, or off a
-/// char boundary degrades to the single flat `Span::raw(cell)` this surface paints today rather
-/// than panicking, with a `debug_assert` so a caller bug is loud in the tests. **Pure**.
+/// Emit `cell` as a byte partition of spans, each of `runs` in its own style and the rest
+/// raw, so the spans concatenate back to `cell` and no measured column moves. `runs` must be
+/// ascending and disjoint; an empty run is skipped, and a bad one degrades to one flat span,
+/// loud in debug builds.
 fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'static>> {
     let flat = || vec![Span::raw(cell.to_string())];
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -2762,7 +1874,6 @@ fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'sta
         spans.push(Span::styled(run.to_string(), *style));
         at = range.end;
     }
-    // Nothing to style at all — the cell is the one raw span it is today, byte-identical.
     if at == 0 {
         return flat();
     }
@@ -2772,23 +1883,10 @@ fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'sta
     spans
 }
 
-/// Split a **lane** row's composed line ([`layout::queue_lane_line`]) into its styled runs: the
-/// four runs of its `Usage` field take the roles they already mean two rows above — a held `▮`
-/// is a lane-mate badged `▶ Busy`, a waiting `∙` one badged `▷ Queued`, and a free `▯` is
-/// nothing, so it recedes. The `╎` fence between the two runs is nothing either, so it recedes
-/// with the free cells; each run's own `+N` rides that run's style, which is what keeps two
-/// marks in one row legible as two.
-///
-/// The styles are **asked for**, never re-spelled: [`badge_style`] and [`recede_style`] are the
-/// single source, the way [`header_accent_style`] asks [`badge_style`] for the header's quit
-/// dot — so re-hueing a badge moves the bar with it and no `Color` decision leaves
-/// [`crate::palette`]. A held cell is deliberately **undifferentiated**: `held` counts the
-/// lane's `Busy`/`Checking` members and any still draining a run, and the bar is a count, not
-/// a census, so there is no cell *i* to match against member *i* (ADR-0025).
-///
-/// The [`UsageRanges`] come down from the layout that composed them — the shell never scans the
-/// rendered line for `▮`/`▯`/`╎`/`∙`, because a lane name is user-supplied and could spell one.
-/// The name itself is drawn raw at full weight, its separators included. **Pure**.
+/// Split a lane row's line into styled runs: held cells take `▶ Busy`'s style, waiting pips
+/// `▷ Queued`'s, and the free cells and the fence recede. The styles are asked of
+/// [`badge_style`] and [`recede_style`], never re-spelled, so re-hueing a badge moves the bar.
+/// The ranges come from the layout: a lane name could spell any of those glyphs.
 fn queue_lane_spans(
     cell: &str,
     usage: &UsageRanges,
@@ -2811,31 +1909,11 @@ fn queue_lane_spans(
     styled_partition(cell, &runs)
 }
 
-/// Split a service row's composed string so its **leading tree connector** (`├─ `/`└─ `,
-/// [`TREE_CONNECTOR_MID`]/[`TREE_CONNECTOR_LAST`]) keeps **full weight** ([`connector_style`])
-/// while only the **content** (icon + reconcile marker + name) recedes with state — otherwise a
-/// `Stopped` service's whole-line [`row_line_style`] DarkGray tint bleeds onto its connector too
-/// and the group's guide fades out under a stack of stopped members. Peeling the connector onto
-/// its own span is what makes that possible: a no-fg guide span would pick up the row's tint
-/// through ratatui's line→cell→span cascade, so the column's weight would wobble with each
-/// member's badge, where [`connector_style`]'s explicit [`Hue::Inherit`] resolves a `Stopped`
-/// member's connector identically to an `Idle` sibling's — constant weight down the group. It
-/// sets no bg and no modifier, so the row's selection bar (and its BOLD) are inherited unchanged
-/// and the connector reads on the bar with the rest of the line. The content span is raw, so it
-/// inherits the whole-line tint and dims to DarkGray under `Stopped` exactly as today. Mirrors
-/// [`peek_prefix_spans`], which paints the group-continuation `│` with the same style.
-///
-///   - a **connector-prefixed** member (`├─ `/`└─ `) ⇒ the guide (reset fg / plain) then the
-///     content (raw, inherits the line).
-///   - a **top-level** un-namespaced row (a blank indent, so no `├─`/`└─` to match) ⇒ the indent
-///     rides the content run, styled as one piece — an emoji icon never starts with `├─`/`└─`,
-///     so there is no false split.
-///
-/// The content run is one raw span: nothing inside the name is styled apart, so a qualified
-/// name — its `.` included — reads at the weight of the rest of the content.
-///
-/// Under `!color` the guide is plain and `row_line_style` is neutral, so the two adjacent
-/// same-style spans re-join to a flat cell byte-for-byte. **Pure**.
+/// Split a service row's string so its leading tree connector keeps full weight while the
+/// content recedes with state. A no-fg guide span would pick up a `Stopped` row's tint
+/// through the cascade, so the guide's weight would wobble down a group of stopped members;
+/// [`connector_style`] resolves it the same for every badge. A top-level row's blank indent
+/// rides the content.
 fn service_prefix_spans(service: &str, palette: Palette) -> Vec<Span<'static>> {
     let guide_style = connector_style(palette);
     match service
@@ -2854,18 +1932,9 @@ fn service_prefix_spans(service: &str, palette: Palette) -> Vec<Span<'static>> {
     }
 }
 
-/// Split a **real** peek's pre-rendered full-width line ([`peek_row_line`](crate::treeview))
-/// into spans so its rightmost `ST` glyph carries the tree's status hue and its leading group
-/// guide keeps the shared [`connector_style`] full weight: the group guide + dim label/OUT/TOOK
-/// prefix via [`peek_prefix_spans`], then the `ST` glyph via the shared [`status_cell`] (the exact
-/// `status_style` the run tree paints — green/red-bold/yellow/dark-gray, degrading to bold/dim
-/// under `NO_COLOR`), so the peek and tree cannot drift into two colour maps. The line provably
-/// ends with `status_glyph(status, false)` (`rail_line` right-flushes `ST` last with no trailing
-/// pad), so `strip_suffix` is exact; `unwrap_or` degrades to today's flat-but-correct render if
-/// that invariant ever breaks. A peek is never a recovered rollup nor the selected row, so
-/// `recovered`/`selected` are `false` — matching `peek_row_line` and the tree's rule (selection
-/// changes weight, never hue). Two spans for a top-level/guideless peek, three for a grouped one
-/// (guide, body, ST). **Pure**.
+/// Split a real peek's full-width line so its rightmost `ST` glyph takes the tree's status
+/// hue through the shared [`status_cell`] and its guide keeps [`connector_style`]. The line
+/// ends with the glyph by construction; if that ever broke it degrades to a flat render.
 fn peek_row_spans(service: &str, status: NodeStatus, palette: Palette) -> Line<'static> {
     let glyph = status_glyph(status, false);
     let prefix = service.strip_suffix(glyph).unwrap_or(service);
@@ -2874,40 +1943,17 @@ fn peek_row_spans(service: &str, status: NodeStatus, palette: Palette) -> Line<'
     Line::from(spans)
 }
 
-/// Does the stopped de-emphasis apply to this row? The **one** source [`row_line_style`] and
-/// [`badge_style`] both read, so the line and its `State` cell can never disagree — a badge
-/// left gray on a bar the rest of the row has lifted off is exactly the drift this predicate
-/// exists to prevent.
-///
-/// A stopped row recedes only while the cursor is elsewhere: the recede is an at-a-glance cue
-/// for the rows the operator is *not* looking at, and the one they are looking at gets
-/// legibility instead (the muted fg on the [`SELECTION_BG`](crate::palette::SELECTION_BG)
-/// steel-blue, and `DIM` under `REVERSED`, are the two hardest things on the board to read).
-/// Nothing is lost by lifting — the row still says it is off by *shape*: the `□ Stopped` word in
-/// its `State` cell, the ▪️ icon beside its name, and its blank `Next Run`.
+/// Whether the stopped recede applies: only while the cursor is elsewhere, since a muted fg
+/// on the selection bar is the hardest thing on the board to read and the row still says off
+/// by shape. The one predicate the line style and the `State` cell share.
 fn stopped_recede(badge: Badge, selected: bool) -> bool {
     matches!(badge, Badge::Stopped) && !selected
 }
 
-/// The whole-row line style: [`row_style`]'s per-selection emphasis with the stopped
-/// de-emphasis layered on top, so a stopped service reads its recede across the *entire* line —
-/// at the same weight its `□ Stopped` badge reads, rather than a rung brighter. Every other cell
-/// sets no fg and no modifier of its own, so this one style carries the name, the `Trigger`
-/// cadence and the age cell together; the `State` cell patches [`badge_style`] over it and reads
-/// the same [`stopped_recede`] predicate.
-///
-/// The recede is [`Hue::Muted`] + [`Modifier::DIM`] (drained/quiet — a de-emphasis, not an
-/// alarm), and applies to `stopped` alone: `crashed` is an alarm, so it stays out of the
-/// whole-row fg — the red lives in the `state` cell's `badge_style` (red+bold `✕ Crashed`)
-/// alone, not flooded across the line — and idle plus the live/transitional states stay neutral
-/// too; the table is not painted everywhere. A **selected** stopped row takes plain
-/// [`row_style`]: no fg, no dim, just the bar (or `REVERSED`) and its BOLD.
-///
-/// The `DIM` rides **both** `color` legs — it is an SGR attribute, not a colour, and `NO_COLOR`
-/// is where a stopped row has the fewest other cues (the same reasoning [`BACKDROP_RECEDE`]
-/// records for its ungated dim). So the `stopped` arm alone is *not* byte-identical to
-/// [`row_style`] under `NO_COLOR`; every other badge still is, and the tree connector escapes
-/// the dim explicitly ([`connector_style`]). **Pure** — unit-tested without a terminal.
+/// The whole-row line style: [`row_style`] with the stopped recede layered over, so a stopped
+/// row recedes across the whole line at its badge's weight. Only `stopped`: a crash's red
+/// lives in its `State` cell, not flooded across the line. The `DIM` applies under `NO_COLOR`
+/// too, where a stopped row has the fewest other cues.
 fn row_line_style(badge: Badge, selected: bool, palette: Palette) -> Style {
     let base = row_style(selected, palette);
     if !stopped_recede(badge, selected) {
@@ -2917,17 +1963,9 @@ fn row_line_style(badge: Badge, selected: bool, palette: Palette) -> Style {
     palette.hue(Hue::Muted).map_or(receded, |c| receded.fg(c))
 }
 
-/// One cell of a rendered [`Row`], keyed by its [`Column`] — the projection of the column
-/// vocabulary onto the body, beside [`Column::label`]'s onto the header and
-/// [`column_constraint`]'s onto the widths. The per-cell styles (`badge_style` for the
-/// state cell) live here; they cascade over the row's own line style. Cells borrow their
-/// strings from `row` (no per-frame clones). `selected` is threaded in for the two recedes that
-/// resolve differently on top of the selection bar: [`recede_style`]'s stale-age/far-next dim,
-/// and the `State` cell's stopped de-emphasis, which lifts with its row ([`stopped_recede`]).
-///
-/// **Every** arm mints its cell through [`aligned_cell`], so which edge a cell flushes to is
-/// the column's own property ([`Column::align`]) and not something an arm decides: a column
-/// that joins the right-flushing set later moves on its own.
+/// One cell of a rendered [`Row`], keyed by its [`Column`], minted through [`aligned_cell`]
+/// so its edge is the column's own. `selected` matters to the two recedes that resolve
+/// differently on the selection bar.
 fn row_cell<'a>(
     row: &'a Row,
     col: Column,
@@ -2936,10 +1974,7 @@ fn row_cell<'a>(
     term_w: u16,
 ) -> Cell<'a> {
     match col {
-        // A service row's state cell is its badge glyph + label. A group header surfaces
-        // **only** a crash (ADR-0064): the `✕ Crashed` badge when any member is crashed — the
-        // one state that must survive a collapse — and nothing in the resting/healthy case
-        // (no busy/idle/stopped aggregate).
+        // A group header surfaces only a crash, the one state that must survive a collapse.
         Column::State => match &row.kind {
             RowKind::Service {
                 badge,
@@ -2950,68 +1985,39 @@ fn row_cell<'a>(
             RowKind::Group { crashed: true, .. } => {
                 badge_cell(Badge::Crashed, None, None, selected, palette)
             }
-            // A group with no crash, every peek row, and the whole `Queues` section carry no
-            // state badge — a lane's state is its band, which is overpainted past this column.
+            // A lane's state is its band, overpainted past this column.
             RowKind::Group { crashed: false, .. }
             | RowKind::Peek { .. }
             | RowKind::Spacer
             | RowKind::QueuesHeader
             | RowKind::Queue { .. } => aligned_cell(Line::from(""), col),
         },
-        // A service cell carries its composed `service` string — tree-connector, status icon,
-        // the ADR-0028 reconcile marker (🪦 orphan / 🕸️ stale, and nothing at all on an unmarked
-        // row, which reads icon + one space + name), then the name — all built in
-        // [`layout::service_row`]. The marker sits between the icon's separating space and the
-        // name, not masking the diamond, and carries its own emoji presentation, so it reads at
-        // full weight under `NO_COLOR`.
-        // The leading tree connector is peeled onto its own span
-        // ([`service_prefix_spans`]) so the structural guide stays full-weight while the content
-        // recedes under a state tint. A group cell carries its icon-prefixed name raw (no marker).
+        // The composed string, its leading connector on its own span so the guide keeps full
+        // weight while the content recedes.
         Column::Service => match row.kind {
-            // Split the leading tree connector off the content so the structural `├─`/`└─`
-            // guide keeps full weight — constant down the group — while a `Stopped` service's
-            // icon + name recede under the whole-line tint (mirrors the peek path,
-            // [`service_prefix_spans`]).
             RowKind::Service { .. } => aligned_cell(
                 Line::from(service_prefix_spans(row.service.as_str(), palette)),
                 col,
             ),
-            // A group cell carries its icon-prefixed name raw (no reconcile marker), **bold** so
-            // the header reads as a section title over the services beneath it
-            // (`GROUP_NAME_STYLE`).
+            // Bold, so the header reads as a section title.
             RowKind::Group { .. } => {
                 aligned_cell(Line::from(row.service.as_str()), col).style(GROUP_NAME_STYLE)
             }
-            // An **empty** peek carries its `gutter + empty` word within the Service column: the
-            // leading group guide keeps the connector's full weight ([`peek_prefix_spans`]) while
-            // the `▏ empty` body run rides the dim+italic peek style, so the group `│` reads
-            // unbroken even when a member's only expanded row is the placeholder. A **real**
-            // peek's Service cell is
-            // emptied: its full-width line right-flushes past the Service column boundary (a
-            // `Table` cell clips to its column), so `render_peek_rails` overpaints the pre-rendered
-            // `service` line into the row's full-content-width rect.
+            // An empty peek's guide keeps the connector's weight, so the group `│` reads
+            // unbroken; a real peek's cell is emptied and overpainted.
             RowKind::Peek { status: None } => aligned_cell(
                 Line::from(peek_prefix_spans(row.service.as_str(), true, palette)),
                 col,
             ),
-            // A real peek's Service cell is emptied (overpainted); the section's blank
-            // separator has nothing to spell in any column. The `Queues` section's header and
-            // its lane rows are emptied for the same reason as the real peek: both lines
-            // escape the grid whole and are overpainted from column 0 by
-            // [`render_queue_rows`], which is also where the lane's `Usage` hues live.
+            // Lines that escape the grid whole are emptied here and overpainted by
+            // [`render_queue_rows`] or the peek rails.
             RowKind::Peek { status: Some(_) }
             | RowKind::Spacer
             | RowKind::QueuesHeader
             | RowKind::Queue { .. } => aligned_cell(Line::from(""), col),
         },
-        // The `Trigger` cell is the app's described cadence, built with no knowledge of this
-        // column's width — and a config-sourced duration (`every 100ms..500ms`) can outgrow any
-        // budget. Bound it where the width *is* known, through the tree's shared eliding
-        // truncation, so an over-long label ends in `…` instead of a `Constraint::Length` cut
-        // that says nothing (see [`TRIGGER_COL_WIDTH`]). The budget is the column's **stretched**
-        // width ([`trigger_col_width`], the very number `column_constraint` lays out), not the
-        // bare reserve: a label that elides at the floor renders whole once the column has grown
-        // past it, instead of eliding inside a cell that has room for it.
+        // The app builds the cadence with no knowledge of this width, so it elides here,
+        // against the stretched width the column actually got.
         Column::Trigger => aligned_cell(
             Line::from(treeview::truncate_width(
                 row.trigger.as_str(),
@@ -3019,17 +2025,10 @@ fn row_cell<'a>(
             )),
             col,
         ),
-        // The `Liveness` cell is neutral in hue: the age reads plain, no per-cell tint or sigil
-        // (ADR-0030 Decision 3 — no alarm-red). The one emphasis is an age **dim** — a `DIM`
-        // patch over the row line when the age is stale (ADR-0030) — so a stale row recedes and a
-        // just-active one keeps full weight. The per-cell style cascades over the line style like
-        // `badge_style`, so it dims this cell alone — over the plain base as a `DarkGray` mute, on
-        // the selection bar as a bar-legible `DIM` — disturbing no other cell and adding no hue.
+        // Neutral in hue, no alarm-red: a stale age only dims.
         Column::Liveness => aligned_cell(Line::from(row.liveness.as_str()), col)
             .style(recede_style(row.liveness_stale, selected, palette)),
-        // The `Next` cell dims through the same shared recede style: a far-future countdown
-        // (past `NEXT_SOON_WINDOW`) recedes while an imminent one keeps full weight. The per-cell
-        // style cascades over the row line/selection bar, dimming this cell alone.
+        // A far-off countdown dims the same way.
         Column::Next => aligned_cell(Line::from(row.next.as_str()), col).style(recede_style(
             row.next_far,
             selected,
@@ -3038,17 +2037,8 @@ fn row_cell<'a>(
     }
 }
 
-/// One neutral [`Row`] → a `ratatui` table row over the visible `cols`, styled by whether
-/// it is `selected` (point 1) and tinted by its service state. The line carries
-/// [`row_line_style`]: the selection emphasis plus a whole-row state recede (stopped
-/// dark-gray + dim, **unselected only**; crashed/idle/live neutral), so the drained state reads
-/// across the whole line. A crash is *not* whole-row-tinted — its red alarm lives in the
-/// `state` cell's `badge_style` (the `✕ Crashed` badge) alone. The per-cell styles
-/// ([`row_cell`]) still **cascade over** the line — the badge is the single source for the
-/// `state` cell (its `badge_style` fg patches over the row tint); every
-/// other cell inherits the row tint. The `Row` stays fully populated at every width: `cols`
-/// alone decides which cells are emitted, and `term_w` only how wide the one cell that bounds
-/// itself — `Trigger`, against [`trigger_col_width`] — may draw.
+/// One neutral [`Row`] as a `ratatui` table row over `cols`: the whole-row line style, with
+/// the per-cell styles cascading over it. `term_w` bounds the one self-eliding cell.
 fn render_row<'a>(
     row: &'a Row,
     cols: &[Column],
@@ -3056,27 +2046,14 @@ fn render_row<'a>(
     palette: Palette,
     term_w: u16,
 ) -> TableRow<'a> {
-    // A peek row, the section's blank separator and the `Queues` section header are never the
-    // cursor's row (the cursor skips all three) — one binding so the line style and the cells
-    // cannot disagree about it.
+    // The cursor never sits on a peek, spacer or `Queues` header row.
     let selected = selected
         && !matches!(
             row.kind,
             RowKind::Peek { .. } | RowKind::Spacer | RowKind::QueuesHeader
         );
-    // A service row takes its badge-tinted whole-line style; a group header has no badge, so
-    // it takes the neutral selection style (no state tint), ADR-0066.
-    //
-    // A peek row is never the selected row (`selected` is forced false above), so it takes the
-    // neutral unselected base — the dim/italic lives on the peek **body** span
-    // ([`peek_prefix_spans`]), not on the whole line, so the leading group guide can read at
-    // the connector's own full weight ([`connector_style`]) and never the placeholder's
-    // italic. A real peek's cells are overpainted (Service emptied), so this base is invisible
-    // for it; the `None` placeholder carries its dim+italic in the Service cell span. A lane
-    // row, the section header and its blank separator carry no badge either, so like a group
-    // header they take the neutral selection style — which is what makes a selected lane
-    // row's bar read exactly as a selected service row's, band included
-    // ([`render_queue_rows`] paints the same style across the whole table width).
+    // A service row takes its badge-tinted line style. Every other kind has no badge and
+    // takes the neutral selection style, so a selected lane's bar reads like a service's.
     let line_style = match row.kind {
         RowKind::Service { badge, .. } => row_line_style(badge, selected, palette),
         RowKind::Group { .. }
@@ -3092,66 +2069,37 @@ fn render_row<'a>(
     .style(line_style)
 }
 
-/// The body-row floor for the pathological narrow-and-short terminal: the wrapped footer
-/// is capped so at least this many rows are always left for the view's body — room for the
-/// list's column-header row + ≥1 data row plus a margin — rather than letting a tall footer
-/// swallow the list ([`footer_rows`]). Any legend overflow past the cap reverts to today's
-/// horizontal clip; the table never vanishes.
+/// The body rows the wrapped footer always leaves: the list's column header, a data row and
+/// a margin. Legend overflow past that clips; the table never vanishes.
 const FOOTER_BODY_FLOOR: u16 = 3;
 
-/// The height of the pinned title band at the top of every title-pinned view (list, log,
-/// info, tree): the title line (1) plus one blank spacer row (1) so the dense chrome line
-/// and the body's first row (the list's column-header, a log/info/tree first line) don't
-/// read as one flush block. This is the single source of the band's height — threaded
-/// through each view's vertical split *and* the shared [`footer_rows`] height fn so the drawn
-/// geometry and the computed geometry cannot drift. The
-/// title `Paragraph` is still one `Line`; painted into a `TITLE_ROWS`-tall rect it lands on
-/// row 0 and leaves row 1 blank for free (ratatui leaves untouched cells blank).
+/// The height of every view's pinned title band: the title and one blank spacer, so the
+/// chrome and the body's first row do not read as one block. The one source for both the
+/// layout and [`footer_rows`].
 const TITLE_ROWS: u16 = 2;
 
-/// The **list** view's title band: [`TITLE_ROWS`] plus the host-load strip on row 1
-/// (ADR-0080), so the band reads title · strip · spacer. The strip row is reserved whether or
-/// not a sample has landed, so the board never jumps a row when the first one arrives, and
-/// the spacer's rationale ([`TITLE_ROWS`]) is unchanged — it still sits directly above the
-/// column headers. List-only: the strip is global chrome and the list is where global chrome
-/// lives, so the log, info and tree views keep [`TITLE_ROWS`] untouched.
+/// The list's title band: [`TITLE_ROWS`] plus the host-load strip. The strip row is reserved
+/// before any sample lands, so the board never jumps.
 const LIST_TITLE_ROWS: u16 = TITLE_ROWS + 1;
 
-/// The footer rows the shell renders — the single source of truth for footer
-/// geometry, shared by all four render fns and by [`draw_split`](Shell::draw_split)'s viewport stamp so the
-/// stamped body height and the drawn footer height cannot disagree. A footer that marks its
-/// category seams takes [`legend::grid_rows`]' column-grid ladder — the shortest rung that
-/// fits the width, so a wide terminal spends fewer rows on chrome and a wide-but-short one
-/// can duck under the cap by taking a shorter rung. Where not even the tallest rung fits, one
-/// more rung comes first: the grid of the footer with its **unavailable cells shed**
-/// ([`legend::shed_dim`]) — the dim cells go before the hotkeys hide, so a narrow (or short)
-/// terminal keeps exactly the footer it had before those cells started holding their slots.
-/// Only below *that* are the hotkeys **hidden** ([`legend::hidden_rows`], shed to the cap by
-/// [`shed_hidden`]) rather than reflowed past the [`legend::grid_rows`] ceiling or truncated
-/// mid-legend. A footer that carries no seam (the info view's globals, a flash, the filter
-/// prompt) still takes [`legend::wrap_hints`] to the terminal width (the wrap math lives in
-/// the pure `legend` module), truncated to the cap.
-///
-/// The cap is `term_h - TITLE_ROWS - FOOTER_BODY_FLOOR` rows (min 1), so a footer can never
-/// eat past the [`FOOTER_BODY_FLOOR`] the body keeps under the pinned [`TITLE_ROWS`] title
-/// band. **Pure**.
+/// The footer rows the shell renders, the one source of footer geometry for drawing and the
+/// viewport stamps. A categorised footer takes the column grid's shortest fitting rung; failing
+/// that, the grid with its dim cells shed; failing that, the hotkeys hidden. An uncategorised
+/// footer wraps flat. Capped so the body keeps its [`FOOTER_BODY_FLOOR`].
 fn footer_rows(footer: &[Hint], width: u16, term_h: u16) -> Vec<Vec<Hint>> {
     let cap = term_h.saturating_sub(TITLE_ROWS + FOOTER_BODY_FLOOR).max(1) as usize;
-    // The grid is unconditional wherever a rung fits — a narrow or short terminal is what
-    // hides the hotkeys, never a wide one.
+    // A narrow or short terminal hides the hotkeys, never a wide one.
     if let Some(grid) = legend::grid_rows(footer, width as usize).filter(|rows| rows.len() <= cap) {
         return grid;
     }
-    // The shed rung. The `cap` filter is load-bearing, not defensive: a *short* terminal must
-    // still reach the hide (the shed grid is no shorter than the full one), and only this
-    // keeps the footer under the body floor.
+    // The `cap` filter is load-bearing: a short terminal must still reach the hide, since the
+    // shed grid is no shorter.
     if let Some(grid) = legend::grid_rows(&legend::shed_dim(footer), width as usize)
         .filter(|rows| rows.len() <= cap)
     {
         return grid;
     }
-    // The hide runs on the **original** footer: its help cell is live regardless, and a shed
-    // footer would only lose rows the hide keeps anyway.
+    // The hide runs on the original footer: its help cell is live regardless.
     if let Some(rows) = legend::hidden_rows(footer) {
         return shed_hidden(rows, cap);
     }
@@ -3160,13 +2108,8 @@ fn footer_rows(footer: &[Hint], width: u16, term_h: u16) -> Vec<Vec<Hint>> {
     rows
 }
 
-/// Shed the hidden-hotkey footer ([`legend::hidden_rows`]) down to `cap` rows. The paint
-/// order is header · notes · help, but the *ranking* under a squeeze is different: the note
-/// rows go first (bottom-up), then the help row. The way **in** to the hotkeys outranks the
-/// explanation of why a key is missing — so on a list selection, which carries no header, the
-/// `? help` row is last standing; only a header an arm still carries (a confirmed filter's
-/// needle) outranks it. Classifying by the row's single hint is total here — the hide shape is
-/// built from exactly those three kinds.
+/// Shed the hidden-hotkey footer to `cap` rows: notes go first, bottom-up, then help. The way
+/// into the hotkeys outranks why a key is missing; only a filter header outranks it.
 fn shed_hidden(mut rows: Vec<Vec<Hint>>, cap: usize) -> Vec<Vec<Hint>> {
     while rows.len() > cap {
         let note = rows
@@ -3179,110 +2122,58 @@ fn shed_hidden(mut rows: Vec<Vec<Hint>>, cap: usize) -> Vec<Vec<Hint>> {
             Some(at) => {
                 rows.remove(at);
             }
-            // Only header rows left; the cap is 0-or-1 territory, so truncate and stop.
+            // Only header rows left.
             None => rows.truncate(cap),
         }
     }
     rows
 }
 
-/// The height of a title-pinned **body** between the pinned title band and footer: the
-/// terminal height minus the [`TITLE_ROWS`] title band (title + spacer) and the `footer_h`
-/// footer rows — no outer frame rows. Saturating, so a tiny terminal floors to 0 rather than
-/// underflowing. `footer_h` is the wrapped footer's row count ([`footer_rows`]), 1 in the
-/// common fits-case. **Pure** — a test-only geometry twin of the `Layout`-driven
-/// [`split_geometry`], used to compute a log-pane viewport in the render tests without a
-/// terminal.
+/// The height of a title-pinned body, for the render tests' log viewport.
 #[cfg(test)]
 fn log_body_height(term_h: u16, footer_h: u16) -> usize {
     (term_h as usize).saturating_sub(TITLE_ROWS as usize + footer_h as usize) // title(TITLE_ROWS) + footer(footer_h)
 }
 
-/// The width of a run-view pane's **content** — a log line ([`render_log_pane`]) or a
-/// run-tree row ([`render_tree_pane`]): the terminal width minus the one-column scrollbar
-/// gutter on the right, no outer frame columns — the width the pure layer budgets the
-/// rail/label against, so it can never overwrite the drawn gutter. Saturating, so a 0-cell
-/// terminal floors to 0. **Pure** — unit-tested without a terminal.
+/// The width of a run-view pane's content: the terminal width minus the scrollbar gutter, the
+/// width the pure layer budgets against.
 fn pane_content_width(term_w: u16) -> usize {
     (term_w as usize).saturating_sub(1) // scrollbar(1)
 }
 
-/// The shared dim-when-past-threshold style for the `Last Activity` **and** `Next` columns: a
-/// cell that has **receded** past its window — a `Last Activity` age past
-/// [`ACTIVITY_FRESH_WINDOW`](crate::layout::ACTIVITY_FRESH_WINDOW), or a `Next` countdown past
-/// [`NEXT_SOON_WINDOW`](crate::layout::NEXT_SOON_WINDOW) — mutes to a `DarkGray` fg **and**
-/// `Modifier::DIM`, else plain, so a receded row reads as a distinctly muted gray while a
-/// full-weight one keeps the base (ADR-0030). One function so the two columns' dim look is a
-/// single source and cannot drift. `DarkGray` is the same de-emphasis color the `Stopped` badge
-/// uses, so it stays in the existing muted vocabulary.
-///
-/// The recede is **selection-aware**, because the same expression has to read on two very
-/// different backgrounds. Off the bar (`!selected`, or any `NO_COLOR` row — there the selection
-/// is `REVERSED`, no bar and no BOLD) it is `DarkGray` fg + `DIM`, exactly the base look. *On*
-/// the color selection bar a `DarkGray` fg sinks into `SELECTION_BG` (the steel-blue
-/// `Indexed(24)`) and the row's [`Modifier::BOLD`] unions in on top, so the cell reads as a
-/// bold+dim muddle rather than a recede. There it drops the fg entirely — inheriting whatever
-/// the row painted, which reads on the blue — and **removes** the row's BOLD, leaving the `DIM`
-/// alone to carry the muting. Net on a selected row: a full-weight cell is bold on the bar
-/// (loud), a receded one is dim on the bar (quiet but legible). The two legs are
-/// **complementary**: with color off the bar the `DarkGray` fg carries the recede, and wherever
-/// the fg is dropped (`NO_COLOR`, or the bar) the `DIM` still carries the signal, so the cue
-/// rides the grayscale/weight ladder and survives (tui-style.md §5). **Pure** — unit-tested
-/// without a terminal.
+/// The recede style shared by the `Last Activity` and `Next` cells: a muted fg and `DIM`.
+/// Selection-aware: on the colour selection bar a muted fg sinks into the blue, so there it
+/// drops the fg and the row's BOLD and lets `DIM` carry the muting. Wherever the fg is
+/// dropped, `DIM` still carries the signal.
 fn recede_style(recede: bool, selected: bool, palette: Palette) -> Style {
     if !recede {
         return Style::default();
     }
     let base = Style::default().add_modifier(Modifier::DIM);
     if selected && palette.on() {
-        // On the bar: no fg of our own (inherit the row's, which reads on the blue) and cancel
-        // the row's BOLD for this cell alone, so it reads quieter than its full-weight neighbours.
+        // Inherit the row's fg, which reads on the blue, and cancel its BOLD for this cell.
         base.remove_modifier(Modifier::BOLD)
     } else {
-        // The muted role is the chosen shade; `crate::palette`'s `Hue::Muted` entry is the
-        // single knob, for both depths at once. Resolved **ungated** — this is the one fg afkd
-        // paints under `NO_COLOR` too, per the paragraph above.
+        // Ungated: the one fg afkd paints under `NO_COLOR` too.
         base.fg(palette.always_hue(Hue::Muted))
     }
 }
 
-/// The style for the overview list's **tree connectors** — a service row's `├─ `/`└─ `
-/// ([`service_prefix_spans`]) and the group-continuation `│` on its peek rows
-/// ([`peek_prefix_spans`]). One function, so the two surfaces that draw the same column cannot
-/// drift into two weights.
-///
-/// The connector draws at **full weight**: [`Hue::Inherit`] — `Color::Reset`, the
-/// terminal-default fg — under colour, plain under `NO_COLOR`, and an explicit removal of
-/// [`Modifier::DIM`] on both legs. `Reset` rather than *no* fg because a bare unstyled span
-/// would inherit a `Stopped` row's whole-line [`row_line_style`] mute through ratatui's
-/// line→cell→span cascade;
-/// naming the default explicitly is what escapes that tint. The `DIM` removal is that same
-/// argument for the attribute half of the recede, which rides both `color` legs:
-/// [`Style::patch`] applies `sub_modifier` before `add_modifier`, so a span-level removal really
-/// does cancel the line's dim through the cascade. So the style is **fixed** w.r.t. the row's
-/// [`Badge`]: a `Stopped` member's connector resolves exactly like an `Idle` sibling's and the
-/// column keeps constant weight down the group — the property the connector span was peeled off
-/// for in the first place. It sets no bg and adds no modifier, so a selected row's
-/// [`SELECTION_BG`](crate::palette::SELECTION_BG) bar (and its BOLD) are inherited unchanged and
-/// the connector stays legible on the bar. [`Hue::Inherit`] is the single knob for both
-/// surfaces. **Pure** — unit-tested without a terminal.
+/// The style for the list's tree connectors, a service row's `├─`/`└─` and the `│` on its
+/// peek rows, so both draw one weight. Full weight: an explicit `Reset` fg, since a bare span
+/// would inherit a `Stopped` row's mute through the cascade, and `DIM` removed, since
+/// `Style::patch` applies the removal first. So the column keeps one weight down a group.
 fn connector_style(palette: Palette) -> Style {
     let base = Style::default().remove_modifier(Modifier::DIM);
     palette.hue(Hue::Inherit).map_or(base, |c| base.fg(c))
 }
 
-/// The accent style for a run-tree row's status glyph (ADR-0068), beside [`badge_style`].
-/// The bold/dim **baseline** carries the signal with color off — a
-/// failure (`✗`) or a recovered marker (`↻`) **bolds**, every quieter status **dims** — so
-/// the `NO_COLOR` render still reads. When `color`, the hue layers on additively: `Ok`
-/// green, `Failed`/`Killed` red, recovered yellow, and `Skipped`/`Running`/`Unknown` a
-/// dim gray. All hue decisions live here, never on the neutral [`TreeRow`]. A `selected`
-/// row also bolds (so the highlighted band moves as one), but keeps its hue. **Pure** —
-/// unit-tested without a terminal.
+/// The style for a run-tree row's status glyph. Bold for a failure or recovery and dim for
+/// the rest, so `NO_COLOR` still reads; the hue layers on with colour. A selected row bolds
+/// but keeps its hue.
 fn status_style(status: NodeStatus, recovered: bool, selected: bool, palette: Palette) -> Style {
     let loud = recovered || matches!(status, NodeStatus::Failed | NodeStatus::Killed);
-    // A selected row bolds `ST` too — so the highlighted band moves as one — but keeps its
-    // hue: selection changes weight, never the row's green/red/yellow signal.
+    // Selection changes weight, never the hue.
     let base = if loud || selected {
         Style::default().add_modifier(Modifier::BOLD)
     } else {
@@ -3303,12 +2194,8 @@ fn status_style(status: NodeStatus, recovered: bool, selected: bool, palette: Pa
     palette.hue(role).map_or(base, |c| base.fg(c))
 }
 
-/// The style for a run-tree row's `OUT`/`TOOK` rail cells (ADR-0068). Unselected: **dim**,
-/// no hue — the rail's cost/size is quiet metadata. Selected: the label's own selection
-/// style ([`tree_label_style`] — **bold**, plus `White` under `color`), so the whole row's
-/// brightness moves together and there is no dim gutter through the highlighted band. The
-/// `White` is a *selection* brightness (shared with the label), not a status hue: `ST`
-/// remains the only cell carrying green/red/yellow (§4).
+/// The style for a run-tree row's `OUT`/`TOOK` cells: dim, or the label's selection style
+/// so the selected row brightens as one. `ST` stays the only hued cell.
 fn rail_cell_style(selected: bool, palette: Palette) -> Style {
     if selected {
         tree_label_style(true, palette)
@@ -3317,14 +2204,11 @@ fn rail_cell_style(selected: bool, palette: Palette) -> Style {
     }
 }
 
-/// The style for a run-tree row's **gutter** (guides/connector/chevron/icon, ADR-0068):
-/// **dim**, no hue — the connectors are structural scaffolding, quieter than the label.
+/// The style for a run-tree row's gutter: dim structural scaffolding.
 const GUTTER_STYLE: Style = Style::new().add_modifier(Modifier::DIM);
 
-/// The style for a run-tree row's **label** (ADR-0068 §4): **normal** unselected (so it
-/// reads at full weight against the dim gutter/rail), and **bold** — plus `White` when
-/// `color` — under the cursor, so the selection stays visible without the whole-row DIM the
-/// list uses. Distinct from [`row_style`], which dims *un*selected rows.
+/// The style for a run-tree row's label: normal, or bold (and white with colour) under the
+/// cursor.
 fn tree_label_style(selected: bool, palette: Palette) -> Style {
     if !selected {
         return Style::default();
@@ -3341,24 +2225,14 @@ fn sample_bucket(anchor: Instant, now: Instant, cadence: Duration) -> u64 {
     (now.saturating_duration_since(anchor).as_millis() / cadence.as_millis().max(1)) as u64
 }
 
-/// Whether a new heartbeat bucket has begun: the current [`sample_bucket`] is past the last
-/// one `painted`. Pulled out as a pure decision so [`Shell::draw`] and the loop's
-/// [`heartbeat_due`](Shell::heartbeat_due) read one tested clock rather than burying it in
-/// the effectful draw (the clock — `now` — is still supplied by the shell).
+/// Whether a new heartbeat bucket has begun since the one `painted`.
 fn bucket_due(anchor: Instant, now: Instant, painted: u64, cadence: Duration) -> bool {
     sample_bucket(anchor, now, cadence) > painted
 }
 
-/// The clock a redraw should render against: the `fresh` reading iff a new heartbeat bucket
-/// has begun since the frame currently on screen (`painted`), otherwise the `held` one
-/// unchanged. Single source of truth for "advance the render clock iff a new bucket rolled",
-/// so it fires in lockstep with [`bucket_due`]/[`heartbeat_due`](Shell::heartbeat_due) — a
-/// nav/event redraw inside a bucket keeps the held clock (timers stay put), a redraw across a
-/// bucket boundary jumps forward exactly one bucket (timers tick 1 Hz). One rule for both clock
-/// domains (the monotonic `Instant` for the list's Liveness/Elapsed/Next columns, the civil
-/// [`StampTime`] for the peek/tree TOOK), so they can never drift: a redraw inside a bucket
-/// holds *both* (no time-derived cell on the frame moves), a redraw across a boundary releases
-/// both. **Pure**, so unit-tested directly.
+/// The clock a redraw renders against: `fresh` iff a new heartbeat bucket has begun since
+/// the frame on screen, else `held`. One rule for both clock domains, so inside a bucket no
+/// time-derived cell moves and across a boundary they all tick together.
 fn quantized<T>(
     anchor: Instant,
     now: Instant,
@@ -3374,19 +2248,9 @@ fn quantized<T>(
     }
 }
 
-/// Translate a terminal event to a [`Control`]: a key routes through [`translate_key`],
-/// a **resize** asks for a repaint, and nothing else is actionable. **Pure** (no terminal,
-/// no shell state), so [`poll_control`](Shell::poll_control) keeps only the effects and the
-/// decision is unit-tested directly.
-///
-/// The resize arm sits **outside** every surface gate on purpose: `translate_key` routes
-/// through the confirm modal, the help overlay and the filter-typing capture, all of which
-/// swallow keys they do not bind — and a resize is not a key, so none of them may swallow
-/// it. The `(w, h)` payload is dropped deliberately: [`draw`](Shell::draw) re-reads the real
-/// geometry through `self.terminal.size()` and ratatui's `autoresize`, so the event is a pure
-/// "you are stale" signal. Mouse/paste/focus events never arrive — `TermGuard::enter`
-/// turns on raw mode and the alternate screen only, no mouse capture and no focus or
-/// bracketed-paste reporting — so their arm is kept inert, for exhaustiveness.
+/// Translate a terminal event: a key through [`translate_key`], a resize to a repaint. The
+/// resize arm sits outside every surface gate, since a capturing surface would swallow it;
+/// `draw` re-reads the real geometry. Mouse, paste and focus events are never enabled.
 fn translate_event(keymap: &Keymap, ctx: KeyContext, event: Event) -> Control {
     match event {
         Event::Key(key) => translate_key(keymap, ctx, key),
@@ -3395,36 +2259,22 @@ fn translate_event(keymap: &Keymap, ctx: KeyContext, event: Event) -> Control {
     }
 }
 
-/// Translate a key event to a [`Control`], dispatching on which surface owns the keys.
-/// Precedence (highest first): the **confirm** modal, the **help** overlay,
-/// then the base views (**log**, **info**, filter **typing**, **list**). The confirm modal
-/// and the help overlay are *capturing* — while one is up the whole key event routes
-/// through its translator, which binds only its own dismiss/confirm keys and returns
-/// [`Control::Continue`] for everything else. The confirm modal is checked **first** so a
-/// key meant for it can never leak to another surface (Decision 2). **Pure** (no terminal,
-/// no shell state), so it is unit-tested directly. The emitted [`UiIntent`]s are applied to
-/// the model by the caller.
+/// Translate a key event in the surface that owns the keys: the confirm modal first, so a
+/// key meant for it never leaks, then the help overlay, both capturing, then the base views.
 fn translate_key(keymap: &Keymap, ctx: KeyContext, key: KeyEvent) -> Control {
     if ctx.confirm {
-        // The confirm modal captures the whole surface: only y/n/Esc act; every other key is
-        // inert (a stray key must never confirm a run or force — a hard gate).
+        // Only y/n/Esc act: a stray key must never confirm a run or force.
         translate_confirm_key(keymap, key)
     } else if ctx.help {
-        // The `?` help overlay captures the surface: only `?`/Esc dismiss it.
+        // Only `?`/Esc dismiss it.
         translate_help_key(keymap, key)
     } else if ctx.log || ctx.tree {
-        // The combined run view owns the whole key surface while open (ADR-0071); like the
-        // info view it is a list-only affordance, so `typing` cannot be set here. The
-        // pane-focus flags (`tree` = tree pane focused, else the log pane) route nav to the
-        // focused pane — their disjunction is "the run view is open".
+        // The run view owns the whole key surface while open; `tree` routes nav to its pane.
         translate_split_key(keymap, ctx.tree, key)
     } else if ctx.info {
-        // The info view likewise owns its key surface while open (ADR-0030); it is a
-        // list-only affordance, so `typing` cannot be set here either.
         translate_info_key(keymap, key)
     } else if ctx.typing {
-        // Filter *typing* is the one non-rebindable surface (keybindings slice 2): every
-        // printable key is literal input, so it takes no keymap.
+        // Filter typing is the one non-rebindable surface: every printable key is input.
         translate_filter_key(key)
     } else {
         translate_list_key(keymap, ctx.queue_row, key)
@@ -3432,11 +2282,8 @@ fn translate_key(keymap: &Keymap, ctx: KeyContext, key: KeyEvent) -> Control {
 }
 
 /// Bridge a crossterm [`KeyEvent`] to a config [`KeyChord`], or `None` for a key with no
-/// binding vocabulary (F-keys, Home/End/Insert/Delete, …) — an inert key. `config` must not
-/// know crossterm, so this crossterm→chord translation lives here in the shell. The `ctrl`
-/// modifier carries through; the spacebar maps to the named `space` key (the table spells it
-/// that way — a literal space glyph is not `ascii_graphic`), and every other printable char
-/// passes through as-is (crossterm already delivers the shifted glyph, e.g. `H`).
+/// binding vocabulary. The config crate must not know crossterm, so this lives here. The
+/// spacebar maps to the named `space` key.
 fn chord_of(key: KeyEvent) -> Option<KeyChord> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let token = match key.code {
@@ -3457,32 +2304,11 @@ fn chord_of(key: KeyEvent) -> Option<KeyChord> {
     Some(KeyChord { ctrl, key: token })
 }
 
-/// The [`Control`] a resolved keymap action emits — the one table from every scope's actions
-/// to what they do, matched on the [`act`] consts so no action name is spelled twice. The
-/// same name means different things per scope (`up` selects in the overview, moves the tree
-/// cursor, scrolls the log; `back` leaves the run view or the info view), so the match is on
-/// the whole `(scope, name)` pair. The `_` arm can only fire if the config crate's table
-/// grew an action the shell forgot to wire — the retained per-key default assertions would
-/// redden.
-///
-/// - `global` (quit/reload/help) is live in every base view.
-/// - `overview`'s `s`/`x`/`r`/`t` and `+`/`-` are emitted neutrally (the app gates/resolves
-///   them by the selected service's state, or resolves the lane off the selected card and
-///   gates a selection that names none); the rest are pure [`UiIntent`]s the caller applies
-///   to the model.
-/// - `queues` is the two lane verbs a `Queues` row spends. They resolve to the **same**
-///   [`Control::QueueNarrow`]/[`Control::QueueWiden`] the overview's `+`/`-` emit, so the
-///   drain gate ([`quitting_refuses`]), the app's dispatch arm and the flash path are one
-///   implementation, not two — only the scope the chord is looked up in differs, and with it
-///   which target the app resolves.
-/// - `output` is the run view's frame (ADR-0071): focus/scope are live whichever pane is
-///   shown; `back` leaves the whole run view for the list.
-/// - `output.tree` is a tail-able **stream**, so `follow_frontier` engages follow — unlike
-///   the static list, where `last` is the last row. `first` is uniformly top.
-/// - `output.log` leaves `i` deliberately unbound (it never scrolls — the headline bug fix)
-///   and `h`/`l` unbound (the log wraps and never truncates, so it has no horizontal axis).
-/// - `info.back` covers both `i` and `Esc`; both return to the list — it collapses the old
-///   `InfoToggle`/`InfoExit` split, which behaved identically in the info view.
+/// The [`Control`] a resolved keymap action emits: one table over the whole `(scope, name)`
+/// pair, since `up` or `back` mean different things per scope. The overview verbs are
+/// emitted neutrally for the app to gate. The `queues` lane verbs resolve to the same
+/// controls as `+`/`-`, so the drain gate and dispatch are one implementation. The `_` arm
+/// can only fire if the config table grew an action the shell forgot to wire.
 fn control_for(action: keys::Action) -> Control {
     match action {
         act::QUIT => Control::Quit,
@@ -3492,30 +2318,24 @@ fn control_for(action: keys::Action) -> Control {
         act::LIST_STOP => Control::StopSelected,
         act::LIST_RUN => Control::RunSelected,
         act::LIST_RESTART => Control::RestartSelected,
-        // A **service** row's Enter/Space toggles its activity peek; a **group** header
-        // toggles its collapse — the model dispatches on the selected row kind.
+        // A service row toggles its peek, a group header its collapse.
         act::LIST_PEEK => Control::Intent(UiIntent::ToggleCollapse),
-        // `o` drills into the selected service's run tree — the default run view (ADR-0068
-        // amendment; the old peer `e` open is retired). Unconditional: `TreeOpen` needs no trace.
+        // Unconditional: `TreeOpen` needs no trace.
         act::LIST_OUTPUT => Control::Intent(UiIntent::TreeOpen),
         act::LIST_INFO => Control::Intent(UiIntent::InfoToggle),
         act::LIST_GROUP_COLLAPSE => Control::Intent(UiIntent::GroupCollapse),
         act::LIST_GROUP_EXPAND => Control::Intent(UiIntent::GroupExpand),
         act::LIST_COLLAPSE_ALL => Control::Intent(UiIntent::GroupCollapseAll),
         act::LIST_EXPAND_ALL => Control::Intent(UiIntent::GroupExpandAll),
-        // `v` flips the whole list between the flat, fully-qualified list it boots on and the
-        // grouped tree — a pure view toggle, so it needs no selection.
+        // A pure view toggle, so it needs no selection.
         act::LIST_VIEW => Control::Intent(UiIntent::ViewToggle),
         act::LIST_UP => Control::Intent(UiIntent::SelectUp),
         act::LIST_DOWN => Control::Intent(UiIntent::SelectDown),
         act::LIST_FIRST => Control::Intent(UiIntent::SelectFirst),
         act::LIST_LAST => Control::Intent(UiIntent::SelectLast),
         act::LIST_FILTER => Control::Intent(UiIntent::FilterBegin),
-        // Esc with no typing in progress clears an Active filter (a no-op if Off).
         act::LIST_FILTER_CLEAR => Control::Intent(UiIntent::FilterClear),
-        // `b` lenses the board to the services that are working or crashed — like `view` a
-        // pure display toggle, so it needs no selection, never reaches the daemon, and is not
-        // one of the verbs the drain refuses.
+        // A pure display toggle, so it never reaches the daemon and the drain does not refuse it.
         act::LIST_FILTER_BUSY => Control::Intent(UiIntent::FilterBusyToggle),
         act::LIST_QUEUE_WIDEN | act::QUEUE_ROW_WIDEN => Control::QueueWiden,
         act::LIST_QUEUE_NARROW | act::QUEUE_ROW_NARROW => Control::QueueNarrow,
@@ -3546,19 +2366,15 @@ fn control_for(action: keys::Action) -> Control {
     }
 }
 
-/// The [`Control`] `chord` resolves to in `scope`, or `None` when nothing in that scope binds
-/// it — the miss a surface falls through to its next scope on.
+/// The [`Control`] `chord` resolves to in `scope`, or `None` to fall through to the next.
 fn resolve(keymap: &Keymap, scope: Scope, chord: KeyChord) -> Option<Control> {
     keymap
         .action_for(scope, chord)
         .map(|name| control_for((scope, name)))
 }
 
-/// Confirm modal keys (ADR-0026): `accept` accepts the pending action, `cancel` cancels
-/// (both drawn from the `confirm` scope). **Every other key is inert** — a stray key must
-/// never confirm a run or force, so the modal is a hard gate. Capturing: `global` is *not*
-/// consulted (quit/reload/help must not leak through the overlay), and nothing passes to
-/// another surface.
+/// Confirm modal keys: accept or cancel, every other key inert, so the modal is a hard
+/// gate. `global` is not consulted, so quit and reload cannot leak through.
 fn translate_confirm_key(keymap: &Keymap, key: KeyEvent) -> Control {
     let Some(chord) = chord_of(key) else {
         return Control::Continue;
@@ -3570,11 +2386,8 @@ fn translate_confirm_key(keymap: &Keymap, key: KeyEvent) -> Control {
     }
 }
 
-/// Help-overlay keys: the `global.help` chord toggles it back off and a built-in `Esc`
-/// closes it; everything else is captured (returns [`Control::Continue`]) so a key meant to
-/// dismiss help never falls through to the base view. Only `help` from the `global` scope is
-/// consulted — quit/reload stay inert while the overlay is up. The toggles ride the
-/// [`UiIntent`] path so they reuse `apply_intent`'s plumbing.
+/// Help overlay keys: the help chord or `Esc` closes it, everything else is captured so a
+/// dismissing key never falls through to the base view.
 fn translate_help_key(keymap: &Keymap, key: KeyEvent) -> Control {
     let Some(chord) = chord_of(key) else {
         return Control::Continue;
@@ -3588,10 +2401,7 @@ fn translate_help_key(keymap: &Keymap, key: KeyEvent) -> Control {
     }
 }
 
-/// Info-view keys (ADR-0030): the `global` keys (quit/reload/help) live in every base view,
-/// then the `info` scope's `back` returns to the list. Everything else is inert — the info
-/// view is a static detail page with no scroll surface. Emits pure [`UiIntent`]s / controls
-/// the caller applies.
+/// Info view keys: the `global` keys, then `info.back`; everything else is inert.
 fn translate_info_key(keymap: &Keymap, key: KeyEvent) -> Control {
     let Some(chord) = chord_of(key) else {
         return Control::Continue;
@@ -3601,12 +2411,8 @@ fn translate_info_key(keymap: &Keymap, key: KeyEvent) -> Control {
         .unwrap_or(Control::Continue)
 }
 
-/// Combined run-view keys (ADR-0071): the `global` keys first (quit/reload/help), then the
-/// `output` frame (focus/scope/back), then the **shown** pane
-/// ([`Scope::OutputTree`] when `tree_focused`, else [`Scope::OutputLog`]). Frame-before-pane
-/// preserves today's ordering; a valid keymap cannot collide the two, since the `output`
-/// frame folds into both pane contexts at load-validate time. The pane guards in the model
-/// make an intent a no-op unless its pane is shown, so a stray key can never cross panes.
+/// Run view keys: `global`, then the `output` frame, then the shown pane's scope. The model's
+/// pane guards make a stray key a no-op on the hidden pane.
 fn translate_split_key(keymap: &Keymap, tree_focused: bool, key: KeyEvent) -> Control {
     let Some(chord) = chord_of(key) else {
         return Control::Continue;
@@ -3622,17 +2428,9 @@ fn translate_split_key(keymap: &Keymap, tree_focused: bool, key: KeyEvent) -> Co
         .unwrap_or(Control::Continue)
 }
 
-/// List-mode keys (not typing): the `global` keys (quit/reload/help) live in every base
-/// view, then — while the cursor sits on a **queue-lane** row (`on_queue_row`) — the `queues`
-/// scope, then the `overview` scope (start/stop/run/restart, movement, first/last, group
-/// fold, filter, info/output drill). Emits neutral controls (`s`/`x`/`r`/`t`, resolved
-/// app-side) and pure [`UiIntent`]s the caller applies to the model.
-///
-/// The chained lookup is the shape [`translate_split_key`] already uses for the output
-/// frame against its panes: `queues` **shadows** `overview` on a lane row and falls through to
-/// it on a miss, so `h`/`l` move the lane there while every other overview key — movement,
-/// the filter, the view toggle — keeps working. An unbound `queues.narrow` therefore falls
-/// through to `overview.group_collapse`, which a lane row has no group to fold.
+/// List keys when not typing: `global`, then `queues` on a lane row, then `overview`.
+/// `queues` shadows `overview` and falls through on a miss, so `h`/`l` move the lane while
+/// every other overview key keeps working.
 fn translate_list_key(keymap: &Keymap, on_queue_row: bool, key: KeyEvent) -> Control {
     let Some(chord) = chord_of(key) else {
         return Control::Continue;
@@ -3647,17 +2445,12 @@ fn translate_list_key(keymap: &Keymap, on_queue_row: bool, key: KeyEvent) -> Con
         .unwrap_or(Control::Continue)
 }
 
-/// Filter-typing keys: Ctrl-C still quits (mirror list mode — it must not insert a
-/// `c`); a **control-modified char other than Ctrl-C is inert** (so `Ctrl-R` while
-/// typing does not insert a literal `r` — the interpretation's "Ctrl-R inert mid-typing"
-/// rule); printable characters build the filter, Backspace edits, Enter confirms (stay
-/// filtered, leave typing), Esc cancels (clear the filter, leave typing).
+/// Filter-typing keys: Ctrl-C still quits, any other control chord is inert so `Ctrl-R`
+/// never types an `r`, and printables build the filter.
 fn translate_filter_key(key: KeyEvent) -> Control {
     let control = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
         KeyCode::Char('c') if control => Control::Quit,
-        // Any other control combo (e.g. Ctrl-R) is inert while typing — never a literal
-        // char in the filter.
         KeyCode::Char(_) if control => Control::Continue,
         KeyCode::Esc => Control::Intent(UiIntent::FilterClear),
         KeyCode::Enter => Control::Intent(UiIntent::FilterConfirm),
@@ -8887,10 +7680,13 @@ mod tests {
             .expect("the test module marker still starts the colocated tests");
         // Anti-vacuity: a moved or reworded marker must not silently empty the scan.
         let lines: Vec<&str> = production.lines().collect();
+        let code = lines
+            .iter()
+            .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with("//"))
+            .count();
         assert!(
-            lines.len() > 3_000,
-            "the scanned slice is the whole production half, not a stub: {} lines",
-            lines.len()
+            code > 1_500,
+            "the scanned slice is the whole production half, not a stub: {code} code lines"
         );
         let offenders: Vec<(usize, &str)> = lines
             .iter()

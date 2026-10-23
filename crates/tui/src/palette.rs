@@ -1,65 +1,34 @@
-//! The dashboard's **colour vocabulary**: which hue every render surface reaches for,
-//! and at which depth it is spelled.
-//!
-//! Two things live here and nowhere else. [`Palette`] is the *depth* — plain (the
-//! `NO_COLOR` convention), the 16-colour ANSI default, or the 24-bit opt-in the
-//! operator asks for with `top { color truecolor }`. [`Hue`] is the *role* — the ten
-//! meanings [`docs/tui-style.md`](../../../docs/tui-style.md) §5 states in prose, one
-//! role per meaning. [`shell`](crate::shell) picks a role; this module decides what
-//! that role looks like, so the whole crate names a `Color::` literal in exactly one
-//! file (a drift guard in `shell`'s tests holds that property).
-//!
-//! The two coloured arms differ **only** in hue: same glyphs, same `BOLD`/`DIM`
-//! baseline, same widths. That is what makes `Ansi` byte-identical to the render that
-//! predates this module, and what makes `Rgb` a table swap rather than a restyling.
-//!
-//! The `Rgb` arm assumes a **dark** terminal ground (`#0d1117`-class), which is why it
-//! is opt-in and not the default: a light theme remaps a named ANSI colour, but it
-//! cannot remap an RGB triple.
+//! The dashboard's colour vocabulary: [`Palette`] is the depth (plain, 16-colour ANSI, or
+//! 24-bit), and [`Hue`] the role a coloured cell plays. The shell picks a role and this
+//! module spells it, so the crate names a `Color::` literal in this one file. The `Rgb` arm
+//! assumes a dark ground, which is why it is opt-in: a light theme can remap a named ANSI
+//! colour but not an RGB triple.
 
 use std::ffi::OsStr;
 
 use ratatui::style::Color;
 
-/// The palette depth the shell paints from — the third state a `color: bool` could not
-/// hold.
-///
-/// [`Palette::Plain`] is `NO_COLOR` (no hue at all), [`Palette::Ansi`] is the
-/// 16-colour default, and [`Palette::Rgb`] is the 24-bit opt-in. The depth a shell
-/// holds is always a **decided** one: there is deliberately no `Auto` variant, because
-/// `auto` is resolved against the environment once, at the edge (see
-/// [`from_setting`]), so nothing below that edge has to read the environment to know
-/// what a hue means.
+/// The palette depth the shell paints from. There is no `Auto` variant: `auto` is resolved
+/// against the environment once, in [`from_setting`], so nothing below reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Palette {
-    /// No colour at all: the `NO_COLOR` render, where the `BOLD`/`DIM` baseline alone
-    /// carries every signal.
+    /// No colour at all: the `NO_COLOR` render, where `BOLD`/`DIM` carry every signal.
     Plain,
-    /// The 16-colour ANSI palette — the default, and what afkd painted before the
-    /// depth switch existed.
+    /// The 16-colour ANSI palette, the default.
     #[default]
     Ansi,
-    /// The 24-bit palette (`Color::Rgb`, SGR `38;2;r;g;b`), asked for by
-    /// `top { color truecolor }`.
+    /// The 24-bit palette, asked for by `top { color truecolor }`.
     Rgb,
 }
 
-/// A hue **role**: what a coloured cell *means*, independent of which triple spells it.
-///
-/// Ten roles is exactly the set of hues the dashboard picks between, so every
-/// `Color::` decision in the shell is one of these words.
+/// A hue role: what a coloured cell means, independent of which triple spells it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Hue {
-    /// afkd's accent: `▶ Busy`, the one thing that shouts. Under [`Palette::Rgb`] this is
-    /// the terminal blue `#2eb8f8` — the same blue the 🔹/🔷 row icons already carry as
-    /// self-coloured emoji, which no palette can recolour and which is therefore what the
-    /// TUI has to match.
+    /// afkd's accent: `▶ Busy`. Under [`Palette::Rgb`] it is the blue of the 🔹/🔷 row
+    /// icons, self-coloured emoji that no palette can recolour.
     Accent,
-    /// The pre-run tier: `▷ Queued`/`◎ Checking`, the work that exists but is not running
-    /// yet. Under [`Palette::Rgb`] it earns its **own** darker step of the accent; under
-    /// [`Palette::Ansi`] it is deliberately the accent itself, because a 16-colour palette
-    /// has no darker cyan to name — there the `DIM` baseline [`shell`](crate::shell)
-    /// applies is the whole separation.
+    /// The pre-run tier: `▷ Queued`/`◎ Checking`. Under [`Palette::Ansi`] it is the accent
+    /// itself, since sixteen colours have no darker cyan; the `DIM` baseline separates them.
     AccentDim,
     /// A transition in flight: `◌ Starting`/`■ Stopping`, and a recovered `↻` node.
     Caution,
@@ -76,37 +45,23 @@ pub(crate) enum Hue {
     Bright,
     /// The selected row's background bar. Used on the `bg` axis, never the `fg` one.
     Selection,
-    /// The terminal's **own** foreground (`Color::Reset`) — the tree connector's
-    /// deliberate non-choice. It is the same `Reset` in both coloured arms: pinning it
-    /// to a triple is exactly the tint it was peeled off to escape.
+    /// The terminal's own foreground (`Color::Reset`), the tree connector's deliberate
+    /// non-choice; pinning it to a triple is the tint it was peeled off to escape.
     Inherit,
 }
 
-/// The selected list row's background bar (ADR-look experiment): a steel selection-blue
-/// ([`Color::Indexed`] 24, `#005f87`-class — the fzf/lazygit idiom) painted under the whole
-/// selected row so the eye lands on a filled block rather than hunting for "the brightest
-/// row". A *hue* (not a gray) so the bar reads as "selection" against both pure black and a
-/// themed-dark background (`#1e1e1e`/`#282828`) where the old `Indexed(237)` gray vanished.
-/// Still chosen **darker in luminance than every status fg** (White/Green/Red/default) so each
-/// per-cell **status** hue — the `✕ Crashed` alarm, the `▶ Busy` accent, a transitional
-/// caution — stays legible on top; the bar carries selection, the fg keeps carrying status. The one tint
-/// that does *not* ride the bar is the `Stopped` de-emphasis: `DarkGray` sinks into the blue, so
-/// a selected stopped row lifts its recede entirely instead (`stopped_recede`). `row_style` also
-/// lays `Modifier::BOLD` over the selected line as a **theme-independent** second cue, so
-/// selection survives even where a terminal renders the bar faintly. Under `NO_COLOR` there is
-/// no palette, so `row_style` falls back to `Modifier::REVERSED` instead (theme-adaptive). A
-/// single const: trivially retunable, and the whole scheme is reversible by design. Its 24-bit
-/// twin lives in [`rgb`], which records why that one is a shade darker.
+/// The selected row's background bar: a steel blue, a hue rather than a gray so it reads on
+/// both pure black and themed-dark grounds, and darker than every status fg so each stays
+/// legible on it. `Stopped`'s `DarkGray` sinks into it, so a selected stopped row drops its
+/// recede instead.
 pub(crate) const SELECTION_BG: Color = Color::Indexed(24);
 
-/// The 16-colour spelling of each role: exactly the `Color::` literals the shell named
-/// before the depth switch existed, which is what keeps this arm byte-identical.
+/// The 16-colour spelling of each role.
 const fn ansi(role: Hue) -> Color {
     match role {
         Hue::Accent => Color::Cyan,
-        // The one spelling this arm hands to two roles, and the reason the pre-run tier
-        // exists as a role at all: there is no darker cyan among sixteen colours, so the
-        // pre-run cell keeps the accent and rides the `DIM` it was already given.
+        // No darker cyan among sixteen colours, so the pre-run tier keeps the accent and
+        // rides its `DIM`.
         Hue::AccentDim => Color::Cyan,
         Hue::Caution => Color::Yellow,
         Hue::Alarm => Color::Red,
@@ -119,22 +74,13 @@ const fn ansi(role: Hue) -> Color {
     }
 }
 
-/// Every contrast figure in `docs/tui-style.md` §5 is measured against that ground.
-///
-/// The accent is this blue and not the terminal's cyan because the 🔹/🔷 row icons are
-/// self-coloured emoji no palette can recolour — a constraint a stylesheet does not have. A
-/// rename here has to be followed there.
-///
-/// The selection bar is a deliberate small darkening of `SELECTION_BG` (`#005f87` →
-/// `#0d4a63`): every status fg it has to carry gains contrast on it — alarm 2.10 →
-/// 2.88, accent 3.12 → 4.29, idle 3.58 → 4.91 — while the bar still reads as a band.
+/// The 24-bit spelling of each role, tuned on a dark ground (`#0d1117`). The selection bar
+/// is a shade darker than `SELECTION_BG`, so every status fg on it gains contrast.
 const fn rgb(role: Hue) -> Color {
     match role {
         Hue::Accent => Color::from_u32(0x002e_b8f8),
-        // A darker step of the accent, not a hue of its own: the accent's own OKLCH hue
-        // (`h 234.7`) at 0.78 of its chroma. 4.89 on the ground and 2.49 on the selection
-        // bar — the weakest figure in the table, beside the alarm's 2.88, and accepted
-        // because the `▷`/`◎` shapes and the `DIM` both survive the bar.
+        // The accent's own OKLCH hue at 0.78 of its chroma: the weakest contrast on the
+        // selection bar, accepted because the `▷`/`◎` shapes and the `DIM` survive it.
         Hue::AccentDim => Color::from_u32(0x0029_8ab9),
         Hue::Caution => Color::from_u32(0x00d2_9922),
         Hue::Alarm => Color::from_u32(0x00f8_5149),
@@ -148,7 +94,7 @@ const fn rgb(role: Hue) -> Color {
 }
 
 impl Palette {
-    /// Whether any hue is emitted at all — the drop-in for the old `if color`.
+    /// Whether any hue is emitted at all.
     #[must_use]
     pub const fn on(self) -> bool {
         !matches!(self, Palette::Plain)
@@ -163,13 +109,9 @@ impl Palette {
         }
     }
 
-    /// The colour for `role` **ungated** by [`Palette::Plain`], which falls back to the
-    /// 16-colour spelling rather than to no hue at all.
-    ///
-    /// One caller: the receded-cell mute (`shell::recede_style`), the single place afkd
-    /// deliberately paints a hue under `NO_COLOR` too — off the selection bar the muted fg
-    /// *is* the recede, and dropping it there would leave `DIM` alone on a surface where the
-    /// selection has already spent `REVERSED`. Everything else goes through [`hue`](Self::hue).
+    /// The colour for `role` even under [`Palette::Plain`], where it falls back to the
+    /// 16-colour spelling. Only for the receded-cell mute: off the selection bar the muted fg
+    /// is the recede, and `REVERSED` is already spent on the selection.
     pub(crate) const fn always_hue(self, role: Hue) -> Color {
         match self {
             Palette::Plain | Palette::Ansi => ansi(role),
@@ -178,13 +120,8 @@ impl Palette {
     }
 }
 
-/// Whether the terminal advertises 24-bit colour: `COLORTERM`, trimmed and compared
-/// case-insensitively, is `truecolor` or `24bit`. A non-UTF-8 value simply does not
-/// match.
-///
-/// Tolerant of case and surrounding whitespace because this value comes from an
-/// external environment whose spelling afkd does not control — unlike the setting word
-/// [`from_setting`] matches, which is afkd's own grammar and therefore exact.
+/// Whether `COLORTERM`, trimmed and case-folded, is `truecolor` or `24bit`. Tolerant because
+/// the environment's spelling is not afkd's, unlike the exact setting word.
 fn truecolor_advertised(var: Option<&OsStr>) -> bool {
     var.is_some_and(|v| {
         let v = v.to_string_lossy();
@@ -193,12 +130,9 @@ fn truecolor_advertised(var: Option<&OsStr>) -> bool {
     })
 }
 
-/// The palette a `top { color <word> }` asks for, with `auto` resolved against the
-/// `COLORTERM` value handed in as data. `None` for an unrecognised word — the caller
-/// stamps that as a config fault and falls back to [`Palette::Ansi`].
-///
-/// The word is matched **exactly**, as every other afkd config value word is; the
-/// environment read is the caller's, so this stays a pure function.
+/// The palette a `top { color <word> }` asks for, `auto` resolved against `colorterm`.
+/// `None` for an unrecognised word; the caller faults it and falls back to
+/// [`Palette::Ansi`].
 #[must_use]
 pub fn from_setting(word: &str, colorterm: Option<&OsStr>) -> Option<Palette> {
     match word {

@@ -1,36 +1,11 @@
-//! The installed-plugin tier (ADR-0082): what is under `<config dir>/plugins`, read as
-//! **data**.
-//!
-//! One directory per plugin, each holding an [`MANIFEST_FILENAME`] manifest that declares
-//! who the plugin is, what shape it has, and — for a provider — which kinds, actions and
-//! withables it supplies. [`ProviderRegistry`](crate::factories::ProviderRegistry) looks a
-//! plugin kind up beside its compiled-in ones, so a config naming one resolves.
-//!
-//! **Manifest v2.** A manifest declares `proto = 2` and typed
-//! `[[kind]]`/`[[action]]`/`[[withable]]` tables, read by [`afkd_lang::manifest`] into the
-//! schema a config's checker reads ([`Plugins::lang_schemas`]); any other `proto` is
-//! refused. A provider's trigger and worker kinds are registered under `<install>.<kind>`
-//! (`@acme/kanban.card`), the spelling a lowered service or agent names.
-//!
-//! **Unscoped plugins live under `@local`.** `afkd install` places a manifest named `inbox`
-//! at `plugins/@local/inbox/`, listed as `@local/inbox` ([`install_name`]); discovery
-//! accepts the bare name there ([`same_plugin`]). A flat `plugins/inbox/` placed before
-//! `@local` existed still loads, as `inbox`.
-//!
-//! **The manifest is read, never run.** The schema is static in the file, so `validate`
-//! and `doctor` answer "is this config well-formed, and can this host run it?" without
-//! ever spawning a stranger's binary (ADR-0082 §8). Spawning is the trigger/worker
-//! protocol's business, not this module's.
-//!
-//! It is read, and written in exactly **one** place: [`crate::install`] rewrites the
-//! `source` value — that span alone, in a staging directory, before the plugin is ever
-//! placed — so `update` can re-resolve where the plugin came from. Nothing else writes a
-//! manifest, and nothing writes one that is already installed.
-//!
-//! [`load_from`](Plugins::load_from) is **pure over a path**: it takes the root to walk, and
-//! names no plugin and no environment variable. [`Plugins::discover`] is the one-line wrapper that resolves the
-//! real root under [`paths::config_dir`](crate::paths::config_dir), and only the
-//! registry's discovery constructors and [`installed_plugins`] reach it.
+//! The installed-plugin tier: what is under `<config dir>/plugins`, read as data. One
+//! directory per plugin, each with a [`MANIFEST_FILENAME`] declaring who it is, its shape and,
+//! for a provider, its kinds, actions and withables, read by [`afkd_lang::manifest`]. A
+//! provider's kinds register as `<install>.<kind>`. An unscoped plugin lives under `@local`;
+//! a flat `plugins/inbox/` from before still loads. The manifest is read, never run, so
+//! `validate` and `doctor` never spawn a stranger's binary; the one write is
+//! [`crate::install`]'s rewrite of the `source` span in staging. [`Plugins::load_from`] is
+//! pure over a path; [`Plugins::discover`] resolves the real root.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,10 +15,8 @@ use serde::Deserialize;
 
 use afkd_lang::{ConfigError, PluginShape};
 
-/// The plugin protocol this build speaks (ADR-0082 §6), covering a manifest's format and
-/// the wire its program speaks: manifest v2, the typed manifest of config language v2
-/// (ADR-0083). Its **own** integer, deliberately not the control wire's: the two evolve
-/// for different reasons, and a plugin author reads this one.
+/// The plugin protocol this build speaks, manifest v2: its own integer, not the control
+/// wire's, since the two evolve for different reasons.
 pub(crate) const PROTO_V2: u32 = 2;
 
 /// Whether this build speaks plugin protocol `proto`.
@@ -56,106 +29,74 @@ fn unspoken(proto: u32) -> String {
     format!("declares plugin protocol {proto}; this afkd requires manifest v2 (proto = {PROTO_V2})")
 }
 
-/// The manifest file every installed plugin's directory must hold (ADR-0082 §9). A
-/// directory without one is not a plugin — an editor backup or a stray checkout — and is
-/// skipped in silence.
+/// The manifest every plugin's directory holds; a directory without one (an editor backup, a
+/// stray checkout) is skipped in silence.
 pub(crate) const MANIFEST_FILENAME: &str = "afkd-plugin.toml";
 
-/// The directory inside a plugin that holds the skills it supplies (ADR-0082 amendment).
-/// Its direct children are the skills, reachable from a config as `<plugin>/<skill>`.
+/// The directory inside a plugin holding the skills it supplies, `<plugin>/<skill>`.
 const SKILLS_SUBDIR: &str = "skills";
 
-/// The file whose presence makes a directory under [`SKILLS_SUBDIR`] a skill (ADR-0017
-/// §2/§5) — the same marker resolution looks for, spelled here because discovery walks the
-/// tree itself and the engine's copy is not reachable from this crate's walk.
+/// The marker of a skill directory under [`SKILLS_SUBDIR`].
 const SKILL_MANIFEST_FILENAME: &str = "SKILL.md";
 
-/// The manifest exactly as it is written, before any of afkd's own rules are applied.
-///
-/// Unknown fields are **tolerated** — the manifest takes the same posture ADR-0082 §6 sets
-/// for the wire ("unknown fields on a known message are ignored"), and for the same reason:
-/// `proto` is the one version gate, and denying a field would mask a skew verdict behind a
-/// field name.
+/// The manifest as written. Unknown fields are tolerated, as on the wire: `proto` is the one
+/// version gate, and refusing a field would mask a skew verdict.
 #[derive(Debug, Deserialize)]
 struct Manifest {
     name: String,
     version: String,
     proto: u32,
     shape: PluginShape,
-    /// Where the plugin was fetched from, carried **spanned**: the install verbs rewrite
-    /// exactly this value's bytes — quotes included — when they record the source they
-    /// resolved, so every comment, unknown field and key order in the file survives a
-    /// write no TOML writer in this workspace could perform (there is none; `toml` is
-    /// taken `parse`+`serde` only). Discovery reads it through
-    /// [`Spanned::into_inner`](toml::Spanned::into_inner) and never sees the span.
+    /// Where the plugin was fetched from, spanned: the install verbs rewrite exactly these
+    /// bytes, so every comment and key order survives a write no TOML writer here could make.
     source: toml::Spanned<String>,
-    /// The program the plugin *is*, relative to its own directory — **shape-conditional**,
-    /// not optional. A `provider` or a `companion` without one is refused, and a
-    /// `conf-pack` *with* one is refused too, because its whole payload is config
-    /// fragments. The schema cannot express "required for two of three shapes", so it
-    /// declares the field absent-able and [`Plugins::load_one`] says the rule.
+    /// The program the plugin is, relative to its directory. Shape-conditional, so
+    /// [`Plugins::load_one`] states the rule: required for a provider or companion, refused
+    /// for a conf pack.
     #[serde(default)]
     exec: Option<String>,
-    /// The command that builds the executable from source, when the plugin is installed
-    /// from a checkout. Declared in the schema — so `build = 42` is a named fault rather
-    /// than a silently-ignored unknown field — rather than left to the tolerated-unknown
-    /// rule above, which would accept any shape at all.
+    /// The command that builds the executable from a checkout, declared so a mistyped value
+    /// is a named fault.
     #[serde(default)]
     build: Option<String>,
 }
 
-/// A provider's trigger or worker kind: what the registry builds a service's trigger, or a
-/// plugin agent, from.
+/// A provider's trigger or worker kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PluginKind {
-    /// The plugin that provides it — named in every message about this kind, so an
-    /// operator knows which directory to look in.
+    /// The plugin providing it, named in every message about it.
     pub(crate) plugin: String,
-    /// The kind as its manifest names it (`card`), the leaf of the `<install>.<kind>` it
-    /// is registered under.
+    /// The kind as its manifest names it, the leaf of `<install>.<kind>`.
     pub(crate) kind: String,
-    /// The plugin protocol its manifest declares, which its program's `hello` speaks.
+    /// The plugin protocol its manifest declares.
     pub(crate) proto: u32,
-    /// The program the trigger/worker protocols spawn for this kind: the manifest's
-    /// `exec`, joined onto the plugin's own directory (ADR-0082 §8 — `exec` is relative
-    /// to it). Read here and **never executed by discovery**, which is what keeps
-    /// `validate` and `doctor` hermetic (§8); it is deliberately not canonicalized, so a
-    /// plugin whose executable is not built yet still resolves and fails at *use*, where
-    /// the operator can see why.
+    /// The program spawned for this kind, `exec` joined onto the plugin's directory. Never run
+    /// by discovery, and not canonicalized, so an unbuilt executable fails at use, visibly.
     pub(crate) exec: PathBuf,
-    /// The `list`-typed settings, each an array on the wire at any count — a list of one
-    /// is still a list.
+    /// The `list`-typed settings, an array on the wire at any count.
     pub(crate) repeatable: Vec<String>,
-    /// The typed schema of the plugin that provides it, whose trigger hooks call the
-    /// actions and whose agents read the settings it declares.
+    /// The typed schema of the providing plugin.
     pub(crate) schema: Arc<afkd_lang::PluginSchema>,
 }
 
-/// A provider whose actions code may call (lang-v2 §16.3), or whose withables it
-/// may enter (§15.2): what a child started for one call or one scope needs, beside a
-/// trigger child's.
+/// A provider whose actions code may call or whose withables it may enter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActionProvider {
-    /// The plugin as its manifest names it, for the sentences about it.
+    /// The plugin as its manifest names it.
     pub(crate) plugin: String,
-    /// Its install name, `@acme/kanban`: what code calls its actions by, and the tag its
-    /// child's stderr is logged under.
+    /// Its install name, `@acme/kanban`, what code calls it by and its stderr's tag.
     pub(crate) install: String,
-    /// The program to spawn, resolved against the plugin's directory and never executed
-    /// by discovery.
+    /// The program to spawn, resolved against the plugin's directory.
     pub(crate) exec: PathBuf,
-    /// The plugin protocol its manifest declares, which the call request carries.
+    /// The plugin protocol the call request carries.
     pub(crate) proto: u32,
-    /// Its typed schema, whose actions and withables a call's and a scope's arguments are
-    /// bound against.
+    /// Its typed schema, which arguments bind against.
     pub(crate) schema: Arc<afkd_lang::PluginSchema>,
 }
 
 impl PluginKind {
-    /// Trigger kind — or, when `worker`, worker kind — `kind` of plugin `name`, read off
-    /// its typed `schema`: a `list`-typed key (§13.8's claim keys or §9.1's common agent
-    /// keys included) is repeatable, and a hook slot, which is code rather than a
-    /// setting, is not a key at all. A config's checker has already typed its block.
+    /// Trigger or, when `worker`, worker kind `kind` of plugin `name`, off its typed `schema`:
+    /// a `list`-typed key is repeatable, and a hook slot is code, not a key.
     fn of(
         name: &str,
         kind: &str,
@@ -186,80 +127,47 @@ impl PluginKind {
 /// One installed plugin as `afkd plugins` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InstalledPlugin {
-    /// The path it lives at under the plugins root: `@scope/name`, or a flat `name`.
+    /// The path it lives at under the plugins root.
     pub(crate) name: String,
     pub(crate) version: String,
     /// The plugin protocol its manifest declares.
     pub(crate) proto: u32,
     pub(crate) shape: PluginShape,
-    /// Where it was installed from — a git URL, or a local path.
+    /// Where it was installed from.
     pub(crate) source: String,
-    /// What it provides, already worded as a config writes it, in declaration order
-    /// (`service kanban`, `agent kanban.fast`, `action kanban.move_to`); empty for a shape
-    /// that provides none.
+    /// What it provides, worded as a config writes it, in declaration order.
     pub(crate) kinds: Vec<String>,
-    /// The skills it supplies (ADR-0082 amendment), each the **leaf** name of a directory
-    /// under its `skills/` holding a `SKILL.md`, sorted; empty for the common case of a
-    /// plugin carrying no `skills/` at all. A config reaches one as `<plugin>/<skill>`,
-    /// so the prefix is this plugin's [`name`](Self::name) and the collision-freedom
-    /// between two plugins is structural. Every shape may supply skills: a skill is data,
-    /// so the shape rules that gate `exec` do not apply.
+    /// The leaf names of the skills it supplies, sorted. Every shape may supply them: a skill
+    /// is data.
     pub(crate) skills: Vec<String>,
-    /// The program a provider or a companion *is*: the manifest's `exec`, joined onto
-    /// [`dir`](Self::dir) and never executed by discovery. `None` **iff** the shape is
-    /// [`PluginShape::ConfPack`], which ships no executable.
+    /// The program a provider or companion is, never run by discovery; `None` iff a conf pack.
     pub(crate) exec: Option<PathBuf>,
-    /// The plugin's own directory under the plugins root — where discovery found it, so
-    /// it is **carried** rather than re-derived from the environment (the registry's
-    /// posture everywhere else). It is the working directory a companion's child runs in;
-    /// `exec`'s parent is *not* it, because a manifest may write `exec = "bin/web"`.
+    /// The plugin's directory, carried rather than re-derived: a companion's working
+    /// directory, and not `exec`'s parent, since `exec` may be `bin/web`.
     pub(crate) dir: PathBuf,
     /// What a config's checker reads of it.
     pub(crate) schema: afkd_lang::PluginSchema,
 }
 
-/// Every plugin installed under one root, indexed by the kinds they provide.
-///
-/// The empty value ([`Default`]) is what a registry built from the compiled-in providers
-/// alone carries, so `builtin()` can never be steered by what happens to be on the
-/// developer's disk.
+/// Every plugin installed under one root, indexed by the kinds they provide. The empty value
+/// is what `builtin()` carries, so it is never steered by a developer's disk.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Plugins {
     installed: Vec<InstalledPlugin>,
     /// The providers' trigger kinds, keyed `<install>.<kind>`.
     triggers: BTreeMap<String, PluginKind>,
-    /// The providers' worker kinds, keyed `<install>.<kind>` — `triggers`' twin.
+    /// The providers' worker kinds, keyed `<install>.<kind>`.
     workers: BTreeMap<String, PluginKind>,
-    /// The providers that declare actions or withables, keyed by install name: what a
-    /// plugin action outside its service's own trigger child starts a child of.
+    /// The providers declaring actions or withables, by install name.
     actions: BTreeMap<String, ActionProvider>,
 }
 
 impl Plugins {
-    /// Walk `root` and load every plugin under it, collecting **every** fault rather than
-    /// stopping at the first: three broken plugins report three problems, and a good
-    /// plugin beside them still loads.
-    ///
-    /// Pure over the path — no environment, no anchor — so a test drives it over a
-    /// tempdir with no process-global state to lock.
-    ///
-    /// A directory entry is **skipped in silence** when it is not a directory, or when it
-    /// holds no [`MANIFEST_FILENAME`] (ADR-0082 §9: an editor backup is not a fault).
-    /// Everything past that point is a named
-    /// [`ConfigError::PluginManifest`] against the manifest path, and the offending plugin
-    /// contributes nothing.
-    ///
-    /// A directory whose name begins with `@` is a **scope**, never a plugin: the walk
-    /// descends exactly one level into it and no further, so `@testplugs/webui` is a
-    /// plugin and `@a/b/c` is nothing at all. The name a plugin is loaded under is the
-    /// path it lives at under `root`, which is why the expected name is composed here and
-    /// passed to [`Plugins::load_one`] rather than derived there.
-    ///
-    /// Inside a scope the composed name is held to [`is_plugin_name`], so a manifest at
-    /// `@a/@b` or `@a/.x` is a named fault rather than a plugin under a name the grammar
-    /// refuses. The top level is deliberately **not** held to it: a flat `plugins/.hidden/`
-    /// declaring `name = ".hidden"` has always loaded, and tightening that is a separate
-    /// question from scoping.
+    /// Walk `root` and load every plugin, collecting every fault: a good plugin beside broken
+    /// ones still loads. Pure over the path. An entry that is no directory or holds no manifest
+    /// is skipped in silence. An `@`-named directory is a scope, walked one level deep, its
+    /// names held to [`is_plugin_name`]; a plugin's name is the path it lives at, composed
+    /// here since only the walk knows the scope.
     pub(crate) fn load_from(root: &Path) -> (Self, Vec<ConfigError>) {
         let mut plugins = Plugins::default();
         let mut faults: Vec<ConfigError> = Vec::new();
@@ -285,16 +193,11 @@ impl Plugins {
         (plugins, faults)
     }
 
-    /// Load the plugins one level inside the scope directory `dir`, whose own name is
-    /// `scope`, pushing every fault onto `faults`.
-    ///
-    /// The scope's own fault, if it has one, is pushed **before** the plugins inside it,
-    /// so the fault order stays the path order. A broken plugin in a scope does not stop
-    /// the others, on `load_from`'s collect-every-fault terms.
+    /// Load the plugins one level inside the scope `dir`, the scope's own fault first so faults
+    /// stay in path order.
     fn load_scope(&mut self, dir: &Path, scope: &str, faults: &mut Vec<ConfigError>) {
-        // The one mistake §9 will *not* pass over in silence: a manifest directly inside a
-        // scope is a plugin placed where a scope goes, and the editor-backup rule is about
-        // a directory holding **no** manifest at all.
+        // A manifest directly in a scope is a plugin placed where a scope goes, never an
+        // editor backup.
         let stray = dir.join(MANIFEST_FILENAME);
         if stray.is_file() {
             faults.push(ConfigError::PluginManifest {
@@ -330,34 +233,21 @@ impl Plugins {
         }
     }
 
-    /// Load the one manifest at `manifest_path`, whose directory is `dir`, into `self` —
-    /// or return the one-line problem that refuses it.
-    ///
-    /// `expected` is the name that directory *is* — its path under the plugins root, which
-    /// the caller composes because only the walk knows whether `dir` sits in a scope.
-    ///
-    /// Past the header's own rules, the typed tables are read by [`afkd_lang::manifest::read`]. A
-    /// config's checker reaches the kinds through [`Self::lang_schemas`], in the plugin's
-    /// own namespace, and a provider's trigger and worker kinds are registered under
-    /// `<install>.<kind>` for the lowered service and agent to run — so there is no
-    /// cross-plugin kind collision to refuse, and two plugins may share a leaf.
+    /// Load the one manifest at `manifest_path` under the `expected` name, or return the
+    /// problem refusing it. Kinds register as `<install>.<kind>`, so two plugins may share a
+    /// leaf.
     fn load_one(&mut self, dir: &Path, manifest_path: &Path, expected: &str) -> Result<(), String> {
         let text = std::fs::read_to_string(manifest_path)
             .map_err(|err| format!("could not be read: {err}"))?;
-        // `toml`'s own complaint carries the line and column of the offending span, and
-        // serde's carries the missing/ill-typed field — both are the whole problem, so
-        // neither is re-worded here. Its multi-line "TOML parse error" rendering is folded
-        // to one line: a card message is one column of an aligned card.
+        // `toml`'s and serde's complaints already carry the span or field, so they are only
+        // folded to one line.
         let manifest: Manifest = toml::from_str(&text).map_err(|err| one_line(&err.to_string()))?;
 
         if !speaks(manifest.proto) {
             return Err(unspoken(manifest.proto));
         }
-        // The name **is** the path the plugin lives at under the plugins root (ADR-0082
-        // §9) — it is what `uninstall` and `update` take — so a mismatch would make the
-        // listing and every later verb incoherent about which directory it means. The one
-        // latitude is `@local`: an unscoped name lives there (`same_plugin`), and the plugin
-        // is known by its path from here on.
+        // The name is the path the plugin lives at, which `uninstall` and `update` take; only
+        // `@local` allows an unscoped name.
         if !same_plugin(expected, &manifest.name) {
             return Err(format!(
                 "declares name `{}`, but it lives at `{expected}` under the plugins root",
@@ -367,12 +257,8 @@ impl Plugins {
         if manifest.name.trim().is_empty() {
             return Err("declares an empty `name`".to_string());
         }
-        // What the shape says about an executable (ADR-0082 §8). A `conf-pack`'s whole
-        // payload is config fragments an operator `include`s — no protocol, no executable,
-        // nothing to build — so `exec` and `build` are each a contradiction with the shape
-        // rather than a harmless extra key, and the other two shapes *are* an executable.
-        // The resolved path is `exec` joined onto the plugin's own directory; nothing runs
-        // it, this is discovery.
+        // A conf pack's payload is config fragments, so `exec` or `build` contradicts it; the
+        // other two shapes are an executable.
         let exec = match (manifest.shape, manifest.exec.as_deref()) {
             (PluginShape::ConfPack, Some(_)) => {
                 return Err(
@@ -430,11 +316,8 @@ impl Plugins {
                 );
             }
         }
-        // The skills it supplies (ADR-0082 amendment), read off the **tree**: a skill
-        // directory is already self-describing through its `SKILL.md`, so a second
-        // declaration in the manifest would be a source of truth that can disagree with
-        // it. This sits after every refusal above, which is what makes "a plugin whose
-        // manifest is refused supplies no skills" structural rather than a second check.
+        // Read off the tree, since a `SKILL.md` already describes it, and after every refusal,
+        // so a refused plugin supplies no skills.
         let skills = skills_in(&dir.join(SKILLS_SUBDIR));
         self.installed.push(InstalledPlugin {
             name: expected.to_string(),
@@ -451,20 +334,17 @@ impl Plugins {
         Ok(())
     }
 
-    /// The plugin-provided trigger kind `kind`, spelled `<install>.<kind>`, if one
-    /// provides it.
+    /// The plugin trigger kind `<install>.<kind>`, if one provides it.
     pub(crate) fn trigger(&self, kind: &str) -> Option<&PluginKind> {
         self.triggers.get(kind)
     }
 
-    /// The plugin-provided worker kind `kind`, spelled `<install>.<kind>`, if one provides
-    /// it.
+    /// The plugin worker kind `<install>.<kind>`, if one provides it.
     pub(crate) fn worker(&self, kind: &str) -> Option<&PluginKind> {
         self.workers.get(kind)
     }
 
-    /// Every provider that declares actions or withables, keyed by install name — the
-    /// table the per-call adapter is built over.
+    /// Every provider declaring actions or withables, by install name.
     pub(crate) fn action_providers(&self) -> &BTreeMap<String, ActionProvider> {
         &self.actions
     }
@@ -474,19 +354,15 @@ impl Plugins {
         &self.installed
     }
 
-    /// The installed plugin a config names `install`, if one is — by its install name as
-    /// [`Self::lang_installed`] gives it, so a flat `webui/` answers to `@local/webui`. The
-    /// inverse of `lang_installed`, and the lookup every plugin name goes through.
+    /// The installed plugin a config names `install`, so a flat `webui/` answers to
+    /// `@local/webui`.
     pub(crate) fn installed_by_install_name(&self, install: &str) -> Option<&InstalledPlugin> {
         self.installed
             .iter()
             .find(|p| install_name(&p.name) == install)
     }
 
-    /// Each installed plugin's name paired with the `skills` directory it supplies
-    /// (ADR-0082 amendment) — the plugin tier the skill wiring hands to the engine. One
-    /// entry per plugin, whether or not it carries skills: a plugin with none contributes
-    /// a directory that simply never exists, exactly as an absent user tier does.
+    /// Each plugin's name and its `skills` directory, present or not.
     pub(crate) fn skill_roots(&self) -> Vec<(String, PathBuf)> {
         self.installed
             .iter()
@@ -494,10 +370,7 @@ impl Plugins {
             .collect()
     }
 
-    /// Every `<plugin>/<skill>` name the installed plugins supply, in discovery order —
-    /// the set `validate` suppresses its unbundled-skill note over. **Exact**: a plugin
-    /// that carries no skills contributes nothing, so a typo in either half of a name
-    /// still warns.
+    /// Every `<plugin>/<skill>` name supplied, exactly, so a typo in either half still warns.
     pub(crate) fn skill_names(&self) -> Vec<String> {
         self.installed
             .iter()
@@ -509,9 +382,7 @@ impl Plugins {
             .collect()
     }
 
-    /// Every installed plugin as config language v2 names it (ADR-0083): its scoped
-    /// install name, a flat one read as `@local/<name>`, its directory and its shape.
-    /// The list a v2 config's plugin imports resolve against.
+    /// Every installed plugin as the language names it, a flat one as `@local/<name>`.
     pub(crate) fn lang_installed(&self) -> Vec<afkd_lang::InstalledPlugin> {
         self.installed
             .iter()
@@ -523,8 +394,7 @@ impl Plugins {
             .collect()
     }
 
-    /// The schema of every installed plugin, keyed by its install name as
-    /// [`Self::lang_installed`] gives it: what a config's checker reads.
+    /// Every installed plugin's schema, by install name.
     pub(crate) fn lang_schemas(&self) -> BTreeMap<String, afkd_lang::PluginSchema> {
         self.installed
             .iter()
@@ -532,17 +402,13 @@ impl Plugins {
             .collect()
     }
 
-    /// Whether nothing is installed — true for the empty value every `builtin()` registry
-    /// carries.
+    /// Whether nothing is installed.
     pub(crate) fn is_empty(&self) -> bool {
         self.installed.is_empty()
     }
 
-    /// Load the plugins installed under **this host's** `<config dir>/plugins` (ADR-0082
-    /// §9). The one place this module reads an anchor, reached only from the registry's
-    /// discovery constructors and [`installed_plugins`]; an unresolvable anchor is "nothing
-    /// installed", like an absent root, the same way skill resolution skips its root while
-    /// absent.
+    /// Load the plugins under this host's `<config dir>/plugins`, the one anchor read here; an
+    /// unresolvable anchor is nothing installed.
     pub(crate) fn discover() -> (Self, Vec<ConfigError>) {
         match crate::paths::config_dir() {
             Some(dir) => Plugins::load_from(&dir.join(crate::paths::PLUGINS_SUBDIR_LEAF)),
@@ -551,57 +417,36 @@ impl Plugins {
     }
 }
 
-/// The manifest facts the **install verbs** read, lifted off one parse (ADR-0082 §10).
-///
-/// Discovery answers "does this placed plugin resolve?"; install answers "what is this
-/// staged tree, and where do I put it?" — two questions over the same file, so they share
-/// the one [`Manifest`] parser rather than growing a second schema that could drift from
-/// it. Everything here is the manifest **as written**: nothing is joined onto a directory
-/// and no typed table is read, because at peek time the tree is still in staging under
-/// whatever name the fetch produced.
+/// The manifest facts the install verbs read off one parse, through the same [`Manifest`]
+/// parser so the two cannot drift. As written: at peek time the tree is still in staging.
 #[derive(Debug)]
 pub(crate) struct ManifestFacts {
-    /// The plugin's name as the manifest declares it; [`install_name`] is the directory it
-    /// is placed under.
+    /// The name the manifest declares; [`install_name`] is its directory.
     pub(crate) name: String,
-    /// The version `update` compares to decide whether there is anything to advance.
+    /// The version `update` compares.
     pub(crate) version: String,
-    /// What the plugin is — a `companion` is what the daemon runs alongside itself, a
-    /// `provider` supplies kinds and actions, and a `conf-pack` is config fragments with no
-    /// process at all.
+    /// What the plugin is.
     pub(crate) shape: PluginShape,
-    /// The program, relative to the plugin's own directory — `None` for a `conf-pack`,
-    /// whose payload is config fragments. Carried as the manifest writes it: whether the
-    /// value **agrees with the shape** is [`Plugins::load_from`]'s rule, run over the
-    /// staged tree, exactly as the name and kind checks are.
+    /// The program, as written; whether it agrees with the shape is
+    /// [`Plugins::load_from`]'s rule.
     pub(crate) exec: Option<String>,
-    /// The command line that builds `exec` from source, if the author declared one. A
-    /// plugin that declares none is installed with no toolchain present.
+    /// The command line that builds `exec`, if declared.
     pub(crate) build: Option<String>,
-    /// The byte range of the `source` value in the manifest text, **quotes included** —
-    /// what [`crate::install`] overwrites to record the source it actually resolved.
+    /// The byte range of the `source` value, quotes included, which install overwrites.
     pub(crate) source_span: std::ops::Range<usize>,
 }
 
-/// Read the manifest at `path` for the install verbs, or return the one-line problem that
-/// refuses it — the same wording [`Plugins::load_from`] reports a broken manifest with, so
-/// an operator meets one vocabulary whether the plugin is being placed or already is.
-///
-/// Only the manifest's **own** coherence is judged here (it parses, and it speaks this
-/// build's protocol). Everything that needs the tree in its final shape — the name/directory
-/// agreement, the typed tables and their cross-checks — is [`Plugins::load_from`]'s,
-/// which install runs over the staged tree before placing it.
+/// Read the manifest at `path` for the install verbs, or the problem refusing it, in
+/// [`Plugins::load_from`]'s words. Only its own coherence is judged here; the rest waits for
+/// the staged tree.
 pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
     let text = std::fs::read_to_string(path).map_err(|err| format!("could not be read: {err}"))?;
     let manifest: Manifest = toml::from_str(&text).map_err(|err| one_line(&err.to_string()))?;
     if !speaks(manifest.proto) {
         return Err(unspoken(manifest.proto));
     }
-    // The name **is** the path the plugin lives at under the plugins root (ADR-0082 §9),
-    // and install is the one reader that meets it before any directory exists — so it is
-    // the one that has to refuse a name no tree there could spell. `load_from` gets this
-    // for free from its name-equals-path check, over the same predicate: install places
-    // what discovery loads, scoped or flat.
+    // Install meets the name before any directory exists, so it must refuse one no tree
+    // could spell.
     if !is_plugin_name(&manifest.name) {
         return Err(format!(
             "declares name `{}`, which cannot be a plugin's path under the plugins root: \
@@ -620,11 +465,10 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
     })
 }
 
-/// The scope an unscoped plugin is installed under (lang-v2 §16.2).
+/// The scope an unscoped plugin is installed under.
 const LOCAL_SCOPE: &str = "@local";
 
-/// The name a plugin whose manifest declares `name` is installed under: a scoped name as it
-/// is, and an unscoped one in the [`LOCAL_SCOPE`], `inbox` as `@local/inbox`.
+/// The name a plugin declaring `name` installs under: scoped as is, else `@local/<name>`.
 pub(crate) fn install_name(name: &str) -> String {
     match name.starts_with('@') {
         true => name.to_string(),
@@ -632,24 +476,17 @@ pub(crate) fn install_name(name: &str) -> String {
     }
 }
 
-/// Whether a manifest declaring `manifest_name` may live at `installed` under the plugins
-/// root: at its own name, or at its [`install_name`]. The one predicate discovery and
-/// `update` both hold a manifest to, so they cannot disagree about which directory a
-/// manifest may live in — a flat `x` keeps loading and updating where it is.
+/// Whether a manifest declaring `manifest_name` may live at `installed`: its own name or its
+/// [`install_name`]. Shared by discovery and `update`, so they agree.
 pub(crate) fn same_plugin(installed: &str, manifest_name: &str) -> bool {
     manifest_name == installed || install_name(manifest_name) == installed
 }
 
-/// Whether `name` is a usable plugin name: one directory segment, or a scoped
-/// `@scope/leaf` pair of them (ADR-0082 §9). The name **is** the path the plugin lives at
-/// under the plugins root, so the grammar is exactly what a one- or two-level tree there
-/// can spell.
-///
-/// [`str::split_once`] takes the **first** `/`, so `@a/b/c` leaves `b/c` as the leaf and
-/// [`is_directory_name`] refuses it for the separator: three levels never parse.
+/// Whether `name` is a usable plugin name, `name` or `@scope/leaf`: exactly what a one- or
+/// two-level tree can spell. `@a/b/c` leaves the leaf holding a separator, refused.
 pub(crate) fn is_plugin_name(name: &str) -> bool {
     match name.split_once('/') {
-        // A bare `@word` is a scope with no plugin in it, not a plugin called `@word`.
+        // A bare `@word` is a scope with no plugin in it.
         None => is_directory_name(name) && !name.starts_with('@'),
         Some((scope, leaf)) => {
             scope.starts_with('@')
@@ -661,9 +498,7 @@ pub(crate) fn is_plugin_name(name: &str) -> bool {
     }
 }
 
-/// Whether `name` is usable as one directory name — one segment of the path a plugin
-/// lives at under the plugins root. The per-segment rule behind [`is_plugin_name`], which
-/// is the whole-name one.
+/// Whether `name` is usable as one directory segment.
 fn is_directory_name(name: &str) -> bool {
     !name.is_empty()
         && name == name.trim()
@@ -672,13 +507,8 @@ fn is_directory_name(name: &str) -> bool {
         && !name.contains('\0')
 }
 
-/// The directories directly under `dir`, **sorted** — so two hosts with the same plugins
-/// installed report the same faults in the same order and the listing is stable. Both
-/// levels of the walk read through this — and so does [`skills_in`] — so a scope's plugins
-/// and a plugin's skills are ordered on the same terms the plugins root is.
-///
-/// An absent (or unreadable) directory is "nothing installed": the tier is opt-in and
-/// nothing creates it, exactly as the user skills tier is skipped while absent.
+/// The directories directly under `dir`, sorted, so two hosts report the same faults in the
+/// same order. An absent directory is nothing installed.
 fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -692,14 +522,8 @@ fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// The skills a plugin supplies from its `skills` directory (ADR-0082 amendment): the
-/// leaf name of every direct child holding a `SKILL.md`, sorted by [`sorted_dirs`].
-///
-/// The layout is **flat** — one level, `skills/<name>/SKILL.md` — which is exactly what
-/// this enumerates. A child without a `SKILL.md` is skipped **in silence**, ADR-0082 §9's
-/// editor-backup rule unchanged: a directory that is not a skill is not a fault. An absent
-/// `skills` directory is the common case and yields nothing, the way an absent user skills
-/// tier is simply skipped.
+/// The skills a plugin supplies: each direct child of its `skills` holding a `SKILL.md`,
+/// sorted. A child without one is skipped in silence.
 fn skills_in(dir: &Path) -> Vec<String> {
     sorted_dirs(dir)
         .iter()
@@ -708,16 +532,15 @@ fn skills_in(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The final component of `path` — one segment of the name a plugin is loaded under.
+/// The final component of `path`.
 fn file_name_of(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
-/// Fold a multi-line complaint onto one line, so it fits the single-line column contract
-/// every `card_message` honours. `toml`'s parse errors are three lines (the message, the
-/// offending span, and a caret rule); the span rule is dropped and the rest joined.
+/// Fold a multi-line complaint onto one line: `toml`'s three-line rendering loses its caret
+/// rule.
 pub(crate) fn one_line(problem: &str) -> String {
     problem
         .lines()
@@ -729,31 +552,22 @@ pub(crate) fn one_line(problem: &str) -> String {
         .join(" ")
 }
 
-/// What `afkd plugins` prints: the listing lines for stdout, and one named fault per
-/// broken manifest for stderr.
-///
-/// Rendering-agnostic, like [`RunsReport`](crate::RunsReport): the app composes the lines
-/// and the CLI owns the terminal.
+/// What `afkd plugins` prints: the listing, and one fault per broken manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginsReport {
     /// The lines to print, header first.
     pub lines: Vec<String>,
-    /// One `<manifest path>: <problem>` per fault, in discovery order. A non-empty list is
-    /// exit 1: a broken manifest is never a silent skip.
+    /// One `<manifest path>: <problem>` per fault, in discovery order; any is exit 1.
     pub faults: Vec<String>,
 }
 
 /// The column headers of the listing, in order.
 const HEADERS: [&str; 5] = ["NAME", "VERSION", "SHAPE", "SUPPLIES", "SOURCE"];
 
-/// What a plugin that supplies neither a kind nor a skill prints in the `SUPPLIES`
-/// column. The column is no longer the provider-only `KINDS` it once was: a skill is
-/// data, so a companion and a conf-pack fill it too (ADR-0082 amendment).
+/// What a plugin supplying neither a kind nor a skill prints under `SUPPLIES`.
 const NO_SUPPLIES: &str = "—";
 
-/// What one plugin supplies, as the `SUPPLIES` cell reads it: its kinds already worded,
-/// in declaration order, then `skill <name>` per skill it carries, in discovery order,
-/// joined with `", "`. [`NO_SUPPLIES`] prints only when it supplies nothing at all.
+/// What one plugin supplies: its kinds, then `skill <name>` per skill, joined with `", "`.
 fn supplies(row: &InstalledPlugin) -> String {
     let cells: Vec<String> = row
         .kinds
@@ -767,10 +581,7 @@ fn supplies(row: &InstalledPlugin) -> String {
     }
 }
 
-/// Compose the `afkd plugins` listing from what is installed under one root. Split from
-/// [`crate::installed_plugins`] so a test renders realistic rows without an anchor.
-///
-/// The table is `afkd runs`'s ([`crate::runs::table`]), measured in terminal cells.
+/// Compose the `afkd plugins` listing from what is installed under one root.
 pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> PluginsReport {
     let mut lines = Vec::with_capacity(plugins.installed().len() + 2);
     lines.push(match plugins.is_empty() {
@@ -805,11 +616,7 @@ pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> Plugi
     }
 }
 
-/// One fault as `afkd plugins` reports it: the manifest path, then the problem. The CLI
-/// prefixes its own `afkd plugins: `, so this is the part that names *what* is wrong.
-///
-/// Every fault discovery raises is a [`ConfigError::PluginManifest`]; the `_` arm exists
-/// only because the type is open, and falls back to the fault's own one-liner.
+/// One fault as `afkd plugins` reports it: the manifest path, then the problem.
 fn fault_line(error: &ConfigError) -> String {
     match error {
         ConfigError::PluginManifest { path, problem } => {
@@ -819,13 +626,8 @@ fn fault_line(error: &ConfigError) -> String {
     }
 }
 
-/// The `afkd plugins` backend: discover what is installed under this host's config
-/// directory and compose its listing (ADR-0082).
-///
-/// Purely local — it contacts no daemon and spawns nothing, so it is named like
-/// [`unpack_skills`](crate::unpack_skills) rather than the `query_*` family (a `query_*`
-/// in this crate means "speak to a daemon over the control socket"). An absent root is
-/// zero rows and zero faults, which the CLI reports as exit 0.
+/// The `afkd plugins` backend: discover and list what is installed here. Purely local, so
+/// not a `query_*`; an absent root is zero rows, exit 0.
 pub fn installed_plugins() -> PluginsReport {
     let (plugins, faults) = Plugins::discover();
     render_plugins(&plugins, &faults)

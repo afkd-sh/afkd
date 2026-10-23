@@ -1,35 +1,12 @@
-//! The one-shot **control client** (ADR-0079 §2a): `afkd stop <service>` and its four
-//! siblings, the operator verbs the daemon has always accepted on its control wire with no
-//! way to send one but the dashboard's keymap.
-//!
-//! It is [`run_top`](crate::run_top)'s pre-flight without the TUI — the same
-//! [`client`](crate::client) dial, the same reader seam — followed by one
-//! command frame per addressed copy and a read to a verdict each. Three things make that read
-//! non-trivial, and each is a pure function below so the whole table is testable without a
-//! daemon:
-//!
-//! - **The daemon never acks success.** It sends [`Meta::ControlNoOp`] only for a command it
-//!   resolved as doing *nothing*; a command that worked is announced on the ordinary event
-//!   stream. So each verb settles on its own edge — [`Event::ServiceArmed`] for a `start`
-//!   (emitted only *after* `init` succeeds, and never when it faults), `ServicePaused
-//!   { paused: true }` for a `stop`, and so on — which is what makes `afkd start x` honest
-//!   about an `init` that is failing rather than reporting the arm the daemon merely began.
-//! - **A `NoOp` is ambiguous on the wire.** The supervisor answers a control naming an
-//!   unknown service with a plain `NoOp` (and, for a stop, `service_paused(true)` too), so a
-//!   mistyped name is indistinguishable from "already stopped". Two guards: the name is
-//!   checked against the attach snapshot *before* anything is written, and the outcome of a
-//!   `NoOp` is read against that snapshot's state ([`pre_report`]) rather than off whichever
-//!   frame won the race.
-//! - **Not every verb produces a prompt frame.** A stop joining an in-flight drain, or a
-//!   restart of a running service, emits nothing at all until the drain settles. The
-//!   [`admission`] matrix — derived from the supervisor's own dispatch arms — says which
-//!   (verb, state) pairs *must* answer promptly, and only those are held to the accept
-//!   deadline.
-//!
-//! A verb's operand is a **base** name, so it addresses that service and every live copy of
-//! it (ADR-0047 decision #8): the family is resolved off the attach snapshot, one command
-//! frame goes out per copy, and the three reads above then run per copy over the one shared
-//! frame stream. A service with no copies is a family of one and takes exactly today's path.
+//! The one-shot control client: `afkd stop <service>` and its siblings, one command frame per
+//! addressed copy and a read to a verdict each. The daemon never acks success, so each verb
+//! settles on its own event edge: `ServiceArmed` for a `start`, emitted only once `init`
+//! succeeds, which keeps `afkd start` honest about a failing `init`. A `NoOp` is ambiguous,
+//! since an unknown name gets one too, so the name is checked against the attach snapshot
+//! first and a `NoOp` is read against that snapshot's state ([`pre_report`]), never against
+//! whichever frame won a race. Some verbs emit nothing until a drain settles; the
+//! [`admission`] matrix says which must answer promptly. A base name addresses the service
+//! and every live copy, resolved off the snapshot.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -42,11 +19,8 @@ use crate::proto::{self, Event, Frame, Meta};
 use crate::top::{write_frame, Attached, Target};
 use crate::{socket_path, DefaultConfigPathError, Outcome};
 
-/// One of the five operator verbs the CLI exposes (ADR-0079 §2a) — the wire's
-/// [`proto::Command`] operator subset minus `reload`, whose outcome carries no
-/// machine-readable status. Four are command words; the fifth, `abandon`, is spelled
-/// `afkd stop --abandon` (ADR-0083 §1.4). Lives here rather than in the CLI because both
-/// crates name it: `afkd-cli`'s parser classifies into it and [`run_control`] takes it.
+/// One of the five operator verbs the CLI exposes; `abandon` is spelled
+/// `afkd stop --abandon`. Here rather than in the CLI, since both crates name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlVerb {
     /// Re-arm a stopped service (`afkd start <service>`).
@@ -62,9 +36,7 @@ pub enum ControlVerb {
 }
 
 impl ControlVerb {
-    /// The verb as one word: how every diagnostic's prose names it ("the daemon did not
-    /// abandon it") and the daemon transcript's label. What the operator *types* is
-    /// [`invocation`](Self::invocation).
+    /// The verb as one word, as diagnostics and the daemon transcript name it.
     pub fn word(self) -> &'static str {
         match self {
             ControlVerb::Start => "start",
@@ -75,9 +47,7 @@ impl ControlVerb {
         }
     }
 
-    /// What the operator types after `afkd` to send this verb — [`word`](Self::word) for
-    /// all but `abandon`, which is a flag on `stop`. Every line that quotes the command back
-    /// (`afkd stop --abandon: …`, the usage line) prints this.
+    /// What the operator types after `afkd` for this verb, which every quoting line prints.
     pub fn invocation(self) -> &'static str {
         match self {
             ControlVerb::Abandon => "stop --abandon",
@@ -85,9 +55,7 @@ impl ControlVerb {
         }
     }
 
-    /// The settled wording — what the service *is* once the verb's terminal edge lands. The
-    /// success line is `<service>: <past>`, so the five read `armed` / `stopped` /
-    /// `restarted` / `run started` / `abandoned`.
+    /// What the service is once the verb settles: `<service>: <past>`.
     fn past(self) -> &'static str {
         match self {
             ControlVerb::Start => "armed",
@@ -98,9 +66,7 @@ impl ControlVerb {
         }
     }
 
-    /// The wire command this verb sends for `service`. `pub(crate)` so the daemon-log
-    /// parity test in [`crate::host`] can hold `command_label`'s record against
-    /// [`word`](Self::word) over this one mapping.
+    /// The wire command this verb sends for `service`.
     pub(crate) fn command(self, service: &str) -> proto::Command {
         let service = service.to_string();
         match self {
@@ -113,33 +79,22 @@ impl ControlVerb {
     }
 }
 
-/// How long the first frame *about this service* may take, for the (verb, state) pairs
-/// [`admission`] proves must produce one. Nothing within it means the daemon is not
-/// answering — a distinct fault from "the work is taking a while", which is
-/// [`SETTLE_WAIT`]'s business.
-///
-/// Overridable with `AFKD_CONTROL_ACCEPT_MS` (**test-only**, like `AFKD_FAKE_NOW`): the
-/// suite drives the two expiry paths, and paying 5s + 30s of wall clock for each would be
-/// worse for the suite than a read of the environment here. Not documented in
-/// `docs/cli.md` — it is not an operator knob.
+/// How long the first frame about the service may take, for the pairs [`admission`] proves
+/// must produce one: nothing within it means the daemon is not answering, a different fault
+/// from slow work. `AFKD_CONTROL_ACCEPT_MS` overrides it for the tests only.
 const ACCEPT_WAIT: Duration = Duration::from_secs(5);
 
-/// How long the terminal edge may take, matching the daemon's own `CONTROL_ACK_WAIT`
-/// (`host.rs`) so the client gives up exactly when the daemon's ack watch does. Work that
-/// outlives it is reported **in flight** and exits 0 — the daemon accepted the command and
-/// is still on it. Overridable with `AFKD_CONTROL_SETTLE_MS` (test-only, see
-/// [`ACCEPT_WAIT`]).
+/// How long the settling edge may take, matching the daemon's own `CONTROL_ACK_WAIT`. Work
+/// that outlives it is reported in flight and exits 0: the daemon took the command.
 const SETTLE_WAIT: Duration = Duration::from_secs(30);
 
-/// The environment names for the two waits above.
+/// The test-only overrides of the two waits.
 const ACCEPT_WAIT_ENV: &str = "AFKD_CONTROL_ACCEPT_MS";
 const SETTLE_WAIT_ENV: &str = "AFKD_CONTROL_SETTLE_MS";
 
-/// The service's state in the **attach snapshot**, taken before the command is sent: the
-/// daemon's coarse badge label (`starting`/`armed`/`busy`/`queued`/`checking`/`stopping`/
-/// `stopped`/`crashed`) plus the poison bit a force-abandon sets. Both the "already …"
-/// decision ([`pre_report`]) and the deadline structure ([`admission`]) read it, so a
-/// command's verdict never depends on which of two racing frames arrived first.
+/// The service's state in the attach snapshot, taken before the command is sent, plus the
+/// poison bit. Both [`pre_report`] and [`admission`] read it, so a verdict never depends on
+/// which of two racing frames arrived first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pre {
     state: String,
@@ -147,8 +102,7 @@ struct Pre {
 }
 
 impl Pre {
-    /// Whether the service was live — armed, working, or still arming. The states a `stop`
-    /// acts on and a `start` declines, spelled once.
+    /// Whether the service was live: the states a `stop` acts on and a `start` declines.
     fn is_live(&self) -> bool {
         matches!(
             self.state.as_str(),
@@ -157,15 +111,13 @@ impl Pre {
     }
 }
 
-/// Whether the daemon **must** say something promptly about this (verb, state) pair, or is
-/// joining/starting a drain that emits nothing until it settles.
+/// Whether the daemon must answer this pair promptly, or is joining a drain that says
+/// nothing until it settles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Admission {
-    /// A frame naming the service is due within [`ACCEPT_WAIT`] — the supervisor's arm
-    /// either reports synchronously or resolves the ack `NoOp`.
+    /// A frame naming the service is due within [`ACCEPT_WAIT`].
     Prompt,
-    /// The supervisor accepted the command into a drain that announces nothing until it
-    /// ends. The accept deadline is skipped and the command counts as accepted.
+    /// Taken into a silent drain: the accept deadline is skipped, the command accepted.
     Drains,
 }
 
@@ -174,18 +126,14 @@ enum Admission {
 enum Verdict {
     /// Nothing to do with this command — keep reading.
     Ignore,
-    /// The daemon admitted the command but has not finished it (a `start`'s
-    /// `paused(false)`, a `stop`'s `ServiceStopping`). Keep reading, and report **in
-    /// flight** rather than failed if the settle wait expires.
+    /// Admitted but not finished; if the settle wait expires, report in flight.
     Admitted,
     /// The command resolved: print this and exit.
     Done(Report),
 }
 
-/// The one line a control verb prints, and whether it is a success (exit 0, stdout) or a
-/// failure (exit 1, stderr). `pub(crate)` because [`crate::reloadclient`] reports the same
-/// shape — one line, one bit — and a second identical two-field type in the same crate would
-/// be vocabulary for its own sake.
+/// The one line a control verb prints, and whether it is a success (stdout, exit 0) or a
+/// failure (stderr, exit 1). Shared with [`crate::reloadclient`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Report {
     pub(crate) line: String,
@@ -193,7 +141,7 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    /// A success: the line goes to stdout and the process exits 0.
+    /// A success.
     pub(crate) fn ok(line: impl Into<String>) -> Self {
         Report {
             line: line.into(),
@@ -201,7 +149,7 @@ impl Report {
         }
     }
 
-    /// A failure: the line goes to stderr and the process exits 1.
+    /// A failure.
     pub(crate) fn fail(line: impl Into<String>) -> Self {
         Report {
             line: line.into(),
@@ -210,27 +158,19 @@ impl Report {
     }
 }
 
-/// Which deadline expired, and how long the settle one was (so the diagnostic can name it).
+/// Which deadline expired, and the settle one's length for the diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Deadline {
     Accept,
     Settle(Duration),
 }
 
-/// The verdict the **snapshot state alone** settles, or `None` when the daemon's answer is
-/// still needed. Consulted before any resolving frame is read, which is what makes the
-/// outcome deterministic: the supervisor emits `service_paused(true)` *and* resolves `NoOp`
-/// for a stop it declines, and those two travel different seams, so reading whichever
-/// arrived first would print a different line on different days.
-///
-/// The rows are the ordinary service-manager idempotence — a stop of a stopped service is a
-/// success, not a failure — plus the two poison rows the snapshot's `poisoned` bit makes
-/// distinguishable: the daemon genuinely refuses to re-arm a force-abandoned service until
-/// its leaked thread joins (`supervisor.rs`'s `Start` guard), so that is exit 1, while
-/// stopping one is exit 0 (there is nothing running to stop).
+/// The verdict the snapshot state alone settles, or `None`. Consulted before any resolving
+/// frame, since a declined stop both pauses and resolves `NoOp` on different seams. A stop of
+/// a stopped service is a success; starting a force-abandoned one is refused until its leaked
+/// thread joins.
 fn pre_report(verb: ControlVerb, pre: &Pre, service: &str) -> Option<Report> {
-    // Force-abandoned: poisoned, its leaked thread not yet joined, so the daemon refuses to
-    // re-arm it. The bit is only meaningful on a `crashed` entry, which is where it is set.
+    // The poison bit is only meaningful on a `crashed` entry.
     let abandoned = pre.state == "crashed" && pre.poisoned;
     match verb {
         ControlVerb::Start if pre.is_live() => {
@@ -249,8 +189,7 @@ fn pre_report(verb: ControlVerb, pre: &Pre, service: &str) -> Option<Report> {
     }
 }
 
-/// The line for a `NoOp` the pre-state does **not** explain: the daemon considered the
-/// command and declined it, so the state it declined from is what the operator needs.
+/// The line for a `NoOp` the snapshot does not explain: the daemon declined from that state.
 fn declined(verb: ControlVerb, pre: &Pre, service: &str) -> Report {
     Report::fail(format!(
         "{service}: the daemon did not {} it (state: {})",
@@ -259,29 +198,14 @@ fn declined(verb: ControlVerb, pre: &Pre, service: &str) -> Report {
     ))
 }
 
-/// Whether the daemon owes a prompt frame for this (verb, state) pair, derived arm by arm
-/// from the supervisor's `dispatch_control` (`crates/engine/src/supervisor.rs`):
-///
-/// - a `stop` **or a `restart`** onto a service already `stopping` joins the in-flight
-///   waiters and reports nothing until the join,
-/// - a `run` at a service that is *not* parked at its gate (starting, busy, queued,
-///   checking) is delivered but wakes nothing observable until the run in flight ends.
-///
-/// Everything else answers at once — synchronously through the reporter (a `start`'s
-/// `paused(false)`, a `stop`'s or a live `restart`'s `ServiceStopping`, an `abandon`'s poisoned
-/// crash) or through the ack thread's `Meta::ControlNoOp`. `Drains` skips the accept deadline
-/// entirely and starts the command out accepted: the daemon *has* taken it, and there is
-/// nothing for it to say yet. `crates/engine`'s
-/// `the_admission_edges_a_control_client_reads` pins the cells, so a supervisor edit that
-/// moves one reddens there rather than silently turning a verb's report into a lie.
+/// Whether the daemon owes a prompt frame for this pair, derived from the supervisor's
+/// dispatch arms: a `stop` or `restart` onto a `stopping` service joins its waiters silently,
+/// and a `run` at a service not parked at its gate wakes nothing until the run in flight ends.
+/// Everything else answers at once. The engine's `the_admission_edges_a_control_client_reads`
+/// pins the cells.
 fn admission(verb: ControlVerb, pre: &Pre) -> Admission {
     match verb {
-        // Both verbs join an in-flight drain silently: a `Stop` onto `Stopping` extends its
-        // waiters, and a `Restart` onto `Restarting` — the entry a live restart's own
-        // announcement makes read `stopping` — extends its own. The other route into
-        // `stopping`, a `restart` onto a `Stopping` entry, is a gated no-op whose
-        // `Meta::ControlNoOp` still resolves the command; `Drains` skips the accept deadline,
-        // it never suppresses a verdict.
+        // Joins an in-flight drain silently; a gated no-op still resolves through `NoOp`.
         ControlVerb::Stop | ControlVerb::Restart if pre.state == "stopping" => Admission::Drains,
         ControlVerb::Run if pre.is_live() && pre.state != "armed" => Admission::Drains,
         _ => Admission::Prompt,
@@ -310,13 +234,8 @@ fn event_service(event: &Event) -> Option<&str> {
     Some(service.as_str())
 }
 
-/// Whether `frame` is the daemon saying *something* about `service` — the weak signal the
-/// accept deadline is armed against ("is this daemon answering at all?"), as opposed to the
-/// resolving edges [`classify`] reads.
-///
-/// The two **backfill** frame kinds are deliberately excluded: a TCP attach bursts a
-/// service's whole persisted history ahead of the live stream, which would satisfy the
-/// accept deadline with pre-command history and defeat the very check it exists for.
+/// Whether `frame` says anything about `service`, the weak signal the accept deadline waits
+/// for. Backfill frames are excluded: a TCP attach's history burst would otherwise satisfy it.
 fn frame_names(frame: &Frame, service: &str) -> bool {
     match frame {
         Frame::Event(event) => event_service(event) == Some(service),
@@ -329,21 +248,16 @@ fn frame_names(frame: &Frame, service: &str) -> bool {
     }
 }
 
-/// Classify one inbound frame against the command in flight. Every frame that is not this
-/// command's business is [`Verdict::Ignore`]d — log lines, trace nodes, a TCP attach's
-/// backfill burst, and other services' events all flow on this same connection.
+/// Classify one inbound frame against the command in flight; everything else is ignored.
 fn classify(verb: ControlVerb, pre: &Pre, service: &str, frame: &Frame) -> Verdict {
     match frame {
-        // The daemon is draining: an older one refuses every operator verb with its own
-        // text, a current one only the verbs its quit will not serve — this service's quit
-        // stage has begun (ADR-0026's 2026-10-07 amendment).
+        // A draining daemon: this service's quit stage has begun.
         Frame::Meta(Meta::Error { message }) => Verdict::Done(draining_refusal(verb, message)),
         Frame::Meta(Meta::ControlRefused {
             service: named,
             message,
         }) if named == service => Verdict::Done(draining_refusal(verb, message)),
-        // The daemon consciously did nothing. What that *means* is read off the snapshot,
-        // never off the frame — which carries no verb and no reason, by design.
+        // The meaning of a `NoOp` is read off the snapshot, never off the frame.
         Frame::Meta(Meta::ControlNoOp { service: named }) if named == service => Verdict::Done(
             pre_report(verb, pre, service).unwrap_or_else(|| declined(verb, pre, service)),
         ),
@@ -354,16 +268,11 @@ fn classify(verb: ControlVerb, pre: &Pre, service: &str, frame: &Frame) -> Verdi
     }
 }
 
-/// [`classify`]'s event half: the per-verb settle edge.
-///
-/// `ServicePaused { paused: false }` is **admission, never the outcome**, for both `start`
-/// and `restart`: `rearm` reports it synchronously *before* it spawns the thread, so it says
-/// the daemon began the arm — `ServiceArmed` (emitted only after `init` succeeds) or the
-/// crash is what says how the arm went. A `poisoned: true` crash is ignored for those two:
-/// it is a concurrent abandon landing, not this command's outcome.
+/// The per-verb settle edge. For `start` and `restart`, `paused(false)` is admission, never
+/// the outcome: `rearm` reports it before spawning, and `ServiceArmed` or the crash says how
+/// it went. A poisoned crash is a concurrent abandon, not this command's outcome.
 fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) -> Verdict {
-    // Any resolving edge is read against the snapshot first, for the reason `pre_report`
-    // states — the settle and the `NoOp` must not disagree about the same command.
+    // Read against the snapshot first, so the settle and a `NoOp` cannot disagree.
     let settled = |report: Report| Verdict::Done(pre_report(verb, pre, service).unwrap_or(report));
     match (verb, event) {
         (ControlVerb::Start | ControlVerb::Restart, Event::ServicePaused { paused: false, .. }) => {
@@ -382,18 +291,15 @@ fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) ->
         ) => settled(Report::fail(format!(
             "{service}: on_start faulted - {reason}"
         ))),
-        // A live `restart` announces its drain at the token flip exactly as a `stop` does
-        // (ADR-0026's 2026-09-06 amendment), and with `Prompt` on that cell this arm is what
-        // admits the command — the settle then waits, unbounded, for the re-arm's
-        // `ServiceArmed` above.
+        // A live restart announces its drain as a stop does; this admits it, and the settle
+        // waits for the re-arm's `ServiceArmed`.
         (ControlVerb::Stop | ControlVerb::Restart, Event::ServiceStopping { .. }) => {
             Verdict::Admitted
         }
         (ControlVerb::Stop, Event::ServicePaused { paused: true, .. }) => {
             settled(Report::ok(format!("{service}: {}", verb.past())))
         }
-        // All three are the same evidence that the beat woke; which one arrives depends on
-        // the trigger kind (a poller checks, a queued service waits at its lane door).
+        // The same evidence the beat woke; which arrives depends on the trigger kind.
         (
             ControlVerb::Run,
             Event::RunStarted { .. } | Event::ServiceQueued { .. } | Event::ServiceChecking { .. },
@@ -405,10 +311,8 @@ fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) ->
     }
 }
 
-/// The honest "the daemon accepted it and is working" line for a verb whose work outlives
-/// [`SETTLE_WAIT`] — exit 0, because the daemon *did* take the command. `None` for `abandon`,
-/// which has no admitting frame at all (its only frame is terminal) and so can never reach
-/// this path.
+/// The in-flight line for work outliving [`SETTLE_WAIT`], exit 0. `None` for `abandon`,
+/// whose only frame is terminal.
 fn in_flight_line(verb: ControlVerb, service: &str) -> Option<String> {
     Some(match verb {
         ControlVerb::Start => format!("{service}: starting - on_start has not finished"),
@@ -419,9 +323,8 @@ fn in_flight_line(verb: ControlVerb, service: &str) -> Option<String> {
     })
 }
 
-/// The report for a deadline that expired: the daemon never answered at all (accept), the
-/// work it admitted is still in flight (settle, accepted), or it took the command and said
-/// nothing this client could resolve (settle, not accepted).
+/// The report for an expired deadline: no answer at all, work still in flight, or a command
+/// taken with nothing resolvable said.
 fn expired(
     verb: ControlVerb,
     pre: &Pre,
@@ -443,12 +346,8 @@ fn expired(
     }
 }
 
-/// One member of the addressed family, and everything the loop tracks about it: the
-/// snapshot state its verdict is read against, whether the daemon has admitted its command,
-/// and the report once it settles.
-///
-/// A family of one — every ordinary service — is a `Vec` of length 1, and the loop below is
-/// then today's loop with today's decisions.
+/// One addressed family member: its snapshot state, whether its command was admitted, and
+/// its report once settled.
 #[derive(Debug)]
 struct Member {
     name: String,
@@ -458,8 +357,7 @@ struct Member {
 }
 
 impl Member {
-    /// One member, seeded accepted when [`admission`] proves the daemon owes it no prompt
-    /// frame at all (it took the command into a drain that announces nothing until it ends).
+    /// One member, accepted at once when [`admission`] says `Drains`.
     fn new(verb: ControlVerb, name: String, pre: Pre) -> Self {
         let accepted = admission(verb, &pre) == Admission::Drains;
         Member {
@@ -471,35 +369,23 @@ impl Member {
     }
 }
 
-/// What one invocation resolved to: a report per family member, or one report about the
-/// **invocation** that no member's state could refine.
+/// What one invocation resolved to: a report per member, or one about the whole invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Verdicts {
     /// One report per member, in family order.
     Members(Vec<Report>),
-    /// A refusal about the whole command — the daemon is draining, or it closed the
-    /// connection. One line for the invocation, however many copies were addressed:
-    /// neither answer is about any one of them.
+    /// A refusal of the whole command: a drain, or a closed connection.
     Whole(Report),
 }
 
-/// The daemon's own refusal text for a verb it will not take because it is draining. One
-/// home, so [`classify`]'s per-member arm and [`drive_family`]'s whole-command branch print
-/// the same line for the same frame.
+/// The daemon's refusal text for a verb a drain will not take.
 fn draining_refusal(verb: ControlVerb, message: &str) -> Report {
     Report::fail(format!("afkd {}: {message}", verb.invocation()))
 }
 
-/// Read frames to a verdict for every addressed member: each command's whole outcome,
-/// decided by the pure functions above against the two deadlines.
-///
-/// Held apart from [`run_control`]'s socket work so it is drivable from a plain channel —
-/// which is how the outcome table is tested without a daemon. `heard` is the accept
-/// deadline's subject and is **shared**: one frame naming any unsettled member proves the
-/// daemon is answering this connection at all. The *budgets* stay per member, because a
-/// member `admission` reads as `Drains` holds a settle budget while its sibling still holds
-/// an accept one, and collapsing them would settle the draining copy early with the wrong
-/// line. `accepted` is the settle deadline's subject, per member.
+/// Read frames to a verdict for every member. `heard` is shared: one frame naming any
+/// unsettled member proves the daemon is answering. The budgets stay per member, since one
+/// may hold a settle budget while its sibling still holds an accept one.
 fn drive_family(
     verb: ControlVerb,
     members: &mut [Member],
@@ -510,15 +396,11 @@ fn drive_family(
     let started = Instant::now();
     let mut heard = false;
     loop {
-        // Settle every member whose own budget is spent, and wait the shortest of what is
-        // left — so each member expires on its own deadline, and the pass that wakes on a
-        // timeout always has at least one member to settle.
+        // Settle every member whose budget is spent, and wait the shortest of the rest.
         let elapsed = started.elapsed();
         let mut shortest: Option<Duration> = None;
         for member in members.iter_mut().filter(|m| m.report.is_none()) {
-            // The accept deadline governs only until the daemon has said something, and
-            // only where a prompt frame is due at all; past that it is the settle deadline
-            // all the way down.
+            // The accept deadline holds only until the daemon has said something.
             let deadline = if heard || member.accepted {
                 Deadline::Settle(settle)
             } else {
@@ -543,20 +425,16 @@ fn drive_family(
                 }
             }
         }
-        // No budget left to wait on means no member left unsettled, so every report is
-        // `Some` here and the collect below is the whole family, in family order.
+        // No budget left means every member is settled.
         let Some(remaining) = shortest else {
             return Verdicts::Members(members.iter().filter_map(|m| m.report.clone()).collect());
         };
         match frames.recv_timeout(remaining) {
-            // The daemon is draining: it refuses the whole invocation with its own text,
-            // once — the refusal is about the daemon, not about any copy.
+            // A drain refuses the whole invocation, once.
             Ok(Frame::Meta(Meta::Error { message })) => {
                 return Verdicts::Whole(draining_refusal(verb, &message))
             }
-            // A quit refuses a family as one — its copies share one quit stage — so a
-            // refusal of any copy still waiting is the answer for the whole invocation,
-            // printed once (ADR-0026's 2026-10-07 amendment).
+            // A family shares one quit stage, so one copy's refusal answers for all.
             Ok(Frame::Meta(Meta::ControlRefused { service, message }))
                 if members
                     .iter()
@@ -574,12 +452,8 @@ fn drive_family(
                     }
                 }
             }
-            // Nothing arrived within the shortest remaining budget: the next pass settles
-            // whichever member that was.
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            // The reader thread is gone: the daemon closed the connection (or dropped
-            // mid-command), so no verdict is coming for anyone. Distinct from a silent
-            // daemon.
+            // The daemon closed the connection, so no verdict is coming for anyone.
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Verdicts::Whole(Report::fail(format!(
                     "afkd {}: the daemon closed the connection",
@@ -590,10 +464,7 @@ fn drive_family(
     }
 }
 
-/// [`drive_family`] over exactly one member — the shape every ordinary service takes, and
-/// the one the outcome table is read through. Test-only: production always goes through the
-/// family loop, whose one-member path this is, so the table's rows are asserted against the
-/// same code an `afkd stop <service>` really runs.
+/// [`drive_family`] over one member, for the outcome table's tests.
 #[cfg(test)]
 fn drive(
     verb: ControlVerb,
@@ -613,31 +484,11 @@ fn drive(
     }
 }
 
-/// Send one operator verb to a daemon and report what it did (ADR-0079 §2a) — no terminal,
-/// no dashboard, one line per addressed copy on stdout (exit 0) or stderr (exit 1).
-///
-/// The endpoint is resolved exactly as `afkd top` resolves it: the invocation's `@host[:port]`
-/// target wins, else the client `top { endpoint }`, else the local control socket. HOME-unset
-/// propagates through `socket_path`'s `?` to `main`'s config banner (exit 1), like every other
-/// mode.
-///
-/// The service name is checked against the **attach snapshot** before anything is written.
-/// That is load-bearing, not a nicety: the supervisor answers a control naming an unknown
-/// service with a plain `NoOp`, which is indistinguishable on the wire from "already
-/// stopped" — so a client that skipped the check would cheerfully report success for a
-/// service that does not exist.
-///
-/// The same snapshot is what the **family** is read off (ADR-0047 decision #8): a base name
-/// addresses that service and every live copy of it, so the fan-out is client-side — one
-/// ordinary command frame per copy, no wire change and no daemon change. `afkd top` is
-/// untouched by it, because the mux keeps sending its commands one service wide.
-///
-/// coverage: Category-A effectful exclusion — this body needs a live daemon socket (and, on a
-/// gated endpoint, a real terminal for the password prompt). The liftable decision logic is
-/// `admission` / `pre_report` / `classify` / `expired` / `in_flight_line` and the
-/// `drive_family` loop over a plain channel, all unit-tested below; `resolve_target` and
-/// `attach` are `top.rs`'s, already covered; and `crates/cli/tests/e2e_control.rs` drives the
-/// whole thing against a real daemon over a real socket.
+/// Send one operator verb to a daemon and report what it did, one line per addressed copy.
+/// The name is checked against the attach snapshot first: an unknown service gets a plain
+/// `NoOp`, which would otherwise read as "already stopped". A base name fans out client-side,
+/// one ordinary frame per live copy. Needs a live daemon, so `e2e_control.rs` covers this
+/// body.
 pub fn run_control(
     verb: ControlVerb,
     service: &str,
@@ -656,11 +507,8 @@ pub fn run_control(
         Ok(attached) => attached,
         Err(message) => return Ok(refuse(verb, &message)),
     };
-    // The operand names a service **and** every live copy of it. A family is anchored on its
-    // copy 0 — the bare operand or `<operand>.0` — so an empty answer means "neither the
-    // operand nor its copy 0 is in this snapshot", the unknown-name check this replaces,
-    // and its refusal is unchanged. The operand itself may be absent while its family is
-    // not: under `instances N` or `auto` the live names are `develop.0`, `develop.1`, ….
+    // A family is anchored on its copy 0, so an empty one means neither the operand nor its
+    // copy 0 is live. Under `instances` the operand itself may be absent.
     let family = instance_family(service, services.iter().map(|s| s.name.as_str()));
     if family.is_empty() {
         return Ok(refuse(
@@ -671,7 +519,6 @@ pub fn run_control(
     let mut members: Vec<Member> = family
         .iter()
         .filter_map(|name| {
-            // Every family name came off this snapshot, so the lookup always answers.
             let entry = services.iter().find(|s| &s.name == name)?;
             let pre = Pre {
                 state: entry.state.clone(),
@@ -681,11 +528,8 @@ pub fn run_control(
         })
         .collect();
 
-    // One ordinary command frame per copy, in family order, all written before the reader
-    // starts — so the whole family rides one connection and one shared frame stream. A write
-    // that fails part-way refuses the **invocation**, exactly as the single-service write
-    // does: the socket is gone, so there is no verdict coming for the copies already sent
-    // either, and one refusal about the connection is the honest report.
+    // One frame per copy, all written before the reader starts. A write failing part-way
+    // refuses the whole invocation: the socket is gone for the copies already sent too.
     for member in &members {
         if let Err(err) = write_frame(&mut write_half, &Frame::Command(verb.command(&member.name)))
         {
@@ -701,8 +545,7 @@ pub fn run_control(
         millis_or(std::env::var(ACCEPT_WAIT_ENV).ok(), ACCEPT_WAIT),
         millis_or(std::env::var(SETTLE_WAIT_ENV).ok(), SETTLE_WAIT),
     );
-    // In family order, whatever order the daemon answered in: successes to stdout, failures
-    // to stderr, and the invocation fails if any copy's line is a failure.
+    // In family order; the invocation fails if any copy failed.
     let reports = match verdicts {
         Verdicts::Members(reports) => reports,
         Verdicts::Whole(report) => vec![report],
@@ -719,10 +562,7 @@ pub fn run_control(
     Ok(outcome)
 }
 
-/// Print a diagnostic **about the invocation** — an unreachable daemon, an unknown service
-/// name, a socket that would not take the command — and fail. Prefixed `afkd <invocation>: ` like
-/// `afkd top: `, which is what separates it from the unprefixed `<service>: <outcome>` lines
-/// that report on the service itself.
+/// Print a diagnostic about the invocation, prefixed `afkd <invocation>: `, and fail.
 fn refuse(verb: ControlVerb, message: &str) -> Outcome {
     eprintln!("afkd {}: {message}", verb.invocation());
     Outcome::Failure

@@ -1,13 +1,7 @@
-//! The one place the app loads a config (ADR-0083, lang-v2 §21.3): the entry file loads
-//! through config language v2 ([`afkd_lang::load_v2`]) into the [`LoadOutcome`] /
-//! [`Config`] / [`ConfigError`] that daemon start, reload, `validate`, `doctor` and the
-//! client verbs read. An entry that is missing, or whose name does not end in `.afkd`, is
-//! the load's one error.
-//!
-//! The client half ([`client`]) reads only what a client needs: the settings-only
-//! `top.afkd` beside the entry file (§17.2), whether or not the entry file itself exists.
-//! A client never loads the daemon's package tree — the daemon's config is not the
-//! client's business.
+//! The one place the app loads a config: the entry file through [`afkd_lang::load_v2`], for
+//! daemon start, reload, `validate`, `doctor` and the client verbs. The client half
+//! ([`client`]) reads only the settings-only `top.afkd` beside the entry file, never the
+//! daemon's package tree.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,8 +10,7 @@ use afkd_lang::{Config, ConfigError, ConfigWarning, Finding, LoadOutcome};
 
 use crate::factories::ProviderRegistry;
 
-/// The strict load of the config at `path`: the config and its warnings, or the first
-/// fault.
+/// The strict load of the config at `path`: the config and its warnings, or the first fault.
 pub(crate) fn strict(
     path: &Path,
     providers: &ProviderRegistry,
@@ -30,27 +23,20 @@ pub(crate) fn strict(
     }
 }
 
-/// What a client verb reads for its defaults (§17.2): the `top` endpoint, password and
-/// colour and the keymap, from the file named in [`ClientRead::path`].
+/// What a client verb reads for its defaults: the `top` settings and the keymap.
 #[derive(Debug)]
 pub(crate) struct ClientRead {
     /// The client settings, or `None` when the file does not load (the defaults apply).
     pub(crate) config: Option<Config>,
-    /// The file the settings came from: `top.afkd` beside the entry file, present or not.
-    /// Every client-side message about those settings names it.
+    /// The file the settings came from, present or not, which every message about them names.
     pub(crate) path: PathBuf,
-    /// The lines `afkd top` prints before the dashboard about a file it could not fully
-    /// read: the §18.1 headline of a bad `color` that was set aside, or of each fault that
-    /// made the whole file fall back.
+    /// The lines `afkd top` prints before the dashboard about a file it could not fully read.
     pub(crate) notices: Vec<String>,
 }
 
-/// The client settings for the daemon config at `path`: `<its dir>/top.afkd` — absent is
-/// the defaults, a bad `color` alone falls back on its own, and any other fault drops the
-/// whole file.
-///
-/// The entry file need not exist: the client machine of a remote daemon holds a
-/// `top.afkd` and no `daemon.afkd` (§17.2).
+/// The client settings for the daemon config at `path`, from `top.afkd` beside it: absent
+/// is the defaults, a bad `color` alone is set aside, and any other fault drops the file. The
+/// entry file need not exist: a remote daemon's client machine holds only `top.afkd`.
 pub(crate) fn client(path: &Path) -> ClientRead {
     client_in(path, &process_env)
 }
@@ -76,11 +62,11 @@ fn client_in(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> ClientRead {
     }
 }
 
-/// The client file beside the entry file (§17.2).
+/// The client file beside the entry file.
 const TOP_FILE: &str = "top.afkd";
 
-/// One line naming `finding`: a language fault's §18.1 headline, or `file:line: message`
-/// for a `keys` binding the keymap refused.
+/// One line naming `finding`: a language fault's headline, or `file:line: message` for a
+/// refused `keys` binding.
 fn headline(finding: &Finding) -> String {
     match &finding.error {
         ConfigError::Lang { .. } => finding.error.to_string(),
@@ -88,13 +74,11 @@ fn headline(finding: &Finding) -> String {
     }
 }
 
-/// The process environment, which `env.get(name)` reads.
 fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// The collecting load of the config at `path` — every fault, not the first — against the
-/// plugins `providers` carries.
+/// The collecting load of the config at `path`, every fault rather than the first.
 pub(crate) fn collecting(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
     let installed = providers.plugins.lang_installed();
     let schemas = LangSchemas {
@@ -112,13 +96,9 @@ pub(crate) fn collecting(path: &Path, providers: &ProviderRegistry) -> LoadOutco
     )
 }
 
-/// The app's answer to config language v2's plugin and skill questions (§16.3, §9.1).
-///
-/// A plugin's schema is its manifest's, as discovery read it. A skill resolves when the binary bundles it or an
-/// installed plugin supplies it as `<plugin>/<skill>`, the two sources `validate` can
-/// prove without touching disk. A `timezone` is judged against the zone database the
-/// wall clock resolves it in; a host with no database (no tzdata) lists no zone, and then
-/// none is judged.
+/// The app's answers to the language's plugin, skill and timezone questions. A skill resolves
+/// when bundled or supplied by an installed plugin, what `validate` can prove without disk; a
+/// host with no tzdata lists no zone, and then none is judged.
 struct LangSchemas {
     plugins: BTreeMap<String, afkd_lang::PluginSchema>,
     plugin_skills: Vec<String>,

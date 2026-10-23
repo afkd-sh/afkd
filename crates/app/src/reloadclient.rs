@@ -1,31 +1,9 @@
-//! The one-shot **reload client** (ADR-0079 §2a amendment): `afkd reload`, the sixth
-//! operator verb the daemon has always accepted on its control wire.
-//!
-//! It is [`run_control`](crate::run_control) without a service: the same
-//! [`client`](crate::client) dial, the same reader seam, one [`Command::Reload`] frame, and a
-//! read to a verdict. Two things make that read different from its five siblings, and each
-//! is a pure function below so the whole table is testable without a daemon:
-//!
-//! - **The daemon answers on one frame, not on a settle edge.** A reload is global, so there
-//!   is no service whose state moves and no admission matrix; the daemon builds, reconciles,
-//!   and broadcasts one [`Meta::Reloaded`] when it is done. That frame *is* the verdict.
-//! - **The prose cannot be the verdict.** `Meta::Reloaded`'s `message` reads the same shape
-//!   whether the config went live or failed to build, which is why this verb waited for the
-//!   machine-readable [`ReloadOutcome`] beside it. [`classify`] reads that bit and nothing
-//!   else; the message is only what gets printed.
-//! - **The frame carries the daemon's config warnings.** They describe the file on the
-//!   daemon's disk — a remote daemon's, for `afkd @host reload` — so they are printed on
-//!   stderr, one line apiece, ahead of the verdict line, and never read off the client's own
-//!   file.
-//!
-//! The frame is **broadcast** to every attached client rather than addressed to the asking
-//! one, so a one-shot client attached at the right moment can in principle read another
-//! client's reload verdict. Accepted rather than closed: the reload request channel
-//! coalesces (two near-simultaneous asks usually produce one reload, whose verdict is true
-//! for both), and both reloads read the same config file anyway — so the losing case is an
-//! operator editing the file between two reloads inside one round trip. Closing it needs a
-//! per-command id on the wire, which ADR-0079 §2a rejected for `ControlNoOp` on the same
-//! grounds.
+//! `afkd reload`: [`run_control`](crate::run_control) without a service. A reload is global,
+//! so the daemon's one [`Meta::Reloaded`] frame is the verdict, read off its machine-readable
+//! [`ReloadOutcome`], since the prose reads the same either way. The frame carries the
+//! daemon's own config warnings, printed on stderr ahead of the verdict. It is broadcast, so
+//! a one-shot client can in principle read another's verdict; accepted, since reloads
+//! coalesce and read the same file, and closing it needs a per-command id on the wire.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -36,32 +14,12 @@ use crate::proto::{Command, Frame, Meta, ReloadOutcome};
 use crate::top::{write_frame, Attached, Target};
 use crate::{socket_path, DefaultConfigPathError, Outcome};
 
-/// How long the daemon has to broadcast its outcome, from the moment the command is written.
-/// Far more generous than [`statusclient`](crate::statusclient)'s 5s, and matched to
-/// `control.rs`'s `SETTLE_WAIT` instead: a reload re-reads the config, rebuilds every
-/// service and reconciles the running set *before* the frame goes out, so this bounds the
-/// daemon's own **work**, not its liveness. Reporting "did not answer" for a daemon that is
-/// merely working would be the same class of lie this verb exists to remove.
+/// How long the daemon has to broadcast its outcome. A reload rebuilds and reconciles before
+/// the frame goes out, so this bounds the daemon's work, not its liveness.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
-/// Ask a daemon to re-read its own config, and report whether it is live (ADR-0079 §2a
-/// amendment) — one line on stdout (exit 0) or stderr (exit 1), no terminal, no dashboard.
-///
-/// The endpoint is resolved exactly as `afkd top` resolves it: the invocation's
-/// `@host[:port]` target wins, else the client `top { endpoint }`, else the local control
-/// socket. HOME-unset propagates through `socket_path`'s `?` to `main`'s config banner
-/// (exit 1), like every other mode.
-///
-/// Unlike the five service verbs there is no snapshot pre-check and no settle matrix: the
-/// command names no service, and the daemon's own [`Meta::Reloaded`] carries the whole
-/// outcome.
-///
-/// coverage: Category-A effectful exclusion — this body needs a live daemon socket (and, on
-/// a gated endpoint, a real terminal for the password prompt). The liftable decision logic is
-/// [`classify`] and the [`drive`] loop over a plain channel, both unit-tested below;
-/// `resolve_target` and `attach` are `top.rs`'s, already covered; and
-/// `crates/cli/tests/e2e_control.rs` drives the whole thing against a real daemon over both
-/// a real socket and a real TCP bind.
+/// Ask a daemon to re-read its own config and report whether it is live, one line on stdout
+/// (exit 0) or stderr (exit 1). Needs a live daemon, so `e2e_control.rs` covers this body.
 pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
     let mut target = match client::remote(target) {
         Some(target) => target,
@@ -94,20 +52,9 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
     }
 }
 
-/// What one inbound frame means for the reload in flight — `None` for everything that is not
-/// an answer, which is most of the connection (the attach snapshot, a TCP attach's whole
-/// backfill burst, live events and log lines all flow here).
-///
-/// The two prose conventions, inherited from `control.rs`: a line **about the invocation**
-/// (a refusal, a skew) is prefixed `afkd reload: `, while the daemon's own reload message is
-/// printed **verbatim** — it is the same sentence `afkd top`'s footer flashes.
-///
-/// The answer also hands out the frame's config warnings — the daemon's, about the file on
-/// its own disk — passed through as sent: the daemon only fills them on a config that loaded,
-/// and an older daemon spells none. A refusal carries none.
-///
-/// `pub(crate)` so [`crate::parity`]'s criterion 17 can hold this line against the footer's
-/// over one shared frame, rather than two hand-written expected strings.
+/// What one inbound frame means for the reload in flight, `None` for everything else. A line
+/// about the invocation is prefixed `afkd reload: `; the daemon's message prints verbatim, as
+/// the footer flashes it. The frame's warnings pass through as sent.
 pub(crate) fn classify(frame: &Frame, endpoint: &str) -> Option<(Report, Vec<String>)> {
     match frame {
         Frame::Meta(Meta::Reloaded {
@@ -119,17 +66,15 @@ pub(crate) fn classify(frame: &Frame, endpoint: &str) -> Option<(Report, Vec<Str
             let report = match outcome {
                 ReloadOutcome::Applied => Report::ok(message.clone()),
                 ReloadOutcome::Failed => Report::fail(message.clone()),
-                // §3 skew: a daemon predating the outcome field spells no outcome at all, and
-                // reading that silence as success is exactly the lie this verb exists to
-                // remove. The prose still rides along — it is all such a daemon has to say.
+                // A daemon predating the outcome field: reading its silence as success is
+                // the lie this verb exists to remove.
                 ReloadOutcome::Unknown => Report::fail(format!(
                     "afkd reload: the daemon at {endpoint} did not report a reload outcome: {message}"
                 )),
             };
             Some((report, warnings.clone()))
         }
-        // The daemon considered the command and refused it — a drain in progress is the one
-        // that reaches here. Its own text is what the operator reads.
+        // A refusal, a drain in progress, in the daemon's own text.
         Frame::Meta(Meta::Error { message }) => {
             Some((Report::fail(format!("afkd reload: {message}")), Vec::new()))
         }
@@ -137,27 +82,18 @@ pub(crate) fn classify(frame: &Frame, endpoint: &str) -> Option<(Report, Vec<Str
     }
 }
 
-/// Read frames until the daemon's reload outcome arrives, or the wait expires.
-///
-/// Held apart from [`run_reload`]'s socket work so it is drivable from a plain channel,
-/// which is how the timeout path is tested without a daemon (and why `wait` is a parameter
-/// rather than an `AFKD_*_MS` knob). The warnings are [`classify`]'s; a silent daemon
-/// sent none.
+/// Read frames until the reload outcome arrives, or the wait expires.
 fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> (Report, Vec<String>) {
     client::await_frame(frames, wait, |frame| classify(&frame, endpoint))
         .unwrap_or_else(|| (silent(endpoint), Vec::new()))
 }
 
-/// The verdict for a daemon that took the command and said nothing within the wait, and for
-/// one that hung up mid-reload. One sentence for both: either way no outcome came, so
-/// nothing is known about the config the operator asked about.
+/// The verdict for a daemon that said nothing within the wait, or hung up mid-reload.
 fn silent(endpoint: &str) -> Report {
     Report::fail(format!("afkd reload: {}", client::silent(endpoint)))
 }
 
-/// Print a diagnostic **about the invocation** — an unreachable daemon, a missing password,
-/// a socket that would not take the command — and fail. Prefixed `afkd reload: ` like
-/// `afkd stop: `, which is what separates it from the daemon's own verbatim reload line.
+/// Print a diagnostic about the invocation, prefixed `afkd reload: `, and fail.
 fn refuse(message: &str) -> Outcome {
     eprintln!("afkd reload: {message}");
     Outcome::Failure

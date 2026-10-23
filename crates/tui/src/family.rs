@@ -1,19 +1,7 @@
-//! A **multi-copy service** as one row (ADR-0047 decision #8, as amended 2026-10-20).
-//!
-//! A service with `instances N` or `instances auto` runs as copies (`develop.0`,
-//! `develop.1`, …) that the daemon reports one by one. The dashboard folds them into their
-//! **family**: one row named by the base, whose state, counters, log and run tree are read
-//! across every live copy. The fold is client-side and lives beside the model's per-copy
-//! cards rather than replacing them — `DashboardModel::cards` keeps one card per copy, every
-//! per-copy state machine stays where it was, and this module only derives the family's
-//! **row card** from them.
-//!
-//! The family is found with the lexical rule the CLI fan-out already uses
-//! ([`afkd_lang::instance_family`]): anchored on its copy 0, holding every live `<base>.N`.
-//! Nothing here splits a copy's name itself.
-//!
-//! The wording a family row adds — the ` ×N` count, the `b/n` busy share and the info view's
-//! breakdown — has its one home here, so web_top's transcription legs read it from one file.
+//! A multi-copy service as one row. The copies (`develop.0`, `develop.1`, …) the daemon
+//! reports one by one fold into their family: one row named by the base, its state,
+//! counters, log and run tree read across every live copy. The model keeps one card per
+//! copy; this module only derives the family's row card from them.
 
 use std::collections::HashMap;
 
@@ -22,34 +10,27 @@ use afkd_engine::trace::TraceEvent;
 use crate::model::{Badge, CardModel};
 use crate::tracetree::TraceTree;
 
-/// What follows a family row's name before its copy count: `develop ×3`. The `×` (U+00D7) is
-/// East Asian Width *Ambiguous*, under the same best-effort single-width caveat the state glyphs
-/// carry (`docs/tui-style.md` §5).
+/// What follows a family row's name before its copy count: `develop ×3`.
 pub(crate) const COPIES_MARK: &str = " ×";
 
-/// A busy family's share of its copies, appended to its `▶ Busy` badge: `2/3` reads "two of
-/// the three live copies are running".
+/// A busy family's share of its copies, appended to its `▶ Busy` badge: `2/3`.
 pub(crate) fn busy_share(busy: usize, copies: usize) -> String {
     format!("{busy}/{copies}")
 }
 
-/// How a family's live copies split across states — what the row's count, its `Busy b/n`
-/// share and the info view's breakdown read. `None` on every ordinary card
-/// ([`CardModel::family`]).
+/// How a family's live copies split across states; `None` on every ordinary card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FamilyCount {
-    /// How many copies are live — the `N` of `develop ×N`. The bare anchor counts while it
-    /// drains beside new copies after a reload from one to many.
+    /// How many copies are live. The bare anchor counts while it drains beside new copies
+    /// after a reload from one to many.
     pub copies: usize,
-    /// How many of them are [`Busy`](Badge::Busy) — the `b` of `Busy b/n`.
+    /// How many of them are [`Busy`](Badge::Busy).
     pub busy: usize,
-    /// Each state some copy is in, with how many copies are in it, most urgent first
-    /// ([`Badge::urgency`]). Zero counts are left out.
+    /// Each state some copy is in, with its count, most urgent first; zero counts left out.
     pub states: Vec<(Badge, usize)>,
 }
 
 impl FamilyCount {
-    /// Count `members` by state.
     fn of(members: &[&CardModel]) -> Self {
         let mut badges: Vec<Badge> = members.iter().map(|c| c.badge).collect();
         badges.sort_by_key(|b| b.urgency());
@@ -68,9 +49,7 @@ impl FamilyCount {
     }
 }
 
-/// The info view's `State` row for a family: `3 copies: 2 busy, 1 idle`. States in urgency
-/// order, lowercased — a state word in running prose is a complement, the exception
-/// `docs/tui-style.md` §1 already makes for refusals.
+/// The info view's `State` row for a family: `3 copies: 2 busy, 1 idle`.
 pub(crate) fn copies_breakdown(count: &FamilyCount) -> String {
     let copies = match count.copies {
         1 => "1 copy".to_string(),
@@ -84,11 +63,8 @@ pub(crate) fn copies_breakdown(count: &FamilyCount) -> String {
     [copies, states.join(", ")].join(": ")
 }
 
-/// Every family among `names`, as `(base, members)`: the base spelled as the family's anchor
-/// spells it, the members in index order. A family is a set [`afkd_lang::instance_family`]
-/// returns for the base of some copy-shaped name — so a lone `develop` is not one, nor is a
-/// stray `develop.3` with no copy 0, while an `auto` pool down to `develop.0` is (`develop ×1`),
-/// and a bare `develop` draining beside its new copies is one family with them.
+/// Every family among `names`, as `(base, members)` in index order. A lone `develop` is not
+/// one, nor a stray `develop.3` with no copy 0; an `auto` pool down to `develop.0` is.
 pub(crate) fn find_families(names: &[&str]) -> Vec<(String, Vec<String>)> {
     let mut seen: Vec<String> = Vec::new();
     let mut found = Vec::new();
@@ -122,23 +98,20 @@ pub(crate) fn find_families(names: &[&str]) -> Vec<(String, Vec<String>)> {
 /// the remap that merges their run trees.
 #[derive(Debug, Clone)]
 pub(crate) struct Family {
-    /// The **row card**. Its `name` is the base, so the cursor, the collapse and peek sets,
-    /// the open view and the pushed view state all key by the base and survive a mint or a
-    /// retire. Its scalar facts are refolded from the members ([`fold_row`]); its `log` and
-    /// `trace` are the family's own, fed beside each copy's.
+    /// The row card. Its `name` is the base, so the cursor, the collapse and peek sets and
+    /// the open view key by the base and survive a mint or a retire.
     pub(crate) card: CardModel,
-    /// The live members, in index order — the fan-out order of a key on the row.
+    /// The live members, in index order.
     pub(crate) members: Vec<String>,
-    /// The member that comes first in the board's card order: the row sits where it sits,
-    /// which is where the service's own row would.
+    /// The member first in the board's card order: the row sits where the service's own
+    /// row would.
     pub(crate) lead: String,
-    /// The id remap behind the family tree.
     pub(crate) trace: FamilyTrace,
 }
 
 impl Family {
-    /// A new family `base` over `members`, its row card built from `anchor`, the copy whose
-    /// config every member shares (ADR-0047 #1).
+    /// A new family `base` over `members`, its row card built from `anchor`, whose config
+    /// every member shares.
     pub(crate) fn new(base: &str, members: Vec<String>, lead: String, anchor: &CardModel) -> Self {
         let mut card = CardModel::seed(base, anchor.trigger_label.clone(), anchor.confined);
         // A row card is never seeded through `DashboardModel::seed`, so it takes its anchors
@@ -153,8 +126,7 @@ impl Family {
         }
     }
 
-    /// The members' own cards among `cards`, in index order — the fan-out unit a key on the
-    /// row reaches, and what the row card is folded from.
+    /// The members' own cards among `cards`, in index order.
     pub(crate) fn member_cards<'a>(&self, cards: &'a [CardModel]) -> Vec<&'a CardModel> {
         self.members
             .iter()
@@ -162,15 +134,13 @@ impl Family {
             .collect()
     }
 
-    /// Refold the row card from the members' cards among `cards` ([`fold_row`]).
     pub(crate) fn refold(&mut self, cards: &[CardModel]) {
         let members = self.member_cards(cards);
         fold_row(&mut self.card, &members);
     }
 
-    /// Take over `member`'s log ring and run tree as the family's history: a family that forms
-    /// around a service that already ran (a reload from one copy to many) keeps what its row
-    /// showed a moment ago.
+    /// Take over `member`'s log ring and run tree, so a family that forms around a service
+    /// that already ran keeps what its row showed.
     pub(crate) fn adopt(&mut self, member: &CardModel) {
         self.card.log = member.log.clone();
         self.card.trace = member.trace.clone();
@@ -178,13 +148,9 @@ impl Family {
     }
 }
 
-/// Fold `members` (index order, non-empty) into the family's row card. The config facts are
-/// copy 0's — every copy shares them by construction — and the live facts are read across the
-/// family: the most urgent badge, the longest-running busy copy's clock, the soonest next run,
-/// the newest activity and last run, summed counters, and any copy's flags.
-///
-/// `last_error` and `breadcrumb` carry no timestamp to compare, so they are not folded here:
-/// the model writes a member's new value through as its event lands.
+/// Fold `members` (index order, non-empty) into the family's row card: config facts are
+/// copy 0's, live facts read across the family. `last_error` and `breadcrumb` carry no
+/// timestamp to compare, so the model writes them through as each event lands.
 pub(crate) fn fold_row(row: &mut CardModel, members: &[&CardModel]) {
     let Some(anchor) = members.first() else {
         return;
@@ -242,37 +208,29 @@ pub(crate) fn fold_row(row: &mut CardModel, members: &[&CardModel]) {
     row.family = Some(FamilyCount::of(members));
 }
 
-/// The declared parent a remapped `Opened` carries when the copy's own parent id is unknown to
-/// the family tree: an id no family tree ever holds, so rule 2 re-roots the node as an orphan
-/// exactly as it would in the copy's own tree.
+/// The parent a remapped `Opened` declares when the copy's own parent is unknown to the
+/// family tree: an id no tree holds, so the node re-roots as an orphan, as it would at home.
 const UNKNOWN_PARENT: u64 = u64::MAX;
 
-/// The remap that merges the copies' run trees into one family tree.
-///
-/// Each copy numbers its nodes from its own allocator, so two copies' ids collide, and a
-/// copy's ids restart when its allocator is re-minted. The family tree therefore takes a
-/// **sequence** of its own: every node a copy opens gets the next number, kept in an alias
-/// from `(slot, the copy's id)`. Numbers only grow, so the tree's "greatest id is the newest
-/// node" reading holds across copies, and its generation guard never fires on a remapped
-/// event. A copy's **slot** tags its nodes in the tree, so rule 4 abandons only that copy's
-/// open nodes when it starts a new run.
+/// The remap that merges the copies' run trees into one. Copies' ids collide and restart
+/// when an allocator is re-minted, so the family tree numbers every node itself, aliased
+/// from `(slot, copy id)`. Numbers only grow, so "greatest id is newest" holds across
+/// copies; the slot tags each node, so a copy's new run abandons only its own open nodes.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FamilyTrace {
     /// Each live member's slot. A retired member's slot is dropped, so a copy re-minted under
-    /// the same name later takes a fresh one and its restarted ids never wipe the old runs.
+    /// the same name takes a fresh one and its restarted ids never wipe the old runs.
     slots: HashMap<String, u32>,
-    /// The next slot to hand out.
     next_slot: u32,
     /// `(slot, the copy's id)` → the family tree's id.
     alias: HashMap<(u32, u64), u64>,
-    /// The greatest id each slot has opened — the frontier a re-minted allocator falls below.
+    /// The greatest id each slot has opened: the frontier a re-minted allocator falls below.
     newest: HashMap<u32, u64>,
     /// The family tree's next id. Starts at `1`, as an engine allocator does.
     next_seq: u64,
 }
 
 impl FamilyTrace {
-    /// `member`'s slot, minting one on its first event.
     fn slot(&mut self, member: &str) -> u32 {
         if let Some(&slot) = self.slots.get(member) {
             return slot;
@@ -283,8 +241,7 @@ impl FamilyTrace {
         slot
     }
 
-    /// Adopt `tree`, which is `member`'s own, ids unchanged: every node is tagged with the
-    /// member's slot and aliased to itself, and the sequence resumes past the greatest id.
+    /// Adopt `member`'s own `tree`, ids unchanged, resuming the sequence past its greatest.
     fn adopt(&mut self, member: &str, tree: &mut TraceTree) {
         let slot = self.slot(member);
         tree.adopt(slot);
@@ -296,14 +253,12 @@ impl FamilyTrace {
         self.next_seq = self.next_seq.max(newest + 1);
     }
 
-    /// The family tree's id for `member`'s node `id`, when the family holds it — what a log
-    /// line's node is rewritten to before it joins the family ring.
+    /// The family tree's id for `member`'s node `id`, which a log line's node is rewritten to.
     pub(crate) fn node(&self, member: &str, id: u64) -> Option<u64> {
         let slot = self.slots.get(member)?;
         self.alias.get(&(*slot, id)).copied()
     }
 
-    /// Fold one of `member`'s trace events into the family `tree`, remapped.
     pub(crate) fn fold(&mut self, member: &str, event: TraceEvent, tree: &mut TraceTree) {
         let slot = self.slot(member);
         let event = match event {
@@ -335,8 +290,7 @@ impl FamilyTrace {
                     }
                     // A held id opening as a different node: the copy's allocator was re-minted.
                     Some(_) => self.forget(slot, tree),
-                    // So is a root at or below the copy's frontier (the tree's generation guard,
-                    // per copy).
+                    // So is a root at or below the copy's frontier.
                     None if node.parent.is_none()
                         && self.newest.get(&slot).is_some_and(|&n| wire <= n) =>
                     {

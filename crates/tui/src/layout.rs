@@ -1,15 +1,5 @@
-//! **Pure** dashboard layout: a [`DashboardModel`] (plus the current instant,
-//! passed as data) → a neutral [`ListView`] the shell turns into `ratatui` widgets
-//! (ADR-0025).
-//!
-//! No TTY, no clock, and **no `ratatui` types**: `now` arrives as a parameter so
-//! uptime/elapsed are plain arithmetic, and the result is a framework-agnostic value
-//! (header string, a [`Row`] per service, footer string). The shell ([`shell`]) is
-//! the lone module that maps this into a `ratatui` `Table`; keeping the layout
-//! neutral preserves the ADR-0024 boundary (the pure core is unit-tested without a
-//! terminal *and* without the render crate).
-//!
-//! [`shell`]: crate::shell
+//! The pure dashboard layout: a [`DashboardModel`] and the current instant in, a neutral
+//! [`ListView`] out, which the shell maps to `ratatui` widgets.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -23,39 +13,26 @@ use crate::model::{
 use crate::tracetree::NodeStatus;
 use crate::treeview::{Connector, Guide};
 
-/// One column of the list body. The **single** vocabulary the shell projects into a
-/// header label, a width `Constraint`, a body cell, and the flex arithmetic — so a
-/// column the table lays out and a column the arithmetic budgets for can never be
-/// different sets. `COLUMN_ORDER` is the render order; the shell decides which columns
-/// are visible at a given terminal width (`visible_columns`).
+/// One column of the list body: the one vocabulary the shell projects into a header label,
+/// a width, a body cell and the flex arithmetic, so the table and the budget cannot lay out
+/// different sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Column {
-    /// The service name (plus its reconcile sigil): the lone column with no named reserve —
-    /// content-fit below the shell's stretch floor, and the flex sink that takes the whole
-    /// leftover width at and above it (ADR-0070 §6, as amended).
+    /// The service name and its reconcile sigil: content-fit below the shell's stretch floor,
+    /// and the flex sink that takes all leftover width above it.
     Service,
-    /// The service's [`Badge`] glyph + state word.
     State,
-    /// The trigger·cadence label.
     Trigger,
-    /// The row's **last activity**: the age since the service last emitted observable output
-    /// — a child/log line or a trace event (ADR-0030) — as one number (`1m 30s`). The
-    /// in-flight run's elapsed no longer folds in here: it rides the `▶ Busy` badge (the
-    /// [`RowKind::Service`] `elapsed` field) so this cell carries the age alone. A running or a
-    /// parked row shows its last-output age alike; a **never-active** row is blank. A group
-    /// header rolls up to its most-recent member's age. Rendered by [`liveness_cell`] via the
-    /// shared two-unit [`format_elapsed`] (secs below the hour, dropped above it).
+    /// The age since the service last emitted output or a trace event (`1m 30s`), blank if
+    /// never active. A running run's elapsed rides the `▶ Busy` badge instead. A group header
+    /// rolls up to its most recent member.
     Liveness,
-    /// The fixed next-run / next-check countdown of a **parked** (Idle) service — a bare
-    /// two-unit duration, identical in form for a scheduler and a poller (ADR-0070). Blank in
-    /// every other case (running, stopped, crashed, no-schedule idle, group header): the
-    /// complement of the `▶ Busy {elapsed}` badge (the [`RowKind::Service`] `elapsed` field), so
-    /// a row shows a countdown xor a running elapsed.
+    /// A parked service's next-run countdown, blank otherwise: the complement of the
+    /// `▶ Busy {elapsed}` badge, so a row shows one or the other.
     Next,
 }
 
-/// The list columns in render order — the one source the header, the widths, the row
-/// cells, and the flex arithmetic all read (through the shell's `visible_columns`).
+/// The list columns in render order.
 pub(crate) const COLUMN_ORDER: [Column; 5] = [
     Column::Service,
     Column::State,
@@ -64,48 +41,27 @@ pub(crate) const COLUMN_ORDER: [Column; 5] = [
     Column::Next,
 ];
 
-/// The tree connector prefixing a **non-last** visible group member's name (`├─ `,
-/// ADR-0066) — three display cells, part of the measured Service cell.
+/// The connector prefixing a non-last visible group member's name.
 pub(crate) const TREE_CONNECTOR_MID: &str = "├─ ";
 
-/// The tree connector prefixing the **last** visible group member's name (`└─ `,
-/// ADR-0066) — three display cells, part of the measured Service cell.
+/// The connector prefixing the last visible group member's name.
 pub(crate) const TREE_CONNECTOR_LAST: &str = "└─ ";
 
-/// The chevron marking a **collapsed** tree row (`⊞`, ADR-0066): its subtree hidden.
-/// Shared by the list view's group headers and the run-tree view (ADR-0068) so the two
-/// trees can never drift. A squared plus/minus (not a triangle) — see the [`group_row_label`]
-/// note at the use site: the collapsed `▸` would collide with the `▶` running-state glyph.
-/// EAW=Neutral/width 1 under the pinned `unicode-width` 0.2.0.
+/// The chevron marking a collapsed tree row, shared by the list and the run tree. A squared
+/// plus rather than a triangle, which would collide with the `▶` running glyph.
 pub(crate) const TREE_CHEVRON_COLLAPSED: &str = "⊞";
 
-/// The chevron marking an **expanded** tree row (`⊟`, ADR-0066): its subtree shown. The
-/// sibling of [`TREE_CHEVRON_COLLAPSED`], shared by both trees.
+/// The chevron marking an expanded tree row.
 pub(crate) const TREE_CHEVRON_EXPANDED: &str = "⊟";
 
-/// The indent a **top-level** (bare, un-namespaced) list row spends before its icon **in the
-/// grouped tree**: the chevron lead-in a group header spends before *its* icon (`⊟`/`⊞` + a
-/// space, two cells), rendered as pure blank because a top-level service has no subtree to
-/// collapse. Keeping the two widths equal is what puts an ungrouped service's 🔹 in the same
-/// column as a group's 📜, so every top-of-hierarchy icon shares one column; a grouped member
-/// then sits one step in at its 3-cell connector. Pinned to the chevron width by
-/// `the_tree_consts_measure_the_glyphs_they_reserve`.
-///
-/// It is a reservation against a glyph *another row* draws, so the **flat** overview — which
-/// renders no group headers at all — spends none of it and flushes every row to column 0. That
-/// choice is read from the view flag in exactly one place, [`top_level_lead`].
+/// The blank a top-level list row spends before its icon in the grouped tree: as wide as a
+/// group header's chevron lead-in, so every top-of-hierarchy icon shares one column. The
+/// flat overview draws no group headers, so it spends none ([`top_level_lead`]).
 pub(crate) const TREE_TOP_LEVEL_INDENT: &str = "  ";
 
-/// The lead a **top-level** list row spends before its icon, keyed on the view: nothing in the
-/// flat overview, [`TREE_TOP_LEVEL_INDENT`] in the grouped tree. The two spellings differ
-/// because the indent is an *alignment reservation* against the group headers' chevron column
-/// (ADR-0066 amendment 2026-07-15) — flat view draws no group header, so there is no column to
-/// reserve and the row's icon sits under the `Service` header's own `S`.
-///
-/// One decision, one place: both the row ([`list_view`]'s `VisibleRow::Service` arm) and its
-/// activity peek ([`peek_gutter`]'s `lead`) read it, so a row and the peek hanging off it can
-/// never disagree. Keyed on the **view**, never on the content: a grouped board whose services
-/// all happen to be un-namespaced still spends the lead-in.
+/// The lead a top-level row spends before its icon: nothing when flat, else
+/// [`TREE_TOP_LEVEL_INDENT`]. The row and its peek both read it, and it keys on the view,
+/// never the content, so they cannot disagree.
 pub(crate) fn top_level_lead(model: &DashboardModel) -> &'static str {
     if model.is_flat() {
         ""
@@ -114,49 +70,28 @@ pub(crate) fn top_level_lead(model: &DashboardModel) -> &'static str {
     }
 }
 
-/// A nested-guide **bar** prefixing a tree row whose ancestor still has a sibling
-/// below it (`│  `, ADR-0068) — three display cells, matching a connector's width so the
-/// columns line up. Production paints every guide column through
-/// [`Guide`](crate::treeview::Guide) (a glyph + padding to a per-column width), so this const
-/// is now the guard/render tests' anchor for the fixed-width spelling — a guard test pins the
-/// painted column to it.
+/// A guide column whose ancestor still has a sibling below it, for the tests.
 #[cfg(test)]
 pub(crate) const TREE_GUIDE_BAR: &str = "│  ";
 
-/// The continuation glyph itself, without the padding a fixed-width guide column spends after
-/// it — what a **variable-width** guide column draws before padding out to its own width
-/// ([`Guide`](crate::treeview::Guide)). Pinned to `TREE_GUIDE_BAR` by
-/// `the_tree_consts_measure_the_glyphs_they_reserve`.
+/// The continuation glyph a guide column draws before padding to its width.
 pub(crate) const TREE_GUIDE_BAR_GLYPH: char = '│';
 
-/// A nested-guide **blank** prefixing a tree row whose ancestor was the last of its
-/// siblings (three spaces, ADR-0068) — three display cells, the sibling of
-/// `TREE_GUIDE_BAR`, and like it the tests' anchor for the painted column's spelling.
+/// A guide column whose ancestor was the last of its siblings, for the tests.
 #[cfg(test)]
 pub(crate) const TREE_GUIDE_BLANK: &str = "   ";
 
-/// The display width both guide glyphs paint — the run tree's fixed guide column
-/// ([`Guide`](crate::treeview::Guide)). Pinned to the glyphs themselves by
-/// `the_tree_consts_measure_the_glyphs_they_reserve`, so the measured column and the painted one
-/// cannot drift.
+/// The display width of the run tree's fixed guide column.
 pub(crate) const TREE_GUIDE_W: usize = 3;
 
-/// The service-view peek's per-level indent: **two spaces**, no box-drawing. The peek is a
-/// linear ancestor chain plus one rolling leaf level, so connectors carried no information
-/// there while costing the label three-plus cells a level — the peek's whole point is the
-/// label. Contrast [`TREE_GUIDE_W`], the run tree's connector-width column, which stays.
+/// The peek's per-level indent: two spaces and no box-drawing, since the peek's ancestor
+/// chain is linear and its width is better spent on the label.
 pub(crate) const PEEK_INDENT_W: usize = 2;
 
-/// The bar prefixing a run-tree **body** row — a leaf node's own output shown beneath it
-/// (ADR-0068). A left one-eighth block `▏` then a space (`▏ `, two cells), drawn at the
-/// leaf's content depth so it reads distinctly from the gutter's `│` guide columns (the two
-/// must not read as one thing).
+/// The bar prefixing a run-tree body row: `▏ `, distinct from the gutter's `│` guides.
 pub(crate) const TREE_BODY_BAR: &str = "▏ ";
 
-/// Which edge a column's header and body cells flush to — the fourth projection of the
-/// [`Column`] vocabulary, beside the label, the width and the body cell. Vendor-blind
-/// (ADR-0024): the shell maps it onto `ratatui::layout::Alignment` (`shell::column_alignment`)
-/// exactly where it maps the width onto a `Constraint`.
+/// Which edge a column's header and body cells flush to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Align {
     Left,
@@ -164,15 +99,7 @@ pub(crate) enum Align {
 }
 
 impl Column {
-    /// The header label for this column. The shell aligns the body cells under these.
-    ///
-    /// **Casing rule (ADR-0032).** Column headers are *labels*, so they are **Title
-    /// Case** (`State`/`Service`/…) — the k9s/lazygit convention. Status *state words*
-    /// (see [`Badge::label`](crate::model::Badge::label)) and
-    /// the header/footer run-state words (see [`list_view`]) are likewise capitalized, since
-    /// each is a named status *value*. Only connector prose, the keybinding hints, the brand
-    /// `afkd`, and the spelled `orphan` config-state word (help/info) stay
-    /// lowercase.
+    /// The header label for this column, Title Case.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Column::State => "State",
@@ -183,14 +110,8 @@ impl Column {
         }
     }
 
-    /// The edge this column's header and body cells flush to. A **duration** column flushes
-    /// **right** so its magnitudes stack on one screen column — a `12s` and a `365d 23h` end
-    /// where each other ends instead of starting where each other starts — exactly as the run
-    /// tree's `TOOK` rail cell already does (`treeview::RAIL_TOOK_W`). Everything else is text
-    /// (an identity, a state word, a config label) and reads left.
-    ///
-    /// Spelled per variant, with no `_` arm, so a new column has to choose an edge rather than
-    /// inherit one. Pinned by `every_column_declares_its_edge`.
+    /// The edge this column flushes to: a duration column flushes right so its magnitudes
+    /// stack, text reads left. No `_` arm, so a new column has to choose.
     pub(crate) fn align(self) -> Align {
         match self {
             Column::Liveness | Column::Next => Align::Right,
@@ -199,228 +120,121 @@ impl Column {
     }
 }
 
-/// One rendered service row: the per-cell strings the shell drops into a `ratatui`
-/// `Row`, plus the [`Badge`] — the single source for the `state` cell: the shell
-/// derives the glyph/label (via [`Badge::glyph`]/[`Badge::label`]) and styles from
-/// it, with no duplicated strings to drift. The default is the blank [`RowKind::Spacer`]: every
-/// cell empty, no range, no dim.
+/// One rendered service row: the per-cell strings, plus the kind the shell styles from. The
+/// default is a blank [`RowKind::Spacer`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
-    /// The service cell: `<icon> <name>` prefixed by the tree connector (a group header
-    /// leads it with the collapse chevron + [`group_icon`]). Under a group header the name
-    /// is the **leaf** — the header already spells the package out ([`NameStyle`]).
+    /// The service cell: connector, icon and name; under a group header the name is the leaf.
     pub service: String,
-    /// The **fully qualified** service name (`package.leaf`), carried alongside
-    /// [`service`](Self::service) so selection, control dispatch, run-dir paths and every
-    /// `name ==` match read the identity, never the displayed leaf — and so none of them has
-    /// to split the connector + variable-width icon back off the composed cell.
-    /// For a **group header** it is the package (`selfdev`), which is likewise its identity
-    /// and likewise not the whole cell (the cell leads it with the chevron and icon):
-    /// `selected_targets` and every operator key read the group from here, so none has to
-    /// strip those back off a rendered cell. Empty for a peek sub-row.
+    /// The fully qualified name, or a group header's package: what selection, dispatch and
+    /// every `name ==` match read, so none has to strip the composed cell back apart. Empty
+    /// for a peek.
     pub name: String,
-    /// The byte range, inside [`service`](Self::service), that the **displayed** name occupies
-    /// — `lunchbox.digest` on a qualified row, `digest` on a leaf one, a group header's own
-    /// label segment, empty (`0..0`) for a peek, which names nothing. A multi-copy family's
-    /// ` ×N` count follows the name and lies outside the range. Computed *by
-    /// construction* from the composed prefix's length, never by searching the cell, so it
-    /// always lands on a char boundary and can never mistake text inside a user-supplied icon
-    /// for the name — the same objection [`name`](Self::name) records against re-deriving an
-    /// identity from a composed cell.
+    /// The byte range of the displayed name inside [`service`](Self::service), computed from
+    /// the composed prefix's length rather than by searching the cell, so it always lands on a
+    /// char boundary and never mistakes text in a user icon for the name.
     pub name_range: Range<usize>,
     /// The trigger·cadence label.
     pub trigger: String,
-    /// The `Last Activity` cell (ADR-0030): the age since the service last emitted observable
-    /// output — `1m 30s` — for a running or a parked service alike; never-active → empty. The
-    /// in-flight run's elapsed no longer folds in here — it rides the `▶ Busy` badge (the
-    /// [`RowKind::Service`] `elapsed` field), so this cell carries one number. A group header carries its
-    /// most-recent member's age. Pre-rendered from the card's `last_activity_at` anchor against
-    /// the front-end clock (the shared [`format_elapsed`] shape), ticking for free off the
-    /// heartbeat; a peek sub-row is blank.
+    /// The `Last Activity` cell: the age since the last output, or empty.
     pub liveness: String,
-    /// Whether this row's [`liveness`](Self::liveness) age is **stale** — the service (or a
-    /// group's most-recent member) last emitted more than [`ACTIVITY_FRESH_WINDOW`] before the
-    /// render `now`, so the shell dims the cell and lets it recede while a fresh one keeps full
-    /// weight (ADR-0030). Minted together with the age in the one [`liveness_cell`] seam, so it
-    /// cannot drift from the text; always `false` for a blank cell (never-active, in-flight with
-    /// an open leaf, or a peek sub-row — no age ⇒ no emphasis, never dimmed). Rides the heartbeat
-    /// `now` exactly like the age text, so it flips as the clock crosses the window.
+    /// Whether the [`liveness`](Self::liveness) age is older than [`ACTIVITY_FRESH_WINDOW`], so
+    /// the shell dims it; minted with the age in [`liveness_cell`], and never set on a blank.
     pub liveness_stale: bool,
-    /// The `next` cell: the countdown to a **parked** (Idle) service's next run /
-    /// next check (ADR-0070), a bare two-unit duration, empty in every other case. The
-    /// complement of the `▶ Busy {elapsed}` badge (the [`RowKind::Service`] `elapsed` field) — a
-    /// row is either running (a badge elapsed, no Next) or parked (Next, no elapsed) — so a
-    /// countdown and a running elapsed never both show. Pre-rendered from the card's local
-    /// `next_run_at` deadline against the front-end clock.
+    /// The `Next` cell: a parked service's countdown, or empty.
     pub next: String,
-    /// Whether this row's [`next`](Self::next) countdown is **far off** — the run is more than
-    /// [`NEXT_SOON_WINDOW`] out from the render `now`, so the shell dims the cell and lets it
-    /// recede while an imminent one keeps full weight (mirroring
-    /// [`liveness_stale`](Self::liveness_stale) on the FUTURE side). Minted together with the text
-    /// in the one [`next_cell`] seam, so it cannot drift from the countdown; always `false` for a
-    /// blank cell (no countdown ⇒ no emphasis, never dimmed — a group header, peek sub-row, or
-    /// no-schedule service). Rides the heartbeat `now` exactly like the countdown, so it flips as
-    /// the clock crosses the window.
+    /// Whether the [`next`](Self::next) countdown is further than [`NEXT_SOON_WINDOW`] out, so
+    /// the shell dims it; minted with the text in [`next_cell`], and never set on a blank.
     pub next_far: bool,
-    /// What kind of row this is (ADR-0066): a service row carries its [`Badge`] and orphan
-    /// flag for the shell's styling; a group header carries only its collapse state. A
-    /// group row leaves every string cell above empty except [`service`](Self::service)
-    /// (chevron + icon + name).
+    /// What kind of row this is, with its per-kind styling data.
     pub kind: RowKind,
 }
 
-/// Which kind of tree row a [`Row`] is (ADR-0066), holding the per-kind data the shell
-/// styles from. A [`Service`](RowKind::Service) row keeps the [`Badge`] (the single
-/// source for its `state` cell) and the ADR-0028 orphan flag; a [`Group`](RowKind::Group)
-/// header carries its collapse state plus whether any member is crashed (its `state` cell is
-/// empty unless crashed, and its whole line takes the neutral row style, no badge tint).
+/// Which kind of row a [`Row`] is, with the data the shell styles from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum RowKind {
-    /// A service row: its state badge and whether it is an orphan (removed from config but
-    /// still running — a 🪦 marker beside the status diamond) or stale (its definition drifted
-    /// across a reload but is still running — a 🕸️ marker beside the diamond). The marker is
-    /// composed into `row.service` by [`service_row`]; the shell renders the cell verbatim.
+    /// A service row. Its orphan (🪦) or stale (🕸️) marker is already composed into the cell.
     Service {
-        /// The badge this row carries, for the shell's styling.
+        /// The badge this row carries.
         badge: Badge,
-        /// Whether the service was removed from the config but is still running (ADR-0028).
+        /// Whether the service was removed from the config but is still running.
         orphan: bool,
         /// Whether the service's definition drifted across a reload but is still running on
-        /// the old recipe (ADR-0028) — the 🕸️ stale marker, staged for the operator's `r`.
+        /// the old recipe.
         stale: bool,
-        /// A busy **family**'s `(busy, copies)` share, shown between the label and the elapsed
-        /// as `▶ Busy 2/3 4m 10s` (ADR-0047 #8, as amended 2026-10-20). `Some` only when the
-        /// row is a multi-copy family and its folded badge is `Busy`; every single service
-        /// carries `None` and renders exactly as before.
+        /// A busy family's `(busy, copies)` share, shown as `▶ Busy 2/3 4m 10s`.
         busy: Option<(usize, usize)>,
-        /// The state's elapsed time, appended to the badge as `{label} {elapsed}` (ADR-0030).
-        /// `Some` for three badges, each from its own clock: a live `Busy` run from
-        /// `in_flight_since` (the in-flight run's age), and a transitional `Starting`/`Stopping`
-        /// from `state_entered_at` (the dwell time in that state). Every other badge, and an
-        /// idle card, carries `None`. All read the front-end clock, so the value ticks off the
-        /// heartbeat exactly like the `Last Activity` age — rendered next to the badge now,
-        /// never in the age cell.
+        /// The state's elapsed, appended to the badge: a `Busy` run's age, or the dwell in
+        /// `Starting`/`Stopping`; `None` for every other badge.
         elapsed: Option<String>,
     },
-    /// A group header row: whether the group is collapsed (its members hidden) and whether
-    /// any member is crashed (the `✕ Crashed` badge, the one state a group surfaces — the
-    /// crash must survive a collapse, ADR-0064).
+    /// A group header row. A crash is the one state a group surfaces, so it survives a
+    /// collapse.
     Group {
         /// Whether the group is collapsed.
         collapsed: bool,
-        /// Whether any member is crashed — the shell renders the `✕ Crashed` badge in the
-        /// group's `State` cell when set, and nothing there otherwise (no busy/idle/stopped
-        /// aggregate). The whole line keeps the neutral group style regardless.
+        /// Whether any member is crashed, the only aggregate a group's `State` cell shows.
         crashed: bool,
     },
-    /// A **non-selectable** activity-peek row (the service-tree third expand level): a single
-    /// dim, indented line of recent trace/narration shown beneath an expanded service. It
-    /// carries no badge, no orphan sigil, and is never the selected row — the shell renders its
-    /// [`service`](Row::service) cell (gutter + width-truncated text) dim and leaves every other
-    /// cell empty.
+    /// A non-selectable activity-peek row: one dim, indented line of recent activity beneath
+    /// an expanded service.
     Peek {
-        /// The peek node's status, or `None` for the `empty` placeholder (an expanded service
-        /// with no captured activity). `None` is the placeholder case — the shell renders it
-        /// dim+**italic** (an absence) and paints no rail; `Some(status)` is a real activity
-        /// line, dim only, whose right-flushed ST glyph the shell hues via the tree's shared
-        /// `status_cell`/`status_style` (the peek and tree cannot drift into two colour maps).
+        /// The peek node's status, or `None` for the `empty` placeholder, drawn italic with
+        /// no rail.
         status: Option<NodeStatus>,
     },
-    /// The **non-selectable** blank row separating the service tree from the `Queues`
-    /// section ([`VisibleRow::Spacer`](crate::model::VisibleRow::Spacer)). Every cell is
-    /// empty — it measures 0 in the `Service` column, so the column never reflows for it —
-    /// and it takes the neutral unselected row style, as the peek and header arms do.
+    /// The non-selectable blank row separating the service tree from the `Queues` section.
     #[default]
     Spacer,
-    /// The **non-selectable** `Queues` section header row: the five [`QueueColumn`] labels,
-    /// composed into [`service`](Row::service) by [`queue_header_line`]. Every other cell is
-    /// empty — the line escapes the grid like a lane row's, and the shell paints it bold
-    /// (`shell::render_queue_rows`).
+    /// The non-selectable `Queues` section header row, composed into the service cell.
     QueuesHeader,
-    /// A **queue lane** row: the whole composed line — identity cell, bar, the three numbers
-    /// and the pips — lives in [`service`](Row::service), with
-    /// [`name_range`](Row::name_range) addressing exactly the lane name inside it.
-    ///
-    /// The line cannot live in a table cell — a ratatui `Table` cell clips to its column — so
-    /// it takes the same escape the activity peek takes: the shell overpaints it across the
-    /// list's full content width (`shell::render_queue_rows`), one column further left than the
-    /// peek's rail.
+    /// A queue lane row, its whole composed line in the service cell. A table cell would clip
+    /// it, so the shell overpaints it across the list's full width, like the peek.
     Queue {
-        /// The lane's live capacity — the number `h`/`l` compute their absolute target
-        /// from, carried so a render surface can read it without re-parsing the line.
-        /// `None` ⇒ no member of the lane reported one.
+        /// The lane's live capacity, which `h`/`l` compute their target from; `None` when no
+        /// member reported one.
         capacity: Option<u32>,
-        /// Where the `Usage` field's runs sit inside [`service`](Row::service), so the shell
-        /// can hue the held cells, the free cells, the fence and the waiting pips without
-        /// scanning the rendered line for `▮`/`▯`/`╎`/`∙` — the same objection
-        /// [`name_range`](Row::name_range) records. Composed by [`queue_lane_line`].
+        /// Where the `Usage` field's runs sit in the line, so the shell hues them without
+        /// scanning for glyphs a lane name could also spell.
         usage: UsageRanges,
     },
 }
 
-/// The byte ranges, inside a lane row's composed line, of the four runs its `Usage` field
-/// paints: the held cells, the free cells, the fence, and the waiting pips. Composed by
-/// construction ([`queue_lane_line`]), never searched for — a lane name is user-supplied and
-/// could spell `▮` or `╎` itself, the objection [`Row::name_range`] already records against
-/// re-deriving structure from rendered text.
-///
-/// The four runs are **contiguous** and always in ascending order: the field is laid
-/// `bar | fence | pips` left to right with nothing between them, which is what
-/// [`crate::shell::styled_partition`] requires of them. An **absent** run — the free cells of a
-/// saturated lane, the fence and pips of a lane nobody waits on, the held and free cells of a
-/// lane that draws no bar at all ([`queue_bar_cells`]) — is an **empty** range at the field's
-/// own offset, so a `get` on it always lands and never panics. `fence` covers whichever door
-/// spelling was composed ([`QUEUE_FENCE`] after a bar, [`QUEUE_FENCE_LEAD`] opening the field),
-/// and a bar-less lane nobody waits on has all four empty at that offset.
+/// The byte ranges of the four runs a lane's `Usage` field paints, composed by construction
+/// since a lane name could spell `▮` or `╎` itself. The runs are contiguous and ascending;
+/// an absent run is an empty range at the field's offset, so a `get` never panics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageRanges {
     /// The `▮` run: the runs holding the lane.
     pub held: Range<usize>,
-    /// The `▯` run, its own [`queue_overflow_mark`] included: the lane's free capacity and
-    /// the count of the ones the field had no room to draw.
+    /// The `▯` run, overflow mark included: the lane's free capacity.
     pub free: Range<usize>,
-    /// The lane's door — [`QUEUE_FENCE`] after a bar, [`QUEUE_FENCE_LEAD`] when it opens the
-    /// field — drawn only when somebody stands outside it. It belongs to neither run, which is
-    /// what stops two marks in one row reading as one.
+    /// The lane's door, drawn only when somebody waits outside it, so two marks in one row
+    /// never read as one.
     pub fence: Range<usize>,
-    /// The `∙` run, its own [`queue_overflow_mark`] included: the runs standing outside the
-    /// lane's door.
+    /// The `∙` run, overflow mark included: the runs waiting outside the door.
     pub waiting: Range<usize>,
 }
 
-/// The typed data behind the `afkd top` title bar (ADR-0025 header), split into two
-/// clusters the shell right-flushes: **identity/health** on the left
-/// (`afkd <version> · [top <client> · ]<dot> <state> <elapsed> · <N up> [· <M down>]`) and
-/// **telemetry** on the right (`<tok> tok · $<cost> [· <target>]`). Held as data — not a
-/// preformatted string — so [`plan_header`] can measure the drawn spans, shed whole segments
-/// on a narrow pane, and land the right cluster on the pane edge exactly.
+/// The data behind the `afkd top` title bar: identity and health on the left, telemetry on
+/// the right. Data rather than a string, so [`plan_header`] can measure, shed whole
+/// segments on a narrow pane, and land the right cluster on the edge.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeaderView {
-    /// The daemon's version (`afkd <version> · `), from the wire under `afkd top`, the local
-    /// build otherwise.
+    /// The daemon's version.
     pub version: String,
-    /// The rendering client's own version, present **only on skew** (`Some(client)` when it
-    /// differs from [`version`](Self::version)); the shell paints it as a dim `top <ver> · `
-    /// segment right after the version.
+    /// The client's own version, only when it differs from [`version`](Self::version).
     pub top_version: Option<String>,
-    /// The state dot glyph (`●` for Running; while quitting it **is**
-    /// [`Badge::Stopping`]'s own glyph, sourced from it rather than copied, so the header's
-    /// drain look cannot drift from the list badge's). Measured with the same
-    /// `unicode_width` the shell draws so the pad math sees the real width. The shell tints
-    /// it via `header_accent_style`.
+    /// The state dot: `●` running, or [`Badge::Stopping`]'s own glyph while quitting.
     pub dot: char,
-    /// The state word's **own** elapsed, glued to it so `● Running 9h 7m` reads "running
-    /// for 9h 7m" and `■ Quitting 3s` reads "quitting for 3s". Each state names the anchor
-    /// it is measured from — `Running` the daemon's `up_since`, `Quitting` the drain's
-    /// start ([`RunState::Quitting::since`](crate::model::RunState::Quitting::since)) — so
-    /// the word and the number can never disagree. Both come out of the one `match` in
-    /// [`list_view`], through the shared [`format_elapsed`].
+    /// The state's own elapsed, glued to the word (`● Running 9h 7m`, `■ Quitting 3s`), each
+    /// from its own anchor so the word and the number agree.
     pub elapsed: String,
     /// The run-state word (see [`dot`](Self::dot)).
     pub state_word: &'static str,
     /// The alive/total health, or the drain count while quitting.
     pub status: HeaderStatus,
-    /// Session tokens, already magnitude-formatted (`format_tokens` → `"15.8M"`).
+    /// Session tokens, magnitude-formatted (`15.8M`).
     pub tokens: String,
     /// Session cost in dollars; [`plan_header`] formats it `"${:.2}"`.
     pub cost: f64,
@@ -428,71 +242,55 @@ pub struct HeaderView {
     pub target: Option<String>,
 }
 
-/// The left cluster's health slot: an alive/total tally while running, or the
-/// in-flight drain count while quitting. `M down` (`total − alive`) renders only when nonzero,
-/// so a healthy run reads a calm `13 up`; a narrow pane can collapse the tally back to
-/// `alive/total up` (the last telemetry shed step).
+/// The left cluster's health slot: a tally while running, the drain count while quitting.
+/// `M down` renders only when nonzero, so a healthy run reads a calm `13 up`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeaderStatus {
     /// Running: `<alive> up [· <M down>]`, collapsing to `<alive>/<total> up`.
     Counts {
-        /// Live services (the `Badge::is_alive` tally) — the `<N> up` count.
+        /// Live services: the `<N> up` count.
         alive: usize,
-        /// All configured services — the `/total` denominator (and `total − alive` = `down`).
+        /// All configured services.
         total: usize,
     },
-    /// Quitting: `Quitting <elapsed>` with an optional ` (<n> busy)` suffix riding the label,
-    /// suppressed at `n == 0` (mirroring the `M down`-nonzero rule) — no health tally, no `·`.
+    /// Quitting: an optional ` (<n> busy)` riding the `Quitting <elapsed>` label.
     Draining(usize),
 }
 
-/// The resolved title-bar layout the shell paints span-for-span: an identity prefix (plain),
-/// an optional skew segment (dim), the accent-tinted state dot, the left rest (plain while
-/// running, accent-tinted while quitting), a measured pad, and the plain right telemetry
-/// cluster. Every field is a drawn glyph or string, so the widths [`plan_header`] measured
-/// equal the widths the shell draws (the `tree_row_line` discipline — measure the very spans
-/// you draw).
+/// The resolved title-bar layout the shell paints span for span. Every field is a drawn
+/// string, so the widths [`plan_header`] measured are the widths drawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HeaderPlan {
-    /// `afkd <version> · ` — the always-present identity prefix (plain).
+    /// `afkd <version> · `, always present.
     pub prefix: String,
-    /// `top <client> · ` on skew, else `None` (dim `skew_style`).
+    /// `top <client> · ` on skew, painted dim.
     pub skew: Option<String>,
     /// The state dot glyph (accent-tinted).
     pub dot: char,
-    /// ` <state> <elapsed> · <N up> [· <M down>]` — leading space; plain while running,
-    /// accent-tinted end to end while quitting (the drain segment reads as one run).
+    /// ` <state> <elapsed> · <N up> [· <M down>]`, accent-tinted end to end while quitting.
     pub left_rest: String,
-    /// The spaces between the two clusters (≥ [`HEADER_MIN_GAP`] when both fit; the clusters
-    /// collide — triggering a shed — when the pad would drop below it).
+    /// The spaces between the two clusters; below [`HEADER_MIN_GAP`] they collide and shed.
     pub pad: usize,
-    /// `<tok> tok · $<cost> [· <target>]` — the right cluster after shedding (plain).
+    /// `<tok> tok · $<cost> [· <target>]` after shedding.
     pub right: String,
 }
 
-/// The minimum gap between the two header clusters: they "collide" (triggering the next shed
-/// step) when the pad would drop below one space.
+/// The minimum gap between the two header clusters.
 pub(crate) const HEADER_MIN_GAP: usize = 1;
 
-/// Plan the split title bar at `width`: assemble both clusters, then shed whole telemetry
-/// segments — in order **tok → non-default target → cost → collapse `· M down`** — until the
-/// left cluster, a [`HEADER_MIN_GAP`], and the right cluster fit, or the ladder is exhausted
-/// (the irreducible identity + state + `N up` core, left to clip at the edge — "identity
-/// last"). The pad is `width − left − right`, so the shell's right cluster lands on the pane
-/// edge exactly and cannot overwrite the left.
+/// Plan the title bar at `width`, shedding whole telemetry segments (tok, target, cost, then
+/// the `· M down` collapse) until both clusters fit; past the ladder the irreducible
+/// identity core clips at the edge. The pad lands the right cluster on the pane edge.
 pub(crate) fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
     let prefix = format!("afkd {} · ", h.version);
     let skew = h.top_version.as_ref().map(|c| format!("top {c} · "));
-    // Fixed left width (prefix + skew + dot): only the status tail collapses (shed step 4),
-    // so re-measure the left inside the loop where the tail can change.
+    // Only the status tail collapses, so the left is re-measured inside the loop.
     let fixed_left = UnicodeWidthStr::width(prefix.as_str())
         + skew.as_deref().map_or(0, UnicodeWidthStr::width)
         + UnicodeWidthChar::width(h.dot).unwrap_or(0);
 
-    // Walk the shed ladder. Each level drops one more segment; level 4 additionally collapses
-    // the `up`/`down` tally. We stop at the first level that fits (or the last, then clip).
     for level in 0..=4 {
         let left_rest = header_left_rest(h, level >= 4);
         let right = header_right(h, level);
@@ -513,9 +311,8 @@ pub(crate) fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
     unreachable!("the shed loop returns at level 4")
 }
 
-/// The left cluster's rest (after the accent dot): ` <state> <elapsed> · <health>`, a leading
-/// space so the dot span reads `<dot> <state>`. `collapsed` folds a `Counts` tally into
-/// `<alive>/<total> up` (the last shed step); a `Draining` status ignores it.
+/// The left cluster after the accent dot: ` <state> <elapsed> · <health>`. `collapsed`
+/// folds a tally into `<alive>/<total> up`, the last shed step.
 fn header_left_rest(h: &HeaderView, collapsed: bool) -> String {
     let health = match h.status {
         HeaderStatus::Counts { alive, total } if collapsed => format!("{alive}/{total} up"),
@@ -527,8 +324,7 @@ fn header_left_rest(h: &HeaderView, collapsed: bool) -> String {
                 format!("{alive} up")
             }
         }
-        // The drain count rides the `Quitting <elapsed>` label as a compact suffix (no ` · `
-        // health cluster), suppressed at zero like the `M down` slot.
+        // The drain count rides the `Quitting <elapsed>` label, suppressed at zero.
         HeaderStatus::Draining(n) => {
             let suffix = if n > 0 {
                 format!(" ({n} busy)")
@@ -541,10 +337,8 @@ fn header_left_rest(h: &HeaderView, collapsed: bool) -> String {
     format!(" {} {} · {health}", h.state_word, h.elapsed)
 }
 
-/// The right telemetry cluster at a shed `level` (`0` = all present): the segments
-/// `<tok> tok`, `$<cost>`, and the `<target>` (only when named), joined by ` · `. The ladder
-/// drops `tok` at 1, the target at 2, `cost` at 3 (an empty cluster), then level 4 leaves the
-/// right unchanged and collapses the left instead.
+/// The right telemetry cluster at shed `level`: `<tok> tok · $<cost> · <target>`, dropping
+/// `tok` at 1, the target at 2 and the cost at 3; level 4 collapses the left instead.
 fn header_right(h: &HeaderView, level: usize) -> String {
     let mut segs: Vec<String> = Vec::new();
     if level < 1 {
@@ -561,121 +355,89 @@ fn header_right(h: &HeaderView, level: usize) -> String {
     segs.join(" · ")
 }
 
-/// One drawn run of the host-load strip: `lit` cells paint at **normal** weight, everything
-/// else `DIM`. The shell maps that one bool onto a modifier and decides nothing else — in
-/// particular it sets no colour, which is why the strip reads identically under `NO_COLOR`
-/// (`docs/tui-style.md` §5: the grayscale ladder, never a threshold hue).
+/// One drawn run of the host-load strip: `lit` paints at normal weight, the rest dim. No
+/// colour at all, so the strip reads identically under `NO_COLOR`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadSpan {
-    /// The drawn text — the very string the width was measured over.
+    /// The drawn text, the string the width was measured over.
     pub text: String,
-    /// Whether this run paints at normal weight — each lane's **newest** trend cell and the
-    /// value it produced, and nothing else — rather than dim.
+    /// Whether this run is lit: each lane's newest cell and its value, nothing else.
     pub lit: bool,
 }
 
-/// The resolved host-load strip the shell paints span-for-span (ADR-0080): the row directly
-/// under the title bar in the list view, `CPU ▃▃▃▄▃▃▃▃  38% · Mem ▅▅▅▅▅▅▅▅ 9.7G/16G · Net
-/// ↓▇▅▃▂▂▂▂▂ 1.2M/s ↑▂▂▂▂▂▂▂▂  88k/s`, already sized and shed to fit the pane by
+/// The host-load strip under the title bar, already sized and shed to fit by
 /// [`plan_load_strip`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadStrip {
-    /// The drawn runs, in paint order — concatenating their text yields the whole line.
+    /// The drawn runs in paint order; their text concatenated is the whole line.
     pub spans: Vec<LoadSpan>,
 }
 
-/// How old a host-load reading may be at the render instant before the strip blanks: three
-/// heartbeats (`shell::HEARTBEAT_CADENCE` is 1 s, and the daemon samples on that same
-/// cadence), so two lost frames still render but a daemon that stopped sending does not
-/// leave a frozen number looking live.
+/// How old a host-load reading may be before the strip blanks: three heartbeats, so two lost
+/// frames still render but a daemon that stopped sending leaves no frozen number looking live.
 pub(crate) const STRIP_MAX_AGE: Duration = Duration::from_secs(3);
 
-/// The strip's three segment labels (ADR-0080). They are **field labels**, not unit words —
-/// each one precedes the reading it names — so they take Title Case like every other label on
-/// this surface (ADR-0032), and `CPU` keeps its capitals throughout because it is an
-/// initialism, not a word. Each const is the whole **drawn** run: the trailing space, and
-/// `Net`'s `↓` (which is data, not label), are part of what the width arithmetic measures, so
-/// [`trend_row`], [`shed_row`], the lane reader and the casing guard all agree on one string.
+/// The strip's segment labels, Title Case like every field label. Each is the whole drawn
+/// run, trailing space and `Net`'s `↓` included, so every width measure agrees on one string.
 pub(crate) const LOAD_CPU_LABEL: &str = "CPU ";
 pub(crate) const LOAD_MEM_LABEL: &str = "Mem ";
 pub(crate) const LOAD_NET_LABEL: &str = "Net ↓";
 
-/// Index `0` is the floor: a zero reading draws `▁`, never a blank, so a blank cell in a
-/// lane means one thing only — no history yet.
+/// The eighths ladder all four lanes draw on. A zero reading draws `▁`, never a blank, so a
+/// blank cell means only one thing: no history yet.
 const TREND_LADDER: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-/// The narrowest a trend lane may be. Below four of these the whole trend group sheds at once:
-/// a row where cpu has history and net does not is worse than a row with none.
+/// The narrowest a trend lane may be. Below four of these the whole trend group sheds at
+/// once: a row where cpu has history and net does not is worse than none.
 const TREND_MIN_CELLS: usize = 6;
 
-/// The deepest history any lane draws — and, so there is one number, the depth of the model's
-/// ring ([`DashboardModel::set_host_load`](crate::model::DashboardModel::set_host_load)). A
-/// wide terminal buys more history up to this: 256 cells is 4m16s of it, and the pane that
-/// draws four such lanes is 1073 columns wide, so in practice the row always fills its pane.
-/// Past that the lanes stop and the row simply ends short — a deeper lane is one no reading
-/// could ever fill, since a cell is one arrival into a ring exactly this deep.
+/// The deepest history any lane draws, and the depth of the model's ring: a deeper lane is
+/// one no reading could fill.
 pub(crate) const TREND_MAX_CELLS: usize = 256;
 
-/// The floor of the net lanes' autoscale — btop's rule (`net_auto` "rescales down to 10
-/// Kibibytes at the lowest"), one octave up. It is a **noise** floor, never a guess at the
-/// link's speed: low enough that a host whose own ceiling is 12 kB/s still draws its shape,
-/// high enough that a few hundred bytes a second of keepalives cannot paint a saturated lane.
+/// The floor of the net lanes' autoscale: a noise floor, not a guess at the link speed, so
+/// keepalives cannot paint a saturated lane.
 const NET_SCALE_MIN: u64 = 16 * 1024;
 
-/// The ladder index of a `0..=100` reading, rounded half up — the absolute scale cpu and mem
-/// share, never a window autoscale: a box at 28% memory all day must *look* flat. Clamped
-/// because the reading is a peer's `u8`, not a checked percentage.
+/// The ladder index of a `0..=100` reading, on the absolute scale cpu and mem share: a box
+/// at 28% memory all day must look flat. Clamped, since the reading is a peer's `u8`.
 fn pct_level(pct: u8) -> usize {
     ((pct as usize * 7 + 50) / 100).min(TREND_LADDER.len() - 1)
 }
 
-/// The scale both net lanes index against: the smallest power of two at or above the largest
-/// `rx_bps` **or** `tx_bps` in the last `cells` readings — the window actually drawn, so the
-/// lane explains itself from what is on screen — floored at [`NET_SCALE_MIN`].
-///
-/// One scale over both directions, because scaling them apart would draw a 2 MiB/s download
-/// and a 20 KiB/s upload at the same height, throwing away the asymmetry the split exists to
-/// show. The rounding to a doubling is what holds the lane still: a raw window-max re-levels
-/// every cell each second as the peak scrolls off, and a flat link would paint solid `█`.
+/// The scale both net lanes index against: the next power of two at or above the largest
+/// rate in the drawn window, floored at [`NET_SCALE_MIN`]. One scale for both directions, so
+/// their asymmetry shows; rounding to a doubling holds the lane still as peaks scroll off.
 fn net_scale(window: &[HostLoad], cells: usize) -> u64 {
     let peak = trend_tail(window, cells)
         .iter()
         .map(|load| load.rx_bps.max(load.tx_bps))
         .max()
         .unwrap_or(0);
-    // A peak past `2^63` has no next power of two; that host is not being drawn to scale
-    // either way, and saturating keeps the arithmetic total.
+    // A peak past `2^63` has no next power of two; saturate.
     peak.checked_next_power_of_two()
         .unwrap_or(u64::MAX)
         .max(NET_SCALE_MIN)
 }
 
-/// The ladder index of a rate against [`net_scale`]'s octave: `round(v * 7 / scale)`, clamped.
-/// Folded through `u128` — `v * 14` overflows a `u64` past ~1.3e18, and a rate arrives off the
-/// wire from a peer.
+/// The ladder index of a rate against [`net_scale`]. Through `u128`: the rate is a peer's,
+/// and `v * 14` overflows a `u64`.
 fn rate_level(v: u64, scale: u64) -> usize {
     let scale = u128::from(scale.max(1));
-    // Half up, as `mem_pct` rounds its own ratio: the doubled quotient's `div_ceil(2)`.
+    // Half up.
     ((v as u128 * 14) / scale)
         .div_ceil(2)
         .min((TREND_LADDER.len() - 1) as u128) as usize
 }
 
-/// The newest `cells` readings of `window`, oldest → newest — the slice every lane draws and
-/// [`net_scale`] scales against.
+/// The newest `cells` readings of `window`, oldest first.
 fn trend_tail(window: &[HostLoad], cells: usize) -> &[HostLoad] {
     &window[window.len().saturating_sub(cells)..]
 }
 
-/// One lane, `cells` wide: the newest `cells` ladder indices of `levels`, oldest cell left and
-/// newest hard against the number it produced, left-padded with blanks when the history is
-/// shorter than the lane. The **one** renderer behind all four lanes.
-///
-/// Three runs at most — the blank head, the older cells, then the newest cell alone and lit —
-/// and never an empty one: the spans are the drawn text, so a zero-width span would be a lie
-/// in the measurement. The lane is *not* sized to the history it has: a fresh client draws one
-/// lit cell and blanks, filling in at one cell a second for as many seconds as the lane is
-/// wide, rather than reflowing the whole row for that long.
+/// One lane, `cells` wide: the newest `cells` levels, newest cell lit and hard against its
+/// number, left-padded with blanks when the history is shorter. The one renderer behind
+/// all four lanes. Never an empty span, since the spans are what the width measures.
 fn trend_spans(levels: &[usize], cells: usize) -> Vec<LoadSpan> {
     let glyph = |level: &usize| TREND_LADDER[(*level).min(TREND_LADDER.len() - 1)];
     let drawn = &levels[levels.len().saturating_sub(cells)..];
@@ -708,10 +470,8 @@ fn lit_span(text: impl Into<String>) -> LoadSpan {
     }
 }
 
-/// The memory segment's share, `0..=100` — the ratio the trend lane carries so the numbers
-/// beside it can read `used/total` rather than a second percentage. A host reporting no
-/// total (an unparseable `/proc/meminfo` never reaches here, but the wire is a peer's) reads
-/// the ladder's floor rather than dividing by zero.
+/// The memory share, `0..=100`, for the trend lane; a zero total reads the floor rather than
+/// dividing by zero.
 fn mem_pct(load: &HostLoad) -> u8 {
     if load.mem_total == 0 {
         return 0;
@@ -720,18 +480,10 @@ fn mem_pct(load: &HostLoad) -> u8 {
     share.min(100) as u8
 }
 
-/// Plan the load strip at `width` over `window`, the drawn readings oldest → newest — the
-/// **last** of them is the one whose numbers print, and the older ones are what the trend
-/// lanes are made of.
-///
-/// Rung 0 is the four elastic lanes, each sized to whatever the pane has left after the text,
-/// so a wide terminal buys more history rather than a wider mark and the row ends on the pane
-/// edge, give or take the one cell four equal lanes cannot divide. Below the width four lanes
-/// of [`TREND_MIN_CELLS`] need, the trends shed **as one group**; then whole segments go, in
-/// order **net → mem**, until the measured spans fit — or `None` when even the bare
-/// `CPU  38%` does not. Pure, and shaped like [`plan_header`]: each rung is chosen by
-/// measuring the very spans the shell draws, which is what makes "never wraps and never
-/// clips" a property rather than a hope.
+/// Plan the load strip at `width` over `window`, oldest first; the last reading's numbers
+/// print. The four lanes take whatever width the text leaves; below four of
+/// [`TREND_MIN_CELLS`] the trends shed as one group, then net, then mem, or `None` when even
+/// `CPU  38%` does not fit. Each rung is chosen by measuring the spans the shell draws.
 pub(crate) fn plan_load_strip(window: &[HostLoad], width: usize) -> Option<LoadStrip> {
     use unicode_width::UnicodeWidthStr;
 
@@ -740,7 +492,7 @@ pub(crate) fn plan_load_strip(window: &[HostLoad], width: usize) -> Option<LoadS
         let spans = match rung {
             0 => match trend_row(window, load, width) {
                 Some(spans) => spans,
-                // No room for four lanes at their floor: the whole group goes at once.
+                // No room for four lanes at their floor.
                 None => continue,
             },
             _ => shed_row(load, rung),
@@ -756,28 +508,11 @@ pub(crate) fn plan_load_strip(window: &[HostLoad], width: usize) -> Option<LoadS
     None
 }
 
-/// The readings the trend lanes may draw, oldest → newest: the model's retained history **as of
-/// `now`** — the held render clock — walked back from the newest and **cut at the first gap**
-/// wider than [`STRIP_MAX_AGE`].
-///
-/// `now` is what makes the lane advance on the second rather than on the repaint. The board
-/// repaints on every badge flip (`top::event_repaint`), and without this filter each of those
-/// paints would draw a reading that landed mid-second, stepping the lane early and then leaving
-/// it still until the next one — the one cell on the board not held by the render clock. A
-/// reading stamped *at* `now` is drawn: the boundary is inclusive, so the heartbeat that rolls
-/// the clock shows the reading that arrived with it. A cell is **one arrival**, never one
-/// second: a second in which nothing arrived leaves the lane still rather than drawing a hole.
-///
-/// The filter runs **before** the walk, so a reading still in the future can neither terminate
-/// the walk early nor open a gap in it. When nothing is at or before `now` the window falls back
-/// to the newest reading alone — the attach seed (ADR-0080 §3) folds after `drive_top` sampled
-/// its first `render_now`, and quantization exists to hold a *drawn* lane still, so there is
-/// nothing to hold still before the first cell is on screen.
-///
-/// Gaps are cut, never interpolated and never bridged: a suspended laptop, a daemon restart or
-/// a reattach leaves a hole longer than three heartbeats, and a lane that drew a slope across
-/// it would be inventing seconds nobody sampled. A dropped connection's stale entries fall to
-/// the same walk, which is why the strip needs no disconnect hook of its own.
+/// The readings the lanes may draw, oldest first: the retained history as of `now`, cut at
+/// the first gap wider than [`STRIP_MAX_AGE`]. Filtering on `now` makes the lane advance on
+/// the render clock rather than on every repaint. Gaps are cut, never bridged: a lane that
+/// drew a slope across a suspend would invent seconds nobody sampled. With nothing at or
+/// before `now`, the newest reading alone.
 fn load_window(model: &DashboardModel, now: Instant) -> Vec<(HostLoad, Instant)> {
     let mut window = Vec::new();
     let mut newer: Option<Instant> = None;
@@ -795,30 +530,16 @@ fn load_window(model: &DashboardModel, now: Instant) -> Vec<(HostLoad, Instant)>
     window
 }
 
-/// The trend rung: four lanes — cpu, mem, net down, net up — each hard against the number it
-/// produced, or `None` when `width` cannot hold four of [`TREND_MIN_CELLS`] beside the text.
-///
-/// The budget is `width` minus the **measured** text, never an assumed constant:
-/// [`format_bytes`] spells a magnitude in anything from one cell (`0`) to five (`9.9T`). It
-/// splits four ways so the net lanes are always equal — one wider than the other looks like a
-/// bug — with the odd cells going to cpu then mem and the last one, when there is one, going
-/// **undrawn**. That is what keeps every lane **monotone** in the pane width: no lane may
-/// narrow as the terminal widens, and an exact four-way split would narrow cpu or mem by a
-/// cell at every fourth column. The undrawn cell — and any surplus above the cap — falls off
-/// the *right*, so the row starts at column 0 at every width, with no `Paragraph::alignment`
-/// change: concatenate the spans and you still have the drawn line.
+/// The trend rung: four lanes beside their numbers, or `None` when `width` cannot hold four
+/// of [`TREND_MIN_CELLS`]. The budget is `width` minus the measured text, split so the net
+/// lanes are equal and no lane narrows as the terminal widens; an odd cell falls off the
+/// right, undrawn.
 fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<LoadSpan>> {
     use unicode_width::UnicodeWidthStr;
 
-    // Every variable value is padded to four cells (` 38%` / `100%`, ` 448k` / ` 1.2M` / `  16G`)
-    // so the segments right of it do not jitter as the reading moves: `format_bytes` spells a
-    // magnitude in one to five cells, and without the pad a rate crossing an octave shifts the
-    // whole row sideways and re-slices all four lanes to a different depth of the ring. The pad
-    // is a **minimum**, never a truncation — an absurd value off the wire still overruns it, and
-    // `plan_load_strip` measures the spans it drew and sheds a rung, so nothing clips.
-    // `mem_total` is exempt: it is fixed for a host, so padding it would widen the row for
-    // nothing. Memory shows used over total, not a second percentage: the lane already carries
-    // the ratio, and the absolute numbers are what an operator acts on.
+    // Each value is padded to four cells so a rate crossing an octave does not shift the row
+    // and re-slice every lane. A minimum, never a truncation: an absurd value overruns it and
+    // the planner sheds a rung. Memory shows used over total; the lane carries the ratio.
     let cpu_value = format!(" {:>3}%", load.cpu_pct);
     let mem_value = format!(
         " {:>4}/{}",
@@ -827,8 +548,7 @@ fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<L
     );
     let rx_value = format!(" {:>4}/s", format_bytes(load.rx_bps));
     let tx_value = format!(" {:>4}/s", format_bytes(load.tx_bps));
-    // The house ` · ` connector between segments (`docs/tui-style.md` §6), never a bare gap;
-    // the two net lanes are one segment under one [`LOAD_NET_LABEL`].
+    // The two net lanes are one segment under one [`LOAD_NET_LABEL`].
     let text: usize = [
         LOAD_CPU_LABEL,
         cpu_value.as_str(),
@@ -854,7 +574,6 @@ fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<L
     let cpu = (share + usize::from(odd >= 1)).min(TREND_MAX_CELLS);
     let mem = (share + usize::from(odd >= 2)).min(TREND_MAX_CELLS);
 
-    // Both net lanes index one scale, taken over the readings the *drawn* net window holds.
     let scale = net_scale(window, net);
     let level = |cells: usize, of: fn(&HostLoad) -> usize| -> Vec<usize> {
         trend_tail(window, cells).iter().map(of).collect()
@@ -890,13 +609,10 @@ fn trend_row(window: &[HostLoad], load: &HostLoad, width: usize) -> Option<Vec<L
     Some(spans)
 }
 
-/// A shed rung (`1..=3`): the same segments with no trend lanes at all — rung 1 keeps all
-/// three, rung 2 drops `net` and rung 3 drops `mem` too. With no lane to light, the **values**
-/// take normal weight and the labels and connectors stay dim — the loud thing in the row is
-/// the reading.
+/// A shed rung (`1..=3`): no trend lanes; rung 2 drops `net` and rung 3 `mem` too. With no
+/// lane to light, the values are lit and the labels dim.
 fn shed_row(load: &HostLoad, rung: usize) -> Vec<LoadSpan> {
-    // `cpu` is the last thing standing. Its value keeps the four-cell pad; what it loses with
-    // the lanes is their leading space, so `mem 9.7G/16G` never reads with two.
+    // `cpu`'s value keeps its four-cell pad but loses the lanes' leading space.
     let mut segments: Vec<Vec<LoadSpan>> = vec![vec![
         dim_span(LOAD_CPU_LABEL),
         lit_span(format!("{:>3}%", load.cpu_pct)),
@@ -929,87 +645,42 @@ fn shed_row(load: &HostLoad, rung: usize) -> Vec<LoadSpan> {
     spans
 }
 
-/// The whole neutral list view: a pinned header line, the column header labels, the
-/// service [`Row`]s, and a footer hint. The shell pins the header/footer and flexes
-/// the body to fill the terminal height (ADR-0025).
+/// The whole neutral list view: the header, the rows and the footer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListView {
-    /// The typed global header (identity/state/elapsed/up-down + telemetry). The shell turns
-    /// it into the pinned title row via [`plan_header`], which sheds whole telemetry segments
-    /// and right-flushes the pane. Version + skew live inside it (they are header-only).
+    /// The typed header, which [`plan_header`] turns into the title row.
     pub header: HeaderView,
-    /// The **daemon host's** load strip (ADR-0080), painted on row 1 of the list's title
-    /// band, or `None` when there is nothing honest to draw — no sample yet, a reading older
-    /// than [`STRIP_MAX_AGE`], a board frozen behind the disconnected overlay, or a pane too
-    /// narrow for even the bare `CPU  38%`. All four render the identical blank row: the band
-    /// reserves it either way, so the board never jumps when the first sample lands.
+    /// The daemon host's load strip, or `None` when there is nothing honest to draw: no
+    /// sample, a stale one, a disconnected board or too narrow a pane. The band reserves the
+    /// row either way, so the board never jumps when the first sample lands.
     pub load: Option<LoadStrip>,
-    /// One row per **visible** (filtered) service — plus the group headers they nest under —
-    /// in the model's config order, each service appearing exactly once.
+    /// One row per visible service and the group headers they nest under, in config order.
     pub rows: Vec<Row>,
-    /// The widest `Service`-cell content over the **fully-expanded** tree (every group's
-    /// members, whether or not currently collapsed — the `/` filter still applies, the busy
-    /// lens deliberately does not). The shell sizes the content-fit `Service` column to this so
-    /// neither a collapse/expand nor a `b` can reflow the column: measuring the
-    /// collapse-filtered `rows` would drop a folded group's members — often the longest names —
-    /// and narrow the column, and measuring the lensed set would resize it every time a service
-    /// goes busy or quiet. Under the lens the measured set is therefore a *superset* of what
-    /// renders: the column can only ever be wider than the lensed content needs, never
-    /// narrower. Folded once here (over [`DashboardModel::expanded_rows`]) via
-    /// [`shell::service_cell_content_width`].
+    /// The widest `Service` cell over the fully expanded tree, filter applied but not the
+    /// busy lens, so neither a collapse nor a `b` can reflow the column.
     pub service_content_width: u16,
-    /// Whether a multi-copy family is on the board, which widens the `State` column to fit a
-    /// `▶ Busy 10/10 365d 23h` share (`shell::FAMILY_STATE_COL_WIDTH`). Read off the whole
-    /// board, not the visible rows, so neither the `/` needle nor the busy lens moves the
-    /// column; a board with no family keeps today's widths exactly.
+    /// Whether a multi-copy family is on the board, which widens the `State` column for a
+    /// `▶ Busy 10/10 365d 23h` share. Read off the whole board, so no filter moves it.
     pub families_on_board: bool,
-    /// The selected row index over `rows` (the visible set), clamped. The shell syncs
-    /// ratatui's `TableState` selection from this — the model stays the source of
-    /// truth. `None` only when `rows` is empty.
+    /// The selected index over `rows`, clamped; `None` only when `rows` is empty.
     pub selected: Option<usize>,
-    /// The selection-aware footer legend (ADR-0025 §footer): the keybinding hints for the
-    /// selected row. While filtering it shows the filter prompt.
-    /// Each key whitens **structurally** (it is a [`Hint::Key`], not a bracket-scanned run),
-    /// so dynamic text (a filter needle, a service name, a flash) — carried as
-    /// [`Hint::Bare`] — is never dressed up as a pressable key.
+    /// The selection-aware footer, or the filter prompt while filtering.
     pub footer: Vec<Hint>,
 }
 
-/// Lay the dashboard out into a neutral [`ListView`]: a typed header (identity/state/elapsed
-/// and up-down health left, tok·cost·target telemetry right — see [`HeaderView`]), one
-/// [`Row`] per service, then the footer hint. The shell renders this as a full-height
-/// `ratatui` `Table`, planning the split title bar via [`plan_header`].
-///
-/// `now` is the instant to measure uptime/elapsed against (the shell's tick clock);
-/// the model itself holds no clock. `keys` is the effective keymap the footer sources every
-/// key glyph from (keybindings slice 3), handed in as data the same way. The shell owns the
-/// flex/pin and scrolling.
+/// Lay the dashboard out into a neutral [`ListView`] at `now`.
 pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListView {
-    // The drain bit is derived here, from the model this view renders, rather than expected
-    // from the caller: a footer built against a quitting model must never advertise a key
-    // `top_command` would refuse, and `keys` is the seam that drops those hints.
+    // Derived from the model rather than trusted from the caller: a footer built against a
+    // quitting model must never advertise a key the drain would refuse.
     let keys = keys.quitting(model.is_quitting());
-    // "up" count: services in a live state (not `Stopped`/`Crashed`), reusing the single
-    // alive/terminal split in [`Badge::is_alive`]. Counted over ALL rows (not the `/`
-    // filter's `visible_cards`), matching the `total` denominator; a folded state count,
-    // so it does not flicker per tick. A multi-copy family is one row and one service here,
-    // up when its folded badge is.
+    // Counted over every row, not the filtered ones, to match `total`. A multi-copy family
+    // is one service here.
     let total = model.row_cards().count();
     let alive = model.row_cards().filter(|c| c.badge.is_alive()).count();
-    // The header is a TOTAL match over the run state (slice 5): quitting announces the drain +
-    // its in-flight count (ADR-0026 frame); running leads with the dot + up/down health.
-    // `●` is the same width-1 idle glyph the rows show; the quit dot is `Badge::Stopping`'s own
-    // glyph, asked for rather than copied — a drain is a drain, so the header and the list
-    // badge cannot drift apart (the shell sources the hue from that badge too). The run-state word
-    // is a named status *value*, so it is **capitalized** (`Running`/`Quitting`) —
-    // ADR-0032, the same rule as [`Badge::label`]. The accent *style* stays a shell concern
-    // (its own `run_state` param), keeping data and style separate.
-    //
-    // The **elapsed** comes out of this same match, from the anchor the state carries: running
-    // measures `up_since`, quitting measures the drain's own start. Both reuse the shared
-    // two-unit [`format_elapsed`] — no fourth divergent duration formatter. Running is
-    // jitter-free at the hour+ scale it lives at; the drain deliberately starts at `0s` and
-    // ticks per second, because it is a clock the operator sits and watches.
+    // One match decides the dot, the word and the elapsed, each from the state's own anchor,
+    // so they cannot disagree: a precomputed uptime once read `Quitting 12h 7m` for a drain
+    // seconds old. The quit dot is `Badge::Stopping`'s own glyph, so a drain looks alike in
+    // the header and the list.
     let (dot, state_word, status, elapsed) = match model.run_state {
         RunState::Quitting { since } => (
             Badge::Stopping.glyph(),
@@ -1026,39 +697,21 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     };
     let header = HeaderView {
         version: model.version.clone(),
-        // The skew segment: the rendering client's own build, present only when it differs
-        // from the daemon's version (a mismatched `afkd top` client). Equal versions ⇒ `None`.
+        // Only when the client's build differs from the daemon's.
         top_version: (model.version != model.client_version).then(|| model.client_version.clone()),
         dot,
         state_word,
         elapsed,
         status,
-        // The session usage counter: total tokens + cost across all services, folded from each
-        // `AgentFinished`. The right telemetry cluster — always present, so a session with no
-        // agent runs reads a calm `0 tok · $0.00`. The target labels a remote endpoint only
-        // (the default socket is hidden: `model.target` is `None`).
+        // Always present, so a session with no agent runs reads `0 tok · $0.00`.
         tokens: format_tokens(model.total_tokens()),
         cost: model.total_cost(),
         target: model.target.clone(),
     };
 
-    // Rows reflect the VISIBLE (filtered) tree (ADR-0066): one header per group, then its
-    // member services indented beneath (unless collapsed). A group header leads its Service
-    // cell with the collapse chevron; a service is indented by its tree connector. Selection
-    // indexes over this same flattened sequence.
-    // One `VisibleRow → Row` mapping, reused for both the displayed rows and the Service-column
-    // measurement below. `to_row` captures `model`/`now` by shared ref (a `Fn`), so it can be
-    // borrowed into two `.map`s. Folding the width off the same builder keeps a single drift
-    // surface: the measured content is exactly what renders. `guides` is the row's ancestor
-    // guide columns, reconstructed for its own row sequence by `tree_guides` (a `Copy`
-    // `VisibleRow` cannot carry a `Vec`), so each set is measured with its true indent.
-    //
-    // The `Queues` section's two elastic column widths are derived **once**, here, and
-    // captured as one pair: the header row and every lane row resolve their column origins
-    // through the same numbers, in both passes. The fold reads the stamped content width and
-    // the section's **own** widest lane name — never a service — and `queue_lanes()` is
-    // recomputed per render for the rows themselves anyway, so the `max` costs one pass and
-    // stores no state.
+    // One `VisibleRow → Row` mapping, used for both the displayed rows and the `Service`
+    // column measurement, so what is measured is exactly what renders. The `Queues`
+    // section's column widths are derived once here, for the header and every lane row.
     let queue_cols = queue_cols(
         model.list_content_width(),
         model
@@ -1077,80 +730,47 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 last,
                 ..
             } => {
-                // A group header shows chevron + icon + name, plus the aggregate Liveness cell
-                // folded from its visible members (ADR-0066/ADR-0064): the
-                // longest-running member's elapsed with the most-recent member's age. The
-                // rollup is re-derived from the model by path (VisibleRow::Group carries only
-                // the member count), matching `visible_rows`'s recompute posture.
+                // Re-derived from the model by path: `VisibleRow::Group` carries only the
+                // member count.
                 let rollup = model.group_rollup(name);
-                // A header draws its connector through the run tree's shared
-                // `connector_prefix`, so there is one box-drawing implementation, not two. A
-                // header sits at the root (packages are flat), so that prefix is empty — it is
-                // the tree's own top level.
+                // Through the run tree's shared `connector_prefix`: one box-drawing
+                // implementation.
                 let prefix = crate::treeview::connector_prefix(guides, tree_connector(depth, last));
-                // The group `Last Activity` cell folds the same rollup instants a service row
-                // folds its own anchors — the shared seam, so the header inherits the identical
-                // freshness threshold with no parallel logic.
                 let liveness = liveness_cell(
                     rollup.oldest_in_flight_since,
                     rollup.latest_activity,
                     rollup.any_leaf_open,
                     now,
                 );
-                // The row's group label: chevron + folder icon + name — `⊟ 📦 selfdev` — and
-                // where its display name sits inside it. The header spells its whole package,
-                // the prefix each member row drops.
+                // `⊟ 📦 selfdev`, the header spelling the package its members drop.
                 let (label, name_range) = group_row_label(collapsed, name);
                 Row {
-                    // The tree connector leads the label, so the name's range shifts with it.
                     name_range: prefix.len() + name_range.start..prefix.len() + name_range.end,
                     service: format!("{prefix}{label}"),
-                    // The group's package name — the row's identity, what `selected_targets`
-                    // and every operator key dispatch off, and the key `UiState::expanded`
-                    // folds on.
+                    // The package: the row's identity, what every operator key dispatches off.
                     name: name.to_string(),
-                    // The group `Last Activity` cell folds the same rollup instants a service
-                    // row folds its own anchors (ADR-0030): the most-recent member's last-output
-                    // age — "this group was last alive Y ago" — unlike the old summed
-                    // Runs/Errors. The oldest-in-flight instant only gates the in-flight
-                    // blank/leaf-freeze here (a member's run elapsed now rides its own `▶ Busy`
-                    // badge, and a header carries no badge). Blank when no member is in flight
-                    // and none has ever been active. On a narrow terminal it sheds *with* its
-                    // column rather than clipping (`shell::visible_columns`) — and it is the
-                    // **last** column the ladder sheds: `Trigger` and `Next Run` both go
-                    // before it.
+                    // The most recent member's last-output age. A header carries no badge, so
+                    // the in-flight instant only gates the blank.
                     liveness: liveness.text,
                     liveness_stale: liveness.stale,
                     kind: RowKind::Group {
                         collapsed,
                         crashed: rollup.any_crashed,
                     },
-                    // A group belongs to no single member, so it has no trigger. Its `Next`
-                    // is blank too (ADR-0070 §4): a min-of-members countdown is a number that
-                    // belongs to no member (the `7f34894` aggregate lesson) — the
-                    // earliest-running member is a future change, not a freebie here. A blank
-                    // `Next` carries no countdown, so no dim.
+                    // No trigger, and no `Next`: a min-of-members countdown belongs to no
+                    // member.
                     ..Row::default()
                 }
             }
             VisibleRow::Service { card, depth, last } => {
-                // The ancestor guide columns then the tree connector (3 display cells each)
-                // prefix the name — `└─ ` for the last visible child of its parent, `├─ `
-                // otherwise. It is part of the flex Service cell, which grows to fill the
-                // leftover width, so it never clips. A **root** (bare, un-namespaced) row has no
-                // parent group, so it carries no connector — only the view-keyed
-                // [`top_level_lead`]: in the grouped tree the blank the chevron lead-in occupies
-                // on a group header, so its icon lands in the group-icon column and reads as a
-                // peer of the group headers (ADR-0066 amendment); in flat view, where no group
-                // header renders, nothing — the row flushes to column 0.
+                // A root row has no connector, only [`top_level_lead`], which in the grouped
+                // tree puts its icon in the group-icon column.
                 let connector = if depth == 0 {
                     top_level_lead(model).to_string()
                 } else {
                     crate::treeview::connector_prefix(guides, tree_connector(depth, last))
                 };
-                // Off the same depth: a member sits under a group header that
-                // already spells its package out, so the row shows only the leaf; a
-                // root row has no header above it and keeps its whole name.
+                // A member's header spells its package out, so the row shows only the leaf.
                 let style = if depth == 0 {
                     NameStyle::Qualified
                 } else {
@@ -1158,27 +778,16 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 };
                 service_row(model, card, &connector, style, now)
             }
-            // `depth`/`last` are already folded into `guides` by `tree_guides` (a peek borrows
-            // its parent's position), so the gutter reads the columns, not the raw flags.
+            // `tree_guides` already folded `depth`/`last` into `guides`.
             VisibleRow::Peek {
                 line, icon_width, ..
             } => {
-                // The peek line sits one indent level under its service. A **real** node spans
-                // the full list content width like the run tree: the gutter + activity label
-                // left-flush and the OUT/TOOK/ST rail (result/duration/output/cost) right-flushes
-                // to the list's right edge via the shared `peek_row_line`, so the label sheds to
-                // `…` first and the result glyph always lands on its fixed right column. Because a
-                // ratatui `Table` cell clips to its own column, the real peek's Service cell is
-                // emptied at render and this full-width line is overpainted into the row's
-                // full-content-width rect (`render_peek_rails`); the width budgeted here matches
-                // that rect (the stamped full list content width). The `None` placeholder stays a
-                // plain dim-italic `empty` word, budgeted within the Service column (no rail, no
-                // overpaint). Every other cell is empty — a peek carries no state/counts/timing.
+                // A real peek line spans the full list content width like the run tree, rail
+                // right-flushed; a table cell would clip it, so the shell overpaints it. The
+                // `None` placeholder is a plain dim-italic `empty` within the `Service` column.
                 use unicode_width::UnicodeWidthStr;
-                // The base gutter is the service-alignment indent + `▏ ` body bar (unchanged); a
-                // nested peek row then draws its `PEEK_INDENT_W`-per-level indent *after* it via
-                // the shared `connector_prefix`, so the peek nests without a second prefix
-                // builder.
+                // The base gutter, then the per-level indent through the shared
+                // `connector_prefix`.
                 let base = peek_gutter(top_level_lead(model), guides, icon_width);
                 let gutter = match line {
                     Some(pl) => format!(
@@ -1187,23 +796,15 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     ),
                     None => base,
                 };
-                // A `None` line is the empty placeholder — it renders through the dim-placeholder
-                // path (no rail overpaint). Only a real activity line carries an ST glyph the
-                // shell hues via the tree's shared `status_cell`.
                 let status = line.map(|pl| pl.rail.status);
                 let service = match line {
-                    // A real activity node: full-width, right-flushed OUT/TOOK/ST rail. A
-                    // running node's TOOK ticks against the shell's per-frame civil clock
-                    // (`None` before the first draw → `peek_row_line` anchors it on the node's own
-                    // `at`, so a still-open node reads ~0.0s, never a bogus span).
+                    // With no frame clock yet, `peek_row_line` anchors on the node's own `at`.
                     Some(pl) => crate::treeview::peek_row_line(
                         pl,
                         model.civil_now(),
                         model.list_content_width(),
                         &gutter,
                     ),
-                    // The empty placeholder (`None`): the plain, rail-less render — a
-                    // width-budgeted word left-flushed after the gutter.
                     None => {
                         let avail = model
                             .list_content_width()
@@ -1217,62 +818,43 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 Row {
                     service,
                     kind: RowKind::Peek { status },
-                    // A peek line names no service, so it has no name region to style. It is
-                    // a sub-row of a service, not a service with its own liveness — its
-                    // per-node timing lives on the tree's TOOK/ST rail (out of scope here), so
-                    // its `Liveness` cell is blank and never dims, and it has no countdown.
+                    // A peek names no service and carries no liveness or countdown.
                     ..Row::default()
                 }
             }
-            // The section's separator: one blank body row above the header, so the bold
-            // `Queues` word does not butt against the last service. Empty in every field —
-            // it names nothing, measures 0 in the `Service` column, and paints nothing.
+            // One blank row above the `Queues` header, so it does not butt the last service.
             VisibleRow::Spacer => Row::default(),
-            // The section's own column-header row: the five labels in their columns, at
-            // column 0, with no lead, no icon and no chevron. It is not selectable and not a
-            // tree node, so it carries no name identity either — like a lane row it escapes
-            // the grid, and the shell paints it bold (`shell::render_queue_rows`).
+            // The section's own column labels, from column 0; not selectable.
             VisibleRow::QueuesHeader => Row {
                 service: queue_header_line(queue_cols),
                 kind: RowKind::QueuesHeader,
                 ..Row::default()
             },
-            // A lane row is one composed line over the section's own five columns
-            // ([`queue_lane_line`]), which escapes the grid entirely — the shell overpaints it
-            // across the list's full content width.
+            // One composed line over the section's own columns, overpainted full width.
             VisibleRow::Queue {
                 lane,
                 capacity,
                 held,
                 waiting,
             } => {
-                // **No** `top_level_lead`: the section is its own table, laid from column 0,
-                // so a view-keyed lead is the one thing that would make it wobble between the
-                // flat and the grouped view. Both this line and the header above it start at
-                // column 0 in either view, which is what makes the section byte-identical
-                // across `v`.
+                // No `top_level_lead`: laid from column 0, so the section is byte-identical
+                // in flat and grouped view.
                 let (service, name_range, usage) =
                     queue_lane_line(queue_cols, lane, capacity, held, waiting);
                 Row {
-                    // The range spans the *displayed* name alone — the columns after it are
-                    // outside it (composed by `queue_lane_line`, not searched for here).
                     name_range,
                     service,
-                    // The lane's canonical name — the row's identity, what the cursor holds
-                    // and what `h`/`l` move. Never the elided spelling above it.
+                    // The lane's canonical name, never the elided spelling.
                     name: lane.to_string(),
                     kind: RowKind::Queue { capacity, usage },
-                    // A lane fills none of the list's own columns: what it has to say rides
-                    // its own line.
                     ..Row::default()
                 }
             }
         }
     };
 
-    // One row sequence → its guide columns → its rendered rows. Both the displayed set and the
-    // measured (fully-expanded) set below go through this, so the indent a row is measured with
-    // is the indent it renders with.
+    // Both the displayed and the measured set go through this, so a row is measured with the
+    // indent it renders with.
     let render = |rows: Vec<VisibleRow<'_>>| -> Vec<Row> {
         let guides = tree_guides(&rows);
         rows.into_iter()
@@ -1283,39 +865,23 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
 
     let rows: Vec<Row> = render(model.visible_rows());
 
-    // The Service column is content-fit to the FULLY-EXPANDED tree, not `rows` (the visible,
-    // collapse-filtered set): fold the widest Service-cell content over every group's members
-    // (the `/` filter still applies; the busy lens deliberately does not, so `b` cannot reflow
-    // the table) so a collapse/expand never reflows the column — the folded groups' members,
-    // often the longest names, keep counting. Same `to_row` + width fn the shell would use, so
-    // the measurement can't drift from what renders.
+    // Measured over the fully expanded tree, so a collapse never reflows the column.
     let service_content_width = render(model.expanded_rows())
         .iter()
         .map(crate::shell::service_cell_content_width)
         .max()
         .unwrap_or(0);
-
-    // The bar tracks the cursor in every state, quitting included: a drain still navigates,
-    // opens info/the run view, scrolls and filters, and can run for as long as a wedged
-    // service holds it, so losing the cursor loses the operator's place. That the drain's
-    // *control* verbs are inert is signalled by the footer and help legend dropping them
-    // (`keys.quitting`), not by deleting the cursor. Render-side only — `selected_index()`
-    // itself is untouched, and it already clamps to a selectable row.
+    // The bar tracks the cursor in every state, quitting included: a drain still navigates
+    // and can run as long as a wedged service holds it, so losing the cursor loses the
+    // operator's place.
     let selected = (!rows.is_empty()).then(|| model.selected_index());
     let footer = footer(model, &rows, selected, now, keys);
 
-    // The host-load strip (ADR-0080), resolved here because this is where `now` and the
-    // stamped pane width both are. `now` is the **held** render clock, so the lane advances on
-    // the heartbeat and a mid-second repaint (a badge flip, a keypress) redraws the same strip —
-    // the quantization every other `now`-fed cell on the board already gets ([`load_window`]).
-    // The freshness gate reads the newest *visible* reading rather than the model's newest, so
-    // the printed numbers and the lane can never disagree about which reading they show. It is
-    // blanked — never frozen — once that reading is older than three heartbeats at the render
-    // instant, and while the board sits behind the disconnected overlay, where the render clock
-    // itself is pinned to a single instant (`top::drive_top`) so age alone would stop growing
-    // and a reading captured a second before the drop would sit there looking live. A pane too
-    // narrow for the last rung sheds to `None` the same way, and all of them paint the identical
-    // blank row.
+    // Resolved here, where `now` and the pane width both are. `now` is the held render
+    // clock, so a mid-second repaint redraws the same strip. Freshness reads the newest
+    // visible reading, so the numbers and the lane agree; it blanks, never freezes, once that
+    // reading is three heartbeats old, and behind the disconnected overlay, where the render
+    // clock is pinned and age alone would stop growing.
     let window = load_window(model, now);
     let load = window
         .last()
@@ -1338,27 +904,19 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
     }
 }
 
-/// How [`service_row`] spells the service's name in the composed `service` cell. A
-/// display-only choice: [`Row::name`] carries the fully qualified name either way, so
-/// selection, control dispatch, run-dir paths and every `name ==` match are unaffected.
+/// How [`service_row`] spells the name in the composed cell; [`Row::name`] is qualified
+/// either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NameStyle {
-    /// Just the leaf (`develop`) — for a row rendered **under its group header**, which
-    /// already spells the package out, making the `selfdev.` prefix pure noise.
+    /// Just the leaf, under a group header that already spells the package.
     Leaf,
-    /// The whole `package.leaf`, as written — for a row that stands alone, with no group
-    /// header above it to supply the package: a top-level (bare) list row, and the run view's
-    /// pinned header, which is the only thing naming the service in that view.
+    /// The whole `package.leaf`, for a row with no header above it.
     Qualified,
 }
 
-/// The name [`service_row`] renders for `card` under `style`. The redundant prefix is
-/// exactly the card's group plus [`PACKAGE_SEP`] (`claude.brownout` under `claude`): the
-/// group *is* the package, so that is the header text sitting above the row. A package is a
-/// single flat group, so only it is stripped and a pool copy's `.N` stays on its leaf
-/// (`selfdev.develop.0` reads `develop.0`, never `0`). Anything else (an empty group, or a
-/// group that isn't the name's prefix) falls back to the full name rather than guessing at a
-/// segment.
+/// The name [`service_row`] renders for `card` under `style`: the leaf strips exactly the
+/// group and [`PACKAGE_SEP`], so a pool copy's `.N` stays (`develop.0`). Anything else falls
+/// back to the full name rather than guessing at a segment.
 fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
     match style {
         NameStyle::Qualified => &card.name,
@@ -1371,22 +929,9 @@ fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
     }
 }
 
-/// Render one service's [`Row`] (ADR-0071) — the **shared** service-row seam used both by
-/// [`list_view`]'s `to_row` (with the tree `connector` prefix) and the combined run view's
-/// pinned list-row header (with an empty `connector`, so its icon sits at column 0). Folding
-/// both paths through this one builder is the header↔list parity guarantee: the run view's
-/// header can never drift from the list row it mirrors (see `crate::parity`).
-///
-/// `connector` is the tree-connector prefix the caller resolved (`└─ `/`├─ `, or `""` for the
-/// pinned header). Only the **grouped** tree supplies a non-empty one for a top-level row (its
-/// [`TREE_TOP_LEVEL_INDENT`] chevron lead-in, via [`top_level_lead`]); in the flat overview the
-/// list row for a top-level service is *byte-identical* to the pinned header row for the same
-/// card. `style` is the second caller-supplied difference, the same shape as `connector`:
-/// how the name is *spelled* in the composed cell ([`NameStyle`]). Neither touches
-/// [`Row::name`], which stays the fully qualified identity every caller matches on.
-/// Everything else — the REAL badge (even during a drain, ADR-0026),
-/// the three-clock badge elapsed, the `Last Activity`/`Next` cells, and the orphan/stale
-/// markers (suppressed while quitting) — is derived here from the card + render `now`.
+/// Render one service's [`Row`], shared by the list and the run view's pinned header, so the
+/// header cannot drift from the row it mirrors (see `crate::parity`). The two differ only by
+/// `connector` and `style`; everything else derives from the card and `now`.
 pub(crate) fn service_row(
     model: &DashboardModel,
     card: &CardModel,
@@ -1394,21 +939,13 @@ pub(crate) fn service_row(
     style: NameStyle,
     now: Instant,
 ) -> Row {
-    // Render each card by its REAL badge, including during a drain (ADR-0026 quit frame): the
-    // engine emits `service_stopping` at the `Running → Stopping` token-flip so a drained card
-    // genuinely holds `Badge::Stopping` in the model (folded from `ServiceEvent::Draining`),
-    // then `service_paused(true)` settles it `Badge::Stopped` as its thread joins. So the row
-    // needs no `is_quitting()` remap — the model already carries the truthful drain state.
+    // The real badge, during a drain too: the model already holds the truthful drain state.
     let badge = card.badge;
     let next = next_cell(card, now);
-    // The elapsed rides five badges, each off its own clock — computed once here, where the
-    // card + `now` live: a live `▶ Busy` run shows the in-flight run's age (`in_flight_since`),
-    // a transitional `Starting`/`Stopping` and a poller's pre-run `Queued`/`Checking` show
-    // their dwell time in that state (`state_entered_at`), and no other badge (nor an idle
-    // card) carries one. That split is what re-anchors the run clock at the run: the lane
-    // wait's minutes belong to `Queued` and the board check's to `Checking`, so
-    // `Busy <elapsed>` keeps meaning "has been running for". Same `format_elapsed` and
-    // front-end clock throughout.
+    // The elapsed rides five badges, each off its own clock: a `Busy` run's age from
+    // `in_flight_since`, and the dwell in `Starting`/`Stopping`/`Queued`/`Checking` from
+    // `state_entered_at`. So a lane wait's minutes belong to `Queued`, and
+    // `Busy <elapsed>` keeps meaning "has been running for".
     let elapsed = match badge {
         Badge::Busy => card.in_flight_since,
         Badge::Starting | Badge::Queued | Badge::Checking | Badge::Stopping => {
@@ -1423,27 +960,17 @@ pub(crate) fn service_row(
         card.trace.has_open_leaf(),
         now,
     );
-    // The ADR-0028 reconcile flags, resolved once here so the composed `service` string and the
-    // `RowKind::Service` fields read one source. Suppressed while quitting (the rows show per-card
-    // `stopping`/`stopped` drain progress then — a transient drain frame, not a config-state
-    // surface). Orphan and stale are mutually exclusive (removed vs. present).
+    // Suppressed while quitting, when the rows show drain progress instead.
     let orphan = !model.is_quitting() && card.orphan;
     let stale = !model.is_quitting() && card.stale;
-    // The reconcile marker rides the composed string between the icon's separating space and
-    // the name (🪦 orphan / 🕸️ stale) — the icon keeps a column of its own, and the marker
-    // reads as its own fact hard against the service it qualifies, so `🔷 🪦`/`🔸 🕸️` are two
-    // signals rather than one decorated glyph. An unmarked row emits nothing there
-    // ([`reconcile_marker`]), so its cell is byte-identical to icon + one space + name: only
-    // the rare marked row pays the marker's width.
+    // The marker sits between the icon's space and the name, so the icon keeps its column;
+    // an unmarked row emits nothing there.
     let prefix = format!(
         "{connector}{} {}",
         card_icon(card),
         reconcile_marker(orphan, stale)
     );
-    // The composed cell, and — from the prefix's own length, not a search — where the
-    // displayed name sits inside it ([`Row::name_range`]). A multi-copy family follows its
-    // name with its live copy count (`develop ×3`), which an `auto` pool moves in place as it
-    // mints and retires copies; a single service adds nothing.
+    // A family follows its name with its live copy count (`develop ×3`).
     let name = displayed_name(card, style);
     let copies = card
         .family
@@ -1475,55 +1002,20 @@ pub(crate) fn service_row(
     }
 }
 
-/// The `Last Activity` cell (ADR-0030): the age since the service last emitted observable
-/// output, against the front-end clock — a bare `{age}`. The in-flight run's elapsed no longer
-/// lives here; it rides the `▶ Busy` badge (`Busy {elapsed}`) in the `State` column, so this
-/// cell carries one number, not two.
-///
-/// - **Idle/parked** (`in_flight_since == None`) with an anchor → the last-output age,
-///   `{age}`.
-/// - **In-flight** with a last-output anchor → the same `{age}`: the silence age still
-///   reads (the running signal is the badge's job now), *unless* a command leaf is open.
-/// - **In-flight with an open command leaf** (`leaf_open`) and an anchor → **`now`** (fresh): a
-///   command is executing, so neither the climbing silence age (an active command is not dead
-///   air) nor blank (which reads as "nothing" when the truth is "active right now") is right. A
-///   long buffered `run_cmd` (`… | tail`) opens its `Cmd` node, stamps the anchor once, then
-///   emits nothing for minutes; `now` reads honestly throughout and is forced *fresh* even when
-///   the underlying silence runs past [`ACTIVITY_FRESH_WINDOW`] — an executing command is the
-///   freshest possible state. The badge keeps ticking `Busy {elapsed}` alongside. On the leaf
-///   close the anchor re-stamps, so the age reappears (reading `now`, then climbing through the
-///   gap) and grows only through the genuine inter-command gap.
-/// - **In-flight** with no anchor yet — a service's *first-ever* run, between `RunStarted`
-///   and its first in-run output (only output from a run stamps `last_activity_at`, so the
-///   boot lifecycle's narration leaves nothing to age from) → blank (no anchor ⇒ nothing to age
-///   from, and no leaf output to call `now`; the elapsed shows on the badge).
-/// - **Never active** (both `None`) → blank, the "never-active → blank" rule.
-///
-/// The age renders via the shared two-unit [`format_elapsed`] (seconds below the hour, dropped
-/// above it: `45s`/`1m 2s`/`1h 2m`) — the same formatter that now feeds the badge's elapsed, so
-/// no fourth divergent variant — and it renders **bare**, with no direction suffix: the
-/// `Last Activity` header is past-facing by construction, and the FUTURE-side twin beside it
-/// ([`next_cell`]) spells the same formatter's output bare too, so the headers carry the
-/// direction. A service active *right now* reads `now` (a sub-second anchor — an age of zero
-/// seconds *is* now), never blank or the meaningless `0s`. Ticks for free off the shell's 1 Hz
-/// heartbeat: the same `now` grows the age between emissions.
-///
-/// The one seam both a service row (the card's `in_flight_since` / `last_activity_at`) and a
-/// group header (the rollup's `oldest_in_flight_since` / `latest_activity`) call, so the two
-/// surfaces cannot drift. `pub(crate)` so the shell's width-pin test builds the real cell.
+/// The `Last Activity` cell: the bare age since the last output, against `now`. The run's
+/// own elapsed rides the `▶ Busy` badge. In flight with an open command leaf it reads `now`
+/// and stays fresh: a long buffered `run_cmd` emits nothing for minutes, yet it is not dead
+/// air. A first run before any output, or a never-active row, is blank. Shared by service
+/// rows and group headers, so they cannot drift.
 pub(crate) fn liveness_cell(
     in_flight_since: Option<Instant>,
     last_activity_at: Option<Instant>,
     leaf_open: bool,
     now: Instant,
 ) -> LivenessCell {
-    // The raw silence duration, computed once so the age text and the freshness bit read the
-    // same instant — a cell shows an age *and* is fresh from the one `elapsed`.
+    // Computed once, so the text and the freshness bit read the same instant.
     let elapsed = last_activity_at.map(|a| now.saturating_duration_since(a));
-    // A resting/gap age renders as a duration — *unless* it is sub-second, which reads `now`: an
-    // age of zero seconds *is* now (a bare `0s` would be meaningless). Single-sources the
-    // `now` signal with the executing arm below, and can't false-match a future `format_elapsed`
-    // shape because it thresholds the raw `Duration`, not the formatted string.
+    // A sub-second age reads `now`; thresholded on the raw duration, not the string.
     let age_text = |e: std::time::Duration| {
         if e < std::time::Duration::from_secs(1) {
             "now".to_string()
@@ -1531,87 +1023,46 @@ pub(crate) fn liveness_cell(
             format_elapsed(e)
         }
     };
-    // A command is executing right now: in-flight, its `Cmd` leaf open, and an anchor stamped.
-    // Single-sourced from the same three predicates the `now` arm keys on, so the freshness bit
-    // below can never drift from the text it dims.
+    // A command is executing right now.
     let leaf_now = in_flight_since.is_some() && leaf_open && last_activity_at.is_some();
     let text = match (in_flight_since, elapsed) {
-        // In-flight with an anchor and no open leaf: show the silence age against the genuine
-        // inter-command gap (sub-second reads `now`).
         (Some(_), Some(e)) if !leaf_open => age_text(e),
-        // In-flight with an open leaf and an anchor: a command is executing → `now`. Not the
-        // climbing silence age (an active command is not dead air) and not blank (blank reads as
-        // "nothing" when the truth is "active right now"). The badge still ticks `Busy {elapsed}`.
+        // A command is executing: not dead air, and not nothing.
         (Some(_), Some(_)) => "now".to_string(),
-        // In-flight with no anchor yet (a first-ever run before its first in-run output):
-        // nothing to age from, and no leaf output to call `now` — blank.
+        // A first run before its first in-run output: nothing to age from.
         (Some(_), None) => String::new(),
         (None, Some(e)) => age_text(e),
         (None, None) => String::new(),
     };
-    // Stale only when the cell actually shows an age (a blanked cell — never-active, or in-flight
-    // with no anchor — carries no age, so it must never dim) AND that age is past the window.
-    // `now` is the freshest possible state — an executing command — so it is forced fresh even
-    // when the underlying silence has run past the window (a long buffered `… | tail`).
-    // `text.is_empty()` folds both blank arms above in lockstep with the text, so the emphasis can
-    // never outlive the number it dims.
+    // Stale only when the cell shows an age past the window; `now` is always fresh.
     let stale = !leaf_now && !text.is_empty() && elapsed.is_some_and(|e| e > ACTIVITY_FRESH_WINDOW);
     LivenessCell { text, stale }
 }
 
-/// The `Last Activity` cell minted by [`liveness_cell`]: the pre-rendered age text plus the
-/// [`stale`](Self::stale) bit that drives the shell's age-dim. Bundled into one struct so the
-/// two travel together from the single seam and cannot diverge (the parity concern the codebase
-/// guards — a separate `is_stale()` helper could drift from the text's blank/age rule).
+/// The `Last Activity` cell: its text and the stale bit, minted together so they cannot
+/// diverge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LivenessCell {
-    /// The bare `{age}` text (or empty), byte-identical to what the cell showed before this bit
-    /// existed.
+    /// The bare age, or empty.
     pub text: String,
     /// Whether the age is stale (see [`Row::liveness_stale`]).
     pub stale: bool,
 }
 
-/// How recent a service's last output must be for its `Last Activity` cell to keep **full weight**
-/// — the shell leaves any cell whose age is `<=` this at the base tone and dims an older one so it
-/// recedes (ADR-0030). Measured `last_activity_at`→`now`, so it ticks off the same 1 Hz heartbeat
-/// that ages the text and flips as the clock crosses the window. Starts at 5 min; tune down toward
-/// 2–3 min if too many rows read as stale. The single tuning knob for the freshness cut.
+/// How recent a last output must be for its `Last Activity` cell to keep full weight; older
+/// ones dim.
 pub(crate) const ACTIVITY_FRESH_WINDOW: std::time::Duration =
     std::time::Duration::from_secs(5 * 60);
 
-/// How soon a parked service's next run must be for its `Next` cell to keep **full weight** —
-/// the FUTURE-side twin of [`ACTIVITY_FRESH_WINDOW`]. The shell leaves any countdown `<=` this at
-/// the base tone (imminent, draw the eye) and dims a farther one so it recedes, through the exact
-/// same recede style the `Last Activity` dim uses. Measured `now`→`next_run_at` (the same value
-/// [`format_elapsed`] already renders), so it ticks off the same 1 Hz heartbeat and flips
-/// dim→bright as the clock crosses the window — no navigation sensitivity. The single tuning knob
-/// for the soon/far cut; 10 min makes a `45s`/`2m 30s` next-run bright and a `33m 12s`/`59m 59s`
-/// one dim.
+/// How soon a parked service's next run must be for its `Next` cell to keep full weight;
+/// farther ones dim, through the same recede style.
 pub(crate) const NEXT_SOON_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// The `Next` cell: the countdown to a **parked** service's next run / next check
-/// (ADR-0070, amended). Rendered through [`format_elapsed`], so the countdown carries the same
-/// **two-unit** shape (`1m 40s`, `1h 40m`) as every other duration on the board — the `Liveness`
-/// age, the `▶ Busy` elapsed, the run tree's TOOK, the header uptime. Populated **only** for an
-/// [`Idle`](Badge::Idle) card carrying a [`next_run_at`](crate::model::CardModel::next_run_at)
-/// deadline — the complementary timing rule (§5), made explicit here and belt-and-suspenders
-/// with `enter` clearing the deadline off-`Idle`. Every armed service renders the bare
-/// countdown, poller or scheduler alike — `is_poller` is no longer read here (ADR-0070 §4b
-/// dropped the poller `~` sigil; the field is retained on the card but render-unused). Every
-/// other case — running, stopped, crashed, and no-schedule idle (`watch`/`webhook`/`none`,
-/// which never report a next run) — renders blank, never a `—`. The countdown ticks for
-/// free off the shell's
-/// 1 Hz heartbeat repaint (the same `now` that ticks [`liveness_cell`]).
-///
-/// Returns the countdown text plus a [`far`](NextCell::far) bit: whether the run is more than
-/// [`NEXT_SOON_WINDOW`] out, so the shell can dim it through the same recede style the
-/// `Last Activity` dim uses. The two are minted from the one `countdown` value so the emphasis
-/// can never outlive or mismatch the number it dims — the invariant [`liveness_cell`] documents.
+/// The `Next` cell: the two-unit countdown to an `Idle` card's `next_run_at`, blank in every
+/// other case, plus whether it is further than [`NEXT_SOON_WINDOW`] out.
 fn next_cell(card: &crate::model::CardModel, now: Instant) -> NextCell {
     match card.next_run_at {
         Some(deadline) if card.badge == Badge::Idle => {
-            // Computed once so the text and the `far` bit read the same instant.
             let countdown = deadline.saturating_duration_since(now);
             NextCell {
                 text: format_elapsed(countdown),
@@ -1625,110 +1076,49 @@ fn next_cell(card: &crate::model::CardModel, now: Instant) -> NextCell {
     }
 }
 
-/// The `Next` cell minted by [`next_cell`]: the pre-rendered countdown text plus the
-/// [`far`](Self::far) bit that drives the shell's next-run dim. Bundled into one struct — the
-/// FUTURE-side twin of [`LivenessCell`] — so the two travel together from the single seam and
-/// cannot diverge (the emphasis can never drift from the countdown it dims).
+/// The `Next` cell: its text and the far bit, minted together so they cannot diverge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NextCell {
-    /// The two-unit countdown text (or empty), as [`format_elapsed`] renders it.
+    /// The two-unit countdown, or empty.
     pub text: String,
     /// Whether the run is far off (see [`Row::next_far`]); always `false` for a blank cell.
     pub far: bool,
 }
 
-/// The default service icon when a card carries none — 🔹 (U+1F539). Mirrors the config
-/// layer's `DEFAULT_ICON` in `afkd-lang`'s `validate` (no shared low-level crate makes
-/// one worth a dependency; the 📜/📦 group glyphs above are likewise duplicated as
-/// literals). An empty `card.icon` funnels through here at the single measure/render
-/// point, so an older daemon's blank wire value (`#[serde(default)]` ⇒ `""`) and a bare
-/// seed both still show an icon.
+/// The default service icon when a card carries none. An older daemon's blank wire value
+/// and a bare seed both funnel through here.
 pub(crate) const DEFAULT_ICON: &str = "🔹";
 
-/// The warning twin of [`DEFAULT_ICON`] — 🔸 (U+1F538), the small *orange* diamond — shown in
-/// place of the default whenever a card is in *trouble*: it has had a failed run since it armed
-/// (`card.faulted_since_arm`) **or** is in the crash fault (`Badge::Crashed`). Same 2-cell emoji
-/// width class as 🔹 (asserted by the column-position tests), so swapping one for the other leaves
-/// `service_col_width` and the tree layout untouched. The cue rides the fault's lifetime: it appears
-/// on the first failed run or the crash and clears exactly when the trouble does — the per-arm
-/// signal resets and the badge leaves `Crashed` on service/daemon restart. Deliberately redundant with the
-/// `✕ Crashed` badge (the icon strip is the glanceable left-edge echo), so do not "deduplicate" it
-/// away. A custom `icon` is left alone (the operator chose it — the info view's `Failures` row is
-/// the truth for those); only the default flips.
+/// The default icon's warning twin, while a card has failed a run since it armed or is
+/// crashed. Redundant with the badge on purpose: the icon strip is the glanceable echo. A
+/// custom icon is left alone.
 pub(crate) const WARN_ICON: &str = "🔸";
 
-/// The **executing** twin of [`DEFAULT_ICON`] — 🔷 (U+1F537), the *large* blue diamond — shown
-/// in place of the default while a clean service is executing service code (init/run/cleanup),
-/// per [`is_executing`](crate::model::CardModel::is_executing). The diamond *grows* rather than
-/// changing hue, so the leftmost glyph strip answers "is anything running?" at a glance. This is
-/// deliberately redundant with the `▶ Busy` badge (the icon strip is the glanceable left-edge
-/// summary) — do not "deduplicate" it away. Same 2-cell emoji width class as 🔹 (all four
-/// diamonds are asserted equal-width), so a size swap never reflows the tree.
+/// The default icon's executing twin, while a clean service runs code: the diamond grows,
+/// so the strip answers "is anything running?" at a glance.
 pub(crate) const EXEC_ICON: &str = "🔷";
 
-/// The **executing + failed** twin — 🔶 (U+1F536), the *large* orange diamond — shown while a
-/// service that has faulted since it armed (`card.faulted_since_arm`) is executing. The large/small axis carries
-/// activity (executing vs. parked) and the blue/orange axis carries health (clean vs.
-/// has-failed-runs), so 🔹🔸🔷🔶 form the full 2×2. Same 2-cell width class and same deliberate
-/// badge redundancy as [`EXEC_ICON`].
+/// The executing and failed twin: size carries activity and hue carries health, so the four
+/// diamonds form a 2×2.
 pub(crate) const EXEC_WARN_ICON: &str = "🔶";
 
-/// The **switched-off** twin of [`DEFAULT_ICON`] — ▪️ (U+25AA BLACK SMALL SQUARE + U+FE0F VS16) —
-/// shown in place of the default while a card is stopped (`Badge::Stopped`). Off must read as off:
-/// a stopped service and an armed, idle one are both *parked and clean*, so before this glyph the
-/// icon strip could not answer "is anything switched off?" — only the `State` word and the blank
-/// `Next Run` said so. A square in a strip of diamonds carries that by **shape**, so it survives
-/// `NO_COLOR` with no styling of its own; the near-black hue is the point (a stopped row recedes),
-/// and so is the *mass*: the square must have visibly less ink than the diamonds it sits beside, or
-/// the strip reads as four glyphs of one weight and the one that means off does not recede.
-///
-/// That is why this is the **small** square and not ◼/◻/◽/U+25FE: those are one width-2
-/// `East_Asian_Width=W` box, so less ink means leaving that class. It still measures 2 cells — the
-/// diamonds' class, so nothing reflows — but by **emoji presentation** rather than by the base code
-/// point: bare U+25AA is `East_Asian_Width=Ambiguous` (width 1), and it is the VS16 sequence that
-/// `unicode-width` measures as 2, asserted alongside the diamonds. [`STALE_MARKER`] (🕸️) already
-/// carries the same dependency. The const is spelled as escapes because a lone VS16 in source is
-/// invisible. Accepted caveat: a terminal that ignores VS16 paints one cell where afkd reserved
-/// two, so the second reserved cell is never covered — and since `shell`'s frame-final
-/// `pin_wide_glyph_widths` no longer repaints it either, ink an earlier view left there survives,
-/// redrawing the row included. The row's name column itself holds, which is the point of the pin.
-/// That is the same caveat `docs/configuration.md`'s `icon` row records for
-/// user-supplied glyphs. Deliberate, and deliberately **not** met with a runtime terminal probe
-/// or a fallback-glyph mechanism.
-///
-/// Deliberately *not* used for `Crashed` (terminal breakage is 🔸, a different fact an operator
-/// acts on differently) nor for `Stopping` (a drain still executes, so it keeps the large 🔷 until
-/// it settles). A custom `icon` is left alone, stopped included.
+/// The default icon's switched-off twin, while a card is stopped: a square among diamonds
+/// says off by shape, so it survives `NO_COLOR`, and with less ink so the row recedes. The
+/// small square measures 2 cells, like the diamonds, only through its VS16 emoji
+/// presentation; a terminal ignoring VS16 paints one cell of the two reserved. Spelled as
+/// escapes, since a lone VS16 in source is invisible.
 pub(crate) const STOPPED_ICON: &str = "\u{25AA}\u{FE0F}";
 
-/// The **orphan** reconcile marker (ADR-0028) — 🪦 (U+1FAA6), the tombstone: the service's
-/// config plot got buried (removed from config) but the process still walks. Rendered
-/// immediately left of the name on a list service row — the row's one separating space sits
-/// between it and the status diamond, which keeps a column of its own — at full glyph weight
-/// (emoji self-present, so it reads identically under color and `NO_COLOR`), where the retired
-/// trailing DIM `!` sigil was near-invisible. Nothing is reserved for it on an unmarked row, so a
-/// marked row's name sits its own width right of its unmarked neighbours — deliberate: markers
-/// are rare, and the row that has one should stand out. If it tofus in a terminal font, the
-/// width-2 fallback is 💀 (U+1F480) — same width class as [`STALE_MARKER`], which is the
-/// invariant that still has consequences (🪦 and 🕸️ rows agreeing with each other) and the one a
-/// guard test pins.
+/// The orphan marker, the tombstone: the service was removed from config but still runs. An
+/// unmarked row reserves no column for it, so a marked row stands out. It must share
+/// [`STALE_MARKER`]'s width class.
 pub(crate) const ORPHAN_MARKER: &str = "🪦";
 
-/// The **stale** reconcile marker (ADR-0028) — 🕸️ (U+1F578 + VS16), the cobweb: the definition
-/// drifted across a reload, the old recipe is still running, and it is gathering dust waiting for
-/// your `r` to adopt. Placed and weighted exactly like [`ORPHAN_MARKER`] (2-cell width, no style),
-/// one space right of the diamond and hard against the name, not replacing the diamond — so a
-/// stale service that crashed reads `🔸 🕸️name`, both signals intact and separately legible.
-/// Width-2 fallback if it tofus: 🕯️ (U+1F56F + VS16).
+/// The stale marker, the cobweb: the definition drifted across a reload and the old recipe
+/// still runs, waiting for an `r`. Placed like [`ORPHAN_MARKER`], beside the diamond.
 pub(crate) const STALE_MARKER: &str = "🕸️";
 
-/// The reconcile marker for a service row (ADR-0028): [`ORPHAN_MARKER`] when `orphan`,
-/// [`STALE_MARKER`] when `stale`, else **nothing** — an unmarked row reserves no marker column,
-/// so its cell reads icon + the caller's own separating space + name, byte-identical to a
-/// marker-free composition. Orphan wins the tie — the two are mutually exclusive (removed vs.
-/// present), and this precedence mirrors the row's `if orphan … else if stale …` flag read.
-/// Returns a `&'static str` (allocation-free); the caller places it after that space, hard
-/// against the name. **Pure**.
+/// The reconcile marker for a service row, or nothing; orphan wins the tie.
 pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
     if orphan {
         ORPHAN_MARKER
@@ -1739,54 +1129,19 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
     }
 }
 
-/// A service card's icon, falling back to [`DEFAULT_ICON`] for an empty value — the one
-/// place the default is applied, so the rendered service cell always measures the same
-/// icon text (a stable width via `unicode-width`). A card wearing the **default** icon
-/// carries two independent cues, a 2×2 over `(trouble, is_executing())`, where *trouble* is
-/// `faulted_since_arm || badge == Crashed`:
-///
-/// | | clean | trouble (`faulted_since_arm` **or** `Crashed`) |
-/// | --- | --- | --- |
-/// | **parked** | 🔹 [`DEFAULT_ICON`] | 🔸 [`WARN_ICON`] |
-/// | **executing** | 🔷 [`EXEC_ICON`] | 🔶 [`EXEC_WARN_ICON`] |
-///
-/// …plus one refinement of the clean-and-parked cell: a **stopped** card (`Badge::Stopped`) wears
-/// ▪️ [`STOPPED_ICON`] rather than 🔹, so a switched-off service is not identical to an armed, idle
-/// one. The precedence is deliberate, not match-arm luck — *trouble outranks stopped, and
-/// executing outranks both*, which is why the stopped test is a guard **inside** the `(false,
-/// false)` cell. A receding glyph must never swallow an alarm: a service that is stopped *and*
-/// faulted since its arm stays 🔸 (the orange is the only left-edge cue trouble has, while
-/// off-ness is independently spelled by the dimmed `Stopped` state word and the blank `Next Run`),
-/// and a draining `Stopping` service stays 🔷 until the drain ends, or the icon would claim the
-/// work was already over.
-///
-/// The diamond *grows* while service code runs ([`is_executing`](crate::model::CardModel::is_executing)) —
-/// a live run, plus the transitional `Starting` (init/arming) and `Stopping` (cleanup/drain)
-/// states, which execute service code with no run clock of their own — and turns *orange* once a
-/// run has failed **or** the service crashes (clearing when the per-arm signal resets and the badge
-/// leaves `Crashed` on restart). A crash is terminal, so it can only select the small orange 🔸,
-/// never the large 🔶. A custom icon is returned verbatim (the operator chose it — the info view's
-/// `Failures` row is the truth, and its icon is never resized).
-///
-/// A card counts as default-iconed when its `icon` is empty **or** the literal 🔹: the config
-/// layer resolves an omitted `icon` to the `DEFAULT_ICON` string (`afkd-lang`'s `validate`),
-/// so a current daemon sends 🔹 verbatim on the wire, while an older daemon's blank value
-/// (`#[serde(default)]` ⇒ `""`) still funnels through the same fallback. Both must flip.
+/// A card's icon. A custom icon is returned verbatim; the default one carries two cues,
+/// trouble (a failed run since the arm, or a crash) by hue and executing by size, plus ▪️ for
+/// a stopped card. Trouble outranks stopped and executing outranks both, so a receding glyph
+/// never swallows an alarm or a live drain. An empty icon from an older daemon counts as the
+/// default.
 pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
     if card.icon.is_empty() || card.icon == DEFAULT_ICON {
-        // The health axis reads *trouble* broadly: a failed run since the current arm
-        // (`faulted_since_arm`) **or** the crash fault (`Badge::Crashed`). A crash is not a run
-        // failure — it leaves `faulted_since_arm` untouched — but is just as much a fault, so it
-        // must colour the diamond orange too. Both legs clear on the next arm (the `Armed` fold
-        // resets the flag and `enter(Idle)` leaves `Crashed`), so a restart reverts to 🔹. A
-        // crashed service is terminal (`is_executing() == false`), so the crash leg only ever
-        // selects the small `WARN_ICON`, never the large `EXEC_WARN_ICON`.
+        // A crash leaves `faulted_since_arm` untouched but is as much a fault; both clear on
+        // the next arm.
         let trouble = card.faulted_since_arm || card.badge == Badge::Crashed;
         match (trouble, card.is_executing()) {
-            // The stopped leg is a *guard on the clean+parked cell*, so both precedence rules are
-            // structural rather than ordering-dependent: a troubled card never reaches it (it is
-            // in the `trouble` column) and an executing one never does either (a drain is still
-            // `Stopping`, not `Stopped`). Off recedes; it must not hide an alarm or a live drain.
+            // A guard on the clean and parked cell, so neither precedence rule depends on arm
+            // order.
             (false, false) if card.badge == Badge::Stopped => STOPPED_ICON, // ▪️ switched off
             (false, false) => DEFAULT_ICON, // 🔹 parked, clean, armed
             (true, false) => WARN_ICON,     // 🔸 parked, troubled (failed or crashed)
@@ -1798,16 +1153,7 @@ pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
     }
 }
 
-/// The icon for a group header (ADR-0066): 📜 for a group whose name ends in `.conf`, 📦
-/// for any other. Since ADR-0072 step 6 made the namespace the sole bucket, every real
-/// production group name is a bare namespace identifier (never a `.conf` basename), so in
-/// practice every header renders 📦; the 📜 branch survives only for the layout unit-test
-/// fixtures that stamp a `.conf` group name directly. A group name is never empty (a
-/// bare, non-namespaced service is a top-level row, not a header), so a header always
-/// carries a non-empty name. Both emoji have
-/// `Emoji_Presentation=Yes` and are unambiguously two cells (no variation selector), so the
-/// group cell measures the icon with `unicode-width` and gets a stable width.
-/// Shared with the shell so the inference lives in one place.
+/// The icon for a group header: 📜 for a name ending in `.conf`, else 📦.
 pub(crate) fn group_icon(name: &str) -> &'static str {
     if name.ends_with(".conf") {
         "📜"
@@ -1816,27 +1162,9 @@ pub(crate) fn group_icon(name: &str) -> &'static str {
     }
 }
 
-/// The **row's** spelling of a group — the only one the list draws, the footer naming no
-/// selection (ADR-0073): the collapse chevron, the [`group_icon`] and the header's display
-/// name — `⊟ 📦 selfdev`. The chevron leads because a row is a tree node with a subtree to
-/// toggle and the key that toggles it. No count rides the name: a parenthesized number would
-/// restate what the rows directly beneath already show, and it would cost that width on every
-/// header, the Service column being content-fit. Nothing else draws one either: an expanded
-/// group shows its members as rows, and a group operator's blast radius is stated where it
-/// matters, in the confirm modal's title.
-///
-/// The chevron is a squared plus/minus (`⊞`/`⊟`), not a triangle: the collapsed `▸` (U+25B8) is
-/// a scaled `▶` (U+25B6) — the busy/running **state** glyph — and a collapsed group must not
-/// share a silhouette with a running service. Keeping the triangle family for *state* leaves
-/// the *tree* its own, universally-read file-tree vocabulary. Both are EAW=Neutral/width 1
-/// (same cell budget as the triangles under the pinned `unicode-width` 0.2.0), pinned by the
-/// width test below so a future "nicer" wide glyph can't silently break the column.
-///
-/// Returns the label **and** the byte range `display` occupies inside it — the group's
-/// [`Row::name_range`], composed the same way a service row's is (from the prefix's length, not
-/// a search), so the shell can address the name without touching the chevron or the icon; the
-/// row shifts it again for the tree connector the same way. With nothing trailing the name,
-/// that range runs to the label's end.
+/// A group row's label, `⊟ 📦 selfdev`, and the byte range of the name inside it. No count
+/// rides the name: the rows beneath already show it. The chevron is a squared plus or minus,
+/// since a collapsed `▸` would share a silhouette with the `▶` running glyph.
 fn group_row_label(collapsed: bool, display: &str) -> (String, Range<usize>) {
     let chevron = if collapsed {
         TREE_CHEVRON_COLLAPSED
@@ -1849,95 +1177,56 @@ fn group_row_label(collapsed: bool, display: &str) -> (String, Range<usize>) {
     (label, range)
 }
 
-/// The glyph leading a **queue lane** row's identity cell (U+1F9F5, "spool of thread") — a
-/// lane with a capacity is a thread pool, and the spool says "work fed through at a
-/// controlled rate" with a silhouette unlike both the 📦 header directly above the section and
-/// the 🔹 diamonds in the rows above that. `Emoji_Presentation=Yes` and **no VS16**, so it is
-/// a single `char`, two cells wide, followed by **one** space
-/// ([`QUEUE_LANE_PREFIX_W`]) — the same *icon, one space, name* shape every identity cell
-/// above it spends, and it needs nothing from `shell::pin_wide_glyph_widths`.
-///
-/// ADR-0025's glyph-width discipline does not forbid it: that ban is on width the layout has
-/// **not** budgeted inside a ratatui `Table` cell, whereas this lead is a budgeted constant
-/// the section pads by display width ([`queue_compose`]) — the same budgeting that already
-/// lets a 2-cell 🔹 sit in every `Service` cell.
-///
-/// **No traffic light (🚦/🚥) and no other red-bearing glyph**, however apt a queue metaphor:
-/// `docs/tui-style.md` §5 reserves colour for one meaning and red for *broken*, so a standing
-/// red on every healthy lane row would read as an alarm that never clears.
+/// The glyph leading a queue lane row: a spool of thread, unlike the 📦 and 🔹 above it. Two
+/// cells and no VS16, then one space. Nothing red-bearing like 🚦: red means broken, and a
+/// standing red on every healthy lane would be an alarm that never clears.
 pub(crate) const QUEUE_LANE_GLYPH: char = '\u{1F9F5}';
 
-/// A **held** cell in a lane's bar, one run holding the lane (U+25AE, black vertical rectangle) — EAW *Narrow*.
+/// A held cell in a lane's bar: one run holding the lane.
 pub(crate) const QUEUE_CELL_HELD: char = '\u{25AE}';
 
-/// A **free** cell in a lane's bar, one unit of free capacity (U+25AF, white vertical rectangle) — EAW *Narrow*,
-/// the same cell budget as its filled twin so a bar never reflows as the lane fills.
+/// A free cell in a lane's bar, one cell like its filled twin so a bar never reflows.
 pub(crate) const QUEUE_CELL_FREE: char = '\u{25AF}';
 
-/// A **waiting** lane-mate's pip, drawn behind the bar in a lane's `Usage` cell (U+2219,
-/// bullet operator) — EAW *Neutral*, one cell everywhere, like the two bar glyphs, and
-/// deliberately a *round* dot a size class below them: a waiter stands outside the lane, not
-/// inside it, so it must not read as one more bar cell even standing right beside them. Its round
-/// neighbours are ruled out by width and by meaning — `•` (U+2022) and `●` (U+25CF) are EAW
-/// *Ambiguous*, which a CJK-wide terminal draws two cells wide and would smear a long pip run
-/// across the board, and `●` is already the [`Badge::Idle`] glyph at a bar cell's own size.
+/// A waiting run's pip behind the bar: a round dot a size class smaller, so a waiter never
+/// reads as one more bar cell. `•` and `●` are East Asian Ambiguous, which a CJK-wide
+/// terminal draws two cells wide.
 pub(crate) const QUEUE_PIP_WAITING: char = '\u{2219}';
 
-/// The pips the field's floor **pays for**: past this many waiters a floor-width lane's dots
-/// spill into [`queue_overflow_mark`], and a wider one simply draws more. Not a bound on what
-/// is drawn — the pips are fitted to the field ([`queue_run`]) — and the `Waiting` count
-/// carries the exact number either way.
+/// The pips the field's floor pays for; past these a floor-width lane's dots overflow into
+/// [`queue_overflow_mark`], and the `Waiting` count stays exact.
 const QUEUE_WAIT_MAX: usize = 4;
 
-/// The pip field's **floor**: [`QUEUE_WAIT_MAX`] pips plus one cell for the overflow mark's
-/// own `+`. The cells the bar may never take, whatever the lane's capacity — `waiting` moves on
-/// every frame a run queues or is admitted, and a bar fitted to what the pips leave would
-/// redraw itself under the operator's eyes.
+/// The pip field's floor, the bar may never take it: `waiting` moves every frame, and a bar
+/// fitted to what the pips leave would redraw under the operator's eyes.
 const QUEUE_WAIT_CELLS: usize = QUEUE_WAIT_MAX + 1;
 
-/// The **door** between a lane's bar and the runs standing outside it (U+254E, box drawings
-/// light double dash vertical) between two spaces — three cells, drawn only when the row has
-/// pips. EAW *Neutral*, unlike the solid `│` (U+2502, *Ambiguous*), and in the same
-/// box-drawing family as the tree guides the list above already paints. It is what keeps two
-/// [`queue_overflow_mark`]s in one row from reading as one run. A field that *opens* on the
-/// door spells it [`QUEUE_FENCE_LEAD`] instead.
+/// The door between a lane's bar and the runs outside it, drawn only when there are pips,
+/// so two overflow marks in one row never read as one run.
 pub(crate) const QUEUE_FENCE: &str = " ╎ ";
 
-/// [`QUEUE_FENCE`]'s display width, the third of the three the field's floor pays for.
+/// [`QUEUE_FENCE`]'s display width.
 const QUEUE_FENCE_W: usize = 3;
 
-/// The door again, for the one row that **opens** its field with it: a bar-less lane
-/// ([`queue_bar_cells`]) has no bar for the door to stand after, and a field opening on a
-/// space would break [`queue_compose`]'s left flush — the same rule [`queue_run`] already
-/// keeps for a mark with no glyph before it. Two cells, so a bar-less field buys one pip cell
-/// more than a barred one at the same width.
+/// The door for a bar-less lane, which opens its field with it: no leading space, so the
+/// field stays flush left.
 pub(crate) const QUEUE_FENCE_LEAD: &str = "╎ ";
 
-/// [`QUEUE_FENCE_LEAD`]'s display width, the share a bar-less field spends on its door.
+/// [`QUEUE_FENCE_LEAD`]'s display width.
 const QUEUE_FENCE_LEAD_W: usize = 2;
 
-/// The bar cells the field's floor **pays for**. Not a bound on what is drawn: a lane of any
-/// declared capacity draws one cell per unit of capacity for as many as the field holds ([`queue_run`]), and
-/// this is only the share [`QUEUE_USAGE_MIN`] guarantees it at the section's own floor.
+/// The bar cells the field's floor pays for, not a bound on what is drawn.
 const QUEUE_BAR_MAX: usize = 8;
 
-/// The "and `N` more behind them" mark a run that did not fit ends with: `" +{hidden}"`, the
-/// leading space included, so it never abuts the last glyph it stands for. ASCII, so its
-/// `len()` is its cell width. Shared by both of a lane's runs — the bar's rides the free
-/// cells' range and the pips' the waiting one, which is what lets both be cut in the same row.
+/// The "and `N` more" mark ending a run that did not fit, its leading space included. ASCII,
+/// so its `len()` is its cell width.
 fn queue_overflow_mark(hidden: usize) -> String {
     format!(" +{hidden}")
 }
 
-/// Draw `n` things into `budget` cells: all of them when they fit, else as many as fit beside
-/// a [`queue_overflow_mark`] naming the rest. Scans down from `budget` rather than solving for
-/// `k`, because `N`'s digit count changes with `k` (9 drawn leaves `+31`, 10 leaves `+30`, and
-/// at a budget of 12 only one of those fits). Returns the drawn cells and the mark's count.
-///
-/// A budget too small for even one glyph beside its mark draws **nothing** — `(0, None)`, not
-/// a mark alone, which would open the field with a space and break [`queue_compose`]'s left
-/// flush. Total by construction, so a hand-built [`QueueCols`] saturates to a blank field
-/// rather than underflowing. **Pure**.
+/// Draw `n` things into `budget` cells: all when they fit, else as many as fit beside a
+/// [`queue_overflow_mark`]. Scans down rather than solving, since the mark's digit count
+/// moves with the split. A budget too small for one glyph beside its mark draws nothing.
 fn queue_run(n: usize, budget: usize) -> (usize, Option<usize>) {
     if n <= budget {
         return (n, None);
@@ -1948,19 +1237,10 @@ fn queue_run(n: usize, budget: usize) -> (usize, Option<usize>) {
         .map_or((0, None), |k| (k, Some(n - k)))
 }
 
-/// How many bar cells a lane of `capacity` **holding** `held` draws into `budget`, and how
-/// many that left over. One cell per **holder**, and one per unit of free capacity the declared capacity
-/// still has — the wider of the two — fitted through [`queue_run`]. It targets the holders and not
-/// just the capacity because a narrowing never evicts a live guard
-/// ([`afkd_engine::queue::QueueSlot::set_capacity`]), so a lane draining a narrow holds more
-/// than it is wide and a bar clamped to the capacity would contradict the `Held` cell three
-/// columns to its right. **No bar at all** only where there is neither capacity nor a holder to
-/// picture — a capacity of `0` holding nothing, and an unknown capacity (`None`, ADR-0079 §2h)
-/// holding nothing — which falls out of the arithmetic, since [`queue_run`] answers
-/// `(0, None)` for a target of `0` at every budget. That is the absence of a *bar*, not of a
-/// picture: whoever stands outside the door is drawn by [`queue_lane_line`] either way. A
-/// skewed wire number comes in saturated, so it is bounded by the budget instead of becoming a
-/// cell count.
+/// How many bar cells a lane of `capacity` holding `held` draws into `budget`, and how many
+/// were left over: one per holder or unit of capacity, the wider. A narrowing never evicts a
+/// live guard, so a draining lane can hold more than it is wide. No bar only when there is
+/// neither capacity nor a holder.
 pub(crate) fn queue_bar_cells(
     capacity: Option<u32>,
     held: usize,
@@ -1970,39 +1250,24 @@ pub(crate) fn queue_bar_cells(
     queue_run(places.max(held), budget)
 }
 
-/// One column of the `Queues` section's **own** table — the section's [`COLUMN_ORDER`], and
-/// the single source both its header line and its lane lines resolve their column origins
-/// through.
-///
-/// The section deliberately does **not** ride the list's grid. A lane is not a service: sizing
-/// its identity against the `Service` column let one long lane name widen every service row's
-/// cell, and pinning its numbers to the `State` column's x spent the last of that column's
-/// budget. These five columns are laid from column **0** with
-/// [`COLUMN_SPACING`](crate::shell::COLUMN_SPACING) between them — the same gutter the list
-/// above spends between its own — and every one of them flushes **left**, so each cell starts
-/// under its header's first letter (`docs/tui-style.md` §6) — the three counts included, with
-/// no carve-out left.
+/// One column of the `Queues` section's own table. The section does not ride the list's
+/// grid: a lane is not a service, and a long lane name must not widen every service row.
+/// Laid from column 0, every column flushes left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QueueColumn {
-    /// The lane's identity: [`QUEUE_LANE_GLYPH`], one space, the lane name. Fit to the
-    /// section's **own** lane names — the widest of them plus the prefix ([`queue_cols`]) —
-    /// and to nothing else on the board: it never reads a service name.
+    /// The lane's identity, fit to the section's own lane names.
     Queue,
-    /// The usage picture: the lane's bar of held/free cells, its pips one space
-    /// behind them. The section's **slack sink**: it takes every cell the name column and the
-    /// counted three leave of the width, floored at [`QUEUE_USAGE_MIN`] — the width it had
-    /// when it was fixed — so the field opens one gutter right of the longest lane name and
-    /// `name → bar → pips` reads as one run.
+    /// The usage picture, the section's slack sink, floored at [`QUEUE_USAGE_MIN`].
     Usage,
-    /// The lane's capacity — the number `h`/`l` move — or `?` when the daemon has sent none.
+    /// The lane's capacity, or `?` when the daemon has sent none.
     Capacity,
     /// How many runs hold the lane right now.
     Held,
-    /// How many runs stand outside the lane's door, and the pips picturing them.
+    /// How many runs wait outside the lane's door.
     Waiting,
 }
 
-/// The section's columns, left to right — [`COLUMN_ORDER`]'s twin for the queue table.
+/// The section's columns, left to right.
 pub(crate) const QUEUE_COLUMN_ORDER: [QueueColumn; 5] = [
     QueueColumn::Queue,
     QueueColumn::Usage,
@@ -2011,10 +1276,8 @@ pub(crate) const QUEUE_COLUMN_ORDER: [QueueColumn; 5] = [
     QueueColumn::Waiting,
 ];
 
-/// Where the `Usage` field sits in [`QUEUE_COLUMN_ORDER`] — folded **out of the order** at
-/// compile time rather than typed, so inserting a sixth column moves the offset
-/// [`queue_lane_line`] builds its [`UsageRanges`] off with the table, and dropping the column
-/// stops the build rather than shifting a hue onto a number.
+/// Where the `Usage` field sits in [`QUEUE_COLUMN_ORDER`], folded out of the order so a new
+/// column cannot shift a hue onto a number.
 const QUEUE_USAGE_COL: usize = {
     let mut i = 0;
     while i < QUEUE_COLUMN_ORDER.len() && !matches!(QUEUE_COLUMN_ORDER[i], QueueColumn::Usage) {
@@ -2028,9 +1291,7 @@ const QUEUE_USAGE_COL: usize = {
 };
 
 impl QueueColumn {
-    /// The column's header label — Title-case (ADR-0032), guarded alongside every other label
-    /// set by the one shared casing source
-    /// ([`assert_title_case_labels`](crate::legend::assert_title_case_labels)).
+    /// The column's Title Case header label.
     pub(crate) fn label(self) -> &'static str {
         match self {
             QueueColumn::Queue => "Queue",
@@ -2041,18 +1302,14 @@ impl QueueColumn {
         }
     }
 
-    /// The column's width in display cells, given the section's two folded **elastic** widths
-    /// ([`queue_cols`]). Keyed by variant with no `_` arm, so a sixth column cannot be added
-    /// without choosing one — the shape [`Column::align`] already has.
+    /// The column's width at the section's elastic widths. No `_` arm, so a new column must
+    /// choose one.
     fn width(self, cols: QueueCols) -> usize {
         use unicode_width::UnicodeWidthStr;
         match self {
             QueueColumn::Queue => cols.name,
             QueueColumn::Usage => cols.usage,
-            // Their labels are wider than the counts beneath them (`MAX_QUEUE_CAPACITY`
-            // is 32, so the capacity is never three digits, and a `Waiting` count only outgrows
-            // its label past six digits — where it is the last column anyway), so the label
-            // is the width.
+            // Their labels are wider than the counts beneath them, so the label is the width.
             QueueColumn::Capacity | QueueColumn::Held | QueueColumn::Waiting => {
                 UnicodeWidthStr::width(self.label())
             }
@@ -2060,40 +1317,29 @@ impl QueueColumn {
     }
 }
 
-/// The floor for the elastic [`QueueColumn::Queue`] column: the `"Queue"` label plus one
-/// cell of breathing room — the same `+1` rule `shell::SERVICE_COL_MIN` spends on the list's
-/// own identity column. Below `QUEUE_NAME_COL_MIN + queue_floor_cols()` the section overruns
-/// its pane rather than giving up a number cell; the name elides and nothing else moves.
+/// The floor for the `Queue` column: the label plus one cell. Below the section's floor it
+/// overruns its pane rather than giving up a number cell.
 pub(crate) const QUEUE_NAME_COL_MIN: usize = 6;
 
-/// The lane prefix's display width: [`QUEUE_LANE_GLYPH`] (two cells) plus its one space. The
-/// byte offset the lane name starts at inside its cell is the prefix's *byte* length, which is
-/// not this — [`queue_lane_line`] composes the range rather than measuring it.
+/// The lane prefix's display width; its byte length is not this, so the range is composed.
 pub(crate) const QUEUE_LANE_PREFIX_W: usize = 3;
 
-/// The [`QueueColumn::Usage`] floor: the bar cells the floor pays for, the fence, then the pip
-/// field's own floor — so an eight-cell bar, its door and a `+`-marked wait fit exactly, a
-/// blank field keeps its columns, and nothing right of it moves as runs queue and are
-/// admitted. Folded from the three rather than typed, so the width it never goes below is the
-/// width the three of them cost.
+/// The `Usage` floor: eight bar cells, the door and the pip floor, so nothing right of it
+/// moves as runs queue and are admitted.
 const QUEUE_USAGE_MIN: usize = QUEUE_BAR_MAX + QUEUE_FENCE_W + QUEUE_WAIT_CELLS;
 
-/// The section's two **elastic** column widths, folded together by [`queue_cols`] and threaded
-/// as one `Copy` pair — so no caller can resolve one against a stale other and lay the header
-/// line and its lanes on two different ladders.
+/// The section's two elastic column widths as one pair, so the header and its lanes cannot
+/// be resolved against two different ladders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QueueCols {
-    /// [`QueueColumn::Queue`]: the content fit over the section's own lane names.
+    /// The content fit over the section's own lane names.
     pub(crate) name: usize,
-    /// [`QueueColumn::Usage`]: every cell the other four columns and their gutters leave.
+    /// Every cell the other four columns and their gutters leave.
     pub(crate) usage: usize,
 }
 
-/// What the section costs past its name column with `Usage` at its own floor: the four other
-/// columns plus the four gaps between the five — **47** cells, so a lane named `ops.gpu`
-/// needs `10 + 47` columns for its row to paint whole. Folded from [`QUEUE_COLUMN_ORDER`]
-/// rather than typed, so a sixth column cannot leave a stale constant behind. The fold passes
-/// a **literal** pair, never [`queue_cols`]'s — which is derived from this, and would recurse.
+/// What the section costs past its name column with `Usage` at its floor. Folded from a
+/// literal pair, never [`queue_cols`]'s, which derives from this.
 pub(crate) fn queue_floor_cols() -> usize {
     let floor = QueueCols {
         name: 0,
@@ -2103,54 +1349,22 @@ pub(crate) fn queue_floor_cols() -> usize {
     cells + crate::shell::COLUMN_SPACING as usize * (QUEUE_COLUMN_ORDER.len() - 1)
 }
 
-/// The section's two elastic column widths at list content width `content_w`, over a board
-/// whose widest lane name measures `widest_lane` display cells.
-///
-/// `Queue` is the **content fit**: the lane prefix plus that widest name, floored at
-/// [`QUEUE_NAME_COL_MIN`] and capped at whatever the section's floor
-/// ([`queue_floor_cols`]) leaves of the width. `Usage` is the **sink**: everything past that
-/// name column, the three counts and the four gutters, floored at [`QUEUE_USAGE_MIN`]. So the
-/// five columns and four gutters sum to `content_w` exactly and the section reaches the
-/// terminal's right edge instead of parking the remainder there — the same stretch the list
-/// above spends its own slack on, on its own ladder (ADR-0025, 2026-09-10).
-///
-/// The section reads its **own** lanes and **never** the list's services: a service name
-/// reaches nothing here, and a lane added, dropped or renamed moves the bar's x and nothing
-/// else — past the floor each count's origin is `content_w` minus a constant, so no lane can
-/// move a number. It reads no view state either, so the section's lines are byte-identical
-/// across the `v` toggle.
-///
-/// The two floors are what keep the degenerate path whole: a model whose pane width the shell
-/// has not stamped yet reads `0`, where the name elides and the four cells after it still
-/// paint — `an_unstamped_model_still_composes_a_whole_line` pins it. Because `Usage` is the
-/// only column the stretch adds to, every width at or below the board's own content floor
-/// composes the pre-stretch picture
-/// (`the_stretch_is_purely_additive_below_its_floor`).
+/// The section's elastic widths at `content_w`, over a widest lane name of `widest_lane`:
+/// `Queue` fits the names, capped by the floor, and `Usage` sinks the rest, so the section
+/// reaches the right edge. It reads only its own lanes and no view state, so no service name
+/// moves it and it is identical across `v`.
 pub(crate) fn queue_cols(content_w: usize, widest_lane: usize) -> QueueCols {
     let cap = content_w.saturating_sub(queue_floor_cols());
     let name =
         (QUEUE_LANE_PREFIX_W + widest_lane).clamp(QUEUE_NAME_COL_MIN, cap.max(QUEUE_NAME_COL_MIN));
-    // What the width owes past the two elastic columns: the three counts and the four gutters.
     let rest = queue_floor_cols() - QUEUE_USAGE_MIN;
     let usage = content_w.saturating_sub(name + rest).max(QUEUE_USAGE_MIN);
     QueueCols { name, usage }
 }
 
-/// Lay `cells` over [`QUEUE_COLUMN_ORDER`] at the section's elastic widths `cols`: each padded
-/// to its column's width and joined with [`COLUMN_SPACING`](crate::shell::COLUMN_SPACING)
-/// spaces, then right-trimmed. Returns the composed line and each column's **byte start**
-/// inside it, index-aligned with [`QUEUE_COLUMN_ORDER`].
-///
-/// The pad is by **display width**, not `{:w$}`'s char count, so a CJK lane name does not
-/// smear every column after it. The trim is lossless — nothing sits right of the last column,
-/// and a trailing run of spaces would otherwise leak into the DTO, the page's `pre` cell and
-/// every string assertion. Both the header line and every lane line go through here, so a
-/// column origin the header paints is by construction the one the lanes paint.
-///
-/// The starts are recorded on the **untrimmed** line, which is sound because the trim can only
-/// ever reach past the last column: `Waiting` always paints its count, flush at that column's
-/// own first cell, so no start — and so no [`UsageRanges`] built off one — can be moved by it.
-/// An editor who lets the last column go blank has to revisit that. **Pure**.
+/// Lay `cells` over the section's columns, padded by display width and right-trimmed, with
+/// each column's byte start. The header and every lane go through here, so they share their
+/// origins. Starts are taken before the trim, which is sound because `Waiting` always paints.
 fn queue_compose(
     cols: QueueCols,
     cells: [String; QUEUE_COLUMN_ORDER.len()],
@@ -2172,84 +1386,19 @@ fn queue_compose(
     (line.trim_end().to_string(), starts)
 }
 
-/// The section's **header** line at the section's elastic widths `cols`: the five
-/// [`QueueColumn::label`]s in their own columns. The shell paints it bold — the same weight
-/// `render_list` gives the list's own column-header row. **Pure**.
+/// The section's header line: the five column labels in their columns.
 pub(crate) fn queue_header_line(cols: QueueCols) -> String {
     queue_compose(cols, QUEUE_COLUMN_ORDER.map(|c| c.label().to_string())).0
 }
 
-/// One **lane** line at the section's elastic widths `cols`, the byte range the displayed name
-/// occupies inside it, and the [`UsageRanges`] of its `Usage` field's four runs — all of them
-/// composed from the byte lengths this builds, never searched for (the shape
-/// [`group_row_label`] and the service arm both use), so the shell can hue the bar's cells
-/// without re-deriving structure from rendered text.
-///
-/// ```text
-/// Queue         Usage              Capacity   Held   Waiting
-/// 🧵 ops.gpu   ▮▮▯ ╎ ∙            3          2      1
-/// 🧵 bulk       ▯▯▯▯ +28           32         0      0
-/// ```
-///
-/// The `Queue` cell is [`QUEUE_LANE_GLYPH`] + one space + the lane name, elided to the column
-/// through the tree's shared width helper — so a name too long for the fold's cap loses its
-/// tail to `…` and the four **numbers** can never be elided.
-///
-/// The bar pictures its **holders**: [`QUEUE_CELL_HELD`] once per holder and then
-/// [`QUEUE_CELL_FREE`] for each unit of capacity the declared capacity still leaves free, so its filled run is
-/// always exactly `held` and a lane still **draining a narrow** (`held` may exceed the new
-/// capacity) grows past its capacity rather than contradicting the number three columns to its
-/// right. Two lanes reading `▮▮` — one two wide and full, one one wide and over-held — are told
-/// apart by the exact `Capacity` cell beside them; the bar and `Held` can no longer
-/// disagree, which is the only thing the bar is read against. The pips picture the
-/// line **outside** the door — one [`QUEUE_PIP_WAITING`] per waiting lane-mate — because two
-/// lanes reading `▮▮▮` look identical at a glance whether one has nothing queued and the other
-/// has nine runs stacked behind it, which is exactly the moment the operator reaches for `l`.
-/// They ride **directly behind the bar**, inside the same `Usage` field with only
-/// [`QUEUE_FENCE`] between them, so the lane's whole story reads left to right in one place:
-/// `∙` is still deliberately *not* a bar cell, and the distinct round glyph plus that door is what
-/// says so now that the header stands over both.
-///
-/// Both runs are **fitted to the field**, through the one fold [`queue_run`]: each draws all of
-/// itself when it fits and otherwise as many as fit beside a [`queue_overflow_mark`] naming the
-/// rest, so a lane of any declared capacity up to `MAX_QUEUE_CAPACITY` draws one cell per unit of
-/// capacity wherever the column has room and the picture is self-contained at every width. Both may be
-/// cut in the same row; the fence is what keeps the two marks from reading as one run. The
-/// exact numbers under `Capacity` and `Waiting` are never fitted to anything.
-///
-/// The bar's budget is a **reservation** — the field less the fence and
-/// [`QUEUE_WAIT_CELLS`] — computed without reading `waiting`, so a lane with an empty queue
-/// does not spread into the pip field and a run queueing or being admitted never redraws the
-/// bar. The pips then take the true remainder, which is why a short bar's slack reaches them
-/// but a long one's absence of waiters never reaches the bar. The field is contained inside its
-/// own floor ([`QUEUE_USAGE_MIN`] pays for [`QUEUE_BAR_MAX`] cells, the fence and the pips), so
-/// no other column and no other row moves.
-///
-/// A lane that draws no bar ([`queue_bar_cells`] — no capacity **and** no holder) still
-/// draws whoever waits: it opens the field with the [`QUEUE_FENCE_LEAD`] door and stacks its
-/// pips behind it, with nothing inside. The **door** is what says those dots are not bar cells, so
-/// drawing it is what makes the pips safe to draw — and a paused lane's queue is its whole
-/// story, the one live fact left on the row. A lane paused at `0` with a run **still in
-/// flight** is not that lane: it draws that run's cell and opens on the after-bar
-/// [`QUEUE_FENCE`] like any barred one. The field is blank in exactly one case: no bar
-/// **and** nobody waiting, which is where blankness is honest. The columns after it never
-/// move either way.
-///
-/// A bar-less field spends two cells on its door where a barred one spends three, so un-pausing
-/// a lane re-cuts a long pip run — `╎ ∙∙∙∙∙∙∙` at a capacity of `0` holding nothing becomes
-/// `▮ ╎ ∙∙∙∙ +2` once it is a cell wide and holds it, and admitting the first run off a paused
-/// lane's queue does the same. The lane changed, so the picture is allowed to; the alternative
-/// is padding a bar-less field out to [`QUEUE_BAR_MAX`] and spending eight cells to picture a
-/// lane that has none.
-///
-/// A resolved capacity of `None` means the daemon has sent none for any member of the lane
-/// (wire skew, or a card that learned its lane from a live `Queued` event): the cell reads `?`
-/// rather than emptying — a blank column mid-row would read as a paint fault. (The info view's
-/// `Queue` row can omit it because it is prose; this is a column, so it keeps the column and
-/// says it does not know.) Neither answer decides the bar: an unknown capacity resolves to a
-/// capacity of `0`, so a `?` lane draws its holders' cells, and nothing if it has none.
-/// `Some(0)` is not that case: it is a capacity the lane really holds, so the cell reads `0` and
-/// the bar is left to whoever still holds it (ADR-0079 §2h). **Pure**.
+/// One lane line, the byte range of its name, and its [`UsageRanges`], all composed from the
+/// lengths this builds. The name elides to its column, so the numbers never do. The bar draws
+/// one held cell per holder, so a lane draining a narrow grows past its capacity rather than
+/// contradict `Held`; the pips behind the door picture the runs waiting outside, which is
+/// what tells two full lanes apart. Each run is fitted to the field through [`queue_run`],
+/// and the bar's budget is reserved without reading `waiting`, so a run queueing never
+/// redraws it. A lane with no bar still draws its waiters behind a leading door. An unknown
+/// capacity reads `?` rather than leaving a blank column that would look like a paint fault.
 pub(crate) fn queue_lane_line(
     cols: QueueCols,
     lane: &str,
@@ -2260,28 +1409,22 @@ pub(crate) fn queue_lane_line(
     let prefix = format!("{QUEUE_LANE_GLYPH} ");
     let name = crate::treeview::truncate_width(lane, cols.name.saturating_sub(QUEUE_LANE_PREFIX_W));
     let name_range = prefix.len()..prefix.len() + name.len();
-    // The bar's share of the field is reserved, not fitted to what the pips leave: `waiting`
-    // is read only below, so a run queueing or being admitted cannot move a bar cell.
+    // Reserved, not fitted to what the pips leave, so a run queueing cannot move a bar cell.
     let bar_budget = cols.usage.saturating_sub(QUEUE_FENCE_W + QUEUE_WAIT_CELLS);
     let (cells, bar_hidden) = queue_bar_cells(capacity, held, bar_budget);
     let filled = held.min(cells);
-    // Both bar glyphs and the mark are width 1 per cell, so the field's pad out to its column
-    // width is `queue_compose`'s ordinary one — and `cells == 0` makes the whole field that pad.
+    // Every bar glyph and the mark is one cell, so `cells == 0` makes the field all pad.
     let mut bar: String = std::iter::repeat_n(QUEUE_CELL_HELD, filled)
         .chain(std::iter::repeat_n(QUEUE_CELL_FREE, cells - filled))
         .collect();
-    // The mark is ASCII, so its `len()` is its cell width — the bar's own drawn width.
     let mut bar_w = cells;
     if let Some(n) = bar_hidden {
         let mark = queue_overflow_mark(n);
         bar_w += mark.len();
         bar.push_str(&mark);
     }
-    // A bar-less lane has no bar to move, so its pips take the whole field less the door it
-    // opens on; otherwise they take whatever the bar and the fence left, which is at least the
-    // floor the bar's budget kept back for them. The arm branches on `cells` alone: with
-    // nobody waiting `queue_run` answers `(0, None)` at any budget, so the empty-pips guard
-    // below composes the blank field without a second condition to keep in sync.
+    // A bar-less lane's pips take the field less its door; otherwise what the bar and the
+    // fence left.
     let door = if cells == 0 {
         QUEUE_FENCE_LEAD
     } else {
@@ -2301,12 +1444,10 @@ pub(crate) fn queue_lane_line(
         Some(n) => n.to_string(),
         None => "?".to_string(),
     };
-    // Kept before the field swallows them: the four ranges below are pure arithmetic on the
-    // byte lengths composed here, never a search through the line for a glyph.
+    // The ranges below are arithmetic on these lengths, never a search for a glyph.
     let (bar_len, pips_len) = (bar.len(), pips.len());
-    // No pips, no door: a bar-less lane nobody waits on must be exactly blank — no door
-    // standing on its own — and a waiter-less barred one must not carry a trailing space into
-    // `queue_compose`'s right-trim.
+    // No pips, no door: a bar-less lane nobody waits on is exactly blank, and a barred one
+    // carries no trailing space into the right-trim.
     let usage = if pips.is_empty() {
         bar
     } else {
@@ -2323,10 +1464,7 @@ pub(crate) fn queue_lane_line(
             waiting.to_string(),
         ],
     );
-    // `free` closes on `bar_len`, which counts the bar glyphs **and** the bar's own mark but
-    // not the door; `waiting` is written from the field's **end**, so it lands right whatever
-    // the bar did. A bar-less lane has `bar_len == 0`, so `held` and `free` are both empty at
-    // the field's own offset and the door — whichever spelling was composed — opens it.
+    // `waiting` is written from the field's end, so it lands right whatever the bar did.
     let start = starts[QUEUE_USAGE_COL];
     let held_end = start + filled * QUEUE_CELL_HELD.len_utf8();
     let fence_start = start + bar_len;
@@ -2340,10 +1478,8 @@ pub(crate) fn queue_lane_line(
     (line, name_range, ranges)
 }
 
-/// The connector a tree row at `depth` draws before its own glyph: none at the root (the
-/// list's top level draws flush), else `└─`/`├─` by whether it is its parent's last visible
-/// child. Shared by the group-header and service arms so a header and a member at the same
-/// depth hang off the same elbow.
+/// The connector a row at `depth` draws: none at the root, else `└─` or `├─`. Shared by
+/// headers and members, so both hang off the same elbow.
 fn tree_connector(depth: usize, last: bool) -> Connector {
     match (depth, last) {
         (0, _) => Connector::None,
@@ -2352,24 +1488,11 @@ fn tree_connector(depth: usize, last: bool) -> Connector {
     }
 }
 
-/// The ancestor **guide columns** of every row in `rows`, index-aligned with it (ADR-0073).
-///
-/// `guides[i].len() == depth.saturating_sub(1)` for a tree row: a **root** row (`depth == 0`)
-/// draws no connector and no guides, a depth-1 row draws its connector at column 0 and no
-/// guides, and every deeper row gets one [`TREE_GUIDE_W`]-cell column per *strict* ancestor
-/// below the root — the run tree's own rule ([`TreeRow::guides`](crate::treeview::TreeRow)),
-/// drawn by its own `connector_prefix`. A [`VisibleRow::Peek`] additionally gets its **parent
-/// service's** column (a peek hangs under the service, not beside it), so `guides.is_empty()`
-/// is exactly "top-level" for every row kind.
-///
-/// Reconstructed here rather than carried on the row because `VisibleRow` is `Copy` (no
-/// `Vec` per row). The reconstruction is exact for a DFS pre-order sequence — which
-/// [`build_rows`](DashboardModel::build_rows) is by construction — and reads nothing but each
-/// row's `(depth, last)`, the two facts the flatten owns.
+/// The ancestor guide columns of every row, index-aligned: one per strict ancestor below the
+/// root, as in the run tree, and a peek also gets its parent service's. Reconstructed from
+/// each row's `(depth, last)` because `VisibleRow` is `Copy`; exact for a pre-order sequence.
 fn tree_guides(rows: &[VisibleRow<'_>]) -> Vec<Vec<Guide>> {
-    // The `last` flag of the currently-open ancestor at each depth, indexed by depth. An
-    // ancestor that was *not* its parent's last child still has a sibling below it, so its
-    // column draws the `│` continuation.
+    // The `last` flag of the open ancestor at each depth; one that was not last draws `│`.
     let mut last_at: Vec<bool> = Vec::new();
     let columns = |last_at: &[bool]| -> Vec<Guide> {
         last_at
@@ -2386,38 +1509,18 @@ fn tree_guides(rows: &[VisibleRow<'_>]) -> Vec<Vec<Guide>> {
                 last_at.push(*last);
                 guides
             }
-            // A peek is not a tree node: it reads the stack (which still ends with its parent
-            // service's own flag) but never pushes to it.
+            // A peek reads the stack but never pushes to it.
             VisibleRow::Peek { .. } => columns(&last_at),
-            // The `Queues` section hangs off no tree node — it sits below the whole tree and
-            // nothing follows it — so its rows (its blank separator included) draw no guide
-            // and leave the stack alone.
+            // The `Queues` section sits below the whole tree and hangs off no node.
             VisibleRow::Spacer | VisibleRow::QueuesHeader | VisibleRow::Queue { .. } => Vec::new(),
         })
         .collect()
 }
 
-/// The indent gutter prefixing an activity-peek row (the service-tree third expand level),
-/// drawn so the peek's `▏` body bar descends from the parent service's **icon** — under the
-/// icon's last cell, where every other tree guide hangs off its node. For a **grouped** member
-/// it leads with its [`tree_guides`] columns — one per ancestor plus the parent's own, each a
-/// `│  ` continuation while a sibling still follows below, else three blanks — while a
-/// **top-level** (bare, un-namespaced) service has no columns at all and leads with `lead`, the
-/// caller's view-keyed [`top_level_lead`] — the same lead its service row carries, so the peek
-/// descends from wherever that icon landed ([`TREE_TOP_LEVEL_INDENT`] in the grouped tree, empty
-/// in the flat overview). Only that arm spends `lead`; a grouped member's lead *is* its guide
-/// columns. After the guides it reserves the parent's icon
-/// width **minus one** — `icon_width − 1` spaces (the `▏ ` body bar already spans two cells and
-/// its `▏` lands the icon's last cell) — then the body bar, so the bar sits at
-/// `connector + (icon_width − 1)` = the icon's last-cell column on the service row above. With
-/// connector width `c` and icon width `i` the bar spans `[c + i − 1, c + i]` and an unmarked
-/// service row's name starts at `c + i + 1` (icon, one space, name — no reconcile-marker slot is
-/// reserved), so the peek content just right of the bar lands **exactly under the name** while the
-/// bar still descends from the icon: both hold, no compromise. Under an orphan/stale parent the
-/// marker widens that row's prefix, so its name shifts right by the marker's width and its peek
-/// content sits that far left of it. Measured, not a blind `+N`, so a 1-cell custom icon reserves
-/// nothing and its bar lands right under the icon; `saturating_sub` guards the (prod-unreachable)
-/// zero-width icon. Built from the same tree glyph consts the service connectors use.
+/// The gutter prefixing a peek row, so its `▏` bar descends from the parent's icon: the
+/// guide columns (or the top-level `lead`), then `icon_width − 1` spaces, then the bar. The
+/// peek content then lands exactly under the parent's name. Measured, so a one-cell custom
+/// icon reserves nothing.
 fn peek_gutter(lead: &str, guides: &[Guide], icon_width: usize) -> String {
     let reserve = " ".repeat(icon_width.saturating_sub(1));
     if guides.is_empty() {
@@ -2429,14 +1532,10 @@ fn peek_gutter(lead: &str, guides: &[Guide], icon_width: usize) -> String {
     )
 }
 
-/// The one canonical **composite** (≥ 60s) duration shape: two units, a **space** between
-/// them, **no** zero-padding, and a **dropped** trailing zero unit — `"1m 1s"`, `"16m 40s"`,
-/// `"1h 2m"`, but a whole `hi` reads as the single unit (`"1m"`, `"10m"`, `"1h"`, `"3d"`,
-/// never `"1m 0s"`/`"10m00s"`). Both [`format_elapsed`] and [`format_took`](crate::treeview::format_took)
-/// route their ≥ 60s tiers through here, handing the two components they chose, so the TOOK
-/// column and the `Last Activity` cell render a byte-identical string for the same duration
-/// and can never drift again. Each caller still owns its own **tier selection** (TOOK caps at
-/// hours, elapsed rolls to days) and its own sub-minute band; this renderer owns only the shape.
+/// The one composite (≥ 60s) duration shape: two units, a space, no zero-padding, and a
+/// dropped trailing zero (`1m 1s`, `1h`). [`format_elapsed`] and
+/// [`format_took`](crate::treeview::format_took) both route through it, each picking its own
+/// tiers.
 pub(crate) fn format_two_units(hi: u64, hi_unit: char, lo: u64, lo_unit: char) -> String {
     if lo == 0 {
         format!("{hi}{hi_unit}")
@@ -2445,29 +1544,8 @@ pub(crate) fn format_two_units(hi: u64, hi_unit: char, lo: u64, lo_unit: char) -
     }
 }
 
-/// Format an elapsed duration as human text, the **two largest** units: `"45s"` under
-/// a minute, `"1m 2s"` under an hour, `"4h 3m"` under a day, else `"3d 4h"`. A whole unit
-/// drops the trailing zero (`"1m"`, `"1h"`, `"3d"` — not `"1m 0s"`). A coarse elapsed reads
-/// better as words than as a clock.
-///
-/// The composite (≥ 60s) shape lives in [`format_two_units`], shared with the run tree's
-/// `TOOK` column so the two never diverge; this formatter only picks the tier and keeps its
-/// own sub-minute `{secs}s` band. Shared (`pub(crate)`) with the info view's `total run time`
-/// row (ADR-0030), the header elapsed (`● Running 9h 7m` / `■ Quitting 3s`), and — since
-/// ADR-0070's §3 amendment — the FUTURE-side `Next` countdown ([`next_cell`]) and the info
-/// view's `Next run` row, which gave up their own coarse single-unit formatter to read this
-/// one. (The log view's own `format_elapsed` is a *different*, clock-form formatter and stays
-/// separate.) Note the seconds band (`< 60s`) and minutes band (`60s–3600s`) still show
-/// seconds, so the header's *uptime* is jitter-free only at the hour+ scale — accepted (no
-/// worse than the retired `up 9:07:13` clock, strictly better where the header lives), and
-/// likewise accepted for the countdown. The header's *drain* elapsed starts at zero and
-/// therefore lives in those bands: it **wants** the per-second motion, because a drain is a
-/// clock the operator sits and watches, and `Quitting 0s` is the truth about a drain that
-/// just began.
-///
-/// Shared (`pub(crate)`) with the shell's `every_fixed_column_holds_its_widest_cell` width-pin
-/// test too, so the
-/// reserved `NEXT_COL_WIDTH` and the values that must fit it read the one formatter.
+/// An elapsed duration in its two largest units: `45s`, `1m 2s`, `4h 3m`, `3d 4h`, a whole
+/// unit dropping the zero. Shared by every board duration but the log view's clock form.
 pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
     let secs = d.as_secs();
     if secs < 60 {
@@ -2481,58 +1559,14 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
     }
 }
 
-/// The selection-aware footer (ADR-0025 §footer). Resolved **highest-precedence-first
-/// via early returns** (slice 5), so the three affordances coexist without ambiguity:
-///
-/// 1. **filter-typing** (`Filter::Typing`): the filter prompt, e.g. `/ filter: dep_`
-///    — so the user sees what they are typing and that a filter is on.
-/// 2. **transient flash** (`model.flash_message(now)`): a live one-line
-///    [`Notice`](crate::notice::Notice) (an ack, a refusal, a reload verdict), composed by
-///    [`legend::flash_footer`](crate::legend::flash_footer) exactly as the run
-///    and info views compose theirs. It sits at the
-///    contextual level — it replaces the contextual footer but loses to the live
-///    filter-typing prompt. A flash auto-expires, at which point the
-///    footer reverts to the byte-for-byte same contextual string below.
-/// 3. **normal contextual** (`Filter::Active`/`Off`): the keybinding hints for the selected
-///    row and nothing else — it names neither the selection nor its state, both of which the
-///    row's own cells carry a line or two above under the selection bar. An `Active`
-///    filter additionally shows a compact `· /needle (esc)` affordance so a confirmed
-///    filter never makes the contextual footer unreachable. No rows (an empty model,
-///    or a filter matching nothing) yields just the hints + that affordance.
-///
-/// `s`/`x`/`t`/`r` are **state-gated** by the selected service (ADR-0026, as amended
-/// 2026-08-12): the cell is always printed and the gate picks its *weight* — `s` is live
-/// only when the service is stopped/ERR, `x` only when it is idle/busy (or wedged, where it
-/// reads `force-stop`), and an inactive control key is **dimmed, not omitted**. The gate
-/// moved from composition to rendering so the block of keys under the operator's eyes stops
-/// reflowing every time the daemon moves the card. `Ctrl+R` reloads the config (ADR-0028),
-/// `o` opens the log view (ADR-0027), `i` opens the info/detail view (ADR-0030), `/` finds,
-/// `?` opens help, `q` quits.
-///
-/// Those glyphs are the **stock** spellings: every one is looked up in `keys` (the
-/// effective keymap) by action, so a `keys { }` rebind moves the advertised key with
-/// dispatch, and an unbound action drops its hint rather than advertising a key that does
-/// nothing. That holds for the two prose sites too — the filter prompt's leading glyph and
-/// the `(esc)` clear affordance.
-///
-/// **Quitting owns no branch here.** A drain is reported once, by the header
-/// (`Quitting <elapsed> (n busy)`), and a wedged service can hold one for an hour — so the
-/// footer keeps its normal contextual legend rather than spending the whole line
-/// duplicating the header. What it drops is exactly the hints the input side refuses
-/// (`keys::REFUSED_WHILE_QUITTING`: reload — the verbs a quit serves per service stay), and it
-/// drops them *through* `keys` — a refused action reads as unbound — so no branch below
-/// needs to know about the drain and none can advertise a dead key.
-///
-/// Returns the footer as a flat `Vec<Hint>`. The filter-typing prompt and a live flash
-/// (precedences 1–2) are each a single [`Hint::Bare`] — dynamic prose that never whitens;
-/// the contextual / no-selection branches (precedence 3) mix the trailing `Bare` affordance
-/// with `Hint::Key` hints that whiten structurally, so a `[…]` a user types into a needle
-/// is never dressed up as a key.
-///
-/// Those three branches also mark their **category seams** with [`Hint::Break`] — actions ·
-/// inspect · view · global, cut along the keymap scopes — so the shell lays them out as a
-/// column grid ([`legend::grid_rows`]) instead of wrapping at whatever atom happens to fit.
-/// The markers are zero-width and stripped by the flat fallback.
+/// The selection-aware footer, highest precedence first: the filter prompt while typing,
+/// then a live flash, then the contextual keys for the selected row, which name neither the
+/// selection nor its state, since the row carries both. The operator keys are state-gated:
+/// always printed, dimmed rather than omitted, so the block under the operator's eyes does
+/// not reflow as the card moves. Every glyph comes from `keys`, so a rebind moves it and an
+/// unbound action drops it. Quitting owns no branch: the header reports the drain, and the
+/// refused keys drop out through `keys`. [`Hint::Break`] seams cut the contextual footer
+/// into the column grid's categories.
 fn footer(
     model: &DashboardModel,
     rows: &[Row],
@@ -2540,32 +1574,21 @@ fn footer(
     now: Instant,
     keys: Keys<'_>,
 ) -> Vec<Hint> {
-    // Precedence 1 — while typing, the prompt owns the footer. Its leading glyph is the
-    // `filter` key itself (a prose-embedded key is still a key, so it tracks a rebind);
-    // an unbound `filter` interpolates empty, which is unreachable anyway — this state is
-    // entered only *by pressing* that key.
+    // While typing, the prompt owns the footer; its glyph is the `filter` key itself.
     if let Filter::Typing(needle) = model.ui.filter() {
         let slash = keys.primary(act::LIST_FILTER).unwrap_or_default();
         return vec![Hint::bare(format!("{slash} filter: {needle}_"))];
     }
-    // Precedence 2 — a live transient flash replaces the contextual footer. Placed before
-    // the contextual build so expiry reverts to the byte-for-byte same contextual footer.
+    // Before the contextual build, so expiry reverts to the very same footer.
     if let Some(msg) = model.flash_message(now) {
         return crate::legend::flash_footer(&msg);
     }
-    // Off / Active: the contextual footer, with a compact Esc-clear affordance when
-    // Active (kept short to stay near the 74-col target frame). The affordance is a glued
-    // `Bare` — its leading ` · ` connector lives in the string, so wrap keeps it welded to
-    // the last key.
-    // Both glyphs in the affordance are keymap-sourced like every other key: the leading
-    // one is `filter`, the parenthesised one `filter_clear` — lowercased, keeping the
-    // affordance's deliberately-lowercase prose convention (it is a `Bare`, so the
-    // Title-case key-cell guard does not apply).
+    // An active filter adds a glued ` · /needle (esc)` affordance, both glyphs from the
+    // keymap; the clear key is lowercased, the affordance being prose.
     let affordance = match model.ui.filter() {
         Filter::Active(needle) => {
             let slash = keys.primary(act::LIST_FILTER).unwrap_or_default();
-            // An unbound clear key drops its whole parenthetical rather than printing an
-            // empty `()` — a footer never advertises an unpressable key.
+            // An unbound clear key drops its whole parenthetical.
             let clear = match keys.primary(act::LIST_FILTER_CLEAR) {
                 Some(key) => format!(" ({})", key.to_lowercase()),
                 None => String::new(),
@@ -2574,11 +1597,8 @@ fn footer(
         }
         _ => None,
     };
-    // The busy lens's state rides its own key cell — the `f follow ●/○` convention
-    // (`docs/tui-style.md` §7), the glyph in the *label* so only the key whitens. Built once
-    // for all three arms: it is the last cell of the movement/view category on each, and a
-    // board lensed to zero rows lands on the **no-selection** arm, where this cell is the
-    // only thing naming the key that undoes it.
+    // The busy lens's state rides its own key cell, the glyph in the label. On a board
+    // lensed to zero rows it is the only thing naming the key that undoes it.
     let busy = keys.hint(
         act::LIST_FILTER_BUSY,
         if model.is_busy_only() {
@@ -2588,40 +1608,28 @@ fn footer(
         },
     );
     match selected.and_then(|i| rows.get(i)) {
-        // A group header is selected: no operator/log/info keys apply (they are inert on a
-        // group), so its footer carries only the keys that do work there — the collapse
-        // toggle (verb reflecting the current state) plus the globals. It names nothing:
-        // which row is selected is carried by the row's own background bar, a line or two
-        // above, and a second printing costs the line that wraps first.
+        // A group header: the operator keys that fan out, the collapse toggle and the
+        // globals. It names nothing; the selection bar carries that.
         Some(Row {
             kind: RowKind::Group { collapsed, .. },
             ..
         }) => {
-            // The collapse hint names both `Enter` and the directional key for the current
-            // state (`h` folds an expanded group, `l` opens a collapsed one, ADR-0066) — the
-            // verb flips with state exactly as `s`/`x` do. Arrows stay in the help overlay.
+            // The verb flips with state, as `s`/`x` do.
             let collapse = if *collapsed {
                 keys.hint_pair(act::LIST_PEEK, act::LIST_GROUP_EXPAND, "expand")
             } else {
                 keys.hint_pair(act::LIST_PEEK, act::LIST_GROUP_COLLAPSE, "collapse")
             };
-            // Operator hints lead (mirroring the service row's order), each advertised only
-            // when ≥1 member can take it (ADR-0064) over the selected group's members — the
-            // same `/`-filtered, subtree-folded set the header's rollup covers and an operator
-            // key fans over; then the collapse toggle and the globals.
-            // The lane keys are the one pair that does **not** fan out over the members:
-            // `+`/`-` act on `selected_card()`, and a group header is not a card, so they are
-            // always dim here.
+            // Each operator key is live when any member can take it. The lane keys act on a
+            // card, and a header is not one, so they are always dim here.
             let mut hints = control_hints(&model.selected_targets(), false, false, keys);
-            // Category seams (`Hint::Break`) cut the same way as the service arm, minus the
-            // inspect category — no log/info/peek key applies to a group.
+            // The same seams as the service arm, minus inspect.
             hints.push(Hint::Break);
             hints.extend(collapse);
             hints.extend(
                 [
                     keys.hint_pair(act::LIST_COLLAPSE_ALL, act::LIST_EXPAND_ALL, "fold all"),
-                    // A group header only exists in grouped view, so this arm's flat hint
-                    // always names the direction it can go: `flat`.
+                    // A header only exists in grouped view, so the hint always says `flat`.
                     keys.hint(act::LIST_VIEW, "flat"),
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
                     busy,
@@ -2637,40 +1645,19 @@ fn footer(
             kind: RowKind::Service { .. },
             ..
         }) => {
-            // The copies the row's keys reach: the one card of a single service, or every live
-            // copy of a multi-copy family (ADR-0047 #8, as amended 2026-10-20). Each cell is
-            // live when **any** of them can take its key — the reading a group header gives
-            // its members — which for one card is exactly its own per-badge gate, so a single
-            // service's footer is unchanged.
-            //
-            // The footer names nothing and restates no state: the row it controls carries
-            // both — its identity in the `service` cell, its state in the `State` cell — a
-            // line or two above, under a selection bar that survives every shed rung, so a
-            // second printing costs the line that wraps first. The arm opens flush at column
-            // 0 on `s start` — four fixed cells in the `s x t r` order the operator reaches
-            // for, whatever the badge is doing.
-            //
-            // A force-abandoned (poisoned) `Crashed` card refuses `s` (Decision 2); read the
-            // flag off the selected card so both the footer and the dispatch gate
-            // (`command_for_card`) read the same source of truth. `+ widen` / `- narrow` move
-            // the selected service's **queue lane**, so they are gated on the selection naming
-            // one rather than on its badge.
+            // The copies the row's keys reach: one card, or every live copy of a family, each
+            // cell live when any of them can take its key. A poisoned crash refuses `s`, read
+            // off the same flag the dispatch gate reads; the lane keys need a lane.
             let poisoned = model.selected_card().is_some_and(|c| c.poisoned);
             let on_a_lane = model.selected_card().is_some_and(|c| !c.queue.is_empty());
             let mut hints = control_hints(&model.selected_targets(), poisoned, on_a_lane, keys);
-            // Category seams (`Hint::Break`): act on this service · inspect it · move around
-            // the list · the daemon. `grid_rows` runs each down its own column, so the
-            // grouping is spatial and a gated-off category is just a missing column.
+            // Seams: act on this service, inspect it, move around, the daemon.
             hints.push(Hint::Break);
             hints.extend(
                 [
                     keys.hint(act::LIST_OUTPUT, "output"),
                     keys.hint(act::LIST_INFO, "info"),
-                    // `Enter` (also `Space`) opens this service's activity peek (the third expand
-                    // level) — a service-inspection gesture alongside `o output`/`i info`. Named only
-                    // on a service row; a group header's footer advertises its own collapse verb
-                    // instead. Directional keys stay group-nav (ADR-0066), so the peek toggle is
-                    // Enter/Space only — the hint teaches it.
+                    // `Enter`/`Space` opens the activity peek; directional keys stay group nav.
                     keys.hint(act::LIST_PEEK, "peek"),
                 ]
                 .into_iter()
@@ -2680,9 +1667,7 @@ fn footer(
             hints.extend(
                 [
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
-                    // The label names the view the key would switch *to* (the run view's
-                    // `Tab tree`/`Tab log` precedent, `docs/tui-style.md` §7), so it reads as a
-                    // destination rather than a state.
+                    // Names the view the key switches to, a destination rather than a state.
                     keys.hint(
                         act::LIST_VIEW,
                         if model.is_flat() { "grouped" } else { "flat" },
@@ -2696,10 +1681,7 @@ fn footer(
             push_tail(&mut hints, keys, affordance);
             hints
         }
-        // A queue-lane row is selected: it is not a card, so every operator verb and every
-        // inspect key is inert on it (the inspect category is absent, as on the group arm).
-        // What *does* work there is the pair of lane verbs, so they lead the arm; the rest is
-        // movement/view and the globals. It names no lane — the selection bar does that.
+        // A queue lane row is not a card: only the lane verbs work there, so they lead.
         Some(Row {
             kind: RowKind::Queue { .. },
             ..
@@ -2715,8 +1697,7 @@ fn footer(
             hints.extend(
                 [
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
-                    // A lane row exists in **both** views, so the label is state-keyed like
-                    // the service arm's — a fixed word would lie in one of them.
+                    // A lane row exists in both views, so the label is state-keyed.
                     keys.hint(
                         act::LIST_VIEW,
                         if model.is_flat() { "grouped" } else { "flat" },
@@ -2730,17 +1711,14 @@ fn footer(
             push_tail(&mut hints, keys, affordance);
             hints
         }
-        // No selection: start/stop/restart need a selection, so they are omitted; the
-        // remaining keys are all global. A peek row, the section's blank spacer and the
-        // `Queues` section header are never the selected row (the cursor skips all three), so
-        // a `Some` of any of them here is unreachable — it falls back to this global footer.
+        // No selection: only the global keys. The cursor skips peek, spacer and `Queues`
+        // header rows, so they fall back here too.
         None
         | Some(Row {
             kind: RowKind::Peek { .. } | RowKind::Spacer | RowKind::QueuesHeader,
             ..
         }) => {
-            // Category seams as on the service arm, minus the actions category — nothing here
-            // acts on a selection.
+            // As on the service arm, minus the actions category.
             let mut hints: Vec<Hint> = [
                 keys.hint(act::LIST_OUTPUT, "output"),
                 keys.hint(act::LIST_INFO, "info"),
@@ -2764,8 +1742,7 @@ fn footer(
     }
 }
 
-/// The globals that close every contextual footer arm — `reload`, help and quit, in a category
-/// of their own — then the arm's filter `affordance`, if one is active.
+/// The globals closing every contextual footer arm, then the filter `affordance`.
 fn push_tail(hints: &mut Vec<Hint>, keys: Keys<'_>, affordance: Option<Hint>) {
     hints.push(Hint::Break);
     hints.extend(
@@ -2780,39 +1757,12 @@ fn push_tail(hints: &mut Vec<Hint>, keys: Keys<'_>, affordance: Option<Hint>) {
     hints.extend(affordance);
 }
 
-/// The operator cells for the selected row's `targets` — a service's copies, or a **group**'s
-/// members (ADR-0064) — in the `s x t r` order, then the lane pair (ADR-0026 §key gating, as
-/// amended 2026-08-12). Every cell is **always emitted** and the gate picks its weight — an
-/// inapplicable control key is rendered dim, never dropped, so the footer's shape is a
-/// constant of the arm and does not track the selection. Each is **live when at least one
-/// target can take it**, folding the same `can_start`/`can_stop`/`can_run` (and the
-/// not-`Stopping` restart) gates the dispatch reads — **including** the poison gate both `[s]`
-/// and `[r]` carry, so a selection whose only otherwise-eligible targets are force-abandoned
-/// advertises neither as live and never dispatches an empty batch — so the advertised key and
-/// the fanned-out dispatch ([`top_command`](crate::top)) can never drift. A cell is missing
-/// only when its action is **unbound**.
-///
-/// - `x` is a **single** cell for a single gesture. A `Stop` whose selection holds ≥1
-///   `Stopping` target opens the force-confirm modal *instead of* writing a stop
-///   (`crates/app/src/top.rs`, ahead of the fan-out arm; Decision 5 for a group), so `x` there
-///   means force-stop and nothing else: the cell reads `force-stop` and is live. Otherwise it
-///   reads `stop`, live exactly when a target can be stopped. One cell, one meaning — a mixed
-///   group used to advertise `x stop` **and** `x force-stop` where pressing `x` could only
-///   ever force.
-/// - `poisoned` (the selected card is a force-abandoned `Crashed` one) adds an inert note after
-///   `x`: rather than leave the operator guessing at the two muted slots (`[s]`, `[r]`), it
-///   states why the card can't be started and what lifts the gate — its abandoned thread
-///   finishing — under the ✕ Crashed glyph in the key column (like the orphan 🪦 marker), in
-///   the same wording as the info-view `Recovery` row and the force-abandon modal so the
-///   surfaces agree. It is a `Note`, not a key, and explains a state rather than holding a slot.
-/// - `t run now` is live only when a run is (`can_run`, i.e. Idle), matching the `run_selected`
-///   dispatch so the key is never inert when it reads live. `r restart` dims while a target is
-///   draining (`Stopping`), matching the now-inert restart routing; a settled orphan keeps it
-///   live (drop), and a force-abandoned card's restart is a daemon-side no-op.
-/// - `+ widen` / `- narrow` are live exactly when `on_a_lane`: a card on a lane keeps them live
-///   in every state — narrowing a lane a run is holding is legitimate and never interrupts it.
-///   Last in the actions category, past the four per-service verbs: the lane is a level up from
-///   the service.
+/// The operator cells for the selected `targets`, in `s x t r` order, then the lane pair.
+/// Every cell is always emitted and dimmed when no target can take it, folding the same
+/// gates the dispatch reads, poison included, so the advertised key and the fan-out cannot
+/// drift. `x` reads `force-stop` when a target is `Stopping`, since the press then can only
+/// force. A poisoned card adds a note saying why `s` and `r` are dim and what lifts the
+/// gate. The lane keys are live whenever the card is on a lane.
 fn control_hints(
     targets: &[&CardModel],
     poisoned: bool,
@@ -2845,11 +1795,7 @@ fn control_hints(
     hints
 }
 
-/// Format a token count by magnitude, so the usage counter reads compactly at any
-/// scale: `<1000` verbatim (`"0"`, `"942"`), `<1_000_000` as thousands to one decimal
-/// (`"1.2k"`, `"12.3k"`), else millions to one decimal (`"2.3M"`). The chosen unit is
-/// the largest that keeps the leading number small (mirroring
-/// [`narrate::format_duration`](afkd_engine::narrate::format_duration)'s magnitude rule).
+/// A token count by magnitude: `942`, `12.3k`, `2.3M`.
 pub(crate) fn format_tokens(n: u64) -> String {
     if n < 1_000 {
         format!("{n}")
@@ -2860,14 +1806,9 @@ pub(crate) fn format_tokens(n: u64) -> String {
     }
 }
 
-/// Format a byte count by magnitude for the host-load strip (ADR-0080), on
-/// [`format_tokens`]' discipline one base over: powers of **1024**, one decimal below ten
-/// (`"9.7G"`), none at or above (`"16G"`), suffixes `k`/`M`/`G`/`T`, and a bare integer
-/// below `1024` (`"0"`, `"512"`).
-///
-/// **One** formatter for both memory and rates — the rate sites append `/s` — so a strip can
-/// never spell 1.2 megabytes two ways. The rounding is applied *before* the ten-boundary
-/// test, so `10 * 1024 - 1` reads `"10k"` rather than a four-cell `"10.0k"`.
+/// A byte count by magnitude for the host-load strip, in powers of 1024: one decimal below
+/// ten (`9.7G`), none above (`16G`). One formatter for memory and rates. Rounded before the
+/// ten test, so `10 * 1024 - 1` reads `10k` rather than `10.0k`.
 pub(crate) fn format_bytes(n: u64) -> String {
     const UNITS: [&str; 4] = ["k", "M", "G", "T"];
     if n < 1024 {
@@ -2889,17 +1830,12 @@ pub(crate) fn format_bytes(n: u64) -> String {
 
 #[cfg(test)]
 impl ListView {
-    /// The footer rendered to plain text (the bracket-free `keys label` projection the
-    /// shell paints) — lets the layout tests assert against a flat string with bracket-free
-    /// needles. See [`crate::legend::render_text`].
+    /// The footer as plain text, for the tests.
     fn footer_text(&self) -> String {
         crate::legend::render_text(&self.footer)
     }
 
-    /// The footer's key cells as `("keys label", live)`, in order — the axis a state gate
-    /// moves now that it picks a cell's *weight* rather than its presence. Rendered through
-    /// [`crate::legend::render_text`] so the needle a test writes is the string the shell
-    /// paints; absence still reads as absence (an unbound action contributes nothing).
+    /// The footer's key cells as `("keys label", live)`, in order.
     fn footer_cells(&self) -> Vec<(String, bool)> {
         self.footer
             .iter()
@@ -2912,9 +1848,7 @@ impl ListView {
             .collect()
     }
 
-    /// Whether the footer carries `cell` (`"s start"`), and if so whether it is live —
-    /// `None` when the cell is not there at all, which is now only ever an unbound action or
-    /// an arm that has no such key.
+    /// Whether the footer carries `cell`, and whether it is live; `None` when absent.
     fn footer_cell(&self, cell: &str) -> Option<bool> {
         self.footer_cells()
             .into_iter()

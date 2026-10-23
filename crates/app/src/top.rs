@@ -1,32 +1,10 @@
-//! The `afkd top` client (ADR-0060 §1/§3/§7): attach to a running daemon's local
-//! control socket, seed the afkd-tui dashboard from the attach snapshot, fold the
-//! wire event + log stream into that same model, and send the operator-subset
-//! controls back over the wire.
+//! The `afkd top` client, the mirror of [`crate::host`]: attach to a daemon's control
+//! endpoint, seed the afkd-tui dashboard from the snapshot, fold the event and log stream
+//! into it, and send the operator controls back (ADR-0060).
 //!
-//! This is the **client** half of the client/server split — the mirror of
-//! [`crate::host`]. It is a **pure observer** (ADR-0060 §1): `q`/`Ctrl-C` detach the
-//! client (exit 0) without ever draining the daemon. A daemon that goes away
-//! **mid-session** is not a client failure either — the dashboard holds, shows a
-//! disconnected banner, and reconnects when the daemon comes back (a full handshake,
-//! the proto re-checked, then a fresh snapshot reseed). The only failure exits are
-//! *no-daemon-at-startup* (a clear pointer at how to start one) and an *incompatible
-//! daemon on re-attach* — both exit 1. A daemon self-update / restart (the `afkd_quit`
-//! flow) is thus survivable, not fatal.
-//!
-//! The heavy lifting is reused, not re-implemented: the dashboard model, its fold
-//! reducer, and the terminal shell are the **same** [`afkd_tui`] surface — the live
-//! dashboard now attaches from this client rather than an in-process TUI (ADR-0060
-//! [D3]); the log fold reuses the tested [`afkd_tui::log_channel`] `ChannelLogSink`
-//! path. What is client-specific is the
-//! wire seam — the handshake, the reader thread, and the two testable decision
-//! halves ([`top_command`] / [`dispatch_top_control`]) plus the small pure
-//! conversions ([`badge_from_state`] / [`event_to_service_event`]).
-//!
-//! **Local by default, remote over TCP when configured (ADR-0060 §7).** With no argument
-//! `afkd top` attaches to the default local UDS the daemon binds ([`crate::socket_path`]),
-//! or to the client `top { endpoint }` default; `afkd @<ip:port> top` (or a `top { endpoint }`
-//! address) attaches over TCP, supplying the password from `top { password }` or an
-//! interactive no-echo prompt (§6). The UDS never uses a password (local trust).
+//! A pure observer: `q`/`Ctrl-C` detach without draining the daemon, and a daemon that goes
+//! away mid-session leaves a held dashboard that reconnects when it returns, so a restart
+//! is survivable. Only no-daemon-at-startup and an incompatible daemon on re-attach exit 1.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -63,18 +41,12 @@ use crate::proto::{
 };
 use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
 
-/// Where `afkd top` attaches: the default local UDS (path) or a TCP endpoint (address +
-/// the password to send). Resolved once by [`run_top`] from the `<ip:port>` arg / the
-/// `top { }` config; threaded through [`attach`] and the session loop so a reconnect targets
-/// the same endpoint. `pub(crate)` alongside [`seed_from_snapshot`], whose signature names it.
+/// Where `afkd top` attaches, resolved once so a reconnect targets the same endpoint.
 pub(crate) enum Target {
-    /// The local unix-domain socket at this path — no password (local trust, §6).
+    /// The local socket at this path; no password (local trust).
     Uds(PathBuf),
-    /// A remote TCP endpoint and the password to authenticate with, if the client has
-    /// one yet (§6). `None` is the dial-first state: no `top { password }` was stored, so
-    /// the client asks the daemon whether the endpoint is gated at all before prompting —
-    /// an open or misconfigured endpoint is never prompted for. Filled in from the prompt
-    /// after a [`Handshake::Challenge`], and reused unchanged by every reconnect.
+    /// A TCP endpoint and its password, if the client has one yet. `None` dials first and
+    /// prompts only on a [`Handshake::Challenge`], so an open endpoint is never prompted for.
     Tcp {
         addr: String,
         password: Option<String>,
@@ -82,9 +54,7 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    /// The dashboard header / unreachable-message label for this endpoint (the socket path
-    /// or the TCP address) — there is no config path on the wire. Also what `afkd stop` and
-    /// its siblings name in every diagnostic they print ([`crate::control`]).
+    /// The endpoint label for the header and every diagnostic.
     pub(crate) fn label(&self) -> String {
         match self {
             Target::Uds(path) => path.display().to_string(),
@@ -92,11 +62,8 @@ impl Target {
         }
     }
 
-    /// The endpoint to *show* in the header, or `None` to hide it. A `Uds` is always the
-    /// default local socket (the only UDS `resolve_target` yields), which carries no
-    /// information — you already know it — so it is hidden; a `Tcp` target is a remote
-    /// `ip:port` worth naming, so it renders. Distinct from [`label`](Self::label), which
-    /// still spells out either endpoint for the unreachable-message path.
+    /// The endpoint to show in the header: the default local socket says nothing, so it
+    /// is hidden.
     fn display(&self) -> Option<String> {
         match self {
             Target::Uds(_) => None,
@@ -104,47 +71,27 @@ impl Target {
         }
     }
 
-    /// Whether this endpoint shares the daemon's filesystem — the local UDS. Only a local
-    /// client can read the daemon's persisted `<state dir>/runs` to seed each service's run tree,
-    /// activity peek, and log view on attach (ADR-0068/ADR-0063); a TCP client has no
-    /// filesystem path, so it reads nothing itself.
-    ///
-    /// A TCP client is **not** left live-only, though: the daemon serves it the *tree* half of
-    /// that read instead, as a `Frame::Backfill` burst ahead of the live stream (ADR-0068
-    /// decision 5's remote amendment) — same reader, same `TRACE_TREE_CAPACITY` bound, same
-    /// `TraceTree` fold, so a remote run tree matches a local one. The **log** half is not
-    /// served yet (its overlap guard, `LogSeam`, is armed client-side from the exact texts the
-    /// backfill pushed, which a wire replay would have to re-plumb): a remote client's log pane
-    /// still starts empty and fills forward. So this predicate now means exactly "read the disk
-    /// yourself" — cheaper and off the wire — not "is a backfill possible at all".
+    /// Whether this client can read the daemon's persisted runs itself. A TCP client gets
+    /// the tree half as a `Frame::Backfill` burst instead; its log pane still starts empty,
+    /// since the log overlap guard is armed from the texts a local backfill pushed.
     fn is_local(&self) -> bool {
         matches!(self, Target::Uds(_))
     }
 }
 
-/// The endpoint + stored-password decision `afkd top` makes before connecting, pure and
-/// testable: the address comes from the `<ip:port>` arg, else `top { endpoint }`, else the
-/// local UDS (`None`); the stored password always comes from `top { password }`, independent
-/// of where the address came from (§6/§7 precedence). A `None` address ⇒ UDS (no password).
+/// The endpoint and stored password `afkd top` resolves before connecting.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TargetSpec {
     /// The resolved TCP address, or `None` for the local UDS.
     pub(crate) addr: Option<String>,
-    /// The stored password from `top { password }`, if any (used only for a TCP address).
+    /// The stored `top { password }`, used only for a TCP address.
     pub(crate) stored_password: Option<String>,
 }
 
-/// Resolve the endpoint + stored password from the CLI arg and the client `top { }` config
-/// (ADR-0060 §6/§7). Precedence: the `<host[:port]>` arg wins over `top { endpoint }`; the
-/// stored password is `top { password }` regardless of the address source. Pure — the
-/// prompt-vs-stored and UDS-vs-TCP effects happen in [`run_top`].
-///
-/// Whichever source wins is normalized through [`with_default_port`], so a portless
-/// address dials [`DEFAULT_TOP_PORT`](crate::endpoint::DEFAULT_TOP_PORT) — the very port a
-/// portless `bind { listen }` binds. Normalizing *here*, before [`Target::Tcp`] is built,
-/// means the dial, the header label, and the unreachable-daemon message all name the
-/// resolved `host:port`. Shared verbatim with [`crate::control::run_control`], so the
-/// one-shot verbs and the dashboard cannot drift on endpoint precedence.
+/// Resolve the endpoint and stored password: the `<host[:port]>` arg wins over
+/// `top { endpoint }`, the password is `top { password }` whatever the source. Normalized
+/// through [`with_default_port`] here, so the dial and every message name the same
+/// `host:port`. Shared with [`crate::control::run_control`] so the verbs cannot drift.
 pub(crate) fn resolve_target(arg: Option<String>, config: Option<&Config>) -> TargetSpec {
     let top = config.and_then(|c| c.top.as_ref());
     let configured_endpoint = top.and_then(|t| t.settings.opt_scalar("endpoint").map(String::from));
@@ -157,21 +104,10 @@ pub(crate) fn resolve_target(arg: Option<String>, config: Option<&Config>) -> Ta
     }
 }
 
-/// Resolve the palette depth the client paints at from its own `top { color … }` key,
-/// with `auto` decided against the `COLORTERM` value handed in as data. Pure — the
-/// environment read and the stderr line are [`run_top`]'s.
-///
-/// The switch is **client-local**: `afkd top` reads the config on the machine the
-/// operator is sitting at, so a session attached over TCP takes its colours from there
-/// and not from the daemon's file. The daemon parses the same block and ignores the key,
-/// exactly as it already ignores `keys { }`.
-///
-/// Fail-**open**, unlike its sibling [`crate::host::parse_tcp_endpoint`]: a missing key,
-/// a valueless one, or a word that is not one of the three returns [`Palette::Ansi`] —
-/// today's render — alongside a `<config>:<line>: …` message for the caller to print. A
-/// colour is not worth refusing to start over, and this whole config read is best-effort
-/// (`top` is not a config-run mode). The stamp falls back to the `top` block's own line
-/// when the key has none ([`crate::setting_stamp`], shared with `parse_tcp_endpoint`).
+/// Resolve the client's palette from its own `top { color }`, `auto` decided against the
+/// given `COLORTERM`. Client-local, so a TCP session takes the operator machine's colours.
+/// Fail-open, unlike [`crate::host::parse_tcp_endpoint`]: a bad value returns
+/// [`Palette::Ansi`] with a message, since a colour is not worth refusing to start over.
 pub(crate) fn parse_palette(
     top: Option<&TopSetting>,
     colorterm: Option<&OsStr>,
@@ -184,9 +120,7 @@ pub(crate) fn parse_palette(
     let stamp = |key: &str, problem: String| {
         crate::setting_stamp(config_path, settings, top.line, key, problem)
     };
-    // `scalar` already words the valueless and block-valued cases ("setting `color`
-    // expects a single value"), so the two failure kinds stay distinguishable rather
-    // than collapsing into one vague line.
+    // `scalar` already words the valueless and block-valued cases distinctly.
     let word = match settings.scalar("color") {
         Ok(word) => word,
         Err(err) => return (Palette::Ansi, Some(stamp("color", err.problem))),
@@ -203,74 +137,51 @@ pub(crate) fn parse_palette(
     }
 }
 
-/// How often the shell redraws / polls for a key when idle (a 100ms dashboard tick).
+/// The idle redraw / key-poll tick.
 const TICK: Duration = Duration::from_millis(100);
 
-/// How long the pre-TUI handshake reads wait before giving up: a stuck daemon must
-/// not hang the client on plain stderr before the dashboard is ever entered. Cleared
-/// once streaming begins (streaming reads block).
+/// How long pre-TUI handshake reads wait, so a stuck daemon cannot hang the client before
+/// the dashboard is entered.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How often a detached client re-probes the endpoint while waiting for the daemon to
-/// come back. Fixed cadence, retry-forever (no backoff, no give-up): a daemon
-/// self-update / restart is a seconds-scale event and the operator launched `afkd top`
-/// precisely to watch *this* daemon, so giving up would defeat the purpose.
+/// The reconnect probe cadence: fixed, retry-forever, since a restart is seconds-scale and
+/// the operator is here to watch this daemon.
 const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
 
-/// A live attachment to the daemon: the buffered reader positioned **past** the seed
-/// snapshot (its handshake read-timeout cleared, streaming reads block), the socket's
-/// write half, and the snapshot's service vector for the seed. Produced by [`attach`]
-/// for both the initial connect and every reconnect — and by the one-shot control client,
-/// which reads its `services` snapshot and then drives the same reader/write half.
+/// A live attachment: the reader past the seed snapshot (streaming reads block), the
+/// write half, and the snapshot. Shared by the dashboard and the one-shot control client.
 #[derive(Debug)]
 pub(crate) struct Attached {
     pub(crate) reader: BufReader<ControlStream>,
     pub(crate) write_half: ControlStream,
     pub(crate) services: Vec<ServiceState>,
-    /// How long the daemon had been draining at attach time (the snapshot's `quitting_ms`),
-    /// `None` when it was not. Seeds the model into `Quitting` so a re-attach mid-drain
-    /// still reads it, back-dated by this age so the header shows the drain's true age.
+    /// How long the daemon had been draining at attach, so a re-attach mid-drain reads it
+    /// with its true age.
     quitting_ms: Option<u64>,
-    /// The daemon's version, carried off the `Welcome` handshake so the dashboard header
-    /// names the daemon it watches rather than the client build. Re-read on every attach,
-    /// so a self-updated daemon's new version replaces the old on re-seed.
+    /// The daemon's version from `Welcome`, so the header names the daemon, not the client.
     daemon: String,
-    /// The watched daemon's uptime at attach, a **duration** measured on the daemon's own
-    /// monotonic clock (ADR-0060 §3). The seed back-dates the header `up` anchor by it, so
-    /// `up` reads the daemon's uptime — and, re-read on every re-attach, jumps to the
-    /// daemon's now-larger uptime rather than resetting to 0. `0` from an older daemon that
-    /// omits the field, which falls the header back to the attach instant.
+    /// The daemon's uptime at attach, on its own clock, so `up` survives a re-attach. `0`
+    /// from an older daemon falls the header back to the attach instant.
     daemon_uptime_ms: u64,
-    /// The dashboard fold state the daemon was holding at attach (ADR-0066 amendment), or
-    /// `None` if it holds none (a daemon nobody has pushed to yet — including one just
-    /// restarted, which legitimately loses it — or an older daemon). The seed restores it
-    /// onto the fresh model, so a reconnect keeps its expanded groups and open peeks.
+    /// The fold state the daemon held at attach, restored so a reconnect keeps its expanded
+    /// groups and open peeks. `None` when nobody pushed one (or the daemon restarted).
     view: Option<proto::ViewState>,
 }
 
-/// Why an [`attach`] attempt failed, and whether it is worth retrying. `retryable`
-/// distinguishes a *transport* fault (no socket / refused / EOF or malformed mid-
-/// handshake — the daemon is simply not up yet) from a *fatal* one (a completed
-/// handshake at an incompatible proto or an explicit reject — retrying cannot fix a
-/// version mismatch). The initial attach ignores the flag (any miss exits 1 with the
-/// message); only the reconnect loop acts on it.
+/// Why an [`attach`] failed: a retryable transport fault (the daemon is not up yet) or a
+/// fatal one (an incompatible proto, a reject). Only the reconnect loop reads the flag.
 #[derive(Debug)]
 pub(crate) struct AttachError {
     pub(crate) message: String,
     retryable: bool,
-    /// The daemon answered a password-less `Hello` with a [`Handshake::Challenge`]: the
-    /// endpoint is gated and the client has no password yet (§6 amendment). Fatal like any
-    /// other completed-handshake refusal — retrying the same password-less dial cannot fix
-    /// it — but the one fault [`run_top`] answers by prompting and dialling once more,
-    /// rather than by exiting. `false` on every other constructor.
+    /// The daemon challenged a password-less `Hello`: fatal like any refusal, but
+    /// [`run_top`] answers it by prompting and dialling once more.
     pub(crate) challenged: bool,
 }
 
 impl AttachError {
-    /// No endpoint to connect to — the *no daemon (yet)* miss. Retryable (the reconnect loop
-    /// spins on it). Target-aware: a local UDS points at how to start a daemon; a TCP address
-    /// points at the daemon's `daemon { listen }` setting (lang-v2 §17.1), the remote
-    /// counterpart.
+    /// No endpoint to connect to (retryable). A local socket points at how to start a
+    /// daemon, a TCP address at `daemon { listen }`.
     fn unreachable(target: &Target) -> Self {
         let message = match target {
             Target::Uds(path) => format!(
@@ -308,9 +219,8 @@ impl AttachError {
         }
     }
 
-    /// The endpoint is password-gated and this dial carried none (§6 amendment). Fatal to
-    /// the *attach*, but [`run_top`] reads `challenged` and answers with a prompt + one
-    /// redial; the reconnect loop, whose target by then carries the password, never sees it.
+    /// The endpoint is password-gated and this dial carried none: [`run_top`] answers it
+    /// with a prompt and one redial.
     fn challenged() -> Self {
         AttachError {
             message: "the daemon requires a password".to_string(),
@@ -320,14 +230,9 @@ impl AttachError {
     }
 }
 
-/// Classify the handshake reply into the proto-recheck decision (ADR-0060 §3), pure and
-/// testable. A `Welcome` re-runs [`proto::check_proto`] (an incompatible integer is
-/// **fatal** — a self-updated daemon may have bumped it); an explicit `Reject` or an
-/// unexpected reply is fatal; a `Challenge` is fatal-but-`challenged`, which [`run_top`]
-/// answers with a password prompt and one redial (§6 amendment); a read fault (EOF /
-/// malformed / timeout mid-handshake) is **retryable** — the daemon is mid-restart, not
-/// incompatible. On success it yields the daemon's version (off the `Welcome`), which the
-/// header renders in place of the client's.
+/// Classify the handshake reply into the daemon's version. An incompatible proto, a
+/// `Reject` or an unexpected reply is fatal (a self-updated daemon may have bumped the
+/// proto); a read fault is retryable, since the daemon is mid-restart, not incompatible.
 fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, AttachError> {
     match reply {
         Ok(Handshake::Welcome { proto, daemon, .. }) => proto::check_proto(proto)
@@ -346,9 +251,7 @@ fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, Att
     }
 }
 
-/// Everything the attach snapshot seeds the model from, once [`classify_snapshot`] has
-/// unwrapped the frame: a named struct rather than a widening tuple, since the pieces are
-/// unrelated (a service vector, two clock/state scalars, and the daemon-held fold state).
+/// What the attach snapshot seeds the model from.
 #[derive(Debug)]
 struct Seed {
     services: Vec<ServiceState>,
@@ -357,13 +260,8 @@ struct Seed {
     view: Option<proto::ViewState>,
 }
 
-/// Classify the seed-snapshot frame, pure and testable. A `Snapshot` yields its service
-/// vector, its drain age (so a client attaching after the daemon's drain edge seeds
-/// `Quitting`, not `Running`, and measures from the true edge), the daemon uptime, and
-/// the fold state the daemon is
-/// holding for its clients (ADR-0066 amendment; `None` from a daemon holding none, or an
-/// older one that omits the field); any other frame is **fatal** (a protocol breach); a
-/// read fault is **retryable** (the daemon dropped mid-attach).
+/// Classify the seed-snapshot frame: any other frame is fatal (a protocol breach), a read
+/// fault retryable (the daemon dropped mid-attach).
 fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Seed, AttachError> {
     match reply {
         Ok(Frame::Meta(Meta::Snapshot {
@@ -384,15 +282,9 @@ fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Seed, AttachErro
     }
 }
 
-/// Connect + handshake + seed-snapshot, with the handshake read-timeout applied then
-/// cleared for streaming — the pure-of-TTY attach used identically at startup and on
-/// every reconnect. Failures carry an [`AttachError`] whose `retryable` flag the
-/// reconnect loop reads (the initial attach just reports the message and exits 1). Shared
-/// verbatim with [`crate::control::run_control`], which needs the same connect + snapshot and
-/// nothing else.
+/// Connect, handshake and read the seed snapshot, the handshake timeout cleared for
+/// streaming. Used at startup, on every reconnect, and by [`crate::control::run_control`].
 pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
-    // Connect over the target's transport; a TCP target carries the password to send in the
-    // `Hello`, a UDS target sends none (local trust, §6).
     let (stream, password) = match target {
         Target::Uds(path) => {
             let stream = UnixStream::connect(path).map_err(|_| AttachError::unreachable(target))?;
@@ -400,26 +292,18 @@ pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
         }
         Target::Tcp { addr, password } => {
             let stream = TcpStream::connect(addr).map_err(|_| AttachError::unreachable(target))?;
-            // Arm TCP keepalive: the streaming reads below block with no timeout, so a
-            // half-open daemon (peer vanished mid-attach) would never error out and the
-            // "reconnecting" banner would never appear. Best-effort — a failed setsockopt
-            // just leaves the connection at today's no-keepalive behaviour.
+            // Streaming reads block with no timeout, so without keepalive a half-open peer
+            // would never error and the reconnecting banner would never appear.
             let _ = crate::keepalive::arm_tcp_keepalive(&stream);
             (ControlStream::Tcp(stream), password.clone())
         }
     };
-    // A short read timeout for the handshake only — a stuck daemon must not hang the
-    // client before the TUI is up (or block a reconnect indefinitely). Cleared below once
-    // streaming begins.
     let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
     let mut write_half = stream
         .try_clone()
         .map_err(|err| AttachError::fatal(format!("cannot use the daemon socket: {err}")))?;
     let mut reader = BufReader::new(stream);
 
-    // Handshake: open with a `Hello` (carrying the password for TCP), expect a `Welcome` at a
-    // compatible version, then the seed `Snapshot`. A failed write is a lost connection
-    // (retryable).
     if let Err(err) = write_frame(
         &mut write_half,
         &Handshake::Hello {
@@ -434,7 +318,7 @@ pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
     let daemon = classify_handshake(read_frame::<Handshake>(&mut reader))?;
     let seed = classify_snapshot(read_frame::<Frame>(&mut reader))?;
 
-    // Streaming reads block from here on (an idle daemon is silent for long stretches).
+    // Streaming reads block from here on: an idle daemon is silent for long stretches.
     let _ = reader.get_ref().set_read_timeout(None);
     Ok(Attached {
         reader,
@@ -447,16 +331,8 @@ pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
     })
 }
 
-/// Prompt for the TCP password on stderr with **no echo** (§6): toggle the terminal's `ECHO`
-/// bit off via termios for the read, restore it after, and print the trailing newline the
-/// suppressed Enter would have. Best-effort — a non-tty stdin (a `tcgetattr` failure) just
-/// reads with echo rather than faulting, so a piped password still works. Linux/termios,
-/// matching the repo's target.
-///
-/// coverage: Category-A effectful exclusion — it drives the real terminal (raw termios on
-/// stdin), like `Shell::enter`; the prompt-vs-stored *decision* is `resolve_target` /
-/// `run_top` (unit-tested), and the authenticated wire path is proven by the `host`
-/// stored-password integration tests.
+/// Prompt for the TCP password on stderr with echo off. A non-tty stdin reads with echo,
+/// so a piped password still works.
 pub(crate) fn prompt_password() -> io::Result<String> {
     use std::io::BufRead as _;
 
@@ -464,8 +340,7 @@ pub(crate) fn prompt_password() -> io::Result<String> {
     io::stderr().flush()?;
 
     let fd = io::stdin().as_raw_fd();
-    // Snapshot the current termios so we can restore it; on a non-tty this fails and we read
-    // with echo (a piped secret still works).
+    // On a non-tty this fails and the read keeps its echo.
     let saved = unsafe {
         let mut term = std::mem::zeroed::<libc::termios>();
         if libc::tcgetattr(fd, &mut term) == 0 {
@@ -481,7 +356,6 @@ pub(crate) fn prompt_password() -> io::Result<String> {
     let mut line = String::new();
     let read = io::stdin().lock().read_line(&mut line);
 
-    // Restore the saved termios (echo back on) and emit the newline the hidden Enter ate.
     if let Some(term) = saved {
         unsafe {
             libc::tcsetattr(fd, libc::TCSANOW, &term);
@@ -493,29 +367,13 @@ pub(crate) fn prompt_password() -> io::Result<String> {
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
-/// Attach to the local daemon and drive the dashboard as a pure observer (ADR-0060
-/// §1), returning the exit intent.
-///
-/// The failure paths are deliberate (see the module docs): *no daemon at startup*
-/// prints a start-a-daemon pointer and exits **1** (a distinct state from a mid-session
-/// loss — "no daemon yet" ≠ "daemon went away"); an *incompatible daemon on re-attach*
-/// exits 1 with a clear line. A clean detach (`q`) or a survived daemon restart exits
-/// **0**. HOME-unset propagates through `socket_path`'s `?` (a
-/// [`DefaultConfigPathError`]) to `main`'s config banner (exit 1), like every other mode.
+/// Attach to the daemon and drive the dashboard as a pure observer, returning the exit
+/// intent: 1 for no daemon at startup or an incompatible one on re-attach, else 0.
 pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
-    // coverage: Category-A effectful exclusion — this body needs a live daemon socket
-    // and a real raw-mode TTY (`Shell::enter`), so it is not hermetically testable. The
-    // liftable decision logic is in `top_command` / `dispatch_top_control`, the pure
-    // attach classifiers (`classify_handshake` / `classify_snapshot`), `resolve_target`, and
-    // the seed/conversion free fns (unit-tested); the `cli` e2e suite covers the attach and
-    // reconnect paths end-to-end (a headless daemon + a PTY-driven `afkd top`), and the
-    // client↔server password wire path is proven by the `host` two-sided integration tests.
+    // coverage: effectful (live socket, raw-mode TTY); e2e covers it in crates/cli/tests.
     //
-    // Read the client defaults best-effort (§7): the `top.afkd` beside the entry file, read
-    // whether or not a `daemon.afkd` sits beside it (lang-v2 §17.2's client machine). A load
-    // failure just means no configured endpoint/password, not a fatal — `top` is not a
-    // config-run mode. What `top.afkd` could not give is said here, on plain stderr, before
-    // any alternate screen.
+    // The client defaults are best-effort: a load failure means no configured endpoint,
+    // not a fatal, and what `top.afkd` could not give is said on plain stderr here.
     let client = default_config_path()
         .ok()
         .map(|path| crate::configload::client(&path));
@@ -528,23 +386,18 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     };
     let spec = resolve_target(endpoint, config.as_ref());
     let mut target = match spec.addr {
-        // A TCP target dials **first**, with the stored `top { password }` if there is one
-        // and nothing otherwise (§6 amendment): only the daemon knows whether the endpoint
-        // is gated, so prompting up front would extract a secret that an open endpoint — or
-        // an unreachable one — never wants. The prompt happens below, on a `Challenge`.
+        // Dial first, with the stored password if any: only the daemon knows whether the
+        // endpoint is gated, so prompting up front would extract a secret it never wants.
         Some(addr) => Target::Tcp {
             addr,
             password: spec.stored_password,
         },
-        // No address ⇒ the default local UDS (HOME-unset propagates through this one `?`).
         None => Target::Uds(socket_path()?),
     };
 
-    // Initial attach — before any raw-mode entry, so a no-daemon refusal is plain stderr.
-    // The *initial* miss keeps ADR-0060 §1's start-a-daemon exit 1; only a mid-session
-    // loss reconnects (decision: "no daemon yet" is not the same state as "went away").
-    // A `Challenge` is the one miss answered rather than reported: prompt for the password,
-    // fold it into the target (so every later reconnect carries it), and dial once more.
+    // Before any raw-mode entry, so a no-daemon refusal is plain stderr. A `Challenge` is
+    // answered rather than reported: prompt, fold the password into the target so every
+    // reconnect carries it, and dial once more.
     let first = match attach(&target) {
         Ok(attached) => attached,
         Err(err) if err.challenged => {
@@ -572,15 +425,10 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
         }
     };
 
-    // Seed the dashboard from the snapshot, then enter the shell (RAII-restored on every
-    // return/panic). A no-TTY `afkd top` refuses with a clear line rather than a silent
-    // exit 1 — the dashboard needs a real terminal.
+    // The shell is RAII-restored on every return and panic; a no-TTY `afkd top` refuses.
     let mut model = attached_model(&first, &target);
-    // The palette depth the same file asks for (`top { color … }`), read before the config
-    // moves into the keymap below. A bad value is reported and falls back to today's
-    // 16-colour render — the line lands on plain stderr *here*, ahead of the alternate
-    // screen, and the session runs on, because `top`'s config read is best-effort. The
-    // line names the file the setting came from, `top.afkd` for a v2 config.
+    // A bad `top { color }` is reported on plain stderr ahead of the alternate screen and
+    // the session runs on 16 colours.
     let colorterm = std::env::var_os("COLORTERM");
     let (palette, palette_fault) = client_path
         .as_deref()
@@ -594,10 +442,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     if let Some(message) = palette_fault {
         eprintln!("afkd top: {message}");
     }
-    // The keymap that drives dispatch (keybindings slice 2): the loaded config's, or the
-    // stock default when no config loaded (a best-effort `top` load failure ⇒ today's keys).
-    // `resolve_target` and `parse_palette` both took their `&Config` above, so moving
-    // `config` here is clean.
+    // Both config readers above took `&Config`, so moving it here is clean.
     let keymap = config.map(|c| c.keymap).unwrap_or_default();
     let mut shell = match Shell::enter(Arc::new(SystemLogClock::new()), keymap, palette) {
         Ok(shell) => shell,
@@ -608,8 +453,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     };
 
     let session = run_session(&mut shell, &mut model, &target, first);
-    // Restore the terminal *before* any stderr — a fatal re-attach line must not land in
-    // raw mode.
+    // Restore the terminal before any stderr, so a fatal line does not land in raw mode.
     drop(shell);
     match session {
         Session::Detached => Ok(Outcome::Success),
@@ -620,45 +464,30 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     }
 }
 
-/// How a whole `afkd top` session ended, once the shell is torn down: a clean detach or
-/// survived-restart-then-quit (`Detached`, exit 0), or an incompatible daemon met on a
-/// re-attach (`Incompatible`, exit 1 after the message is printed post-teardown).
+/// How a whole `afkd top` session ended.
 enum Session {
     Detached,
     Incompatible(String),
 }
 
-/// The outer session loop: drive the dashboard against `first`, and on a **mid-session**
-/// disconnect hold the TUI and wait for the daemon to return, reseeding from each fresh
-/// attach. Ends only when the operator quits (`Detached`) or a re-attach meets an
-/// incompatible daemon (`Incompatible`).
-///
-/// The log-fold channel is minted **once** and reused across reconnects (the sink
-/// factory and receiver outlive each attach); each attach gets a fresh reader thread and
-/// wire writer over its own socket.
+/// Drive the dashboard against `first`, and on a mid-session disconnect hold the TUI and
+/// reseed from each fresh attach, until the operator quits or a re-attach meets an
+/// incompatible daemon. The log-fold channel outlives each attach.
 fn run_session(
     shell: &mut Shell,
     model: &mut DashboardModel,
     target: &Target,
     first: Attached,
 ) -> Session {
-    // Reuse the tested log-fold path (ADR-0027): a per-service `ChannelLogSink` — the same
-    // `afkd-tui` sink the fold is specified against — sanitizes, stamps, and
-    // physical-line-splits each `log` frame's text, and the shell drains `log_rx` into the
-    // model's per-service `LogRing`.
+    // The tested `afkd-tui` sink sanitizes, stamps and line-splits each `log` frame.
     let (log_sink_for, log_rx) = afkd_tui::log_channel(Arc::new(SystemLogClock::new()));
-    // The last fold state pushed to the daemon (ADR-0066 amendment), the dedupe the dispatch
-    // compares each control's after-state against. Initialized from the just-seeded model —
-    // and re-initialized after every reseed below — so the state the daemon just handed back
-    // is never immediately echoed to it.
+    // The last fold state pushed to the daemon, re-baselined after every reseed so a state
+    // the daemon just handed back is never echoed to it.
     let mut last_view = model.view_state();
     let mut conn = first;
     loop {
-        // The reader thread owns this connection's buffered reader (any bytes read past
-        // the snapshot carry over): decode each line to a `Frame` and forward it; skip a
-        // lone malformed line (§3 skew rule); exit on EOF / read error, dropping its
-        // `Sender` so the drive loop sees `Disconnected`. Detached — it dies on process
-        // exit (or when its socket is dropped), like the daemon's per-connection threads.
+        // The reader thread decodes each line to a `Frame`, skips a lone malformed line,
+        // and exits on EOF, dropping its `Sender` so the drive loop sees `Disconnected`.
         let Attached {
             reader,
             mut write_half,
@@ -670,10 +499,8 @@ fn run_session(
             .spawn(move || read_loop(reader, frame_tx))
             .ok();
 
-        // The wire writer: every inbound frame this client sends — an operator command and
-        // the fold-state push alike — is written on the write half; a broken write ends the
-        // drive loop as a *lost connection* (`Step::Lost`). One closure, not two: both share
-        // the single mutable borrow of the write half.
+        // One closure for commands and fold-state pushes: both need the one mutable borrow
+        // of the write half. A broken write is a lost connection.
         let mut writer = move |frame: &Frame| write_frame(&mut write_half, frame);
 
         match drive_top(
@@ -685,28 +512,16 @@ fn run_session(
             &mut writer,
             &mut last_view,
         ) {
-            // A clean detach (`q`) — the operator is done watching.
             Ended::Quit => return Session::Detached,
-            // The daemon went away mid-session: hold the TUI and wait for it to return.
             Ended::Disconnected => match await_reconnect(shell, model, target) {
                 Reconnect::Quit => return Session::Detached,
                 Reconnect::Fatal(message) => return Session::Incompatible(message),
                 Reconnect::Attached(attached) => {
-                    // Reseed from the fresh stream (fresh cards, banner cleared) and loop. On a
-                    // local reconnect the per-card run tree and log (ADR-0068/ADR-0063) are no
-                    // longer left empty to refill forward: they reseed from every service's
-                    // latest persisted run on disk, exactly as the initial attach does
-                    // — so a reconnect shows the latest run, not a blank board. The id-reset
-                    // worry (a restarted daemon resets its per-service node ids, so a fresh live
-                    // run re-uses a backfilled run's low ids) is now handled by
-                    // `TraceTree::open`'s generation guard, not by refusing to backfill.
-                    // A *remote* reconnect reseeds too, without a call site here: the daemon
-                    // serves its backfill per **connection**, and `await_reconnect` opened a
-                    // fresh one, so the burst arrives ahead of the new live stream.
-                    // The reseed also restores the fold state the daemon held for us
-                    // (ADR-0066 amendment), so the reconnected board keeps its expanded
-                    // groups and open peeks; `last_view` re-baselines to it so the restore is
-                    // not echoed straight back.
+                    // Reseed (fresh cards, banner cleared), the run tree and log from disk as
+                    // on the initial attach; `TraceTree::open`'s generation guard handles a
+                    // restarted daemon's reused node ids. A remote client's backfill arrives
+                    // on the fresh connection. The restored fold state re-baselines
+                    // `last_view` so it is not echoed straight back.
                     *model = attached_model(&attached, target);
                     last_view = model.view_state();
                     conn = attached;
@@ -716,68 +531,43 @@ fn run_session(
     }
 }
 
-/// The outcome of an `await_reconnect` wait: the operator quit while detached (`Quit`),
-/// the daemon came back but is incompatible (`Fatal`, tears the session down), or a
-/// fresh attach succeeded (`Attached`).
+/// The outcome of an `await_reconnect` wait.
 enum Reconnect {
     Quit,
     Fatal(String),
     Attached(Attached),
 }
 
-/// Hold the TUI while the daemon is away and re-probe the endpoint until it returns
-/// (decision: retry forever at a fixed cadence). Freezes the board and raises the
-/// centered disconnected overlay (last-known cards stay on screen, frozen, behind it),
-/// then loops on the shell tick: it draws on the heartbeat, honours `q`/`Ctrl-C` (there
-/// is nothing to drain, so it is a clean detach), swallows every other key (no daemon to
-/// serve), and every [`RECONNECT_INTERVAL`] calls [`attach`]. A retryable miss keeps
-/// spinning; a fatal one (incompatible / reject) ends the session; a success returns the
-/// fresh attach.
-///
-/// The board is frozen by **pinning the render clock**: the model is clock-free (`now`
-/// arrives as data), so drawing every frame with the single `frozen` instant captured at
-/// entry holds every `now`-fed cell (elapsed/uptime timers) at its disconnect value. A
-/// terminal resize repaints on its own [`Control::Redraw`] — still with `frozen`, so the
-/// board reflows without unfreezing; the heartbeat gate is what keeps the frozen frame
-/// alive in between, and each such repaint carries the same frame, which ratatui diffs to
-/// zero writes.
+/// Hold the TUI while the daemon is away, re-probing every [`RECONNECT_INTERVAL`] until it
+/// returns or the operator detaches. The board is frozen by pinning the render clock: every
+/// draw, a resize's too, uses the `frozen` instant captured at entry.
 fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Target) -> Reconnect {
-    // coverage: Category-A effectful exclusion — the wait scaffold needs a real shell and
-    // a live socket to re-probe; the retryable/fatal decision it acts on is
-    // `classify_handshake` / `classify_snapshot` (unit-tested), and the reconnect is
-    // driven end-to-end by the `cli` e2e (a restarted headless daemon).
+    // coverage: effectful (real shell, live socket); e2e covers the reconnect.
     let frozen = Instant::now();
     model.mark_disconnected();
     let _ = shell.draw(model, frozen);
-    // First re-probe after one full interval — the daemon just left; nothing to gain from
-    // an immediate retry into a dead socket.
+    // The daemon just left: the first re-probe waits one full interval.
     let mut last_attempt = Instant::now();
     loop {
         let now = Instant::now();
-        // Keep the frozen frame alive on the heartbeat, but always with the `frozen` clock
-        // so the board stays frozen (no motion) while detached.
         if shell.heartbeat_due(now) {
             let _ = shell.draw(model, frozen);
         }
         let polled = shell
             .poll_control(
                 TICK,
-                // While detached there is no daemon to force-stop against, so the confirm
-                // modal never captures here — pass `false` so `q` always detaches even if a
-                // modal was open at the disconnect (the reseed on reconnect clears it anyway).
+                // Nothing to force-stop while detached, so `q` always detaches even if a
+                // confirm modal was open.
                 KeyContext {
                     confirm: false,
                     ..KeyContext::of(model)
                 },
             )
             .map_err(|_| ());
-        // `q`/`Ctrl-C` (or a terminal read error) detach cleanly; every other key is
-        // swallowed — there is no daemon to serve while detached.
+        // Every other key is swallowed: there is no daemon to serve.
         if matches!(polled, Ok(Control::Quit) | Err(())) {
             return Reconnect::Quit;
         }
-        // A resize reflows the detached board on the event rather than at the next tick —
-        // same `frozen` instant, so the reflowed frame reads exactly like the one it replaces.
         if matches!(polled, Ok(Control::Redraw)) {
             let _ = shell.draw(model, frozen);
         }
@@ -792,24 +582,14 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
     }
 }
 
-/// How one drive-loop attach ended: a clean detach (`q` / a terminal read error) or a
-/// lost connection (the reader thread's `Sender` dropped, or a broken write) — the
-/// latter routes into [`await_reconnect`], not an exit.
+/// How one drive-loop attach ended; a lost connection routes into [`await_reconnect`].
 enum Ended {
     Quit,
     Disconnected,
 }
 
-/// The client drive loop: fold the wire event + log stream into the model, paint on
-/// change, and dispatch each polled control back over the wire. The client-side
-/// parallel of a supervised run's drive loop, minus the supervisor/interrupt/reload
-/// machinery a pure client has no counterpart for.
-///
-/// It returns [`Ended::Quit`] on a clean detach (`q`, an abort key mapping to
-/// `Step::Stop`, or a terminal read error) and [`Ended::Disconnected`] on a lost
-/// connection (the reader thread's `Sender` dropped, or a broken write mapping to
-/// `Step::Lost`) — a watched daemon going away is not the client's failure, so the caller
-/// reconnects rather than exits.
+/// The client drive loop: fold the wire event and log stream into the model, paint on
+/// change, and dispatch each polled control back over the wire.
 fn drive_top<F>(
     shell: &mut Shell,
     model: &mut DashboardModel,
@@ -822,23 +602,14 @@ fn drive_top<F>(
 where
     F: Fn(&str) -> Arc<dyn LogSink>,
 {
-    // coverage: Category-A effectful exclusion — the loop scaffold (draw/poll) needs a
-    // real shell; the dispatch decision it calls is `dispatch_top_control` (unit-tested).
-    // A tiny per-service sink cache avoids re-minting a `ChannelLogSink` per log line.
+    // coverage: effectful (real shell); the dispatch decision is `dispatch_top_control`.
     let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
     let mut pending_redraw = true;
-    // The held 1 Hz render clock: every draw this loop renders against `render_now`, which
-    // advances only when a new heartbeat bucket begins (`render_clock`, gated on the same
-    // `bucket_due` as `heartbeat_due`). Nav/folded-frame redraws thus repaint fresh content but
-    // read the held instant for every time-derived cell (elapsed/age/uptime/Next), so those
-    // timers tick at exactly 1 Hz instead of racing per keypress. This is the live analogue of
-    // `await_reconnect`'s `frozen` pin: pinned between ticks here, released each second.
+    // Every draw reads the held `render_now`, advanced only when a heartbeat bucket rolls,
+    // so time cells tick at 1 Hz rather than per keypress: the live twin of the `frozen` pin.
     let mut render_now = Instant::now();
     loop {
-        // Fold every pending wire frame into the model (an event → the shared reducer, a
-        // log → the reused sink, a meta-error → a flash). Each fold reports how urgently it
-        // wants paint; the drain keeps the most urgent verdict of the burst (`Repaint` is
-        // ordered least→most urgent). A disconnected reader ends the loop into a reconnect.
+        // Each fold says how urgently it wants paint; the burst keeps the most urgent.
         let mut repaint = Repaint::None;
         let mut disconnected = false;
         loop {
@@ -853,8 +624,6 @@ where
                 }
             }
         }
-        // Drain every captured log line into its service's scrollback ring (ADR-0027),
-        // exactly as a supervised run's drive loop does.
         let mut got_line = false;
         while let Ok(line) = log_lines.try_recv() {
             got_line = true;
@@ -866,23 +635,14 @@ where
 
         let now = Instant::now();
         let heartbeat = shell.heartbeat_due(now);
-        // Advance the held render clock only when the heartbeat bucket rolls (before `draw`, so
-        // it compares against the on-screen frame's bucket). Between ticks it holds, so a nav or
-        // folded-frame redraw shows new content but leaves the time cells put — content is
-        // event-driven, timers are 1 Hz.
+        // Before `draw`, so it compares against the on-screen frame's bucket.
         render_now = shell.render_clock(render_now, now);
-        // Refresh every peeked service's activity peek on the 1 Hz heartbeat as the
-        // time-derived catch-all (elapsed-in-peek, a just-closed peek's `clear()`). A peeked
-        // service's *content* already moved in-band: `apply_trace`/`apply_log` recompute that
-        // one service's peek beside the age stamp (`refresh_peek_for`), so the peek and the
-        // `Last Activity` cell it's drawn beside reset in lockstep instead of the peek lagging
-        // this heartbeat. A busy *collapsed* service is spared either way (both gate on peeked).
+        // The time-derived catch-all; a peeked service's content already moved in-band
+        // (`refresh_peek_for`).
         if heartbeat {
             model.refresh_peek();
         }
-        // The log pane renders under either focus in the combined run view (ADR-0071), so a
-        // streamed log line is on screen whenever the run view is open — not only when the
-        // log pane is focused. Redraw so the tail keeps moving beside the tree.
+        // The log pane shows under either focus of the run view.
         let log_visible = got_line && model.is_run_view();
         if should_draw(
             pending_redraw,
@@ -899,9 +659,7 @@ where
             .map_err(|_| ());
         let d = dispatch_top_control(polled, model, writer, now, last_view);
         match d.step {
-            // A clean detach (`q` / a terminal read error).
             Step::Stop => return Ended::Quit,
-            // A broken write is a lost connection, not a quit — reconnect.
             Step::Lost => return Ended::Disconnected,
             Step::Continue => {}
         }
@@ -909,36 +667,22 @@ where
     }
 }
 
-/// How urgently a folded [`Frame`] wants the board repainted. Ordered least→most urgent so
-/// a drain folds a burst with `.max()` — one lifecycle edge among a hundred telemetry
-/// frames still paints at once.
-///
-/// The split is by frame kind: a frame that moved a card's *lifecycle* (a service appeared
-/// or vanished, a badge flipped, a flash was raised) is [`Repaint::Now`]; a frame that only
-/// advanced the in-progress detail of an already-known service (a trace node, a breadcrumb,
-/// a countdown re-anchor) is [`Repaint::Coalesced`] — its content is either 1 Hz-quantized
-/// already (`render_now` is held between heartbeat buckets) or off-screen unless the run
-/// view is open, so it rides the heartbeat instead of forcing a paint per 100 ms poll.
+/// How urgently a folded [`Frame`] wants the board repainted, ordered so a burst folds with
+/// `.max()`. Lifecycle edges paint now; in-progress detail is either 1 Hz-quantized already
+/// or off-screen outside the run view, so it rides the heartbeat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(crate) enum Repaint {
-    /// The fold changed nothing on screen (an ignored frame, or one carried downstream).
+    /// Nothing on screen changed.
     #[default]
     None,
-    /// In-progress detail advanced: paint it in the run view (where the tree/log tail lives),
-    /// otherwise let the 1 Hz heartbeat carry it.
+    /// In-progress detail: paint in the run view, else let the heartbeat carry it.
     Coalesced,
-    /// A state change the operator must see without waiting for the heartbeat.
+    /// A state change the operator must see now.
     Now,
 }
 
-/// Whether this loop iteration paints. The pure half of the draw decision, lifted out of
-/// [`drive_top`] (which is a Category-A effectful exclusion) so the coalescing is testable.
-///
-/// A keypress redraw, the heartbeat and a streamed log line in the run view all paint as
-/// before. What changed is the frame trigger: it is no longer "any frame folded" but the
-/// [`Repaint`] verdict — `Now` always paints, `Coalesced` only in the run view, whose tree
-/// and log panes are fed by exactly those telemetry frames. In the overview/info views a
-/// busy service's stream thus paints at the heartbeat's 1 Hz, not the poll's 10 Hz.
+/// Whether this loop iteration paints: `Coalesced` only in the run view, so a busy
+/// service's stream paints the overview at 1 Hz, not the poll's 10 Hz.
 fn should_draw(
     pending_redraw: bool,
     repaint: Repaint,
@@ -953,8 +697,8 @@ fn should_draw(
         || (repaint == Repaint::Coalesced && run_view)
 }
 
-/// Classify one inbound [`Event`] for the general `Frame::Event` fold (the `ServiceNextRun`
-/// re-anchor is classified at its own arm in [`apply_frame`]). See [`Repaint`] for the rule.
+/// Classify one inbound [`Event`] (the `ServiceNextRun` re-anchor has its own arm in
+/// [`apply_frame`]).
 fn event_repaint(event: &Event) -> Repaint {
     match event {
         // Lifecycle edges: a badge flips, a run starts or ends, a service faults.
@@ -969,26 +713,18 @@ fn event_repaint(event: &Event) -> Repaint {
         | Event::RunFailed { .. }
         | Event::ServiceError { .. }
         | Event::ServiceCrashed { .. } => Repaint::Now,
-        // In-progress detail of an in-flight run: the breadcrumb, and the once-per-run usage
-        // stamp whose cost/turns cells only redraw with the rest of the row anyway.
+        // In-progress detail; the usage stamp's cells redraw with the rest of the row anyway.
         Event::StepEntered { .. } | Event::AgentFinished { .. } => Repaint::Coalesced,
-        // Classified at `apply_frame`'s dedicated arm; unreachable through this one, but it
-        // shares that arm's classifier so the two cannot hold a split verdict.
+        // Unreachable through this arm, but it shares `apply_frame`'s classifier so the two
+        // cannot disagree.
         Event::ServiceNextRun { next_ms, .. } => next_run_repaint(*next_ms),
-        // An unknown event folds to nothing (the §3 skew rule).
         Event::Unknown => Repaint::None,
     }
 }
 
-/// Classify a next-run re-anchor by its polarity, for both [`apply_frame`]'s dedicated arm
-/// and [`event_repaint`]'s unreachable twin.
-///
-/// A *clearing* (`None`) next-run is the visible half of a run on a poller: the woken poll
-/// loop blanks the countdown before it polls ("an Idle badge with a dead countdown is a lie",
-/// ADR-0070 §5), so it is a state change the operator must see on the frame that carried it,
-/// not one the overview may hold back to the 1 Hz heartbeat. A live re-anchor (`Some`) is the
-/// per-beat countdown stamp the coalescing exists to throttle — `Next` only ticks at the held
-/// render clock anyway.
+/// Classify a next-run re-anchor by polarity. A clearing (`None`) is the visible half of a
+/// poller's run (an Idle badge with a dead countdown is a lie), so it paints now; a live
+/// re-anchor is the per-beat stamp the coalescing exists to throttle.
 fn next_run_repaint(next_ms: Option<u64>) -> Repaint {
     match next_ms {
         None => Repaint::Now,
@@ -996,9 +732,7 @@ fn next_run_repaint(next_ms: Option<u64>) -> Repaint {
     }
 }
 
-/// One wire [`ServiceState`]'s card metadata as the [`ServiceEvent`] `$variant` (`Added` or
-/// `Changed`), for the three folds that cross a whole card: a pool's `Spawned`, and a
-/// reload's `added` and `changed`.
+/// One wire [`ServiceState`] as a [`ServiceEvent`] `$variant` (`Added` or `Changed`).
 macro_rules! card_event {
     ($variant:ident, $svc:expr) => {{
         let svc: ServiceState = $svc;
@@ -1021,19 +755,8 @@ macro_rules! card_event {
     }};
 }
 
-/// Fold one inbound wire [`Frame`] into the model. An `Event` maps to the shared
-/// [`ServiceEvent`] reducer (folds by name; unknown services ignored — §8), a `Log`
-/// routes through the reused `ChannelLogSink` (drained separately into the ring), a
-/// `Trace` folds into its service's run tree (ADR-0068, the structural sibling of the
-/// log fold; unknown services ignored the same way), a
-/// meta-`Error` and a meta-`Reloaded` (the `Ctrl+R` reload outcome) both flash — and a
-/// `Reloaded` additionally folds its per-service reconcile verdicts (ADR-0028 across the
-/// ADR-0060 split): each `added` service becomes a card with its full trigger label +
-/// sandbox flag, each `orphaned` lights the 🪦 marker, each `adopted` clears it, and each
-/// `dropped` (removed + not running) has its card pulled from the dashboard. Every
-/// other frame (snapshot / command / unknown meta / unknown) is ignored.
-///
-/// Returns how urgently the fold wants paint ([`Repaint`]) — the caller's draw trigger.
+/// Fold one inbound wire [`Frame`] into the model, returning how urgently it wants paint.
+/// Unknown services are ignored throughout.
 pub(crate) fn apply_frame<F>(
     frame: Frame,
     model: &mut DashboardModel,
@@ -1044,12 +767,9 @@ where
     F: Fn(&str) -> Arc<dyn LogSink>,
 {
     match frame {
-        // The live next-run re-anchor (ADR-0070 §2) is a card-field stamp, not a state
-        // transition, so it routes straight to `stamp_next_run` — the between-snapshots twin
-        // of the snapshot seed's `now + next_ms` anchoring (`seed_from_snapshot`), not through
-        // the `ServiceEvent` reducer. A poller re-reports each beat, keeping `Next` alive; a
-        // `None` frame clears the deadline. Placed above the general `Event` arm so the
-        // reducer never sees it.
+        // A card-field stamp, not a state transition, so it skips the reducer: the live twin
+        // of the snapshot seed's anchoring. Above the general `Event` arm so the reducer
+        // never sees it.
         Frame::Event(Event::ServiceNextRun { service, next_ms }) => {
             let repaint = next_run_repaint(next_ms);
             let deadline =
@@ -1068,56 +788,31 @@ where
             let sink = sinks
                 .entry(log.service.clone())
                 .or_insert_with(|| log_sink_for(&log.service));
-            // Carry the emitting node (ADR-0068) onto the re-minted ring line, so the client
-            // can scope the body under its run-tree leaf. An old-daemon frame carries `None`.
+            // The emitting node scopes the line under its run-tree leaf.
             sink.write_line_tagged(engine_stream(log.stream), log.line.as_bytes(), log.node);
-            // The line re-enters this loop through the sink channel and is drained in the same
-            // iteration, so its repaint need is already stated once by `log_visible`.
+            // The line comes back through the sink channel this same iteration, so
+            // `log_visible` already states its repaint.
             Repaint::None
         }
-        // A trace event (ADR-0068) folds into its service's run tree — the structural
-        // sibling of the `Log` fold. The proto→engine conversion is the inverse of the
-        // host's engine→proto map; an unknown service (a card we lack) is ignored by
-        // `apply_trace`, exactly as the log fold ignores one.
+        // The proto→engine conversion is the inverse of the host's map.
         Frame::Trace(t) => {
             let (service, event) = trace_to_engine(t);
             model.apply_trace(&service, event);
-            // The high-rate telemetry stream: on screen only in the run view's tree pane.
             Repaint::Coalesced
         }
-        // A **replayed** trace event: the daemon's on-attach run-tree backfill, served to this
-        // client because it is remote and has no filesystem path of its own (ADR-0068 decision
-        // 5's remote amendment). Identical payload, identical fold — the whole difference is
-        // that history must not restamp the card's last-activity age, which the snapshot's
-        // `last_activity_ms` already seeded from the daemon's own truth.
-        //
-        // `Now`, not the `Frame::Trace` stream's `Coalesced`: this is a **bounded, one-off**
-        // seed the daemon drains to completion ahead of the first live frame, whose whole
-        // purpose is to be on screen before the operator looks — the state the enum's `Now`
-        // names. Coalescing it (`Coalesced` paints only in the run view) leaves a restored
-        // peek painting its `empty` placeholder in the overview until the next 1 Hz heartbeat
-        // rolls, up to a second late. The live `Trace` stream stays `Coalesced` because it is
-        // **unbounded** (a `Now` per frame would paint every poll forever); the backfill burst
-        // is finite, so the drive-loop drain (`repaint.max(..)`, one draw per iteration) folds
-        // the whole burst — however deep the tree — to a single `Now` and one paint.
+        // A replayed trace event, the remote client's backfill: the same fold, except history
+        // must not restamp the card's last-activity age. `Now`, unlike the live stream: the
+        // burst is bounded, so the drain folds it to one paint, and coalescing it would leave
+        // a restored peek on its placeholder until the next heartbeat.
         Frame::Backfill(t) => {
             let (service, event) = trace_to_engine(t);
             model.apply_replayed_trace(&service, event);
             Repaint::Now
         }
-        // A **served** `run.log` tail line: the log analogue of `Frame::Backfill`, served to this
-        // client because it is remote and has no filesystem path of its own (ADR-0068 decision 5's
-        // remote *log* amendment). It folds through the same ring path the live `Frame::Log` uses
-        // (the seam is disarmed during the burst, so every served line is admitted), then — for a
-        // busy service, on the `last` line — arms the ring's content-keyed seam from the served
-        // texts, so the daemon's live replay of the in-progress run's trailing lines folds once.
-        // The text is already the sanitized ring bytes (the daemon sanitized on its read), so it
-        // is byte-identical to what a local backfill would have folded. An unknown service is
-        // ignored inside `apply_served_log`, exactly as the log/trace folds ignore one.
-        //
-        // `Now`, for the reason `Frame::Backfill` uses it: a bounded, one-off seed the daemon
-        // drains to completion ahead of the live stream, whose purpose is to be on screen before
-        // the operator looks — the whole burst folds to one paint via the drive loop's coalescing.
+        // A served `run.log` tail line, the remote client's log backfill. The seam is
+        // disarmed during the burst; the `last` line of a busy service arms it from the
+        // served texts, so the live replay of the in-progress run folds once. `Now` for the
+        // `Backfill` reason.
         Frame::BackfillLog(bl) => {
             model.apply_served_log(
                 &bl.service,
@@ -1132,17 +827,13 @@ where
             model.flash(Notice::DaemonError(message), Instant::now());
             Repaint::Now
         }
-        // The daemon no-op'd a command this client sent: the settle event the optimistic edge
-        // was waiting for will never come, so revert the card instead of leaving it
-        // mid-transition with a ticking clock — the reducer also posts the refusal that says
-        // so. A lifecycle edge like the other `Meta` arms — repaint now.
+        // The settle event the optimistic edge awaits will never come, so revert the card
+        // rather than leave it mid-transition; the reducer posts the refusal.
         Frame::Meta(Meta::ControlNoOp { service }) => {
             model.apply(ServiceEvent::ControlNoOp { service }, Instant::now());
             Repaint::Now
         }
-        // A quitting daemon refused a command this client sent (ADR-0026's 2026-10-07
-        // amendment): that service's quit stage has begun. Revert the card's optimistic edge
-        // as a no-op does, and flash the daemon's reason — repaint now.
+        // A quitting daemon refused a command: revert the optimistic edge and flash why.
         Frame::Meta(Meta::ControlRefused { service, message }) => {
             model.apply(
                 ServiceEvent::ControlRefused { service, message },
@@ -1150,18 +841,13 @@ where
             );
             Repaint::Now
         }
-        // An orphan stopped, so the daemon pulled its card out of band from any reload — the
-        // same fold a reload's `dropped` verdict takes, one name at a time. No flash: the
-        // operator pressed the key, and a footer message for their own stop would be noise.
+        // An orphan stopped. No flash: the operator pressed the key.
         Frame::Meta(Meta::Dropped { service }) => {
             model.apply(ServiceEvent::Dropped { service }, Instant::now());
             Repaint::Now
         }
-        // An `instances auto` pool minted a copy, out of band from any reload: fold it
-        // exactly as a reload's `added` list is — a full card from the carried seed, then
-        // a re-sort onto the pool-spliced order so it lands beside its base rather than
-        // appended past every configured service. No flash: the pool grows on its own
-        // schedule, and a footer message per mint would be noise.
+        // An `instances auto` mint, folded like a reload's `added`, then re-sorted so it
+        // lands beside its base. No flash: a footer message per mint would be noise.
         Frame::Meta(Meta::Spawned { service, order }) => {
             let now = Instant::now();
             model.apply(card_event!(Added, *service), now);
@@ -1170,10 +856,8 @@ where
         }
         Frame::Meta(Meta::Reloaded {
             message,
-            // The dashboard flashes the daemon's prose, and reads the machine-readable outcome
-            // only for the line's class: a `Failed` reload kept the previous config, so it is
-            // a refusal and wears the `✕`. An `Unknown` one (an older daemon) is not claimed
-            // as either and reads as a plain report.
+            // Read only for the line's class: `Failed` kept the previous config and wears
+            // the `✕`; `Unknown` (an older daemon) reads as a plain report.
             outcome,
             added,
             changed,
@@ -1182,22 +866,14 @@ where
             dropped,
             stale,
             order,
-            // The config's warnings are the one-shot `afkd reload`'s to print; the footer
-            // flashes the verdict alone.
+            // Printed by the one-shot `afkd reload`; the footer flashes the verdict alone.
             warnings: _,
         }) => {
             let now = Instant::now();
             let failed = outcome == proto::ReloadOutcome::Failed;
             model.flash(Notice::Reload { message, failed }, now);
-            // Render the reconcile outcome across the split: an added service becomes a
-            // card carrying its full trigger label/detail + sandbox flag (not a husk), a
-            // changed one has its existing card's metadata overwritten in place (a regroup
-            // moves the row), an orphaned one lights the 🪦 marker, a re-adopted one
-            // clears it.
-            // Reusing the model's `ServiceEvent` handlers keeps the mid-session-add
-            // ring-capacity logic in the model; the `Added` fold's `Stopped` badge is the
-            // terminal truth, since a hot reload inserts parked and no `armed` `Event`
-            // follows to move it — the operator's `s` is what arms the add.
+            // The `Added` fold's `Stopped` badge is the terminal truth: a hot reload inserts
+            // parked and no `armed` event follows; the operator's `s` arms the add.
             for svc in added {
                 model.apply(card_event!(Added, svc), now);
             }
@@ -1210,32 +886,21 @@ where
             for service in adopted {
                 model.apply(ServiceEvent::Adopted { service }, now);
             }
-            // A changed running service is staged, not bounced (ADR-0028): light its 🕸️
-            // stale marker. Stale names are the running subset of the drift, disjoint from
-            // added/dropped, so loop order is immaterial.
+            // A changed running service is staged, not bounced. The name sets are disjoint,
+            // so loop order is immaterial.
             for service in stale {
                 model.apply(ServiceEvent::Staled { service }, now);
             }
-            // A dropped service (removed + not running) has its card pulled entirely; the
-            // names are disjoint from added/changed/orphaned/adopted, so loop order is
-            // immaterial.
             for service in dropped {
                 model.apply(ServiceEvent::Dropped { service }, now);
             }
-            // Last, over the settled card set: normalize back to the daemon's config order,
-            // so a service the `Added` fold appended lands at its config position (ADR-0066)
-            // instead of after every card the boot seed knew. A no-change/failed reload (or
-            // an older daemon) states no order and this is a no-op.
+            // Last, so a card the `Added` fold appended lands at its config position.
             model.apply_config_order(&order);
             Repaint::Now
         }
-        // A lane's capacity moved — this dashboard's own `+`/`-`, another dashboard's, or
-        // a reload putting the declared capacity back. The flash comes from *here* rather than
-        // from the send (`ack_for` has no arm for the verb) for three reasons that are one
-        // reason: the daemon's answer is the effective value, so a press at either bound still
-        // flashes the number the lane actually holds — `0` reading as the pause it is — two
-        // dashboards' footers agree, and the operator who did not press is told the lane
-        // moved under them.
+        // The flash comes from here, not the send, because the daemon answers with the
+        // effective value: a press at either bound flashes what the lane holds, two
+        // dashboards agree, and the operator who did not press is told.
         Frame::Meta(Meta::QueueCapacity { queue, capacity }) => {
             let now = Instant::now();
             model.flash(
@@ -1248,18 +913,9 @@ where
             model.apply(ServiceEvent::QueueCapacity { queue, capacity }, now);
             Repaint::Now
         }
-        // The daemon host's load, sampled once a second on the daemon (ADR-0080): folded
-        // straight onto the model, stamped with *this* client's `Instant` so the layout can
-        // age it, and rendered by the list view's strip. The client samples nothing itself —
-        // these five numbers describe the machine the daemon runs on, which under
-        // `afkd @host:port top` is not the one this terminal is on.
-        //
-        // `Coalesced`, never `Now`: the strip lives in the list view, which the 1 Hz
-        // heartbeat repaints anyway, and a `Coalesced` verdict is the one kind that *adds*
-        // nothing to `should_draw` — a pending redraw, the heartbeat and a visible log pane
-        // each paint on their own strength regardless, and the run view (where a `Coalesced`
-        // frame does force a paint) does not draw the strip at all. So a load frame never
-        // buys a paint between heartbeats.
+        // The daemon host's load, stamped with this client's `Instant` so the layout can age
+        // it: under `afkd @host:port top` that is not this machine. `Coalesced` buys no paint
+        // between heartbeats, since the run view, the one place it would, has no strip.
         Frame::Meta(Meta::HostLoad {
             cpu_pct,
             mem_used,
@@ -1279,17 +935,12 @@ where
             );
             Repaint::Coalesced
         }
-        // The daemon crossed its drain edge: enter `Quitting` live (a client already
-        // attached at the edge). A late attacher instead seeds it from the snapshot flag.
+        // A client attached at the drain edge; a late attacher seeds it from the snapshot.
         Frame::Meta(Meta::Quitting) => {
             model.begin_quitting(Instant::now());
             Repaint::Now
         }
-        // `View` and `Command` are inbound-only (the client pushes them, the daemon never
-        // sends them); a second `Snapshot`, the status, run-listing, readiness and findings-card
-        // answers only the one-shot `afkd status` / `afkd runs` / `afkd doctor` /
-        // `afkd validate` clients ever ask for (ADR-0079 §2b/§2d/§2f/§2g), and an unknown type
-        // are ignored (§3 skew).
+        // Inbound-only frames, the one-shot clients' answers, and unknown types are ignored.
         Frame::Meta(
             Meta::Snapshot { .. }
             | Meta::Status { .. }
@@ -1304,22 +955,15 @@ where
     }
 }
 
-/// Read one `\n`-delimited line, capping the buffer at [`proto::MAX_LINE`] the same way
-/// the daemon does (`host.rs` handshake / mux loop). A hostile or buggy daemon — the real
-/// threat model for `afkd @<remote-tcp> top` — could otherwise send a huge line with no
-/// newline and make `BufReader::read_line` grow the client's buffer unboundedly. `take`
-/// bounds each read to `MAX_LINE` bytes, so an over-cap line is drained in bounded chunks
-/// that each fail to decode (skipped in [`read_loop`]) or error the handshake
-/// ([`read_frame`]) — never buffered whole. Generic over `BufRead` so it is unit-testable
-/// with an in-memory cursor.
+/// Read one line capped at [`proto::MAX_LINE`], as the daemon does: a hostile daemon could
+/// otherwise grow the buffer unboundedly with a newline-less line. An over-cap line drains
+/// in bounded chunks that each fail to decode.
 fn read_capped_line<R: BufRead>(reader: &mut R, line: &mut String) -> io::Result<usize> {
     reader.by_ref().take(proto::MAX_LINE as u64).read_line(line)
 }
 
-/// The reader thread body: decode each `\n`-delimited line to a [`Frame`] and forward
-/// it, skipping a lone malformed line (§3 skew rule) and exiting on EOF / read error or
-/// once the receiver is gone. Shared with [`crate::control`], whose one-shot driver reads its
-/// verdict off the same channel seam.
+/// The reader thread body: forward each decoded [`Frame`], skip a lone malformed line, and
+/// exit on EOF, a read error, or a gone receiver. Shared with [`crate::control`].
 pub(crate) fn read_loop(mut reader: BufReader<ControlStream>, frames: mpsc::Sender<Frame>) {
     loop {
         let mut line = String::new();
@@ -1331,36 +975,33 @@ pub(crate) fn read_loop(mut reader: BufReader<ControlStream>, frames: mpsc::Send
                         return; // the drive loop is gone
                     }
                 }
-                // A malformed line is skipped best-effort (the §3 skew rule).
             }
             Err(_) => return,
         }
     }
 }
 
-/// The drive loop's control-flow outcome, lifted out so the dispatch is testable
-/// (the client-side analogue of a supervised run's per-iteration step).
+/// The drive loop's control-flow outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     /// Keep driving the shell.
     Continue,
-    /// Detach and exit cleanly (a `q`, an abort key, or a terminal read error).
+    /// Detach and exit cleanly.
     Stop,
-    /// The connection is lost (a broken write): hold the TUI and reconnect, don't exit.
+    /// The connection is lost: hold the TUI and reconnect.
     Lost,
 }
 
-/// The result of dispatching one polled control: the loop [`Step`] and whether the
-/// control mutated visible model state (`redraw`) — the next iteration's paint trigger.
+/// The result of dispatching one polled control: the loop [`Step`] and whether it changed
+/// visible state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Dispatched {
     step: Step,
     redraw: bool,
 }
 
-/// Whether `control` is refused *right now*: a drain is in flight and it is one of the verbs
-/// [`afkd_tui::quitting_refuses`] names. That predicate is the display side's own table, so
-/// the keys the footer stops advertising while quitting are exactly the ones gated here.
+/// Whether `control` is refused right now, by the same table the footer reads to stop
+/// advertising those keys while quitting.
 fn refused_now(model: &DashboardModel, control: &Control) -> bool {
     model.is_quitting() && afkd_tui::quitting_refuses(control)
 }
@@ -1368,20 +1009,19 @@ fn refused_now(model: &DashboardModel, control: &Control) -> bool {
 /// One wire command plus the optimistic model edge it folds, if any.
 type Dispatch = (proto::Command, Option<ServiceEvent>);
 
-/// What [`top_command`] decided for one operator key: the batch to write, or why nothing
-/// will be written. An enum rather than a `(commands, refusal)` pair, so "a refusal exactly
-/// when nothing is sent" is the type's, not a convention — `Send` is never empty.
+/// What [`top_command`] decided for one key. An enum, so "a refusal exactly when nothing is
+/// sent" is the type's, not a convention.
 #[derive(Debug, Clone, PartialEq)]
 enum TopCommand {
     /// The non-empty batch the key dispatches.
     Send(Vec<Dispatch>),
-    /// Nothing reaches the wire, and this is the gate that swallowed the key.
+    /// Nothing is sent, and this gate swallowed the key.
     Refused(Refusal),
 }
 
 impl TopCommand {
-    /// The batch this decision writes — empty for a refusal. Test-only: production matches,
-    /// so it cannot drop the refusal on the floor.
+    /// The batch this decision writes, empty for a refusal. Test-only, so production cannot
+    /// drop the refusal on the floor.
     #[cfg(test)]
     fn sent(self) -> Vec<Dispatch> {
         match self {
@@ -1391,55 +1031,26 @@ impl TopCommand {
     }
 }
 
-/// Map a polled [`Control`] to the wire [`Command`]s it sends plus each optimistic model
-/// edge to fold, gated by the selected row's state — the **decision** half, pure and
-/// testable (no socket, no shell).
-///
-/// Mirrors the supervised run's control gating but emits **wire** commands (no
-/// `ControlSender`, no recipe): the operator subset carries only
-/// `Start`/`Stop`/`Run`/`Restart` plus the global `Reload`. `Reload` runs regardless of
-/// selection (it is daemon-global). Every other verb fans out over
-/// [`selected_targets`](DashboardModel::selected_targets) — one card for a service row, every
-/// live copy for a multi-copy family's, or every member for a group header (ADR-0064) —
-/// keeping only the eligible members
-/// ([`command_for_card`] drops the rest).
-///
-/// A key that sends nothing comes back [`TopCommand::Refused`] with the reason minted by the
-/// gate that swallowed it — the drain, the selection, or the card's own state — so the
-/// status line says why without a second predicate re-deciding it.
+/// Map a polled [`Control`] to the wire commands it sends plus each optimistic edge, or the
+/// [`Refusal`] the swallowing gate minted. `Reload` is daemon-global; every other verb fans
+/// out over [`selected_targets`](DashboardModel::selected_targets), keeping the eligible.
 fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
-    // While the daemon is draining, refuse the global Reload: the restart reads the config
-    // anyway, and forwarding it would only earn a `Meta::Error`. The service verbs and lane
-    // capacity changes go through — a quit serves them per service, by its stop band, and answers one
-    // it will not serve with `Meta::ControlRefused` (ADR-0026's 2026-10-07 amendment). The
-    // refusal is read from the shared table, which the footer and `?` legend consult to hide
-    // exactly these keys — one source of truth, so the two sides cannot drift.
+    // Refuse only the global Reload while draining: a quit serves the service verbs per
+    // stop band and answers the rest with `Meta::ControlRefused`.
     if refused_now(model, control) {
         return TopCommand::Refused(Refusal::Draining);
     }
-    // Reload is the one global verb — no selected row required.
     if matches!(control, Control::Reload) {
         return TopCommand::Send(vec![(Command::Reload, None)]);
     }
-    // The two lane verbs, ahead of the fan-out: they act on **a lane** — the one the selected
-    // card names, or the one the selected `Queues` row *is* — never on a set of services, so a
-    // group header (neither a card nor a lane) is refused and never raises a confirm modal.
-    // The target is **absolute** — `current ± 1` off the capacity the selected row is
-    // showing — so two dashboards pressing `+` in the same second
-    // converge instead of stacking two deltas. No bound is applied here and none is checked:
-    // the daemon clamps into `0..=MAX_QUEUE_CAPACITY` and broadcasts the capacity the lane
-    // ends up holding, which is what flashes and what re-stamps every card on the lane. A row
-    // whose daemon sent **no** capacity at all (`None` — wire skew, or a husk with no live
-    // slot) has no number on screen to step from, so it is read as the default lane of one:
-    // `+` asks for 2 and `-` asks for 0, and the broadcast then corrects. No optimistic edge
-    // either: the number on screen is the daemon's, always.
+    // The lane verbs act on a lane, never a set of services, so a group header is refused.
+    // The target is absolute (`current ± 1` off the capacity on screen), so two dashboards
+    // converge rather than stack deltas; the daemon clamps and broadcasts. A row with no
+    // capacity on the wire reads as the default lane of one. No optimistic edge: the
+    // number on screen is always the daemon's.
     if let Control::QueueWiden | Control::QueueNarrow = control {
-        // Two selections name a lane, and the keys are the two spellings of one verb: a
-        // **service** row on a lane (`+`/`-`), read first, and a **lane row** in the `Queues`
-        // section (`h`/`l`), the fallback. Both read the capacity the row in front of the
-        // operator is showing — a card's own, or the lane's `max` over its members — so the
-        // absolute target is computed off the number on screen either way. Neither resolving
-        // is refused, naming what the selection is instead.
+        // A service row on a lane (`+`/`-`) is read first, then a `Queues` lane row
+        // (`h`/`l`).
         let lane = match model.selected_card() {
             Some(card) if !card.queue.is_empty() => Ok((card.queue.clone(), card.queue_capacity)),
             Some(card) => Err(Refusal::NotOnAQueue {
@@ -1462,11 +1073,9 @@ fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
         };
         return TopCommand::Send(vec![(Command::QueueCapacity { queue, capacity }, None)]);
     }
-    // Fan out to each targeted card, dropping the ineligible ones (the "skip the rest"
-    // rule); the returned commands own their names, so the vec holds no borrow of `model`.
+    // The returned commands own their names, so the vec holds no borrow of `model`.
     let targets = model.selected_targets();
     if targets.is_empty() {
-        // A lane row names no set of services, and an empty board names nothing at all.
         return TopCommand::Refused(match model.selected_queue() {
             Some((lane, _)) => Refusal::LaneNotService {
                 lane: lane.to_string(),
@@ -1485,10 +1094,8 @@ fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
     if !batch.is_empty() {
         return TopCommand::Send(batch);
     }
-    // Nothing eligible. A group header refuses as the group — its members' reasons differ
-    // and the operator pressed the key on the header — while a service row passes its one
-    // card's own reason through. A multi-copy family's row refuses as the one service it
-    // shows: in its folded state, or as poisoned when that is every copy's reason.
+    // A group header refuses as the group, since its members' reasons differ; a service
+    // row passes its card's reason through, a multi-copy family as the one service it shows.
     TopCommand::Refused(
         match (
             model.selected_group(),
@@ -1518,9 +1125,8 @@ fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
     )
 }
 
-/// The rows `services` show on, in order, each once: a copy of a multi-copy family reads as
-/// its family's base ([`DashboardModel::row_name`]). What the confirm modal lists and the ack
-/// counts — one family is one service, however many copies a key reached.
+/// The rows `services` show on, in order, each once: a family is one service, however many
+/// copies a key reached.
 fn distinct_rows<'a>(
     model: &DashboardModel,
     services: impl Iterator<Item = &'a str>,
@@ -1535,8 +1141,7 @@ fn distinct_rows<'a>(
     rows
 }
 
-/// The operator [`Verb`] a fan-out control carries out — the word its ack leads with and a
-/// group refusal tails with. `None` for the controls that are not one of the five verbs.
+/// The operator [`Verb`] a fan-out control carries out, for its ack and group refusal.
 fn verb_for(control: &Control) -> Option<Verb> {
     match control {
         Control::StartSelected => Some(Verb::Start),
@@ -1548,18 +1153,9 @@ fn verb_for(control: &Control) -> Option<Verb> {
     }
 }
 
-/// The confirm an operator fan-out key would raise over the current selection, or `None`
-/// when it acts on ≤1 service — the instant path, which covers every individual-service row
-/// as well as a group with a single eligible member. A multi-copy family counts as **one**
-/// service: its row's key reaches every copy at once with no modal, as naming its base on the
-/// CLI does (ADR-0047 #8, as amended 2026-10-20).
-///
-/// The displayed set is derived from [`top_command`]'s own output — the same source of truth
-/// the dispatch writes from, not a re-implemented predicate — so the rows shown are the rows
-/// dispatched, each family once ([`distinct_rows`]), and `skipped` is the selected rows
-/// `command_for_card` left nothing eligible in.
-/// A refused key needs no separate check: `top_command` refuses while the daemon is
-/// draining, so it yields no confirm and falls through to the operator arm's refusal.
+/// The confirm a fan-out key would raise, or `None` when it acts on at most one service (a
+/// multi-copy family counts as one). Derived from [`top_command`]'s own output, so the rows
+/// shown are the rows dispatched; a refused key yields none.
 fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmVerb, Vec<String>)> {
     let TopCommand::Send(batch) = top_command(control, model) else {
         return None;
@@ -1583,24 +1179,17 @@ fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmV
         Control::StopSelected => ConfirmVerb::Stop { skipped },
         Control::RunSelected => ConfirmVerb::Run { skipped },
         Control::RestartSelected => ConfirmVerb::Restart { skipped },
-        // No other control fans out over a selection; the dispatch arm only offers these four.
         _ => return None,
     };
     Some((verb, targets))
 }
 
-/// Gate one card's state against a polled operator [`Control`], emitting the wire
-/// [`Command`] plus the optimistic edge to fold — or the [`Refusal`] naming why the card
-/// cannot take the op. The per-badge gating (`can_start`/`can_stop`/`can_run`, and the
-/// `Restart` running/terminal split) is the exact per-service rule the footer advertises, so
-/// a group op reuses one member-eligibility source of truth, and the refusal is read off the
-/// same arm that swallowed the key.
+/// Gate one card against a polled operator [`Control`]: the wire command plus optimistic
+/// edge, or the [`Refusal`]. The per-badge rule is the one the footer advertises.
 fn command_for_card(control: &Control, card: &CardModel) -> Result<Dispatch, Refusal> {
     let name = card.name.clone();
     match control {
-        // A **poisoned** (force-abandoned) card refuses a re-arm (Decision 2): its leaked
-        // thread may still hold the trigger's claim, so `[s]` is gated off here as well as
-        // suppressed in the footer — the client never sends a `Start` the daemon would no-op.
+        // A poisoned card's leaked thread may still hold the trigger's claim, so no re-arm.
         Control::StartSelected if card.badge.can_start() && !card.poisoned => Ok((
             Command::Start {
                 service: name.clone(),
@@ -1613,39 +1202,32 @@ fn command_for_card(control: &Control, card: &CardModel) -> Result<Dispatch, Ref
             },
             Some(ServiceEvent::Stopping { service: name }),
         )),
-        // The confirmed force-stop fans out over the selected targets, keeping only the
-        // members actually wedged in `Stopping` (Decision 5) — a mixed group forces just the
-        // stuck ones. No optimistic edge: the poisoned `Crashed` settles from the event.
+        // Only the members wedged in `Stopping`. No optimistic edge: the poisoned `Crashed`
+        // settles from the event.
         Control::ForceConfirmed if matches!(card.badge, Badge::Stopping) => {
             Ok((Command::Abandon { service: name }, None))
         }
         Control::RunSelected if card.badge.can_run() => Ok((Command::Run { service: name }, None)),
-        // A live service restarts through the stop edge (optimistic `Stopping`); a
-        // stopped/crashed one re-arms with no local edge (the daemon settles it via
-        // events). A draining card (`Stopping`) is refused, as on the run side — its
-        // thread is already joining and the supervisor drops the restart. No poison gate on
-        // this arm: `can_stop()` refuses a `Crashed` card, which is what a poisoned one
-        // always is, so it can only reach the terminal arm below.
+        // A live service restarts through the stop edge; a draining one is refused, since
+        // the supervisor drops the restart. A poisoned card is `Crashed`, so it can only
+        // reach the terminal arm below.
         Control::RestartSelected if card.badge.can_stop() => Ok((
             Command::Restart {
                 service: name.clone(),
             },
             Some(ServiceEvent::Stopping { service: name }),
         )),
-        // …which carries the same poison gate `[s]` does: the daemon no-ops a `Restart` on a
-        // force-abandoned service, and this arm mints no optimistic edge, so an ungated
-        // dispatch would leave the ack asserting a `Restarting <name>` that never happened.
+        // …which carries the poison gate: the daemon no-ops it, and with no optimistic edge
+        // the ack would assert a restart that never happened.
         Control::RestartSelected
             if matches!(card.badge, Badge::Stopped | Badge::Crashed) && !card.poisoned =>
         {
             Ok((Command::Restart { service: name }, None))
         }
-        // The two poison gates above refuse on the flag, not the badge — a poisoned card is
-        // `Crashed`, which `s`/`r` would otherwise take — so they name the flag.
+        // A poisoned card is `Crashed`, which `s`/`r` would otherwise take, so name the flag.
         Control::StartSelected | Control::RestartSelected if card.poisoned => {
             Err(Refusal::Poisoned { service: name })
         }
-        // Every other refusal is the badge's: the card is in a state the verb cannot leave.
         _ => Err(Refusal::CardState {
             service: name,
             badge: card.badge,
@@ -1672,19 +1254,10 @@ fn command_service(command: &proto::Command) -> Option<&str> {
     }
 }
 
-/// The footer acknowledgement one dispatched batch owes the operator: every verb that reached
-/// the wire says so, whether or not its optimistic edge also flipped a badge — a badge flip is
-/// invisible for a fan-out whose members are collapsed out of view, and a row that flickers is
-/// not a sentence.
-///
-/// - the five operator verbs (the confirmed force included) — `{participle} {service}` for
-///   one, `{participle} {count} {noun}` for a fan-out, the confirm modal's shape off the same
-///   [`Verb`] table. `batch` is the **dispatched**, post-gate set, so the count is what
-///   reached the wire rather than what was selected — counted in rows ([`distinct_rows`]), so
-///   a key that reached a family's three copies acks `Stopping develop`;
-/// - `Reload` — `Reloading config`, until the daemon's own verdict replaces it;
-/// - the two lane verbs — `None`: their report is the daemon's `Meta::QueueCapacity`,
-///   which carries the capacity the lane really holds after the clamp.
+/// The footer acknowledgement one dispatched batch owes the operator, since a badge flip is
+/// invisible for a collapsed fan-out. Counted over the dispatched rows, so a key that reached
+/// a family's three copies acks `Stopping develop`. `None` for the lane verbs, whose report
+/// is the daemon's clamped `Meta::QueueCapacity`.
 fn ack_for(control: &Control, batch: &[Dispatch], model: &DashboardModel) -> Option<Notice> {
     if matches!(control, Control::Reload) {
         return Some(Notice::Ack(Ack::Reload));
@@ -1709,15 +1282,10 @@ fn ack_for(control: &Control, batch: &[Dispatch], model: &DashboardModel) -> Opt
     }
 }
 
-/// Carry out one [`top_command`] decision: a refusal is posted to the footer and nothing is
-/// written; a batch is written to the wire, folding each optimistic edge, and acknowledged in
-/// the footer ([`ack_for`]). `Err(())` is a broken write — the caller's [`Step::Lost`].
-///
-/// Both dispatch sites route through here: a single-row verb comes off the operator arm, a
-/// group verb only ever reaches the wire through the confirm modal's `y`, so one helper is
-/// what keeps the two from drifting. The ack is computed before the loop (which moves the
-/// commands into frames) but posted after it, so a fan-out that died mid-write leaves no
-/// `Running 3 services` on screen for a session that just ended.
+/// Carry out one [`top_command`] decision for both dispatch sites (the operator arm and the
+/// confirm's `y`): post a refusal, or write the batch, fold each edge and ack. `Err(())` is
+/// a broken write. The ack is posted after the writes, so a fan-out that died mid-write
+/// leaves no ack for a session that just ended.
 fn dispatch_commands(
     control: &Control,
     decision: TopCommand,
@@ -1747,18 +1315,10 @@ fn dispatch_commands(
     Ok(())
 }
 
-/// The effectful half of the dispatch: apply one polled control's model/wire effect and
-/// return the loop [`Step`] + redraw. `Quit` (and a terminal read error) detach; a pure
-/// selection/filter `Intent` mutates the model; the five operator keys route through
-/// [`top_command`] into [`dispatch_commands`], which writes the wire command (a broken write
-/// signals a lost connection), folds the optimistic edge and acks the ack-less verbs in the
-/// footer; everything else is a no-op.
-///
-/// Whatever the control did, the model's fold state is compared against `last_view`
-/// afterwards and pushed as one [`Frame::View`] when it moved (ADR-0066 amendment) — so an
-/// expand/collapse/peek reaches the daemon on the keystroke that made it, not at a detach a
-/// killed connection never gets to make. A control that left the fold alone (every selection
-/// move, every operator verb) pushes nothing.
+/// The effectful half of the dispatch: apply one polled control and return the loop
+/// [`Step`] and redraw. Afterwards the fold state is pushed as one [`Frame::View`] when it
+/// moved, so an expand reaches the daemon on its keystroke, not at a detach a killed
+/// connection never makes.
 fn dispatch_top_control(
     ctl: Result<Control, ()>,
     model: &mut DashboardModel,
@@ -1767,27 +1327,21 @@ fn dispatch_top_control(
     last_view: &mut ViewState,
 ) -> Dispatched {
     let redraw = match &ctl {
-        // `q`/`Ctrl-C` detach the client (exit 0) — a pure observer never drains the
-        // daemon (§1). A terminal read error detaches too, so the RAII guard restores the
-        // terminal rather than spinning on broken input.
+        // A pure observer never drains the daemon. A read error detaches too, so the RAII
+        // guard restores the terminal rather than spinning on broken input.
         Ok(Control::Quit) | Err(()) => {
             return Dispatched {
                 step: Step::Stop,
                 redraw: false,
             }
         }
-        // A pure selection/filter intent applies to the local model (the client is not
-        // quitting, so there is no drain frame to gate against).
+        // The client is not quitting, so there is no drain frame to gate against.
         Ok(Control::Intent(intent)) => {
             model.apply_intent(intent.clone());
             true
         }
-        // The **second `x`** — a `Stop` gesture whose selection includes ≥1 service already
-        // wedged in `Stopping` — opens the force-stop confirm modal instead of writing (the
-        // first press already sent the `Stop`; ADR-0026). A mixed group captures only its
-        // `Stopping` members (Decision 5), and a multi-copy family is listed once, as its row.
-        // A `Stop` on a live `Idle`/`Busy` card (no `Stopping` target) falls through to the
-        // plain-stop wire path below.
+        // The second `x`: a `Stop` whose selection has a member already wedged in `Stopping`
+        // opens the force confirm (the first press sent the `Stop`), listing only those.
         Ok(Control::StopSelected)
             if !refused_now(model, &Control::StopSelected)
                 && model
@@ -1806,30 +1360,22 @@ fn dispatch_top_control(
             model.request_confirm(ConfirmVerb::Force, targets);
             true
         }
-        // An operator key that would fan out over **>1** service opens the confirm modal
-        // instead of writing (ADR-0026): a group `t`/`s`/`x`/`r` reaches every member at once,
-        // so a multi-service op must state what it is about to do and wait for a `y`. Placed
-        // **after** the force arm on purpose — an `x` whose selection holds a `Stopping` member
-        // is the force gate, not a plain group stop. A single-eligible key skips this arm (see
-        // [`fanout_confirm`]'s `> 1`) and stays instant on the operator path below.
+        // A key reaching more than one service states what it will do and waits for a `y`.
+        // After the force arm on purpose: an `x` over a `Stopping` member is the force gate.
         Ok(
             control @ (Control::StartSelected
             | Control::StopSelected
             | Control::RunSelected
             | Control::RestartSelected),
         ) if fanout_confirm(control, model).is_some() => {
-            // `Some` by the guard; recomputed rather than unwrapped (the crate denies
-            // `expect`), and `fanout_confirm` is a pure read of the same model.
+            // Recomputed rather than unwrapped (the crate denies `expect`).
             if let Some((verb, targets)) = fanout_confirm(control, model) {
                 model.request_confirm(verb, targets);
             }
             true
         }
-        // The confirm modal's `y`: read the pending verb, synthesize its emit control, re-gate
-        // through `top_command` (honest if a daemon event flipped a member's badge while the
-        // modal was up — the dispatched set may be a subset of the displayed one, never a
-        // superset), and hand the batch to the shared [`dispatch_commands`]. A broken write is
-        // a lost connection. `take_confirm` closes the modal.
+        // The confirm's `y`: re-gate the pending verb through `top_command`, so a badge that
+        // flipped while the modal was up shrinks the dispatched set, never grows it.
         Ok(Control::ConfirmAccepted) => {
             let control = match model.take_confirm() {
                 Some(PendingConfirm {
@@ -1852,8 +1398,7 @@ fn dispatch_top_control(
                     verb: ConfirmVerb::Restart { .. },
                     ..
                 }) => Control::RestartSelected,
-                // Only emitted while the modal is up, so `take_confirm` is always `Some`; a
-                // missing pending is a no-op rather than an unwrap.
+                // Emitted only while the modal is up; a missing pending is a no-op.
                 None => {
                     return Dispatched {
                         step: Step::Continue,
@@ -1868,35 +1413,26 @@ fn dispatch_top_control(
                     redraw: false,
                 };
             }
-            // The modal closed, so the frame moved even when the re-gate dispatched nothing —
-            // and then the footer says why.
+            // The modal closed, so the frame moved even when nothing was dispatched.
             true
         }
-        // The confirm modal's `n`/`Esc`: dismiss it, nothing reaches the wire.
         Ok(Control::ConfirmCancelled) => {
             model.cancel_confirm();
             true
         }
-        // The operator subset: resolve the wire command + optimistic edge, write it, fold.
-        // A group key over >1 eligible member is intercepted above, so `Start`/`Stop`/`Run`/
-        // `Restart` reach here only for the instant ≤1-eligible case.
+        // A group key over more than one eligible member was intercepted above.
         Ok(
             control @ (Control::StartSelected
             | Control::StopSelected
             | Control::RunSelected
             | Control::RestartSelected
             | Control::Reload
-            // The two lane verbs ride the same path: one command, no optimistic edge, and no
-            // confirm modal — they act on the selected card's lane rather than fanning out
-            // over a set of services, so there is no blast radius to state before pressing.
+            // The lane verbs act on one lane, so there is no blast radius to confirm.
             | Control::QueueWiden
             | Control::QueueNarrow),
         ) => {
-            // A group op fans out to N per-service commands; write each, fold each optimistic
-            // edge, and ack in the footer. A refused key writes nothing and says why there
-            // instead — either way the footer moved, so repaint. A broken write on *any*
-            // command is a *lost connection* (the daemon went away), not a quit: signal `Lost`
-            // so the loop reconnects rather than exiting.
+            // A refused key writes nothing and says why; either way the footer moved. A broken
+            // write on any command is a lost connection, not a quit.
             let decision = top_command(control, model);
             if dispatch_commands(control, decision, model, &mut *writer, now).is_err() {
                 return Dispatched {
@@ -1906,25 +1442,15 @@ fn dispatch_top_control(
             }
             true
         }
-        // `ForceConfirmed` is synthesized inside the `ConfirmAccepted` arm (the force-emit
-        // control) and handed straight to `top_command` — no key polls it, so it never reaches
-        // this dispatch match as a live control. Present only to keep the match exhaustive.
+        // Synthesized inside the `ConfirmAccepted` arm; no key polls it.
         Ok(Control::ForceConfirmed) => false,
-        // The terminal changed shape: the frame on screen is stale, so ask for a repaint.
-        // Neither the model nor the wire is touched, so the fold cannot have moved and the
-        // `view_state()` push below is a no-op by construction — the reflow only relays out
-        // the frame the operator is already looking at, on the held render clock.
+        // The reflow touches neither model nor wire, so the push below is a no-op.
         Ok(Control::Redraw) => true,
-        // An idle tick changes nothing — nothing to paint.
         Ok(Control::Continue) => false,
     };
-    // Push the fold state when this control moved it (ADR-0066 amendment). Deduped against
-    // the last pushed value, so the keystroke-rate path writes at most one ~50-byte frame per
-    // *actual* fold change; a broken write is a lost connection, like any other. The early
-    // `Step::Stop`/`Step::Lost` returns above skip this deliberately — the session is over.
-    // The comparison itself is two small vectors off the `BTreeSet`s, cheap enough to run on
-    // every control (the idle tick included) rather than enumerating which controls can move
-    // the fold — a list that would silently rot the next time one is added.
+    // Deduped, so the keystroke path writes at most one small frame per real fold change.
+    // Compared on every control rather than listing the ones that can move the fold, a list
+    // that would rot when one is added.
     let view = model.view_state();
     if view != *last_view {
         if writer(&Frame::View(view_to_wire(&view))).is_err() {
@@ -1941,13 +1467,9 @@ fn dispatch_top_control(
     }
 }
 
-/// The dashboard model a fresh attach starts from — the initial one and every reconnect:
-/// [`seed_from_snapshot`] over the attach, then, on a local attach, **every** service's run
-/// tree, activity peek, and log view from its latest persisted run on disk
-/// (ADR-0068/ADR-0063) — the durable files are the only source (no daemon ring), read on
-/// demand before any live frame folds. A TCP client has no filesystem path: the *daemon*
-/// serves it the tree half of this read instead, as a `Frame::Backfill` burst on the
-/// connection it just attached over, so nothing is read here.
+/// The model a fresh attach starts from: [`seed_from_snapshot`], then, on a local attach,
+/// every service's run tree, peek and log from its latest persisted run. A TCP client gets
+/// the tree as a `Frame::Backfill` burst instead.
 fn attached_model(attached: &Attached, target: &Target) -> DashboardModel {
     let mut model = seed_from_snapshot(
         &attached.services,
@@ -1967,31 +1489,11 @@ fn attached_model(attached: &Attached, target: &Target) -> DashboardModel {
     model
 }
 
-/// Seed the dashboard model from the attach snapshot (ADR-0060 §3): one card per
-/// service (name, trigger label/detail, sandbox flag, and a badge derived from the
-/// coarse state), the header labelled with the endpoint (the socket path or TCP address —
-/// there is no config path on the wire), the wall-clock anchor read once via
-/// [`SystemWallClock`], and the header version stamped to the
-/// `daemon`'s wire version so it names the daemon it watches. Called on the initial attach
-/// and every re-attach, so a self-updated daemon's new version re-seeds cleanly.
-///
-/// When `quitting_ms` is `Some` (the daemon was already draining at attach), the fresh model
-/// is moved straight into `Quitting` via [`begin_quitting`](DashboardModel::begin_quitting) —
-/// the post-seed setter that survives a re-attach mid-drain (the `Meta::Quitting` broadcast is
-/// transient, so a late client learns of the drain only from the snapshot) — with the drain's
-/// start back-dated by that age, the same trick `daemon_uptime_ms` gets, so the header reads
-/// the drain's true age and not the age of this connection. Its view/filter/help resets are
-/// no-ops on a just-built model, so only `run_state` moves.
-///
-/// When `view` is `Some` (the daemon is holding a client's fold state, ADR-0066 amendment),
-/// the fresh model's expanded groups and open peeks are restored from it post-seed, so a
-/// reconnect resumes the board the operator left rather than a fully-collapsed one. The
-/// restore lives here — in the one "seed the model from the snapshot" function — so a future
-/// call site cannot silently skip it.
-///
-/// `pub(crate)` so [`crate::parity`] can drive the **real** remote seam in its activity-parity
-/// assertion rather than re-implementing it (the same justification `backfill_latest_runs`
-/// carries).
+/// Seed the dashboard model from the attach snapshot, on every attach so a self-updated
+/// daemon re-seeds cleanly. A draining daemon moves the model straight into `Quitting`,
+/// back-dated by the drain's age (the `Meta::Quitting` broadcast is transient), and a held
+/// `view` restores the expanded groups and open peeks, here so no call site can skip it.
+/// `pub(crate)` so [`crate::parity`] drives the real remote seam.
 pub(crate) fn seed_from_snapshot(
     services: &[ServiceState],
     daemon: &str,
@@ -2010,74 +1512,39 @@ pub(crate) fn seed_from_snapshot(
             card.trigger_fields.clone_from(&svc.trigger_fields);
             card.group.clone_from(&svc.group);
             card.icon.clone_from(&svc.icon);
-            // The service's own sentence, so a cold attach opens the info page on the same
-            // `About` band a client attached across the reload already reads.
             card.description.clone_from(&svc.description);
             card.queue.clone_from(&svc.queue);
-            // The level rides beside the lane: a cold attach reads the pair the info view's
-            // `Queue` row renders, not just the bucket.
+            // The level and the live capacity, so a client attaching after somebody's `+`
+            // steps from the runtime number, not the declared one.
             card.queue_priority.clone_from(&svc.queue_priority);
-            // …and so does the lane's **live** capacity, which the daemon reads off its registry
-            // at snapshot time: a client attaching after somebody's `+` seeds the runtime
-            // number, and its own first `+` moves from that rather than from the declared one.
             card.queue_capacity = svc.queue_capacity;
-            // A removed-but-running orphan carries its 🪦 marker in the snapshot (host
-            // folds the reconcile verdict into the entry), so a cold attach and a reconnect
-            // both light it — not only a client attached at the reload instant.
+            // The reconcile markers ride the snapshot, so a cold attach and a reconnect light
+            // them too, not only a client attached at the reload instant.
             card.orphan = svc.orphan;
-            // A changed-but-running stale service carries its 🕸️ marker in the snapshot (host
-            // folds the reconcile verdict into the entry), so a cold attach and a reconnect
-            // both light it — not only a client attached at the reload instant.
             card.stale = svc.stale;
             card.badge = badge_from_state(&svc.state);
-            // Re-seed the poison bit from the snapshot so a reconnect brings a force-abandoned
-            // service back poisoned — `[s]` stays suppressed and the re-arm dispatch still
-            // refuses it — rather than as a plain re-armable `Crashed` (blocking #2). Set
-            // directly (like the badge), not via a fold, so it survives the seed.
+            // So a reconnect brings a force-abandoned service back poisoned, not re-armable.
             card.poisoned = svc.poisoned;
-            // The poller bit rides the wire (ADR-0070 §4b): mirror it onto the card. It is
-            // render-unused since the `~` sigil was dropped, but stays plumbed for a possible
-            // future poller/scheduler view. Set directly (like the badge), not via a fold, so
-            // it survives the seed.
+            // Render-unused since the `~` sigil went; kept plumbed for a poller view.
             card.is_poller = svc.is_poller;
-            // Seed the cumulative usage from the daemon's per-service totals,
-            // so the header `tok`/`$` and the info-view per-service usage reflect the daemon's
-            // real session spend at attach — not a client-side zero. Re-derived fresh on every
-            // re-attach, so a reconnect re-stamps to the daemon's now-larger totals instead of
-            // resetting to 0. The live `AgentFinished` fold (`model.rs`) adds post-attach
-            // finishes on top; the daemon only broadcasts a finish *after* the client
-            // registered (host `emit`'s lock), so no double-count.
+            // The daemon's session totals, re-stamped on every re-attach. The daemon only
+            // broadcasts a finish or completion after the client registered (host `emit`'s
+            // lock), so the live folds add on top with no double-count. The ok-run count is
+            // `runs - fail`.
             card.tokens_total = svc.tokens;
             card.cost_total = svc.cost;
             card.turns_total = svc.turns;
-            // Seed the run history the same way and for the same reason: the daemon folds it
-            // off its own run dirs at boot and keeps it current, so the info view's `Runs`,
-            // `Failures`, `Stats`, `Total run time` and `Avg run time` read the whole history
-            // on the first frame after attach — on **both** transports, since a TCP client
-            // runs no local backfill — instead of the zeros a client-session fold starts at.
-            // Re-derived fresh on every re-attach, so a reconnect re-stamps to the daemon's
-            // now-larger totals rather than resetting or double-counting; the live
-            // `RunOk`/`RunFailed` fold (`model.rs`) adds post-attach runs on top, and the
-            // daemon only broadcasts a completion *after* the client registered (host
-            // `emit_guarded`'s lock), so a run crossing the attach instant counts once. The
-            // ok-run *count* needs no field of its own: it is `runs - fail`.
             card.runs = svc.runs_total;
             card.fail = svc.run_failures_total;
             card.busy_total = Duration::from_millis(svc.run_time_total_ms);
             card.ok_busy_total = Duration::from_millis(svc.ok_run_time_total_ms);
-            // Anchor the next-run deadline on the client's own monotonic clock: the wire
-            // carried the remaining `next_ms`, so `now + next_ms` re-anchors it locally and
-            // the `Next` cell counts down skew-free (ADR-0070 §2) — re-derived fresh on each
-            // re-attach. Placed after the direct badge set (not routed through `enter`, which
-            // clears it), so the seeded deadline survives; `None` on the wire leaves it blank.
+            // Re-anchored on the client's own clock, so `Next` counts down skew-free. After
+            // the direct badge set, since `enter` would clear it.
             card.next_run_at = svc
                 .next_ms
                 .and_then(|ms| now.checked_add(Duration::from_millis(ms)));
-            // Seed the in-flight marker for a run already running at attach, back-dated to
-            // its real start (`now − busy_ms`) so the `Liveness` `busy …` elapsed counts up from
-            // the moment the run began — not from when `top` connects. An older daemon sends no
-            // `busy_ms`; fall back to the attach instant for a busy card so the elapsed still
-            // ticks (it just cannot recover the pre-attach span).
+            // Back-dated to the run's real start; an older daemon sends no `busy_ms`, so the
+            // elapsed counts from the attach instant.
             if svc.busy_ms > 0 {
                 card.in_flight_since = now
                     .checked_sub(Duration::from_millis(svc.busy_ms))
@@ -2085,86 +1552,50 @@ pub(crate) fn seed_from_snapshot(
             } else if matches!(card.badge, Badge::Busy) {
                 card.in_flight_since = Some(now);
             }
-            // Anchor last-activity on the client's own monotonic clock from the wire's
-            // idle-since (`now − last_activity_ms`), for **every** service — busy included, so
-            // a group with a busy member reads the correct rollup age immediately on attach
-            // rather than jumping once the first live frame lands. It is also the only seed a
-            // TCP attach runs (no backfill), so a remote `top` seeds all services — and the
-            // local backfill re-asserts this very value. `checked_sub` saturates a would-be-negative
-            // anchor near process boot; `None` on the wire — a service with no run on disk,
-            // since the daemon boot-seeds this value from its own run dirs — leaves it blank,
-            // the only remaining source on both transports (the local backfill re-asserts this
-            // very value rather than reading disk itself).
+            // For every service, busy included, so a group's rollup age is right on attach.
+            // `checked_sub` saturates near process boot.
             card.last_activity_at = svc
                 .last_activity_ms
                 .and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
-            // Anchor the state dwell on the client's own monotonic clock from the wire's
-            // state age (`now − state_ms`), so a service that has been `Stopping` for an hour
-            // reads that hour on a fresh attach instead of counting up from 0 — the `busy_ms`
-            // treatment for the states with no run clock. Placed after the direct badge set
-            // (not routed through `enter`, which would re-stamp it to `now`), so the back-date
-            // survives; `DashboardModel::seed` then fills the attach instant for a `None`,
-            // which is what an older daemon (no field) degrades to.
+            // So an hour in `Stopping` reads that hour on attach. After the direct badge set,
+            // since `enter` would re-stamp it; `seed` fills the attach instant for `None`.
             card.state_entered_at = svc
                 .state_ms
                 .and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
             card
         })
         .collect();
-    // `model.started` stays the **attach instant** — the anchor the info-view time-of-day
-    // and the per-card fallback measure from. Only the header `up` back-dates (below), so
-    // the tod projection and busy-run back-dating above keep reading the attach instant.
+    // `model.started` stays the attach instant; only the header `up` back-dates.
     let mut model = DashboardModel::seed(target.label(), now, cards);
-    // Hide the default local socket, name a remote endpoint: `seed` stores the label
-    // unconditionally (keeping its `Into<String>` arg), so the app resets the header target
-    // to what should actually show — `None` for the default UDS, `Some(ip:port)` for a TCP
-    // attach that labels which daemon the header watches.
+    // `seed` stores the label unconditionally; the header hides the default local socket.
     model.target = target.display();
-    // Read the real wall clock once (ADR-0034 §1): seconds since local midnight at attach.
     let civil = SystemWallClock.civil_now("");
     let started_tod =
         u32::from(civil.hour) * 3600 + u32::from(civil.minute) * 60 + u32::from(civil.second);
     model.started_tod = started_tod;
-    // Back-date the header `up` anchor to the watched daemon's boot, reconstructed on the
-    // client's OWN monotonic clock: `up_since = now − daemon_uptime`. The wire carried a
-    // duration measured entirely on the daemon's clock, so the two machines' wall clocks are
-    // never subtracted — a clock-skewed remote daemon still reads the true uptime. Re-derived
-    // on every re-attach, so a reconnect jumps to the daemon's now-larger uptime, not 0. An
-    // older daemon omits the field (`daemon_uptime_ms == 0`) → `up_since = now`, the header
-    // falling back to the attach instant (today's degraded-but-not-broken behaviour).
+    // A duration on the daemon's own clock, so a skewed remote's wall clock never enters.
+    // `0` from an older daemon falls back to the attach instant.
     model.up_since = now
         .checked_sub(Duration::from_millis(daemon_uptime_ms))
         .unwrap_or(now);
-    // Stamp the daemon's wire version so the header names the daemon it watches, not the
-    // client build rendering it — re-read on every re-attach (a self-updated daemon).
     model.version = daemon.to_string();
-    // A daemon already draining at attach seeds `Quitting` — the re-attach path the
-    // transient `Meta::Quitting` broadcast cannot reach. The drain's start is reconstructed
-    // on the client's own monotonic clock exactly as `up_since` is two statements above, so
-    // the header counts the drain's true age instead of restarting at `0s` per connection
-    // (`checked_sub` guards the same near-boot corner: a client younger than the drain age
-    // falls back to `now`).
+    // Back-dated on the client's clock as `up_since` is.
     if let Some(quitting_ms) = quitting_ms {
         model.begin_quitting(
             now.checked_sub(Duration::from_millis(quitting_ms))
                 .unwrap_or(now),
         );
     }
-    // Restore the fold the daemon was holding (ADR-0066 amendment). After `begin_quitting`,
-    // which resets the *view mode* but never the fold sets — so a re-attach mid-drain keeps
-    // both. Names the config has since dropped are inert. The restore **replaces**
-    // `expanded`, so it wins over `seed`'s boot expansion — correct: it is the fold the
-    // operator left. The daemon holds `None` until some client pushes, so a first attach
-    // keeps the seed.
+    // After `begin_quitting`, which resets the view mode but not the fold sets, so a
+    // re-attach mid-drain keeps both. It replaces `seed`'s boot expansion; names since
+    // dropped are inert.
     if let Some(view) = view {
         model.restore_view_state(&view_from_wire(view));
     }
     model
 }
 
-/// Convert the model's view state to its wire twin (ADR-0066 amendment) — the client-side
-/// half of the `afkd-tui`/`proto` seam, beside [`trace_to_engine`]'s inverse pair. Both
-/// vectors arrive in `BTreeSet` order, which the wire preserves.
+/// The model's view state as its wire twin; both vectors keep `BTreeSet` order.
 fn view_to_wire(view: &ViewState) -> proto::ViewState {
     proto::ViewState {
         expanded: view.expanded.clone(),
@@ -2174,9 +1605,8 @@ fn view_to_wire(view: &ViewState) -> proto::ViewState {
     }
 }
 
-/// Convert a wire view state to the model's — the inverse of [`view_to_wire`]. The names are
-/// carried verbatim: the daemon never validates them against its service set, and the model
-/// treats an unknown one as inert.
+/// The inverse of [`view_to_wire`]. Names are carried verbatim; the model treats an unknown
+/// one as inert.
 fn view_from_wire(view: &proto::ViewState) -> ViewState {
     ViewState {
         expanded: view.expanded.clone(),
@@ -2186,10 +1616,8 @@ fn view_from_wire(view: &proto::ViewState) -> ViewState {
     }
 }
 
-/// Map a coarse wire state label ([`ServiceState::state`], the daemon's Badge string)
-/// to a [`Badge`] — the inverse of `host::BroadcastReporter::emit`'s state folding. An
-/// unknown label degrades to [`Badge::Idle`] (a live, waiting service) rather than
-/// faulting.
+/// Map a coarse wire state label to a [`Badge`]; an unknown one degrades to
+/// [`Badge::Idle`].
 fn badge_from_state(state: &str) -> Badge {
     match state {
         "starting" => Badge::Starting,
@@ -2204,10 +1632,8 @@ fn badge_from_state(state: &str) -> Badge {
     }
 }
 
-/// Map a wire [`Event`] to the afkd-tui [`ServiceEvent`] the model folds — the inverse of
-/// the host's `Reporter` → wire transcription ([`crate::host`]). The three timed variants
-/// convert ms → [`Duration`]; usage passes through on `AgentFinished`. An unknown event
-/// decodes to nothing (§3 skew rule) so a newer daemon's event never faults an older client.
+/// Map a wire [`Event`] to the [`ServiceEvent`] the model folds; an unknown one decodes to
+/// nothing, so a newer daemon's event never faults an older client.
 fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
     Some(match event {
         Event::ServiceArmed { service } => ServiceEvent::Armed { service },
@@ -2261,38 +1687,29 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
             reason,
             poisoned,
         },
-        // Handled upstream in `apply_frame` as a direct card-field stamp (a next-run
-        // re-anchor is not a state transition), so it never folds through the reducer.
+        // Stamped directly in `apply_frame`.
         Event::ServiceNextRun { .. } => return None,
         Event::Unknown => return None,
     })
 }
 
-/// Map the proto-local [`LogStream`] to the engine's `LogStream` (a 2-arm mirror) so
-/// the reused sink sees the right stream tag.
+/// Map the proto-local [`LogStream`] to the engine's.
 fn engine_stream(stream: LogStream) -> EngineLogStream {
     match stream {
         LogStream::Stdout => EngineLogStream::Stdout,
         LogStream::Stderr => EngineLogStream::Stderr,
-        // An unrecognised future stream is not an error; keep the line visible on
-        // the neutral (non-`Stderr`) channel rather than dropping it (§3 skew rule).
+        // A future stream stays visible on the neutral channel.
         LogStream::Unknown => EngineLogStream::Stdout,
     }
 }
 
-/// Convert a wire [`Trace`] frame into the service name it belongs to plus the engine
-/// [`TraceEvent`](afkd_engine::trace::TraceEvent) the client folds — the inverse of
-/// `host::trace_event_to_wire`. `pub` so the `cli` e2e can fold a captured wire frame into a
-/// real [`TraceTree`](afkd_tui::tracetree::TraceTree) "via the model" (the only reading
-/// possible before the renderer card).
+/// Split a wire [`Trace`] frame into its service name and the engine event the client
+/// folds. `pub` for the `cli` e2e.
 pub fn trace_to_engine(t: Trace) -> (String, EngineTraceEvent) {
     (t.service, trace_event_to_engine(t.event))
 }
 
-/// The proto→engine `TraceEvent` map. An [`Unknown`](TraceEvent::Unknown) op degrades to a
-/// no-op close of a sentinel id (a fold ignores a `Closed` for an id it never opened, and
-/// the per-service id allocator starts at 1), so a newer daemon's event never faults the
-/// client — the same "ignore what you don't understand" posture the rest of the fold takes.
+/// The proto→engine `TraceEvent` map.
 fn trace_event_to_engine(event: TraceEvent) -> EngineTraceEvent {
     match event {
         TraceEvent::Opened { node, at } => EngineTraceEvent::Opened {
@@ -2317,8 +1734,7 @@ fn trace_event_to_engine(event: TraceEvent) -> EngineTraceEvent {
             tokens,
         },
         TraceEvent::Relabeled { id, label } => EngineTraceEvent::Relabeled { id, label },
-        // An unknown op is dropped: a `Closed` for id 0 is a no-op (the fold ignores a close
-        // of an id it never opened — the per-service id allocator starts at 1).
+        // A `Closed` for id 0 is a no-op: the per-service allocator starts at 1.
         TraceEvent::Unknown => EngineTraceEvent::Closed {
             id: 0,
             status: EngineNodeStatus::Ok,
@@ -2331,9 +1747,8 @@ fn trace_event_to_engine(event: TraceEvent) -> EngineTraceEvent {
     }
 }
 
-/// Map a wire [`TraceNode`] to the engine's node. An unknown [`NodeKind::Unknown`] (a newer
-/// daemon's kind) degrades to [`Cmd`](EngineNodeKind::Cmd) — a neutral leaf that folds
-/// without faulting, since the tree structure is carried by the ids, not the kind.
+/// Map a wire [`TraceNode`] to the engine's; the tree's structure is in the ids, so an
+/// unknown kind degrades to a neutral `Cmd` leaf.
 fn trace_node_to_engine(node: TraceNode) -> EngineTraceNode {
     EngineTraceNode {
         id: node.id,
@@ -2344,8 +1759,7 @@ fn trace_node_to_engine(node: TraceNode) -> EngineTraceNode {
     }
 }
 
-/// Map a wire [`NodeKind`] to the engine's. The client-only [`Unknown`](NodeKind::Unknown)
-/// (an unrecognised kind from a newer daemon) degrades to `Cmd`.
+/// Map a wire [`NodeKind`]; an unknown one degrades to `Cmd`.
 fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
     match kind {
         NodeKind::Workflow => EngineNodeKind::Workflow,
@@ -2364,10 +1778,8 @@ fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
     }
 }
 
-/// Map a wire [`NodeStatus`] to the engine's terminal status. The engine has no `Unknown`
-/// variant (it is the client's own reconciliation status the fold assigns, never a status
-/// the daemon *sends*), so a wire [`Unknown`](NodeStatus::Unknown) — only reachable from a
-/// newer daemon — degrades to [`Failed`](EngineNodeStatus::Failed) (a terminal close).
+/// Map a wire [`NodeStatus`]. The engine has no `Unknown` (it is the client's own
+/// reconciliation status), so a newer daemon's degrades to a terminal `Failed`.
 fn status_to_engine(status: NodeStatus) -> EngineNodeStatus {
     match status {
         NodeStatus::Ok => EngineNodeStatus::Ok,
@@ -2379,8 +1791,7 @@ fn status_to_engine(status: NodeStatus) -> EngineNodeStatus {
     }
 }
 
-/// Map a wire [`OutSize`] to the engine's. An unknown [`Unknown`](OutSize::Unknown) (a newer
-/// daemon's output kind) yields `None` — the node simply shows no output size.
+/// Map a wire [`OutSize`]; an unknown one shows no size.
 fn outsize_to_engine(out: OutSize) -> Option<EngineOutSize> {
     Some(match out {
         OutSize::Lines { n } => EngineOutSize::Lines(n),
@@ -2390,7 +1801,7 @@ fn outsize_to_engine(out: OutSize) -> Option<EngineOutSize> {
     })
 }
 
-/// Map a wire [`TraceStamp`] to the engine's [`StampTime`](afkd_engine::logclock::StampTime).
+/// Map a wire [`TraceStamp`] to the engine's.
 pub(crate) fn stamp_to_engine(at: TraceStamp) -> StampTime {
     StampTime {
         year: at.year,
@@ -2403,17 +1814,14 @@ pub(crate) fn stamp_to_engine(at: TraceStamp) -> StampTime {
     }
 }
 
-/// Frame `msg` as a JSONL line and write it (`to_line` + `\n` + flush) — the framing
-/// the codec leaves to the I/O layer.
+/// Write `msg` as one flushed JSONL line.
 pub(crate) fn write_frame<W: Write, T: serde::Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
     w.write_all(proto::to_line(msg).as_bytes())?;
     w.write_all(b"\n")?;
     w.flush()
 }
 
-/// Read one `\n`-delimited line and decode it as `T`. Maps EOF and a read fault to a
-/// [`ProtoError::Decode`](crate::proto::ProtoError::Decode)-adjacent error via a plain
-/// `io::Error`, so the handshake's caller reports a clear line either way.
+/// Read one line and decode it as `T`; EOF and read faults are plain `io::Error`s.
 fn read_frame<T: serde::de::DeserializeOwned>(
     reader: &mut BufReader<ControlStream>,
 ) -> Result<T, io::Error> {

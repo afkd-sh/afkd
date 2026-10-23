@@ -1,31 +1,10 @@
-//! The file-backed claim journal (ADR-0059): the effectful
-//! [`ClaimJournal`](afkd_engine::claimjournal::ClaimJournal) adapter a headless run
-//! installs, persisting the in-flight forge `unit_key`s to
-//! `~/.local/state/afkd/claims.json` so a crash mid-run is recoverable.
-//!
-//! **Crash-victim snapshot.** On construction the journal loads the persisted set and
-//! *freezes a copy* as the crash victims — the units a previous run left claimed but
-//! never released. [`in_flight`](FileClaimJournal::in_flight) returns from that frozen
-//! snapshot (minus anything since reaped), never the live set, so a claim made *this*
-//! run is never reported as a victim — a config reload can rebuild a trigger and its
-//! reap will still not touch a currently-running claim.
-//! [`abandon`](FileClaimJournal::abandon) is the one deliberate exception: a unit whose
-//! run is over but whose terminal state never reached the remote is grown *into* the
-//! snapshot, so this process's own reaper retries the recovery on the next poll instead
-//! of the wait falling to the next start. The guarantee survives because the key is
-//! abandoned only after the run — by then it is a crash victim in all but the crash.
-//!
-//! **Process-global.** A run installs one journal for the whole process (via
-//! [`set_claim_journal`]); the vendor forge factories read it ([`current_claim_journal`])
-//! and hand it to each trigger. This mirrors the run-lock's process-singleton nature —
-//! the per-home journal, like the per-home lock, has exactly one writer.
-//!
-//! **Owner keys are folded.** The top-level key is the trigger's owner — a service name —
-//! and a name's identity ignores case, so the file side folds it
-//! ([`afkd_lang::fold_name`]). Renaming `service afkd.develop` to `Afkd.Develop` then
-//! reads the same journal back rather than orphaning every in-flight unit into an entry no
-//! reaper can reach. The engine keeps handing the authored spelling; only the persisted key
-//! folds.
+//! The file-backed claim journal: persists the in-flight forge unit keys to `claims.json`, so
+//! a crash mid-run is recoverable. At load it freezes the persisted set as the crash victims,
+//! and [`in_flight`](FileClaimJournal::in_flight) answers from that snapshot, so a claim made
+//! this run is never reaped, even by a trigger a reload rebuilt. The one writer that grows it
+//! is [`abandon`](FileClaimJournal::abandon), for a unit whose run is already over but whose
+//! terminal state never reached the remote. One journal per process, like the per-home lock.
+//! Owner keys are case-folded, so renaming a service's case reads the same journal back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -35,18 +14,15 @@ use afkd_engine::claimjournal::ClaimJournal;
 use afkd_engine::sync::lock;
 use afkd_lang::fold_name;
 
-/// The process-wide claim journal a headless run installs (ADR-0059). Unset on the
-/// hermetic `validate` / `doctor` build, so it never journals or reaps.
+/// The process-wide claim journal; unset on the `validate` and `doctor` builds.
 static CLAIM_JOURNAL: OnceLock<Arc<dyn ClaimJournal>> = OnceLock::new();
 
-/// Install the process claim journal (idempotent; a second install is ignored). Called
-/// once by `run_headless` before the services are built.
+/// Install the process claim journal; a second install is ignored.
 pub(crate) fn set_claim_journal(journal: Arc<dyn ClaimJournal>) {
     let _ = CLAIM_JOURNAL.set(journal);
 }
 
-/// The installed process claim journal, if any — read by the forge trigger factories
-/// to wire each trigger's claim/release/reap. `None` off the headless run path.
+/// The installed process claim journal, if any.
 pub(crate) fn current_claim_journal() -> Option<Arc<dyn ClaimJournal>> {
     CLAIM_JOURNAL.get().cloned()
 }
@@ -58,23 +34,18 @@ pub struct FileClaimJournal {
     inner: Mutex<Inner>,
 }
 
-/// The journal's mutable state: the `live` in-flight set (updated as claims come and
-/// go) and the frozen `victims` snapshot taken at construction (drained as reaped).
+/// The journal's state: the live in-flight set, and the victim snapshot frozen at load.
 #[derive(Debug)]
 struct Inner {
-    /// The current in-flight keys per owner — persisted; the source of truth for the
-    /// next start's victim snapshot.
+    /// The current in-flight keys per owner, persisted.
     live: BTreeMap<String, BTreeSet<String>>,
-    /// The crash victims: a copy of `live` at construction, minus anything reaped since.
-    /// `claim` never touches it, so this-run claims are never victims; `abandon` is the
-    /// single writer that grows it, deliberately, for a key whose run is already over.
+    /// A copy of `live` at load, minus anything reaped since; `claim` never touches it.
     victims: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl FileClaimJournal {
-    /// Load (or start empty) the journal at `path`, freezing the loaded set as the
-    /// crash-victim snapshot. A missing/garbled file is an empty journal (a first run,
-    /// or a corrupt file we decline to trust) — never a fault.
+    /// Load the journal at `path`, freezing the loaded set as the victims. A missing or
+    /// garbled file is an empty journal, never a fault.
     pub fn load(path: PathBuf) -> Self {
         let live = std::fs::read_to_string(&path)
             .ok()
@@ -87,9 +58,7 @@ impl FileClaimJournal {
         }
     }
 
-    /// Persist the live set to `path` as `{ "<owner>": ["<key>", …], … }`, atomically
-    /// (temp + rename) and best-effort. Pretty: an operator `cat`s claims.json to see who
-    /// holds what.
+    /// Persist the live set atomically and best-effort, pretty for an operator's `cat`.
     fn flush(&self, live: &BTreeMap<String, BTreeSet<String>>) {
         crate::atomic::write_pretty_json(&self.path, live);
     }
@@ -117,8 +86,7 @@ impl ClaimJournal for FileClaimJournal {
                 inner.live.remove(&owner);
             }
         }
-        // Also drop it from the victim snapshot: a reaped (or normally-completed) unit
-        // must not be reaped again on a later re-arm.
+        // A released unit must not be reaped again on a later re-arm.
         if let Some(keys) = inner.victims.get_mut(&owner) {
             keys.remove(key);
             if keys.is_empty() {
@@ -132,9 +100,8 @@ impl ClaimJournal for FileClaimJournal {
 
     fn abandon(&self, owner: &str, key: &str) {
         let mut inner = lock(&self.inner);
-        // Both sets: `live` so the key persists into `claims.json` and is a victim
-        // again after a restart, `victims` so THIS process's reaper sees it on the
-        // next beat rather than the recovery waiting for one.
+        // `live` so it is a victim again after a restart, `victims` so this process's reaper
+        // retries it on the next beat.
         inner
             .live
             .entry(fold_name(owner))
@@ -160,7 +127,7 @@ impl ClaimJournal for FileClaimJournal {
     }
 }
 
-/// Parse a journal map from JSON (`None` on any structural fault, treated as empty).
+/// Parse a journal map; `None` on any structural fault, treated as empty.
 fn parse(s: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
     let value: serde_json::Value = serde_json::from_str(s).ok()?;
     let obj = value.as_object()?;

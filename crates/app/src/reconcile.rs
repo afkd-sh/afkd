@@ -1,26 +1,9 @@
-//! The reload **reconcile model** (ADR-0028): what a reloaded config means for the
-//! services that are already running.
-//!
-//! Two pure computations plus the state the run carries between reloads. [`reconcile`]
-//! sorts a reloaded config's service ids into the ADR's buckets — `added`, `replaced`,
-//! `orphaned`, `dropped`, `adopted` — and answers the two drift questions (`changed`,
-//! and its running-and-observable subset `stale`). [`effective_def`] computes the
-//! per-service definition those answers compare: the service block plus every shared
-//! definition it reaches, **plus the process-global `runs_dir`** a run reads on every
-//! run (ADR-0028 amendment), span-stripped, so drift means *semantic* drift and a
-//! reflowed comment costs no restart. [`ConfigOfRecord`] and its [`OrphanStash`] are the
-//! last-good baseline the reload path holds in between.
-//!
-//! The rest of the crate reaches this concern through a small `pub(crate)` seam:
-//! `headless` holds the config-of-record and calls [`reconcile`]/[`behaves_the_same`],
-//! `host` shares the [`OrphanStash`] with its reporter so an orphan's stop edge and the
-//! reload path mutate one map, and the crate root's keyless gate (`claim_ref_errors`,
-//! ADR-0067) borrows the reachability walk [`collect_reachable_refs`] so validation and
-//! drift read the same references. Nothing here is part of `afkd_app`'s public API.
-//!
-//! The specification of all of it is the child `reconcile_matrix` module: the Axis 1–6
-//! matrix over [`reconcile`] and [`effective_def`], in a file of its own because it is
-//! long — not because it is about something else.
+//! The reload reconcile model: what a reloaded config means for the services already
+//! running. [`reconcile`] sorts the service ids into `added`, `replaced`, `orphaned`,
+//! `dropped` and `adopted`, and answers which `changed` and which running ones went `stale`.
+//! [`effective_def`] is what those compare: the service block, every shared definition it
+//! reaches, and the global `runs_dir`, span-stripped, so drift means semantic drift and a
+//! reflowed comment costs no restart. The `reconcile_matrix` child is the specification.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -33,129 +16,73 @@ use afkd_lang::{
     Agent, Config, RunsDirSetting, Sandbox, Service, SettingsSchema, StripSpans, Value, Workflow,
 };
 
-/// The app-held **config-of-record** (ADR-0028): the last-good [`Config`] plus the
-/// shared orphan stash. Held by [`crate::run_headless`] for the length of the run; swapped on a
+/// The config-of-record: the last-good [`Config`] and the shared orphan stash, swapped on a
 /// successful reload.
 #[derive(Default)]
 pub(crate) struct ConfigOfRecord {
-    /// The last-good loaded config (the reconcile baseline).
+    /// The last-good config, the reconcile baseline.
     pub config: Config,
-    /// The orphan stash, **shared** with the host's `BroadcastReporter` so the reload path
-    /// and an orphan's stop edge mutate the same map. Never swapped (only
-    /// [`install`](OrphanStash::install)ed into), or the reporter would hold a detached
-    /// half of the config-of-record.
+    /// The orphan stash, shared with the host's reporter so the reload path and an orphan's
+    /// stop edge mutate one map. Only ever installed into, never swapped.
     pub orphan_defs: Arc<OrphanStash>,
 }
 
-/// The [`EffectiveDef`] of every service this session **orphaned** and that is still
-/// running, keyed by name: the baseline a re-adopt compares against, so a service cut
-/// and pasted back verbatim reports the drift it actually has (ADR-0028 amendment).
-///
-/// Invariant, re-established by [`reconcile`] on every reload: a name is in here iff it
-/// is (a) absent from `config` and (b) still running. An adopted id, a dead orphan, and
-/// an id that returns while stopped all leave — the stash cannot grow across reloads.
-/// A name also leaves the moment its instance **stops**, out of band from any reload
-/// ([`release`](Self::release)): that is the edge the host turns into a live card drop
-/// (ADR-0028 amendment), so a stopped orphan leaves nothing for the next reload to prune.
-///
-/// Shared (`Arc`) between the reload path and the host's reporter, hence the interior
-/// mutability: the two write from different threads, and a stash the reporter could not
-/// reach would be a second orphan-truth. Its lock is poison-tolerant ([`lock`]): a panic in
-/// one holder must not wedge the reload path.
+/// The [`EffectiveDef`] of every orphaned service still running, the baseline a re-adopt
+/// compares against, so one pasted back verbatim reports the drift it really has. A name is
+/// here iff it is absent from the config and still running; it also leaves the moment its
+/// instance stops ([`release`](Self::release)). Shared across threads, its lock
+/// poison-tolerant so one panicking holder cannot wedge the reload path.
 #[derive(Default)]
 pub(crate) struct OrphanStash(std::sync::Mutex<HashMap<String, EffectiveDef>>);
 
 impl OrphanStash {
-    /// A stash pre-filled with `defs`. The run itself starts empty and only ever
-    /// [`install`](Self::install)s, so this is the tests' way of standing a
-    /// config-of-record up mid-sequence.
+    /// A stash pre-filled with `defs`, for the tests.
     #[cfg(test)]
     pub(crate) fn new(defs: HashMap<String, EffectiveDef>) -> Self {
         Self(std::sync::Mutex::new(defs))
     }
 
-    /// A clone of the current stash, for a reader that must not hold the lock across its
-    /// work — [`reconcile`] takes one at its top and computes from it.
+    /// A clone of the stash, so a reader does not hold the lock across its work.
     pub(crate) fn snapshot(&self) -> HashMap<String, EffectiveDef> {
         lock(&self.0).clone()
     }
 
-    /// Install a freshly reconciled stash, replacing the contents wholesale.
-    ///
-    /// A [`release`](Self::release) landing *during* the reconcile that produced `next` is
-    /// overwritten (the reconcile's captured `running` set still held the name), so one
-    /// stash entry can outlive its stop edge. Bounded and unobservable: the client's card
-    /// is already gone and nothing re-adds it, and the entry is pruned at the very next
-    /// reload, by then out of `running`.
+    /// Install a freshly reconciled stash. A [`release`](Self::release) during that reconcile
+    /// is overwritten, so one entry can outlive its stop edge; harmless, since the card is
+    /// gone and the next reload prunes it.
     pub(crate) fn install(&self, next: HashMap<String, EffectiveDef>) {
         *lock(&self.0) = next;
     }
 
-    /// Release `name`'s stash entry, reporting whether it was there — i.e. whether `name`
-    /// was a live orphan.
     pub(crate) fn release(&self, name: &str) -> bool {
         lock(&self.0).remove(name).is_some()
     }
 }
 
-/// A service's **effective definition** (ADR-0028): the cloned service block plus the
-/// cloned definitions of every shared resource it reaches — the referenced agents,
-/// sandboxes, and reachable workflows — **and** the process-global `runs_dir` every one
-/// of its runs is written under (ADR-0028 amendment). Two effective defs compare
-/// structurally (every config type is `Clone + Eq`), so a reload that edits a service,
-/// **any shared definition it depends on, or the run base** is detectable as drift,
-/// marking a running service stale.
-///
-/// Usually computed twice from two configs and compared on the spot. It is also the value
-/// [`ConfigOfRecord::orphan_defs`] stashes when a service leaves the config while its
-/// instance keeps running, so that the same comparison can be made against a definition
-/// that has since been deleted — a re-adopt is a comparison, not a presumption.
-///
-/// Every part is stored **span-stripped** ([`StripSpans`]), so `PartialEq` *is*
-/// semantic identity and no caller can forget: drift means "this service now behaves
-/// differently", never "the bytes that produced it moved down a line". A comment added
-/// above a service must not cost a restart.
-///
-/// Not every field bears on a *running* instance, though: `autostart` is
-/// initial-state-only, so `stale` compares the [`EffectiveDef::autostart_blind`]
-/// projection while `changed` compares the whole def (ADR-0028 amendment).
-///
-/// An opaque setting compares by **value** wherever its provider declared the key's type:
-/// [`reconcile`] canonicalizes both configs through a [`SettingsSchema`] before computing
-/// any def, so a trigger's `every "60s"` and `every "1m"` are the same trigger. A key no
-/// provider declared keeps its spelling as its identity — a tracker list named `1m` is not
-/// the list named `60s` (ADR-0028 amendment).
+/// A service's effective definition: its block, the agents, sandboxes and procs it reaches,
+/// and the global `runs_dir` its runs are written under, so an edit to any of them is drift.
+/// Stored span-stripped, so `PartialEq` is semantic identity and a comment added above a
+/// service costs no restart. Also stashed for an orphan, so a re-adopt is a comparison, not a
+/// presumption. A provider-declared setting compares by value, `every "60s"` equal to
+/// `every "1m"`; an undeclared one keeps its spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EffectiveDef {
     service: Service,
-    /// The reachable proc definitions, sorted by name (transitively), so an edit to a
-    /// shared proc drifts every caller.
+    /// The reachable procs, sorted by name, so a shared proc's edit drifts every caller.
     workflows: Vec<Workflow>,
-    /// The referenced agent definitions, sorted by name, so an edit to a shared agent
-    /// drifts every referencing service.
+    /// The referenced agents, sorted by name.
     agents: Vec<Agent>,
-    /// The referenced sandbox definitions, sorted by name, so an edit to a shared
-    /// sandbox policy drifts every referencing service.
+    /// The referenced sandboxes, sorted by name.
     sandboxes: Vec<Sandbox>,
-    /// The **process-global** run base (`Config::runs_dir`) — the one member no service
-    /// block reaches. It is here because it decides where every one of this service's runs
-    /// is written on its *next run*, so relocating it changes what the service does, which
-    /// is the definition of drift (ADR-0028 amendment). Consequently a `runs_dir` edit
-    /// drifts **every** service, and — being read per run rather than once at boot — it
-    /// survives the [`autostart_blind`](EffectiveDef::autostart_blind) projection, so a
-    /// running service is `stale` as well as `changed`.
+    /// The global run base, which no service block reaches but which decides where every
+    /// next run is written: its edit drifts every service, running ones `stale` too.
     runs_dir: Option<RunsDirSetting>,
 }
 
 impl EffectiveDef {
-    /// This definition with `autostart` erased: the view a **running instance** has of
-    /// its own config. `autostart` decides whether a service is armed at boot and is
-    /// never read again, so two defs differing in nothing else describe the same running
-    /// behaviour — restarting on that drift would accomplish nothing (ADR-0028).
-    ///
-    /// A projection (clone-and-erase), not a field-wise comparison: `blind(a) != blind(b)`
-    /// implies `a != b`, so `stale ⊆ changed` holds by construction, and a field added to
-    /// [`Service`] later keeps being compared by default — the direction that fails safe.
+    /// This definition with `autostart` erased, a running instance's view of its config:
+    /// `autostart` is read only at boot. A clone-and-erase projection, so `stale ⊆ changed`
+    /// holds by construction and a new field is compared by default.
     fn autostart_blind(&self) -> Self {
         let mut blind = self.clone();
         blind.service.autostart = false;
@@ -163,8 +90,7 @@ impl EffectiveDef {
     }
 }
 
-/// The distinct shared-resource names a service reaches: workflow targets and v2 procs,
-/// agent names, and sandbox names, gathered across its reachable bodies.
+/// The distinct shared-resource names a service reaches.
 #[derive(Default)]
 pub(crate) struct ReachableRefs {
     workflows: Vec<String>,
@@ -172,21 +98,13 @@ pub(crate) struct ReachableRefs {
     pub(crate) sandboxes: Vec<String>,
 }
 
-/// Compute a service's [`EffectiveDef`] (ADR-0028): walk its code and the procs it
-/// reaches (each once), for the shared resources it references, then snapshot those
-/// definitions resolved against
-/// `config`, span-stripped — plus `config`'s process-global `runs_dir`, which no walk
-/// reaches and every service depends on (ADR-0028 amendment). Pure — no I/O, no host
-/// read.
+/// Compute a service's [`EffectiveDef`] against `config`: walk its code and the procs it
+/// reaches, once each, and snapshot what they reference, plus the global `runs_dir`. Pure.
 pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef {
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
-    // The whole-service `sandbox NAME` property wraps every slot in its sandbox
-    // (ADR-0015 §2), later, in the app layer — so the code the walk below reads never
-    // names it. A service confined *only* via the property still depends on that policy:
-    // an edit to it changes the service's confinement at the next restart, so it must
-    // drift. Fold the name in as if a top-level `with sandbox(s)` referenced it, as
-    // `confinable_stacks` does for the doctor probe.
+    // The whole-service `sandbox NAME` wraps every slot later, so the code never names it,
+    // but an edit to that policy still changes the service and must drift.
     if let Some(name) = &service.sandbox {
         push_unique(&mut refs.sandboxes, name);
     }
@@ -198,15 +116,12 @@ pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef 
         workflows: resolve_sorted(&refs.workflows, &config.workflows, |w| &w.name).stripped(),
         agents: resolve_sorted(&refs.agents, &config.agents, |a| &a.name).stripped(),
         sandboxes: resolve_sorted(&refs.sandboxes, &config.sandboxes, |s| &s.name).stripped(),
-        // Stripped like the other four: `reconcile` hands us a canonical config, but the
-        // call sites that do not (the host's stop-edge fixture, this module's tests) must
-        // not get the one member that compares by source line.
+        // Stripped like the rest, for the callers that pass a non-canonical config.
         runs_dir: config.runs_dir.clone().stripped(),
     }
 }
 
-/// Resolve `names` to their definitions in `defs` (dropping any that no longer exist)
-/// and sort by name, so the comparison is order-independent and structural.
+/// Resolve `names` in `defs`, dropping the gone ones, sorted so comparison is structural.
 fn resolve_sorted<T: Clone>(names: &[String], defs: &[T], name_of: impl Fn(&T) -> &str) -> Vec<T> {
     let mut out: Vec<T> = names
         .iter()
@@ -216,9 +131,8 @@ fn resolve_sorted<T: Clone>(names: &[String], defs: &[T], name_of: impl Fn(&T) -
     out
 }
 
-/// Reach the proc `name`, which lowers to a workflow named by its identity, once: record
-/// it and walk its code. A name seen
-/// before is skipped, which is what makes a reference cycle terminate.
+/// Reach the proc `name` once: record it and walk its code; a seen name is skipped, which
+/// terminates a reference cycle.
 fn reach_workflow<'a>(
     name: &'a str,
     config: &'a Config,
@@ -234,19 +148,10 @@ fn reach_workflow<'a>(
     }
 }
 
-/// Walk a code body (lang-v2 §7, §8) for the shared resources it names: every agent and
-/// sandbox written by identity, and every proc it calls or holds as a value, each walked
-/// in turn through [`reach_workflow`]. It is the walk [`crate::confinable_stacks`] reads
-/// its sandboxes from; `seen_workflows` breaks a proc reference cycle so the walk
-/// terminates.
-///
-/// Syntactic: a reference in a branch that never runs still counts, and an agent held in
-/// a local or passed as an argument counts where it is written. The walk is
-/// **deliberately exhaustive**: no `_ =>` arm, no `..` in a pattern. Reload staleness
-/// must have no false negatives, so a new IR form or field that could carry a reference
-/// does not build until it is classified. Under-reporting a reference means a service
-/// silently keeps running against an edited definition; that must not be reachable by
-/// forgetting to update a walker.
+/// Walk a code body for the shared resources it names: agents and sandboxes by identity, and
+/// each proc it calls or holds, in turn. Syntactic: a reference in a branch that never runs
+/// still counts. Deliberately exhaustive, no `_ =>` and no `..`: staleness must have no
+/// false negatives, so a new IR form does not build until it is classified.
 pub(crate) fn collect_reachable_refs<'a>(
     code: &'a ir::Code,
     config: &'a Config,
@@ -388,7 +293,7 @@ fn expr_refs<'a>(
     match expr {
         ir::Expr::Value(value) => value_refs(value, config, refs, seen_workflows),
         ir::Expr::Def(def) => def_ref(def, refs),
-        // A local holds what was named where it was bound, and that site is walked.
+        // A local's binding site is walked.
         ir::Expr::Local(_) | ir::Expr::SelfRef => {}
         ir::Expr::EnvGet(inner)
         | ir::Expr::Field {
@@ -448,8 +353,7 @@ fn callee_refs<'a>(
         ir::Callee::Proc(identity) => reach_workflow(identity, config, refs, seen_workflows),
         ir::Callee::Slot { instance, slot: _ } => expr_refs(instance, config, refs, seen_workflows),
         ir::Callee::Value(value) => expr_refs(value, config, refs, seen_workflows),
-        // A std function or a plugin's action names no config definition; the call's
-        // arguments are walked by the caller.
+        // A std function or a plugin action names no config definition.
         ir::Callee::Std { ns: _, name: _ }
         | ir::Callee::Plugin {
             install: _,
@@ -472,9 +376,7 @@ fn part_refs<'a>(
     }
 }
 
-/// Walk a value known at load for the procs it holds: a proc value, and the procs in a
-/// list, map, struct or instance — a constant `HOOKS :: [ groom ]` or an instance's
-/// slots. A value never holds a definition, so this reaches procs only.
+/// Walk a value known at load for the procs it holds, in a list, map, struct or instance.
 fn value_refs<'a>(
     value: &'a Value,
     config: &'a Config,
@@ -524,8 +426,8 @@ fn value_refs<'a>(
     }
 }
 
-/// Record a definition named in code. A queue or service reference is daemon control,
-/// like v1's `afkd_queue` and `afkd_lifecycle`: no effective def closes over it.
+/// Record a definition named in code. A queue or service reference is daemon control, which
+/// no effective def closes over.
 fn def_ref(def: &ir::DefRef, refs: &mut ReachableRefs) {
     let ir::DefRef { kind, identity } = def;
     match kind {
@@ -535,123 +437,76 @@ fn def_ref(def: &ir::DefRef, refs: &mut ReachableRefs) {
     }
 }
 
-/// Push `name` onto `out` if it is not already present (the small de-dup the
-/// reachability walks share).
+/// Push `name` onto `out` unless present.
 fn push_unique(out: &mut Vec<String>, name: &str) {
     if !out.iter().any(|n| n == name) {
         out.push(name.to_string());
     }
 }
 
-/// The pure result of reconciling a reloaded config against the running set
-/// (ADR-0028), each a list of service names:
-/// - `added` — a new id (not in the old config, not running): inserted as Stopped.
-/// - `replaced` — an id present in both: its recipe is replaced.
-/// - `orphaned` — a removed id that is **running**: kept running, flagged orphan.
-/// - `dropped` — a removed id that is **not** running: its card is dropped from the
-///   dashboard, counted toward `removed`. `orphaned` and `dropped` are the
-///   mutually-exclusive split of "removed" — the running half vs. the not-running half.
-/// - `adopted` — a returning id (back in the config) that is still running as an
-///   orphan: re-bound to its running instance, no duplicate. Its returning definition is
-///   compared against the [`ConfigOfRecord::orphan_defs`] stash, so it lands in
-///   `changed`/`stale` only when it really drifted while it was away.
-/// - `stale` — the subset of `replaced ∪ adopted` that is currently **running** and whose
-///   running instance *would behave differently*: its [`EffectiveDef`] drifted in a field
-///   the live instance can observe, i.e. its [`EffectiveDef::autostart_blind`] projection
-///   drifted. Drives the 🕸️ stale marker; the cure is a restart.
-/// - `changed` — the subset of `replaced ∪ adopted` whose *definition differs*: the full
-///   [`EffectiveDef`] drifted, **regardless of run state** (`stale ⊆ changed`). Drives the
-///   reload summary's changed count, never a marker (a stopped drift counts but earns no
-///   🕸️, and so does an `autostart` flip on a running service).
-/// - `orphan_defs` — the stash the caller must carry into the **next** config-of-record.
+/// The result of reconciling a reloaded config against the running set:
+/// - `added`: a new id, inserted as Stopped;
+/// - `replaced`: an id in both, its recipe replaced;
+/// - `orphaned`: a removed id still running, kept and flagged;
+/// - `dropped`: a removed id not running, its card dropped;
+/// - `adopted`: a returning id whose orphan still runs, re-bound, compared against the stash;
+/// - `stale`: the running ids of `replaced ∪ adopted` whose instance would behave
+///   differently, by the autostart-blind def: the 🕸️ marker;
+/// - `changed`: the ids of `replaced ∪ adopted` whose definition differs at all, whatever
+///   their run state: the reload summary's count;
+/// - `orphan_defs`: the stash for the next config-of-record.
 pub(crate) struct Reconcile {
     pub added: Vec<String>,
-    /// Ids present in both configs. Part of the reconcile contract (and asserted by the
-    /// reconcile tests), but the reload wiring needs no per-id action for them: the
-    /// config-of-record (and its recipe map) is swapped wholesale, and the user-visible
-    /// signal for a replaced-and-drifted running service is `stale`. Hence no non-test
-    /// reader — annotated rather than dropped, to keep the contract complete.
-    // Allowed because the readers are all tests (this module's own `mod tests` and its
-    // `reconcile_matrix` spec child assert on it), which rustc's `dead_code` lint does
-    // not count.
+    /// Ids present in both configs. The reload needs no per-id action for them, since the
+    /// config-of-record is swapped whole.
+    // Read only by this module's tests and its `reconcile_matrix` child.
     #[allow(dead_code)]
     pub replaced: Vec<String>,
     pub orphaned: Vec<String>,
-    /// A removed id that is **not** running: its stale card is dropped from the
-    /// dashboard synchronously on the reload-apply path and counted toward `removed`.
+    /// A removed id that is not running, its card dropped on apply.
     pub dropped: Vec<String>,
-    /// A returning orphan re-adopted this reload. Read by the headless reload-apply path:
-    /// broadcast to the client in the rich reload result (so the re-adopted card comes back
-    /// on the dashboard) and counted into the `reload_summary` line the daemon logs and
-    /// `afkd top` flashes.
+    /// A returning orphan re-adopted this reload, broadcast so its card comes back.
     pub adopted: Vec<String>,
     pub stale: Vec<String>,
-    /// Every id whose **definition** drifted (the `stale` running subset plus the
-    /// stopped/adopted ones). A metadata edit on a stopped service is a `changed` drift that
-    /// earns no 🕸️ marker (that is `stale`), so the reload summary reads the full set here,
-    /// not the running subset.
-    ///
-    /// This is a *definition* verdict, and cannot be anything else: the [`EffectiveDef`] it
-    /// compares is stripped, so a purely cosmetic edit — a recoloured `icon`, a cadence
-    /// respelled `60s` for `1m` — is invisible to it by construction. Such an edit changes
-    /// the operator's card, and the reload's own wire-metadata diff (`headless::wire_drift`)
-    /// is what carries it. The summary's `changed` count is therefore this verdict **unioned
-    /// with** that diff, not this verdict alone (ADR-0028 amendment).
+    /// Every id whose definition drifted, running or not. The def is stripped, so a purely
+    /// cosmetic edit is invisible here; the reload's wire-metadata diff carries it, and the
+    /// summary's count is the union of the two.
     pub changed: Vec<String>,
-    /// The orphan-def stash for the config-of-record this reload is about to install:
-    /// the surviving entries of `old.orphan_defs` plus the freshly `orphaned` ids, each
-    /// snapshotted against the **old** config (the only one that still defines them).
-    /// Returned rather than written through `old`, so `reconcile` stays pure and the whole
-    /// stash lifecycle is testable without the reload wiring.
+    /// The stash for the next config-of-record: the surviving entries plus the newly
+    /// orphaned ids, snapshotted against the old config, the only one defining them.
+    /// Returned, so `reconcile` stays pure.
     pub orphan_defs: HashMap<String, EffectiveDef>,
 }
 
-/// What a config **means**: span-stripped, with every provider-declared duration key
-/// canonicalized to its value (ADR-0028 amendment). The one definition the reload compares
-/// against, so the two comparisons below — `behaves_the_same` and every [`EffectiveDef`] —
-/// cannot answer differently.
-///
-/// A projection, in the family of [`StripSpans`] and [`EffectiveDef::autostart_blind`]:
-/// lossy, one-way, only ever compared. The canonical clone never reaches the dashboard (the
-/// info view renders the trigger's raw settings) and never reaches a provider.
+/// What a config means: span-stripped, every provider-declared duration canonicalized. The
+/// one definition both comparisons below read, so they cannot answer differently. Only ever
+/// compared, never rendered or handed to a provider.
 fn canonical(config: &Config, schema: &dyn SettingsSchema) -> Config {
     let mut out = config.clone().stripped();
     afkd_lang::canonicalize_durations(&mut out, schema);
     out
 }
 
-/// Whether the reloaded config `a` **behaves** the same as `b`: [`semantically_eq`] widened
-/// with the schema's declared-duration canonicalization. The reload's "Config unchanged"
-/// notion — the fast path a formatting-only rewrite (a comment, a reflow, `every 1m` written
-/// `every 60s`) must hit.
+/// Whether `a` behaves the same as `b`: the reload's "Config unchanged" fast path, which a
+/// formatting-only rewrite must hit.
 pub(crate) fn behaves_the_same(a: &Config, b: &Config, schema: &dyn SettingsSchema) -> bool {
     canonical(a, schema) == canonical(b, schema)
 }
 
-/// Reconcile a reloaded `new` config against the last-good config-of-record `old` and
-/// the set of currently `running` service names (ADR-0028). Pure — distinguishes the
-/// four ADR cases by membership (in-old / in-new / running) and computes `stale` by
-/// autostart-blind [`EffectiveDef`] drift on the running subset. Also returns the
-/// orphan-def stash the caller carries into the next config-of-record.
-///
-/// Every comparison is made over the [`canonical`] form of both configs, so a duration
-/// respelled in a key its provider declared drifts nothing. `schema` is `&'static` data, not
-/// the [`crate::factories::ProviderRegistry`] — which is what keeps this function pure, and
-/// what lets a test inject a schema that declares nothing and observe the byte-compare
-/// underneath.
+/// Reconcile a reloaded `new` config against the config-of-record `old` and the `running`
+/// set: the cases by membership, `stale` by autostart-blind drift on the running subset,
+/// every comparison over the [`canonical`] forms. `schema` is static data, which keeps this
+/// pure.
 pub(crate) fn reconcile(
     old: &ConfigOfRecord,
     new: &Config,
     running: &HashSet<String>,
     schema: &dyn SettingsSchema,
 ) -> Reconcile {
-    // Both sides, reduced to what they mean. Every `effective_def` below reads these, so the
-    // orphan-def stash is canonical too and a re-adopt compares like for like. Two whole-
-    // `Config` clones per human keypress.
+    // Both sides reduced to what they mean, so the stash is canonical too.
     let old_config = canonical(&old.config, schema);
     let new = &canonical(new, schema);
-    // The shared stash, read once: `reconcile` stays a pure function of its inputs, and a
-    // concurrent stop-edge `release` cannot change the verdicts mid-computation.
+    // Read once, so a concurrent `release` cannot change the verdicts mid-computation.
     let stashed = old.orphan_defs.snapshot();
 
     let old_names: HashSet<&str> = old_config
@@ -667,19 +522,15 @@ pub(crate) fn reconcile(
     for svc in &new.services {
         let name = &svc.name;
         if old_names.contains(name.as_str()) {
-            // Present in both → its recipe is replaced.
             replaced.push(name.clone());
         } else if running.contains(name) {
-            // A returning id whose running orphan is still live → re-bind (adopt).
             adopted.push(name.clone());
         } else {
-            // Brand-new id → inserted as Stopped.
             added.push(name.clone());
         }
     }
 
-    // A removed id splits on whether it is still running: running → orphaned (kept
-    // running, flagged); not running → dropped (its stale card is removed on apply).
+    // A removed id splits on whether it is still running.
     let mut orphaned = Vec::new();
     let mut dropped = Vec::new();
     for svc in &old_config.services {
@@ -693,12 +544,8 @@ pub(crate) fn reconcile(
         }
     }
 
-    // Changed vs stale, the two different questions: `changed` is every `replaced` id whose
-    // effective def differs, regardless of run state (drives the summary's count); `stale`
-    // is the running subset of that whose *running instance* would behave differently — so
-    // it compares the autostart-blind projection, carving out the one initial-state-only
-    // field (drives the 🕸️ marker). `effective_def` is evaluated once per replaced id; the
-    // blind clones are paid only on the changed-and-running path.
+    // `changed` is every replaced id whose def differs; `stale` the running ones whose
+    // autostart-blind projection differs.
     let mut changed = Vec::new();
     let mut stale = Vec::new();
     for name in &replaced {
@@ -710,18 +557,14 @@ pub(crate) fn reconcile(
                 changed.push(name.clone());
                 if running.contains(name) && old_def.autostart_blind() != new_def.autostart_blind()
                 {
-                    stale.push(name.clone()); // stale is running-only, and autostart-blind.
+                    stale.push(name.clone());
                 }
             }
         }
     }
-    // An adopted id re-binds a running orphan, whose definition the cor stashed when it left
-    // (`stashed`, read here *before* it is pruned below). So the same two questions get
-    // the same two answers as on the replaced path — an orphan pasted back verbatim drifted
-    // nothing — and the running-only gate is free, since an adopted id runs by construction.
-    // A missing stash entry means the orphan's baseline was never recorded (unreachable via
-    // the reload wiring, which always reconciles the reload that orphaned it): fail safe by
-    // presuming the running instance predates the readded definition.
+    // An adopted id compares against its stashed def, read before the prune below, so an
+    // orphan pasted back verbatim drifted nothing. A missing entry is unreachable through the
+    // reload wiring; fail safe by presuming drift.
     for name in &adopted {
         let Some(n) = new.services.iter().find(|s| &s.name == name) else {
             continue;
@@ -742,12 +585,9 @@ pub(crate) fn reconcile(
         }
     }
 
-    // The stash for the next config-of-record. The filter is the whole pruning story: an
-    // adopted or re-added id is in `new_names` and leaves; an orphan whose instance died
-    // (however it died — a crash emits no stop edge) is out of `running` and leaves; a
-    // persistent orphan, in neither config and still running, is invisible to every bucket
-    // above and stays. Newly-orphaned defs are snapshotted against `old_config`, i.e.
-    // *before* the caller swaps the config that defines them.
+    // The filter is the whole pruning story: a returned id leaves, a dead orphan leaves (a
+    // crash emits no stop edge), a persistent orphan stays. New orphans are snapshotted
+    // against the old config.
     let mut orphan_defs: HashMap<String, EffectiveDef> = stashed
         .iter()
         .filter(|(name, _)| !new_names.contains(name.as_str()) && running.contains(*name))
@@ -771,11 +611,8 @@ pub(crate) fn reconcile(
     }
 }
 
-// The reload-staleness spec (ADR-0028 amendment): the Axis 1–6 matrix over `reconcile`
-// and `effective_def`. A file of its own rather than a `mod tests` section below — it is
-// long, and it is the specification of a correctness property, not of any one item here.
-// A `#[path]` sibling rather than a `reconcile/` subdirectory: this crate's sources are a
-// flat `src/*.rs`.
+// The reload-staleness spec, the Axis 1–6 matrix over `reconcile` and `effective_def`, in a
+// sibling file since it is long.
 #[cfg(test)]
 #[path = "reconcile_matrix.rs"]
 mod reconcile_matrix;

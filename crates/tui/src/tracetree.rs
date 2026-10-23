@@ -1,25 +1,13 @@
-//! A bounded, loss-tolerant per-service **run tree** (ADR-0068) — the structural
-//! sibling of [`LogRing`](crate::logring::LogRing), folded from the `Frame::Trace`
-//! stream the daemon fans over the control wire.
+//! A bounded, loss-tolerant per-service run tree, folded from the daemon's trace frames.
+//! Trace frames are lossy under back-pressure, so the fold reconciles four gaps without
+//! ever faulting:
 //!
-//! **Pure**: no `ratatui`, no clock, no I/O — it folds engine
-//! [`TraceEvent`](afkd_engine::trace::TraceEvent)s into a value the renderer (a later
-//! change) reads. The `afkd top` client hangs one of these on each
-//! [`CardModel`](crate::model::CardModel) and routes every inbound trace frame into
-//! [`apply`](TraceTree::apply).
+//! 1. a `Closed` for an id never opened is ignored;
+//! 2. an `Opened` whose parent was never seen attaches to the root as an orphan;
+//! 3. closing a node closes any still-open descendant as [`Unknown`](NodeStatus::Unknown);
+//! 4. a node still open when a new root opens becomes [`Unknown`](NodeStatus::Unknown).
 //!
-//! **It tolerates loss** because trace frames take the lossy prune class (ADR-0068
-//! decision 4): a busy agent bursts nodes and a slow client drops frames, so the fold
-//! must reconcile the four gaps the ADR names, none of which may panic or fault:
-//!
-//! 1. a `Closed` for an id we never opened → **ignore**;
-//! 2. an `Opened` whose `parent` we never saw → **attach it to the root as an orphan**;
-//! 3. closing a node **implicitly closes any still-open descendant** as [`Unknown`](NodeStatus::Unknown);
-//! 4. a node still open when the service next runs (a new root opens) → [`Unknown`](NodeStatus::Unknown).
-//!
-//! **It is bounded** like the log ring, but evicts a **whole completed root at a time**
-//! (oldest first) so a run is never shown half-evicted — never a live run, never a
-//! partial subtree.
+//! It evicts a whole completed root at a time, so a run is never shown half-evicted.
 
 use std::collections::BTreeMap;
 
@@ -28,21 +16,14 @@ use afkd_engine::trace::{
     NodeKind, NodeStatus as EngineNodeStatus, OutSize, TraceEvent, TraceNode as EngineTraceNode,
 };
 
-/// How many nodes a service's run tree retains before it evicts its oldest completed
-/// root. Mirrors [`LOG_RING_CAPACITY`](crate::logring::LOG_RING_CAPACITY): generous
-/// enough for a deep run's tree, bounded so a chatty agent cannot grow memory without
-/// limit. The bound may be transiently exceeded rather than half-evict a live run.
-///
-/// It is also the **reader's** window bound: the on-attach disk backfill
-/// (`afkd_app::backfill::tree_backfill_window`) walks a service's run dirs newest→oldest
-/// until the kept nodes reach this same number, so a reconnecting client folds the runs a
-/// client that stayed connected still retains — one bound, not a second constant that can
-/// drift from it (which is why this is `pub` and re-exported from the crate root).
+/// How many nodes a service's run tree retains before it evicts its oldest completed root;
+/// it may be exceeded rather than half-evict a live run. The on-attach backfill walks run
+/// dirs until it reaches this same bound, so a reconnecting client folds what a connected
+/// one retains.
 pub const TRACE_TREE_CAPACITY: usize = 2000;
 
-/// A node's status in the folded tree: the engine's five terminal/transient states plus
-/// the **client-only** [`Unknown`](NodeStatus::Unknown) — the reconciliation status the
-/// fold assigns to a node abandoned by loss (rules 3 & 4), which the daemon never emits.
+/// A node's status: the engine's five plus the client-only [`Unknown`](NodeStatus::Unknown)
+/// the fold assigns to a node abandoned by loss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeStatus {
     /// The step succeeded.
@@ -53,18 +34,14 @@ pub enum NodeStatus {
     Skipped,
     /// afkd killed the step's child.
     Killed,
-    /// The node is still open (no close observed yet).
+    /// The node is still open.
     Running,
-    /// The node was abandoned by the fold: a still-open descendant of a closed parent
-    /// (rule 3), or a node left open when the service next run (rule 4). Never a
-    /// status the daemon sends — the engine has no such variant.
+    /// Abandoned by the fold (rules 3 and 4); never sent by the daemon.
     Unknown,
 }
 
 impl From<EngineNodeStatus> for NodeStatus {
-    /// Map the engine's five emitted statuses 1:1. The client-only
-    /// [`Unknown`](NodeStatus::Unknown) is never reached here — the engine cannot emit
-    /// it — so it has no arm.
+    /// Map the engine's five statuses 1:1; it cannot emit `Unknown`.
     fn from(status: EngineNodeStatus) -> Self {
         match status {
             EngineNodeStatus::Ok => NodeStatus::Ok,
@@ -76,29 +53,21 @@ impl From<EngineNodeStatus> for NodeStatus {
     }
 }
 
-/// One folded node in a run tree: its identity and pre-run facts (from the `Opened`),
-/// its place in the tree (`parent`/`children`, both resolved by the fold), and its
-/// per-close outcome (`status`/`elapsed_ms`/usage, filled on the `Closed`). Public
-/// fields — the renderer (and the e2e) read the shape directly.
+/// One folded node in a run tree: its identity and pre-run facts from the `Opened`, its
+/// place in the tree, and its outcome from the `Closed`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
     /// The node's per-service monotonic id.
     pub id: u64,
-    /// The enclosing node's id, or `None` for a root — including an **orphan** root the
-    /// fold re-parented because its declared parent was never seen (rule 2).
+    /// The enclosing node's id, or `None` for a root, an orphan re-rooted by rule 2 included.
     pub parent: Option<u64>,
     /// Which kind of step this node represents.
     pub kind: NodeKind,
-    /// The node's headline label **as it opened** (the command line, agent/workflow name,
-    /// …). Immutable once folded: [`open`](TraceTree::open)'s replay-dedup compares it to
-    /// tell an identical backfill/live replay from a daemon restart (and wipes the tree on
-    /// a mismatch), so a mid-step relabel must not touch it — it lands in
-    /// [`relabel`](Node::relabel) instead.
+    /// The headline label as it opened. Immutable: the replay check compares it, so a
+    /// mid-step relabel goes to [`relabel`](Node::relabel) instead.
     pub label: String,
-    /// The live overlay on [`label`](Node::label): a `Relabeled` event's newer headline
-    /// text (a `times` loop's pass counter), or `None` while the node still reads as it
-    /// opened. The renderer shows this when set; the last one folded before the close is
-    /// also the node's settled label.
+    /// The live overlay on [`label`](Node::label) from a `Relabeled` event, such as a
+    /// `times` loop's pass counter; `None` while it reads as it opened.
     pub relabel: Option<String>,
     /// A secondary detail shown after the label; empty when there is nothing extra.
     pub detail: String,
@@ -106,12 +75,11 @@ pub struct Node {
     pub at: StampTime,
     /// The node's children, in the order they opened.
     pub children: Vec<u64>,
-    /// The node's status — [`Running`](NodeStatus::Running) until a `Closed` or a
-    /// reconciliation (rules 3 & 4) settles it.
+    /// The node's status, [`Running`](NodeStatus::Running) until closed or reconciled.
     pub status: NodeStatus,
-    /// The engine-measured span the node took, in milliseconds (0 until closed).
+    /// The engine-measured span in milliseconds; 0 until closed.
     pub elapsed_ms: u64,
-    /// The node's output size, or `None` when unmeasured/meaningless/unclosed.
+    /// The node's output size, or `None` when unmeasured or unclosed.
     pub out: Option<OutSize>,
     /// The subtree's agent cost in USD, or `None`.
     pub cost: Option<f64>,
@@ -121,29 +89,21 @@ pub struct Node {
     pub tokens: Option<u64>,
 }
 
-/// A service's folded run tree: the node set keyed by id, and the roots in open order
-/// (each run is a root, plus any orphan the fold re-parented). Loss-tolerant and
-/// bounded — see the module docs for the four reconciliation rules and the
-/// whole-root eviction policy.
+/// A service's folded run tree: the nodes keyed by id, and the roots in open order.
 #[derive(Debug, Clone, Default)]
 pub struct TraceTree {
     /// Every retained node, keyed by its per-service id.
     nodes: BTreeMap<u64, Node>,
-    /// The root ids in the order they opened (oldest first) — the eviction order. In a
-    /// **family** tree ([`apply_from`](Self::apply_from)) the order is each root's start
-    /// instead, so two copies' runs read by when they began, however they arrived.
+    /// The root ids, oldest first: the eviction order. In a family tree they are ordered by
+    /// start instead, so two copies' runs read by when they began.
     roots: Vec<u64>,
-    /// The source each node of a **family** tree was folded from — one slot per copy of a
-    /// multi-copy service, minted by `family::FamilyTrace`. Filled only by
-    /// [`apply_from`](Self::apply_from) and [`adopt`](Self::adopt), so a plain per-service
-    /// tree keeps it empty and every node reads as source `0`.
+    /// The source slot each node of a family tree was folded from; empty for a plain tree,
+    /// where every node reads as source `0`.
     sources: BTreeMap<u64, u32>,
 }
 
 impl TraceTree {
-    /// Fold one engine [`TraceEvent`] into the tree, reconciling loss per the four
-    /// rules (module docs). Never panics; an event it cannot place is dropped, not an
-    /// error.
+    /// Fold one engine [`TraceEvent`], reconciling loss by the four rules. Never panics.
     pub fn apply(&mut self, event: TraceEvent) {
         match event {
             TraceEvent::Opened { node, at } => self.open(node, at, None),
@@ -156,14 +116,11 @@ impl TraceTree {
                 turns,
                 tokens,
             } => {
-                // Rule 1: a close for an id we never opened (its `Opened` was lost, or it is a
-                // sentinel from a skew-degraded frame) is simply dropped.
+                // Rule 1.
                 if !self.nodes.contains_key(&id) {
                     return;
                 }
-                // Rule 3: closing a node implicitly closes any descendant still open — its
-                // own `Closed` was lost, so the parent's close abandons it — and the node
-                // itself takes its terminal outcome.
+                // Rule 3: the descendants' own `Closed`s were lost.
                 self.cascade_unknown(id);
                 if let Some(node) = self.nodes.get_mut(&id) {
                     node.status = NodeStatus::from(status);
@@ -174,9 +131,7 @@ impl TraceTree {
                     node.tokens = tokens;
                 }
             }
-            // Overlay the node's live headline text. A relabel for an id we never opened is
-            // ignored (rule 1's posture), and the as-opened [`label`](Node::label) is
-            // deliberately left untouched so the replay-dedup in [`open`](Self::open) keeps
+            // A relabel leaves the as-opened label alone, so the replay check keeps
             // comparing the same fact.
             TraceEvent::Relabeled { id, label } => {
                 if let Some(node) = self.nodes.get_mut(&id) {
@@ -186,17 +141,10 @@ impl TraceTree {
         }
     }
 
-    /// Fold one event of a **family** tree: the runs of every copy of a multi-copy service
-    /// in one tree, each copy's events tagged with its `source` slot. The caller
-    /// (`family::FamilyTrace`) has already remapped the copy's own ids onto one id space
-    /// that only grows, so the generation guard in [`open`](Self::open) never fires here.
-    ///
-    /// Two rules read the source. Rule 4 (module docs) abandons only the still-open nodes
-    /// **of the same source**: copies run side by side, so one copy's new run says nothing
-    /// about its sibling's. And a root takes its place by **start** rather than by arrival,
-    /// so the roots read in the order the runs began however the copies' backfills and
-    /// live streams interleave. A close or relabel folds exactly as [`apply`](Self::apply)
-    /// does.
+    /// Fold one event of a family tree, the runs of every copy in one tree, tagged with the
+    /// copy's `source`. The ids are already remapped onto one growing space. Rule 4 abandons
+    /// only the same source's open nodes, since copies run side by side, and a root takes
+    /// its place by start rather than arrival.
     pub(crate) fn apply_from(&mut self, source: u32, event: TraceEvent) {
         match event {
             TraceEvent::Opened { node, at } => self.open(node, at, Some(source)),
@@ -204,17 +152,13 @@ impl TraceTree {
         }
     }
 
-    /// Whether an `Opened` for `node` at `at` is an **identical replay** of the node already
-    /// held under its id — same resolved parent, kind, label, detail and start. The one
-    /// definition of "the same emit reaching the tree twice", read by [`open`](Self::open)'s
-    /// replay no-op and by the family remap, which must tell a replay from a re-minted id
-    /// before it hands the event on.
+    /// Whether an `Opened` for `node` at `at` is an identical replay of the node already
+    /// held under its id: same resolved parent, kind, label, detail and start.
     pub(crate) fn is_replay(&self, node: &EngineTraceNode, at: StampTime) -> bool {
         let Some(existing) = self.nodes.get(&node.id) else {
             return false;
         };
-        // Resolve the incoming's declared parent the way the insert will (rule 2), so an
-        // orphan replayed identically still compares equal.
+        // Resolve the parent as the insert will (rule 2), so a replayed orphan compares equal.
         let incoming_parent = node.parent.filter(|p| self.nodes.contains_key(p));
         existing.parent == incoming_parent
             && existing.kind == node.kind
@@ -223,16 +167,15 @@ impl TraceTree {
             && existing.at == at
     }
 
-    /// Stamp every node as folded from `source` — a family tree adopting the history one
-    /// copy already held, its ids taken over unchanged.
+    /// Stamp every node as folded from `source`: a family tree adopting a copy's history.
     pub(crate) fn adopt(&mut self, source: u32) {
         for &id in self.nodes.keys() {
             self.sources.insert(id, source);
         }
     }
 
-    /// Drop every node folded from `source`, and its roots: the copy's allocator was
-    /// re-minted (a cold reload restaged it), so its old ids are about to be reused.
+    /// Drop every node folded from `source`: the copy's allocator was re-minted, so its old
+    /// ids are about to be reused.
     pub(crate) fn drop_source(&mut self, source: u32) {
         let dropped: std::collections::BTreeSet<u64> = self
             .sources
@@ -248,8 +191,8 @@ impl TraceTree {
         }
     }
 
-    /// Settle a retired copy's still-open nodes as [`Unknown`](NodeStatus::Unknown): the
-    /// copy left the board, so no close is coming for them. Its runs stay as history.
+    /// Settle a retired copy's still-open nodes as [`Unknown`](NodeStatus::Unknown); its
+    /// runs stay as history.
     pub(crate) fn retire_source(&mut self, source: u32) {
         for (id, node) in &mut self.nodes {
             if node.status == NodeStatus::Running && self.sources.get(id) == Some(&source) {
@@ -258,52 +201,28 @@ impl TraceTree {
         }
     }
 
-    /// The root ids, in open order (the eviction order).
+    /// The root ids, in open order.
     pub fn roots(&self) -> &[u64] {
         &self.roots
     }
 
-    /// Borrow a node by id, or `None` if it is unknown or has been evicted.
+    /// A node by id, or `None` if unknown or evicted.
     pub fn get(&self, id: u64) -> Option<&Node> {
         self.nodes.get(&id)
     }
 
-    /// The greatest retained node id, or `None` for an empty tree. Ids are monotonic in
-    /// open order (the per-service allocator, ADR-0068) and eviction drops whole oldest
-    /// roots without reassigning ids, so the greatest key is the **newest-opened** node
-    /// still retained — the growing edge follow mode anchors on.
+    /// The greatest retained id, or `None` when empty. Ids grow in open order and eviction
+    /// never reassigns them, so this is the newest-opened node: the edge follow anchors on.
     pub fn newest(&self) -> Option<u64> {
         self.nodes.keys().next_back().copied()
     }
 
-    /// The id of the newest node **that has children**, within the newest run that has any
-    /// nesting at all — or `None` when no retained node anywhere has children (every run is a
-    /// lone childless node, or the tree is empty). This is the active-branch peek's anchor:
-    /// the deepest container to roll leaves under.
-    ///
-    /// [`newest`](Self::newest) alone (the newest-*opened* node) is a poor anchor on a
-    /// **finished** run — the last thing to open on the winning branch is often a shallow
-    /// childless guard *beside* the interesting container, so rolling its parent's children
-    /// rests one level too shallow (the finished agent hides its tool leaves). Descending to
-    /// the newest node *with children* steps past that trailing guard to the real container.
-    /// While a tool still streams, that same node (the agent) is still the newest container, so
-    /// the growing edge is preserved — one rule covers live and finished.
-    ///
-    /// **Why the newest run *with content* rather than the newest run.** A tree unions all of a
-    /// service's retained runs, and a run's root is childless for the whole window between its
-    /// `Opened` and its first child's — so anchoring strictly on the newest root blanks the peek
-    /// the instant a run starts (and, on a service that keeps opening bare containers, blanks it
-    /// for good). Falling back to the newest root that actually contains nesting keeps showing
-    /// the last real work; those rows are self-labelling (closed status + final durations), and
-    /// they are superseded the moment the fresh run nests its first child.
-    ///
-    /// Sound because a node with children implies **every** ancestor up to its own root has
-    /// children: the newest root with children is therefore the newest run holding any nesting,
-    /// and every node-with-children whose id is `≥` that root belongs to it (a later run cannot
-    /// hold one — its own root would then have children and be newer). So the anchor, its
-    /// ancestors and its children are all inside one run; the peek can never mix two.
-    /// `O(#roots from the end + trailing childless nodes in that run)` — the reverse `roots`
-    /// scan short-circuits an all-childless tree without touching the node map at all.
+    /// The newest node with children, within the newest run that has any nesting: the
+    /// active-branch peek's anchor. [`newest`](Self::newest) alone rests too shallow on a
+    /// finished run, whose last opened node is often a childless guard beside the real
+    /// container; and the newest root is childless until its first child opens, which would
+    /// blank the peek the moment a run starts. A node with children implies every ancestor
+    /// has children, so the anchor and its ancestors all sit in one run.
     pub(crate) fn peek_container(&self) -> Option<u64> {
         let root_id = *self
             .roots
@@ -317,30 +236,14 @@ impl TraceTree {
             .map(|(&id, _)| id)
     }
 
-    /// The latest run's roots — a `≤1`-element tail of [`roots`](Self::roots), empty for an
-    /// empty tree. The peek's degrade rolls these instead of the whole retained
-    /// [`roots`](Self::roots), which is a service's *entire* run history (one bare row per
-    /// run), not one run's active branch.
-    ///
-    /// It is a `≤1`-element tail because the fold has no run boundary to group roots by: rule 4
-    /// (module docs) treats **every** new root as the start of a run, and an orphan the fold
-    /// re-rooted (rule 2) is indistinguishable from one, since its declared parent is discarded.
-    /// So the newest root is the only root guaranteed to belong to the current run. The cost is
-    /// that a *flat* multi-step run — whose top-level steps are each a root of their own —
-    /// degrades to its newest step rather than its last few; the gain is that no run's rows can
-    /// ever be mistaken for another's. A run with any nesting never reaches here at all
-    /// ([`peek_container`](Self::peek_container) answers first), so this only trims the shallowest
-    /// runs there are.
+    /// The latest run's roots, a tail of at most one: the fold has no run boundary, and an
+    /// orphan root is indistinguishable from a new run, so only the newest root surely
+    /// belongs to the current run. The peek's fallback when no run has nesting.
     pub(crate) fn latest_run_roots(&self) -> &[u64] {
         &self.roots[self.roots.len().saturating_sub(1)..]
     }
 
-    /// The newest `n` retained nodes in **chronological** order (oldest→newest). Ids are
-    /// monotonic in open order
-    /// (the per-service allocator, ADR-0068), so the greatest keys are the most
-    /// recently-opened nodes: take them off the tail of the id-ordered map, then re-reverse so
-    /// the caller reads them top-to-bottom oldest→newest. Fewer than `n` nodes yields all of
-    /// them; an empty tree yields an empty vector.
+    /// The newest `n` retained nodes, oldest first.
     pub fn recent(&self, n: usize) -> Vec<&Node> {
         let mut recent: Vec<&Node> = self.nodes.values().rev().take(n).collect();
         recent.reverse();
@@ -352,82 +255,42 @@ impl TraceTree {
         self.nodes.len()
     }
 
-    /// Whether the tree holds no nodes (a fresh or fully-evicted tree).
+    /// Whether the tree holds no nodes.
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
 
-    /// Whether an executing command/tool **leaf** is open right now — the `Liveness` cell
-    /// freezes its silent-age facet while this holds (a running command is not dead air).
-    /// A leaf is a still-[`Running`](NodeStatus::Running) node whose kind is the executing
-    /// step ([`Cmd`](NodeKind::Cmd)/[`Tool`](NodeKind::Tool), the same pair treeview treats
-    /// as a leaf). Container kinds — an [`Agent`](NodeKind::Agent) open between tool calls,
-    /// a [`Workflow`](NodeKind::Workflow) — deliberately don't count: a quiet agent with no
-    /// open leaf still climbs, preserving the genuine gone-silent signal.
+    /// Whether a command or tool leaf is open right now: the `Liveness` cell freezes its
+    /// silent-age facet while it is. An agent open between tool calls does not count, so a
+    /// quiet agent still reads as gone silent.
     pub(crate) fn has_open_leaf(&self) -> bool {
         self.nodes.values().any(|n| {
             n.status == NodeStatus::Running && matches!(n.kind, NodeKind::Cmd | NodeKind::Tool)
         })
     }
 
-    /// Fold an `Opened`: a new run's root (rule 4) first abandons every node still open
-    /// from a prior run; then the node is inserted, linked to its parent (or re-parented
-    /// as an orphan root when the parent is unknown — rule 2), and the bound enforced.
+    /// Fold an `Opened`: rule 4 for a new root, then insert, linked to its parent or
+    /// re-rooted by rule 2, and enforce the bound.
     fn open(&mut self, node: EngineTraceNode, at: StampTime, source: Option<u32>) {
-        // Reopen of an id we already hold splits two ways (ADR-0068), because a busy
-        // service's in-progress run is now backfilled from disk *and* streamed live, so
-        // the `[register, disk-read]` overlap window replays a handful of the same
-        // `Opened`s twice:
-        //
-        // - **Identical replay → no-op.** Within one daemon generation the per-service id
-        //   allocator is strictly monotonic and never re-mints an id, so a same-id
-        //   `Opened` carrying the same parent/kind/label/detail/`at` is the *same emit*
-        //   reaching the tree twice through that overlap. Dropping it leaves the already
-        //   folded node (and its since-attached children/close) untouched — no wipe, no
-        //   duplicate sibling.
-        // - **Genuinely different node → reset.** A same id with a different shape can only
-        //   mean the daemon **restarted** and reset its counter to 1, the fresh
-        //   post-restart run re-using the low id range a completed backfilled run left
-        //   behind. Clear the stale tree and rebuild from this fresh root so the re-opened
-        //   id never double-links. Across a real restart the re-mint has a later
-        //   wall-clock `at` (seconds apart), so `at` discriminates it even when the label
-        //   repeats.
-        //
-        // The check runs **before** rule 4 below so an identical replayed root does not
-        // spuriously abandon still-open siblings opened live since the backfill.
+        // The backfill and the live stream overlap, so a busy run's `Opened`s can arrive
+        // twice; an identical replay is a no-op. Checked before rule 4, so a replayed root
+        // does not abandon siblings opened live since the backfill.
         if self.is_replay(&node, at) {
             return;
         }
-        // **The generation guard.** An exact id *collision* is the wrong detector for a
-        // re-minted allocator, and it is the id **regression at a root** that is the real
-        // one: the per-service id allocator is re-minted on every daemon boot and every cold
-        // reload (`TraceHandle::new`), and within one generation ids strictly increase in
-        // open order — an invariant `newest`/`recent`/`peek_container` all read as "opened
-        // later". So a root whose id is at or below the frontier can only come from a fresh
-        // allocator. Detecting it by collision alone misses two ways: the older generation's
-        // *low* ids age out of the reader's window, so its first collision lands wherever the
-        // new counter re-enters the retained range — **mid-run**, wiping the live run's own
-        // ancestors and leaving every later event to re-root as an orphan; and two
-        // generations whose retained ranges do not overlap collide not at all, so yesterday's
-        // high ids masquerade as the newest nodes and the peek anchors on yesterday's run.
-        //
-        // Scoped to **declared** roots (`node.parent`, not rule 2's resolved parent): a
-        // re-mint always begins with a fresh run root, while an orphan whose parent was lost
-        // must never wipe the tree, and a lower id arriving *inside* a run could only come
-        // from an emit-order race between `in_parallel` branches (`TraceHandle::opened`'s
-        // `fetch_add` and `sink.emit` are not one atomic step) — never seen in a real trace,
-        // and not worth risking a full-tree wipe over.
+        // The generation guard. The id allocator is re-minted on every boot and cold
+        // reload, and within a generation ids only grow, so a root at or below the newest
+        // id can only come from a fresh allocator: wipe the stale tree. A collision check
+        // would miss it whenever the old generation's ids had aged out of the window.
+        // Declared roots only: an orphan whose parent was lost must never wipe the tree.
         let regressed_root =
             node.parent.is_none() && self.newest().is_some_and(|newest| node.id <= newest);
         if regressed_root || self.nodes.contains_key(&node.id) {
             self.nodes.clear();
             self.roots.clear();
         }
-        // Rule 4: a new root means the previous run is over. Runs are sequential, so any
-        // node still `Running` when a fresh root opens was abandoned mid-flight (its close
-        // was lost) — mark it `Unknown`.
-        // In a family tree only the new root's own source is over: a sibling copy's run
-        // goes on beside it.
+        // Rule 4: runs are sequential, so anything still `Running` was abandoned. In a
+        // family tree only the new root's own source is over.
         if node.parent.is_none() {
             for (id, existing) in &mut self.nodes {
                 let same_source = source.is_none_or(|s| self.sources.get(id) == Some(&s));
@@ -437,8 +300,7 @@ impl TraceTree {
             }
         }
 
-        // Rule 2: a declared parent we never saw (its `Opened` was dropped) makes this an
-        // orphan — attach it to the root rather than lose the subtree.
+        // Rule 2.
         let parent = match node.parent {
             Some(p) if self.nodes.contains_key(&p) => Some(p),
             _ => None,
@@ -452,8 +314,7 @@ impl TraceTree {
             }
             None => match source {
                 None => self.roots.push(id),
-                // A family root lands at its start, after any root that began at the same
-                // instant — so equal starts keep arrival order.
+                // Equal starts keep arrival order.
                 Some(_) => {
                     let key = start_key(&at);
                     let pos = self.roots.partition_point(|root| {
@@ -490,8 +351,8 @@ impl TraceTree {
         self.evict_to_capacity();
     }
 
-    /// Rule 3: walk the subtree under `id` (not `id` itself) and mark every node still
-    /// `Running` as `Unknown`. Iterative, so a deep tree never overflows the stack.
+    /// Rule 3: mark every still-`Running` node under `id`, not `id` itself, as `Unknown`.
+    /// Iterative, so a deep tree never overflows the stack.
     fn cascade_unknown(&mut self, id: u64) {
         let mut stack: Vec<u64> = self
             .nodes
@@ -508,10 +369,8 @@ impl TraceTree {
         }
     }
 
-    /// Enforce the node bound (ADR-0068): while over capacity, drop the **oldest
-    /// completed root** and its whole subtree. A run at a time — a live (`Running`) root
-    /// is never evicted and no subtree is half-removed, so the tree may transiently
-    /// exceed the cap rather than show a partial run. Stops if no completed root exists.
+    /// While over capacity, drop the oldest completed root and its subtree. A live root is
+    /// never evicted, so the tree may exceed the cap rather than show a partial run.
     fn evict_to_capacity(&mut self) {
         while self.nodes.len() > TRACE_TREE_CAPACITY {
             let Some(pos) = self.roots.iter().position(|root| {
@@ -519,7 +378,7 @@ impl TraceTree {
                     .get(root)
                     .is_some_and(|node| node.status != NodeStatus::Running)
             }) else {
-                // No completed root to reclaim — never evict the live run.
+                // Never evict the live run.
                 break;
             };
             let root = self.roots.remove(pos);
@@ -534,9 +393,7 @@ impl TraceTree {
     }
 }
 
-/// A node's start as a sortable key: [`StampTime`]'s fields, most significant first, down to
-/// the millisecond. The engine type derives no `Ord`, and a family tree is the one reader that
-/// orders by it.
+/// A node's start as a sortable key; [`StampTime`] derives no `Ord`.
 fn start_key(at: &StampTime) -> (i32, u8, u8, u8, u8, u8, u16) {
     (
         at.year, at.month, at.day, at.hour, at.minute, at.second, at.millis,

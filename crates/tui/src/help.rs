@@ -1,52 +1,19 @@
-//! **Pure** help-overlay legend (the `?` overlay): a [`ViewMode`] → the active-key
-//! legend for the current base view (list / info / run — the run view scoped to its
-//! focused [`Pane`](crate::model::Pane)).
-//!
-//! No TTY and **no `ratatui` types**: the legend is a plain `Vec<Hint>` (the same
-//! structured [`Hint`] the footers use) the shell drops into a centered overlay
-//! [`Paragraph`](ratatui::widgets::Paragraph), whitening each `Key` cell structurally and
-//! padding the label column itself (no `[…]` delimiter). The *content* (each base mode
-//! advertising its own keys, AC 18) is unit-tested without a terminal. Keep this in step
-//! with the per-mode key tables in [`crate::shell`] and the slim per-view footers.
+//! The `?` help overlay's legend: the active keys of the current base view, as the same
+//! [`Hint`]s the footers use.
 
 use crate::keys::{act, Keys};
 use crate::legend::Hint;
 use crate::model::{Pane, ViewMode};
 
-/// The active-key legend for the current base `view`, one [`Hint`] per binding. The `?`
-/// overlay is the *fuller* counterpart to the always-on footer hint: it lists every key
-/// the current base mode binds, so help in the log view shows the log keys, help in the
-/// info view shows the info keys, and so on.
-///
-/// While a drain is in flight the legend is the **same** per-view legend minus the rows the
-/// input side refuses (`top_command` turns away start/stop/trigger/restart/reload): the
-/// suppression rides `keys`, which reports a refused action as unbound, so the rows drop
-/// themselves and everything still pressable — navigation, filter, output, info, peek, the
-/// group folds, quit, help — stays advertised. The four sigil rows are glyph explanations,
-/// not keys, and survive the drain intact.
-///
-/// Each pressable key is a [`Hint::Key`] the shell whitens structurally (no brackets); the
-/// alignment padding lives in the renderer, not the literals. Key hints follow the overlay
-/// dialog convention (ADR-0032's amendment): named keys spelled out and Title-cased
-/// (`Enter`/`Space`/`Esc`/`PgUp`/`PgDn`), `Ctrl+<X>` chords with the letter uppercased,
-/// bare single keys lowercase (case is semantic), arrows vim-first, and sentence-cased
-/// action labels. The list-mode 🪦 orphan marker row is NOT a key — it explains what the
-/// row glyph means — so it is a [`Hint::Note`], aligned in the key column but never
-/// whitened, and a blank [`Hint::bare`] separates the pressable rows from those markers.
-///
-/// Every key glyph comes from the effective [`Keymap`](afkd_lang::Keymap) through
-/// [`Keys`] (keybindings slice 3). Only the composition (the `/` joiner, the two-space
-/// movement gap) and the labels stay literal, so a rebind is reflected here and in the
-/// footer at once. An unbound action drops its row. No label names a key in prose — the 🕸️
-/// note says "restart to adopt", the *operation*, so no rebind can invalidate it.
+/// The active-key legend for the current base `view`, one [`Hint`] per binding. Every glyph
+/// comes from the effective keymap through [`Keys`], so a rebind shows here and in the
+/// footer at once, and an unbound action, or one a drain refuses, drops its row. The sigil
+/// rows are [`Hint::Note`]s: they explain glyphs, not keys.
 pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hint> {
     match view {
         ViewMode::List => {
-            // Flat view has no group headers, so the four group-fold rows would advertise
-            // keys the model deliberately holds inert there — they are dropped rather than
-            // listed, and the peek row sheds its "toggle group" half. The flat row itself
-            // names the verb the key would do **next** (`Grouped view` while flat), the
-            // `Tab tree`/`Tab log` precedent in `docs/tui-style.md` §7.
+            // Flat view has no group headers, so the group-fold rows are dropped rather than
+            // advertising inert keys.
             let group_rows = if flat {
                 Default::default()
             } else {
@@ -102,8 +69,7 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
             ])
             .flatten()
             .collect();
-            // A blank separator between the pressable-key rows and the sigil rows below:
-            // "keys you press" and "glyphs you'll see" must not blur together.
+            // "Keys you press" and "glyphs you'll see" must not blur together.
             rows.push(Hint::bare(""));
             rows.push(Hint::note("🪦", "Orphan (removed from config)"));
             rows.push(Hint::note("🕸️", "Stale (new config; restart to adopt)"));
@@ -122,11 +88,8 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
         .into_iter()
         .flatten()
         .collect(),
-        // The combined run view (ADR-0071/ADR-0076): the legend is scoped to the **shown**
-        // pane's nav keys — tree navigation under `Pane::Tree`, log scrolling under
-        // `Pane::Log` — then the shared frame rows (`Tab` swaps the shown pane, `o`/`Esc`
-        // backs out). The header row already names the service, so the legend advertises
-        // keys only.
+        // The run view's legend is scoped to the shown pane's nav keys, then the shared
+        // frame rows.
         ViewMode::Run {
             focus: Pane::Tree, ..
         } => [
@@ -162,10 +125,8 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
     }
 }
 
-/// The run view's frame legend tail, shared by both pane legends: the pane switch, the
-/// log-scope key, then back/quit/help. Only the *shown* pane's nav rows differ, so the tail
-/// lives in one place — but the two frame rows still name their destination off `focus`, the
-/// way the footer's `Tab tree`/`Tab log` do (ADR-0076).
+/// The run view's frame rows, shared by both pane legends; the two frame rows name their
+/// destination off `focus`, as the footer's do.
 fn run_shared_rows(focus: Pane, keys: Keys<'_>) -> [Option<Hint>; 5] {
     let (switch, scope) = match focus {
         Pane::Tree => ("Show the log", "Show this node's output"),

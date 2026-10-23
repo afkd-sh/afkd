@@ -1,19 +1,8 @@
-//! **Pure** log-view layout (ADR-0027, ADR-0042): a [`DashboardModel`] in the log
-//! view (plus the viewport height and content width, passed as data) → a neutral
-//! [`LogView`] the shell turns into `ratatui` widgets.
-//!
-//! No TTY, no clock, and **no `ratatui` types**: the visible-row window and the
-//! scrollbar thumb geometry are plain arithmetic over
-//! the service's [`LogRing`](crate::logring::LogRing) and the
-//! [`LogScroll`](crate::model::LogScroll) state, so the whole thing is unit-tested
-//! without a terminal (mirroring [`crate::layout`] for the list view).
-//!
-//! Each stored line renders as a **time-only** `HH:MM:SS.mmm` stamp, its `[label]`
-//! tag, and the message (ADR-0042); long lines are **wrapped by display width** (never
-//! truncated), continuation rows aligned-hang (no marker) at a fixed 13-column indent;
-//! and a synthesized `-- YYYY-MM-DD --` day marker heads the log and marks every civil-day
-//! rollover. All scroll math counts **physical rows** — a wrapped line spans several,
-//! a marker is one — so `total` is the whole-ring physical count and is width-coupled.
+//! The pure log-view layout: a [`DashboardModel`] in the log view, a viewport height and a
+//! content width in, a neutral [`LogView`] out. Each line renders as a time-only stamp, its
+//! tag and the message, wrapped by display width (never truncated) under a 13-column hang,
+//! with a `-- YYYY-MM-DD --` marker at the head and at each day rollover. All scroll math
+//! counts physical rows, so totals depend on the width.
 
 use afkd_engine::logclock::StampTime;
 use unicode_width::UnicodeWidthChar;
@@ -24,34 +13,21 @@ use crate::logring::{LogEntry, LogRing};
 use crate::model::DashboardModel;
 use crate::scrollbar::{scrollbar, Scrollbar};
 
-/// The neutral log view: a title bar, the visible physical rows, and the scrollbar
-/// geometry (ADR-0027/0042). The shell renders it as the **log pane** of the combined run
-/// view (ADR-0071) — a fixed `Log` pane title over the rows + scrollbar; the split's single
-/// focus-aware footer is owned by the shell ([`crate::treeview::split_footer`]), not this pane.
+/// The neutral log view: the visible physical rows and the scrollbar geometry, rendered as
+/// the run view's log pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LogView {
-    /// The visible physical rows (the window `[top, top+viewport)` over the expanded
-    /// ring: day markers + display-width-wrapped lines). Oldest → newest, one `String`
-    /// per rendered terminal row.
+    /// The visible physical rows, oldest first, one per terminal row.
     pub lines: Vec<String>,
-    /// The scrollbar geometry for the body chunk (ADR-0027): the thumb's offset and
-    /// length in rows. `None` when everything fits (no scrollbar drawn).
+    /// The scrollbar, or `None` when everything fits.
     pub scrollbar: Option<Scrollbar>,
-    /// The current **node scope** the log pane is filtered to (ADR-0071 slice C): the tree
-    /// cursor node's [`node_line`](crate::treeview::node_line) label when scoping is on, or
-    /// `None` for the whole-service log.
+    /// The tree cursor node's label the pane is scoped to, or `None` for the whole log; the
+    /// shell titles the pane from it.
     pub scope: Option<String>,
 }
 
-/// Lay the log view out into a neutral [`LogView`] (ADR-0027/0042). `viewport` is the visible body height
-/// (rows) the scroll math clamps against; `content_width` is the per-row display-width
-/// budget the lines are **wrapped** to. Returns `None` when the model is not in the log
-/// view or the logged service is unknown.
-///
-/// The ring is first expanded into its whole physical-row sequence ([`expand`]: day
-/// markers + display-width-wrapped lines); every scroll quantity — `top`, the scrollbar —
-/// then operates over that physical-row space, so a wrapped line
-/// counts as its full span and `total` is width-coupled (a resize changes it).
+/// Lay the log view out at `viewport` rows and `content_width` columns; `None` when the
+/// model is not in the log view or the service is unknown.
 pub(crate) fn log_view(
     model: &DashboardModel,
     viewport: usize,
@@ -60,19 +36,14 @@ pub(crate) fn log_view(
     let card = model.log_card()?;
     let scroll = model.ui.log_scroll();
 
-    // The live node scope (ADR-0071 slice C): `Some(id)` filters the ring to the tree
-    // cursor's own output, `None` renders the whole service. Resolved off the cursor each
-    // frame, so moving the tree cursor makes the log pane follow with no extra wiring.
+    // Resolved off the tree cursor each frame, so the pane follows the cursor.
     let scope_node = model.log_scope_node();
 
-    // Expand the (optionally scoped) ring into physical rows (markers + wrapped lines); all
-    // the scroll math below is over this width-coupled physical sequence.
     let rows = expand(&card.log, content_width, scope_node);
     let total = rows.len();
     let viewport = viewport.max(1);
     let top = scroll.top_line(total, viewport);
 
-    // The visible window [top, top+viewport) over the physical rows.
     let lines: Vec<String> = rows[top..(top + viewport).min(total)].to_vec();
 
     let scrollbar = scrollbar(total, viewport, top);
@@ -84,12 +55,8 @@ pub(crate) fn log_view(
     })
 }
 
-/// The **log pane's** own nav-key hints for the combined run-view footer (ADR-0071): line
-/// scroll, half-page/page paging, top/bottom, and the `f follow ●/○` indicator (only `f`
-/// whitens; the live `●`/`○` glyph stays in the label, free to change with the follow
-/// state). The shared `Tab`/back/help/quit tail is appended by
-/// [`crate::treeview::split_footer`] — these are only the keys that drive the *focused* log
-/// pane. (`h`/`l` stay unbound: the log wraps and never truncates, so it has no horizontal axis.)
+/// The log pane's own nav-key hints for the run-view footer. `h`/`l` stay unbound: the log
+/// wraps and never truncates, so it has no horizontal axis.
 pub(crate) fn log_nav_hints(following: bool, keys: Keys<'_>) -> Vec<Hint> {
     let follow = if following {
         "follow ●"
@@ -108,10 +75,8 @@ pub(crate) fn log_nav_hints(following: bool, keys: Keys<'_>) -> Vec<Hint> {
     .collect()
 }
 
-/// The line-scroll cell: the two primary keys paired (`k/j`), then — only when **both**
-/// carry an alternative spelling — an ` or ` tail naming those alternatives (`k/j or ↑↓`).
-/// The composition (the pairing, the ` or `) is presentation; every key character in it
-/// comes from the keymap, so a rebind that drops the arrow aliases drops the tail with them.
+/// The line-scroll cell, `k/j`, with an ` or ↑↓` tail only when both keys have an
+/// alternative, so a rebind that drops the arrows drops the tail.
 fn scroll_hint(keys: Keys<'_>) -> Option<Hint> {
     let cell = keys.pair(act::LOG_UP, act::LOG_DOWN)?;
     let (up_alts, down_alts) = (keys.alts(act::LOG_UP), keys.alts(act::LOG_DOWN));
@@ -123,14 +88,10 @@ fn scroll_hint(keys: Keys<'_>) -> Option<Hint> {
     Some(Hint::key(cell, "scroll"))
 }
 
-/// The fixed continuation hang (ADR-0042): 13 spaces, no marker — an aligned hang. So a
-/// wrapped line's continued text resumes at 0-based column 13 (under the first row's
-/// `[label]`, where the timestamp+space ends), the aligned indent alone signalling the
-/// continuation. Subtracted from a continuation row's content budget.
+/// The continuation hang: a wrapped line resumes at column 13, under the first row's tag.
 const CONT_INDENT: usize = 13;
 
-/// The time-only stamp `HH:MM:SS.mmm` — exactly 12 display columns, milliseconds kept
-/// (ADR-0042). The date is deliberately absent; the day marker carries it.
+/// The time-only stamp `HH:MM:SS.mmm`, 12 columns; the day marker carries the date.
 fn stamp_hms(t: &StampTime) -> String {
     format!(
         "{:02}:{:02}:{:02}.{:03}",
@@ -138,23 +99,19 @@ fn stamp_hms(t: &StampTime) -> String {
     )
 }
 
-/// The `-- YYYY-MM-DD --` day marker for `t`'s civil date (ADR-0042), synthesized at
-/// render and never stored.
+/// The `-- YYYY-MM-DD --` day marker, synthesized at render and never stored.
 fn day_marker(t: &StampTime) -> String {
     format!("-- {:04}-{:02}-{:02} --", t.year, t.month, t.day)
 }
 
-/// A line's civil date `(year, month, day)`, for adjacent-line day-rollover comparison.
+/// A line's civil date, for day-rollover comparison.
 pub(crate) fn civil_date(t: &StampTime) -> (i32, u8, u8) {
     (t.year, t.month, t.day)
 }
 
-/// Wrap `logical` to physical rows of at most `width` **display columns** each
-/// (ADR-0042): the first row budgets the full `width`; each continuation row hangs the
-/// fixed 13-space [`CONT_INDENT`] hang (text resumes at col 13) and budgets `width - 13`. Both
-/// budgets floor to one column, so a degenerate width (narrower than the indent, or a
-/// single glyph wider than the budget) does a best-effort minimum-one-column hard split
-/// that **never panics and never drops a glyph**. Always returns ≥ 1 row.
+/// Wrap `logical` to rows of at most `width` display columns, continuation rows under the
+/// [`CONT_INDENT`] hang. Both budgets floor to one column, so a degenerate width splits
+/// hard but never panics or drops a glyph. Always at least one row.
 fn wrap(logical: &str, width: usize) -> Vec<String> {
     let budget_first = width.max(1);
     let budget_cont = width.saturating_sub(CONT_INDENT).max(1);
@@ -167,8 +124,7 @@ fn wrap(logical: &str, width: usize) -> Vec<String> {
         let mut used = 0;
         while let Some(&c) = chars.peek() {
             let w = UnicodeWidthChar::width(c).unwrap_or(0);
-            // Break before a char that would overflow — unless nothing is on the row
-            // yet, in which case take it anyway (min-one-column split, never drop it).
+            // Break before an overflowing char, unless the row is empty: never drop it.
             if used + w > budget && used > 0 {
                 break;
             }
@@ -192,24 +148,19 @@ fn wrap(logical: &str, width: usize) -> Vec<String> {
     rows
 }
 
-/// The rendered logical line for one ring entry: the time-only stamp, one space, then
-/// the entry's text (`HH:MM:SS.mmm [label] message`).
+/// The rendered logical line for one entry: `HH:MM:SS.mmm [label] message`.
 fn render_line(entry: &LogEntry) -> String {
     format!("{} {}", stamp_hms(&entry.stamp), entry.text)
 }
 
-/// How many physical rows `entry` occupies at `width` — the model's eviction math reads
-/// this to keep the frozen anchor stable across an evicting push (ADR-0042 physical-row
-/// accounting). Always ≥ 1.
+/// How many physical rows `entry` occupies at `width`; the model's eviction math reads it
+/// to keep the frozen anchor stable.
 pub(crate) fn wrap_rows_of(entry: &LogEntry, width: usize) -> usize {
     wrap(&render_line(entry), width).len()
 }
 
-/// The ring entries the log pane renders, oldest → newest: the whole ring when `scope` is
-/// `None`, or just the entries the tree cursor node emitted when `scope` is `Some(id)`
-/// (ADR-0071 slice C) — the shared [`node_entries`](LogRing::node_entries) filter the
-/// run-tree body rows also fold. A scope with no own output yields an empty slice (an honest
-/// `0–0/0` scoped view).
+/// The entries the pane renders: the whole ring, or only `scope`'s own through the shared
+/// [`node_entries`](LogRing::node_entries) filter.
 fn scoped_entries(ring: &LogRing, scope: Option<u64>) -> Vec<&LogEntry> {
     match scope {
         None => ring.iter().collect(),
@@ -217,24 +168,15 @@ fn scoped_entries(ring: &LogRing, scope: Option<u64>) -> Vec<&LogEntry> {
     }
 }
 
-/// The number of physical rows the `ring` occupies at `width` under the current `scope` — the
-/// leading marker, one marker per civil-day rollover, plus each entry's wrapped row span
-/// (ADR-0042), computed over the scope-filtered sequence. The length of the very sequence
-/// [`expand`] produces, so the model's scroll math
-/// ([`apply_intent`](DashboardModel::apply_intent)) clamps against the physical total that
-/// `log_view` renders. `0` for an empty (or empty-scoped) ring.
+/// The physical rows the ring occupies at `width` under `scope`: the length of [`expand`],
+/// so the model's scroll math clamps against what `log_view` renders.
 pub(crate) fn physical_rows(ring: &LogRing, width: usize, scope: Option<u64>) -> usize {
     expand(ring, width, scope).len()
 }
 
-/// Expand the `ring` into its physical-row sequence under the current `scope` (ADR-0042):
-/// iterate the scope-filtered entries oldest → newest, and before an entry whose civil date
-/// differs from the previous one push a `-- YYYY-MM-DD --` marker — which yields a **leading**
-/// marker before the first entry and one at every day rollover — then push the entry's
-/// display-width-wrapped rows. Markers are single physical rows (never wrapped). The markers
-/// are computed over the **scoped** subsequence, so a scoped view's day markers head only the
-/// dates that node's lines span. The result is the exact row sequence the scroll math (window,
-/// range, scrollbar) counts over.
+/// Expand the ring into its physical rows under `scope`: a day marker before the first
+/// entry and at each rollover, computed over the scoped entries, then each entry's wrapped
+/// rows.
 fn expand(ring: &LogRing, width: usize, scope: Option<u64>) -> Vec<String> {
     let mut rows = Vec::new();
     let mut prev_date: Option<(i32, u8, u8)> = None;

@@ -1,45 +1,18 @@
-//! The daemon-side control socket for the `afkd top` client/server split
-//! (ADR-0060 §4): a per-home unix-domain listener a running daemon **always**
-//! hosts, a **broadcasting** [`Reporter`] that fans each engine event out to every
-//! attached client, a **broadcasting** [`LogSink`] sibling that fans each child
-//! output line out as a `log` frame (ADR-0063), and a **command mux** that funnels
-//! every client's inbound commands into the single control receiver the supervisor
-//! selects on.
+//! The daemon side of the `afkd top` split (ADR-0060): the control listener a running
+//! daemon always hosts, a broadcasting [`Reporter`] and [`LogSink`] fanning events and
+//! child lines out to every attached client, and a mux funnelling every client's commands
+//! into the one control receiver the supervisor selects on. Here, over the pure
+//! [`crate::proto`] codec, so the engine stays serializer-free.
 //!
-//! This is the **backend** half of the split — it lives in the app layer, on top of
-//! the pure part-B codec ([`crate::proto`]), so `afkd-engine` stays serializer-free
-//! (ADR-0059). It speaks the two seams the engine already exposes as-is: the
-//! read-only [`Reporter`](afkd_engine::report::Reporter) outbound, and the
-//! write-side [`ServiceControl`](afkd_engine::control::ServiceControl) inbound.
+//! Two transports, one [`handle_connection`]: the per-home `0600` socket trusts its
+//! directory and welcomes with `auth: none`; the optional TCP listener requires a password,
+//! compared with the constant-time [`ct_eq`]. No TLS: front TCP with an SSH tunnel.
 //!
-//! **Two transports, one handler (ADR-0060 §6).** The host always binds the per-home
-//! `~/.local/state/afkd/sock` `0600` unix-domain listener, and — when the afkd.conf `bind { listen
-//! … password … }` block is present — additionally binds a TCP listener. The UDS trusts the
-//! per-home dir + socket perms as the authority (§6 "the local UDS does not need the
-//! password"), so its `Hello` is welcomed with `auth: none` and any carried password is
-//! ignored; the TCP endpoint **requires** a password, checked server-side with a
-//! constant-time [`ct_eq`] against the configured secret (never a short-circuiting `==`,
-//! ADR-0055). Both transports feed the one [`handle_connection`] over a [`ControlStream`],
-//! sharing a single client registry, control mux, and reload seam. TLS is out of scope for
-//! v1 (§6 — front a TCP endpoint with an SSH tunnel or TLS terminator on an untrusted
-//! network).
-//!
-//! ## Attach is atomic w.r.t. events
-//!
-//! A **single** mutex covers both the client list and the per-service seed state
-//! ([`Inner`]). An event (update the state + broadcast) and an attach (build the
-//! seed snapshot from the states + register the client) can never interleave, so a
-//! newly-attached client's snapshot reflects every event up to its registration and
-//! it then receives every event after — no gap, no duplicate. `try_send` under the
-//! lock is non-blocking, so no socket I/O ever happens while it is held.
-//!
-//! ## Best-effort per client
-//!
-//! Each client has a dedicated writer thread draining a bounded
-//! [`sync_channel`](std::sync::mpsc::sync_channel); the broadcaster `try_send`s and
-//! **prunes** any client whose queue is full or gone. A slow or dead client is
-//! dropped, never back-pressures the supervisor hot path (the fire-and-forget
-//! [`Reporter`] contract: methods must not block or fault).
+//! One mutex covers the client list and the per-service seed state ([`Inner`]), so an
+//! attach's snapshot reflects every event up to its registration and it gets every event
+//! after: no gap, no duplicate. Each client has a writer thread on a bounded queue; the
+//! broadcaster `try_send`s under the lock and prunes a full or gone client, so a slow one
+//! never back-pressures the supervisor.
 
 use std::collections::HashMap;
 use std::fs;
@@ -70,7 +43,6 @@ use afkd_engine::trace::{
 };
 use afkd_lang::BindSetting;
 use afkd_system::clock::SystemClock;
-// The order rule the client's live fold uses, so the snapshot registry cannot drift from it.
 use afkd_tui::{config_order_rank, LOG_RING_CAPACITY};
 use serde::Serialize;
 
@@ -85,29 +57,16 @@ use crate::proto::{
 use crate::reconcile::OrphanStash;
 use crate::DaemonLog;
 
-/// How long the daemon waits for a freshly-accepted connection to send its `Hello`
-/// before dropping it. Without this a silent peer (one that connects and never speaks)
-/// parks a connection thread and fd forever — an unauthenticated resource-exhaustion
-/// vector on the TCP endpoint (slowloris). A `Hello` is sub-millisecond on the UDS and
-/// well under a second on any live TCP link, so 2s is generous for a real client while
-/// evicting a non-authenticating peer promptly. Cleared the instant the handshake
-/// succeeds — an idle *attached* client is legitimately silent for long stretches.
+/// How long a fresh connection has to send its `Hello`, so a silent peer cannot park a
+/// thread and fd forever (slowloris). Cleared once the handshake succeeds.
 const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long an ack thread parks on an awaited `start`/`stop`/`restart` before giving up.
-/// It never decides the outcome we act on: a
-/// [`NoOp`](afkd_engine::control::LifecycleOutcome::NoOp) is resolved **synchronously**
-/// inside the supervisor's `dispatch_control`, so it lands long before this. The bound
-/// only caps the life of a thread parked on a genuinely long-running (or wedged) stop,
-/// whose non-`NoOp` outcome the thread discards anyway.
+/// How long an ack thread parks on an awaited `start`/`stop`/`restart`. A `NoOp` resolves
+/// synchronously long before this; the bound only caps a thread parked on a wedged stop.
 const CONTROL_ACK_WAIT: Duration = Duration::from_secs(30);
 
-/// A daemon-level config-reload trigger (ADR-0060 §2): the host calls it when a
-/// client sends a `reload` command, and it feeds the daemon's config-reload path
-/// (the SIGHUP counterpart). A bare `Fn()` — reload carries no service and no ack
-/// (unlike [`ControlSender`]), so the host stays decoupled from the reload mechanism
-/// and closes over nothing but this. The headless daemon builds one over its
-/// `SignalListener::request_reload`; a unit test hands in a trivial counter closure.
+/// The daemon's config-reload trigger a client's `reload` command calls, the SIGHUP
+/// counterpart. A bare `Fn()`, since reload carries no service and no ack.
 pub(crate) type ReloadTrigger = Arc<dyn Fn() + Send + Sync>;
 
 /// How many runs the lane named `lane` admits at once, or `None` when nothing has minted
@@ -116,30 +75,20 @@ fn lane_capacity(lanes: &QueueRegistry, lane: &str) -> Option<u32> {
     lanes.existing(lane).map(|slot| slot.capacity() as u32)
 }
 
-/// Set the lane's capacity (clamped into `0..=MAX_QUEUE_CAPACITY`) and return the
-/// value it now holds, or `None` when there is no such lane — which the caller answers as
-/// a refusal rather than minting a phantom lane to widen. The **clamp** lives here, so no
-/// caller — and no second front-end — re-derives the bound for itself.
+/// Set the lane's capacity, clamped into `0..=MAX_QUEUE_CAPACITY`, and return what it now
+/// holds, or `None` with no such lane rather than minting a phantom.
 pub(crate) fn set_lane_capacity(lanes: &QueueRegistry, lane: &str, want: u32) -> Option<u32> {
     let slot = lanes.existing(lane)?;
-    // The one place the bound is applied: the client sends an absolute target with no
-    // bound of its own (it may be showing a stale number, or none at all), so a request
-    // past the top settles on it rather than being refused. There is no floor here — `0`
-    // is a capacity, not silence (ADR-0079 §2h) — and what a lane does with a zero capacity is
-    // the slot's own business. Read back off the slot afterwards: the answer is what the
-    // lane *holds*, not what was asked for.
+    // The one place the bound is applied: the client sends an absolute target, so a
+    // request past the top settles there. No floor: `0` is a capacity, not silence.
     let want = (want as usize).min(afkd_lang::MAX_QUEUE_CAPACITY);
     slot.set_capacity(want);
     Some(slot.capacity() as u32)
 }
 
-/// A live connection over either transport: a local unix-domain stream or a TCP one. Both
-/// ends of the wire own one rather than a concrete socket: the host's one
-/// [`handle_connection`] serves both transports with it, so the handshake / register / mux
-/// body is written once, and the `afkd top` client ([`crate::top`]) and the one-shot control
-/// client ([`crate::control`]) dial through it. Concrete enum (not a `dyn` object) so
-/// `try_clone` and the read-timeout toggling stay inherent — the writer half needs an owned
-/// clone.
+/// A live connection over either transport, so the handshake, register and mux body is
+/// written once and both clients dial through it. An enum rather than `dyn`, so
+/// `try_clone` and the read-timeout stay inherent.
 #[derive(Debug)]
 pub(crate) enum ControlStream {
     Uds(UnixStream),
@@ -147,8 +96,7 @@ pub(crate) enum ControlStream {
 }
 
 impl ControlStream {
-    /// Clone the underlying socket handle (same connection, independent fd) for the writer
-    /// half — the reader keeps the original.
+    /// Clone the socket handle for the writer half; the reader keeps the original.
     pub(crate) fn try_clone(&self) -> io::Result<ControlStream> {
         match self {
             ControlStream::Uds(s) => s.try_clone().map(ControlStream::Uds),
@@ -156,8 +104,7 @@ impl ControlStream {
         }
     }
 
-    /// Set (or clear, with `None`) the read timeout on this connection, on either transport.
-    /// Applied to the reader half to bound the handshake read, then cleared for streaming.
+    /// Set or clear the read timeout, on either transport.
     pub(crate) fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
         match self {
             ControlStream::Uds(s) => s.set_read_timeout(dur),
@@ -191,11 +138,9 @@ impl Write for ControlStream {
     }
 }
 
-/// A listener the [`accept_loop`] can accept a [`ControlStream`] from, generic over the
-/// transport so the stop-flag / `WouldBlock` / `STOP_POLL` body is identical for the UDS
-/// and TCP loops.
+/// A listener [`accept_loop`] accepts from, so the loop body is one for both transports.
 trait AcceptStream {
-    /// Accept one connection (mapping it into a [`ControlStream`]), or the accept error.
+    /// Accept one connection.
     fn accept_stream(&self) -> io::Result<ControlStream>;
 }
 
@@ -208,60 +153,41 @@ impl AcceptStream for UnixListener {
 impl AcceptStream for TcpListener {
     fn accept_stream(&self) -> io::Result<ControlStream> {
         self.accept().map(|(stream, _)| {
-            // Arm TCP keepalive so a half-open client (a slept laptop, a dropped NAT
-            // mapping) is eventually detected — the streaming loop clears its read
-            // timeout, so without this a dead peer leaks its mux/writer thread forever.
-            // Best-effort: a failed setsockopt must not refuse an otherwise-good client.
+            // The streaming loop clears its read timeout, so without keepalive a half-open
+            // peer leaks its threads forever. Best-effort.
             let _ = crate::keepalive::arm_tcp_keepalive(&stream);
             ControlStream::Tcp(stream)
         })
     }
 }
 
-/// How a given accept loop authenticates its connections (§6): the UDS loop trusts the
-/// local per-home boundary and welcomes with `auth: none`; the TCP loop requires the
-/// configured shared secret, constant-time matched, unless the bind opted out. Explicit
-/// rather than an `Option<Arc<str>>`, so "the operator opted out" can never be read as "the
-/// password was absent" — the two are the whole difference between §6's fail-closed default
-/// and its one deliberate escape hatch. Cloned per accepted connection.
+/// How an accept loop authenticates. Explicit rather than an `Option<Arc<str>>`, so "the
+/// operator opted out" can never be read as "the password was absent".
 #[derive(Clone, Debug)]
 pub(crate) enum AuthPolicy {
-    /// The local UDS trust boundary: no password, any carried one ignored.
+    /// The local socket: no password, any carried one ignored.
     LocalTrust,
-    /// A shared password gates TCP; the connection's `Hello` password must [`ct_eq`] this.
+    /// A shared password gates TCP, compared with [`ct_eq`].
     Password(Arc<str>),
-    /// An **unauthenticated** TCP endpoint: the `bind` block opted out with `password
-    /// none` (§6 amendment). Any carried password is ignored and never compared — the
-    /// trust boundary is the network, and the welcome says so with [`Auth::Open`].
+    /// An unauthenticated TCP endpoint: `password none`. Any carried password is ignored
+    /// and the welcome says [`Auth::Open`].
     Open,
 }
 
-/// A resolved TCP endpoint the host binds when afkd.conf carries a `bind { listen … password
-/// … }` block (§5/§6): the parsed listen address and how it authenticates. Built by
-/// [`parse_tcp_endpoint`] in the wiring layer, so the config core stays address-blind.
+/// A resolved TCP endpoint from the `bind { }` block, parsed in the wiring layer so the
+/// config core stays address-blind.
 #[derive(Debug)]
 pub(crate) struct TcpEndpoint {
     /// The address to bind the TCP listener on.
     pub listen: SocketAddr,
-    /// The shared secret, or the explicit opt-out — never [`AuthPolicy::LocalTrust`].
+    /// The shared secret or the explicit opt-out.
     pub auth: AuthPolicy,
 }
 
-/// Parse the opaque `bind { … }` block into a [`TcpEndpoint`], or a `path:line`-stamped
-/// problem string (§5: "an unparseable address is a fault stamped with `path:line`"). The
-/// config core stores the block verbatim; the address grammar and the fail-closed
-/// "TCP **requires** a password" rule (§6) live here, in the wiring layer.
-///
-/// `listen` is a `host[:port]`: the port is optional and defaults to
-/// [`DEFAULT_TOP_PORT`] via [`with_default_port`], the same seam the client's address
-/// passes through.
-///
-/// Fail-closed, with **one** explicit escape hatch: a `bind` with no `listen`, an
-/// unparseable one, or a missing/empty `password` returns `Err` — the caller warns and
-/// stays UDS-only — unless the block wrote the bare-word `password none` sentinel
-/// (`BindSetting::password_none`, §6 amendment), which resolves to [`AuthPolicy::Open`].
-/// Only that deliberate spelling opens an unauthenticated endpoint; a typo, a
-/// half-written edit, or an `@`-reference that expands to `none` still fails closed.
+/// Parse the opaque `bind { }` block into a [`TcpEndpoint`], or a `path:line`-stamped
+/// problem. Fail-closed: no `listen`, an unparseable one, or a missing password is `Err`
+/// and the daemon stays socket-only, unless the block wrote the bare-word `password none`.
+/// A typo or an `@`-reference expanding to `none` still fails closed.
 pub(crate) fn parse_tcp_endpoint(
     bind: &BindSetting,
     config_path: &Path,
@@ -276,11 +202,8 @@ pub(crate) fn parse_tcp_endpoint(
             "a `bind` block requires a `listen` address".to_string(),
         )
     })?;
-    // The `:port` is optional: a portless address binds `DEFAULT_TOP_PORT`, the same
-    // normalization the client's address goes through, so both ends agree on what
-    // "portless" means. The `SocketAddr` parse still requires a numeric address — the
-    // bind binds one address rather than resolving a name — so a hostname is refused
-    // here even though the client accepts it.
+    // A portless address binds `DEFAULT_TOP_PORT`, as the client's does. The bind needs a
+    // numeric address, so a hostname the client accepts is refused here.
     let listen: SocketAddr = with_default_port(listen).parse().map_err(|_| {
         stamp(
             "listen",
@@ -290,15 +213,13 @@ pub(crate) fn parse_tcp_endpoint(
             ),
         )
     })?;
-    // The explicit opt-out, decided at parse time so quotedness is load-bearing: this is
-    // set only by a bare-word `password none`, never by a quoted or interpolated value.
+    // Set only by a bare-word `password none`, never a quoted or interpolated value.
     if bind.password_none {
         return Ok(TcpEndpoint {
             listen,
             auth: AuthPolicy::Open,
         });
     }
-    // Otherwise TCP requires a password (§6). An empty or absent one is fail-closed — no TCP.
     let password = settings.opt_scalar("password").unwrap_or_default();
     if password.is_empty() {
         return Err(stamp(
@@ -313,214 +234,92 @@ pub(crate) fn parse_tcp_endpoint(
     })
 }
 
-/// The bound depth of each client's outbound queue. A client that fills this
-/// whole queue is pruned on the next *event* broadcast rather than buffered
-/// unboundedly — the ADR's stated posture (a slow client is dropped, never
-/// trades the supervisor's memory for a laggard). Reconnect is the client card's
-/// story.
-///
-/// **Backpressure decision (daemon↔top audit, seam 4).** The event fan-out keeps
-/// **drop-client-on-full**, not drop-a-frame. A client's card model is a *fold*
-/// over the event stream seeded from the attach snapshot, so a *lost* event
-/// (whether the oldest or newest) desyncs that fold and leaves the card
-/// permanently wrong until the next reseed — strictly worse than a clean
-/// reconnect, which rebuilds a correct model via `seed_from_snapshot`. That is
-/// why the reporter diverges from the log/trace sinks (see [`BroadcastLogSink`]),
-/// which *can* drop a frame because logs/traces are lossy. Drop-frame is thus
-/// rejected for events, and drop-client stays as the memory-exhaustion floor.
-///
-/// The one sound softening is a **deeper queue**: it raises the threshold so a
-/// normal event storm (a reload/reconcile burst, many concurrent runs, a brief
-/// writer-thread stall) no longer trips the prune, while a persistently-unread
-/// client still fills even the deeper bound and is reclaimed. 4096 absorbs a
-/// ~680-service reconcile burst (~6 lifecycle frames/service) plus wakeup
-/// latency — comfortably past any realistic local config.
-///
-/// This is **not** free: a bounded `sync_channel::<Arc<str>>(n)` pre-allocates
-/// its whole ring at creation (~16 B/slot for the fat pointer), so every
-/// connected client pays ~64 KiB up front at connect (`4096 * 16 B`), backed up
-/// or not; a fully-stalled client additionally holds up to ~4096 framed lines
-/// before it is pruned. For a local dashboard's handful of clients that fixed
-/// cost is small — the reason 4096 is preferred over 16384 (~256 KiB/client) for
-/// headroom no local config needs.
+/// The bound depth of each client's outbound queue. A client that fills it is pruned, not
+/// buffered: its card is a fold over the event stream, so a lost event would leave it
+/// wrong until a reseed, while a reconnect rebuilds it correctly. The log and trace sinks
+/// drop frames instead (see [`BroadcastLogSink`]). 4096 absorbs a ~680-service reconcile
+/// burst; the ring pre-allocates ~64 KiB per client.
 const CLIENT_QUEUE: usize = 4096;
 
-/// One attached client: its stable id (for pruning by identity on disconnect) and the
-/// sender onto its writer thread's queue. Lines are **pre-framed** (`\n`-terminated).
+/// One attached client: its id and its writer thread's queue of `\n`-terminated lines.
 struct Client {
-    /// A monotonic id assigned at registration, used to prune this client on EOF.
+    /// A monotonic id, used to prune this client on EOF.
     id: u64,
     /// The bounded queue its dedicated writer thread drains to the socket.
     tx: SyncSender<Arc<str>>,
 }
 
-/// Frame `msg` as one pre-framed (`\n`-terminated) wire line, the form every client queue
-/// carries.
+/// Frame `msg` as one `\n`-terminated wire line.
 fn framed<T: Serialize>(msg: &T) -> Arc<str> {
     format!("{}\n", proto::to_line(msg)).into()
 }
 
-/// The shared registry: the attached clients plus the per-service seed the snapshot
-/// is built from. One lock covers both so attach is atomic w.r.t. an event (see the
-/// module docs).
+/// The shared registry: the attached clients plus the per-service seed. One lock covers
+/// both, so attach is atomic w.r.t. an event.
 struct Inner {
     /// The currently-attached clients, in attach order.
     clients: Vec<Client>,
-    /// Each service's seed entry, in config order — the seed every attached client's
-    /// dashboard cards are drawn from. The immutable trigger/sandbox fields come from the
-    /// app-side seed; only each entry's coarse `state` is folded from the events the host
-    /// sees.
+    /// Each service's seed entry, in config order; only the coarse `state` is folded from
+    /// events.
     services: Vec<ServiceState>,
-    /// When each currently-running service's run started, keyed by name — set on
-    /// `run_started`, cleared when the run settles (`run_ok`/`run_failed`/crash).
-    /// The snapshot reads it to stamp each busy service's in-flight elapsed so a late
-    /// client seeds the run at its real start (a drain keeps the marker — a stopping
-    /// service may still be running).
+    /// When each running service's run started, so a late client seeds its real start.
     run_started_at: HashMap<String, Instant>,
-    /// Each armed service's next-run/next-check **deadline** on the daemon's monotonic
-    /// clock (ADR-0070), keyed by name — set from the `service_next_run(Some(remaining))`
-    /// the drive loop reports each beat (`Instant::now() + remaining`), cleared on
-    /// `None`/busy/stopped/crashed. The snapshot reads it to stamp each armed service's
-    /// remaining `next_ms` fresh at attach time, so a late client sees a live countdown
-    /// rather than a boot-time value. Storing the absolute `Instant` (not the remaining)
-    /// is what keeps the stamped countdown current between reports.
+    /// Each armed service's next-run deadline on the daemon's clock, so the snapshot stamps a
+    /// fresh `next_ms`. An `Instant`, not the remaining, so it stays current between reports.
     next_run_at: HashMap<String, Instant>,
-    /// When each service last emitted a log line or trace event **from a run**, keyed by name —
-    /// the daemon-side twin of the client's `apply_log`/`apply_trace` activity stamp, set at the
-    /// broadcasting log/trace sinks' fan-out seams. The snapshot reads it to cross each
-    /// service's `last_activity_ms` (idle-since), the **only** source of that column on either
-    /// transport: the local client keeps no second opinion of its own. Stamped on every fanned
-    /// line/event regardless of attached clients, so a run that finished before any client
-    /// attached still leaves its last-emit time — but only while [`run_started_at`] holds the
-    /// service, so the boot lifecycle's narration and `init`/`cleanup` (which emit no
-    /// run-boundary events) never re-anchor a service on the daemon's own boot.
-    ///
-    /// **Boot-seeded** from the run dirs ([`boot_activity_seed`], the sibling of the
-    /// `state_entered_at` seed below): a service that ran before a restart and has not run
-    /// since reads its own last run's age, not the restart's. A live in-run emit overwrites the
-    /// seed as usual. An entry lives exactly as long as its name is in `services`: [`prune_service`]
-    /// drops it with the name, so a pool copy re-minted onto a **reused** index (ADR-0047) starts
-    /// blank rather than reading the retired copy's age. A reload-*added* service likewise has no
-    /// seed until its first run (the seed runs once, at `start`).
+    /// When each service last emitted output from a run: the only source of the activity
+    /// column on either transport. Stamped only while [`run_started_at`] holds the service,
+    /// so boot narration and `init`/`cleanup` never re-anchor it. Boot-seeded from the run
+    /// dirs ([`boot_activity_seed`]), and pruned with its name, so a pool copy re-minted
+    /// onto a reused index starts blank.
     last_activity_at: HashMap<String, Instant>,
-    /// When each service **entered its current coarse state**, keyed by name — stamped at
-    /// boot for every seeded service (the seed's `starting`/`stopped` is entered when the
-    /// daemon starts) and thereafter in `emit`'s state fold, on a real *change* only, so a
-    /// repeated same-state emit never resets the dwell. The snapshot reads it to cross each
-    /// service's `state_ms`, so a late attach seeds the card's state anchor at the true
-    /// transition rather than at the attach instant — the `busy_ms` treatment for the
-    /// states with no run clock. Pruned alongside a reload's dropped services.
+    /// When each service entered its current coarse state, stamped on a real change only,
+    /// so a late attach reads the true dwell.
     state_entered_at: HashMap<String, Instant>,
-    /// When the daemon booted, on the daemon's own monotonic clock — stamped once at
-    /// [`SocketHost::start`]. The attach snapshot crosses `now − started_at` as a
-    /// **duration** (`uptime_ms`) so the client can anchor the header `up` to the daemon's
-    /// uptime without ever subtracting the two machines' wall clocks (ADR-0060 §3).
+    /// When the daemon booted, on its own clock; crossed as `uptime_ms`.
     started_at: Instant,
-    /// The next client id to hand out (monotonic; never reused).
+    /// The next client id (monotonic, never reused).
     next_id: u64,
-    /// When the daemon crossed its drain edge (`BroadcastReporter::draining`), `None`
-    /// before it does. The single source of truth for the shutdown — one value, not a flag
-    /// plus a stamp: its presence gates the mux (a control command arriving mid-drain is
-    /// refused, not forwarded into a loop that drops it) and its *age* stamps the attach
-    /// snapshot, so a client attaching after the drain seeds `Quitting` **and** reads the
-    /// drain's true age rather than the age of its own connection.
+    /// When the daemon crossed its drain edge. Its presence gates the mux (a control
+    /// arriving mid-drain is refused, not dropped) and its age stamps the snapshot.
     quitting_since: Option<Instant>,
-    /// The dashboard fold state the attached clients share (ADR-0066 amendment): the last
-    /// [`Frame::View`](proto::Frame::View) any client pushed, replayed on every attach
-    /// snapshot so a reconnect restores its expanded groups and open peeks. **In-memory
-    /// only** — never written to disk, so a daemon restart legitimately loses it — and never
-    /// validated against `services`: the daemon stores the client's names opaquely and the
-    /// restoring client treats an unknown one as inert. One shared, **last-writer-wins**
-    /// blob (afkd has no client identity): two attached dashboards fold each other's boards,
-    /// which a single-operator daemon accepts. `None` until a client pushes one. Bounded by
-    /// the codec's [`MAX_LINE`] cap on the inbound line, and *stored* (not accumulated), so
-    /// an adversarial push costs one capped allocation.
+    /// The last fold state any client pushed, replayed on attach. In memory only, stored
+    /// opaquely, last-writer-wins (afkd has no client identity), and bounded by the codec's
+    /// [`MAX_LINE`] cap.
     view_state: Option<proto::ViewState>,
-    /// The daemon's own `<state dir>/runs` base, when an anchor is set — the disk a **TCP**
-    /// attach's run-tree backfill is served from (ADR-0068 decision 5's remote amendment),
-    /// and the corpus a [`Command::Runs`] query is answered off (ADR-0079 §2d).
-    /// Injected at [`SocketHost::start`] rather than read from the environment here, so the
-    /// env read stays in the caller (the convention `tracefile::resolve_target` sets) and the
-    /// host's own tests stay hermetic. `None` — no home anchor, or a non-daemon path
-    /// (`validate`/`doctor`, unit tests) — serves nothing, and answers the run query with its
-    /// own "no anchor" reason.
+    /// The daemon's `<state dir>/runs`, which a TCP backfill and a [`Command::Runs`] query
+    /// read. Injected at [`SocketHost::start`] so the host's tests stay hermetic.
     runs_base: Option<PathBuf>,
-    /// The daemon log (ADR-0065), when a daemon started one: client attach/detach,
-    /// handshake refusals, and control commands (with the sending client's id) are
-    /// recorded here. `None` on the non-daemon paths (unit tests, `validate`/`doctor`),
-    /// so those never touch a log. Cloned out under the lock, emitted outside it.
+    /// The daemon log, when a daemon started one. Cloned out under the lock, emitted
+    /// outside it.
     daemon_log: Option<Arc<DaemonLog>>,
-    /// The daemon's own status handle (ADR-0059), the document a
-    /// [`Command::Status`] query is answered from (ADR-0079 §2b). Set by `run_headless`
-    /// through [`SocketHost::set_status`] the moment the handle is minted; `None` until
-    /// then, and for good on a daemon whose home path did not resolve (and on every
-    /// non-daemon path), which answers the query `Meta::Error` instead. Cloned out under
-    /// the lock and **serialized outside it**, like every other I/O this registry hands
-    /// out.
+    /// The status handle a [`Command::Status`] query is answered from; serialized outside
+    /// the lock.
     status: Option<Arc<crate::status::StatusHandle>>,
-    /// The daemon's live queue lanes, the registry a
-    /// [`Command::QueueCapacity`] moves and the attach snapshot reads each card's
-    /// `queue_capacity` off. Set by `run_headless` through [`SocketHost::set_lanes`] once
-    /// the boot build has returned the retained registry; `None` until then and on every
-    /// non-daemon path (unit tests, `validate`/`doctor`), which answers the command with the
-    /// unknown-lane refusal and stamps no capacity at all.
+    /// The live queue lanes a [`Command::QueueCapacity`] moves and the snapshot reads.
     lanes: Option<Arc<QueueRegistry>>,
-    /// The most recent host-load frame the sampler broadcast (ADR-0080), **already
-    /// serialized** — the same `Arc<str>` line the fan-out sent, replayed onto the seed queue
-    /// right after the attach `Snapshot` so a newly-attached client is seeded with the latest
-    /// reading instead of staring at a blank strip for a cadence. `None` until the first
-    /// sample lands (and for good on a daemon whose `/proc` never parsed), which is the same
-    /// blank strip a client sees before the first tick.
-    ///
-    /// Stored as the serialized line rather than as a [`Meta`] or a sample: the seed queue is
-    /// a `Sender<Arc<str>>`, so the seed is a straight `try_send` of the very value the
-    /// fan-out already built — one `proto::to_line` per tick, and no chance of the seeded
-    /// bytes drifting from the broadcast ones.
+    /// The last host-load frame broadcast, already serialized, replayed after the attach
+    /// `Snapshot` so a new client is not blank for a cadence. The very bytes the fan-out
+    /// sent, so the seed cannot drift.
     host_load: Option<Arc<str>>,
-    /// The config file **this daemon loaded**, the one a [`Command::Doctor`] query runs its
-    /// readiness pass against (ADR-0079 §2f) and a [`Command::Validate`] query re-reads
-    /// (ADR-0079 §2g). Set by `run_headless` through [`SocketHost::set_config_path`]; `None` on
-    /// every non-daemon path (unit tests, `validate`/`doctor`), which answers either query
-    /// `Meta::Error` instead.
-    ///
-    /// A path rather than the built `Config`: both queries re-load the file
-    /// ([`crate::doctor`], [`crate::validate_report`]), so each answers for the config as it
-    /// stands **now** — which is also what a reload would load. A remote `doctor`/`validate`
-    /// can therefore report a fault the running daemon is not yet suffering from, which is the
-    /// honest reading of both questions and is written down in ADR-0079 §2f/§2g.
+    /// The config file this daemon loaded, which `doctor` and `validate` queries re-load,
+    /// so they answer for the file as it stands now, as a reload would load it.
     config_path: Option<PathBuf>,
-    /// Whether a readiness pass is in flight, the single-flight guard a [`Command::Doctor`]
-    /// query takes (ADR-0079 §2f). The one served query that **executes**: a client that asked
-    /// repeatedly would otherwise make the daemon spawn probe processes repeatedly, so at most
-    /// one pass runs at a time and a query arriving while one is in flight is refused with
-    /// `Meta::Error` rather than queued.
-    ///
-    /// An `Arc<AtomicBool>` rather than a plain `bool` in `Inner`: it is cloned out from under
-    /// the registry lock and cleared by the pass's **own** thread through an RAII guard, so a
-    /// panicking or wedged pass cannot leave the daemon refusing every later query, and no
-    /// clear ever needs to retake the lock the log/trace fan-out contends for.
+    /// The single-flight guard for a [`Command::Doctor`] pass, the one query that spawns.
+    /// An `Arc<AtomicBool>` cleared by the pass's own RAII guard, so a panicking pass
+    /// cannot leave the daemon refusing forever.
     doctor_running: Arc<AtomicBool>,
 }
 
 impl Inner {
-    /// Fan one pre-framed line out to every attached client, **pruning** any whose queue is
-    /// full or gone — the event rule: a lost event desyncs the client's fold, so the client
-    /// goes rather than the frame. Non-blocking under the lock (`try_send`).
+    /// Fan one line out to every client, pruning any whose queue is full or gone.
     fn broadcast(&mut self, line: &Arc<str>) {
         self.clients.retain(|c| c.tx.try_send(line.clone()).is_ok());
     }
 
-    /// Offer one line of `service`'s run output (a `log` or `trace` frame) to every attached
-    /// client, **retaining** them all — the lossy rule (ADR-0063 §3, ADR-0068 decision 4):
-    /// a full or gone client drops this frame but keeps its slot.
-    ///
-    /// Stamps the daemon's last-emit time for `service` first (the twin of the client's
-    /// `apply_log`/`apply_trace` activity stamp), so the attach snapshot's
-    /// `last_activity_ms` reflects this line even when no client is attached to receive the
-    /// frame — but only while a run is in flight (`run_started_at` holds the service).
-    /// `init`/`cleanup` and the boot lifecycle's sandbox narration emit no run-boundary
-    /// events, so they leave no entry there and their output does not re-anchor the column
-    /// on the daemon's boot.
+    /// Offer one line of `service`'s run output to every client, retaining them all: the
+    /// lossy rule. Stamps the last-emit time first, even with no client attached, but only
+    /// mid-run.
     fn offer_run_output(&mut self, service: &str, line: &Arc<str>) {
         if self.run_started_at.contains_key(service) {
             self.last_activity_at
@@ -532,46 +331,20 @@ impl Inner {
     }
 }
 
-/// Stamp `state`'s `queue_capacity` from the **live** lane, never from the config: a client
-/// attaching (or a card crossing) after a runtime `+`/`-` must read the runtime number.
-///
-/// Applied on the way *out* of [`Inner`] rather than written into `Inner::services`, at each of
-/// the three points a [`ServiceState`] leaves the host — the attach snapshot, an applied
-/// reload's `added`/`changed` vectors, and a pool copy's `Meta::Spawned`. A lane-less service,
-/// a lane nothing has minted yet, and a host with no registry at all all leave the field
-/// `None`, which the client renders as the bare lane.
-///
-/// **Unconditional**, deliberately: a lane-less service is not skipped but stamped `None` (a
-/// registry never mints the empty name, so the lookup misses). Skipping it would let a card
-/// whose lane a reload *removed* — the `changed` merge writes the entry's fresh `queue` and
-/// nothing else — cross with the capacity its old lane happened to have.
+/// Stamp `state`'s `queue_capacity` from the live lane on the way out of [`Inner`].
+/// Unconditional: a lane-less service is stamped `None` too, or a card whose lane a
+/// reload removed would cross with its old lane's capacity.
 fn stamp_capacity(lanes: Option<&Arc<QueueRegistry>>, state: &mut ServiceState) {
     state.queue_capacity = lanes.and_then(|lanes| lane_capacity(lanes, &state.queue));
 }
 
-/// The registry behind an `Arc<Mutex<…>>`, shared by the [`SocketHost`], its accept
-/// thread's per-connection handlers, and the [`BroadcastReporter`].
+/// The registry, shared by the host, its connection handlers, and the reporter.
 type Shared = Arc<Mutex<Inner>>;
 
-/// The boot seed for [`Inner::last_activity_at`]: each seeded service's last **real** run's
-/// last write, re-anchored on the daemon's own monotonic clock at `boot` (ADR-0068 decision 5 —
-/// the durable run dirs *are* the record, so the daemon needs no new state to answer "when did
-/// this service last run" across a restart). Without it the map starts empty and every service
-/// that has not emitted since boot crosses `last_activity_ms: None`, blanking the column — or,
-/// for a service whose boot lifecycle happened to narrate, reporting the restart instant.
-///
-/// One bounded `read_dir` per configured service, plus two `stat`s on the dir it picks
-/// ([`backfill::newest_recorded_run_dir`] + [`backfill::recorded_activity_age`], the *same* readers
-/// and the same "a real run is a dir whose trace recorded a run" filter the tree backfill uses, so
-/// local and remote cannot diverge on which dir counts). Called from [`SocketHost::start`] **before**
-/// `Inner` is built, so this I/O is structurally outside the registry lock the log/trace
-/// fan-out takes.
-///
-/// Best-effort throughout: no `runs_base` (no home anchor, `validate`/`doctor`, unit tests), no
-/// service dir, no real run dir, or unstattable files ⇒ **no key** ⇒ the snapshot crosses
-/// `None` ⇒ a blank cell, which is the honest reading for a service that has never run. Never a
-/// fault. `checked_sub` saturates an age older than this process's `CLOCK_MONOTONIC` origin
-/// back to `boot`, exactly as the client's anchor does.
+/// The boot seed for [`Inner::last_activity_at`]: each service's last real run's last
+/// write, re-anchored on the daemon's clock, so a restart does not blank the column. Uses
+/// the backfill's own readers, so local and remote agree on which dir counts. Called
+/// before `Inner` is built, outside the lock. Best-effort: no run means no key.
 fn boot_activity_seed(
     runs_base: Option<&Path>,
     seed: &[ServiceState],
@@ -582,9 +355,7 @@ fn boot_activity_seed(
     };
     seed.iter()
         .filter_map(|s| {
-            // The registry name and the run dir are one identity, folded through
-            // `afkd_lang::name_segment`, so this lands on the exact dir `scratch_root` wrote
-            // — the same derivation the backfill reader uses.
+            // The same name folding `scratch_root` wrote with.
             let service_runs = runs_base.join(afkd_lang::name_segment(&s.name));
             let run_dir = backfill::newest_recorded_run_dir(&service_runs)?;
             let age = backfill::recorded_activity_age(&run_dir)?;
@@ -593,9 +364,8 @@ fn boot_activity_seed(
         .collect()
 }
 
-/// The per-home control-socket host (ADR-0060 §4): the bound listener, its accept
-/// loop, and the shared client/state registry. Constructed only inside the run
-/// wiring, so the hermetic `validate`/`doctor` build never binds a socket.
+/// The per-home control-socket host. Constructed only in the run wiring, so the hermetic
+/// build never binds.
 pub(crate) struct SocketHost {
     /// The client + state registry the accept handlers and the broadcaster share.
     shared: Shared,
@@ -605,37 +375,18 @@ pub(crate) struct SocketHost {
     handles: Mutex<Vec<JoinHandle<()>>>,
     /// The bound socket path, unlinked on clean shutdown.
     socket_path: PathBuf,
-    /// The TCP listener's bound address, when one was bound (test observability — a
-    /// port-0 `listen` resolves to a concrete port here, which tests connect to).
+    /// The bound TCP address, so a test can connect to a port-0 listener.
     #[cfg(test)]
     tcp_addr: Option<SocketAddr>,
 }
 
 impl SocketHost {
-    /// Bind the control socket at `socket_path` and start accepting clients, seeding
-    /// the snapshot registry from `seed` (one entry per config service, in config
-    /// order, each carrying its dashboard fields and initial coarse state). Client
-    /// commands are funneled into `control`; a `reload` command instead runs
-    /// `reload` (the daemon's config-reload path, §2 — not a `ServiceControl`).
-    ///
-    /// Creates the parent dir, unlinks any stale socket first (the same rebind
-    /// discipline the run-lock uses — safe because `run_headless` already holds the
-    /// per-home run-lock, so no live daemon owns it), binds, and `chmod`s the socket
-    /// `0600` (local trust is the authority, §6). Each accept loop runs on its own
-    /// thread; per-connection handlers are spawned detached.
-    ///
-    /// When `tcp` is `Some`, additionally binds a password-gated TCP listener (§6). A TCP
-    /// bind failure **degrades, never fails the run**: it prints a warning and stays
-    /// UDS-only, the same best-effort posture the UDS host takes — no unauthenticated
-    /// endpoint is ever exposed, so degrading is fail-closed-safe.
-    ///
-    /// `runs_base` is the daemon's own `<state dir>/runs` (`None` off the daemon path): the disk a
-    /// **TCP** client's on-attach run-tree backfill is served from, since a remote client has no
-    /// filesystem path of its own (ADR-0068 decision 5's remote amendment), and the corpus a
-    /// [`Command::Runs`] query is listed from (ADR-0079 §2d). It is also read
-    /// **once, here** to boot-seed [`Inner::last_activity_at`] from each seeded service's last
-    /// real run ([`boot_activity_seed`]), so `Last Activity` survives a daemon restart on both
-    /// transports instead of collapsing onto the restart instant.
+    /// Bind the control socket at `socket_path`, `0600`, and start accepting clients, the
+    /// registry seeded from `seed`. Commands funnel into `control`; a `reload` runs
+    /// `reload`. Unlinking a stale socket is safe because `run_headless` already holds the
+    /// run-lock. A `tcp` bind failure degrades to socket-only with a warning, never failing
+    /// the run. `runs_base` serves TCP backfills and run queries, and is read once here to
+    /// boot-seed the activity and run-history columns.
     pub(crate) fn start(
         socket_path: &Path,
         control: ControlSender,
@@ -648,25 +399,17 @@ impl SocketHost {
         if let Some(parent) = socket_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        // Stale-rebind: a crashed daemon leaves its socket behind; bind cannot reuse a
-        // path, so unlink it first (best-effort — a missing path is fine).
+        // A crashed daemon leaves its socket behind, and bind cannot reuse a path.
         let _ = fs::remove_file(socket_path);
         let listener = UnixListener::bind(socket_path)?;
         fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
 
         let boot = Instant::now();
-        // Read the run dirs for the last-activity seed *here*, before `Inner` exists — so the
-        // one filesystem walk this map costs can never end up inside the registry lock the
-        // log/trace fan-out takes (the same discipline the served backfill states below).
+        // Before `Inner` exists, so this walk never runs inside the registry lock.
         let last_activity_at = boot_activity_seed(runs_base.as_deref(), seed, boot);
-        // …and, off the same dirs and in the same pre-`Inner` window, each service's whole
-        // **run history** (`Runs`/`Failures`/`Total run time`/`Avg run time`): the counters a
-        // client attaching to a just-booted daemon must read on its first frame, since none of
-        // them can be recovered from a client-session fold. Stamped onto the seed copy that
-        // becomes `Inner::services`, whence the attach snapshot's `..s.clone()` carries it out;
-        // every run of *this* daemon generation is folded live instead (`emit_guarded`), so
-        // nothing is counted twice.
+        // …and each service's run history, which no client-session fold can recover. This
+        // generation's runs fold live (`emit_guarded`), so nothing counts twice.
         let history = backfill::run_history_seed(runs_base.as_deref(), seed);
         let mut services = seed.to_vec();
         for entry in &mut services {
@@ -677,7 +420,6 @@ impl SocketHost {
                 entry.ok_run_time_total_ms = folded.ok_run_time_total_ms;
             }
         }
-        // Kept for the TCP bind narration below — `daemon_log` itself moves into `Inner`.
         let tcp_log = daemon_log.clone();
         let shared: Shared = Arc::new(Mutex::new(Inner {
             clients: Vec::new(),
@@ -685,12 +427,8 @@ impl SocketHost {
             run_started_at: HashMap::new(),
             next_run_at: HashMap::new(),
             last_activity_at,
-            // The seed states (`starting` for an autostart service that has not armed yet,
-            // `stopped` for one that never will) are entered *now*, at boot — and nothing
-            // re-emits them on the **boot** path (the reporter's `starting` belongs to a
-            // re-arm, which by definition has not happened yet), so without this stamp those
-            // two states would have no entry and a late attach would fall back to the attach
-            // instant for exactly the badge this field exists to fix.
+            // Nothing re-emits the boot seed states, so without this stamp a late attach
+            // would fall back to the attach instant for exactly these badges.
             state_entered_at: seed
                 .iter()
                 .map(|s| (s.name.clone(), boot))
@@ -735,9 +473,8 @@ impl SocketHost {
             }
         }
 
-        // The optional TCP accept loop: password-gated, unless the bind opted out (§6
-        // amendment). A bad address / bind error degrades to UDS-only with a warning, never
-        // aborts the daemon (observability plumbing).
+        // Password-gated unless the bind opted out. A bad address or bind error degrades
+        // to socket-only with a warning, never aborting the daemon.
         #[cfg(test)]
         let mut tcp_addr = None;
         if let Some(ep) = tcp {
@@ -754,10 +491,9 @@ impl SocketHost {
                     let stop = Arc::clone(&stop);
                     let control = control.clone();
                     let reload = Arc::clone(&reload);
-                    // Say what was bound, and — for an open endpoint — that anyone who can
-                    // reach the address can attach. The stderr line names a non-loopback
-                    // address specifically: this is the layer that *has* the parsed
-                    // `SocketAddr`, so the static config warning stays address-blind.
+                    // For an open endpoint, say anyone who can reach the address can attach.
+                    // Here, where the parsed `SocketAddr` is, so the config warning stays
+                    // address-blind.
                     let open = matches!(ep.auth, AuthPolicy::Open);
                     if let Some(daemon) = &tcp_log {
                         daemon.tcp_bound(ep.listen, open);
@@ -809,16 +545,9 @@ impl SocketHost {
         })
     }
 
-    /// Wrap `inner` in a [`BroadcastReporter`] over this host's registry: it forwards
-    /// every event to `inner` (so the daemon's `HeadlessReporter` — status file,
-    /// running set, daemon log — keeps working) and fans it out to every attached
-    /// client. This is the one `Reporter` the run wires to **both** `build_first` and
-    /// the supervisor, so trigger-origin diagnostics and run/lifecycle events alike
-    /// reach clients.
-    ///
-    /// `orphans` is the run's shared orphan stash (the config-of-record's half): the
-    /// reporter releases a stopped orphan's entry and drops its card on that edge. Passed
-    /// per-reporter rather than through [`SocketHost::start`] so the host itself stays
+    /// Wrap `inner` in a [`BroadcastReporter`] that forwards every event to `inner` and
+    /// fans it out to every client: the one reporter the run wires to both `build_first`
+    /// and the supervisor. `orphans` is passed per reporter so the host stays
     /// reload-agnostic.
     pub(crate) fn reporter(
         &self,
@@ -832,18 +561,9 @@ impl SocketHost {
         })
     }
 
-    /// Broadcast a config-reload outcome to every attached client as a
-    /// [`Frame::Meta(Meta::Reloaded)`], so `Ctrl+R` lands in the client footer
-    /// (the daemon narrates the same text to its own stderr). The host stays a
-    /// pure relay: it is handed a finished outcome and `String`, never a config. Folds no
-    /// per-service state (a reload message carries none), so it cannot desync a
-    /// client's card model — it only posts a transient flash. Best-effort: a
-    /// full or gone client is pruned on a failed `try_send`, and a broadcast with
-    /// zero clients attached is a no-op.
-    ///
-    /// This is the arm both **failures** and the no-change fast path take, so the outcome
-    /// is a parameter: the caller in `headless.rs` is the one that knows which. So are the
-    /// config's `warnings`: the no-change fast path carries the daemon's, a failure none.
+    /// Broadcast a reload outcome as [`Meta::Reloaded`] with no verdicts: the failure and
+    /// no-change arms. A pure relay that folds no per-service state, so it cannot desync a
+    /// client's cards.
     pub(crate) fn broadcast_reload(
         &self,
         outcome: ReloadOutcome,
@@ -865,22 +585,9 @@ impl SocketHost {
         lock(&self.shared).broadcast(&line);
     }
 
-    /// Broadcast one host-load reading to every attached client as a
-    /// [`Frame::Meta(Meta::HostLoad)`] (ADR-0080), and **retain** it as the seed a client
-    /// attaching before the next tick is given.
-    ///
-    /// Takes the sample, not a frame: [`broadcast_reload`](Self::broadcast_reload) takes
-    /// domain values and builds the `Meta` itself, and doing the same here keeps `proto` out
-    /// of the daemon caller's signature and puts the one `hostload::HostLoad → Meta` mapping
-    /// in the host, where the frame is built.
-    ///
-    /// The store and the fan-out share **one** lock acquisition, so a client attaching
-    /// between them cannot be seeded with a reading it is also about to receive live — and if
-    /// it were, a duplicate load frame is idempotent by construction (last write wins).
-    /// Best-effort like every other broadcast: a full or gone client is pruned on a failed
-    /// `try_send`, losing a frame costs nothing (another lands next second), and a broadcast
-    /// with zero clients attached is a no-op — the sampler ticks regardless of who is
-    /// watching, so the delta after a quiet stretch is still "now".
+    /// Broadcast one host-load reading as [`Meta::HostLoad`] and retain it as the seed for
+    /// a client attaching before the next tick. Store and fan-out share one lock, and a
+    /// duplicate load frame is idempotent anyway.
     pub(crate) fn broadcast_host_load(&self, load: afkd_system::hostload::HostLoad) {
         let line = framed(&Frame::Meta(Meta::HostLoad {
             cpu_pct: load.cpu_pct,
@@ -894,39 +601,12 @@ impl SocketHost {
         inner.broadcast(&line);
     }
 
-    /// Broadcast an **applied** reload's outcome plus its per-service reconcile
-    /// verdicts (ADR-0028 across the ADR-0060 split): a [`Meta::Reloaded`] carrying
-    /// the `added` services with their full seed metadata, the `changed` services
-    /// whose wire metadata drifted, the `orphaned` names (the client lights the 🪦
-    /// orphan marker), and the `adopted` names (which clear it). Unlike the message-only
-    /// [`broadcast_reload`](Self::broadcast_reload), an added service also **upserts**
-    /// into the seed registry under the one lock, so a *late-attaching* client's
-    /// `Snapshot` carries the real trigger label/detail + sandbox flag rather than the
-    /// blank husk `BroadcastReporter::emit` would otherwise append for a name the boot
-    /// seed never saw. A changed service **metadata-merges** onto its existing entry —
-    /// only the metadata fields, never the live `state`/`busy_ms` — so a late attach
-    /// reads the new group without a client's in-flight run being clobbered.
-    /// `orphaned`/`adopted` set/clear the snapshot entry's `orphan` bit under the same
-    /// lock — a removed-but-still-**running** service stays in the registry, so a late
-    /// attach snapshots the sigil the broadcast lit (and re-adoption clears it). Each
-    /// `stale` name sets the entry's durable `stale` bit the same way (the 🕸️ marker for a
-    /// changed running service), cleared later on the re-arm rather than by a reconcile. The
-    /// `dropped` names (removed-and-not-running services)
-    /// ride the frame *and* are **retained out** of the seed registry under the same
-    /// lock — so a *late attach* / reconnect no longer re-seeds the ghost row a
-    /// live-event-only fix would leave behind. The post-reload `order` (every configured
-    /// service name in config order) rides the frame *and* re-sorts the seed registry under
-    /// the same lock, so neither the live view nor a late attach renders an added service
-    /// appended past its config position (ADR-0066). Best-effort fan-out, pruning a full or
-    /// gone client on a failed `try_send`.
-    ///
-    /// The frame's [`ReloadOutcome`] is hard-coded [`Applied`](ReloadOutcome::Applied)
-    /// rather than taken as a ninth parameter: this **is** the applied arm — reaching it
-    /// means the config built, reconciled and swapped — so a parameter that could only ever
-    /// carry the one value would be a lie in the signature.
-    // Six reconcile verdict lists + the config order + the message + the config's warnings:
-    // one param per independent verdict class (added/changed/orphaned/adopted/dropped/stale),
-    // mirroring `Meta::Reloaded`'s fields.
+    /// Broadcast an applied reload's outcome and reconcile verdicts, and fold each into
+    /// the seed registry under the same lock, so a late attach snapshots what the broadcast
+    /// said: added services upsert (no blank husk), changed ones merge metadata only (never
+    /// live state), dropped ones are pruned, `orphan`/`stale` bits set or clear, and the
+    /// registry re-sorts to `order`. The outcome is always `Applied`: reaching here means the
+    /// config swapped.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn broadcast_reload_result(
         &self,
@@ -940,9 +620,7 @@ impl SocketHost {
         order: Vec<String>,
         warnings: Vec<String>,
     ) {
-        // Each crossing card's lane capacity comes off the live registry, exactly as the attach
-        // snapshot's does — the reload has already re-asserted the declared capacities by now, so
-        // an added service on a lane an operator had widened crosses with the reset value.
+        // From the live registry; the reload has already re-asserted declared capacities.
         let lanes = lock(&self.shared).lanes.clone();
         for svc in added.iter_mut().chain(changed.iter_mut()) {
             stamp_capacity(lanes.as_ref(), svc);
@@ -960,12 +638,9 @@ impl SocketHost {
             warnings,
         }));
         let mut inner = lock(&self.shared);
-        // Upsert each added service's full metadata so a late attach snapshots it
-        // correctly: overwrite a pre-existing (husk) entry's fields on a name match,
-        // else push the full entry.
+        // Overwrite a husk entry on a name match, else push.
         for svc in added {
-            // An added service enters its seed state at the reload, so (re-)stamp its dwell:
-            // the upsert replaces any husk entry's coarse `state` wholesale.
+            // The upsert replaces any husk's state wholesale, so re-stamp the dwell.
             inner
                 .state_entered_at
                 .insert(svc.name.clone(), Instant::now());
@@ -974,11 +649,8 @@ impl SocketHost {
                 None => inner.services.push(svc),
             }
         }
-        // Merge each changed service's fresh **metadata** onto its snapshot entry so a
-        // late attach reads the new group/trigger/sandbox/lane rather than the boot seed —
-        // leaving the entry's live coarse `state`/`busy_ms` (a client's in-flight run)
-        // untouched — and, with the state, its `state_entered_at` dwell: a metadata merge is
-        // not a transition. A name the seed never saw is pushed whole as a fallback.
+        // Metadata only, leaving live `state`/`busy_ms` and the dwell: a merge is not a
+        // transition.
         for svc in changed {
             match inner.services.iter_mut().find(|s| s.name == svc.name) {
                 Some(entry) => {
@@ -996,21 +668,12 @@ impl SocketHost {
                 None => inner.services.push(svc),
             }
         }
-        // Prune each dropped service from the seed registry so a late attach / reconnect
-        // agrees with the live view — the snapshot half of the fix. A name is never both
-        // added/changed and dropped, so this runs after the upserts safely. The very same
-        // prune the stop-edge drop performs (`prune_service`), so the two drop paths cannot
-        // drift.
+        // The same prune the stop-edge drop performs, so the two paths cannot drift. The
+        // name sets are disjoint, so order is safe.
         for name in &dropped {
             prune_service(&mut inner, name);
         }
-        // Fold the two reconcile verdicts that leave the service *running* into the
-        // snapshot entry's durable `orphan` bit: an orphaned name lights it, an adopted
-        // name clears it — so the daemon's replayed truth matches its broadcast truth and
-        // a late attach / reconnect draws the 🪦 marker (or clears it) from the snapshot
-        // alone.
-        // Orphaned/adopted names are removed-but-running, hence disjoint from
-        // added/changed/dropped, so this fold runs after the upserts safely.
+        // Orphaned and adopted names are still running, disjoint from the rest.
         for name in orphaned {
             if let Some(entry) = inner.services.iter_mut().find(|s| s.name == name) {
                 entry.orphan = true;
@@ -1021,22 +684,13 @@ impl SocketHost {
                 entry.orphan = false;
             }
         }
-        // Fold the reconcile "stale" verdict into the snapshot entry's durable `stale` bit,
-        // exactly as `orphaned` folds `orphan`: a changed-but-running service lights the 🕸️
-        // stale marker so a late attach / reconnect draws it from the snapshot alone. Cleared
-        // not by a reconcile event but by the re-arm (`BroadcastReporter::service_armed`) —
-        // adoption is a runtime act, not a reconcile verdict. Stale names are running (the changed subset), hence
-        // disjoint from dropped, so this fold runs after the upserts safely.
+        // Cleared not by a reconcile but by the re-arm (`service_armed`).
         for name in stale {
             if let Some(entry) = inner.services.iter_mut().find(|s| s.name == name) {
                 entry.stale = true;
             }
         }
-        // Finally, with every upsert/merge/prune settled, restore the registry to the
-        // post-reload **config order** — the same stable sort by `config_order_rank` the
-        // client's live fold runs, so a late attach / reconnect snapshots the order the
-        // attached clients already render rather than the append order the upserts left
-        // (ADR-0066). An empty `order` (no-change/failed reload) leaves the registry alone.
+        // The same stable sort the client's live fold runs.
         if !order.is_empty() {
             inner
                 .services
@@ -1045,16 +699,11 @@ impl SocketHost {
         inner.broadcast(&line);
     }
 
-    /// Broadcast a **minted** `instances auto` copy (ADR-0047): a [`Meta::Spawned`]
-    /// carrying the copy's full seed metadata plus the pool-spliced `order`, and the
-    /// registry upsert that makes a *late* attach snapshot the same card at the same
-    /// position. The `added`-handling of [`broadcast_reload_result`](Self::broadcast_reload_result)
-    /// for exactly one service, under one lock: stamp the entry's dwell, upsert it (a
-    /// husk entry `BroadcastReporter::emit` may have appended is overwritten wholesale),
-    /// re-sort by the carried order, then fan the frame out.
+    /// Broadcast a minted `instances auto` copy as [`Meta::Spawned`], and upsert and
+    /// re-sort it in the registry under one lock, so a late attach snapshots the same card
+    /// at the same position.
     pub(crate) fn broadcast_spawned(&self, mut service: ServiceState, order: Vec<String>) {
-        // The minted copy shares its base's lane, so it must cross with that lane's live
-        // capacity — a pool copy arriving on a widened lane renders the widened number.
+        // The copy shares its base's lane, so it crosses with that lane's live capacity.
         stamp_capacity(lock(&self.shared).lanes.clone().as_ref(), &mut service);
         let line = framed(&Frame::Meta(Meta::Spawned {
             service: Box::new(service.clone()),
@@ -1076,70 +725,43 @@ impl SocketHost {
         inner.broadcast(&line);
     }
 
-    /// Pull a **retired** `instances auto` copy's card (ADR-0047), through the same
-    /// [`drop_card`] seam the orphan-stopped edge uses — one drop path, two callers.
-    /// `reason` is what the daemon log records beside the drop.
+    /// Pull a retired pool copy's card through the same [`drop_card`] seam the orphan stop
+    /// uses; `reason` goes to the daemon log.
     pub(crate) fn drop_service(&self, service: &str, reason: &str) {
         drop_card(&self.shared, service, reason);
     }
 
-    /// Publish this host's registry as the process-global log-broadcast target
-    /// (ADR-0063), so the per-service sinks minted deep in the build path
-    /// ([`tap_log_broadcast`]) fan their lines out to attached clients. Set **once**
-    /// by the headless daemon; the `OnceLock` ignores a second call. Never set by the
-    /// hermetic `validate`/`doctor` build, so its `build_service` stays a transparent
-    /// pass-through (see [`tap_log_broadcast`]).
+    /// Publish this registry as the process-global log-broadcast target that
+    /// [`tap_log_broadcast`] fans to. Set once by the daemon, never by the hermetic build.
     pub(crate) fn install_log_broadcast(&self) {
         let _ = LOG_BROADCAST.set(Arc::clone(&self.shared));
     }
 
-    /// Hand the registry the daemon's status handle (ADR-0079 §2b), so a
-    /// [`Command::Status`] query is answered from the *live* model rather than from the
-    /// file it happens to have flushed. Called once by `run_headless` where the handle is
-    /// minted; a host that is never given one answers the query with a `Meta::Error`.
+    /// Hand the registry the status handle, so a [`Command::Status`] query reads the live
+    /// model rather than the last flush.
     pub(crate) fn set_status(&self, status: Arc<crate::status::StatusHandle>) {
         lock(&self.shared).status = Some(status);
     }
 
-    /// Hand the registry the config file this daemon loaded (ADR-0079 §2f), so a
-    /// [`Command::Doctor`] query has a config to run its readiness pass against. Called once
-    /// by `run_headless` beside [`set_status`](Self::set_status), for the same reason it is a
-    /// setter and not a [`SocketHost::start`] parameter: it is a collaborator only the daemon
-    /// path has, and `start` already sits at clippy's argument threshold. A host that is never
-    /// given one answers the query with a `Meta::Error`.
+    /// Hand the registry the config file this daemon loaded, for `doctor` and `validate`
+    /// queries. A setter, like its siblings, since `start` sits at clippy's argument limit.
     pub(crate) fn set_config_path(&self, path: &Path) {
         lock(&self.shared).config_path = Some(path.to_path_buf());
     }
 
-    /// Hand the registry the daemon's live queue lanes, so a [`Command::QueueCapacity`]
-    /// moves the lane the runs actually wait on and the attach snapshot reads each card's
-    /// capacity off it. Called once by `run_headless` with the retained registry the boot
-    /// build returned; a host that is never given one refuses the command as an unknown lane
-    /// and stamps no capacity.
-    ///
-    /// A setter rather than a [`SocketHost::start`] parameter, like
-    /// [`install_log_broadcast`](Self::install_log_broadcast) and [`set_status`](Self::set_status):
-    /// it is a collaborator only the daemon path has, and `start` already sits at clippy's
-    /// argument threshold.
+    /// Hand the registry the live queue lanes, so a [`Command::QueueCapacity`] moves the
+    /// lane the runs wait on.
     pub(crate) fn set_lanes(&self, lanes: Arc<QueueRegistry>) {
         lock(&self.shared).lanes = Some(lanes);
     }
 
-    /// Broadcast one lane's **effective** capacity to every attached client as a
-    /// [`Meta::QueueCapacity`], so every dashboard's cards on that lane — and therefore
-    /// every operator's next `+`/`-` — start from the same number.
-    ///
-    /// One lane per call: the two callers (the mux's queue command and the reload's
-    /// re-assert) share exactly one broadcaster, and each decides for itself which lanes are
-    /// worth a frame. Best-effort, pruning a full or gone client on a failed `try_send`, like
-    /// every other fan-out here.
+    /// Broadcast one lane's effective capacity as [`Meta::QueueCapacity`], so every
+    /// dashboard's next `+`/`-` starts from the same number.
     pub(crate) fn broadcast_queue_capacity(&self, queue: &str, capacity: u32) {
         broadcast_lane(&self.shared, queue, capacity);
     }
 
-    /// The seed registry's service names, in registry order — what a **late** attach
-    /// snapshots (test observability, read by this module's own tests and by the reload
-    /// tests in `headless`, which assert the pool-spliced order lands here).
+    /// The seed registry's service names, in registry order (test observability).
     #[cfg(test)]
     pub(crate) fn registry_order(&self) -> Vec<String> {
         lock(&self.shared)
@@ -1149,12 +771,7 @@ impl SocketHost {
             .collect()
     }
 
-    /// The seed registry's **cards**, in registry order — the same list [`registry_order`]
-    /// names, entries and all (test observability, read by the `headless` reload tests,
-    /// which assert a cosmetic-only reload's fresh `icon` lands on the snapshot a late
-    /// attach reads and not merely on the broadcast frame).
-    ///
-    /// [`registry_order`]: Self::registry_order
+    /// The seed registry's cards, in registry order (test observability).
     #[cfg(test)]
     pub(crate) fn registry_cards(&self) -> Vec<ServiceState> {
         lock(&self.shared).services.clone()
@@ -1166,8 +783,7 @@ impl SocketHost {
         lock(&self.shared).clients.len()
     }
 
-    /// The TCP listener's bound address, when one was bound (test observability — also read
-    /// by the `top` two-sided integration tests, hence `pub(crate)`).
+    /// The TCP listener's bound address (test observability).
     #[cfg(test)]
     pub(crate) fn tcp_addr(&self) -> Option<SocketAddr> {
         self.tcp_addr
@@ -1175,9 +791,8 @@ impl SocketHost {
 }
 
 impl Drop for SocketHost {
-    /// Wind the accept loops down, join them, and unlink the socket (clean-shutdown
-    /// removal, §4). The optional TCP listener needs no unlink (a port, not a path).
-    /// Per-connection handlers are detached and die on client EOF / process exit.
+    /// Wind the accept loops down, join them, and unlink the socket. Connection handlers
+    /// are detached and die on client EOF.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         for handle in lock(&self.handles).drain(..) {
@@ -1187,43 +802,28 @@ impl Drop for SocketHost {
     }
 }
 
-/// The broadcasting [`Reporter`] (§4 fan-out): each call forwards to the daemon's base
-/// reporter, then folds the coarse per-service state onto its seed entry and broadcasts
-/// the framed [`Frame::Event`] line to every attached client — pruning any whose queue
-/// is full or gone (best-effort, never blocking).
+/// The broadcasting [`Reporter`]: each call forwards to the daemon's reporter, folds the
+/// coarse state onto the seed entry, and broadcasts the event to every client.
 struct BroadcastReporter {
     /// The daemon's base reporter (the `HeadlessReporter`), forwarded to untouched.
     inner: Arc<dyn Reporter>,
     /// The shared client + state registry.
     shared: Shared,
-    /// The daemon's orphan stash, shared with the config-of-record: an orphan's stop edge
-    /// releases its entry here and drops its card in the same act (ADR-0028 amendment).
-    /// Off the daemon path — and when the UDS cannot bind, where no `BroadcastReporter`
-    /// exists at all — nothing releases the stash until the next reload, today's
-    /// behaviour: that path has no attached clients and no snapshot registry, so there is
-    /// no card to drop either.
+    /// The daemon's orphan stash: an orphan's stop edge releases its entry and drops its
+    /// card in one act.
     orphans: Arc<OrphanStash>,
 }
 
 impl BroadcastReporter {
-    /// Frame `event` as a JSONL line, then under the one lock apply the optional coarse
-    /// state update for `service` and broadcast to every client, pruning on a failed
-    /// `try_send`. The line is built **before** the lock; only the non-blocking
-    /// state-insert + `try_send` fan-out happen while it is held.
+    /// Frame `event` (before the lock), then under the one lock fold the coarse state and
+    /// broadcast.
     fn emit(&self, service: &str, state: Option<&str>, event: Event) {
         self.emit_guarded(service, None, state, event);
     }
 
-    /// [`emit`](Self::emit) under a **compare-and-set** precondition: with `only_if` set,
-    /// the fold *and* the broadcast happen only while the stored coarse state still reads
-    /// it — otherwise nothing at all happens, not the fold and not the frame.
-    ///
-    /// For a signal that closes a window the service may already have left: a poller's
-    /// `check_finished` arrives after the run its check started has finished (`armed`) or
-    /// after a drain cut it (`stopping`), and in neither case may it emit a duplicate frame
-    /// or drag the service back. The compare is read under the **one** lock `emit` already
-    /// takes, so no window exists between it and the set. A service with no registry entry
-    /// fails the compare — there is nothing to close.
+    /// [`emit`](Self::emit) under a compare-and-set: with `only_if`, nothing happens unless
+    /// the stored state still reads it. For a signal closing a window the service may have
+    /// left, as a poller's late `check_finished`.
     fn emit_guarded(
         &self,
         service: &str,
@@ -1231,12 +831,8 @@ impl BroadcastReporter {
         state: Option<&str>,
         event: Event,
     ) {
-        // Extract the cumulative-usage delta before `event` moves into the frame, so it can
-        // be folded under the *same* lock that broadcasts (below). `emit`'s lock also guards
-        // the attach handler's snapshot build, so a concurrent attach is serialized against
-        // this fold: it either sees the delta in the snapshot (and, not yet registered,
-        // misses the broadcast) or registers first (and receives the broadcast, its snapshot
-        // lacking the delta) — the client counts each finish exactly once.
+        // Taken before `event` moves, and folded under the lock that guards the attach
+        // snapshot: a concurrent attach sees the delta or the broadcast, never both.
         let usage = match &event {
             Event::AgentFinished {
                 turns,
@@ -1250,31 +846,21 @@ impl BroadcastReporter {
             )),
             _ => None,
         };
-        // The same extraction for a **completed run**, whose `(succeeded, elapsed_ms)` extends
-        // the boot-seeded run history ([`backfill::run_history_seed`]) from this generation on.
-        // Same lock, same entry, so the usage fold's exactly-once argument carries over verbatim:
-        // a concurrent attach either sees this delta in the snapshot or receives the broadcast,
-        // never both and never neither.
+        // A completed run extends the boot-seeded history, under the same exactly-once
+        // argument.
         let completed = match &event {
             Event::RunOk { elapsed_ms, .. } => Some((true, *elapsed_ms)),
             Event::RunFailed { elapsed_ms, .. } => Some((false, *elapsed_ms)),
             _ => None,
         };
-        // A poisoned force-abandon rides `ServiceCrashed { poisoned: true }`: capture the bit
-        // before `event` moves into the frame, so it can be made durable on the stored entry
-        // (below) under the same lock that guards the attach snapshot — a reconnect then reads
-        // the poison from the snapshot, not only the transient live edge (blocking #2).
+        // The poison bit is made durable on the entry, so a reconnect reads it.
         let poison = matches!(&event, Event::ServiceCrashed { poisoned: true, .. });
-        // …and the edge that lifts it again: `ServicePaused { paused: true }` is the
-        // supervisor's terminal-stop edge, which a poisoned service reaches by exactly one
-        // route — `finish_stop`'s reclaim, once the abandoned thread finally joined. So a
-        // reconnect after a reclaim reads a plain `stopped` entry, not a stale poison.
+        // …and lifted on the reclaim, the one route a poisoned service takes to `stopped`.
         let reclaim = matches!(&event, Event::ServicePaused { paused: true, .. });
         let line = framed(&Frame::Event(event));
         let mut inner = lock(&self.shared);
         if let Some(only_if) = only_if {
-            // The compare, first thing under the lock the set below runs in: a service that
-            // has moved on (or was never registered) closes nothing.
+            // A service that moved on, or was never registered, closes nothing.
             if !inner
                 .services
                 .iter()
@@ -1284,9 +870,7 @@ impl BroadcastReporter {
             }
         }
         if let Some((turns, tokens, cost)) = usage {
-            // Accumulate onto the seed entry (the preceding `busy` state event created it via
-            // the append path below), leaving the coarse `state` untouched — usage folds
-            // independently of the state machine.
+            // Usage folds independently of the state machine.
             if let Some(entry) = inner.services.iter_mut().find(|s| s.name == service) {
                 entry.turns += turns;
                 entry.tokens += tokens;
@@ -1294,10 +878,7 @@ impl BroadcastReporter {
             }
         }
         if let Some(state) = state {
-            // Stamp the state-entry instant on a real *change* only (the `CardModel::enter`
-            // rule, ADR-0034): a no-op re-emit of the state a service is already in must not
-            // reset its dwell, or a long `Stopping` would read as freshly entered. Read before
-            // the fold below, which is what overwrites the state being compared against.
+            // Only on a real change, or a long `Stopping` would read as freshly entered.
             let changed = inner
                 .services
                 .iter()
@@ -1308,27 +889,19 @@ impl BroadcastReporter {
                     .state_entered_at
                     .insert(service.to_string(), Instant::now());
             }
-            // Fold onto the matching entry's coarse state, leaving its immutable seed
-            // metadata intact. A reload-added service the seed never saw is appended
-            // with default metadata (name + state only) so its events still surface.
+            // A reload-added service the seed never saw is appended name-and-state only.
             match inner.services.iter_mut().find(|s| s.name == service) {
                 Some(entry) => {
                     entry.state = state.to_string();
-                    // Persist the poison bit on the entry so the attach snapshot carries it
-                    // (blocking #2), and clear it on the reclaim — the poison lasts exactly
-                    // as long as the abandoned thread does. Every other state fold leaves it
-                    // alone: only those two edges say anything about that thread.
+                    // The poison lasts exactly as long as the abandoned thread.
                     if poison {
                         entry.poisoned = true;
                     } else if reclaim {
                         entry.poisoned = false;
                     }
                 }
-                // A husk names a service the boot seed never saw, so it has no config
-                // metadata, no run history (the boot scan never walked its dirs; the live fold
-                // below counts its runs from here on) and no stored `state_ms` (the stamp for
-                // this first state went into `state_entered_at` just above, and the snapshot
-                // crosses it).
+                // A husk has no config metadata and no run history; its runs count from
+                // here.
                 None => inner.services.push(ServiceState {
                     name: service.to_string(),
                     state: state.to_string(),
@@ -1336,18 +909,10 @@ impl BroadcastReporter {
                     ..ServiceState::default()
                 }),
             }
-            // Track the in-flight run's start so the snapshot can stamp its elapsed. A
-            // run begins at `busy` and settles at `armed`/`stopped`/`crashed`, or is
-            // discarded at `starting` (a re-arm spawns a fresh thread, so no run of the
-            // instance the restart interrupted can still be in flight — and without this
-            // the restart route `busy → stopping → starting` would leave the marker
-            // standing, so a reconnect would read a growing `busy_ms` under a `Starting`
-            // badge and the served backfill would arm run seams for a run that ended);
-            // `stopping` (a drain) leaves the marker, since the run may still be running.
-            // The two pre-run states, `queued` and `checking`, touch it deliberately in
-            // **neither** direction: the run has not begun, so there is nothing to stamp,
-            // and the `busy` that follows a claim is what starts the clock — which is what
-            // keeps the lane wait and the board check out of `busy_ms`.
+            // A run begins at `busy` and settles at `armed`/`stopped`/`crashed`, or is
+            // discarded at `starting` (else a restart would leave a growing `busy_ms` under a
+            // `Starting` badge). A drain keeps it: the run may still be going. `queued` and
+            // `checking` touch it in neither direction, keeping the wait out of `busy_ms`.
             match state {
                 "busy" => {
                     inner
@@ -1360,14 +925,8 @@ impl BroadcastReporter {
                 }
                 _ => {}
             }
-            // Manage the next-run deadline in lock-step (ADR-0070 §5 "exactly one timing
-            // cell live"): a run in flight (`busy`), a beat waiting at a lane's door
-            // (`queued`) and one looking at its board (`checking`) all have no next run,
-            // a service still running its `init` (`starting`) is not armed yet, and a stopped
-            // or crashed one is not armed at all — clear all six. `armed` leaves it
-            // alone: the drive loop re-reports the fresh deadline via
-            // `service_next_run` on its next beat, and `stopping` (a drain, the daemon
-            // exiting) is a harmless transient.
+            // Exactly one timing cell live: every non-armed state clears the deadline;
+            // `armed` waits for the drive loop's next report.
             match state {
                 "busy" | "queued" | "checking" | "starting" | "stopped" | "crashed" => {
                     inner.next_run_at.remove(service);
@@ -1375,13 +934,7 @@ impl BroadcastReporter {
                 _ => {}
             }
         }
-        // Fold the completed run onto the entry, **after** the state block above — both run
-        // events carry `state = Some("armed")`, and that block is what *appends* an entry for a
-        // service the boot seed never saw, so folding afterwards counts a husk's first completed
-        // run instead of dropping it. Both verdicts bump the run count and the cumulative wall
-        // time (a failed run really did spend it running); only a failure bumps the fault count,
-        // and only a success feeds the average's numerator — so `failures ⊆ runs` and
-        // `ok_run_time ⊆ run_time` hold on this half exactly as they do on the boot seed's.
+        // After the state block, which appends a husk, so a husk's first run counts.
         if let Some((succeeded, elapsed_ms)) = completed {
             if let Some(entry) = inner.services.iter_mut().find(|s| s.name == service) {
                 entry.runs_total += 1;
@@ -1393,7 +946,6 @@ impl BroadcastReporter {
                 }
             }
         }
-        // Prune-on-failure: a full or disconnected client is dropped (best-effort).
         inner.broadcast(&line);
     }
 }
@@ -1401,11 +953,8 @@ impl BroadcastReporter {
 impl Reporter for BroadcastReporter {
     fn service_armed(&self, service: &str) {
         self.inner.service_armed(service);
-        // A re-arm adopts the staged recipe (the operator's `r`), so the drift is now zero:
-        // clear the durable `stale` bit on the snapshot entry, the once-per-rearm counterpart
-        // to `orphaned`/`adopted`. Hooked here — not on the coarse `"armed"` state fold in
-        // `emit`, which also runs on `run_ok`/`run_failed` — so a plain finished run never
-        // clears the sigil while the instance still runs the old recipe.
+        // A re-arm adopts the staged recipe, so clear `stale`. Here, not on the `"armed"`
+        // fold, which a finished run also takes.
         if let Some(entry) = lock(&self.shared)
             .services
             .iter_mut()
@@ -1424,11 +973,8 @@ impl Reporter for BroadcastReporter {
 
     fn service_paused(&self, service: &str, paused: bool) {
         self.inner.service_paused(service, paused);
-        // `rearm` emits `paused(false)` **before** it spawns the thread, so the resume
-        // mirror is `starting`, not `armed`: `init` has not run yet, and the engine's own
-        // `service_armed` (post-`init`) is what lands `armed`. Folding it to `armed` here
-        // made the coarse state actively false for the whole of a blocking `init`, so a
-        // client attaching mid-start read `Idle`.
+        // `rearm` emits this before `init` runs, so the resume mirror is `starting`; the
+        // engine's post-`init` `service_armed` lands `armed`.
         let state = if paused { "stopped" } else { "starting" };
         self.emit(
             service,
@@ -1438,15 +984,10 @@ impl Reporter for BroadcastReporter {
                 paused,
             },
         );
-        // A **stopped orphan** has nothing left to show — it is out of the config and no
-        // longer running — so its card goes now rather than at a reload that may never come
-        // (ADR-0028 amendment). `release` is both the test and the act: a name is stashed iff
-        // it is a removed-but-still-running service, so a configured (parked) service and a
-        // second stop edge for the same orphan both take the false branch. That is also what
-        // makes the hook inert at the `service_paused(true)` emitters this is *not* aimed at
-        // (a boot-park, a stop of an unknown name, a stop of an already-`Stopped` entry): the
-        // stash cannot hold those names. Deliberately *after* `emit`, whose husk-append arm
-        // would otherwise re-create the very registry entry the drop prunes.
+        // A stopped orphan has nothing left to show, so its card goes now. `release` is
+        // both test and act: only a removed-but-running name is stashed, so every other
+        // `paused(true)` emitter takes the false branch. After `emit`, whose husk-append
+        // would re-create the entry the drop prunes.
         if paused && self.orphans.release(service) {
             drop_card(&self.shared, service, "orphan stopped");
         }
@@ -1465,11 +1006,7 @@ impl Reporter for BroadcastReporter {
 
     fn queue_waiting(&self, service: &str, queue: &str) {
         self.inner.queue_waiting(service, queue);
-        // A wait is not a run: the coarse state is its own `queued`, and the `busy` the
-        // acquire's `run_started` folds next is what starts the run clock. So the
-        // snapshot's `busy_ms` — and with it the info view's `Total run time` and `afkd
-        // status`'s `run` — stays free of the wait, while the badge's elapsed rides the
-        // `state_ms` `emit` stamps for free on a real change.
+        // A wait is not a run: its own `queued` state, so `busy_ms` stays free of it.
         self.emit(
             service,
             Some("queued"),
@@ -1482,11 +1019,7 @@ impl Reporter for BroadcastReporter {
 
     fn check_started(&self, service: &str) {
         self.inner.check_started(service);
-        // A check is not a run either: its own coarse state, folded exactly as `queued` is
-        // — `run_started_at` untouched in both directions, so the tens of seconds a board
-        // read costs never enter `busy_ms`, the info view's `Total run time` or `afkd
-        // status`'s `run`. The badge's elapsed rides the `state_ms` `emit` stamps on the
-        // change, and the fold clears the countdown the drive loop already blanked.
+        // Not a run either, folded as `queued` is, so a board read never enters `busy_ms`.
         self.emit(
             service,
             Some("checking"),
@@ -1498,16 +1031,9 @@ impl Reporter for BroadcastReporter {
 
     fn check_finished(&self, service: &str) {
         self.inner.check_finished(service);
-        // Back to the coarse `armed` the check interrupted — but only if the check is still
-        // what the service is doing. The guard that raises this spans the beat, so it lands
-        // *after* whatever the check started: a beat that claimed a unit is already `armed`
-        // from its `run_ok` (so the close must be silent, not a duplicate frame), and one a
-        // stop cut is `stopping`/`stopped` from the drain (so the close must not resurrect
-        // it). Deliberately **not** through `service_armed`, whose re-arm hook clears the
-        // durable `stale` sigil: looking at a board says nothing about which recipe the
-        // instance runs, so erasing that warning here would be silent. The `"armed"` fold in
-        // `emit` is right on its own terms: it clears `run_started_at` (no run began) and
-        // leaves `next_run_at` for the drive loop's next beat to re-report.
+        // Back to `armed` only if the check is still what the service is doing: the close
+        // lands after whatever the check started. Not via `service_armed`, whose re-arm hook
+        // clears `stale`, which looking at a board says nothing about.
         self.emit_guarded(
             service,
             Some("checking"),
@@ -1531,7 +1057,6 @@ impl Reporter for BroadcastReporter {
 
     fn step_entered(&self, service: &str, breadcrumb: &str) {
         self.inner.step_entered(service, breadcrumb);
-        // A step within a run does not move the coarse state (it stays `busy`).
         self.emit(
             service,
             None,
@@ -1556,7 +1081,6 @@ impl Reporter for BroadcastReporter {
 
     fn run_failed(&self, service: &str, reason: &str, elapsed: Duration) {
         self.inner.run_failed(service, reason, elapsed);
-        // A failed run leaves the service armed and idle (not crashed).
         self.emit(
             service,
             Some("armed"),
@@ -1615,10 +1139,7 @@ impl Reporter for BroadcastReporter {
 
     fn service_abandoned(&self, service: &str, reason: &str) {
         self.inner.service_abandoned(service, reason);
-        // A force-abandon rides the same coarse `crashed` state + `ServiceCrashed` event as a
-        // plain crash, but carries `poisoned: true` — so the client renders a Crashed card
-        // that refuses `[s]`, and `emit` makes the poison durable on the stored entry (so a
-        // reconnect re-seeds it from the snapshot, blocking #2).
+        // The plain crash's state and event, with `poisoned: true`.
         self.emit(
             service,
             Some("crashed"),
@@ -1631,28 +1152,18 @@ impl Reporter for BroadcastReporter {
     }
 
     fn quit_requested(&self, service: &str) {
-        // Forward only — the inbox raise the daemon selects on. `afkd_quit` reaches the
-        // supervisor's drain edge like any other interrupt, and the drain announces itself
-        // once via `draining` → `Meta::Quitting`; a per-service quit event would be a
-        // redundant second trigger, so it is no longer put on the wire.
+        // Forward only: the drain announces itself once via `draining`.
         self.inner.quit_requested(service);
     }
 
     fn reload_requested(&self, service: &str) -> Result<(), String> {
-        // Forward only — the inner `HeadlessReporter` enqueues onto the existing
-        // coalescing reload channel (or refuses, quitting), and the reload's verdicts
-        // already reach clients via `broadcast_reload_result`; no new per-service wire
-        // frame is needed.
+        // Forward only: the verdicts reach clients via `broadcast_reload_result`.
         self.inner.reload_requested(service)
     }
 
     fn queue_capacity_requested(&self, service: &str, queue: &str, capacity: usize) {
-        // Forward first: the inner `HeadlessReporter` is where the apply and the transcript
-        // line live. Then — unlike the two verbs above — **broadcast**, because a capacity
-        // changed from a config body must reach every attached dashboard exactly as one
-        // changed with `+` does, or two operators disagree about the same lane. The
-        // effective capacity is read back off the registry rather than taken from the request:
-        // the clamp lives one layer in, and the lane's own state is the truth.
+        // Unlike the two above, broadcast: a capacity set from a config body must reach
+        // every dashboard as a `+` does. Read back off the registry, where the clamp is.
         self.inner
             .queue_capacity_requested(service, queue, capacity);
         let lanes = lock(&self.shared).lanes.clone();
@@ -1663,10 +1174,7 @@ impl Reporter for BroadcastReporter {
 
     fn draining(&self) {
         self.inner.draining();
-        // The daemon crossed its drain edge: stamp the shared fact (so a client attaching
-        // after this seeds `Quitting` from the snapshot) and broadcast the announcement
-        // once to every attached client, pruning any whose queue is full or gone — the same
-        // best-effort fan-out `emit` uses.
+        // Stamped so a late attach seeds `Quitting`, and announced once.
         let line = framed(&Frame::Meta(Meta::Quitting));
         let mut inner = lock(&self.shared);
         inner.quitting_since = Some(Instant::now());
@@ -1675,12 +1183,8 @@ impl Reporter for BroadcastReporter {
 
     fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
         self.inner.service_next_run(service, remaining);
-        // Store the deadline (not the remaining) so the attach snapshot can recompute a
-        // fresh countdown at any later instant (ADR-0070 §2) **and** broadcast the fresh
-        // remaining as a live frame so an already-attached client re-anchors between
-        // snapshots. A poller re-reports a fresh short interval every beat; without the live
-        // push the client's one-time snapshot stamp decays to `0s` and sticks. The frame is
-        // additive over the durable map — a late attach still seeds fresh from the snapshot.
+        // Store the deadline for a late attach's snapshot, and push the remaining live so an
+        // attached client re-anchors each beat rather than decaying to `0s`.
         let next_ms = remaining.map(|d| d.as_millis() as u64);
         let line = framed(&Frame::Event(Event::ServiceNextRun {
             service: service.to_string(),
@@ -1697,26 +1201,17 @@ impl Reporter for BroadcastReporter {
                 inner.next_run_at.remove(service);
             }
         }
-        // Best-effort fan-out + prune, the same posture every other broadcaster uses.
         inner.broadcast(&line);
     }
 }
 
-/// The process-global log-broadcast target (ADR-0063): the headless daemon's client
-/// registry, published once via [`SocketHost::install_log_broadcast`] and read deep in
-/// the build path by [`tap_log_broadcast`]. A `OnceLock` — not a per-service param —
-/// because `LogSink::write_line` carries no service name, so the broadcasting sink must
-/// be minted per service where the base sink already is, without threading a param
-/// through the whole `build_*` chain. Mirrors the `set_claim_journal` daemon-singleton
-/// precedent (`claims.rs`); left unset by every non-daemon path, so their taps are
-/// transparent pass-throughs.
+/// The process-global log-broadcast target, read deep in the build path by
+/// [`tap_log_broadcast`]: `LogSink::write_line` carries no service, so the sink is minted
+/// per service where the base is. Unset off the daemon path, so taps pass through.
 static LOG_BROADCAST: OnceLock<Shared> = OnceLock::new();
 
-/// Wrap `inner` in a [`BroadcastLogSink`] over the installed daemon registry, or return
-/// `inner` unchanged when no daemon has published one (ADR-0063). Minted per service in
-/// `build_service`, so the sink captures its `service` name for the wire frame. The
-/// `None` arm is the hermetic `validate`/`doctor` build (the global is never set there),
-/// a zero-behaviour-change pass-through.
+/// Wrap `inner` in a [`BroadcastLogSink`] over the installed registry, or return it
+/// unchanged when none is installed.
 pub(crate) fn tap_log_broadcast(service: &str, inner: Arc<dyn LogSink>) -> Arc<dyn LogSink> {
     match LOG_BROADCAST.get() {
         Some(shared) => Arc::new(BroadcastLogSink {
@@ -1728,36 +1223,21 @@ pub(crate) fn tap_log_broadcast(service: &str, inner: Arc<dyn LogSink>) -> Arc<d
     }
 }
 
-/// The broadcasting [`LogSink`] (ADR-0063 §3): the sibling of [`BroadcastReporter`] for
-/// the third engine seam. Each `write_line` forwards to the base `inner` sink first (this
-/// wrapper contributes nothing of its own to the headless console), then fans each physical
-/// line out as a
-/// [`Frame::Log`] to every attached client. Captures `service` at construction because
-/// `LogSink::write_line` carries only `(stream, bytes)`.
-///
-/// The **one** deliberate divergence from the reporter is the prune rule: the reporter
-/// drops a client on a failed `try_send` (a lost event desyncs its fold), the log sink
-/// **retains every client** — a dropped log frame is fine (logs are lossy by ADR-0027
-/// contract), so the *frame* is dropped, not the client (§3). A backed-up client is
-/// still pruned by the next *event* or by EOF. `try_send` is non-blocking under the
-/// lock, so the supervisor hot path is never back-pressured (the `LogSink` contract).
+/// The broadcasting [`LogSink`]: forward to `inner` byte-for-byte, then fan each physical
+/// line out as a [`Frame::Log`]. Unlike the reporter it retains every client: a dropped log
+/// frame is fine, so the frame goes, not the client.
 struct BroadcastLogSink {
-    /// The service whose lines this sink tags on the wire (captured at construction).
+    /// The service whose lines this sink tags.
     service: String,
-    /// The base sink (the daemon's per-service console `StdioSink`), handed the line
-    /// byte-for-byte so this wrapper changes nothing about what it writes.
+    /// The base sink, handed the line byte-for-byte.
     inner: Arc<dyn LogSink>,
-    /// The shared client + state registry (the same one the reporter fans over).
+    /// The shared client + state registry.
     shared: Shared,
 }
 
 impl BroadcastLogSink {
-    /// Frame one already-split physical `chunk` as a [`Frame::Log`] JSONL line and
-    /// `try_send` it to every client, retaining all of them (drop-the-frame-not-the
-    /// -client, §3). Lossy-decodes and trims the single trailing `\r?\n` — exactly as
-    /// `ChannelLogSink::send_one` does, minus `sanitize` (a render concern the client
-    /// applies on fold, §1). The line is built **before** the lock; only the
-    /// non-blocking `try_send` fan-out happens while it is held.
+    /// Frame one physical `chunk` as a [`Frame::Log`] (lossy-decoded, trailing newline
+    /// trimmed, unsanitized: that is the client's) and offer it to every client.
     fn broadcast(&self, stream: LogStream, chunk: &[u8], node: Option<u64>) {
         let text = String::from_utf8_lossy(chunk);
         let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
@@ -1770,17 +1250,10 @@ impl BroadcastLogSink {
         lock(&self.shared).offer_run_output(&self.service, &line);
     }
 
-    /// Forward to the base sink byte-for-byte, then fan each physical line out as a `log`
-    /// frame carrying `node` (ADR-0068). The one fan-out site both `write_line` (the
-    /// node-blind case, `None`) and `write_line_tagged` share, so the split rule stays in
-    /// one place.
+    /// Forward to the base sink, then fan each physical line out carrying `node`.
     fn fan_out(&self, stream: EngineLogStream, line: &[u8], node: Option<u64>) {
-        // 1. Preserve the base sink byte-for-byte — the headless console (or JSON
-        //    stream) is unchanged; the broadcast is purely additive.
         self.inner.write_line(stream, line);
-        // 2. Fan each physical line out as a `log` frame. `split_inclusive` mirrors
-        //    `ChannelLogSink`/`StampingSink` so no wire frame ever holds an embedded
-        //    newline; an empty write emits one empty line, matching those sinks.
+        // `split_inclusive`, as the other sinks split, so no frame holds a newline.
         let stream = match stream {
             EngineLogStream::Stdout => LogStream::Stdout,
             EngineLogStream::Stderr => LogStream::Stderr,
@@ -1801,22 +1274,13 @@ impl LogSink for BroadcastLogSink {
     }
 
     fn write_line_tagged(&self, stream: EngineLogStream, line: &[u8], node: Option<u64>) {
-        // The tagged fan-out (ADR-0068): the daemon child branch taps `file_sink()` and
-        // routes each `run_cmd`/agent line through here, so an attached client receives a
-        // `Frame::Log` carrying the emitting node — while the base sink (the `run.log` file
-        // half) records the line node-blind, unchanged.
+        // The base sink, the `run.log` half, records the line node-blind.
         self.fan_out(stream, line, node);
     }
 }
 
-/// Wrap `inner` in a [`BroadcastTraceSink`] over the installed daemon registry — the same
-/// [`LOG_BROADCAST`] registry the log tap reuses (clients are shared, so no second global
-/// is needed) — or return `inner` unchanged when no daemon has published one (ADR-0068).
-/// The exact analogue of [`tap_log_broadcast`]: minted per service in `build_service` so the
-/// sink captures its `service` name for the wire frame, and the `inner` (the on-disk
-/// `JsonlTraceSink`) is forwarded to **first**, so `trace.jsonl` is byte-for-byte unchanged.
-/// The `None` arm is the hermetic `validate`/`doctor` build (the global is never set
-/// there), a zero-behaviour-change pass-through.
+/// Wrap `inner` in a [`BroadcastTraceSink`] over the same registry the log tap uses, or
+/// return it unchanged when none is installed.
 pub(crate) fn tap_trace_broadcast(service: &str, inner: Arc<dyn TraceSink>) -> Arc<dyn TraceSink> {
     match LOG_BROADCAST.get() {
         Some(shared) => Arc::new(BroadcastTraceSink {
@@ -1828,35 +1292,22 @@ pub(crate) fn tap_trace_broadcast(service: &str, inner: Arc<dyn TraceSink>) -> A
     }
 }
 
-/// The broadcasting [`TraceSink`] (ADR-0068): the fifth-seam sibling of
-/// [`BroadcastLogSink`]. Each [`emit`](TraceSink::emit) forwards to the base `inner` sink
-/// first (the on-disk `JsonlTraceSink`, so `trace.jsonl` is unchanged), then maps the engine
-/// [`TraceEvent`](afkd_engine::trace::TraceEvent) into a [`Frame::Trace`] (tagged with the
-/// captured `service`, since the engine event is serviceless) and `try_send`s it to every
-/// attached client.
-///
-/// It takes the **lossy** prune rule (ADR-0068 decision 4, the log rule, *not* the
-/// reporter's): a full client drops the **frame**, not the connection — a busy agent bursts
-/// many nodes, and the client's fold reconciles the loss, so a slow client's disconnection
-/// would be routine. A backed-up client is still pruned by the next *event* or by EOF.
-/// `try_send` is non-blocking under the lock, so the interpreter's hot path is never
-/// back-pressured (the [`TraceSink`] contract).
+/// The broadcasting [`TraceSink`]: forward to `inner` first (so `trace.jsonl` is
+/// unchanged), then offer each event as a [`Frame::Trace`]. Lossy like the log sink: a busy
+/// agent bursts nodes and the client's fold reconciles the loss.
 struct BroadcastTraceSink {
-    /// The service whose events this sink tags on the wire (captured at construction).
+    /// The service whose events this sink tags.
     service: String,
-    /// The base sink (the on-disk `JsonlTraceSink`), forwarded to first so the persisted
-    /// `trace.jsonl` is byte-for-byte unchanged.
+    /// The base on-disk sink, forwarded to first.
     inner: Arc<dyn TraceSink>,
-    /// The shared client + state registry (the same one the reporter and log sink fan over).
+    /// The shared client + state registry.
     shared: Shared,
 }
 
 impl TraceSink for BroadcastTraceSink {
     fn emit(&self, ev: EngineTraceEvent) {
-        // 1. The on-disk surface first, byte-for-byte the pre-existing behaviour — the wire
-        //    fan-out is purely additive.
+        // The on-disk surface first; the wire fan-out is purely additive.
         self.inner.emit(ev.clone());
-        // 2. Fan the event out as a `trace` frame, tagged with this sink's service.
         let line = framed(&Frame::Trace(Trace {
             service: self.service.clone(),
             event: trace_event_to_wire(ev),
@@ -1865,10 +1316,8 @@ impl TraceSink for BroadcastTraceSink {
     }
 }
 
-/// Map an engine [`TraceEvent`](afkd_engine::trace::TraceEvent) to its proto wire mirror —
-/// the inverse of `top::trace_to_engine`, kept inline like `BroadcastLogSink`'s stream map.
-/// `Opened` carries the node's identity + civil stamp; `Closed` its outcome + usage;
-/// `Relabeled` an open node's new headline label.
+/// Map an engine [`TraceEvent`](afkd_engine::trace::TraceEvent) to its wire mirror, the
+/// inverse of `top::trace_to_engine`.
 fn trace_event_to_wire(ev: EngineTraceEvent) -> TraceEvent {
     match ev {
         EngineTraceEvent::Opened { node, at } => TraceEvent::Opened {
@@ -1907,9 +1356,7 @@ fn trace_node_to_wire(node: EngineTraceNode) -> TraceNode {
     }
 }
 
-/// Map an engine [`NodeKind`](afkd_engine::trace::NodeKind) to its wire mirror. The engine
-/// enum has no `Unknown` variant (it only *emits* real kinds); the wire `Unknown` is
-/// decode-only, so it never appears here.
+/// Map an engine [`NodeKind`](afkd_engine::trace::NodeKind) to its wire mirror.
 fn kind_to_wire(kind: EngineNodeKind) -> NodeKind {
     match kind {
         EngineNodeKind::Workflow => NodeKind::Workflow,
@@ -1927,9 +1374,7 @@ fn kind_to_wire(kind: EngineNodeKind) -> NodeKind {
     }
 }
 
-/// Map an engine [`NodeStatus`](afkd_engine::trace::NodeStatus) to its wire mirror. The
-/// engine never emits the client-only `Unknown` reconciliation status, so it never appears
-/// here.
+/// Map an engine [`NodeStatus`](afkd_engine::trace::NodeStatus) to its wire mirror.
 fn status_to_wire(status: EngineNodeStatus) -> NodeStatus {
     match status {
         EngineNodeStatus::Ok => NodeStatus::Ok,
@@ -1940,9 +1385,7 @@ fn status_to_wire(status: EngineNodeStatus) -> NodeStatus {
     }
 }
 
-/// Map an engine [`OutSize`](afkd_engine::trace::OutSize) to its wire mirror — the newtype
-/// `Lines`/`Bytes` re-spelled as the wire's struct variants (so the wire enum admits an
-/// `Unknown` catch-all).
+/// Map an engine [`OutSize`](afkd_engine::trace::OutSize) to its wire mirror.
 fn outsize_to_wire(out: EngineOutSize) -> OutSize {
     match out {
         EngineOutSize::Lines(n) => OutSize::Lines { n },
@@ -1951,8 +1394,7 @@ fn outsize_to_wire(out: EngineOutSize) -> OutSize {
     }
 }
 
-/// Map an engine [`StampTime`](afkd_engine::logclock::StampTime) to its serializable wire
-/// mirror.
+/// Map an engine [`StampTime`](afkd_engine::logclock::StampTime) to its wire mirror.
 fn stamp_to_wire(at: StampTime) -> TraceStamp {
     TraceStamp {
         year: at.year,
@@ -1965,28 +1407,19 @@ fn stamp_to_wire(at: StampTime) -> TraceStamp {
     }
 }
 
-/// The name an accept loop writes into its daemon-log lines: which of the two control-plane
-/// endpoints is speaking. Consts rather than literals so the call sites below and the tests
-/// share one spelling.
+/// The endpoint name an accept loop writes into its daemon-log lines.
 const ENDPOINT_UDS: &str = "uds";
 /// The TCP endpoint's counterpart to [`ENDPOINT_UDS`].
 const ENDPOINT_TCP: &str = "tcp";
 
-/// How long an accept loop must go without a transient error before a successful accept
-/// closes the deferral run and writes its `recovered` line. Without it a loop pinned at the
-/// process fd ceiling *flaps* rather than failing steadily — each `STOP_POLL` slice frees
-/// one fd, serves one connection and fails the next — so the edge trigger degenerates into a
-/// `deferred`/`recovered` pair per slice: measured at **40 lines in one second** against a
-/// daemon under `ulimit -n 64` taking a 120-connection burst. Twenty `STOP_POLL` slices is
-/// long enough to bridge that flap and short enough that a real recovery is still prompt in
-/// the transcript.
+/// How long an accept loop must go without a transient error before a success writes its
+/// `recovered` line. At the fd ceiling a loop flaps (one fd freed, one served, the next
+/// failing), which without this wrote 40 lines a second under `ulimit -n 64`.
 const ACCEPT_RECOVERY_QUIET: Duration = Duration::from_secs(1);
 
-/// Whether an `accept` error ends the loop. Fatal is the closed set — the listener is
-/// gone, or was never one; everything else is a stumble the loop must survive, because a
-/// silent, permanent loss of the control plane is worse than a 50ms retry cadence.
-/// `ENOBUFS` shares `ErrorKind::Uncategorized` with the fatal `EBADF`/`ENOTSOCK`/`EFAULT`,
-/// so `kind()` cannot tell a stumble from a dead listener — which is why this reads the errno.
+/// Whether an `accept` error ends the loop: only a gone listener, since losing the control
+/// plane silently is worse than a 50ms retry. Reads the errno, because `ENOBUFS` shares its
+/// `ErrorKind` with the fatal `EBADF`.
 fn accept_is_fatal(err: &io::Error) -> bool {
     matches!(
         err.raw_os_error(),
@@ -1994,18 +1427,10 @@ fn accept_is_fatal(err: &io::Error) -> bool {
     )
 }
 
-/// The accept loop: on a non-blocking listener, spawn a detached handler per accepted
-/// connection, waking every `STOP_POLL` to honour the stop flag. Generic over the transport
-/// (UDS or TCP) via [`AcceptStream`], with the connection's [`AuthPolicy`] cloned into each
-/// handler, and named by `endpoint` (`uds`/`tcp`) in everything it records.
-///
-/// Only a listener that is gone ends the loop ([`accept_is_fatal`]), and that exit says so:
-/// every other accept error — `EMFILE` at the process fd ceiling above all — backs off the
-/// same `STOP_POLL` and keeps accepting, because the pending connection waits in the listen
-/// backlog and the daemon becomes reachable again the moment the pressure passes. Transient
-/// errors are edge-logged — one line when a run of them starts, one when it *clears*
-/// ([`ACCEPT_RECOVERY_QUIET`], not merely the next success, because pressure at the fd
-/// ceiling flaps) — so an fd storm cannot write twenty lines a second.
+/// The accept loop: spawn a detached handler per connection, waking every `STOP_POLL` to
+/// honour the stop flag. Every non-fatal error, `EMFILE` above all, backs off and keeps
+/// accepting, since the pending connection waits in the backlog. Transient errors are
+/// edge-logged, once per run and once on recovery.
 fn accept_loop<L: AcceptStream>(
     listener: L,
     auth: AuthPolicy,
@@ -2015,13 +1440,9 @@ fn accept_loop<L: AcceptStream>(
     stop: &AtomicBool,
     endpoint: &'static str,
 ) {
-    // The daemon log (ADR-0065), cloned out of the registry once as `handle_connection`
-    // does. `None` off the daemon path, so every write below is best-effort.
+    // `None` off the daemon path, so every write below is best-effort.
     let daemon = lock(shared).daemon_log.clone();
-    // How many accepts the current run of transient errors has deferred (0 between runs),
-    // and when the last of them was. Together they are the whole edge trigger: the count
-    // gates the `deferred` line and is named by the `recovered` one; the stamp is what
-    // decides a run has *ended* rather than merely paused for one served connection.
+    // The edge trigger: the count gates the `deferred` line, the stamp decides a run ended.
     let mut deferred: u64 = 0;
     let mut last_deferral: Option<Instant> = None;
     loop {
@@ -2030,8 +1451,7 @@ fn accept_loop<L: AcceptStream>(
         }
         match listener.accept_stream() {
             Ok(stream) => {
-                // Close the run only once the pressure has actually let go: a single
-                // success in the middle of an fd storm is the flap, not the recovery.
+                // A single success mid-storm is the flap, not the recovery.
                 if deferred > 0
                     && last_deferral.is_none_or(|at| at.elapsed() >= ACCEPT_RECOVERY_QUIET)
                 {
@@ -2051,30 +1471,26 @@ fn accept_loop<L: AcceptStream>(
                 let auth = auth.clone();
                 if std::thread::Builder::new()
                     .name("afkd-host-conn".into())
-                    // It answers `validate` by loading the config, which a debug build
-                    // needs more than a default 2 MiB stack for at the nesting bound.
+                    // It may answer `validate` by loading a config, which needs more than
+                    // a debug build's default stack at the nesting bound.
                     .stack_size(afkd_lang::parser::LOAD_STACK)
                     .spawn(move || handle_connection(stream, auth, shared, control, reload))
                     .is_err()
                 {
-                    // A dropped connection leaves a record rather than vanishing.
                     if let Some(daemon) = &daemon {
                         daemon.accept(endpoint, "dropped", Some("cannot spawn a handler thread"));
                     }
                 }
             }
-            // No connection this window: loop and re-check the stop flag. The idle path
-            // neither counts nor logs — `WouldBlock` is not a stumble.
+            // `WouldBlock` is not a stumble.
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(STOP_POLL),
-            // The listener itself is gone: the one thing that ends the loop, and it says so.
             Err(e) if accept_is_fatal(&e) => {
                 if let Some(daemon) = &daemon {
                     daemon.accept(endpoint, "stopped", Some(&e.to_string()));
                 }
                 return;
             }
-            // Everything else — including an error carrying no errno at all — is transient:
-            // back off one `STOP_POLL` and keep accepting.
+            // Everything else, an errno-less error included, is transient.
             Err(e) => {
                 if deferred == 0 {
                     if let Some(daemon) = &daemon {
@@ -2089,8 +1505,8 @@ fn accept_loop<L: AcceptStream>(
     }
 }
 
-/// Serve one client: handshake, authenticate per the transport's [`AuthPolicy`], register +
-/// seed atomically, then mux its inbound commands into `control` until it disconnects.
+/// Serve one client: handshake, authenticate, register and seed atomically, then mux its
+/// commands into `control` until it disconnects.
 fn handle_connection(
     stream: ControlStream,
     auth: AuthPolicy,
@@ -2098,33 +1514,23 @@ fn handle_connection(
     control: ControlSender,
     reload: ReloadTrigger,
 ) {
-    // The writer thread takes a clone; the reader half keeps the original.
     let Ok(mut write_half) = stream.try_clone() else {
         return;
     };
-    // Only a **TCP** client is served the run-tree backfill (below): a UDS client shares the
-    // daemon's filesystem and reads the very same run dirs itself, cheaper and off the wire.
-    // Read before `stream` moves into the reader.
+    // Only a TCP client is served the backfill: a local one reads the same run dirs itself.
     let remote = matches!(stream, ControlStream::Tcp(_));
     let mut reader = BufReader::new(stream);
 
-    // The daemon log (ADR-0065), cloned out of the registry once: client attach/detach,
-    // refusals, and control commands are recorded through it. `None` off the daemon path.
     let daemon = lock(&shared).daemon_log.clone();
 
-    // Guard the handshake read against a silent peer that never sends a `Hello`
-    // (slowloris): a bounded timeout on the reader fd so the connection thread is not
-    // parked forever. Cleared the instant the handshake succeeds (below), so an idle
-    // *attached* client is never affected. The writer thread's cloned fd is independent,
-    // so fan-out is not timed out.
+    // Bound the handshake read so a silent peer cannot park this thread (slowloris);
+    // cleared on success. The writer's cloned fd is not timed out.
     let _ = reader
         .get_ref()
         .set_read_timeout(Some(HANDSHAKE_READ_TIMEOUT));
 
-    // 1. Handshake. Read one line, expect a `Hello` at a matching version. A non-Hello,
-    //    a malformed line, or a version skew is refused with a `Reject` and the stream
-    //    is closed (no snapshot). The read is capped at `MAX_LINE` so an over-cap line is
-    //    truncated (then fails to decode → refused), never buffered unboundedly.
+    // 1. Handshake: anything but a matching `Hello` gets a `Reject` and the stream closes.
+    //    The read is capped at `MAX_LINE`.
     let mut line = String::new();
     if reader
         .by_ref()
@@ -2151,14 +1557,10 @@ fn handle_connection(
         return;
     }
 
-    // 2. Authenticate (§6). UDS trusts the local boundary and ignores any carried password
-    //    (welcomes `auth: none`); an opted-out TCP endpoint likewise ignores it, and says so
-    //    with `auth: open`. Otherwise TCP requires the shared secret, constant-time matched.
-    //    A *wrong* password is refused with one generic message — no missing-vs-wrong
-    //    oracle — but a wholly **absent** one earns a `Challenge` instead, so a client that
-    //    dialled first can prompt and redial rather than being told its (unsent) secret was
-    //    wrong. The challenge leaks nothing: the client already knew it sent nothing. Each
-    //    arm pairs the welcome's `Auth` with its label for the attach record.
+    // 2. Authenticate. The local socket and an opted-out TCP endpoint ignore any carried
+    //    password; otherwise TCP needs the secret, constant-time matched. A wrong password
+    //    gets one generic refusal (no missing-vs-wrong oracle); an absent one a `Challenge`,
+    //    so a client that dialled first can prompt and redial.
     let (auth_used, auth_label) = match &auth {
         AuthPolicy::LocalTrust => (Auth::None, "none"),
         AuthPolicy::Open => (Auth::Open, "open"),
@@ -2171,8 +1573,7 @@ fn handle_connection(
                         Some("this endpoint requires a password"),
                     );
                 }
-                // Not a refusal: nothing was wrong with the client, it simply has a
-                // password to send and has not been asked yet (§6 amendment).
+                // Not a refusal: the client has a password and has not been asked yet.
                 let _ = crate::top::write_frame(
                     &mut write_half,
                     &Handshake::Challenge {
@@ -2190,26 +1591,16 @@ fn handle_connection(
             }
         },
     };
-    // …and, from the same value, whether this connection may ask for a readiness pass
-    // (ADR-0079 §2f). Every other served query is a file or a memory read; that one **forks**,
-    // so an endpoint the operator explicitly declared public (`password none` ⇒ `Auth::Open`)
-    // must not be able to make the daemon spawn processes. A UDS connection is the local trust
-    // boundary and a password-gated TCP one has proved its credential, so both may.
+    // …and whether this connection may ask for a readiness pass, the one query that forks:
+    // an endpoint declared public must not make the daemon spawn processes.
     let doctor_gated = matches!(auth_used, Auth::Open);
 
-    // 3. Register + seed. Spawn the writer thread, enqueue the `Welcome` (naming the auth
-    //    the connection used), then under the one lock enqueue the seed `Snapshot` and
-    //    register this client — atomically, so Welcome→Snapshot→events ordering holds and no
-    //    event slips between the snapshot and registration.
-    //
-    //    Two queues, one writer. The **seed** queue carries the handshake-time lines (Welcome,
-    //    Snapshot, and a TCP client's served backfill burst) and is drained to completion before
-    //    the writer touches the **live** queue the registry fans out on — which is what makes
-    //    "backfilled content precedes live content" true by construction even though the disk
-    //    read below happens *after* registration (register-first/read-second is deliberate: the
-    //    inverse order leaves a window in which an event is on neither path, and a missed
-    //    ancestor permanently orphans its live children). The seed queue is also sent on
-    //    **blockingly**, so no backfill frame joins the live stream's lossy prune class.
+    // 3. Register and seed. Under the one lock, enqueue the `Snapshot` and register, so no
+    //    event slips between them. Two queues, one writer: the seed queue (Welcome,
+    //    Snapshot, a TCP backfill) drains fully before the live one, so backfill precedes
+    //    live content even though the disk read happens after registration (the inverse
+    //    order leaves a window where an event is on neither path). Seed sends block, so no
+    //    backfill frame is lossy.
     let (seed_tx, seed_rx) = sync_channel::<Arc<str>>(CLIENT_QUEUE);
     let (tx, rx) = sync_channel::<Arc<str>>(CLIENT_QUEUE);
     std::thread::Builder::new()
@@ -2219,10 +1610,8 @@ fn handle_connection(
 
     let welcome = framed(&Handshake::Welcome {
         proto: PROTO_VERSION,
-        // Test-only seam (NOT a user feature): e2e spawns daemon + client from the same
-        // binary, so their baked versions always match and the skew display can't be
-        // exercised. AFKD_DAEMON_VERSION forces the daemon's reported version so a test can
-        // observe daemon≠client. Falls back to the compile-time version when unset.
+        // Test-only seam: e2e runs daemon and client from one binary, so this forces a
+        // version skew it can observe.
         daemon: std::env::var("AFKD_DAEMON_VERSION")
             .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string()),
         auth: auth_used,
@@ -2231,17 +1620,11 @@ fn handle_connection(
         return; // the writer already went away — abandon this connection
     }
 
-    // A sender back to this client, set when it registers below — used by the mux for the
-    // two frames addressed to *this* connection alone: the drain refusal that replies
-    // `Meta::Error` on the very connection whose command it drops, and the `Meta::Status`
-    // answer to a status query (ADR-0079 §2b). Cloned from the **live** sender: `seed_tx` is
-    // dropped the moment the seed is written, long before either can be sent.
+    // A sender to this client alone, for the mux's own replies; cloned from the live
+    // sender, since `seed_tx` drops once the seed is written.
     let reply_tx: SyncSender<Arc<str>>;
-    // Every seeded service's name **and** its busy state, cloned out of the snapshot walk under
-    // the one lock so the served backfill below never retakes it (nor re-walks `inner.services`),
-    // and the runs base it reads them from. The busy bit rides along so the served **log** tail
-    // can flag which services' seams a remote client must arm (a busy service's run can still
-    // re-stream), the wire twin of the local log path's `busy = busy_ms != 0` gate.
+    // Each seeded service's name and busy bit, cloned out under the lock so the served
+    // backfill never retakes it; the busy bit flags which log seams the client must arm.
     let backfill_targets: Vec<(String, bool)>;
     let runs_base: Option<PathBuf>;
     let id = {
@@ -2254,27 +1637,18 @@ fn handle_connection(
                 let busy_ms = inner.run_started_at.get(&s.name).map_or(0, |start| {
                     now.saturating_duration_since(*start).as_millis() as u64
                 });
-                // Recompute the remaining to the next run fresh from the stored deadline
-                // (ADR-0070 §2), so the countdown is current at attach time, not frozen at
-                // its last report. A deadline already in the past reads `0` (due any moment);
-                // an unarmed / no-schedule service has no entry → `None`.
+                // Fresh from the stored deadline, so the countdown is current; a past one
+                // reads `0`.
                 let next_ms = inner
                     .next_run_at
                     .get(&s.name)
                     .map(|dl| dl.saturating_duration_since(now).as_millis() as u64);
-                // Cross each service's idle-since fresh from the daemon's last-emit stamp
-                // (same `now`, one clock — no cross-machine subtraction), so a late attach
-                // seeds the card's last-activity for busy and idle services alike. A service
-                // that has never emitted has no entry → `None` → stays blank.
+                // Off the same `now`, one clock, so a late attach seeds busy and idle alike.
                 let last_activity_ms = inner
                     .last_activity_at
                     .get(&s.name)
                     .map(|at| now.saturating_duration_since(*at).as_millis() as u64);
-                // Cross each service's state age fresh from its transition stamp (same `now`,
-                // one clock), so a late attach anchors the `Stopping`/`Starting` badge elapsed
-                // — and the info view's dwell row — at the real transition rather than at the
-                // attach instant. No entry (a name the boot seed and every emit missed) →
-                // `None` → the client falls back to the attach instant.
+                // Off the same `now`, so a late attach anchors the badge at the transition.
                 let state_ms = inner
                     .state_entered_at
                     .get(&s.name)
@@ -2286,30 +1660,20 @@ fn handle_connection(
                     state_ms,
                     ..s.clone()
                 };
-                // Read each lane's capacity off the **live** registry here, on the way out, so a
-                // client attaching after a runtime `+`/`-` seeds the runtime number rather
-                // than the declared one (nothing ever writes it into `inner.services`).
+                // On the way out, so a client attaching after a `+` seeds the runtime number.
                 stamp_capacity(inner.lanes.as_ref(), &mut state);
                 state
             })
             .collect();
-        // Seed the drain state too: a client attaching after the drain edge must read
-        // `Quitting`, since the `Meta::Quitting` broadcast is transient and never replayed.
-        // Crossed as an age off the *same* `now` as `busy_ms`/`uptime_ms` below, so the
-        // client can back-date the drain's start onto its own clock and show its true age.
+        // The `Meta::Quitting` broadcast is transient, so a late attacher reads the drain
+        // here, as an age off the same `now`.
         let quitting_ms = inner
             .quitting_since
             .map(|at| now.saturating_duration_since(at).as_millis() as u64);
-        // Cross the daemon's uptime as a duration on its own clock (same `now` and same
-        // daemon `Instant` as `busy_ms` above — one clock, no cross-machine subtraction) so
-        // the client can anchor the header `up` to the daemon it watches.
+        // A duration on the daemon's own clock, the same `now`.
         let uptime_ms = now.saturating_duration_since(inner.started_at).as_millis() as u64;
-        // Replay the fold state a client last pushed (ADR-0066 amendment), under this same
-        // lock, so a reconnecting dashboard restores its expanded groups and open peeks
-        // instead of booting fully collapsed. `None` on a daemon nobody has pushed to yet.
         let view = inner.view_state.clone();
-        // The names the served backfill reads run dirs for, taken from the very list the
-        // snapshot just seeded — cloned before `services` moves into the frame.
+        // Cloned before `services` moves into the frame.
         backfill_targets = services
             .iter()
             .map(|s| (s.name.clone(), s.busy_ms != 0))
@@ -2323,45 +1687,28 @@ fn handle_connection(
         if seed_tx.try_send(snapshot).is_err() {
             return; // the writer already went away — do not register
         }
-        // Seed the latest host-load reading (ADR-0080) so the strip is populated at attach
-        // rather than blank for a cadence. Strictly **after** the snapshot, which is what the
-        // client's `classify_snapshot` requires — it treats any frame other than
-        // `Meta::Snapshot` immediately after `Welcome` as a protocol breach. A failed
-        // `try_send` here is deliberately non-fatal, unlike the snapshot's: abandoning a
-        // connection over a telemetry frame would be absurd when the next second's broadcast
-        // covers it.
+        // After the snapshot, which `classify_snapshot` requires next after `Welcome`. A
+        // failed send is not fatal: the next second's broadcast covers it.
         if let Some(load) = &inner.host_load {
             let _ = seed_tx.try_send(Arc::clone(load));
         }
-        // The disk the backfill burst below reads, cloned out under this same lock.
         runs_base = inner.runs_base.clone();
         let id = inner.next_id;
         inner.next_id += 1;
-        // Keep a sender to this client for the mux's own replies (below) — `tx` itself
-        // moves into the registry here, but a refusal or an answer must reach this same
-        // client and no other.
+        // A refusal or an answer must reach this client and no other.
         reply_tx = tx.clone();
         inner.clients.push(Client { id, tx });
         id
     };
-    // Record the attach outside the registry lock (ADR-0065), naming the auth used.
     if let Some(daemon) = &daemon {
         daemon.client(Some(id), "attached", Some(auth_label));
     }
 
-    // 3b. Serve a **TCP** client its run-tree backfill (ADR-0068 decision 5's remote
-    //     amendment): the read a local client performs on the shared disk, performed here
-    //     instead and bursted on the seed queue. Outside the registry lock — the disk I/O must
-    //     never back-pressure the log/trace fan-out — and *after* registration, so an event
-    //     racing the read is queued live rather than lost. The overlap that produces is
-    //     duplicates only, which `TraceTree::open` folds once (an identical same-id `Opened` is
-    //     a no-op), exactly as the local path's `[register, read]` window does. The send is
-    //     **blocking** — a dropped ancestor would permanently orphan every live child under it,
-    //     so the seed is lossless where the live stream is lossy (decision 4) — which means a
-    //     client that attaches and never reads parks *its own* connection thread here, holding
-    //     no lock and blocking no other client, until its socket faults (TCP keepalive is armed)
-    //     and the writer drops the queue. A failed send means exactly that: stop seeding and
-    //     fall through to the mux loop, which EOFs and runs the usual prune.
+    // 3b. Serve a TCP client its run-tree backfill: outside the registry lock, so disk I/O
+    //     never back-pressures the fan-out, and after registration, so a racing event is
+    //     queued live, a duplicate `TraceTree::open` folds once. The send blocks, since a
+    //     dropped ancestor would orphan its live children; a client that never reads parks
+    //     only its own thread until keepalive faults the socket.
     if remote {
         if let Some(base) = &runs_base {
             for line in served_backfill_lines(base, &backfill_targets) {
@@ -2371,23 +1718,15 @@ fn handle_connection(
             }
         }
     }
-    // Seeding is done: dropping the seed sender is what lets the writer move on to the live
-    // queue, so every backfilled node is on the wire before the first live frame.
+    // Dropping the seed sender lets the writer move on to the live queue.
     drop(seed_tx);
 
-    // Handshake done: clear the read timeout so an idle attached client (legitimately
-    // silent for long stretches) is never dropped mid-session. The `MAX_LINE` cap stays
-    // on every mux-loop read below.
+    // An idle attached client is legitimately silent; the `MAX_LINE` cap stays.
     let _ = reader.get_ref().set_read_timeout(None);
 
-    // 4. Read/mux loop: decode each inbound line. `reload` routes into the daemon's
-    //    config-reload path (§2 — not a `ServiceControl`); every other `Command` maps
-    //    to a `ServiceControl` and is funneled into the shared receiver; everything else
-    //    (event/meta/unknown/unknown-command) is ignored (the §3 skew rule). Each read is
-    //    capped at `MAX_LINE`: an over-cap line is drained in bounded chunks (each failing
-    //    to decode, ignored) rather than buffered unboundedly — no wedge, no OOM. Every
-    //    operator verb additionally carries an ack (see `spawn_ack_watch`), whose waits hang
-    //    off this connection's own stop token so they die with the connection.
+    // 4. Mux loop: `reload` and lane capacity are handled here; every other command maps
+    //    to a `ServiceControl` funnelled into the shared receiver; anything else is
+    //    ignored. Each operator verb's ack waits hang off this connection's stop token.
     let conn_stop = StopToken::new();
     loop {
         let mut line = String::new();
@@ -2395,79 +1734,45 @@ fn handle_connection(
             Ok(0) => break, // EOF: the client disconnected
             Ok(_) => match proto::from_line::<Frame>(line.trim_end()) {
                 Ok(Frame::Command(command)) => {
-                    // Record the control command acted on, naming this client (ADR-0065);
-                    // an unrecognised command tag is not logged (nothing was acted on).
+                    // An unrecognised tag is not logged: nothing was acted on.
                     if let Some(daemon) = &daemon {
                         if let Some(label) = command_label(&command) {
                             daemon.control(id, &label);
                         }
                     }
                     match command {
-                        // An unrecognised command was never acted on — ignore it (§3 skew),
-                        // draining or not.
                         Command::Unknown => {}
-                        // The status query (ADR-0079 §2b), answered on this client's own
-                        // queue and nobody else's. Placed **before** the drain guard on
-                        // purpose: that guard exists so a *mutating* command is not forwarded
-                        // into a loop that would silently drop it, and a read-only query has
-                        // nothing to drop — "what is it doing?" is exactly the question asked
-                        // of a daemon that is winding down, and the report's own `state`
-                        // column shows the drain.
+                        // The read-only queries come before the drain guard: it exists so a
+                        // mutating command is not silently dropped, and "what is it doing?"
+                        // is exactly the question asked of a daemon winding down.
                         Command::Status => {
                             let _ = reply_tx.try_send(status_answer(&shared));
                         }
-                        // The run listing (ADR-0079 §2d), on the same terms as the status
-                        // query above and beside it for the same reason: it is read-only, so
-                        // it has nothing for the drain guard to drop, and "which runs are
-                        // there?" is a fair question of a daemon that is winding down.
                         Command::Runs { service } => {
                             let _ = reply_tx.try_send(runs_answer(&shared, service));
                         }
-                        // The readiness pass (ADR-0079 §2f), beside its two read-only siblings
-                        // and ahead of the drain guard for the same reason: it mutates no
-                        // daemon state, so there is nothing for the guard to drop, and "can
-                        // this host still run it?" is a fair question of a daemon that is
-                        // winding down. Unlike them it *executes*, which is what
-                        // `doctor_gated` and the single-flight guard inside `doctor_answer`
-                        // bound — never anything the client sent, since the query carries no
-                        // field at all.
+                        // Mutates nothing, but executes: `doctor_gated` and the single-flight
+                        // guard bound it.
                         Command::Doctor => {
                             let _ = reply_tx.try_send(doctor_answer(&shared, doctor_gated));
                         }
-                        // The config dry run (ADR-0079 §2g), beside the three above and ahead
-                        // of the drain guard for the same reason: it applies nothing, so there
-                        // is nothing for the guard to drop, and "would this config still load?"
-                        // is a fair question of a daemon that is winding down. Unlike `doctor`
-                        // it does not execute — one bounded read of a small file — so it needs
-                        // neither the endpoint gate nor a single-flight guard, and it carries
-                        // no field for a client to widen the work with.
+                        // Applies nothing and spawns nothing, so no gate is needed.
                         Command::Validate => {
                             let _ = reply_tx.try_send(validate_answer(&shared));
                         }
-                        // While draining, refuse `reload` rather than kick off a reconcile
-                        // against a quitting supervisor — the restart reads the config
-                        // anyway (ADR-0026's 2026-10-07 amendment). Reply `Meta::Error` so
-                        // the client flashes a reason instead of failing silently. Operator
-                        // verbs and lane capacity changes are **not** refused here: a quit serves each
-                        // per service, by its stage, and the supervisor answers a refused
-                        // verb itself (`Meta::ControlRefused`, below).
+                        // A draining daemon refuses `reload` (the restart reads the config
+                        // anyway), with a reason. The operator verbs and lane capacity are
+                        // served per service by the quit.
                         Command::Reload if lock(&shared).quitting_since.is_some() => {
                             let _ = reply_tx.try_send(error_answer(DRAINING_REFUSAL));
                         }
                         Command::Reload => reload(),
-                        // A lane's capacity (the dashboard's `+`/`-`): not a
-                        // `ServiceControl` — it names a lane, carries no recipe, and is
-                        // applied straight to the live registry — so, like `reload`, it is
-                        // handled here rather than forwarded to the supervisor. It is served
-                        // during a quit too: a lane whose services' stage has not been
-                        // reached still runs work (ADR-0026's 2026-10-07 amendment). The
-                        // effective capacity is broadcast to every client (a second dashboard's
-                        // next keypress must start from the truth); an unknown lane is
-                        // refused to the asker alone and moves nothing.
+                        // Applied straight to the live registry, like `reload` not a
+                        // `ServiceControl`, and served during a quit. The effective capacity
+                        // is broadcast; an unknown lane is refused to the asker alone.
                         Command::QueueCapacity { queue, capacity } => {
-                            // Cloned out from under the registry lock, so the slot's own lock
-                            // (and the `notify_all` a widen wakes the line with) is never
-                            // taken while the client registry is held.
+                            // Cloned out so the slot's lock is never taken under the
+                            // registry's.
                             let lanes = lock(&shared).lanes.clone();
                             let effective =
                                 lanes.and_then(|l| set_lane_capacity(&l, &queue, capacity));
@@ -2480,10 +1785,8 @@ fn handle_connection(
                                 }
                             }
                         }
-                        // An operator verb: await the outcome so a `NoOp` — which emits no
-                        // event at all, and would otherwise leave a dashboard's optimistic
-                        // badge ticking forever and a scripted client waiting out its accept
-                        // deadline — is reported back to *this* client.
+                        // Await the outcome, so a `NoOp`, which emits no event, is reported
+                        // back to this client.
                         other => {
                             if let Some((service, control_command)) = to_service_control(other) {
                                 spawn_ack_watch(
@@ -2497,24 +1800,18 @@ fn handle_connection(
                         }
                     }
                 }
-                // The client's dashboard fold state (ADR-0066 amendment): store it
-                // verbatim, last-writer-wins, for the next attach snapshot to replay. It is
-                // client view state, not an operator verb — so it is stored while draining
-                // too (there is nothing to refuse) and never recorded to the daemon log,
-                // which stays a log of controls.
+                // Client view state, not a verb: stored while draining too, and never
+                // recorded to the daemon log, which stays a log of controls.
                 Ok(Frame::View(view)) => lock(&shared).view_state = Some(view),
-                // Everything else — an outbound frame kind, a meta, an unrecognised type —
-                // is ignored (the §3 skew rule), as is a malformed line.
+                // Everything else, and a malformed line, is ignored.
                 Ok(_) | Err(_) => {}
             },
             Err(_) => break,
         }
     }
 
-    // The client is gone: remove it by id. Dropping its `tx` disconnects the writer
-    // thread's `rx`, which exits its loop. Flip the connection's stop first, so any ack
-    // thread still parked on a slow command wakes and exits instead of outliving the
-    // client it would have written to.
+    // Stop first, so an ack thread parked on a slow command exits rather than outliving
+    // the client. Dropping its `tx` ends the writer thread.
     conn_stop.stop();
     lock(&shared).clients.retain(|c| c.id != id);
     if let Some(daemon) = &daemon {
@@ -2522,16 +1819,9 @@ fn handle_connection(
     }
 }
 
-/// Drain a client's pre-framed line queues to its socket, exiting when a queue disconnects
-/// (the client was pruned / disconnected) or a write faults. Runs on its own detached thread,
-/// off the supervisor's hot path.
-///
-/// Two queues, drained **in order**: `seed_rx` first, to completion, then `live_rx`. The seed
-/// queue carries the attach-time lines (Welcome, Snapshot, and a TCP client's served run-tree
-/// backfill) and is closed by [`handle_connection`] the moment seeding ends; the live queue is
-/// the one the registry fans events out on. Draining them in sequence rather than selecting
-/// between them is what orders "backfilled content precedes live content" on the wire, even
-/// though the daemon registers the client *before* it reads the disk.
+/// Drain a client's line queues to its socket on its own thread: `seed_rx` to completion,
+/// then `live_rx`. Draining in sequence rather than selecting is what puts backfill before
+/// live content on the wire.
 fn writer_loop(
     mut socket: ControlStream,
     seed_rx: std::sync::mpsc::Receiver<Arc<str>>,
@@ -2544,32 +1834,19 @@ fn writer_loop(
     }
 }
 
-/// The on-attach run backfill for `services` (each a `(name, busy)` pair), as pre-framed wire
-/// lines (ADR-0068 decision 5's remote amendment) — what a **local** client reads off the shared
-/// disk itself, read here on the daemon's own `runs_base` instead and handed to a TCP client that
-/// has no filesystem path. Two bursts per service, in the order the local
-/// [`backfill::backfill_latest_runs`] folds them: the **tree** ([`Frame::Backfill`], one per
-/// event) then the **log** tail ([`Frame::BackfillLog`], one per line).
-///
-/// Reuses the client's reader wholesale: [`crate::backfill::tree_backfill_window`] applies the same
-/// bound — the newest daemon generation, up to `TRACE_TREE_CAPACITY` nodes in whole runs — over the
-/// same oldest→newest trace-bearing run dirs, with the same `read_trace_events` parse, so local and
-/// remote fold the *same* events, in the same order, and cannot silently diverge. The **log**
-/// anchors on `window.dirs.last()`, the exact newest real-run dir the served tree ends on (no
-/// second picker, no Bug-A drift), tailed with the same [`logfile::tail_run_log`] and passed
-/// through the same
-/// [`sanitize_log_line`] as the local path, so one source line yields byte-identical ring text on
-/// both transports. The wire hop is the only new thing, through the same engine→proto maps the
-/// live stream uses ([`trace_event_to_wire`], [`stamp_to_wire`]). Pure and best-effort: an
-/// unreadable runs base / trace / `run.log` yields fewer lines, never a fault.
+/// The on-attach run backfill for `services` (`(name, busy)` pairs) as framed lines, read
+/// off the daemon's own `runs_base` for a TCP client: per service the tree
+/// ([`Frame::Backfill`]) then the log tail ([`Frame::BackfillLog`]), in the order the local
+/// [`backfill::backfill_latest_runs`] folds them. Built on the client's own readers (the
+/// same window, the same newest real-run dir, [`sanitize_log_line`]), so local and remote
+/// fold byte-identical content. Best-effort: an unreadable file yields fewer lines.
 pub(crate) fn served_backfill_lines(
     runs_base: &Path,
     services: &[(String, bool)],
 ) -> Vec<Arc<str>> {
     let mut lines = Vec::new();
     for (service, busy) in services {
-        // The wire name and the run dir are one identity, folded through
-        // `afkd_lang::name_segment`, so the read lands on the exact dir `scratch_root` writes.
+        // The same name folding `scratch_root` wrote with.
         let service_runs = runs_base.join(afkd_lang::name_segment(service));
         let window = crate::backfill::tree_backfill_window(&service_runs);
         for event in window.events {
@@ -2578,13 +1855,8 @@ pub(crate) fn served_backfill_lines(
                 event: trace_event_to_wire(event),
             })));
         }
-        // The log tail, after the tree burst and before the live stream — the wire twin of the
-        // local path's post-tree log fold. The newest **real** run only (`window.dirs.last()`, the
-        // exact dir the served tree ended on), sanitized on this side so the ring text is
-        // byte-identical to the local read; `busy` and a `last`-on-final-line marker ride each
-        // frame so the client can arm its seam from the served texts. An empty / missing /
-        // unreadable `run.log` tails nothing → no `BackfillLog` frames (the tree burst above
-        // already ran regardless).
+        // The log tail, after the tree and before the live stream, off the exact dir the tree
+        // ended on. `busy` and `last` let the client arm its seam from the served texts.
         if let Some(run_dir) = window.dirs.last() {
             let tail = logfile::tail_run_log(&run_dir.join(RUN_LOG_FILE), LOG_RING_CAPACITY);
             let last_i = tail.len().saturating_sub(1);
@@ -2602,9 +1874,7 @@ pub(crate) fn served_backfill_lines(
     lines
 }
 
-/// Refuse a connection (version skew, a malformed handshake, or a failed auth check):
-/// record the refusal in the daemon log (ADR-0065), then write a `Reject` line,
-/// best-effort, and let the caller drop the stream to close it.
+/// Refuse a connection: record it in the daemon log, then write a `Reject`, best-effort.
 fn refuse(stream: &mut ControlStream, daemon: Option<&DaemonLog>, message: &str) {
     if let Some(daemon) = daemon {
         daemon.client(None, "refused", Some(message));
@@ -2618,19 +1888,16 @@ fn refuse(stream: &mut ControlStream, daemon: Option<&DaemonLog>, message: &str)
     );
 }
 
-/// A pre-framed [`Meta::Error`] carrying `message`: every refusal a served query or the mux
-/// answers its asker with.
+/// A framed [`Meta::Error`] carrying `message`.
 fn error_answer(message: impl Into<String>) -> Arc<str> {
     framed(&Frame::Meta(Meta::Error {
         message: message.into(),
     }))
 }
 
-/// Frame `meta`, a served query's answer carrying a `document` of that many bytes,
-/// refusing — never truncating — a line over the codec's [`MAX_LINE`] frame cap. Measured on
-/// the **framed** line, escaping and all — that is what the client's capped `read_line` has to
-/// swallow — while the message names the document's own size (`what` names the document),
-/// which is the number an operator can act on.
+/// Frame a served query's `meta`, refusing (never truncating) a framed line over
+/// [`MAX_LINE`]; the message names the document's own size, the number an operator can act
+/// on.
 fn document_answer(meta: Meta, document: usize, what: &str) -> Arc<str> {
     let line = framed(&Frame::Meta(meta));
     if line.len() > MAX_LINE {
@@ -2641,25 +1908,16 @@ fn document_answer(meta: Meta, document: usize, what: &str) -> Arc<str> {
     line
 }
 
-/// The pre-framed answer to one [`Command::Status`] query (ADR-0079 §2b): the daemon's own
-/// status document, served compact, stamped with the daemon's wall clock so every relative
-/// age in the report is computed in *this* machine's clock domain.
-///
-/// Two refusals, both `Meta::Error` so the asking client prints a reason rather than timing
-/// out on silence: a daemon holding no status handle (its home path did not resolve —
-/// `headless.rs`'s best-effort mint — or a non-daemon host), and a document too large for the
-/// codec's [`MAX_LINE`] frame cap. The second bites only past ~150 services, and naming the
-/// size is strictly better than writing a line the client cannot decode.
-///
-/// The handle is cloned out under the registry lock and serialized **outside** it, the
-/// discipline this module's docs state for every I/O the registry hands out.
+/// The answer to one [`Command::Status`] query: the daemon's status document, stamped with
+/// its wall clock so every age is computed in this machine's clock domain. A `Meta::Error`
+/// for no status handle or an over-cap document (past ~150 services). Serialized outside
+/// the registry lock.
 fn status_answer(shared: &Shared) -> Arc<str> {
     let Some(handle) = lock(shared).status.clone() else {
         return error_answer("this daemon has no status snapshot");
     };
     let json = handle.compact_json();
     let document = json.len();
-    // An operator over the cap can act on fewer services, or a `top` on this daemon instead.
     let status = Meta::Status {
         json,
         now_ms: crate::status::now_ms(),
@@ -2667,20 +1925,10 @@ fn status_answer(shared: &Shared) -> Arc<str> {
     document_answer(status, document, "status document")
 }
 
-/// The pre-framed answer to one [`Command::Runs`] query (ADR-0079 §2d): the newest
-/// [`RUNS_LIMIT`](crate::RUNS_LIMIT) run-bearing runs per service off **this daemon's own**
-/// `<state dir>/runs`, served compact and stamped with the daemon's wall clock so every `WHEN`
-/// in the listing is computed in this machine's clock domain.
-///
-/// The twin of [`status_answer`], down to the refusals: a corpus that cannot be listed answers
-/// `Meta::Error` carrying [`RunsError`](crate::RunsError)'s own sentence — a daemon with no
-/// home anchor, no `runs/` base, an unknown service, a service that has only ever armed, or a
-/// corpus with no run anywhere — and so does a listing too large for the codec's [`MAX_LINE`]
-/// frame cap, naming the document's own size rather than writing a line the client cannot
-/// decode. The cap bites only past roughly thirty services at the bound.
-///
-/// `runs_base` is cloned out under the registry lock and the disk walk happens **outside** it,
-/// the discipline this module's docs state for every I/O the registry hands out.
+/// The answer to one [`Command::Runs`] query: the newest [`RUNS_LIMIT`](crate::RUNS_LIMIT)
+/// runs per service off this daemon's own runs, stamped with its wall clock. Refusals
+/// carry [`RunsError`](crate::RunsError)'s sentence, or the size of an over-cap listing.
+/// The disk walk runs outside the registry lock.
 fn runs_answer(shared: &Shared, service: Option<String>) -> Arc<str> {
     let runs_base = lock(shared).runs_base.clone();
     let rows =
@@ -2690,7 +1938,6 @@ fn runs_answer(shared: &Shared, service: Option<String>) -> Arc<str> {
         };
     let json = crate::runs::to_document(&rows);
     let document = json.len();
-    // An operator over the cap can name one service instead of listing them all.
     let runs = Meta::Runs {
         json,
         now_ms: crate::status::now_ms(),
@@ -2698,42 +1945,18 @@ fn runs_answer(shared: &Shared, service: Option<String>) -> Arc<str> {
     document_answer(runs, document, "run listing")
 }
 
-/// How long the daemon gives its **own** readiness pass before it stops waiting and answers a
-/// deadline (ADR-0079 §2f). A realistic pass is a handful of `--version`-class spawns and a
-/// confine dry-run — tens of milliseconds — and each probe is already bounded one at a time by
-/// `readiness::PROBE_TIMEOUT`; this ceiling only catches a pass whose probes are *all* wedged,
-/// which on a config declaring several requirements would otherwise outlive any client's
-/// patience. It is deliberately **under** the client's own `ANSWER_WAIT`, so a slow daemon is
-/// read as a daemon that answered "I could not finish", never as a silent one.
+/// How long the daemon gives its own readiness pass. Each probe is already bounded; this
+/// catches a pass whose probes are all wedged, and sits under the client's `ANSWER_WAIT`
+/// so a slow daemon reads as "could not finish", never as silence.
 const DOCTOR_DEADLINE: Duration = Duration::from_secs(20);
 
-/// The pre-framed answer to one [`Command::Doctor`] query (ADR-0079 §2f): the readiness pass
-/// this daemon runs **on its own host, against its own config**, served compact.
-///
-/// The one served query that executes, and therefore the one with a refusal ladder rather than
-/// a read:
-///
-/// 1. **`gated`** — the connection authenticated as [`Auth::Open`], a TCP endpoint whose `bind`
-///    opted out with `password none` (ADR-0060 §6 amendment). Refused before any work is done:
-///    an endpoint the operator declared public must not be able to make the daemon fork.
-/// 2. **No config path** — a non-daemon host (unit tests, `validate`/`doctor`), which has no
-///    config to answer for.
-/// 3. **A pass already in flight** — the single-flight guard. At most one pass runs at a time,
-///    so a client asking repeatedly cannot multiply the daemon's spawns; the refusal is
-///    immediate rather than queued, since a queued answer would be about a host state minutes
-///    old by the time it arrived.
-/// 4. **[`DOCTOR_DEADLINE`] expired** — handled by [`pass_answer`], along with the config fault
-///    and the frame cap.
-///
-/// The config path and the guard are cloned out **under** the registry lock and every probe
-/// runs outside it, the discipline this module's docs state for every I/O the registry hands
-/// out. The pass runs on its own thread rather than inline so the guard can be cleared by an
-/// RAII drop that a panicking or over-running pass cannot skip — a wedged pass keeps refusing
-/// concurrent queries until it finishes, which is correct, and cannot wedge the daemon into
-/// refusing *forever*. Blocking this connection's reader thread for up to the deadline is safe:
-/// every connection has its own reader **and** writer thread, so broadcasts to this client and
-/// every other keep flowing, and the asking client is doing nothing but waiting for this
-/// answer.
+/// The answer to one [`Command::Doctor`] query: the readiness pass on this daemon's host,
+/// against its config. The one query that executes, so it refuses in turn: a `gated`
+/// ([`Auth::Open`]) connection, before any work, since a public endpoint must not make the
+/// daemon fork; a host with no config path; a pass already in flight (immediate, not
+/// queued); and, in [`pass_answer`], the deadline. The pass runs on its own thread so an
+/// RAII drop clears the guard even on panic; blocking this reader thread is safe, since
+/// every connection has its own reader and writer.
 fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
     if gated {
         return error_answer(
@@ -2758,33 +1981,28 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
     let clear = Arc::clone(&running);
     let spawned = std::thread::Builder::new()
         .name("afkd-doctor-pass".into())
-        // A pass loads the config, which a debug build needs more than a default 2 MiB
-        // stack for at the nesting bound.
+        // A pass loads the config, which needs more than a debug build's default stack at
+        // the nesting bound.
         .stack_size(afkd_lang::parser::LOAD_STACK)
         .spawn(move || {
             let _clear = ClearOnDrop(clear);
-            // The receiver may already have given up on the deadline; the send is best-effort
-            // either way, and the slot keeps this thread from parking on it.
-            // Discover the installed-plugin tier here, on the daemon's own answering
-            // thread (ADR-0082), so a remote `doctor` and a local one see the same
-            // registry and cannot drift. First-fault, exactly as the local arm: a broken
-            // manifest is the answer, not a silently narrower probe set.
+            // The receiver may already have given up on the deadline, so the send is
+            // best-effort. Discovery runs on this thread, so a remote and a local `doctor`
+            // see the same registry; a broken manifest is the answer.
             let answer = crate::ProviderRegistry::installed_strict()
                 .and_then(|providers| crate::doctor(&path, &providers));
             let _ = tx.send(answer);
         });
     if spawned.is_err() {
-        // No thread means no RAII clear will ever run, so release the guard here — the one
-        // path on which a failed pass must not leave the daemon refusing every later query.
+        // No thread means no RAII clear, so release the guard here.
         running.store(false, Ordering::SeqCst);
         return error_answer("this daemon could not start a readiness pass");
     }
     pass_answer(rx.recv_timeout(DOCTOR_DEADLINE))
 }
 
-/// Clears the single-flight guard when the readiness pass's thread unwinds or returns — an
-/// RAII drop rather than a store at the end of the closure, so a probe that panics past
-/// `catch_unwind` still releases it.
+/// Clears the single-flight guard when the pass's thread unwinds or returns, so a probe that
+/// panics past `catch_unwind` still releases it.
 struct ClearOnDrop(Arc<AtomicBool>);
 
 impl Drop for ClearOnDrop {
@@ -2793,16 +2011,9 @@ impl Drop for ClearOnDrop {
     }
 }
 
-/// Turn what the readiness pass's thread reported into the pre-framed answer — the pure half
-/// of [`doctor_answer`], held apart so all three arms are drivable without a socket or a
-/// daemon.
-///
-/// - A finished pass frames its report ([`report_answer`]).
-/// - A **config fault** carries the config's own sentence: [`crate::doctor`] re-reads and
-///   re-builds the file, so a config that has gone missing or stopped building since boot
-///   surfaces here rather than as a report about a config nobody can load.
-/// - A **deadline** names itself. The orphaned pass keeps the single-flight guard until it
-///   finishes, so concurrent queries keep being refused — which is the honest state.
+/// The pure half of [`doctor_answer`]: a report frames; a config fault carries the config's
+/// own sentence, since the file is re-read; a deadline names itself, and the orphaned pass
+/// keeps refusing concurrent queries until it finishes.
 fn pass_answer(
     outcome: Result<
         Result<crate::ReadinessReport, afkd_lang::ConfigError>,
@@ -2819,40 +2030,23 @@ fn pass_answer(
     }
 }
 
-/// Frame one finished [`ReadinessReport`](crate::ReadinessReport) as the [`Meta::Doctor`] line
-/// the asking client reads, refusing — never truncating — a report the codec cannot carry.
-///
-/// The cap bites only past a config declaring hundreds of requirements (a row is a label, a
-/// verdict and a sentence), and naming the size is strictly better than writing a line the
-/// client cannot decode. `pub(crate)` so the surface-parity assertion can drive the daemon's
-/// **real** framing rather than a hand-built line.
+/// Frame one finished [`ReadinessReport`](crate::ReadinessReport) as [`Meta::Doctor`],
+/// refusing an over-cap one. `pub(crate)` so the parity assertion drives the real framing.
 pub(crate) fn report_answer(report: &crate::ReadinessReport) -> Arc<str> {
     let json = crate::doctorclient::to_document(report);
     let document = json.len();
     document_answer(Meta::Doctor { json }, document, "readiness report")
 }
 
-/// The pre-framed answer to one [`Command::Validate`] query (ADR-0079 §2g): the findings card
-/// for the config **this daemon loaded**, re-read from its own disk right now, served compact.
-///
-/// Unlike its `doctor` sibling it does not execute either, so it needs no endpoint gate, no
-/// single-flight guard and no deadline: a repeated query costs one bounded read of a small file
-/// per ask.
-///
-/// One refusal beyond the frame cap, `Meta::Error` so the operator reads a reason rather than a
-/// timeout: a host with no injected config path — a non-daemon host (unit tests, `validate`/
-/// `doctor`'s own in-process host), which has no config to answer for.
-///
-/// The path is cloned out **under** the registry lock and the config walk happens outside it,
-/// the discipline this module's docs state for every I/O the registry hands out.
+/// The answer to one [`Command::Validate`] query: the findings card for the config this
+/// daemon loaded, re-read now. It applies and spawns nothing, so it needs no gate, guard
+/// or deadline; a host with no config path refuses. The walk runs outside the lock.
 fn validate_answer(shared: &Shared) -> Arc<str> {
     let Some(path) = lock(shared).config_path.clone() else {
         return error_answer("this daemon has no config to check");
     };
-    // The daemon answers through the **same** surface the CLI's local arm calls
-    // (ADR-0082): discovery, validation and the manifest-fault splice all live in
-    // `validate_report_installed`, so a remote card and a local one cannot carry different
-    // rows — the same structural-parity argument `validate_card` itself makes.
+    // The same surface the CLI's local arm calls, so a remote card cannot carry
+    // different rows.
     let (report, _providers) = crate::validate_report_installed(&path);
     card_answer(&crate::card::validate_card(
         &path.display().to_string(),
@@ -2860,25 +2054,16 @@ fn validate_answer(shared: &Shared) -> Arc<str> {
     ))
 }
 
-/// Frame one composed [`ValidateCard`](crate::ValidateCard) as the [`Meta::Validate`] line the
-/// asking client reads, refusing — never truncating — a card the codec cannot carry.
-///
-/// The cap bites only on a config whose faults alone run past 64 KiB, which has more urgent
-/// problems than this query; naming the size is strictly better than writing a line the client
-/// cannot decode. `pub(crate)` so the surface-parity assertion can drive the daemon's **real**
-/// framing rather than a hand-built line.
+/// Frame one composed [`ValidateCard`](crate::ValidateCard) as [`Meta::Validate`],
+/// refusing an over-cap one. `pub(crate)` so the parity assertion drives the real framing.
 pub(crate) fn card_answer(card: &crate::ValidateCard) -> Arc<str> {
     let json = crate::card::to_document(card);
     let document = json.len();
     document_answer(Meta::Validate { json }, document, "findings card")
 }
 
-/// A stable, human-readable label for a control [`Command`], for the daemon log (ADR-0065).
-/// `Unknown` returns `None` — an unrecognised tag is ignored by the mux, so nothing was
-/// acted on to record — and so do `status`, `runs`, `doctor` and `validate`: they are read-only
-/// queries, not controls, and the attach that carried them is already on the transcript.
-/// `reload` is labelled here too (it is logged as a control command even though it routes to
-/// the reload path, not a `ServiceControl`).
+/// A stable label for a control [`Command`], for the daemon log. `None` for `Unknown` and
+/// the read-only queries: nothing was acted on, and the attach is already on record.
 fn command_label(command: &Command) -> Option<String> {
     Some(match command {
         Command::Start { service } => format!("start {service}"),
@@ -2887,9 +2072,8 @@ fn command_label(command: &Command) -> Option<String> {
         Command::Run { service } => format!("run {service}"),
         Command::Abandon { service } => format!("abandon {service}"),
         Command::Reload => "reload".to_string(),
-        // A real operator verb, so it is on the transcript: a lane that is surprisingly wide
-        // the next morning is explained by the line that widened it, and by nothing else —
-        // the change lives only in memory and is written nowhere.
+        // On the transcript, since the change lives only in memory: the line that widened a
+        // lane is its only explanation the next morning.
         Command::QueueCapacity { queue, capacity } => queue_capacity_label(queue, *capacity),
         Command::Status
         | Command::Runs { .. }
@@ -2899,38 +2083,17 @@ fn command_label(command: &Command) -> Option<String> {
     })
 }
 
-/// The transcript wording for "this lane now admits this many at once" — shared by the two
-/// writers that can move a capacity: an operator's `+`/`-` through
-/// [`command_label`], and an `afkd_queue` step through the reporter (ADR-0052 §11). One
-/// spelling, so the same change reads the same in the daemon log whoever made it, and the
-/// subject in front of it is the only difference.
+/// The transcript wording for a lane's new capacity, shared by `+`/`-` and an
+/// `afkd_queue` step, so the change reads the same whoever made it.
 pub(crate) fn queue_capacity_label(queue: &str, capacity: u32) -> String {
     format!("queue {queue} capacity {capacity}")
 }
 
-/// Map an inbound wire [`Command`] to the engine's [`ServiceControl`] (§2 operator
-/// subset), paired with the service it names. An unknown command is `None` (ignored, the
-/// skew rule); `Start` carries no `recipe` (recipe-bearing arms stay daemon-internal, §2).
-///
-/// Every verb this maps is an **operator** command — one the wire carries for a human to
-/// send (`start`/`stop`/`restart`/`run`/`abandon`) — and each gets its outcome awaited, so a
-/// [`LifecycleOutcome::NoOp`] is reported back to the client that issued it.
-///
-/// The awaited set used to be the three *edge-minting* verbs alone (ADR-0026's optimistic
-/// badges), on the reasoning that a `Run`/`Abandon` no-op has no badge to revert and awaiting
-/// it could only revert an unrelated pending edge for the same service. That reasoning served
-/// the dashboard, which is no longer the only client: a **scripted** one
-/// ([`run_control`](crate::run_control), ADR-0079's control verbs) has no optimistic badge at
-/// all and reads its whole verdict off this connection, so a declined `run` or `abandon` that
-/// sent no frame would sit out the client's accept wait and be reported a timeout — a command
-/// the daemon consciously refused, reported as a daemon that did not answer.
-///
-/// The cross-verb revert this opens is accepted, not new: the three edge-minting verbs
-/// already race it (an `x` whose late `ControlNoOp` lands after an `s` has overwritten the
-/// pending edge reverts the *start*'s badge), a verb on the frame would not disambiguate two
-/// invocations of the same verb anyway, and the flicker is transient — the other command's
-/// own settle edge restores the badge. `ServiceControl::Crashed` is never produced here: it
-/// is engine-internal and has no client to answer.
+/// Map an inbound wire [`Command`] to the engine's [`ServiceControl`] and the service it
+/// names; `Start` carries no recipe. Every verb mapped is awaited, `run` and `abandon`
+/// included: a scripted client reads its whole verdict off this connection, so a declined
+/// verb that sent nothing would read as a timeout. The cross-verb revert that risks on a
+/// dashboard already exists for the edge-minting verbs and is transient.
 fn to_service_control(command: Command) -> Option<(String, ServiceControl)> {
     Some(match command {
         Command::Start { service } => (
@@ -2946,10 +2109,7 @@ fn to_service_control(command: Command) -> Option<(String, ServiceControl)> {
         }
         Command::Run { service } => (service.clone(), ServiceControl::Run { name: service }),
         Command::Abandon { service } => (service.clone(), ServiceControl::Force(service)),
-        // Reload, the lane-capacity verb and the four read-only queries are all intercepted
-        // by the mux before this maps (none is a `ServiceControl`: §2, ADR-0079
-        // §2b/§2d/§2f/§2g, and the lane verb names no service and carries no recipe); the arms
-        // keep the match total.
+        // Intercepted by the mux before this maps; the arms keep the match total.
         Command::Reload
         | Command::Status
         | Command::Runs { .. }
@@ -2960,27 +2120,14 @@ fn to_service_control(command: Command) -> Option<(String, ServiceControl)> {
     })
 }
 
-/// The sentence a quitting daemon answers a refused command with, on every wire surface:
-/// a `reload`'s `Meta::Error` and a verb's `Meta::ControlRefused` (ADR-0026's 2026-10-07
-/// amendment). The CLI prints it as `afkd <verb>: The daemon is shutting down`.
+/// The sentence a quitting daemon refuses a command with, on every wire surface.
 const DRAINING_REFUSAL: &str = "The daemon is shutting down";
 
-/// Send one awaited command with a completion handle and watch its outcome on a detached
-/// thread, writing `Meta::ControlNoOp` back to the **issuing** client if the supervisor
-/// resolved it a no-op, or `Meta::ControlRefused` if a quitting supervisor refused it
-/// (ADR-0026's 2026-10-07 amendment). Only that client applied the optimistic badge, so
-/// only it has something to revert — this is deliberately not a broadcast.
-///
-/// The wait must not run on the mux thread: a `Stop`'s ack parks until the service thread
-/// joins, which would stall every later key from this client. A thread per awaited command
-/// matches the host's other detached-thread seams and is bounded by operator keypress rate,
-/// by [`CONTROL_ACK_WAIT`], and by `conn_stop`.
-///
-/// The scope is always [`ControlScope::One`], which is what keeps `afkd top` out of
-/// ADR-0047 decision #8: each copy is already its own row with its own keys, and a key
-/// silently reaching rows the cursor is not on would be worse than the miss the family
-/// rule fixes. A client that wants the family fans out itself
-/// ([`run_control`](crate::run_control)) and sends one command per copy.
+/// Send one awaited command and watch its outcome on a detached thread, writing
+/// `Meta::ControlNoOp` or `Meta::ControlRefused` back to the issuing client only, the one
+/// that applied an optimistic badge. Off the mux thread, since a `Stop` parks until the
+/// service joins. Always [`ControlScope::One`]: each copy is its own row in `afkd top`, and
+/// a scripted client fans out itself.
 fn spawn_ack_watch(
     command: ServiceControl,
     service: String,
@@ -2998,10 +2145,7 @@ fn spawn_ack_watch(
     std::thread::Builder::new()
         .name("afkd-host-ack".into())
         .spawn(move || {
-            // Only `NoOp` and `Refused` are actionable: every other outcome (a real
-            // `Completed`, a `Superseded`, the drop-resolved `Undelivered`, an `Interrupted`
-            // from the connection going away, a `TimedOut`) either settles the card through
-            // the event stream or leaves nothing to say.
+            // Every other outcome settles the card through the event stream or says nothing.
             let meta = match waiter.wait(&SystemClock, &stop, Some(CONTROL_ACK_WAIT)) {
                 LifecycleOutcome::NoOp => Meta::ControlNoOp { service },
                 LifecycleOutcome::Refused => Meta::ControlRefused {
@@ -3011,37 +2155,24 @@ fn spawn_ack_watch(
                 _ => return,
             };
             let frame = framed(&Frame::Meta(meta));
-            // `try_send` like every other write to a client queue: a full queue drops the
-            // frame rather than back-pressuring.
+            // A full queue drops the frame rather than back-pressuring.
             let _ = tx.try_send(frame);
         })
         .ok();
 }
 
-/// Drop `name` from the seed registry — its entry, its state-dwell stamp and its last-emit
-/// stamp — so a late attach / reconnect agrees with the live view rather than re-seeding a
-/// ghost row. The one prune both drop paths run (a reload's `dropped` verdict and an orphan's
-/// stop edge), so the two cannot drift. The activity stamp goes with the name because an
-/// `instances auto` index is **reused** (ADR-0047): leaving it behind would hand the next copy
-/// minted onto that name the retired copy's idle age.
-///
-/// Deliberately leaves `run_started_at`/`next_run_at` (already cleared by `emit`'s
-/// `"stopped"` arm).
+/// Drop `name`'s entry, dwell and last-emit stamps from the seed registry: the one prune
+/// both drop paths run. The activity stamp goes too, since a pool index is reused.
+/// `run_started_at`/`next_run_at` are already cleared by `emit`'s `"stopped"` arm.
 fn prune_service(inner: &mut Inner, name: &str) {
     inner.services.retain(|s| s.name != name);
     inner.state_entered_at.remove(name);
     inner.last_activity_at.remove(name);
 }
 
-/// `fresh` — a reload-added or pool-spawned service's full seed metadata — carrying over the
-/// **run history** the registry entry it replaces already folded. The two upserts that mint a
-/// card (`added`, `spawned`) replace the stored entry wholesale, which is right for metadata
-/// (the new recipe wins) but would zero counters that are *history*, not config: a reload that
-/// re-adds a service would reintroduce exactly the reset-to-zero these counters exist to
-/// remove, and the next boot's seed is the only thing that would ever restore them.
-///
-/// Deliberately narrow: `tokens`/`cost`/`turns` keep their own reload reset (domain, not this one), so the asymmetry is a choice a reader can see rather than an
-/// oversight.
+/// `fresh`, a reload-added or spawned service's seed, carrying over the run history the
+/// replaced entry folded: the wholesale upsert would zero it. `tokens`/`cost`/`turns` keep
+/// their reload reset, deliberately.
 fn carry_run_history(entry: &ServiceState, fresh: ServiceState) -> ServiceState {
     ServiceState {
         runs_total: entry.runs_total,
@@ -3052,12 +2183,8 @@ fn carry_run_history(entry: &ServiceState, fresh: ServiceState) -> ServiceState 
     }
 }
 
-/// Pull `service`'s card from every attached client **and** from the seed registry, and
-/// narrate the drop with `reason`. The one drop path, two callers: the orphan-stopped
-/// edge inside [`BroadcastReporter`] and the `instances auto` retire
-/// ([`SocketHost::drop_service`]). The registry prune is the same [`prune_service`] the
-/// reload path runs, under the one lock that also fans the [`Meta::Dropped`] frame out —
-/// so a client attaching either side of the drop reads one consistent card set.
+/// Pull `service`'s card from every client and the seed registry under one lock, and
+/// narrate the drop with `reason`. One path for the orphan stop and the pool retire.
 fn drop_card(shared: &Shared, service: &str, reason: &str) {
     let line = framed(&Frame::Meta(Meta::Dropped {
         service: service.to_string(),
@@ -3068,16 +2195,13 @@ fn drop_card(shared: &Shared, service: &str, reason: &str) {
         inner.broadcast(&line);
         inner.daemon_log.clone()
     };
-    // Narrated outside the registry lock, as every other daemon-log write from here is.
     if let Some(daemon) = daemon {
         daemon.service(service, "dropped", Some(reason));
     }
 }
 
-/// Fan one lane's effective capacity out to every attached client — the body behind
-/// [`SocketHost::broadcast_queue_capacity`], written as a free function over the registry
-/// so the **mux** (which holds a `Shared`, not the host) reaches the same one broadcaster.
-/// The [`drop_card`] arrangement exactly.
+/// Fan one lane's effective capacity out to every client: a free function so the mux, which
+/// holds a `Shared`, reaches the same broadcaster.
 fn broadcast_lane(shared: &Shared, queue: &str, capacity: u32) {
     let line = framed(&Frame::Meta(Meta::QueueCapacity {
         queue: queue.to_string(),

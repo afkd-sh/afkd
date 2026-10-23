@@ -1,68 +1,39 @@
-//! The **one owner** of every line the status line can show (ADR-0025's footer, precedence
-//! 2). A [`Notice`] carries *data* — a verb, a count, a badge, a lane's capacity, the daemon's
-//! own prose — and [`Notice::text`] is the single renderer that turns it into the line;
-//! [`DashboardModel::flash`](crate::model::DashboardModel::flash) takes nothing else, so no
-//! caller anywhere in the tree can mint a raw status string.
-//!
-//! **Three classes, distinguishable at a glance** (`docs/tui-style.md` §1):
-//!
-//! - **Ack** — the press reached the daemon. Verb-first, present participle, the confirm
-//!   modal's `{Verb} {count} {noun}` shape off the same [`Verb`] table, with the count being
-//!   the dispatched (post-gate) set: `Starting deploy`, `Force-stopping 2 stuck services`.
-//! - **Report** — a fact about the daemon, not about a press. Subject-first, Title case:
-//!   `Queue ops · capacity set to 4`, `Config reloaded · 1 added, 2 changed`.
-//! - **Refusal** — nothing happened. Opens with `✕ ` (the glyph the poisoned-card footer
-//!   note already opens a line with), then a sentence-case clause — or the service / lane
-//!   name it opens on, verbatim (ADR-0032's lowercase-data exemption). A state word inside
-//!   the clause is the badge's word lowercased (`deploy is stopped`): it is prose in a
-//!   sentence there, not a status value in a cell. Daemon-minted prose is passed through
-//!   behind the glyph exactly as it arrives.
-//!
-//! No line ends in a period, none carries a parenthetical aside, and `·` is the one
-//! separator. The `✕` is added **here** and never by the daemon: the daemon's strings stay
-//! glyph-free for stderr, the daemon log and the one-shot CLI, and the client already has
-//! the structured outcome beside the prose to know a reload failed without reading it.
-//!
-//! A long line still wraps through the flat `legend::wrap_hints` fallback, exactly as a
-//! flash always has; nothing is clipped.
+//! The one owner of every line the status line can show. A [`Notice`] carries data and
+//! [`Notice::text`] is the single renderer, so no caller can mint a raw status string. Three
+//! classes, distinguishable at a glance: an ack (verb-first: `Starting deploy`), a report
+//! (subject-first: `Queue ops · capacity set to 4`), and a refusal opening with `✕ `. The
+//! `✕` is added here, never by the daemon, whose strings stay glyph-free for stderr and logs.
 
 use crate::model::Badge;
 
-/// One line for the status line, as data. Rendered by [`Notice::text`] — the only place a
-/// status string is composed, and an exhaustive match, so a new variant fails to compile in
-/// production before any test is considered.
+/// One line for the status line, as data, rendered by [`Notice::text`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
-    /// The press reached the daemon (class **Ack**).
+    /// The press reached the daemon.
     Ack(Ack),
-    /// Nothing happened (class **Refusal**) — a gate swallowed the key, or the daemon
-    /// no-op'd it after all.
+    /// Nothing happened: a gate swallowed the key, or the daemon no-op'd it.
     Refused(Refusal),
-    /// A lane's live capacity, after any key that moved it or a reload that put it back
-    /// (class **Report**). `capacity` is the capacity the lane *holds* — the daemon's
-    /// answer after its clamp — so `0` is a declared pause and reads as one.
+    /// A lane's live capacity after a key moved it or a reload put it back: the daemon's
+    /// answer after its clamp, so `0` is a declared pause.
     Lane {
         /// The lane's name.
         queue: String,
         /// The capacity it now holds; `0` is a pause.
         capacity: u32,
     },
-    /// The daemon's own reload verdict, passed through (class **Report**, or **Refusal**
-    /// when `failed`). The client reads the failure from the frame's structured
-    /// `ReloadOutcome`, never from the prose.
+    /// The daemon's own reload verdict, passed through. The client reads the failure from
+    /// the frame's structured `ReloadOutcome`, never from the prose.
     Reload {
-        /// The daemon's sentence, byte-identical to its stderr and daemon-log line.
+        /// The daemon's sentence, byte-identical to its stderr line.
         message: String,
-        /// Whether the reload kept the previous config — the `✕ ` class glyph.
+        /// Whether the reload kept the previous config.
         failed: bool,
     },
-    /// An error frame from the daemon, passed through behind the class glyph
-    /// (class **Refusal**): nothing the operator asked for happened.
+    /// An error frame from the daemon, passed through behind the refusal glyph.
     DaemonError(String),
 }
 
-/// What a dispatched batch acknowledges. The singular names the service; the fan-out states
-/// the count that reached the wire.
+/// What a dispatched batch acknowledges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ack {
     /// One service took the verb: `Starting deploy`.
@@ -72,21 +43,20 @@ pub enum Ack {
         /// The one service it reached.
         service: String,
     },
-    /// A fan-out took the verb: `Starting 3 services`. `count` is the **dispatched**,
-    /// post-gate set, never the selected one.
+    /// A fan-out took the verb: `Starting 3 services`, counting the dispatched, post-gate
+    /// set, never the selected one.
     Fanout {
         /// The verb that was dispatched.
         verb: Verb,
-        /// How many services it reached (>1 in practice; the singular noun still renders).
+        /// How many services it reached.
         count: usize,
     },
-    /// The global reload: `Reloading config`. The daemon's verdict follows in its own
-    /// [`Notice::Reload`] once it lands.
+    /// The global reload: `Reloading config`; the verdict follows as a [`Notice::Reload`].
     Reload,
 }
 
-/// The five operator verbs, owning the four words each of them is ever spelled with — so the
-/// footer ack and the confirm modal read one table and cannot drift (`docs/tui-style.md` §8).
+/// The five operator verbs, owning every word each is spelled with, so the footer ack and
+/// the confirm modal read one table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
     /// `s` — arm a stopped/crashed service.
@@ -102,9 +72,7 @@ pub enum Verb {
 }
 
 impl Verb {
-    /// The **present participle** the ack leads with (`Starting`, `Force-stopping`). Present
-    /// tense throughout: the run has not happened yet either, so a past tense on one verb
-    /// and a participle on its four siblings would be the inconsistency, not a nuance.
+    /// The present participle the ack leads with (`Starting`, `Force-stopping`).
     pub fn participle(self) -> &'static str {
         match self {
             Verb::Start => "Starting",
@@ -115,9 +83,8 @@ impl Verb {
         }
     }
 
-    /// The sentence-cased **imperative** the confirm modal titles with (`Start`,
-    /// `Force-stop`) — the gate is asking, so it names the act, not its progress. Lowercased,
-    /// it is the infinitive a refusal's tail takes (`Nothing in ops to start`).
+    /// The imperative the confirm modal titles with (`Start`, `Force-stop`); lowercased, the
+    /// infinitive a refusal's tail takes.
     pub fn imperative(self) -> &'static str {
         match self {
             Verb::Start => "Start",
@@ -128,8 +95,8 @@ impl Verb {
         }
     }
 
-    /// The noun `count` services are called in this verb's sentence. Force-stop names its
-    /// blast radius — the wedged subset, not the selection — so it alone qualifies the noun.
+    /// The noun `count` services are called. Force-stop alone qualifies it: its blast radius
+    /// is the wedged subset, not the selection.
     pub fn noun(self, count: usize) -> &'static str {
         match (self, count) {
             (Verb::ForceStop, 1) => "stuck service",
@@ -140,21 +107,18 @@ impl Verb {
     }
 }
 
-/// Why nothing happened. Minted by the gate that swallowed the key (`top_command`'s refusal)
-/// or by the reducer that took an optimistic edge back — never re-predicated at the flash
-/// site, which is what keeps the line and the gate from drifting.
+/// Why nothing happened, minted by the gate that swallowed the key or the reducer that took
+/// an optimistic edge back, never re-predicated at the flash site.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    /// The badge refuses the verb: `deploy is idle` (an `s` on a running card), `deploy is
-    /// stopped`, `deploy is busy`, `deploy is stopping`.
+    /// The badge refuses the verb: `deploy is stopped`.
     CardState {
         /// The card the key was pressed on.
         service: String,
-        /// The badge it wears, whose [`Badge::label`] word, lowercased, is the complement.
+        /// The badge it wears, whose label, lowercased, is the complement.
         badge: Badge,
     },
-    /// A force-abandoned card refuses `s`/`r` on the poison flag rather than on its badge:
-    /// `deploy was force-abandoned`.
+    /// A force-abandoned card refuses `s`/`r`: `deploy was force-abandoned`.
     Poisoned {
         /// The poisoned card.
         service: String,
@@ -180,50 +144,41 @@ pub enum Refusal {
     GroupNotQueue,
     /// Any verb with no selection at all: `Nothing is selected`.
     NothingSelected,
-    /// Any verb, the global reload included, while the daemon drains:
-    /// `The daemon is shutting down`. Client-minted — the batch is refused *before* the
-    /// wire, so the daemon's own sentence (the same words) never gets the chance to arrive.
+    /// Any verb while the daemon drains: `The daemon is shutting down`. Refused before the
+    /// wire, so the daemon's own sentence never arrives.
     Draining,
-    /// The daemon no-op'd the command after all and the optimistic edge was taken back:
-    /// `deploy is already stopped`. The **restored** badge is what the line names, since
-    /// the `ControlNoOp` frame carries only the service name (ADR-0079 §2a) — it is the one
-    /// fact the reducer holds, and it is a true statement of the card as it now stands.
+    /// The daemon no-op'd the command and the optimistic edge was taken back:
+    /// `deploy is already stopped`. The `ControlNoOp` frame names only the service, so the
+    /// line names the restored badge.
     AlreadyInState {
         /// The card that was put back.
         service: String,
         /// The badge that came back.
         badge: Badge,
     },
-    /// The daemon no-op'd a command that minted no optimistic edge (a run, a force, a
-    /// restart of a terminal card), so there is no badge to name: `deploy has nothing to do`.
+    /// The daemon no-op'd a command that minted no optimistic edge: `deploy has nothing to do`.
     NothingToDo {
         /// The card the daemon found nothing to do for.
         service: String,
     },
 }
 
-/// The class glyph every refusal opens with — `✕` (U+2715), the one the poisoned-card footer
-/// note already leads with. Also [`Badge::Crashed`]'s glyph, and that is fine here: no badge
-/// is ever drawn in the footer and a flash carries no hue, so the glyph reads as the class
-/// marker it is.
+/// The class glyph every refusal opens with. It is also [`Badge::Crashed`]'s, which is fine:
+/// no badge is drawn in the footer and a flash carries no hue.
 const REFUSED: &str = "✕ ";
 
 impl Notice {
-    /// Render the line. The **one** place a status string is composed: the class glyph is
-    /// prepended here and nowhere else, and the match is exhaustive, so a new variant
-    /// cannot reach the screen unrendered.
+    /// Render the line; the class glyph is prepended here and nowhere else.
     pub fn text(&self) -> String {
         match self {
             Notice::Ack(ack) => ack.text(),
             Notice::Refused(refusal) => format!("{REFUSED}{}", refusal.text()),
-            // `0` is a *declared pause* with its own semantics in the engine's lane
-            // (`queue.rs`), not a capacity of zero — so it is named, not printed.
+            // `0` is a declared pause in the engine's lane, not a capacity, so it is named.
             Notice::Lane { queue, capacity: 0 } => format!("Queue {queue} paused"),
             Notice::Lane { queue, capacity } => {
                 format!("Queue {queue} · capacity set to {capacity}")
             }
-            // Passed through verbatim: the daemon owns this sentence, and it is the same
-            // bytes a scripted `afkd reload` reads off stderr. Only the class glyph is ours.
+            // The daemon owns this sentence, the same bytes `afkd reload` prints.
             Notice::Reload {
                 message,
                 failed: true,
@@ -238,8 +193,7 @@ impl Notice {
 }
 
 impl Ack {
-    /// The ack's line — `{participle} {service}` for one, `{participle} {count} {noun}` for a
-    /// fan-out, off the same [`Verb`] table the confirm modal titles with.
+    /// `{participle} {service}` for one, `{participle} {count} {noun}` for a fan-out.
     fn text(&self) -> String {
         match self {
             Ack::Service { verb, service } => format!("{} {service}", verb.participle()),
@@ -252,7 +206,7 @@ impl Ack {
 }
 
 impl Refusal {
-    /// The refusal's clause, **without** the class glyph — [`Notice::text`] owns that.
+    /// The refusal's clause, without the class glyph.
     fn text(&self) -> String {
         match self {
             Refusal::CardState { service, badge } => format!("{service} is {}", state(*badge)),
@@ -272,13 +226,8 @@ impl Refusal {
         }
     }
 
-    /// The **data** name this clause opens on, if it opens on one — a service or a lane,
-    /// echoed verbatim from config and therefore exempt from the sentence-case lead
-    /// (ADR-0032's lowercase-data exemption, the same one the info view's trigger values
-    /// take). `None` means the clause is afkd's own prose and leads with a capital.
-    ///
-    /// Test-only, and exhaustive: a new refusal has to say which side of that line it falls
-    /// on before the grammar guard will compile.
+    /// The data name (service or lane) this clause opens on, exempt from the sentence-case
+    /// lead; `None` for afkd's own prose. Exhaustive, so a new refusal must say which.
     #[cfg(test)]
     fn data_lead(&self) -> Option<&str> {
         match self {
@@ -296,30 +245,14 @@ impl Refusal {
     }
 }
 
-/// A badge's state word as it reads *inside* a refusal sentence: [`Badge::label`]
-/// lowercased. The one documented exception to "state words are Title case"
-/// (`docs/tui-style.md` §1) — in `deploy is stopped` the word is the sentence's complement,
-/// not a status value standing in a cell, so it takes the sentence's casing.
+/// A badge's state word inside a refusal sentence, lowercased: there it is the sentence's
+/// complement, not a status value in a cell.
 fn state(badge: Badge) -> String {
     badge.label().to_lowercase()
 }
 
-/// The test-only **census**: one entry per *line shape* the status line can show, which is
-/// what the grammar guard has to walk to be complete. The `act::ALL` pattern
-/// ([`crate::keys`]), tightened — the variants carry `String`s so they cannot be a
-/// `const [Notice]`, but their kinds can, and [`sample`] is an exhaustive match over this
-/// enum, so a kind reaches the census **by construction** rather than by a second hand-kept
-/// list.
-///
-/// The chain of gates a new [`Notice`] variant walks into:
-///
-/// | Gate | Fails at | Catches |
-/// |---|---|---|
-/// | [`Notice::text`] | compile (production) | an unrendered variant |
-/// | [`Notice::kind`] | compile (test) | a variant with no kind |
-/// | [`sample`] | compile (test) | a kind with no sample, i.e. a census hole |
-/// | [`NoticeKind::class`] | compile (test) | a kind with no class |
-/// | `the_census_is_every_kind_once_in_order` | run (test) | a kind added to the enum but not to `ALL`, or a `sample` arm built with the wrong shape, which would make the guard vacuous for that line |
+/// One entry per line shape the status line can show, for the grammar guard. [`sample`] is
+/// an exhaustive match over this enum, so a kind reaches the census by construction.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
@@ -419,8 +352,7 @@ impl NoticeKind {
 
 #[cfg(test)]
 impl Notice {
-    /// Which line shape this notice is — exhaustive over [`Notice`] *and* [`Refusal`], so a
-    /// new variant either earns a kind or fails to compile.
+    /// Which line shape this notice is; exhaustive, so a new variant must earn a kind.
     fn kind(&self) -> NoticeKind {
         match self {
             Notice::Ack(Ack::Service { .. }) => NoticeKind::AckService,
@@ -447,9 +379,8 @@ impl Notice {
     }
 }
 
-/// A **realistic** notice of each shape. The names are the ones that break renderers — a
-/// namespaced wide-glyph service, a combining-mark one, a real lane — and the daemon prose is
-/// a multi-clause fault, not a placeholder.
+/// A realistic notice of each shape: wide-glyph and combining-mark names, and multi-clause
+/// daemon prose.
 #[cfg(test)]
 fn sample(kind: NoticeKind) -> Notice {
     /// The namespaced, wide-glyph service the layout fixtures use.
@@ -461,8 +392,7 @@ fn sample(kind: NoticeKind) -> Notice {
             verb: Verb::Start,
             service: WIDE.to_string(),
         }),
-        // Force-stop on purpose: it is the one verb whose noun is qualified, so the census
-        // walks the richest fan-out shape rather than the plainest.
+        // Force-stop: the one verb whose noun is qualified, the richest fan-out shape.
         NoticeKind::AckFanout => Notice::Ack(Ack::Fanout {
             verb: Verb::ForceStop,
             count: 2,
@@ -521,8 +451,8 @@ fn sample(kind: NoticeKind) -> Notice {
     }
 }
 
-/// Every line the status line can show, one per shape — the fixture the grammar guard walks
-/// and the one the three views' flash-footer parity test iterates, so the two read one list.
+/// Every line the status line can show, one per shape: the grammar guard's and the flash
+/// footer parity test's one list.
 #[cfg(test)]
 pub(crate) fn census() -> Vec<Notice> {
     NoticeKind::ALL.iter().copied().map(sample).collect()
