@@ -70,14 +70,6 @@ const REPEATABLE_KEYS: &[&str] = &["tools", "allowed_tools", "disallowed_tools"]
 /// the seam is declaration-driven.
 pub const DURATION_KEYS: &[&str] = &[];
 
-/// This worker's full `worker { … }` vocabulary, sorted, for the VS Code grammar drift
-/// guard.
-pub fn settings_keys() -> Vec<&'static str> {
-    let mut keys = ALLOWED_KEYS.to_vec();
-    keys.sort_unstable();
-    keys
-}
-
 /// A validated per-agent Claude configuration, the plain values the launcher maps onto
 /// flags; the default is no flags.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
