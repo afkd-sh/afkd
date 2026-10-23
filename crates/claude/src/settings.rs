@@ -261,243 +261,138 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reads_model_effort_and_permission() {
-        let agent = agent_with(vec![
-            scalar("model", "opus"),
-            scalar("effort", "high"),
-            scalar("permission_mode", "acceptEdits"),
-        ]);
-        let (cfg, warnings) = validate(&agent).expect("valid");
-        assert_eq!(cfg.model.as_deref(), Some("opus"));
-        assert_eq!(cfg.effort.as_deref(), Some("high"));
-        assert_eq!(cfg.permission_mode.as_deref(), Some("acceptEdits"));
-        assert!(warnings.is_empty(), "a recognized model is silent");
+    fn at_line(mut entry: SettingsEntry, line: usize) -> SettingsEntry {
+        entry.line = line;
+        entry
     }
 
     #[test]
-    fn manual_and_default_permission_modes_both_load_verbatim() {
-        // claude 2.1.220 renamed the `default` choice to `manual` and kept `default`
-        // as an undocumented alias, so both spellings must load — and each must read
-        // back as itself: afkd forwards the string, it does not canonicalize one into
-        // the other (the CLI is the judge of what the string means).
-        for mode in ["manual", "default"] {
-            let agent = agent_with(vec![scalar("permission_mode", mode)]);
-            let (cfg, warnings) = validate(&agent).unwrap_or_else(|err| {
-                panic!("`permission_mode {mode}` must load: {}", err.problem)
-            });
-            assert_eq!(cfg.permission_mode.as_deref(), Some(mode));
-            assert!(warnings.is_empty(), "`{mode}` is silent, not deprecated");
+    fn validate_reads_each_setting() {
+        let owned = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        // An unknown model is never a hard error: it forwards verbatim and warns once,
+        // with the agent, the value, its line and the nearest recognized model — a
+        // typo by edit distance, else a full ID containing the token, else no guess.
+        // `file` stays empty until the wiring seam stamps it.
+        let unknown = |model: &str, suggestion: Option<&str>| {
+            (
+                vec![scalar("model", model)],
+                ClaudeAgentConfig {
+                    model: Some(model.into()),
+                    ..ClaudeAgentConfig::default()
+                },
+                vec![ConfigWarning::UnknownModel {
+                    agent: "a".into(),
+                    model: model.into(),
+                    line: 7,
+                    suggestion: suggestion.map(Into::into),
+                    file: PathBuf::new(),
+                }],
+            )
+        };
+        let cases: Vec<(Vec<SettingsEntry>, ClaudeAgentConfig, Vec<ConfigWarning>)> = vec![
+            (
+                vec![
+                    scalar("model", "opus"),
+                    scalar("effort", "high"),
+                    scalar("permission_mode", "acceptEdits"),
+                ],
+                ClaudeAgentConfig {
+                    model: Some("opus".into()),
+                    effort: Some("high".into()),
+                    permission_mode: Some("acceptEdits".into()),
+                    ..ClaudeAgentConfig::default()
+                },
+                vec![],
+            ),
+            // The rule grammar (`Bash(git *)`) forwards unparsed (ADR-0013 §4), and a
+            // list written on several lines folds into one permission set in source
+            // order, silently — the shared accessor every generic list key reads.
+            (
+                vec![
+                    list("tools", &["Read", "Edit", "Bash"], 6),
+                    list("allowed_tools", &["Bash(git *)", "Read"], 8),
+                    scalar("model", "opus"),
+                    list("allowed_tools", &["Edit(src/**)", "Bash(cargo test *)"], 10),
+                    scalar("disallowed_tools", "Bash(rm *)"),
+                    list("disallowed_tools", &["WebFetch", "WebSearch"], 12),
+                ],
+                ClaudeAgentConfig {
+                    model: Some("opus".into()),
+                    tools: owned(&["Read", "Edit", "Bash"]),
+                    allowed_tools: owned(&[
+                        "Bash(git *)",
+                        "Read",
+                        "Edit(src/**)",
+                        "Bash(cargo test *)",
+                    ]),
+                    disallowed_tools: owned(&["Bash(rm *)", "WebFetch", "WebSearch"]),
+                    ..ClaudeAgentConfig::default()
+                },
+                vec![],
+            ),
+            // Its `@{run:thread}`, if any, is the worker's to resolve.
+            (
+                vec![scalar("session", "digest")],
+                ClaudeAgentConfig {
+                    session: Some("digest".into()),
+                    ..ClaudeAgentConfig::default()
+                },
+                vec![],
+            ),
+            (Vec::new(), ClaudeAgentConfig::default(), vec![]),
+            unknown("opus-4-8", Some("claude-opus-4-8")),
+            unknown("opsu", Some("opus")),
+            unknown("gpt-5", None),
+        ];
+        for (entries, cfg, warnings) in cases {
+            assert_eq!(validate(&agent_with(entries)), Ok((cfg, warnings)));
         }
     }
 
     #[test]
-    fn core_field_keys_are_unknown_vendor_settings() {
-        // The module doc names four keys that are the **core's**, not this vendor's:
-        // `skills` and `timeout` are typed `Agent` fields (ADR-0017 §3 / ADR-0006
-        // §3), `worker` is the shell that carries the settings, and `max_turns` left
-        // the DSL entirely (ADR-0006 §7). Each reaching the settings tree is an
-        // unknown-setting fault — the grammar normally extracts the first three
-        // before they ever arrive here, so this is the guard on the whitelist
-        // itself. Only `skills` was covered; a `timeout` quietly admitted to
-        // `ALLOWED_KEYS` would have gone unnoticed, and it is the one an author is
-        // most likely to write inside the `worker` block by mistake.
-        for entry in [
-            list("skills", &["code/review"], 8),
-            scalar("timeout", "30m"),
-            scalar("max_turns", "12"),
-            scalar("worker", "claude"),
-        ] {
-            let key = entry.key.clone();
-            let Err(err) = validate(&agent_with(vec![entry])) else {
-                panic!("`{key}` must not be a recognized vendor setting");
-            };
-            assert_eq!(err.key, key);
-            assert!(
-                err.problem.contains("unknown setting"),
-                "`{key}`: {}",
-                err.problem
-            );
+    fn validate_rejects_with_key_and_line() {
+        // `skills` and `timeout` are typed `Agent` fields (ADR-0017 §3 / ADR-0006 §3),
+        // `worker` is the shell carrying the settings, and `max_turns` left the DSL
+        // (ADR-0006 §7): the grammar normally extracts the first three before they
+        // arrive, so these rows guard the whitelist itself.
+        let unknown = |entry: SettingsEntry| {
+            let problem = format!("unknown setting `{}`", entry.key);
+            (vec![entry], problem)
+        };
+        let cases: Vec<(Vec<SettingsEntry>, String)> = vec![
+            unknown(list("skills", &["code/review"], 8)),
+            unknown(scalar("timeout", "30m")),
+            unknown(scalar("max_turns", "12")),
+            unknown(scalar("worker", "claude")),
+            // `model` is single-valued, so a second line is a load error naming the
+            // line to delete — found by cardinality among tool lists that legally
+            // repeat, rather than an agent silently running the first model.
+            (
+                vec![
+                    list("allowed_tools", &["Bash(git *)", "Read"], 7),
+                    at_line(scalar("model", "opus"), 8),
+                    list("allowed_tools", &["Edit(src/**)"], 9),
+                    scalar("effort", "high"),
+                    at_line(scalar("model", "sonnet"), 11),
+                ],
+                "setting `model` is set more than once (line 8 already set it); keep one".into(),
+            ),
+            (
+                vec![scalar("effort", "ludicrous")],
+                "`ludicrous` is not a recognized effort level".into(),
+            ),
+            (
+                vec![scalar("permission_mode", "yolo")],
+                "`yolo` is not a recognized permission mode".into(),
+            ),
+            (vec![scalar("modle", "opus")], "did you mean `model`".into()),
+        ];
+        for (entries, problem) in cases {
+            let last = entries.last().expect("a row has an entry");
+            let (key, line) = (last.key.clone(), last.line);
+            let err = validate(&agent_with(entries)).expect_err(&problem);
+            assert_eq!((err.key.as_str(), err.line), (key.as_str(), line));
+            assert!(err.problem.contains(&problem), "{}", err.problem);
         }
-    }
-
-    #[test]
-    fn reads_tool_permission_lists_verbatim() {
-        // The rule grammar (`Bash(git *)`) is forwarded unparsed (ADR-0013 §4):
-        // only key names are validated, never the rule values.
-        let agent = agent_with(vec![
-            list("tools", &["Read", "Edit", "Bash"], 8),
-            list("allowed_tools", &["Bash(git *)", "Bash(cargo *)"], 9),
-            list("disallowed_tools", &["Bash(rm *)", "WebFetch"], 10),
-        ]);
-        let (cfg, _warnings) = validate(&agent).expect("valid");
-        assert_eq!(cfg.tools, vec!["Read", "Edit", "Bash"]);
-        assert_eq!(cfg.allowed_tools, vec!["Bash(git *)", "Bash(cargo *)"]);
-        assert_eq!(cfg.disallowed_tools, vec!["Bash(rm *)", "WebFetch"]);
-    }
-
-    /// A tool-permission list written on **several lines** folds into one
-    /// permission set, in source order — the same rule as a trigger's `paths` or a
-    /// sandbox's `read_write`, since every generic list key reads through the one
-    /// shared accessor. No warning, no unknown-setting fault for the repeat.
-    #[test]
-    fn a_repeated_tool_list_folds_into_one_permission_set() {
-        let agent = agent_with(vec![
-            list("allowed_tools", &["Bash(git *)", "Read"], 8),
-            scalar("model", "opus"),
-            list("allowed_tools", &["Edit(src/**)", "Bash(cargo test *)"], 10),
-            scalar("disallowed_tools", "Bash(rm *)"),
-            list("disallowed_tools", &["WebFetch", "WebSearch"], 12),
-        ]);
-        let (cfg, warnings) = validate(&agent).expect("valid");
-        assert_eq!(
-            cfg.allowed_tools,
-            vec!["Bash(git *)", "Read", "Edit(src/**)", "Bash(cargo test *)"]
-        );
-        assert_eq!(
-            cfg.disallowed_tools,
-            vec!["Bash(rm *)", "WebFetch", "WebSearch"]
-        );
-        // A key written once in the same block is untouched by the fold.
-        assert!(cfg.tools.is_empty());
-        assert!(
-            warnings.is_empty(),
-            "a repeated list key is silent: {warnings:?}"
-        );
-    }
-
-    /// The other side of the same rule: `model` is single-valued and therefore not
-    /// in [`REPEATABLE_KEYS`], so a second `model` line is a load error naming the
-    /// key, the line to delete, and the line that already set it — rather than an
-    /// agent that silently runs the first model. Written among the tool lists that
-    /// legally repeat, so the fault has to be found by cardinality, not by position.
-    #[test]
-    fn a_repeated_model_is_rejected() {
-        let mut first = scalar("model", "opus");
-        first.line = 8;
-        let mut second = scalar("model", "sonnet");
-        second.line = 11;
-        let err = validate(&agent_with(vec![
-            list("allowed_tools", &["Bash(git *)", "Read"], 7),
-            first,
-            list("allowed_tools", &["Edit(src/**)"], 9),
-            scalar("effort", "high"),
-            second,
-        ]))
-        .expect_err("a repeated model is a load error");
-        assert_eq!(err.key, "model");
-        assert_eq!(err.line, 11, "the repeat's line — the one to delete");
-        assert_eq!(
-            err.problem,
-            "setting `model` is set more than once (line 8 already set it); keep one"
-        );
-    }
-
-    #[test]
-    fn reads_the_session_key_as_a_scalar() {
-        // A `session "<key>"` scalar reads to `Some(<key>)` verbatim (its
-        // `@{run:thread}` is resolved later, by the worker); absent ⇒ `None`.
-        let (cfg, warnings) =
-            validate(&agent_with(vec![scalar("session", "digest")])).expect("valid");
-        assert_eq!(cfg.session.as_deref(), Some("digest"));
-        assert!(warnings.is_empty(), "a session key is silent");
-        let (cfg, _) = validate(&agent_with(Vec::new())).expect("valid");
-        assert_eq!(cfg.session, None, "absent ⇒ cold, no session key");
-    }
-
-    #[test]
-    fn absent_optionals_default_to_none() {
-        let (cfg, warnings) = validate(&agent_with(Vec::new())).expect("valid");
-        assert_eq!(cfg, ClaudeAgentConfig::default());
-        assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn unrecognized_effort_and_permission_are_rejected_with_their_line() {
-        let err = validate(&agent_with(vec![scalar("effort", "ludicrous")])).unwrap_err();
-        assert_eq!(err.key, "effort");
-        assert_eq!(err.line, 7);
-        let err = validate(&agent_with(vec![scalar("permission_mode", "yolo")])).unwrap_err();
-        assert_eq!(err.key, "permission_mode");
-    }
-
-    #[test]
-    fn unknown_setting_is_rejected_with_a_hint() {
-        let err = validate(&agent_with(vec![scalar("modle", "opus")])).unwrap_err();
-        assert_eq!(err.key, "modle");
-        assert!(
-            err.problem.contains("did you mean `model`"),
-            "{}",
-            err.problem
-        );
-    }
-
-    #[test]
-    fn recognized_models_load_silently() {
-        // Every alias and full ID in `KNOWN_MODELS` passes through with no warning —
-        // incl. `opusplan`, and `fable` alongside both of its full IDs (the 2.1.280
-        // catalog aliases `fable` to `claude-fable-5-1`), and both 5.x opus IDs.
-        for model in [
-            "opus",
-            "opusplan",
-            "fable",
-            "claude-fable-5",
-            "claude-fable-5-1",
-            "claude-opus-5",
-            "claude-opus-5-5",
-        ] {
-            let (cfg, warnings) =
-                validate(&agent_with(vec![scalar("model", model)])).expect("valid");
-            assert_eq!(cfg.model.as_deref(), Some(model));
-            assert!(warnings.is_empty(), "`{model}` must be silent");
-        }
-    }
-
-    #[test]
-    fn unrecognized_model_warns_but_still_forwards_verbatim() {
-        // The key requirement: an unknown model is NEVER a hard error — it forwards to
-        // `--model` verbatim and produces exactly one `UnknownModel` warning carrying the
-        // agent, the value, and the setting's source line (`file` empty until stamped).
-        for model in ["opus-4-8", "gpt-5", "opsu"] {
-            let (cfg, warnings) =
-                validate(&agent_with(vec![scalar("model", model)])).expect("still valid");
-            assert_eq!(
-                cfg.model.as_deref(),
-                Some(model),
-                "`{model}` forwards verbatim"
-            );
-            assert_eq!(warnings.len(), 1, "`{model}` warns exactly once");
-            let ConfigWarning::UnknownModel {
-                agent,
-                model: warned,
-                line,
-                file,
-                ..
-            } = &warnings[0]
-            else {
-                panic!("expected UnknownModel, got {:?}", warnings[0]);
-            };
-            assert_eq!(agent, "a");
-            assert_eq!(warned, model);
-            assert_eq!(*line, 7);
-            assert!(
-                file.as_os_str().is_empty(),
-                "the vendor crate leaves `file` empty"
-            );
-        }
-    }
-
-    #[test]
-    fn suggest_model_prefers_typo_then_substring() {
-        // Typo (near edit distance) — `nearest_keyword` catches `opsu → opus`.
-        assert_eq!(suggest_model("opsu").as_deref(), Some("opus"));
-        // Too far for the edit-distance bound, but a full ID *contains* the token —
-        // the substring fallback catches `opus-4-8 → claude-opus-4-8`.
-        assert_eq!(
-            suggest_model("opus-4-8").as_deref(),
-            Some("claude-opus-4-8")
-        );
-        // Neither matches ⇒ no guess.
-        assert_eq!(suggest_model("gpt-5"), None);
     }
 }

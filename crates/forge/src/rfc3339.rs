@@ -86,41 +86,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_rfc3339_handles_z_offset_and_fractional() {
-        // 2021-01-01T00:00:00Z = 1609459200.
-        let z = parse_rfc3339("2021-01-01T00:00:00Z").unwrap();
-        assert_eq!(z, UNIX_EPOCH + Duration::from_secs(1_609_459_200));
-        // The same instant expressed with a +02:00 offset reads two hours earlier
-        // in UTC terms (02:00+02:00 == 00:00Z).
-        let off = parse_rfc3339("2021-01-01T02:00:00+02:00").unwrap();
-        assert_eq!(off, z);
-        // A negative offset.
-        let neg = parse_rfc3339("2020-12-31T19:00:00-05:00").unwrap();
-        assert_eq!(neg, z);
-        // Fractional seconds are accepted (and truncated to the second).
-        let frac = parse_rfc3339("2021-01-01T00:00:00.123456Z").unwrap();
-        assert_eq!(frac, z);
-        // Garbage is rejected.
-        assert!(parse_rfc3339("not a date").is_none());
-        assert!(parse_rfc3339("2021-13-01T00:00:00Z").is_none());
-    }
-
-    #[test]
-    fn parse_rfc3339_rejects_out_of_range_and_pre_epoch_times() {
-        // An out-of-range clock field (hour 24) is refused.
-        assert!(parse_rfc3339("2021-01-01T24:00:00Z").is_none());
-        assert!(parse_rfc3339("2021-01-01T00:60:00Z").is_none());
-        // A civil time before the Unix epoch has no representation here.
-        assert!(parse_rfc3339("1969-12-31T23:00:00Z").is_none());
-        // A positive offset that pushes a near-epoch time below zero is refused.
-        assert!(parse_rfc3339("1970-01-01T00:00:00+01:00").is_none());
-    }
-
-    #[test]
-    fn parse_rfc3339_reads_a_bare_time_with_no_designator_as_utc() {
-        // No `Z`/`+`/`-` designator ⇒ zero offset (read as UTC), the
-        // `split_offset` fall-through arm.
-        let bare = parse_rfc3339("2021-01-01T00:00:00").unwrap();
-        assert_eq!(bare, UNIX_EPOCH + Duration::from_secs(1_609_459_200));
+    fn parse_rfc3339_per_stamp() {
+        // 2021-01-01T00:00:00Z = 1609459200: every accepted row names that instant.
+        let z = Some(UNIX_EPOCH + Duration::from_secs(1_609_459_200));
+        let cases = [
+            ("2021-01-01T00:00:00Z", z),
+            // 02:00+02:00 == 00:00Z.
+            ("2021-01-01T02:00:00+02:00", z),
+            ("2020-12-31T19:00:00-05:00", z),
+            // Fractional seconds are accepted and truncated to the second.
+            ("2021-01-01T00:00:00.123456Z", z),
+            // No designator reads as UTC.
+            ("2021-01-01T00:00:00", z),
+            ("not a date", None),
+            ("2021-13-01T00:00:00Z", None),
+            ("2021-01-01T24:00:00Z", None),
+            ("2021-01-01T00:60:00Z", None),
+            // Only times at or after the epoch are represented, offset applied.
+            ("1969-12-31T23:00:00Z", None),
+            ("1970-01-01T00:00:00+01:00", None),
+        ];
+        for (stamp, expected) in cases {
+            assert_eq!(parse_rfc3339(stamp), expected, "{stamp}");
+        }
     }
 }

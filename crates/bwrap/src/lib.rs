@@ -446,7 +446,7 @@ fn normalize_lexical(path: &Path) -> Option<PathBuf> {
 /// the rule fires only on an explicit read-write grant, per path, by name.
 ///
 /// **Two shapes set aside.** A `gpu none|host` **DSL key** would be platform-neutral
-/// but is a third axis in the algebra — `ALLOWED_KEYS`/`settings_keys()`, a mode enum
+/// but is a third axis in the algebra — an `ALLOWED_KEYS` entry, a mode enum
 /// with its own parse and meet, a `ResolvedPolicy` field, a `WideningAxis` variant
 /// with message and fix prose, both manuals' key tables, and the drift-guarded VS
 /// Code grammar — and it would *still* hard-code the device paths here, so `gpu host`
@@ -473,6 +473,8 @@ mod tests {
     //! already-composed, already-validated policy.
 
     use super::*;
+    use std::collections::BTreeMap;
+    use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
     /// Build a [`ResolvedPolicy`] from a network mode and `(path, mode)` fs entries.
@@ -491,376 +493,9 @@ mod tests {
             .launcher
     }
 
-    #[test]
-    fn network_none_unshares_net() {
-        let argv = launcher_for(resolved(NetworkMode::None, &[]));
-        assert_eq!(argv[0], "bwrap");
-        assert!(argv.contains(&"--die-with-parent".to_string()));
-        assert!(argv.contains(&"--unshare-net".to_string()));
-        assert_eq!(argv.last().unwrap(), "--");
-    }
-
-    #[test]
-    fn network_loopback_also_unshares_net_in_v1() {
-        // v1: loopback is an isolated loopback namespace — same bwrap flag as none
-        // (relays deferred, ADR-0008 §12).
-        let argv = launcher_for(resolved(NetworkMode::Loopback, &[]));
-        assert!(argv.contains(&"--unshare-net".to_string()));
-    }
-
-    #[test]
-    fn network_host_does_not_unshare_net() {
-        let argv = launcher_for(resolved(NetworkMode::Host, &[]));
-        assert!(
-            !argv.contains(&"--unshare-net".to_string()),
-            "host keeps full network: no unshare"
-        );
-    }
-
-    #[test]
-    fn read_only_entry_becomes_a_ro_bind() {
-        let argv = launcher_for(resolved(NetworkMode::Host, &[("/usr", FsMode::ReadOnly)]));
-        let i = argv.iter().position(|a| a == "--ro-bind").expect("ro-bind");
-        assert_eq!(&argv[i..i + 3], ["--ro-bind", "/usr", "/usr"]);
-    }
-
-    #[test]
-    fn read_write_entry_becomes_a_bind() {
-        let argv = launcher_for(resolved(NetworkMode::Host, &[("/data", FsMode::ReadWrite)]));
-        let i = argv.iter().position(|a| a == "--bind").expect("bind");
-        assert_eq!(&argv[i..i + 3], ["--bind", "/data", "/data"]);
-    }
-
-    #[test]
-    fn read_write_entry_under_dev_becomes_a_dev_bind() {
-        // A granted device node must arrive as a *device*: a plain `--bind` inside
-        // the synthesized `/dev` is remounted `nodev`, so `open()` on the node fails
-        // however writable the bind is.
-        let argv = launcher_for(resolved(
-            NetworkMode::None,
-            &[("/dev/dri/renderD128", FsMode::ReadWrite)],
-        ));
-        let i = argv
-            .iter()
-            .position(|a| a == "--dev-bind")
-            .expect("the device bind flag");
-        assert_eq!(
-            &argv[i..i + 3],
-            ["--dev-bind", "/dev/dri/renderD128", "/dev/dri/renderD128"]
-        );
-        assert!(
-            !argv.iter().any(|a| a == "--bind"),
-            "the plain bind must not also be emitted: {argv:?}"
-        );
-    }
-
-    #[test]
-    fn a_wholesale_dev_grant_is_also_a_dev_bind() {
-        // `starts_with` is reflexive, so `read_write "/dev"` matches itself: the host
-        // `/dev` dev-binds over bwrap's own tmpfs (the policy binds follow `--dev`,
-        // and the later bind wins). An author asking for the host /dev gets it.
-        let argv = launcher_for(resolved(NetworkMode::None, &[("/dev", FsMode::ReadWrite)]));
-        let i = argv
-            .iter()
-            .position(|a| a == "--dev-bind")
-            .expect("the device bind flag");
-        assert_eq!(&argv[i..i + 3], ["--dev-bind", "/dev", "/dev"]);
-        // The mandatory `--dev /dev` still leads: the policy bind layers over it.
-        let synthesized = argv
-            .windows(2)
-            .position(|w| w == ["--dev", "/dev"])
-            .expect("the synthesized /dev");
-        assert!(
-            synthesized < i,
-            "the policy dev-bind must follow bwrap's own --dev: {argv:?}"
-        );
-    }
-
-    #[test]
-    fn read_only_under_dev_stays_a_ro_bind() {
-        // bwrap has no read-only device bind, and a read-only *mount* stops neither
-        // writes nor ioctls to a node — so device access is what a read_write grant
-        // buys, and only that.
-        let argv = launcher_for(resolved(
-            NetworkMode::Host,
-            &[("/dev/dri", FsMode::ReadOnly)],
-        ));
-        let i = argv.iter().position(|a| a == "--ro-bind").expect("ro-bind");
-        assert_eq!(&argv[i..i + 3], ["--ro-bind", "/dev/dri", "/dev/dri"]);
-        assert!(
-            !argv.iter().any(|a| a == "--dev-bind"),
-            "a read-only grant gains no device access: {argv:?}"
-        );
-    }
-
-    #[test]
-    fn a_dev_prefixed_sibling_is_not_a_device_bind() {
-        // Containment is component-wise, not a string prefix: `/development` and
-        // `/dev-tools` share the four bytes and nothing else, and a trailing slash
-        // is a non-issue (`/dev/dri/` has the same components as `/dev/dri`).
-        let argv = launcher_for(resolved(
-            NetworkMode::None,
-            &[
-                ("/dev-tools", FsMode::ReadWrite),
-                ("/development", FsMode::ReadWrite),
-            ],
-        ));
-        assert!(
-            argv.windows(3)
-                .any(|w| w == ["--bind", "/dev-tools", "/dev-tools"]),
-            "/dev-tools stays a plain bind: {argv:?}"
-        );
-        assert!(
-            argv.windows(3)
-                .any(|w| w == ["--bind", "/development", "/development"]),
-            "/development stays a plain bind: {argv:?}"
-        );
-        assert!(
-            !argv.iter().any(|a| a == "--dev-bind"),
-            "a near miss must not buy device access: {argv:?}"
-        );
-    }
-
-    #[test]
-    fn every_policy_unshares_the_pid_namespace() {
-        // `--unshare-pid` is *mechanism*, not policy: it is emitted for every network
-        // mode and every fs grant, with no key to turn it off. It is what makes the
-        // whole confined tree die with the step (`--die-with-parent` is a single
-        // PDEATHSIG that a fork does not inherit) and what makes the `--proc` mount a
-        // private procfs rather than the host's — so a future reader tempted to make
-        // it an axis would be weakening two guarantees at once.
-        let cases = [
-            // `Host` emits no `--unshare-net` at all: the pid unshare is independent
-            // of the network axis, not a side effect of it.
-            (
-                "network host",
-                resolved(NetworkMode::Host, &[("/usr", FsMode::ReadOnly)]),
-            ),
-            (
-                "network none",
-                resolved(NetworkMode::None, &[("/usr", FsMode::ReadOnly)]),
-            ),
-            (
-                "network loopback",
-                resolved(NetworkMode::Loopback, &[("/usr", FsMode::ReadOnly)]),
-            ),
-            // An empty grant binds nothing: independent of the fs axis too.
-            ("empty fs grant", resolved(NetworkMode::None, &[])),
-        ];
-        for (what, policy) in cases {
-            let argv = launcher_for(policy);
-            assert_eq!(argv[1], "--die-with-parent", "{what}: argv = {argv:?}");
-            assert_eq!(
-                argv[2], "--unshare-pid",
-                "{what}: the pid namespace is unshared directly after the lifetime \
-                 flag, before the mounts: argv = {argv:?}"
-            );
-            assert_eq!(
-                &argv[3..5],
-                ["--proc", "/proc"],
-                "{what}: the private /proc follows the pid unshare that makes it \
-                 private: argv = {argv:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_dev_grant_does_not_disturb_the_other_binds() {
-        // The "byte for byte, including order" assertion: a mixed policy in the
-        // canonical sorted order. Only the flag token of the /dev entry may differ
-        // from what today's mapping emits — every other triple, and the prefix, is
-        // unchanged.
-        let argv = launcher_for(resolved(
-            NetworkMode::None,
-            &[
-                ("/data", FsMode::ReadWrite),
-                ("/dev/dri", FsMode::ReadWrite),
-                ("/usr", FsMode::ReadOnly),
-            ],
-        ));
-        assert_eq!(argv[0], "bwrap");
-        assert_eq!(argv[1], "--die-with-parent");
-        assert_eq!(argv[2], "--unshare-pid");
-        assert_eq!(&argv[3..5], ["--proc", "/proc"]);
-        assert_eq!(&argv[5..7], ["--dev", "/dev"]);
-        assert_eq!(argv[7], "--unshare-net");
-        assert_eq!(&argv[8..11], ["--bind", "/data", "/data"]);
-        assert_eq!(&argv[11..14], ["--dev-bind", "/dev/dri", "/dev/dri"]);
-        assert_eq!(&argv[14..17], ["--ro-bind", "/usr", "/usr"]);
-        assert_eq!(argv.last().unwrap(), "--");
-    }
-
-    #[test]
-    fn structural_dir_in_fs_is_bound_rw() {
-        // compose folds the working dir into `fs` as read-write (§4.3); the backend
-        // just emits whatever `fs` says — it derives no structural dirs itself.
-        let argv = launcher_for(resolved(
-            NetworkMode::None,
-            &[("/work/tree", FsMode::ReadWrite)],
-        ));
-        assert!(
-            argv.windows(3)
-                .any(|w| w == ["--bind", "/work/tree", "/work/tree"]),
-            "structural working_dir bound RW: argv = {argv:?}"
-        );
-    }
-
-    #[test]
-    fn full_policy_assembles_in_documented_order() {
-        // die-with-parent + pid unshare + private proc/dev + network + ro + rw,
-        // terminated by `--`, deny-by-default. The composed fs is sorted by path.
-        let argv = launcher_for(resolved(
-            NetworkMode::None,
-            &[("/data", FsMode::ReadWrite), ("/usr", FsMode::ReadOnly)],
-        ));
-        assert_eq!(argv[0], "bwrap");
-        assert_eq!(argv[1], "--die-with-parent");
-        // The pid namespace is unshared before the mounts, and is what makes the
-        // `/proc` below private (bubblewrap bind-mounts the host's procfs while the
-        // pid namespace is shared) as well as what tears the whole tree down.
-        assert_eq!(argv[2], "--unshare-pid");
-        // Minimal /proc and /dev are always mounted (ADR-0011 §4.2): bwrap
-        // synthesizes /dev and the pid namespace makes /proc private, so they precede
-        // the fs binds and do not weaken deny-by-default.
-        assert_eq!(&argv[3..5], ["--proc", "/proc"]);
-        assert_eq!(&argv[5..7], ["--dev", "/dev"]);
-        assert_eq!(argv[7], "--unshare-net");
-        // fs entries are emitted in `policy.fs` order (here as given to `resolved`).
-        assert_eq!(&argv[8..11], ["--bind", "/data", "/data"]);
-        assert_eq!(&argv[11..14], ["--ro-bind", "/usr", "/usr"]);
-        // After the binds the (host-dependent) usrmerge `--symlink` block may appear,
-        // then the terminator `--` is always LAST. We assert the documented order of
-        // everything up to and including the binds plus the terminator position
-        // host-independently (the symlink block itself is proven by its own tests).
-        assert_eq!(argv.last().unwrap(), "--");
-        let bind_end = 14; // first index after the two binds
-        let terminator = argv.iter().position(|a| a == "--").expect("terminator");
-        assert!(
-            terminator >= bind_end,
-            "the terminator follows the binds (and any usrmerge symlinks): {argv:?}"
-        );
-        // Anything between the binds and `--` must be only complete `--symlink` triples.
-        let between = &argv[bind_end..terminator];
-        assert!(
-            between.len().is_multiple_of(3) && between.chunks(3).all(|c| c[0] == "--symlink"),
-            "only usrmerge --symlink triples may sit between the binds and `--`: {between:?}"
-        );
-    }
-
-    #[test]
-    fn read_only_carveout_binds_after_its_read_write_parent() {
-        // ADR-0015 §6 security property at the mechanism layer: the backing store
-        // `.git` is bound read-write, and `.git/hooks` (a read-only carve-out) is
-        // bound read-only AFTER it. bwrap applies binds in order with later-wins, so
-        // emitting `--bind .git` then `--ro-bind .git/hooks` makes hooks read-only
-        // inside the read-write `.git`. The composed `fs` is canonically sorted
-        // ancestor-before-descendant, which is exactly this order.
-        let argv = launcher_for(resolved(
-            NetworkMode::None,
-            &[
-                ("/repo/.git", FsMode::ReadWrite),
-                ("/repo/.git/config", FsMode::ReadOnly),
-                ("/repo/.git/hooks", FsMode::ReadOnly),
-            ],
-        ));
-        let parent = argv
-            .windows(3)
-            .position(|w| w == ["--bind", "/repo/.git", "/repo/.git"])
-            .expect("read-write .git bound");
-        let hooks = argv
-            .windows(3)
-            .position(|w| w == ["--ro-bind", "/repo/.git/hooks", "/repo/.git/hooks"])
-            .expect("read-only hooks bound");
-        let config = argv
-            .windows(3)
-            .position(|w| w == ["--ro-bind", "/repo/.git/config", "/repo/.git/config"])
-            .expect("read-only config bound");
-        assert!(
-            parent < hooks && parent < config,
-            "the read-write parent bind must precede the read-only carve-out binds \
-             so bwrap's later-bind-wins renders the carve-outs read-only: {argv:?}"
-        );
-    }
-
-    #[test]
-    fn empty_fs_binds_nothing_but_proc_dev() {
-        // Both halves of the name over one fixture. Deny-by-default: an empty
-        // composed grant binds NO host path. And `/proc`/`/dev` are nonetheless
-        // always mounted — a bwrap-synthesized `/dev` and a `/proc` that is private
-        // because the pid namespace is unshared (with it shared, bubblewrap would
-        // bind-mount the host's procfs), rather than host binds — so they make the
-        // sandbox usable (stdio redirection needs `/dev/null`) without weakening
-        // deny-by-default.
-        let argv = launcher_for(resolved(NetworkMode::None, &[]));
-        assert!(argv.contains(&"--unshare-pid".to_string()));
-        assert!(argv.windows(2).any(|w| w == ["--proc", "/proc"]));
-        assert!(argv.windows(2).any(|w| w == ["--dev", "/dev"]));
-        assert!(
-            !argv.iter().any(|a| a == "--ro-bind" || a == "--bind"),
-            "no host path is bound under an empty grant: {argv:?}"
-        );
-    }
-
-    #[test]
-    fn confine_adds_no_env_to_the_launch_plan() {
-        // The other half of the returned `LaunchPlan` — the chokepoint folds `env`
-        // into the child's environment, and this backend's whole mechanism is the
-        // argv prefix (its doc: "the plan carries no env additions"). Nothing else
-        // asserts it, so a backend that started smuggling `LD_PRELOAD`-shaped
-        // variables into every confined spawn would go unnoticed.
-        let plan = BwrapConfiner
-            .confine(&resolved(
-                NetworkMode::None,
-                &[("/usr", FsMode::ReadOnly), ("/work", FsMode::ReadWrite)],
-            ))
-            .expect("v1 confine is infallible");
-        assert!(
-            plan.env.is_empty(),
-            "the bwrap plan contributes no environment: {:?}",
-            plan.env
-        );
-    }
-
-    #[test]
-    fn paths_with_spaces_and_unicode_stay_single_argv_elements() {
-        // `confine` formats data into an argv, and a bind path is user data: a
-        // project dir with a space, an em-dash or a non-ASCII name is ordinary. Each
-        // path must arrive as exactly ONE element — twice, source and dest, adjacent
-        // to its flag — because the chokepoint execs this vector directly with no
-        // shell to re-split it. A `format!("{flag} {p} {p}")` slip would still read
-        // fine in a debug dump and would break only on these paths.
-        let awkward = "/home/åsa/My Projects/afkd — v2/data";
-        let argv = launcher_for(resolved(
-            NetworkMode::None,
-            &[(awkward, FsMode::ReadWrite), ("/usr", FsMode::ReadOnly)],
-        ));
-        let i = argv
-            .iter()
-            .position(|a| a == "--bind")
-            .expect("the rw bind flag");
-        assert_eq!(&argv[i..i + 3], ["--bind", awkward, awkward]);
-        assert_eq!(
-            argv.iter().filter(|a| a.as_str() == awkward).count(),
-            2,
-            "the path appears exactly twice, unsplit: {argv:?}"
-        );
-    }
-
-    // --- usrmerge symlink reconstruction (the PURE predicate, table-tested) ---
-    //
-    // On a merged-/usr host `/bin /lib /lib64 /sbin` are symlinks into `/usr`. A
-    // policy that binds `/usr` (read-only) but not those top-level links leaves the
-    // child without `/bin/sh` or the dynamic loader, so nothing can exec. The
-    // backend reconstructs the host's own top-level symlinks over the bound paths
-    // with `--symlink`. `usrmerge_symlink` is the SAFE, I/O-free predicate that
-    // decides whether (and what) to emit; the host shell feeds it real readlink
-    // targets. These tests cover the predicate's branches directly.
-
-    use std::ffi::OsStr;
-
     /// A `BTreeMap` policy fs from `(path, mode)` pairs, the shape the predicate
     /// consults (the canonical composed grant, keyed by path).
-    fn fs_map(entries: &[(&str, FsMode)]) -> std::collections::BTreeMap<PathBuf, FsMode> {
+    fn fs_map(entries: &[(&str, FsMode)]) -> BTreeMap<PathBuf, FsMode> {
         entries
             .iter()
             .map(|(p, m)| (PathBuf::from(p), *m))
@@ -868,207 +503,218 @@ mod tests {
     }
 
     #[test]
-    fn usrmerge_merged_host_bin_into_ro_usr_emits_symlink() {
-        // `/bin -> usr/bin` (relative, the real Arch/Fedora form) with `/usr`
-        // read-only ⇒ recreate `/bin` as a symlink to the VERBATIM target so it
-        // resolves into the already-bound `/usr`. No widening: `--symlink` binds
-        // nothing.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly), ("/etc/ssl", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("usr/bin"), &fs);
-        assert_eq!(
-            got,
-            Some((PathBuf::from("usr/bin"), PathBuf::from("/bin"))),
-            "merged /bin into RO /usr must emit `--symlink usr/bin /bin`"
+    fn launcher_argv_per_policy() {
+        use FsMode::{ReadOnly as Ro, ReadWrite as Rw};
+        type Case<'a> = (
+            &'a str,
+            NetworkMode,
+            &'a [(&'a str, FsMode)],
+            bool,
+            &'a [&'a str],
         );
-    }
-
-    #[test]
-    fn usrmerge_absolute_target_resolves_and_emits() {
-        // An absolute readlink target (e.g. `/usr/bin`) is handled too: it resolves
-        // to itself, lands under RO `/usr`, and the LINK target is the verbatim
-        // (here absolute) string.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("/usr/bin"), &fs);
-        assert_eq!(
-            got,
-            Some((PathBuf::from("/usr/bin"), PathBuf::from("/bin")))
-        );
-    }
-
-    #[test]
-    fn usrmerge_lib64_into_ro_usr_emits() {
-        // `/lib64 -> usr/lib` — the loader path — must be recreated so dynamic
-        // binaries can exec.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("lib64"), Path::new("usr/lib"), &fs);
-        assert_eq!(
-            got,
-            Some((PathBuf::from("usr/lib"), PathBuf::from("/lib64")))
-        );
-    }
-
-    #[test]
-    fn usrmerge_target_under_read_write_emits_nothing() {
-        // If the resolved target lands under a READ-WRITE grant, do NOT emit: a
-        // recreated link there could expose writable host state through a
-        // convenience link. Conservative: skip.
-        let fs = fs_map(&[("/usr", FsMode::ReadWrite)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("usr/bin"), &fs);
-        assert_eq!(got, None, "target under a RW grant must not be recreated");
-    }
-
-    #[test]
-    fn usrmerge_target_under_volatile_mount_emits_nothing() {
-        // Even if some bind covers them, targets under /proc /dev /sys /run /tmp are
-        // never recreated — these are private/volatile bwrap mounts, not stable RO
-        // host trees; a link into them is meaningless or risky.
-        for vol in ["/proc/x", "/dev/x", "/sys/x", "/run/x", "/tmp/x"] {
-            // Bind a RO ancestor so condition (3) would otherwise hold.
-            let root = format!(
-                "/{}",
-                vol.trim_start_matches('/').split('/').next().unwrap()
-            );
-            let fs = fs_map(&[(root.as_str(), FsMode::ReadOnly)]);
-            let got = usrmerge_symlink(OsStr::new("link"), Path::new(vol), &fs);
-            assert_eq!(got, None, "target under {vol} must not be recreated");
+        // The mechanism prefix every policy gets, in documented order: the lifetime
+        // flag, then the pid unshare that both tears the whole tree down and makes
+        // the `/proc` mount private, then bwrap's own minimal /proc and /dev.
+        const PREFIX: [&str; 7] = [
+            "bwrap",
+            "--die-with-parent",
+            "--unshare-pid",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+        ];
+        let awkward = "/home/åsa/My Projects/afkd — v2/data";
+        // (label, network, fs, whether the net is unshared, each entry's bind flag).
+        // The expected argv is PREFIX, the net flag, `flag P P` per entry in fs
+        // order, then `--`. A path is user data and the chokepoint execs this vector
+        // with no shell, so each path must stay ONE element.
+        let cases: &[Case] = &[
+            (
+                "the full documented order",
+                NetworkMode::None,
+                &[("/data", Rw), ("/dev/dri", Rw), ("/usr", Ro)],
+                true,
+                &["--bind", "--dev-bind", "--ro-bind"],
+            ),
+            // v1: loopback is an isolated namespace, the same flag as none (relays
+            // deferred, ADR-0008 §12).
+            ("loopback", NetworkMode::Loopback, &[], true, &[]),
+            (
+                "host keeps the network",
+                NetworkMode::Host,
+                &[("/usr", Ro)],
+                false,
+                &["--ro-bind"],
+            ),
+            (
+                "an empty grant binds no host path",
+                NetworkMode::None,
+                &[],
+                true,
+                &[],
+            ),
+            // `starts_with` is reflexive: the host /dev dev-binds over bwrap's own,
+            // after it, so the later bind wins.
+            (
+                "a wholesale /dev grant",
+                NetworkMode::None,
+                &[("/dev", Rw)],
+                true,
+                &["--dev-bind"],
+            ),
+            // bwrap has no read-only device bind, and a read-only mount stops neither
+            // writes nor ioctls: device access is what read_write buys, and only that.
+            (
+                "read-only under /dev",
+                NetworkMode::Host,
+                &[("/dev/dri", Ro)],
+                false,
+                &["--ro-bind"],
+            ),
+            // Containment is component-wise, not a string prefix.
+            (
+                "a /dev-prefixed sibling",
+                NetworkMode::None,
+                &[("/dev-tools", Rw), ("/development", Rw)],
+                true,
+                &["--bind", "--bind"],
+            ),
+            (
+                "spaces and unicode in a path",
+                NetworkMode::None,
+                &[(awkward, Rw), ("/usr", Ro)],
+                true,
+                &["--bind", "--ro-bind"],
+            ),
+            // ADR-0015 §6: bwrap's later-bind-wins renders the carve-outs read-only
+            // inside the read-write store only if the parent is bound first.
+            (
+                "carve-outs after their read-write parent",
+                NetworkMode::None,
+                &[
+                    ("/repo/.git", Rw),
+                    ("/repo/.git/config", Ro),
+                    ("/repo/.git/hooks", Ro),
+                ],
+                true,
+                &["--bind", "--ro-bind", "--ro-bind"],
+            ),
+        ];
+        for &(label, network, fs, unshares_net, flags) in cases {
+            let plan = BwrapConfiner
+                .confine(&resolved(network, fs))
+                .expect("v1 confine is infallible");
+            // The plan's whole mechanism is the argv prefix: no env reaches the child.
+            assert!(plan.env.is_empty(), "{label}: {:?}", plan.env);
+            // The host's usrmerge `--symlink` triples are the next test's business.
+            let mut argv = Vec::new();
+            let mut rest = plan.launcher.iter();
+            while let Some(arg) = rest.next() {
+                if arg == "--symlink" {
+                    rest.nth(1);
+                } else {
+                    argv.push(arg.as_str());
+                }
+            }
+            let mut expected = PREFIX.to_vec();
+            if unshares_net {
+                expected.push("--unshare-net");
+            }
+            for (flag, (path, _)) in flags.iter().zip(fs) {
+                expected.extend([*flag, path, path]);
+            }
+            expected.push("--");
+            assert_eq!(argv, expected, "{label}");
         }
     }
 
     #[test]
-    fn usrmerge_name_already_an_explicit_bind_emits_nothing() {
-        // If `/bin` is itself an explicit policy.fs key, the policy already decided
-        // how to expose it — never shadow it with a synthesized symlink.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly), ("/bin", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("usr/bin"), &fs);
-        assert_eq!(got, None, "an explicit /bin bind must not be shadowed");
-    }
-
-    #[test]
-    fn usrmerge_target_not_under_any_ro_bind_emits_nothing() {
-        // A dangling link whose target is bound by nothing (here `/usr` is bound but
-        // the target points at `/opt/...`) must not be recreated — it would dangle.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("foo"), Path::new("opt/bar"), &fs);
-        assert_eq!(
-            got, None,
-            "target outside every RO bind must not be recreated"
+    fn usrmerge_symlink_per_host_link() {
+        use FsMode::{ReadOnly as Ro, ReadWrite as Rw};
+        let usr = [("/usr", Ro)];
+        // (host entry name, its verbatim readlink target, the policy fs, the
+        // `(target, /<name>)` to emit). `--symlink` mounts nothing, so these rows are
+        // about never creating a dangling or misleading link, and staying
+        // conservative when the destination is writable or volatile.
+        type Case<'a> = (
+            &'a str,
+            &'a str,
+            Vec<(&'a str, FsMode)>,
+            Option<(&'a str, &'a str)>,
         );
+        let cases: Vec<Case> = vec![
+            // The real merged-host form, relative, emitted verbatim.
+            (
+                "bin",
+                "usr/bin",
+                vec![("/usr", Ro), ("/etc/ssl", Ro)],
+                Some(("usr/bin", "/bin")),
+            ),
+            ("bin", "/usr/bin", usr.to_vec(), Some(("/usr/bin", "/bin"))),
+            // A writable destination could expose host state through a convenience link.
+            ("bin", "usr/bin", vec![("/usr", Rw)], None),
+            // Volatile/private mounts, each with a RO ancestor bound so only the
+            // volatile guard can refuse it.
+            ("link", "/proc/x", vec![("/proc", Ro)], None),
+            ("link", "/dev/x", vec![("/dev", Ro)], None),
+            ("link", "/sys/x", vec![("/sys", Ro)], None),
+            ("link", "/run/x", vec![("/run", Ro)], None),
+            ("link", "/tmp/x", vec![("/tmp", Ro)], None),
+            // An explicit bind of the name is the policy's decision; never shadow it.
+            ("bin", "usr/bin", vec![("/usr", Ro), ("/bin", Ro)], None),
+            // Bound by nothing: it would dangle.
+            ("foo", "opt/bar", usr.to_vec(), None),
+            // The most-specific covering grant is a sealed island in a writable store.
+            (
+                "s",
+                "store/sealed/x",
+                vec![("/store", Rw), ("/store/sealed", Ro)],
+                None,
+            ),
+            (
+                "bin",
+                "usr/bin",
+                vec![("/usr", Ro), ("/usr/local", Ro)],
+                Some(("usr/bin", "/bin")),
+            ),
+            // The nearest grant decides, not the outermost: a writable carve-out.
+            (
+                "bin",
+                "usr/local/bin",
+                vec![("/usr", Ro), ("/usr/local", Rw)],
+                None,
+            ),
+            ("u", "usr", usr.to_vec(), Some(("usr", "/u"))),
+            // `..` is folded before reasoning, so lexical `starts_with` is not fooled
+            // into the RO root, past the volatile guard, or out of a RW region.
+            ("bin", "usr/../etc/shadow", usr.to_vec(), None),
+            ("bin", "usr/../tmp/x", usr.to_vec(), None),
+            (
+                "bin",
+                "usr/../etc/x",
+                vec![("/usr", Ro), ("/etc", Rw)],
+                None,
+            ),
+            // `.` folds away; the target still emits verbatim.
+            (
+                "bin",
+                "./usr/./bin",
+                usr.to_vec(),
+                Some(("./usr/./bin", "/bin")),
+            ),
+            // A `..` above root escapes the filesystem, even when it lands back on a
+            // bound path.
+            ("bin", "../usr/bin", usr.to_vec(), None),
+            // Recreating /bin would orphan the real /bin/foo mountpoint.
+            ("bin", "usr/bin", vec![("/bin/foo", Rw), ("/usr", Ro)], None),
+        ];
+        for (name, target, fs, expected) in cases {
+            let got = usrmerge_symlink(OsStr::new(name), Path::new(target), &fs_map(&fs));
+            let expected = expected.map(|(t, l)| (PathBuf::from(t), PathBuf::from(l)));
+            assert_eq!(got, expected, "/{name} -> {target} over {fs:?}");
+        }
     }
-
-    #[test]
-    fn usrmerge_target_under_ro_carveout_nested_in_rw_emits_nothing() {
-        // Condition (4): the most-specific covering grant decides. If the resolved
-        // target's nearest enclosing grant is a RO carve-out that is itself nested
-        // inside a RW parent, the region is a writable store with a sealed island —
-        // do NOT recreate a top-level link into it (conservative).
-        let fs = fs_map(&[
-            ("/store", FsMode::ReadWrite),
-            ("/store/sealed", FsMode::ReadOnly),
-        ]);
-        let got = usrmerge_symlink(OsStr::new("s"), Path::new("store/sealed/x"), &fs);
-        assert_eq!(
-            got, None,
-            "a RO carve-out nested under a RW parent is not a stable RO root"
-        );
-    }
-
-    #[test]
-    fn usrmerge_target_under_plain_ro_root_emits() {
-        // The safe case: the most-specific covering grant is RO and has no RW
-        // ancestor — a genuine stable read-only system tree. Emit.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly), ("/usr/local", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("usr/bin"), &fs);
-        assert_eq!(got, Some((PathBuf::from("usr/bin"), PathBuf::from("/bin"))));
-    }
-
-    #[test]
-    fn usrmerge_equal_to_ro_bind_root_emits() {
-        // Condition (3) uses starts_with, so a target EQUAL to a RO bind root (a
-        // link `/u -> usr` with `/usr` bound, target `/usr`) is "within" it.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("u"), Path::new("usr"), &fs);
-        assert_eq!(got, Some((PathBuf::from("usr"), PathBuf::from("/u"))));
-    }
-
-    // --- DEFECT 1: `..`/`.` in the target must be folded before reasoning ------
-
-    #[test]
-    fn usrmerge_dotdot_escaping_ro_into_sensitive_path_emits_nothing() {
-        // `usr/../etc/shadow` resolves (kernel) to `/etc/shadow`, NOT under `/usr`.
-        // Lexical `starts_with` is fooled into thinking it's under RO `/usr`; the
-        // normalizer must fold the `..` and reject (nothing covers `/etc/shadow`).
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("usr/../etc/shadow"), &fs);
-        assert_eq!(
-            got, None,
-            "a `..` escaping the RO root must be folded, not trusted lexically"
-        );
-    }
-
-    #[test]
-    fn usrmerge_dotdot_escaping_into_volatile_emits_nothing() {
-        // `usr/../tmp/x` folds to `/tmp/x` — under the volatile guard. Lexically
-        // `/usr/../tmp/x` does NOT start_with `/tmp`, so without normalization the
-        // volatile guard is bypassed.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("usr/../tmp/x"), &fs);
-        assert_eq!(
-            got, None,
-            "a `..` into a volatile mount must be caught after folding"
-        );
-    }
-
-    #[test]
-    fn usrmerge_dotdot_escaping_into_read_write_emits_nothing() {
-        // `usr/../etc/x` folds to `/etc/x` — under RW `/etc`. Without normalization
-        // the predicate believes the most-specific covering grant is RO `/usr`.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly), ("/etc", FsMode::ReadWrite)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("usr/../etc/x"), &fs);
-        assert_eq!(
-            got, None,
-            "a `..` into a RW region must be seen as RW after folding"
-        );
-    }
-
-    #[test]
-    fn usrmerge_curdir_components_are_folded_and_still_emit() {
-        // `./usr/./bin` folds to `/usr/bin` (CurDir ignored) and still emits the
-        // VERBATIM target — covers the `CurDir` branch of the normalizer.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("./usr/./bin"), &fs);
-        assert_eq!(
-            got,
-            Some((PathBuf::from("./usr/./bin"), PathBuf::from("/bin"))),
-            "`.` components fold away; target still emits verbatim"
-        );
-    }
-
-    #[test]
-    fn usrmerge_target_escaping_root_emits_nothing() {
-        // A target whose `..` would pop ABOVE root (`../etc`) escapes the filesystem
-        // root and is never something we recreate — the normalizer returns None.
-        let fs = fs_map(&[("/usr", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("../etc"), &fs);
-        assert_eq!(got, None, "a target escaping root must be rejected");
-    }
-
-    // --- DEFECT 2: a bind UNDER the symlink name must also block emission ------
-
-    #[test]
-    fn usrmerge_bind_nested_under_link_name_emits_nothing() {
-        // A policy that binds a path UNDER the host symlink (`read_write "/bin/foo"`
-        // on a merged host where `/bin -> usr/bin`) yields key `/bin/foo` but NOT
-        // `/bin`. Emitting `--symlink usr/bin /bin` would orphan the real `/bin/foo`
-        // mountpoint — an additivity violation. Skip.
-        let fs = fs_map(&[("/bin/foo", FsMode::ReadWrite), ("/usr", FsMode::ReadOnly)]);
-        let got = usrmerge_symlink(OsStr::new("bin"), Path::new("usr/bin"), &fs);
-        assert_eq!(
-            got, None,
-            "a bind nested under /bin must not be shadowed by a recreated link"
-        );
-    }
-
-    // --- the thin host shell wires the predicate through to argv ---------------
 
     #[test]
     fn launcher_recreates_host_usrmerge_links_after_the_usr_bind() {
@@ -1142,16 +788,5 @@ mod tests {
                 "non-merged host: no --symlink should be emitted"
             );
         }
-    }
-
-    #[test]
-    fn no_symlink_emitted_when_usr_is_not_bound() {
-        // If no RO grant covers the merge targets (e.g. a bare RW /data policy), the
-        // predicate rejects every host link ⇒ no `--symlink` at all.
-        let argv = launcher_for(resolved(NetworkMode::None, &[("/data", FsMode::ReadWrite)]));
-        assert!(
-            !argv.iter().any(|a| a == "--symlink"),
-            "no RO bind covering /usr ⇒ no usrmerge links: {argv:?}"
-        );
     }
 }

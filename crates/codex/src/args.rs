@@ -98,121 +98,79 @@ pub(crate) fn build_args(
 mod tests {
     use super::*;
 
-    fn cfg(model: Option<&str>, effort: Option<&str>) -> CodexAgentConfig {
-        CodexAgentConfig {
-            model: model.map(Into::into),
-            effort: effort.map(Into::into),
-            session: None,
-        }
-    }
-
     #[test]
-    fn a_bare_config_emits_only_the_fixed_flags_and_the_prompt() {
-        // The whole absent-optionals contract in one exact-vector equality: with no
-        // model, no effort and no session, the argv is *exactly* the fixed posture
-        // group plus the prompt. Equality — not a sheaf of `!contains` checks — is the
-        // proof: it forbids `--model`, an effort override, a `resume` positional, an
-        // `--ephemeral`, and any flag nobody thought to write a negative for.
-        let args = build_args(&cfg(None, None), "do the thing", None);
-        assert_eq!(
-            args,
-            vec![
-                "exec",
-                "--json",
-                "--sandbox",
-                "danger-full-access",
-                "-c",
-                "approval_policy=never",
-                "--skip-git-repo-check",
-                "--",
-                "do the thing",
-            ]
+    fn build_args_per_shape() {
+        // The posture group every run carries, between the subcommand (and its resume
+        // positional) and the optional flags.
+        const POSTURE: [&str; 6] = [
+            "--json",
+            "--sandbox",
+            "danger-full-access",
+            "-c",
+            "approval_policy=never",
+            "--skip-git-repo-check",
+        ];
+        // (model, effort, resume, prompt, what sits between `exec` and the posture,
+        // the flags between the posture and `--`). The expected argv is exact, which
+        // also forbids an `--ephemeral` (it would delete the rollout a later `resume`
+        // needs) and an `--add-dir` (codex has none; reach is the OS sandbox alone).
+        let thread = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+        // A prompt a naive vector would let the option parser eat: a leading `-`,
+        // several lines, wide text. It stays the last element, byte for byte.
+        let adversarial = "--not-a-flag\nfix the デプロイ job\n  keep it small";
+        type Case<'a> = (
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+            &'a str,
+            Vec<&'a str>,
+            Vec<&'a str>,
         );
-    }
-
-    #[test]
-    fn maps_validated_flags_with_prompt_last() {
-        let args = build_args(
-            &cfg(Some("gpt-5.1-codex"), Some("high")),
-            "review the diff",
-            None,
-        );
-        assert_eq!(
-            args,
-            vec![
-                "exec",
-                "--json",
-                "--sandbox",
-                "danger-full-access",
-                "-c",
-                "approval_policy=never",
-                "--skip-git-repo-check",
-                "--model",
-                "gpt-5.1-codex",
-                "-c",
-                "model_reasoning_effort=high",
-                "--",
+        let cases: Vec<Case> = vec![
+            (None, None, None, "do the thing", vec![], vec![]),
+            (
+                Some("gpt-5.1-codex"),
+                Some("high"),
+                None,
                 "review the diff",
-            ]
-        );
-    }
-
-    #[test]
-    fn resume_emits_the_thread_id_positionally_after_exec() {
-        // `codex exec resume <id> …`: the subcommand positional pair sits immediately
-        // after `exec`, ahead of every option, and the prompt still trails a `--`.
-        let args = build_args(
-            &cfg(Some("gpt-5.1-codex"), None),
-            "go on",
-            Some("0199a213-81c0-7800-8aa1-bbab2a035a53"),
-        );
-        assert_eq!(
-            args,
-            vec![
-                "exec",
-                "resume",
-                "0199a213-81c0-7800-8aa1-bbab2a035a53",
-                "--json",
-                "--sandbox",
-                "danger-full-access",
-                "-c",
-                "approval_policy=never",
-                "--skip-git-repo-check",
-                "--model",
-                "gpt-5.1-codex",
-                "--",
+                vec![],
+                vec![
+                    "--model",
+                    "gpt-5.1-codex",
+                    "-c",
+                    "model_reasoning_effort=high",
+                ],
+            ),
+            // The resume id is a positional of `exec`, ahead of every option.
+            (
+                Some("gpt-5.1-codex"),
+                None,
+                Some(thread),
                 "go on",
-            ]
-        );
-    }
-
-    #[test]
-    fn separates_prompt_from_the_options() {
-        // An adversarial prompt: it begins with a `-`, spans several lines, and carries
-        // wide/unicode text — exactly what a naive vector would let the option parser
-        // eat. The `--` sits immediately before it and it stays the final element,
-        // passed through byte-for-byte (no shell, so no escaping).
-        let prompt = "--not-a-flag\nfix the デプロイ job\n  keep it small";
-        let args = build_args(&cfg(None, Some("minimal")), prompt, None);
-        assert_eq!(args.last().map(String::as_str), Some(prompt));
-        assert_eq!(args[args.len() - 2], "--");
-        assert!(
-            args.iter().filter(|a| *a == "--").count() == 1,
-            "exactly one terminator: {args:?}"
-        );
-    }
-
-    #[test]
-    fn no_ephemeral_and_no_reachability_flag_is_ever_emitted() {
-        // Two negatives the vector equalities above already carry, named so the reason
-        // survives: `--ephemeral` would delete the rollout a later `resume` needs, and
-        // codex has no `--add-dir` analogue — agent reach is the OS sandbox alone.
-        for args in [
-            build_args(&cfg(None, None), "p", None),
-            build_args(&cfg(Some("m"), Some("low")), "p", Some("t-1")),
-        ] {
-            assert!(!args.iter().any(|a| a == "--ephemeral"), "{args:?}");
-            assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
+                vec!["resume", thread],
+                vec!["--model", "gpt-5.1-codex"],
+            ),
+            (
+                None,
+                Some("minimal"),
+                None,
+                adversarial,
+                vec![],
+                vec!["-c", "model_reasoning_effort=minimal"],
+            ),
+        ];
+        for (model, effort, resume, prompt, head, flags) in cases {
+            let cfg = CodexAgentConfig {
+                model: model.map(Into::into),
+                effort: effort.map(Into::into),
+                session: None,
+            };
+            let mut expected = vec!["exec"];
+            expected.extend(head);
+            expected.extend(POSTURE);
+            expected.extend(flags);
+            expected.extend(["--", prompt]);
+            assert_eq!(build_args(&cfg, prompt, resume), expected);
         }
     }
 }

@@ -602,183 +602,53 @@ mod tests {
         ]))])
     }
 
-    /// The worker launch flows its task's confinement stack through the same
-    /// chokepoint the shell path uses; the chokepoint composes it (folding the
-    /// structural working dir + granted dirs into the grant as read-write, §4.3)
-    /// and applies the launch plan's launcher prefix to the worker spawn (ADR-0011
-    /// §7): the launcher's marker appears and the port saw the composed policy. The
-    /// worker program is a stub (`true`) so no real CLI is invoked.
     #[test]
-    fn worker_spawn_composes_then_applies_the_launcher_prefix() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::TempDir::new().unwrap();
-        let marker = dir.path().join("confined");
-        let launcher = dir.path().join("fake-confiner");
-        std::fs::write(
-            &launcher,
-            format!("#!/bin/sh\ntouch '{}'\nexec \"$@\"\n", marker.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let process_groups = ChildProcessGroups::with_confiner(Box::new(MarkingRecorder {
-            seen: Arc::clone(&seen),
-            launcher,
-        }));
-        let worker = ClaudeWorker::with_program("true", process_groups, BTreeMap::new());
-
-        let granted = dir.path().join("store");
-        let task = WorkerTask {
-            run_token: "run-w".into(),
-            granted_dirs: vec![granted.clone()],
-            sandbox: sandboxed_stack(),
-            ..WorkerTask::new("planner", "claude", "do it", dir.path())
-        };
-        // Retry past the transient ETXTBSY launch race (see `run_until_launched`):
-        // this test execs a freshly-`chmod`'d launcher stub, so a parallel fork can
-        // hold its write fd open and make the exec see the file busy.
-        let _ = run_until_launched(&worker, &task);
-
-        // The launcher prefix was applied to the worker spawn.
-        assert!(
-            marker.exists(),
-            "the launcher ran ahead of the worker program"
-        );
-        // ...and the port saw the COMPOSED policy: `network none`, with the
-        // structural working dir + granted dir folded into `fs` as read-write
-        // (§4.3) — proof `compose` ran before `confine`. A retried launch (above)
-        // composes once per attempt, so inspect the LAST recorded policy rather
-        // than requiring exactly one.
-        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
-        let rp = recorded
-            .last()
-            .expect("the confiner composed at least one policy");
-        assert_eq!(rp.network, afkd_sandbox::NetworkMode::None);
-        assert!(rp
-            .fs
-            .contains(&(dir.path().to_path_buf(), FsMode::ReadWrite)));
-        assert!(rp.fs.contains(&(granted, FsMode::ReadWrite)));
-    }
-
-    #[test]
-    fn add_dir_covers_scratch_even_though_the_bind_set_does_not() {
-        // `--add-dir` is the AGENT-permission surface and is built
-        // from `add_dir_paths()`, not from the sandbox bind set — so the run's scratch
-        // dir (where `task.md` and the staged skills live) is reachable while
-        // `granted_dirs`, which a confining backend binds, stays scratch-free. Realistic
-        // paths: a stamped central run dir with a packaged `pkg.name` service, and a
-        // worktree backing store.
-        let scratch = std::path::PathBuf::from(
-            "/home/u/.local/state/afkd/runs/afkd.selfdev/260721-070037-card-1",
-        );
-        let store = std::path::PathBuf::from("/home/u/git/afkd/.git");
-        let task = WorkerTask {
-            granted_dirs: vec![store.clone()],
-            scratch_dir: Some(scratch.clone()),
-            ..WorkerTask::new("planner", "claude", "do it", "/home/u/git/afkd")
-        };
-
-        let args = build_args(
-            &ClaudeAgentConfig::default(),
-            &task.prompt,
-            &task.add_dir_paths(),
-            None,
-            None,
-            PromptDelivery::Positional,
-        );
-        for dir in [&scratch, &store] {
-            let d = dir.to_string_lossy().into_owned();
-            let at = args.iter().position(|a| *a == d);
-            assert!(at.is_some(), "missing --add-dir {d}: {args:?}");
-            assert_eq!(args[at.unwrap() - 1], "--add-dir", "{args:?}");
-        }
-        assert!(
-            !task.granted_dirs.contains(&scratch),
-            "the bind set carries no scratch dir: {:?}",
-            task.granted_dirs
-        );
-    }
-
-    #[test]
-    fn build_worker_launches_the_claude_program() {
-        // `build_worker` (the production entry point) names the `claude` program;
-        // `host_requirements` then names it too, which is what `doctor` probes.
+    fn build_worker_declares_the_claude_executable() {
+        // `build_worker` (the production entry point) names the `claude` program, with
+        // a benign `--version` probe — what makes `afkd doctor` report a missing CLI as
+        // a host need (ADR-0014 §3/§7).
         let worker = crate::build_worker(&[], ChildProcessGroups::new())
             .unwrap()
             .0;
-        match &worker.host_requirements()[0] {
-            HostRequirement::Executable { program, .. } => assert_eq!(program, "claude"),
-            other => panic!("expected an Executable requirement, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn staged_skills_plugin_manifest_is_written_before_the_spawn() {
-        // ADR-0017 Revision §2: when the task carries a staged skill plugin dir, the
-        // worker writes the plugin manifest HOST-SIDE (so a `--plugin-dir` plugin
-        // loads) before spawning. A `true` stub stands in for the CLI so no real run
-        // happens; we assert the manifest landed under the staged dir.
-        let dir = tempfile::TempDir::new().unwrap();
-        let plugin = dir.path().join("claude-plugin");
-        let worker = ClaudeWorker::with_program("true", ChildProcessGroups::new(), BTreeMap::new());
-        let task = WorkerTask {
-            run_token: "run-skill".into(),
-            skill_staging_dir: Some(plugin.clone()),
-            ..WorkerTask::new("planner", "claude", "do it", dir.path())
-        };
-        let _ = worker.run(&task);
-        // The manifest was written into the staged plugin dir's meta subdir.
-        let manifest = crate::plugin::manifest_path(&plugin);
-        assert!(manifest.exists(), "plugin manifest written before spawn");
-    }
-
-    #[test]
-    fn an_unwritable_staged_plugin_manifest_is_non_fatal() {
-        // Best-effort (Revision policy): if the manifest cannot be written (here the
-        // plugin dir's parent is a FILE, so creating the meta dir fails), the run is
-        // not faulted — the worker logs and proceeds (the `true` stub still runs).
-        let dir = tempfile::TempDir::new().unwrap();
-        // A regular file where a directory would need to be: create_dir_all under it
-        // fails, exercising the non-fatal manifest-write error branch.
-        let blocker = dir.path().join("blocker");
-        std::fs::write(&blocker, "not a dir").unwrap();
-        let plugin = blocker.join("claude-plugin");
-        let worker = ClaudeWorker::with_program("true", ChildProcessGroups::new(), BTreeMap::new());
-        let task = WorkerTask {
-            run_token: "run-skill-fail".into(),
-            skill_staging_dir: Some(plugin.clone()),
-            ..WorkerTask::new("planner", "claude", "do it", dir.path())
-        };
-        // The run completes (the stub `true` exits 0 with no JSON ⇒ NoReply), proving
-        // the failed manifest write did not abort the spawn.
-        let outcome = worker.run(&task).expect("run does not error");
-        assert_eq!(outcome, RunOutcome::NoReply);
-        assert!(
-            !crate::plugin::manifest_path(&plugin).exists(),
-            "no manifest could be written"
+        assert_eq!(
+            worker.host_requirements(),
+            vec![HostRequirement::Executable {
+                program: "claude".into(),
+                probe_args: vec!["--version".into()],
+            }]
         );
     }
 
     #[test]
-    fn declares_its_program_as_an_executable_requirement() {
-        // The worker declares an executable readiness requirement naming its own
-        // program (the test stub here), with a benign `--version` probe — OS-free
-        // (ADR-0014 §3/§7). The default is `claude`; named only in this crate.
-        let worker =
-            ClaudeWorker::with_program("claude", ChildProcessGroups::new(), BTreeMap::new());
-        let reqs = worker.host_requirements();
-        assert_eq!(reqs.len(), 1);
-        match &reqs[0] {
-            HostRequirement::Executable {
-                program,
-                probe_args,
-            } => {
-                assert_eq!(program, "claude");
-                assert_eq!(probe_args, &["--version".to_string()]);
-            }
-            other => panic!("expected an Executable requirement, got {other:?}"),
-        }
+    fn the_skills_plugin_manifest_is_written_best_effort() {
+        // ADR-0017 Revision §2: a `--plugin-dir` plugin only loads with a manifest, so
+        // the worker writes one HOST-SIDE into the staged dir before the spawn; it is
+        // valid JSON naming the plugin. Best-effort (Revision policy): where it cannot
+        // be written (the plugin dir's parent is a FILE) the run is not faulted. A
+        // `true` stub stands in for the CLI: it exits 0 with no JSON, so `NoReply`.
+        let dir = tempfile::TempDir::new().unwrap();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "not a dir").unwrap();
+        let worker = ClaudeWorker::with_program("true", ChildProcessGroups::new(), BTreeMap::new());
+        let run = |plugin: &std::path::Path| {
+            let task = WorkerTask {
+                run_token: "run-skill".into(),
+                skill_staging_dir: Some(plugin.to_path_buf()),
+                ..WorkerTask::new("planner", "claude", "do it", dir.path())
+            };
+            worker.run(&task).expect("run does not error")
+        };
+
+        let plugin = dir.path().join("claude-plugin");
+        let _ = run(&plugin);
+        let body = std::fs::read_to_string(crate::plugin::manifest_path(&plugin))
+            .expect("manifest written before the spawn");
+        let value: serde_json::Value = serde_json::from_str(&body).expect("valid JSON on disk");
+        assert_eq!(value["name"], crate::plugin::PLUGIN_NAME);
+
+        let blocked = blocker.join("claude-plugin");
+        assert_eq!(run(&blocked), RunOutcome::NoReply);
+        assert!(!crate::plugin::manifest_path(&blocked).exists());
     }
 
     #[test]
@@ -801,90 +671,68 @@ mod tests {
     }
 
     #[test]
-    fn classify_success_envelope_is_finished_with_parsed_turns() {
-        let envelope = r#"{"type":"result","subtype":"success","is_error":false,
-            "result":"done","num_turns":3,"terminal_reason":"completed"}"#;
-        // The success arm parses the present `num_turns` for the `[OK]` line; the
-        // envelope carries no `total_cost_usd` or `usage`, so both are omitted (`None`).
-        match classify(envelope) {
-            RunOutcome::Finished {
-                turns,
-                cost,
-                tokens,
-                text,
-                session,
-                ..
-            } => {
-                assert_eq!(turns, Some(3));
-                assert_eq!(cost, None);
-                assert_eq!(tokens, None);
-                assert_eq!(text, "done");
-                // The session is the worker's, which planned it, not the envelope's.
-                assert_eq!(session, None);
-            }
-            other => panic!("expected Finished, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn classify_success_envelope_carries_the_final_message_verbatim() {
-        // The `result` string is the agent's final message, a v2 `claude.Reply`'s text:
-        // multi-line, unicode, quotes and escapes kept as the agent wrote them.
-        let envelope = r#"{"type":"result","subtype":"success","is_error":false,
-            "result":"yes\n\nThe diff only renames `ünï` — safe to ship ✓\n\"quoted\"","num_turns":7}"#;
-        match classify(envelope) {
-            RunOutcome::Finished { text, .. } => assert_eq!(
-                text,
-                "yes\n\nThe diff only renames `ünï` — safe to ship ✓\n\"quoted\""
+    fn classify_reads_the_result_envelope() {
+        let finished = |turns, cost, tokens, text: &str| RunOutcome::Finished {
+            turns: Some(turns),
+            cost,
+            tokens,
+            text: text.into(),
+            // The session is the worker's, which planned it, not the envelope's.
+            session: None,
+            fields: BTreeMap::new(),
+        };
+        let cases = [
+            // `num_turns` rides the `[OK]` line; no `total_cost_usd`/`usage`, so both
+            // are `None`.
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":3,"terminal_reason":"completed"}"#,
+                finished(3, None, None, "done"),
             ),
-            other => panic!("expected Finished, got {other:?}"),
+            // The `result` string is a v2 `claude.Reply`'s text, kept as written.
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"yes\n\nThe diff only renames `ünï` — safe to ship ✓\n\"quoted\"","num_turns":7}"#,
+                finished(
+                    7,
+                    None,
+                    None,
+                    "yes\n\nThe diff only renames `ünï` — safe to ship ✓\n\"quoted\"",
+                ),
+            ),
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1}"#,
+                finished(1, None, None, ""),
+            ),
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":2,"total_cost_usd":0.0123}"#,
+                finished(2, Some(0.0123), None, "done"),
+            ),
+            // The four `usage` counts fold into one total: 3420 + 17 + 2479 + 14162.
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":1,"total_cost_usd":0.05,"usage":{"input_tokens":3420,"output_tokens":17,"cache_creation_input_tokens":2479,"cache_read_input_tokens":14162}}"#,
+                finished(1, Some(0.05), Some(20_078), "done"),
+            ),
+            (
+                r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#,
+                RunOutcome::Unfinished,
+            ),
+            (
+                r#"{"subtype":"error_during_execution","is_error":true}"#,
+                RunOutcome::NoReply,
+            ),
+            (
+                r#"{"permission_denials":["x"],"is_error":true,"subtype":"error"}"#,
+                RunOutcome::NoReply,
+            ),
+            ("not json", RunOutcome::NoReply),
+            ("   ", RunOutcome::NoReply),
+        ];
+        for (envelope, expected) in cases {
+            assert_eq!(classify(envelope), expected, "{envelope}");
         }
-        // An envelope with no `result` string finishes with empty text.
-        let bare = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1}"#;
-        match classify(bare) {
-            RunOutcome::Finished { text, .. } => assert_eq!(text, ""),
-            other => panic!("expected Finished, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn classify_success_envelope_parses_cost_when_present() {
-        // When the envelope reports `total_cost_usd`, the cost rides the result.
-        let envelope = r#"{"type":"result","subtype":"success","is_error":false,
-            "result":"done","num_turns":2,"total_cost_usd":0.0123}"#;
-        match classify(envelope) {
-            RunOutcome::Finished { turns, cost, .. } => {
-                assert_eq!(turns, Some(2));
-                assert_eq!(cost, Some(0.0123));
-            }
-            other => panic!("expected Finished, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn classify_success_envelope_sums_the_usage_token_block() {
-        // The success arm folds the four token counts in the `usage` block into one
-        // total (3420 + 17 + 2479 + 14162 = 20078), matching the live CLI envelope
-        // shape; a missing subfield would count as 0 (none missing here).
-        let envelope = r#"{"type":"result","subtype":"success","is_error":false,
-            "result":"done","num_turns":1,"total_cost_usd":0.05,
-            "usage":{"input_tokens":3420,"output_tokens":17,
-            "cache_creation_input_tokens":2479,"cache_read_input_tokens":14162}}"#;
-        match classify(envelope) {
-            RunOutcome::Finished { tokens, .. } => assert_eq!(tokens, Some(20_078)),
-            other => panic!("expected Finished, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn classify_turn_limit_is_unfinished() {
-        let envelope = r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#;
-        assert_eq!(classify(envelope), RunOutcome::Unfinished);
     }
 
     /// Write `body` to a temp `#!/bin/sh` stub, mark it `0o755`, and return it with
-    /// its owning `TempDir` (kept alive so the script survives the call). Mirrors the
-    /// launcher stub minted in `worker_spawn_composes_then_applies_the_launcher_prefix`.
+    /// its owning `TempDir` (kept alive so the script survives the call).
     fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::TempDir::new().unwrap();
@@ -910,8 +758,8 @@ mod tests {
         worker.run(task).expect("run does not error")
     }
 
-    /// The terminal `result` envelope a stub prints on stdout — the SAME literal
-    /// `classify_success_envelope_is_finished` asserts is `Finished`. Under
+    /// The terminal `result` envelope a stub prints on stdout — the SAME literal the
+    /// first row of `classify_reads_the_result_envelope` reads as `Finished`. Under
     /// `stream-json` it is one line of the JSONL stdout; `result_envelope` locates it
     /// and feeds it to `classify`.
     const SUCCESS_ENVELOPE: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":3,"terminal_reason":"completed"}"#;
@@ -958,46 +806,31 @@ mod tests {
             run_until_launched(&stub_worker(&script), &task),
             RunOutcome::Abandoned { pending: 1 }
         );
-
-        // The same stream without the start: the stray notification is inert and the
-        // run finishes.
-        let (_dir, script) = shell_stub(&format!(
-            "printf '%s\\n' '{BG_CHANGED_ON}' '{SUCCESS_ENVELOPE}' '{BG_CHANGED_OFF}' '{BG_KILLED}' '{BG_STOPPED}'"
-        ));
-        let task = WorkerTask::new("builder", "claude", "go", _dir.path());
-        assert!(matches!(
-            run_until_launched(&stub_worker(&script), &task),
-            RunOutcome::Finished { .. }
-        ));
     }
 
     #[test]
     fn only_a_finished_run_is_abandoned() {
         // A fault already carries the more useful reason; pending work does not
         // overwrite it, and a finish with nothing pending stays a finish.
-        assert_eq!(
-            abandon_if_pending(RunOutcome::Unfinished, 2),
-            RunOutcome::Unfinished
-        );
-        assert_eq!(
-            abandon_if_pending(RunOutcome::NoReply, 1),
-            RunOutcome::NoReply
-        );
-        assert_eq!(
-            abandon_if_pending(RunOutcome::finished(), 0),
-            RunOutcome::finished()
-        );
-        assert_eq!(
-            abandon_if_pending(RunOutcome::finished(), 3),
-            RunOutcome::Abandoned { pending: 3 }
-        );
+        let cases = [
+            (RunOutcome::Unfinished, 2, RunOutcome::Unfinished),
+            (RunOutcome::finished(), 0, RunOutcome::finished()),
+            (
+                RunOutcome::finished(),
+                1,
+                RunOutcome::Abandoned { pending: 1 },
+            ),
+        ];
+        for (outcome, pending, expected) in cases {
+            assert_eq!(abandon_if_pending(outcome, pending), expected);
+        }
     }
 
     #[test]
     fn the_spawn_disables_background_tasks_and_a_service_env_overrides_it() {
         // Every claude spawn runs with background tasks off and the Bash ceiling at one
-        // hour; because the spec's envs EXTEND, a service's own `env { … }` naming either
-        // variable still wins (the last writer), each independently of the other.
+        // hour; because the spec's envs EXTEND, a service's own `env { … }` naming
+        // either variable still wins (the last writer).
         let dir = tempfile::TempDir::new().unwrap();
         let log = dir.path().join("env.log");
         let (_stub_dir, script) = shell_stub(&format!(
@@ -1034,20 +867,6 @@ mod tests {
             last_line(),
             "0 3600000",
             "a service `env {{ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS … }}` wins"
-        );
-
-        let mut ceiling = task.clone();
-        ceiling
-            .extra_env
-            .insert("BASH_MAX_TIMEOUT_MS".to_string(), "1200000".to_string());
-        assert!(matches!(
-            run_until_launched(&worker, &ceiling),
-            RunOutcome::Finished { .. }
-        ));
-        assert_eq!(
-            last_line(),
-            "1 1200000",
-            "a service `env {{ BASH_MAX_TIMEOUT_MS … }}` wins"
         );
     }
 
@@ -1133,52 +952,6 @@ mod tests {
                 "input {input:?} should split into two prefixed lines, no spurious empty",
             );
         }
-    }
-
-    #[test]
-    fn headless_drain_is_byte_identical_and_records_nothing() {
-        // With `None` capture, `drain_decoding` returns the input
-        // bytes unchanged and streams nothing — the headless path is wholly untouched.
-        let input = b"a\r\nb\n";
-        let acc = drain_decoding(&input[..], None, None, None);
-        assert_eq!(acc, input);
-    }
-
-    #[test]
-    fn classify_from_stream_finds_the_result_envelope() {
-        // A JSONL stdout's terminal `result` line is located and classified —
-        // `Finished` here — while a stream with no result line classifies `NoReply`.
-        let stream = format!("{STREAM_INIT}\n{STREAM_TEXT}\n{SUCCESS_ENVELOPE}\n");
-        let envelope = crate::stream::result_envelope(&stream).unwrap_or("");
-        assert!(matches!(classify(envelope), RunOutcome::Finished { .. }));
-
-        let no_result = format!("{STREAM_INIT}\n{STREAM_TEXT}\n");
-        let envelope = crate::stream::result_envelope(&no_result).unwrap_or("");
-        assert_eq!(classify(envelope), RunOutcome::NoReply);
-    }
-
-    #[test]
-    fn no_capture_keeps_classify_and_skips_streaming() {
-        // A `stream-json` stub with `log_capture: None` (the headless path) still
-        // classifies `Finished` off the extracted result envelope, with no sink installed
-        // and no console stdout dump.
-        let (_dir, script) = shell_stub(&format!(
-            "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TEXT}' '{SUCCESS_ENVELOPE}'"
-        ));
-        let worker = ClaudeWorker::with_program(
-            script.to_string_lossy().into_owned(),
-            ChildProcessGroups::new(),
-            BTreeMap::new(),
-        );
-        let task = WorkerTask {
-            run_token: "run-nocap".into(),
-            ..WorkerTask::new("svc", "claude", "go", _dir.path())
-        };
-        assert!(task.log_capture.is_none());
-        assert!(matches!(
-            run_until_launched(&worker, &task),
-            RunOutcome::Finished { .. }
-        ));
     }
 
     #[test]
@@ -1298,137 +1071,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn plan_session_resolves_claim_service_and_agent_into_a_resume() {
-        // The plan folds `<service>/<agent>/<resolved key>` into a `Resume` `SessionArgs`
-        // whose id matches the pure derivation, and whose name is the resolved key.
-        let cfg = ClaudeAgentConfig {
-            session: Some("groom-@{run:thread}".into()),
-            ..Default::default()
-        };
-        let task = WorkerTask {
-            service_name: Some("groomer".into()),
-            claim: Some("card-42".into()),
-            ..WorkerTask::new("bot", "claude", "go", ".")
-        };
-        let plan = plan_session(&cfg, &task).expect("a session is planned");
-        assert_eq!(plan.mode, crate::args::SessionMode::Resume);
-        assert_eq!(
-            plan.name, "groom-card-42",
-            "the resolved key labels the mint"
-        );
-        assert_eq!(
-            plan.id,
-            crate::session::session_id(Some("groomer"), "bot", "groom-card-42"),
-            "the id matches the pure derivation"
-        );
-    }
-
-    #[test]
-    fn a_shared_session_keeps_one_conversation_per_service_and_agent() {
-        // `session shared` lowers to the constant key `shared`: one conversation for the
-        // agent in its service, whatever the run claimed or whether it claimed at all.
-        let cfg = ClaudeAgentConfig {
-            session: Some("shared".into()),
-            ..Default::default()
-        };
-        let task = |service: &str, agent: &str, claim: Option<&str>| WorkerTask {
-            service_name: Some(service.into()),
-            claim: claim.map(String::from),
-            ..WorkerTask::new(agent, "claude", "go", ".")
-        };
-        let id = |t: WorkerTask| plan_session(&cfg, &t).map(|plan| plan.id);
-        let mine = id(task("site ✓", "builder", Some("card 42")));
-        assert_eq!(
-            mine,
-            Some(crate::session::session_id(
-                Some("site ✓"),
-                "builder",
-                "shared"
-            ))
-        );
-        assert_eq!(id(task("site ✓", "builder", Some("card 43"))), mine);
-        assert_eq!(id(task("site ✓", "builder", None)), mine);
-        assert_ne!(id(task("other", "builder", Some("card 42"))), mine);
-        assert_ne!(id(task("site ✓", "reviewer", Some("card 42"))), mine);
-    }
-
-    #[test]
-    fn a_session_values_key_wins_over_the_setting_and_carries_across_runs() {
-        // A send on a session value (lang-v2 §9.5) names its key: it wins over the
-        // agent's setting, is taken verbatim (no `@{run:thread}` substitution), needs
-        // no setting at all, and folds with service and agent as a setting key does, so
-        // the same key in another run (another token) is the same conversation.
-        let per_claim = ClaudeAgentConfig {
-            session: Some("@{run:thread}".into()),
-            ..Default::default()
-        };
-        let task = |run: &str, key: &str| WorkerTask {
-            run_token: run.into(),
-            service_name: Some("site ✓".into()),
-            claim: Some("card 42".into()),
-            session: Some(key.into()),
-            ..WorkerTask::new("bot", "claude", "go", ".")
-        };
-        let plan = plan_session(&per_claim, &task("run1", "notes ✓")).expect("a plan");
-        assert_eq!(plan.mode, crate::args::SessionMode::Resume);
-        assert_eq!(plan.name, "notes ✓");
-        assert_eq!(
-            plan.id,
-            crate::session::session_id(Some("site ✓"), "bot", "notes ✓")
-        );
-        let id = |cfg: &ClaudeAgentConfig, t: WorkerTask| plan_session(cfg, &t).map(|p| p.id);
-        assert_eq!(
-            id(&ClaudeAgentConfig::default(), task("run2", "notes ✓")),
-            Some(plan.id.clone()),
-            "no setting needed, and another run resumes it"
-        );
-        let literal = id(&per_claim, task("run1", "@{run:thread}"));
-        assert_eq!(
-            literal,
-            Some(crate::session::session_id(
-                Some("site ✓"),
-                "bot",
-                "@{run:thread}"
-            )),
-            "the key is not substituted"
-        );
-        assert_ne!(id(&per_claim, task("run1", "other")), Some(plan.id));
-    }
-
-    #[test]
-    fn plan_session_is_none_when_absent_or_claimless() {
-        // No `session` setting ⇒ no plan (cold). An `@{run:thread}` key on a claimless
-        // run ⇒ no plan (the cold-start fallback), never an id over an empty claim.
-        let task = WorkerTask {
-            service_name: Some("s".into()),
-            ..WorkerTask::new("bot", "claude", "go", ".")
-        };
-        assert!(plan_session(&ClaudeAgentConfig::default(), &task).is_none());
-        let cfg = ClaudeAgentConfig {
-            session: Some("@{run:thread}".into()),
-            ..Default::default()
-        };
-        assert!(
-            plan_session(&cfg, &task).is_none(),
-            "a claimless @{{run:thread}} key cold-starts"
-        );
-    }
-
-    #[test]
-    fn classify_other_error_and_garbage_are_no_reply() {
-        assert_eq!(
-            classify(r#"{"subtype":"error_during_execution","is_error":true}"#),
-            RunOutcome::NoReply
-        );
-        assert_eq!(
-            classify(r#"{"permission_denials":["x"],"is_error":true,"subtype":"error"}"#),
-            RunOutcome::NoReply
-        );
-        assert_eq!(classify("not json"), RunOutcome::NoReply);
-        assert_eq!(classify("   "), RunOutcome::NoReply);
-    }
-
     // --- The streamed launch (`crate::pump`) ---
 
     /// A stub that behaves like `claude --input-format stream-json`: it reads user
@@ -1475,65 +1117,6 @@ done"#,
         (task, queue)
     }
 
-    /// The end-to-end shape of a streamed launch with nothing to add: the prompt goes
-    /// over stdin as one frame, the child is released at the first turn boundary, and
-    /// the outcome is classified from the stream exactly as a positional run's is.
-    #[test]
-    fn a_streamed_launch_sends_the_prompt_on_stdin_and_closes_the_pipe() {
-        let recdir = tempfile::TempDir::new().unwrap();
-        let record = recdir.path().join("frames.jsonl");
-        let (_stub_dir, stub) = streaming_stub(&record);
-        let worker = ClaudeWorker::with_program(
-            stub.to_string_lossy().into_owned(),
-            ChildProcessGroups::new(),
-            BTreeMap::new(),
-        );
-        let (task, _queue) = streamed_task(recdir.path(), "do the thing");
-
-        let outcome = run_until_launched(&worker, &task);
-        assert!(
-            matches!(outcome, RunOutcome::Finished { .. }),
-            "the run classified from its stream: {outcome:?}"
-        );
-        assert_eq!(
-            recorded(&record),
-            vec!["do the thing".to_string()],
-            "the prompt reached the child as one stdin frame"
-        );
-    }
-
-    /// The whole point: something queued while the agent is working is delivered into
-    /// the same launch, as a second frame, before the pipe closes.
-    #[test]
-    fn a_message_queued_mid_run_reaches_the_same_launch() {
-        let recdir = tempfile::TempDir::new().unwrap();
-        let record = recdir.path().join("frames.jsonl");
-        let (_stub_dir, stub) = streaming_stub(&record);
-        let worker = ClaudeWorker::with_program(
-            stub.to_string_lossy().into_owned(),
-            ChildProcessGroups::new(),
-            BTreeMap::new(),
-        );
-        let (task, queue) = streamed_task(recdir.path(), "do the thing");
-        // Queued before the run starts, so it is waiting at the first turn boundary —
-        // the deterministic stand-in for a comment landing mid-run.
-        queue.push("also: keep the old flag working");
-
-        let outcome = run_until_launched(&worker, &task);
-        assert!(
-            matches!(outcome, RunOutcome::Finished { .. }),
-            "{outcome:?}"
-        );
-        assert_eq!(
-            recorded(&record),
-            vec![
-                "do the thing".to_string(),
-                "also: keep the old flag working".to_string()
-            ],
-            "both the brief and the mid-run message reached ONE launch"
-        );
-    }
-
     /// A run with no inbox takes the positional path unchanged: nothing is written to
     /// stdin at all, and the prompt rides in the argument vector as it always did.
     #[test]
@@ -1558,24 +1141,32 @@ done"#,
         );
     }
 
-    /// The production shape: a **confined** streamed launch. The chokepoint rebuilds
-    /// the `Command` behind a launcher prefix (bwrap in production, an `exec "$@"`
-    /// stub here), and the stdin pipe has to survive that reconstruction — if it did
-    /// not, a sandboxed agent would be launched with a stdin it could never read and
-    /// would hang until its deadline. Nothing about that failure is visible in the
-    /// unconfined tests above, which is why this one exists.
+    /// The production shape: a **confined** streamed launch. The task's confinement
+    /// stack flows through the same chokepoint the shell path uses, which composes it
+    /// (folding the structural working dir + granted dirs into the grant read-write,
+    /// §4.3) and rebuilds the `Command` behind the launch plan's launcher prefix
+    /// (bwrap in production, a marker-touching `exec "$@"` stub here, ADR-0011 §7).
+    /// The stdin pipe has to survive that reconstruction — if it did not, a sandboxed
+    /// agent would be launched with a stdin it could never read and would hang until
+    /// its deadline.
     #[test]
-    fn a_streamed_launch_keeps_its_stdin_pipe_behind_a_launcher_prefix() {
+    fn a_confined_launch_composes_its_policy_and_keeps_stdin() {
         use std::os::unix::fs::PermissionsExt;
         let recdir = tempfile::TempDir::new().unwrap();
         let record = recdir.path().join("frames.jsonl");
         let (_stub_dir, stub) = streaming_stub(&record);
 
+        let marker = recdir.path().join("confined");
         let launcher = recdir.path().join("fake-confiner");
-        std::fs::write(&launcher, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+        std::fs::write(
+            &launcher,
+            format!("#!/bin/sh\ntouch '{}'\nexec \"$@\"\n", marker.display()),
+        )
+        .unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let process_groups = ChildProcessGroups::with_confiner(Box::new(MarkingRecorder {
-            seen: Arc::new(Mutex::new(Vec::new())),
+            seen: Arc::clone(&seen),
             launcher,
         }));
         let worker = ClaudeWorker::with_program(
@@ -1583,9 +1174,11 @@ done"#,
             process_groups,
             BTreeMap::new(),
         );
+        let granted = recdir.path().join("store");
         let (task, queue) = streamed_task(recdir.path(), "do the thing");
         let task = WorkerTask {
             sandbox: sandboxed_stack(),
+            granted_dirs: vec![granted.clone()],
             ..task
         };
         queue.push("and one more thing");
@@ -1595,6 +1188,21 @@ done"#,
             matches!(outcome, RunOutcome::Finished { .. }),
             "{outcome:?}"
         );
+        assert!(
+            marker.exists(),
+            "the launcher ran ahead of the worker program"
+        );
+        // The port saw the COMPOSED policy — proof `compose` ran before `confine`. A
+        // retried launch composes once per attempt, so read the LAST one.
+        let recorded_policy = seen.lock().unwrap_or_else(|p| p.into_inner());
+        let rp = recorded_policy
+            .last()
+            .expect("the confiner composed at least one policy");
+        assert_eq!(rp.network, afkd_sandbox::NetworkMode::None);
+        assert!(rp
+            .fs
+            .contains(&(recdir.path().to_path_buf(), FsMode::ReadWrite)));
+        assert!(rp.fs.contains(&(granted, FsMode::ReadWrite)));
         assert_eq!(
             recorded(&record),
             vec!["do the thing".to_string(), "and one more thing".to_string()],

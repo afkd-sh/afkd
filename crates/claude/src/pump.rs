@@ -230,37 +230,55 @@ mod tests {
         (inbox.clone(), inbox)
     }
 
-    /// The plain path: nothing ever arrives, so the prompt is the whole conversation
-    /// and the first turn boundary closes the pipe.
     #[test]
-    fn an_empty_inbox_sends_the_prompt_and_closes_at_the_first_turn() {
-        let (_q, inbox) = queue();
-        let beat = fast_beat();
-        beat.turn_ended();
-        let pipe = Pipe::default();
-        let extra = pump(pipe.clone(), &beat, &inbox, "do the thing");
-        assert_eq!(extra, 0);
-        assert_eq!(pipe.texts(), vec!["do the thing".to_string()]);
-    }
-
-    /// A message queued before the turn boundary rides into the same conversation,
-    /// and only the *next* boundary (with nothing waiting) closes it.
-    #[test]
-    fn a_queued_message_is_delivered_before_the_pipe_closes() {
-        let (q, inbox) = queue();
-        let beat = fast_beat();
-        q.push("also handle the edge case");
-        beat.turn_ended();
-        let pipe = Pipe::default();
-        let extra = pump(pipe.clone(), &beat, &inbox, "do the thing");
-        assert_eq!(extra, 1);
-        assert_eq!(
-            pipe.texts(),
-            vec![
-                "do the thing".to_string(),
-                "also handle the edge case".to_string()
-            ]
-        );
+    fn pump_delivers_until_the_conversation_closes() {
+        // Arbitrary human text — an issue comment carries quotes, newlines,
+        // backslashes, non-ASCII and emoji — must stay ONE line per message, because
+        // the CLI reads line-delimited JSON.
+        let nasty = "line one\nline \"two\" \\ backslash\n\n看起来不对 🚨 — §2";
+        // (queued before the first boundary, whether stdout closes instead of a turn
+        // ending, whether the pipe is broken, extra messages delivered, every text the
+        // pipe received).
+        type Case<'a> = (Vec<&'a str>, bool, bool, u64, Vec<&'a str>);
+        let cases: Vec<Case> = vec![
+            // Nothing arrives: the prompt is the whole conversation and the first turn
+            // boundary closes the pipe.
+            (vec![], false, false, 0, vec!["do the thing"]),
+            // Queued messages ride in oldest-first as distinct turns, and only the
+            // boundary with nothing waiting closes the pipe.
+            (
+                vec!["also handle the edge case", nasty, "third"],
+                false,
+                false,
+                3,
+                vec!["do the thing", "also handle the edge case", nasty, "third"],
+            ),
+            // Stdout EOF means the child is gone: no boundary is coming.
+            (vec![], true, false, 0, vec!["do the thing"]),
+            // The deadline killed the group mid-run: the pump ends quietly.
+            (vec!["never arrives"], false, true, 0, vec![]),
+        ];
+        for (queued, closes, broken, extra, texts) in cases {
+            let (q, inbox) = queue();
+            let beat = fast_beat();
+            for message in queued {
+                q.push(message);
+            }
+            match closes {
+                true => beat.closed(),
+                false => beat.turn_ended(),
+            }
+            let pipe = Pipe::default();
+            pipe.broken.store(broken, Ordering::SeqCst);
+            assert_eq!(pump(pipe.clone(), &beat, &inbox, "do the thing"), extra);
+            assert_eq!(pipe.texts(), texts);
+            let raw = pipe.written.lock().unwrap().clone();
+            let physical = String::from_utf8_lossy(&raw)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count();
+            assert_eq!(physical, texts.len(), "one physical line per message");
+        }
     }
 
     /// The real shape: the pump is already waiting when a producer pushes mid-turn,
@@ -289,73 +307,5 @@ mod tests {
             pipe.texts(),
             vec!["start".to_string(), "wait, one more thing".to_string()]
         );
-    }
-
-    /// Several messages queued at once all ride in, oldest-first, as distinct turns.
-    #[test]
-    fn every_queued_message_is_written_as_its_own_frame() {
-        let (q, inbox) = queue();
-        let beat = fast_beat();
-        q.push("first");
-        q.push("second");
-        q.push("third");
-        beat.turn_ended();
-        let pipe = Pipe::default();
-        assert_eq!(pump(pipe.clone(), &beat, &inbox, "prompt"), 3);
-        assert_eq!(
-            pipe.texts(),
-            vec!["prompt", "first", "second", "third"]
-                .into_iter()
-                .map(String::from)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    /// Stdout EOF means the child is gone: the pump returns rather than waiting for a
-    /// turn boundary that can never arrive.
-    #[test]
-    fn a_closed_stream_ends_the_pump_without_a_turn_boundary() {
-        let (_q, inbox) = queue();
-        let beat = TurnBeat::default();
-        beat.closed();
-        let pipe = Pipe::default();
-        assert_eq!(pump(pipe.clone(), &beat, &inbox, "prompt"), 0);
-        assert_eq!(pipe.texts(), vec!["prompt".to_string()]);
-    }
-
-    /// A broken pipe (the deadline killed the group mid-run) ends the pump quietly
-    /// and reports what it had managed to deliver.
-    #[test]
-    fn a_broken_pipe_ends_the_pump_without_panicking() {
-        let (q, inbox) = queue();
-        let beat = fast_beat();
-        let pipe = Pipe::default();
-        pipe.broken.store(true, Ordering::SeqCst);
-        q.push("never arrives");
-        beat.turn_ended();
-        assert_eq!(pump(pipe.clone(), &beat, &inbox, "prompt"), 0);
-        assert!(pipe.texts().is_empty(), "nothing reached a dead child");
-    }
-
-    /// The framing must survive arbitrary human text — an issue comment carries
-    /// quotes, newlines, backslashes, non-ASCII and emoji — as ONE line per message,
-    /// because the CLI reads line-delimited JSON.
-    #[test]
-    fn adversarial_message_text_stays_one_escaped_frame() {
-        let (q, inbox) = queue();
-        let beat = fast_beat();
-        let nasty = "line one\nline \"two\" \\ backslash\n\n看起来不对 🚨 — §2";
-        q.push(nasty);
-        beat.turn_ended();
-        let pipe = Pipe::default();
-        assert_eq!(pump(pipe.clone(), &beat, &inbox, "prompt"), 1);
-        let raw = pipe.written.lock().unwrap().clone();
-        let text = String::from_utf8_lossy(&raw);
-        assert_eq!(
-            text.lines().filter(|l| !l.trim().is_empty()).count(),
-            2,
-            "one physical line per message however many the body has: {text}"
-        );
-        assert_eq!(pipe.texts()[1], nasty, "and it round-trips verbatim");
     }
 }

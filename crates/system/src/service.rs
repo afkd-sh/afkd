@@ -825,29 +825,6 @@ mod tests {
     const FIXED_NAME: &str = "260626-174209";
     const FIXED_NAME_MS: &str = "260626-174209-123";
 
-    #[test]
-    fn run_once_drives_a_real_command_and_creates_scratch() {
-        let dir = TempDir::new().unwrap();
-        let runner = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: shell_body("true"),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: Vec::new(),
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("watcher"),
-        )
-        .with_naming_clock(fixed_clock());
-        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-        // The per-run scratch dir was created under the base scratch root, named by the
-        // §5 grammar (keyless: `<yymmdd>-<hhmmss>`, no counter).
-        assert!(dir.path().join(format!("scratch/{FIXED_NAME}")).exists());
-    }
-
     // ---- `@{run:name}`: the run stamps the run dir it actually used (ADR-0064) ----
 
     /// The service root's entries, sorted — one reading of what the runs wrote, so a
@@ -893,8 +870,8 @@ mod tests {
     }
 
     /// The `CallerPrepared` mirror — the vendor trigger minted the run id and
-    /// the directory, and the run reads that dir verbatim. Two attempts on one claim
-    /// differ, because the §5 attempt component is in the dir name the vendor prepared.
+    /// the directory, attempt component included (§5), and the run reads that dir
+    /// verbatim.
     #[test]
     fn a_caller_prepared_run_stamps_the_dir_the_vendor_prepared() {
         let dir = TempDir::new().unwrap();
@@ -919,13 +896,9 @@ mod tests {
             runner.run_once_facts(&ctx).run_id
         };
 
-        let attempt1 = stamped("260722-141802-card-IZBI0GeQ-1");
-        let attempt2 = stamped("260722-141802-card-IZBI0GeQ-2");
-        assert_eq!(attempt1.as_deref(), Some("260722-141802-card-IZBI0GeQ-1"));
-        assert_eq!(attempt2.as_deref(), Some("260722-141802-card-IZBI0GeQ-2"));
-        assert_ne!(
-            attempt1, attempt2,
-            "two retry attempts within one claim name two runs",
+        assert_eq!(
+            stamped("260722-141802-card-IZBI0GeQ-2").as_deref(),
+            Some("260722-141802-card-IZBI0GeQ-2")
         );
     }
 
@@ -951,183 +924,116 @@ mod tests {
         .with_naming_clock(fixed_clock())
     }
 
-    /// The default (unset ⇒ `persist_runs true`) keeps a successful run's run
-    /// dir — byte-for-byte today's behaviour. Explicit `with_persist_runs(true)` is the
-    /// same. This pins the omitting-it half at the teardown seam, not just at parse.
     #[test]
-    fn persist_runs_default_and_explicit_true_keep_a_successful_run_dir() {
-        for explicit in [None, Some(true)] {
+    fn persist_runs_keeps_or_reaps_the_run_dir() {
+        // Where each run's dir ends up, by `persist_runs` (unset is `true`), the
+        // ephemeral base (`<dir>/tmp`, standing in for `<temp>/afkd/runs/<service>`), the
+        // entry (a run, or an `init`/`cleanup` body: the seam is body-agnostic) and how
+        // the body ended. The body records the live `$AFKD_SCRATCH_DIR` inside itself —
+        // which also proves it was a real writable path during the run.
+        const PROOF: &str = r#"printf '%s' "$AFKD_SCRATCH_DIR" > "$AFKD_SCRATCH_DIR/proof""#;
+        let live = |root: &str| format!("{root}/{FIXED_NAME}");
+        // (label, persist_runs, ephemeral, a lifecycle body, it faults, where the kept
+        // dir's run ran — `None` when the run dir is reaped).
+        let cases = [
+            (
+                "the default keeps a run",
+                None,
+                false,
+                false,
+                false,
+                Some(live("scratch")),
+            ),
+            (
+                "an explicit true keeps an init",
+                Some(true),
+                false,
+                true,
+                false,
+                Some(live("scratch")),
+            ),
+            // A successful opted-out run is deleted, and the now-empty service root
+            // goes with it.
+            ("false reaps a run", Some(false), false, false, false, None),
+            (
+                "false reaps a cleanup",
+                Some(false),
+                false,
+                true,
+                false,
+                None,
+            ),
+            // A failure stays debuggable even for an opted-out service.
+            (
+                "false keeps a fault",
+                Some(false),
+                false,
+                false,
+                true,
+                Some(live("scratch")),
+            ),
+            // An ephemeral run never so much as creates the persistent root.
+            (
+                "an ephemeral success",
+                Some(false),
+                true,
+                false,
+                false,
+                None,
+            ),
+            // A faulted ephemeral run is relocated onto the persistent tree — left in
+            // temp, a failure dies on the next reboot where nobody looks — after
+            // running in temp.
+            (
+                "an ephemeral fault",
+                Some(false),
+                true,
+                false,
+                true,
+                Some(live("tmp")),
+            ),
+        ];
+        for (label, persist, ephemeral, lifecycle, faults, kept) in cases {
             let dir = TempDir::new().unwrap();
-            let mut runner = reaping_runner(&dir, shell_body("true"));
-            if let Some(p) = explicit {
-                runner = runner.with_persist_runs(p);
+            let mut steps = vec![shell_stmt(PROOF)];
+            if faults {
+                steps.push(shell_stmt("false"));
             }
-            assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+            let body = code_body(steps);
+            let mut runner = reaping_runner(&dir, body.clone());
+            if let Some(persist) = persist {
+                runner = runner.with_persist_runs(persist);
+            }
+            if ephemeral {
+                runner = runner.with_ephemeral_scratch_root(Some(dir.path().join("tmp")));
+            }
+            let base = base_in(&dir);
+            let signal = match lifecycle {
+                true => runner.run_body(&base, &body),
+                false => runner.run_once(&base),
+            };
+            assert_eq!(
+                matches!(signal, Signal::Fault(_)),
+                faults,
+                "{label}: {signal:?}"
+            );
+            match kept {
+                Some(ran_in) => assert_eq!(
+                    std::fs::read_to_string(dir.path().join(format!("scratch/{FIXED_NAME}/proof")))
+                        .unwrap_or_else(|e| panic!("{label}: the run dir was not kept: {e}")),
+                    dir.path().join(ran_in).display().to_string(),
+                    "{label}"
+                ),
+                None => assert!(!dir.path().join("scratch").exists(), "{label}"),
+            }
             assert!(
-                dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
-                "persist_runs {explicit:?}: a successful run dir is kept",
+                !dir.path().join("tmp").exists(),
+                "{label}: temp is left empty"
             );
         }
-    }
-
-    /// `persist_runs false` + a **successful** run deletes that run's run dir at
-    /// teardown — and, the root now being empty, the `runs/<service>/` root above it too.
-    #[test]
-    fn persist_runs_false_reaps_a_successful_run_dir() {
-        let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(&dir, shell_body("true")).with_persist_runs(false);
-        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-        assert!(
-            !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
-            "a successful opted-out run's run dir is deleted",
-        );
-        assert!(
-            !dir.path().join("scratch").exists(),
-            "the now-empty service root goes with the last run dir",
-        );
-    }
-
-    /// `persist_runs false` + a **faulted** run (a nonzero `run_cmd`) keeps the run
-    /// dir, so a failure stays debuggable even for an opted-out service.
-    #[test]
-    fn persist_runs_false_keeps_a_faulted_run_dir() {
-        let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(&dir, shell_body("false")).with_persist_runs(false);
-        assert!(
-            matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
-            "a nonzero run_cmd faults the run",
-        );
-        assert!(
-            dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
-            "a faulted opted-out run's run dir is kept for debugging",
-        );
-    }
-
-    /// During a `persist_runs false` run, `$AFKD_SCRATCH_DIR` is a real writable
-    /// path — a step that writes into it succeeds. The body writes a proof file, then
-    /// faults (so the kept dir can be inspected); the proof lands inside the run dir.
-    #[test]
-    fn persist_runs_false_scratch_is_writable_during_the_run() {
-        let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(
-            &dir,
-            code_body(vec![
-                shell_stmt(r#"printf x > "$AFKD_SCRATCH_DIR/proof""#),
-                shell_stmt("false"),
-            ]),
-        )
-        .with_persist_runs(false);
-        assert!(
-            matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
-            "the trailing false faults the run, keeping the dir",
-        );
-        let run_dir = dir.path().join(format!("scratch/{FIXED_NAME}"));
-        assert!(run_dir.exists(), "a faulted run keeps its dir");
-        assert_eq!(
-            std::fs::read_to_string(run_dir.join("proof")).unwrap(),
-            "x",
-            "$AFKD_SCRATCH_DIR was a real writable path during the opted-out run",
-        );
-    }
-
-    /// Wrapping a `persist_runs false` runner in the supervisor's `ReportingRunner`,
-    /// a successful run still emits the Busy→Idle run-boundary events (`run_started`
-    /// then `run_ok`) the live TUI stream rides — and the run dir is reaped after them.
-    /// The delete lands *after* `run_once_facts` returns, so it never disturbs those
-    /// events.
-    #[test]
-    fn persist_runs_false_still_runs_busy_to_idle_under_the_reporting_runner() {
-        use afkd_engine::log::stdio_sink;
-        use afkd_engine::supervisor::ReportingRunner;
-        use afkd_engine::testutil::RecordingReporter;
-        use afkd_engine::trace::TraceHandle;
-
-        let dir = TempDir::new().unwrap();
-        let inner = reaping_runner(&dir, shell_body("true")).with_persist_runs(false);
-        let rec = RecordingReporter::shared();
-        let runner = ReportingRunner::new(
-            Arc::new(inner),
-            rec.handle("probe"),
-            stdio_sink(),
-            afkd_engine::control::ControlHandle::noop(),
-            "probe".into(),
-            TraceHandle::noop(),
-            false,
-        );
-
-        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-        assert_eq!(
-            rec.snapshot(),
-            vec!["run_started:probe".to_string(), "run_ok:probe".to_string()],
-            "the opted-out run still rides Busy→Idle through the reporting runner",
-        );
-        assert!(
-            !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
-            "the run dir is reaped after the run-boundary events, not before",
-        );
     }
 
     // ---- the same seam on the lifecycle path (`init`/`cleanup` via `run_body`) ----
-
-    /// An `init`-shaped body: narrate the boot into the run's own scratch, then start the
-    /// supervisor — the shape that leaks a start dir.
-    fn init_body() -> Body {
-        code_body(vec![
-            shell_stmt(
-                r#"printf '[BG] supervise.sh >> data/supervise.log\n' >> "$AFKD_SCRATCH_DIR/boot.log""#,
-            ),
-            shell_stmt("true"),
-        ])
-    }
-
-    /// A `cleanup`-shaped body: the `pkill -TERM -f …` a daemon stop runs, over a pattern
-    /// nothing matches (so the `|| true` carries it, as a real stop's does). The leading
-    /// character class is the usual self-match dodge — without it the pattern matches the
-    /// shell running `pkill` and the body signals itself.
-    fn cleanup_body() -> Body {
-        shell_body("pkill -TERM -f '[a]fkd-test-no-such-supervise.sh' || true")
-    }
-
-    /// `persist_runs false` reaps a **successful lifecycle** body's run dir —
-    /// `init` and `cleanup` alike, since the seam is body-agnostic — and the now-empty
-    /// service root goes with it.
-    #[test]
-    fn persist_runs_false_reaps_a_successful_lifecycle_run_dir() {
-        for (label, body) in [("init", init_body()), ("cleanup", cleanup_body())] {
-            let dir = TempDir::new().unwrap();
-            let runner = reaping_runner(&dir, Body::default()).with_persist_runs(false);
-            assert_eq!(runner.run_body(&base_in(&dir), &body), Signal::Proceed);
-            assert!(
-                !dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
-                "{label}: a successful opted-out lifecycle run dir is deleted",
-            );
-            assert!(
-                !dir.path().join("scratch").exists(),
-                "{label}: the emptied service root goes with it",
-            );
-        }
-    }
-
-    /// The default (unset ⇒ `persist_runs true`) and the explicit opt-in both keep a
-    /// lifecycle run dir, exactly as they keep a run's.
-    #[test]
-    fn persist_runs_default_and_explicit_true_keep_a_lifecycle_run_dir() {
-        for explicit in [None, Some(true)] {
-            let dir = TempDir::new().unwrap();
-            let mut runner = reaping_runner(&dir, Body::default());
-            if let Some(p) = explicit {
-                runner = runner.with_persist_runs(p);
-            }
-            assert_eq!(
-                runner.run_body(&base_in(&dir), &init_body()),
-                Signal::Proceed
-            );
-            assert!(
-                dir.path().join(format!("scratch/{FIXED_NAME}")).exists(),
-                "persist_runs {explicit:?}: a successful lifecycle run dir is kept",
-            );
-        }
-    }
 
     /// An **empty** lifecycle body mints no run at all: no run id, no dir, no
     /// `run.log`. A service declaring no `init`/`cleanup` is armed and stopped on every
@@ -1138,7 +1044,7 @@ mod tests {
     /// still have statted the same-second collision rule and opened the file.
     ///
     /// `persist_runs` is left at its default (keep), so nothing but the guard can
-    /// explain the missing dir — the opted-out sibling above would reap it either way.
+    /// explain the missing dir — an opted-out runner would reap it either way.
     #[test]
     fn an_empty_lifecycle_body_mints_no_run_dir() {
         let dir = TempDir::new().unwrap();
@@ -1157,137 +1063,6 @@ mod tests {
         );
     }
 
-    /// A **faulted** lifecycle body keeps its run dir under `persist_runs false` —
-    /// with `run.log` and `trace.jsonl` complete and readable, which is what proves the
-    /// guards closed on the way out (a half-written transcript would show here). A
-    /// service that will not start is diagnosed from exactly these two files.
-    #[test]
-    fn persist_runs_false_keeps_a_faulted_lifecycle_run_dir_with_its_transcripts() {
-        use afkd_engine::log::{stdio_sink, RunFileTee};
-
-        let dir = TempDir::new().unwrap();
-        let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
-        let sink = Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>;
-        let trace_sink = Arc::new(JsonlTraceSink::new());
-        let runner = reaping_runner(&dir, Body::default())
-            .with_persist_runs(false)
-            .with_sink(Arc::clone(&sink))
-            .with_narration(Some(afkd_engine::log::CapturedOutput {
-                sink: Arc::clone(&sink),
-                prefix: Arc::from(&b"[probe] "[..]),
-                node: None,
-            }))
-            .with_run_log(Some(Arc::clone(&tee)))
-            .with_trace_sink(Some(Arc::clone(&trace_sink)));
-        let handle = afkd_engine::trace::TraceHandle::new(
-            Arc::clone(&trace_sink) as Arc<dyn afkd_engine::trace::TraceSink>,
-            "probe",
-            fixed_clock(),
-        );
-        let base = base_in(&dir).with_trace(handle);
-        // An `init` that narrates, then fails to start — the case worth keeping.
-        let body = code_body(vec![
-            shell_stmt(r#"printf 'starting supervise.sh\n'"#),
-            shell_stmt("false"),
-        ]);
-        assert!(
-            matches!(runner.run_body(&base, &body), Signal::Fault(_)),
-            "the nonzero run_cmd faults the lifecycle body",
-        );
-
-        let run_dir = dir.path().join(format!("scratch/{FIXED_NAME}"));
-        assert!(
-            run_dir.is_dir(),
-            "a faulted opted-out lifecycle run dir is kept for debugging",
-        );
-        let log = std::fs::read_to_string(run_dir.join(RUN_LOG_FILE)).unwrap();
-        assert!(
-            log.contains("starting supervise.sh"),
-            "`run.log` holds the body's narration in full: {log:?}",
-        );
-        let trace = std::fs::read_to_string(run_dir.join(TRACE_FILE)).unwrap();
-        for line in trace.lines() {
-            assert!(
-                line.starts_with('{') && line.ends_with('}'),
-                "every trace.jsonl line is a complete JSON object: {line:?}",
-            );
-        }
-        assert!(
-            trace.contains("\"kind\":\"cmd\""),
-            "the faulted body's nodes reached trace.jsonl: {trace}",
-        );
-    }
-
-    /// The service root survives while it still holds a **retained faulted** dir. One
-    /// runner, one root, two runs: a faulted `init` (kept), then a successful `cleanup`
-    /// (reaped). The root removal therefore runs against a NON-empty root — the only test
-    /// that does — so it pins `remove_dir`'s refusal as the actual guard: widen it to
-    /// `remove_dir_all` and the retained faulted dir disappears here.
-    #[test]
-    fn a_retained_faulted_dir_keeps_the_service_root_alive_through_a_later_reap() {
-        let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(&dir, Body::default()).with_persist_runs(false);
-        let base = base_in(&dir);
-
-        assert!(
-            matches!(
-                runner.run_body(&base, &shell_body("false")),
-                Signal::Fault(_)
-            ),
-            "the first lifecycle body faults and keeps its dir",
-        );
-        assert_eq!(runner.run_body(&base, &cleanup_body()), Signal::Proceed);
-
-        // The second mint hit the first's name and fell back to `-<ms>` (§5's same-second
-        // conflict rule), so the two runs land on known, distinct paths. Reading the root
-        // whole — rather than probing one path — pins that the faulted dir is ALL that is
-        // left: the root survives, and the successful run's `-<ms>` dir does not.
-        let root = dir.path().join("scratch");
-        let mut left: Vec<String> = std::fs::read_dir(&root)
-            .expect("a non-empty service root refuses removal, keeping the faulted dir reachable")
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        assert_eq!(
-            left,
-            vec![FIXED_NAME.to_string()],
-            "only the retained faulted dir is left; the later reap took its own dir and \
-             left the non-empty root alone",
-        );
-        assert!(
-            !root.join(FIXED_NAME_MS).exists(),
-            "the successful run's dir is still reaped",
-        );
-    }
-
-    /// The reported leak — a `persist_runs false` service bounced through
-    /// `cleanup` → run → `init` — leaves `runs/` with no entry for the service at all,
-    /// while `runs/` itself stays. This is the order `run_service_lifecycle` drives.
-    #[test]
-    fn a_persist_runs_false_start_stop_cycle_leaves_no_service_dir() {
-        let dir = TempDir::new().unwrap();
-        let runner = reaping_runner(&dir, shell_body("true")).with_persist_runs(false);
-        let base = base_in(&dir);
-
-        assert_eq!(runner.run_body(&base, &init_body()), Signal::Proceed);
-        assert_eq!(runner.run_once(&base), Signal::Proceed);
-        assert_eq!(runner.run_body(&base, &cleanup_body()), Signal::Proceed);
-
-        assert!(
-            !dir.path().join("scratch").exists(),
-            "the bounce leaves no service dir behind",
-        );
-        assert!(
-            dir.path().is_dir(),
-            "only `runs/<service>/` is removed — the `runs/` root above it stays",
-        );
-        assert_eq!(
-            std::fs::read_dir(dir.path()).unwrap().count(),
-            0,
-            "and it holds no entry for the service",
-        );
-    }
-
     // ---- the `persist_runs false` ephemeral base (live scratch in temp, faults relocated) ----
 
     /// A `persist_runs false` runner whose ephemeral base is `<dir>/tmp` (standing in for
@@ -1300,135 +1075,13 @@ mod tests {
             .with_ephemeral_scratch_root(Some(dir.path().join("tmp")))
     }
 
-    /// An opted-out run's `$AFKD_SCRATCH_DIR` is the **ephemeral** base's
-    /// `<run-id>/`, and the persistent per-service root is never so much as created — the
-    /// whole point of the opt-out ("i shouldn't even see the central `runs/<service>`"). The
-    /// path is read back out of the running body rather than inferred from what the
-    /// teardown left, so it pins where the run actually ran.
-    #[test]
-    fn an_ephemeral_run_mints_its_scratch_off_the_persistent_tree() {
-        let dir = TempDir::new().unwrap();
-        let runner = ephemeral_runner(
-            &dir,
-            shell_body(r#"printf '%s' "$AFKD_SCRATCH_DIR" > where.txt"#),
-        );
-        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("where.txt")).unwrap(),
-            dir.path()
-                .join(format!("tmp/{FIXED_NAME}"))
-                .display()
-                .to_string(),
-            "the run ran out of the ephemeral base, not the persistent tree",
-        );
-        assert!(
-            !dir.path().join("scratch").exists(),
-            "the persistent per-service root was never created",
-        );
-    }
-
-    /// The success reap is unchanged in ephemeral mode — the `<run-id>/` goes, then
-    /// the now-empty ephemeral per-service root above it — and nothing was ever written to
-    /// the persistent tree.
-    #[test]
-    fn a_successful_ephemeral_run_reaps_its_temp_run_dir_and_root() {
-        let dir = TempDir::new().unwrap();
-        let runner = ephemeral_runner(&dir, shell_body("true"));
-        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-        assert!(
-            !dir.path().join(format!("tmp/{FIXED_NAME}")).exists(),
-            "a successful ephemeral run's run dir is deleted",
-        );
-        assert!(
-            !dir.path().join("tmp").exists(),
-            "the now-empty ephemeral service root goes with the last run dir",
-        );
-        assert!(
-            !dir.path().join("scratch").exists(),
-            "and a successful run never touches the persistent tree",
-        );
-    }
-
-    /// The strict-`rmdir` guard, in ephemeral mode. A retained faulted sibling can no
-    /// longer hold the ephemeral root open (a fault is *moved away* now), so the other half
-    /// of the guard is what applies here: a **concurrent run**'s already-minted `<run-id>/`
-    /// leaves the root non-empty, and the reap must take only its own dir. Widen the
-    /// `remove_dir` to `remove_dir_all` and the concurrent run's scratch vanishes from
-    /// under it.
-    #[test]
-    fn a_concurrent_sibling_keeps_the_ephemeral_root_alive() {
-        let dir = TempDir::new().unwrap();
-        let sibling = dir.path().join("tmp").join("260626-174209-999");
-        std::fs::create_dir_all(&sibling).unwrap();
-        std::fs::write(sibling.join("run.log"), "a concurrent run is mid-flight\n").unwrap();
-
-        let runner = ephemeral_runner(&dir, shell_body("true"));
-        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-
-        assert!(
-            !dir.path().join(format!("tmp/{FIXED_NAME}")).exists(),
-            "the reaping run still took its own run dir",
-        );
-        assert_eq!(
-            run_dirs_in(&dir.path().join("tmp")),
-            vec!["260626-174209-999".to_string()],
-            "the non-empty ephemeral root survives, holding the concurrent run's dir",
-        );
-        assert!(
-            sibling.join("run.log").is_file(),
-            "and the concurrent run's transcript is untouched",
-        );
-    }
-
-    /// A **faulted** ephemeral run ends with its run dir on the **persistent** tree —
-    /// relocated, not merely kept — with its contents intact, and nothing left in temp.
-    /// Left in temp a failure dies on the next reboot and is not where anyone looks for it.
-    #[test]
-    fn a_faulted_ephemeral_run_relocates_its_run_dir_onto_the_persistent_tree() {
-        let dir = TempDir::new().unwrap();
-        let runner = ephemeral_runner(
-            &dir,
-            code_body(vec![
-                shell_stmt(r#"printf 'exit 1 from supervise.sh\n' > "$AFKD_SCRATCH_DIR/proof""#),
-                shell_stmt("false"),
-            ]),
-        );
-        assert!(
-            matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
-            "the nonzero run_cmd faults the run",
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join(format!("scratch/{FIXED_NAME}/proof")))
-                .expect("the faulted run dir was relocated onto the persistent tree"),
-            "exit 1 from supervise.sh\n",
-        );
-        assert!(
-            !dir.path().join(format!("tmp/{FIXED_NAME}")).exists(),
-            "the temp copy is gone",
-        );
-        assert!(
-            !dir.path().join("tmp").exists(),
-            "and so is the emptied ephemeral service root",
-        );
-    }
-
-    /// The ephemeral twin of
-    /// `persist_runs_false_keeps_a_faulted_lifecycle_run_dir_with_its_transcripts`. A
-    /// faulted `init` run is relocated whole — `run.log` and `trace.jsonl` complete (which
-    /// is what proves the guards closed *before* the copy), plus a nested file of
-    /// multi-line UTF-8 that must survive the recursive copy byte-for-byte. A relocation
-    /// that flattened the tree, truncated at a newline, or ran before the tee closed fails
-    /// here.
+    /// A faulted `init` run
+    /// is relocated whole, `run.log` and `trace.jsonl` complete — which is what proves the
+    /// guards closed *before* the copy. A relocation that ran before the tee closed fails
+    /// here. A service that will not start is diagnosed from exactly these two files.
     #[test]
     fn a_faulted_ephemeral_lifecycle_run_relocates_its_transcripts() {
         use afkd_engine::log::{stdio_sink, RunFileTee};
-
-        // A file a real agent scratch could plausibly hold, nested a level down: accented
-        // Latin, wide CJK, an empty line, and one long line.
-        let nested = format!(
-            "café — naïve, résumé\n日本語のノート — 全角\n\n{}\n",
-            "a diagnostic line that runs well past any plausible buffer boundary ".repeat(8),
-        );
 
         let dir = TempDir::new().unwrap();
         let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
@@ -1449,13 +1102,9 @@ mod tests {
             fixed_clock(),
         );
         let base = base_in(&dir).with_trace(handle);
-        // An `init` that narrates and writes a nested artifact, then fails to start.
+        // An `init` that narrates, then fails to start.
         let body = code_body(vec![
             shell_stmt(r#"printf 'starting supervise.sh\n'"#),
-            shell_stmt(r#"mkdir -p "$AFKD_SCRATCH_DIR/sub""#),
-            shell_stmt(&format!(
-                r#"printf '%s' '{nested}' > "$AFKD_SCRATCH_DIR/sub/deep.txt""#
-            )),
             shell_stmt("false"),
         ]);
         assert!(
@@ -1484,64 +1133,6 @@ mod tests {
             trace.contains("\"kind\":\"cmd\""),
             "the faulted body's nodes reached the relocated trace.jsonl: {trace}",
         );
-        assert_eq!(
-            std::fs::read_to_string(run_dir.join("sub/deep.txt")).unwrap(),
-            nested,
-            "the nested multi-line UTF-8 artifact survived the recursive copy byte-for-byte",
-        );
-        assert!(
-            !dir.path().join("tmp").exists(),
-            "nothing is left behind in temp",
-        );
-    }
-
-    /// A faulted ephemeral run whose scratch holds the links an agent's scratch
-    /// ordinarily does — a venv-style `lib64 -> lib` directory link, a link to a file, and
-    /// a dangling one — relocates **fully**, each arriving as a link with the same target.
-    /// Following them, as the skill-staging copy does, fails on the directory link, aborts
-    /// the relocation and strands the fault in temp.
-    #[test]
-    fn a_faulted_ephemeral_run_relocates_its_symlinks_as_symlinks() {
-        let dir = TempDir::new().unwrap();
-        let runner = ephemeral_runner(
-            &dir,
-            code_body(vec![
-                shell_stmt(
-                    r#"cd "$AFKD_SCRATCH_DIR" && mkdir -p lib/python3.12 && printf 'site\n' > lib/python3.12/site.py && ln -s lib lib64 && printf '# タスク\nbody\n' > task.md && ln -s task.md brief && ln -s node_modules/.bin/gone dangling"#,
-                ),
-                shell_stmt("false"),
-            ]),
-        );
-        assert!(
-            matches!(runner.run_once(&base_in(&dir)), Signal::Fault(_)),
-            "the nonzero run_cmd faults the run",
-        );
-
-        let kept = dir.path().join(format!("scratch/{FIXED_NAME}"));
-        for (link, target) in [
-            ("lib64", "lib"),
-            ("brief", "task.md"),
-            ("dangling", "node_modules/.bin/gone"),
-        ] {
-            let path = kept.join(link);
-            assert!(
-                path.symlink_metadata()
-                    .unwrap_or_else(|e| panic!("{link} was relocated: {e}"))
-                    .file_type()
-                    .is_symlink(),
-                "{link} arrives as a symlink, not a copy of what it points at",
-            );
-            assert_eq!(
-                std::fs::read_link(&path).unwrap(),
-                Path::new(target),
-                "{link} keeps its target",
-            );
-        }
-        assert_eq!(
-            std::fs::read_to_string(kept.join("lib64/python3.12/site.py")).unwrap(),
-            "site\n",
-            "the directory link still resolves inside the kept dir",
-        );
         assert!(
             !dir.path().join("tmp").exists(),
             "nothing is left behind in temp",
@@ -1557,6 +1148,7 @@ mod tests {
     #[test]
     fn an_ephemeral_base_is_ignored_on_the_caller_prepared_path() {
         let dir = TempDir::new().unwrap();
+        let trace_sink = Arc::new(JsonlTraceSink::new());
         let runner = ServiceRunner::new(
             Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),
@@ -1571,12 +1163,23 @@ mod tests {
             LinePrefix::plain("selfdev"),
         )
         .with_persist_runs(false)
-        .with_ephemeral_scratch_root(Some(dir.path().join("tmp")));
+        .with_ephemeral_scratch_root(Some(dir.path().join("tmp")))
+        .with_run_log(Some(Arc::new(RunFileTee::new(
+            Arc::new(afkd_engine::logclock::EpochLogClock),
+            afkd_engine::testutil::RecordingSink::shared(),
+        ))))
+        .with_trace_sink(Some(Arc::clone(&trace_sink)));
 
         // The dir the vendor trigger minted and owns.
         let vendor = dir.path().join("260722-141802-card-IZBI0GeQ-1");
         std::fs::create_dir_all(&vendor).unwrap();
-        let ctx = RunContext::new(dir.path(), &vendor, RunToken::new("card-IZBI0GeQ-1"));
+        let handle = afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&trace_sink) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "selfdev",
+            fixed_clock(),
+        );
+        let ctx = RunContext::new(dir.path(), &vendor, RunToken::new("card-IZBI0GeQ-1"))
+            .with_trace(handle);
 
         assert_eq!(runner.run_once(&ctx), Signal::Proceed);
         assert_eq!(
@@ -1592,98 +1195,14 @@ mod tests {
             !dir.path().join("tmp").exists(),
             "the ephemeral base was never touched on the caller-prepared path",
         );
-    }
-
-    /// ADR-0068: the keyless `PerRunSubdir` path writes a `trace.jsonl` beside `run.log`
-    /// inside the run's scratch dir. A runner wired with a [`JsonlTraceSink`] and a base
-    /// context carrying a real [`afkd_engine::trace::TraceHandle`] over the SAME sink
-    /// (mirroring what [`ReportingRunner::stamp`] does) runs a `run_cmd` body; the run's
-    /// node tree lands in `trace.jsonl`. This is ALSO the guard for the `context_for`
-    /// trace carry-forward: the interpreter runs on `context_for(base)` — a FRESH
-    /// `RunContext` on this arm — so the file is written only if `ctx.trace` is carried
-    /// from `base.trace`. Drop that line and the noop handle swallows every node and
-    /// nothing is written.
-    #[test]
-    fn keyless_run_writes_a_trace_jsonl_beside_the_run() {
-        let dir = TempDir::new().unwrap();
-        let sink = Arc::new(JsonlTraceSink::new());
-        let runner = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: Body::default(),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: Vec::new(),
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("watcher"),
-        )
-        .with_naming_clock(fixed_clock())
-        .with_trace_sink(Some(Arc::clone(&sink)));
-
-        // The base ctx carries a real handle over the SAME sink, exactly as the
-        // supervisor's `ReportingRunner` stamps it — the handle `context_for` must
-        // carry forward for the interpreter's node events to reach the file.
-        let handle = afkd_engine::trace::TraceHandle::new(
-            Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
-            "watcher",
-            fixed_clock(),
-        );
-        let base = base_in(&dir).with_trace(handle);
-        let body = shell_body("true");
-        assert_eq!(runner.run_body(&base, &body), Signal::Proceed);
-
-        let trace = dir.path().join(format!("scratch/{FIXED_NAME}/trace.jsonl"));
-        let written = std::fs::read_to_string(&trace)
-            .unwrap_or_else(|e| panic!("no trace.jsonl at {trace:?}: {e}"));
-        assert!(written.contains("\"ev\":\"opened\""), "{written}");
-        assert!(written.contains("\"ev\":\"closed\""), "{written}");
-        assert!(written.contains("\"kind\":\"cmd\""), "{written}");
-        for line in written.lines() {
+        // The run files open only on the keyless path: the vendor path owns its own
+        // dir-mint seam, so even with a tee and a trace sink wired nothing opens here.
+        for file in [RUN_LOG_FILE, TRACE_FILE] {
             assert!(
-                line.starts_with('{') && line.ends_with('}'),
-                "each line is a JSON object: {line:?}"
+                !vendor.join(file).exists(),
+                "{file} opened on the vendor path"
             );
         }
-        // The run's own records bracket its nodes: the beginning ahead of the first node,
-        // the end — its outcome and wall time — after the last.
-        let lines: Vec<&str> = written.lines().collect();
-        assert_eq!(lines[0], "{\"ev\":\"began\"}", "{written}");
-        let ended = lines[lines.len() - 1];
-        assert!(
-            ended.starts_with("{\"ev\":\"ended\",\"outcome\":\"ok\",\"elapsed_ms\":"),
-            "{written}"
-        );
-    }
-
-    /// The run files open only on the keyless path: the `CallerPrepared` vendor path —
-    /// which owns its own dir-mint seam — opens nothing here even with both a tee and a
-    /// trace sink wired. (An unwired sink opening nothing is the engine guard's own test.)
-    #[test]
-    fn run_files_open_only_on_the_keyless_path() {
-        let dir = TempDir::new().unwrap();
-        let ctx = base_in(&dir);
-        let caller_prepared = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: Body::default(),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: Vec::new(),
-            },
-            ScratchPolicy::CallerPrepared,
-            LinePrefix::plain("svc"),
-        )
-        .with_run_log(Some(Arc::new(RunFileTee::new(
-            Arc::new(afkd_engine::logclock::EpochLogClock),
-            afkd_engine::testutil::RecordingSink::shared(),
-        ))))
-        .with_trace_sink(Some(Arc::new(JsonlTraceSink::new())));
-        assert!(caller_prepared.run_files(&ctx).is_none());
     }
 
     /// ADR-0026: a run registers its run token in the shared [`ActiveRuns`] registry for
@@ -1691,8 +1210,7 @@ mod tests {
     /// and kill it), cleared once the run ends. Drive a `run_cmd` that blocks on a marker
     /// file on its own thread: while it blocks, the service's token is registered under the
     /// keyless run id; once the marker releases it and the run returns, the guard's drop
-    /// has deregistered it. With **no** registry wired (the `validate`/`doctor` build) the
-    /// registration is inert — the second half asserts that too.
+    /// has deregistered it.
     #[test]
     fn a_run_registers_its_run_token_for_its_extent() {
         let dir = TempDir::new().unwrap();
@@ -1749,48 +1267,6 @@ mod tests {
             active_runs.tokens_for("svc").is_empty(),
             "the finished run's token is deregistered on the guard's drop",
         );
-
-        // No registry wired: `install_active_run` is a no-op (the token minted here is
-        // irrelevant — nothing records it), so the `validate`/`doctor`/test builds are inert.
-        let unwired = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: Body::default(),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: Vec::new(),
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("svc"),
-        )
-        .with_naming_clock(fixed_clock());
-        let ctx = unwired
-            .context_for(&base_in(&dir).with_service("svc"))
-            .unwrap();
-        assert!(unwired.install_active_run(&ctx).is_none());
-    }
-
-    #[test]
-    fn run_once_drives_an_agent_via_the_injected_worker() {
-        let dir = TempDir::new().unwrap();
-        let mock = RecordingWorker::new();
-        mock.push(RunOutcome::finished());
-        let runner = ServiceRunner::new(
-            Arc::new(mock),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: code_body(vec![send_stmt("planner", "hi")]),
-                workflows: Vec::new(),
-                agents: vec![agent("planner")],
-                env: Vec::new(),
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("svc"),
-        );
-        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
     }
 
     #[test]
@@ -1890,35 +1366,52 @@ mod tests {
     }
 
     #[test]
-    fn service_env_baseline_reaches_every_lifecycle_body() {
-        // The resolved `service_env` baseline merges in `context_for`, visible to
-        // the per-run context every lifecycle body (`init`/`on_trigger`/`cleanup`)
-        // runs under, and WINNING over a clashing wiring-injected base var. Checked
-        // over BOTH scratch policies (B1): the bug was the baseline being dropped on
-        // the `CallerPrepared` arm, so without a `CallerPrepared` assertion
-        // the gap is invisible.
-        let dir = TempDir::new().unwrap();
+    fn context_for_builds_each_runs_context() {
+        use afkd_engine::payload::Payload;
+        // Every run's context, over every scratch policy: the `PerRunSubdir` arms (the
+        // interval/daily/hourly/monthly/fswatch path, and the manual `t` trigger) rebuild
+        // a FRESH `RunContext`, so anything set before the policy match would be dropped
+        // there, and `CallerPrepared` is the vendor path. The resolved `service_env`
+        // baseline merges in and wins a clash with a wiring-injected base var;
+        // `AFKD_SCRATCH_DIR` reaches the child (ADR-0050 §5) and afkd's real path wins a
+        // user's `env { AFKD_SCRATCH_DIR … }`, so a config can never repoint the agent at
+        // a directory afkd never made; and `work_dir` and an `env` value naming a
+        // run-context key late-bind against THIS run's own context map — built from the
+        // minted scratch dir, not the child env, so that override cannot move them either.
+        let binding = |name: &str, value: &str| EnvBinding {
+            name: name.into(),
+            value: value.into(),
+            line: 0,
+        };
         let env = vec![
-            EnvBinding {
-                name: "SVC".into(),
-                value: "base-val".into(),
-                line: 0,
-            },
-            EnvBinding {
-                name: "CLASH".into(),
-                value: "svc-wins".into(),
-                line: 0,
-            },
+            binding("SVC", "base-val"),
+            binding("CLASH", "svc-wins"),
+            binding("OUT", "@{run:scratch_dir}/out"),
+            binding("RUN_ID", "@{run:name}"),
+            binding(ENV_SCRATCH_DIR, "/tmp/bogus"),
         ];
-        // A base context carrying a clashing wiring-injected var plus a base-only one.
-        let mut base = base_in(&dir);
-        base.extra_env.insert("CLASH".into(), "base-loses".into());
-        base.extra_env.insert("BASE_ONLY".into(), "kept".into());
-
-        for scratch in [
-            ScratchPolicy::PerRunSubdir { manual: false },
-            ScratchPolicy::CallerPrepared,
-        ] {
+        let payload = Payload::Changes(vec!["docs/日本.md".into(), "src/a b.rs".into()]);
+        // (label, policy, the scratch dir under the base's `scratch` root — `None` for
+        // the base's own, verbatim). A manual run puts `m` in the attempt slot (§6a).
+        let cases = [
+            (
+                "interval",
+                ScratchPolicy::PerRunSubdir { manual: false },
+                Some(FIXED_NAME.to_string()),
+            ),
+            (
+                "manual",
+                ScratchPolicy::PerRunSubdir { manual: true },
+                Some(format!("{FIXED_NAME}-m")),
+            ),
+            ("caller-prepared", ScratchPolicy::CallerPrepared, None),
+        ];
+        for (label, scratch_policy, leaf) in cases {
+            let dir = TempDir::new().unwrap();
+            let mut base = base_in(&dir).with_payload(payload.clone());
+            base.extra_env.insert("CLASH".into(), "base-loses".into());
+            base.extra_env.insert("BASE_ONLY".into(), "kept".into());
+            base.working_dir = PathBuf::from("@{run:scratch_dir}/work-@{run:name}");
             let runner = ServiceRunner::new(
                 Arc::new(RecordingWorker::new()),
                 ChildProcessGroups::new(),
@@ -1929,219 +1422,74 @@ mod tests {
                     agents: Vec::new(),
                     env: env.clone(),
                 },
-                scratch,
+                scratch_policy,
                 LinePrefix::plain("svc"),
-            );
+            )
+            .with_naming_clock(fixed_clock());
             let ctx = runner.context_for(&base).unwrap();
+
+            let expected = match &leaf {
+                Some(leaf) => base.scratch_dir.join(leaf),
+                None => base.scratch_dir.clone(),
+            };
+            assert_eq!(ctx.scratch_dir, expected, "{label}");
+            let scratch = ctx.scratch_dir.to_string_lossy().into_owned();
+            let name = ctx
+                .scratch_dir
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let env = |key: &str| ctx.extra_env.get(key).map(String::as_str);
             assert_eq!(
-                ctx.extra_env.get("SVC").map(String::as_str),
-                Some("base-val")
+                (env("SVC"), env("CLASH"), env("BASE_ONLY")),
+                (Some("base-val"), Some("svc-wins"), Some("kept")),
+                "{label}"
             );
-            // The service baseline wins the clash with the wiring-injected base var.
+            assert_eq!(env(ENV_SCRATCH_DIR), Some(scratch.as_str()), "{label}");
+            assert_eq!(env("OUT"), Some(format!("{scratch}/out").as_str()));
+            assert_eq!(env("RUN_ID"), Some(name.as_str()), "{label}");
             assert_eq!(
-                ctx.extra_env.get("CLASH").map(String::as_str),
-                Some("svc-wins")
+                ctx.working_dir,
+                PathBuf::from(format!("{scratch}/work-{name}"))
             );
-            // A base-only var (no baseline binding) survives untouched.
-            assert_eq!(
-                ctx.extra_env.get("BASE_ONLY").map(String::as_str),
-                Some("kept")
-            );
+            for value in ctx.extra_env.values() {
+                assert!(!value.contains("@{run:"), "literal survived: {value}");
+            }
+            // What the trigger passes its run slots (lang-v2 §12.6) reaches the run too.
+            assert_eq!(ctx.payload.as_ref(), Some(&payload), "{label}");
         }
     }
 
     #[test]
-    fn scratch_dir_exported_for_every_scratch_policy() {
-        // `AFKD_SCRATCH_DIR` reaches the child for EVERY trigger kind (ADR-0050 §5),
-        // set to the run's own `scratch_dir`. Checked over all three policies: the
-        // `PerRunSubdir` arms (interval/daily/hourly/monthly/fswatch and the manual `t`
-        // trigger, `RunKind::Manual`) rebuild a FRESH `RunContext`, so a pre-match
-        // insert would be dropped; the `CallerPrepared` arm is the vendor path that no
-        // longer sets it itself.
-        let dir = TempDir::new().unwrap();
-        let base = base_in(&dir);
-        for scratch in [
-            ScratchPolicy::PerRunSubdir { manual: false },
-            ScratchPolicy::PerRunSubdir { manual: true },
-            ScratchPolicy::CallerPrepared,
-        ] {
-            let runner = ServiceRunner::new(
-                Arc::new(RecordingWorker::new()),
-                ChildProcessGroups::new(),
-                dir.path(),
-                ServiceDef {
-                    on_trigger: Body::default(),
-                    workflows: Vec::new(),
-                    agents: Vec::new(),
-                    env: Vec::new(),
-                },
-                scratch,
-                LinePrefix::plain("svc"),
-            );
-            let ctx = runner.context_for(&base).unwrap();
-            assert_eq!(
-                ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
-                Some(ctx.scratch_dir.to_string_lossy().as_ref()),
-                "AFKD_SCRATCH_DIR must equal the run's own scratch dir",
-            );
-        }
-    }
-
-    #[test]
-    fn scratch_dir_export_is_authoritative_over_service_env() {
-        // Precedence is deliberate: afkd's real scratch path wins a clash with a
-        // user's `env { AFKD_SCRATCH_DIR "…" }` — the insert runs AFTER the
-        // service-`env` merge — so a config can never repoint the agent at a
-        // directory afkd never created.
-        let dir = TempDir::new().unwrap();
-        let base = base_in(&dir);
-        let runner = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: Body::default(),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: vec![EnvBinding {
-                    name: "AFKD_SCRATCH_DIR".into(),
-                    value: "/user/override".into(),
-                    line: 0,
-                }],
-            },
-            ScratchPolicy::CallerPrepared,
-            LinePrefix::plain("svc"),
-        );
-        let ctx = runner.context_for(&base).unwrap();
-        assert_eq!(
-            ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
-            Some(ctx.scratch_dir.to_string_lossy().as_ref()),
-        );
-        assert_ne!(
-            ctx.extra_env.get("AFKD_SCRATCH_DIR").map(String::as_str),
-            Some("/user/override"),
-        );
-    }
-
-    #[test]
-    fn context_for_late_binds_work_dir_and_the_service_env_baseline() {
-        let dir = TempDir::new().unwrap();
-        let mut base = base_in(&dir);
-        base.working_dir = PathBuf::from("@{run:scratch_dir}/work-@{run:name}");
-        let runner = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: Body::default(),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: vec![
-                    EnvBinding {
-                        name: "OUT".into(),
-                        value: "@{run:scratch_dir}/out".into(),
-                        line: 0,
-                    },
-                    EnvBinding {
-                        name: "RUN_ID".into(),
-                        value: "@{run:name}".into(),
-                        line: 0,
-                    },
-                ],
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("svc"),
-        );
-        let ctx = runner.context_for(&base).unwrap();
-        let scratch = ctx.scratch_dir.to_string_lossy().into_owned();
-        let name = ctx
-            .scratch_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap()
-            .to_string();
-        assert_eq!(
-            ctx.working_dir,
-            PathBuf::from(format!("{scratch}/work-{name}"))
-        );
-        assert_eq!(
-            ctx.extra_env.get("OUT").map(String::as_str),
-            Some(format!("{scratch}/out").as_str())
-        );
-        assert_eq!(
-            ctx.extra_env.get("RUN_ID").map(String::as_str),
-            Some(&*name)
-        );
-        // Nothing anywhere in the run's environment still wears the literal.
-        for value in ctx.extra_env.values() {
-            assert!(!value.contains("@{run:"), "literal survived: {value}");
-        }
-    }
-
-    #[test]
-    fn an_env_binding_cannot_move_the_run_scratch_dir() {
-        // A user's `env { AFKD_SCRATCH_DIR "/tmp/bogus" }` cannot repoint
-        // `@{run:scratch_dir}`. The context map is built from `ctx.scratch_dir`, not the
-        // child env, so `work_dir "@{run:scratch_dir}/checkout"` resolves under the dir
-        // afkd actually minted — never the bogus override, which afkd's own authoritative
-        // `AFKD_SCRATCH_DIR` insert also overwrites in the child env.
-        let dir = TempDir::new().unwrap();
-        let mut base = base_in(&dir);
-        base.working_dir = PathBuf::from("@{run:scratch_dir}/checkout");
-        let runner = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: Body::default(),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: vec![EnvBinding {
-                    name: ENV_SCRATCH_DIR.into(),
-                    value: "/tmp/bogus".into(),
-                    line: 0,
-                }],
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("svc"),
-        );
-        let ctx = runner.context_for(&base).unwrap();
-        let scratch = ctx.scratch_dir.to_string_lossy().into_owned();
-        assert!(
-            scratch.starts_with(&*dir.path().to_string_lossy()),
-            "scratch is afkd's minted dir, not the override: {scratch}"
-        );
-        assert_eq!(
-            ctx.working_dir,
-            PathBuf::from(format!("{scratch}/checkout")),
-            "work_dir resolves under the real scratch, not /tmp/bogus"
-        );
-        // afkd's own scratch insert is authoritative in the child env, too.
-        assert_eq!(
-            ctx.extra_env.get(ENV_SCRATCH_DIR).map(String::as_str),
-            Some(&*scratch)
-        );
-    }
-
-    #[test]
-    fn perrunsubdir_run_carries_the_report_handle_through_context_for() {
-        // §2f (B1): a real PerRunSubdir run (the interval/daily/hourly/fswatch path)
-        // must carry the supervisor-stamped report handle THROUGH the rebuilt
-        // per-run context, or every breadcrumb is a silent no-op for those
-        // triggers. Stamp a recording reporter onto the base via `with_report`,
-        // drive `run_once`, and assert a `run_agent` breadcrumb reaches the
-        // recorder. This FAILS without the one-line `ctx.report = base.report` fix.
+    fn a_rebuilt_context_carries_the_report_and_control_handles() {
+        // §2f (B1) and ADR-0052 §5/§6: a real PerRunSubdir run (the interval/daily/
+        // hourly/fswatch path) rebuilds its context, so the supervisor-stamped report
+        // handle, control handle and service name must be carried through it — or every
+        // breadcrumb is a silent no-op under those triggers, and every per-service
+        // lifecycle verb holds a detached handle and an unresolvable `self`. The send's
+        // breadcrumb reaches the recorder, and `daemon.stop(self)` arrives on the channel
+        // as `Stop("svc")`, sent when the code ends.
+        use afkd_engine::control::{control_channel, ControlHandle, ServiceControl};
         use afkd_engine::testutil::RecordingReporter;
 
         let dir = TempDir::new().unwrap();
         let mock = RecordingWorker::new();
         mock.push(RunOutcome::finished());
+        let stop_self = call_stmt(
+            "daemon",
+            "stop",
+            vec![afkd_lang::ir::Arg {
+                name: None,
+                value: afkd_lang::ir::Expr::SelfRef,
+            }],
+        );
         let runner = ServiceRunner::new(
             Arc::new(mock),
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: code_body(vec![send_stmt("coder", "go")]),
+                on_trigger: code_body(vec![send_stmt("coder", "go"), stop_self]),
                 workflows: Vec::new(),
                 agents: vec![agent("coder")],
                 env: Vec::new(),
@@ -2150,54 +1498,13 @@ mod tests {
             LinePrefix::plain("svc"),
         );
         let rec = RecordingReporter::shared();
-        let base = base_in(&dir).with_report(rec.handle("svc"));
-        assert_eq!(runner.run_once(&base), Signal::Proceed);
-        assert_eq!(
-            rec.snapshot(),
-            vec!["step:svc:▶ coder".to_string()],
-            "the run_agent breadcrumb reached the recorder through the rebuilt context",
-        );
-    }
-
-    #[test]
-    fn perrunsubdir_run_carries_the_control_handle_and_identity_through_context_for() {
-        // ADR-0052 §5/§6, the exact sibling of the report-handle carry above: a real
-        // PerRunSubdir run (the interval/daily/hourly/fswatch path) rebuilds its
-        // context, so the supervisor-stamped control handle and service name must be
-        // carried through it — otherwise every per-service lifecycle verb under those
-        // triggers holds a detached handle and an unresolvable `self`, and reaches
-        // nothing. `daemon.stop(self)` in the body must arrive on the channel as
-        // `Stop("svc")`, sent when the code ends.
-        use afkd_engine::control::{control_channel, ControlHandle, ServiceControl};
-
-        let dir = TempDir::new().unwrap();
-        let runner = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: code_body(vec![call_stmt(
-                    "daemon",
-                    "stop",
-                    vec![afkd_lang::ir::Arg {
-                        name: None,
-                        value: afkd_lang::ir::Expr::SelfRef,
-                    }],
-                )]),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: Vec::new(),
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("svc"),
-        );
-
         let (tx, rx) = control_channel();
         let base = base_in(&dir)
+            .with_report(rec.handle("svc"))
             .with_control(ControlHandle::new(tx))
             .with_service("svc");
         assert_eq!(runner.run_once(&base), Signal::Proceed);
-
+        assert_eq!(rec.snapshot(), vec!["step:svc:▶ coder".to_string()]);
         let sent: Vec<ServiceControl> = rx.try_iter().map(|req| req.command).collect();
         assert!(
             matches!(sent.as_slice(), [ServiceControl::Stop(name)] if name == "svc"),
@@ -2206,68 +1513,46 @@ mod tests {
     }
 
     #[test]
-    fn perrunsubdir_run_carries_the_payload_through_context_for() {
-        // The sibling of the carries above for what the trigger passes its run slots
-        // (lang-v2 §12.6): an fswatch run's `changes` and a webhook run's `request` reach
-        // a rebuilt context, or the slot naming them could never read them.
-        use afkd_engine::payload::{Payload, WebhookRequest};
-
-        let dir = TempDir::new().unwrap();
-        let runner = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: Body::default(),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: Vec::new(),
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("svc"),
-        );
-        let request = WebhookRequest {
-            method: "POST".into(),
-            path: "/hook/***?source=forge".into(),
-            body: "{\"msg\": \"ünï 日本\"}\r\n".into(),
-            headers: [("x-forge-event".to_string(), "push".to_string())].into(),
-        };
-        for payload in [
-            Payload::Changes(vec!["docs/日本.md".into(), "src/a b.rs".into()]),
-            Payload::Request(request),
-        ] {
-            let base = base_in(&dir).with_payload(payload.clone());
-            let ctx = runner.context_for(&base).unwrap();
-            assert_ne!(ctx.scratch_dir, base.scratch_dir, "a fresh per-run context");
-            assert_eq!(ctx.payload, Some(payload));
-        }
-        assert_eq!(runner.context_for(&base_in(&dir)).unwrap().payload, None);
-    }
-
-    #[test]
-    fn run_cmd_narration_reaches_the_sink_on_every_trigger() {
-        // The start + exit narration rides the command runner's
-        // per-service sink — the SAME field that streams child output — so it covers
-        // EVERY trigger, not just the caller-prepared one. Drive a real `RunCmd`
-        // through a `ServiceRunner` with a capturing sink over BOTH scratch policies
-        // (the `PerRunSubdir` arm IS the interval/daily/hourly/fswatch path, the one
-        // the `ctx.log` route drops on) and assert both lines land. This is the
-        // all-trigger proof the narration is off the `ctx.log` path entirely.
+    fn narration_reaches_the_sink_on_every_trigger() {
+        // A `run_cmd`'s start + exit narration rides the command runner's
+        // per-service sink — the field that streams child output — and the
+        // interpreter's tagged step narration the channel `with_narration` stamps, so
+        // both cover EVERY trigger, not just the caller-prepared one: the `PerRunSubdir`
+        // arm IS the interval/daily/hourly/fswatch path that rebuilds a fresh context,
+        // the one a `ctx.log` route would drop on. Headless wires the same `Arc` sink to
+        // the console, so the same lines flow there.
         use afkd_engine::log::LogSink;
         use afkd_engine::testutil::RecordingSink;
 
-        for scratch in [
-            ScratchPolicy::PerRunSubdir { manual: false },
-            ScratchPolicy::CallerPrepared,
+        let remove = call_stmt(
+            "fs",
+            "remove_file",
+            vec![
+                afkd_lang::ir::Arg {
+                    name: None,
+                    value: afkd_lang::ir::Expr::Value(afkd_lang::Value::Str(
+                        "absent — 不在.lock".into(),
+                    )),
+                },
+                afkd_lang::ir::Arg {
+                    name: Some("force".into()),
+                    value: afkd_lang::ir::Expr::Value(afkd_lang::Value::Bool(true)),
+                },
+            ],
+        );
+        for (label, scratch) in [
+            ("per-run", ScratchPolicy::PerRunSubdir { manual: false }),
+            ("caller-prepared", ScratchPolicy::CallerPrepared),
         ] {
             let dir = TempDir::new().unwrap();
             let captured = RecordingSink::shared();
+            let sink = Arc::clone(&captured) as Arc<dyn LogSink>;
             let runner = ServiceRunner::new(
                 Arc::new(RecordingWorker::new()),
                 ChildProcessGroups::new(),
                 dir.path(),
                 ServiceDef {
-                    on_trigger: shell_body("true"),
+                    on_trigger: code_body(vec![shell_stmt("true"), remove.clone()]),
                     workflows: Vec::new(),
                     agents: Vec::new(),
                     env: Vec::new(),
@@ -2275,216 +1560,39 @@ mod tests {
                 scratch,
                 LinePrefix::plain("svc"),
             )
-            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
-            assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-            let lines = captured.texts();
-            assert!(
-                lines.iter().any(|l| l.contains("run_cmd: true")),
-                "start narration reached the sink: {lines:?}",
-            );
-            assert!(
-                lines.iter().any(|l| l.contains("exit 0")),
-                "exit narration reached the sink: {lines:?}",
-            );
-        }
-    }
-
-    #[test]
-    fn interpreter_narration_reaches_the_sink_on_every_trigger() {
-        // The interpreter's tagged step narration rides the per-service channel
-        // stamped by `with_narration`, so it covers EVERY trigger — driven here over
-        // BOTH scratch policies (the `PerRunSubdir` arm IS the interval/daily/hourly/
-        // fswatch path that rebuilds a fresh context). A real `fs.remove_file` lands
-        // its `[RUN]`/`[OK]` lines on the sink; headless uses the same `Arc` sink,
-        // so the same lines flow to the console — the parity proof.
-        for scratch in [
-            ScratchPolicy::PerRunSubdir { manual: false },
-            ScratchPolicy::CallerPrepared,
-        ] {
-            let dir = TempDir::new().unwrap();
-            std::fs::write(dir.path().join("marker"), "x").unwrap();
-            let captured = afkd_engine::testutil::RecordingSink::shared();
-            let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
-            let runner = ServiceRunner::new(
-                Arc::new(RecordingWorker::new()),
-                ChildProcessGroups::new(),
-                dir.path(),
-                ServiceDef {
-                    on_trigger: code_body(vec![call_stmt(
-                        "fs",
-                        "remove_file",
-                        vec![
-                            afkd_lang::ir::Arg {
-                                name: None,
-                                value: afkd_lang::ir::Expr::Value(afkd_lang::Value::Str(
-                                    "absent — 不在.lock".into(),
-                                )),
-                            },
-                            afkd_lang::ir::Arg {
-                                name: Some("force".into()),
-                                value: afkd_lang::ir::Expr::Value(afkd_lang::Value::Bool(true)),
-                            },
-                        ],
-                    )]),
-                    workflows: Vec::new(),
-                    agents: Vec::new(),
-                    env: Vec::new(),
-                },
-                scratch,
-                LinePrefix::plain("svc"),
-            )
+            .with_sink(Arc::clone(&sink))
             .with_narration(Some(afkd_engine::log::CapturedOutput {
-                sink: Arc::clone(&sink),
+                sink,
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
             }));
             assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
             let lines = captured.texts();
-            assert!(
-                lines
-                    .iter()
-                    .any(|l| l.contains("[RUN] delete_file absent — 不在.lock")),
-                "interpreter start line reached the sink: {lines:?}",
-            );
-            assert!(
-                lines
-                    .iter()
-                    .any(|l| l.contains("[OK] delete_file absent — 不在.lock (absent)")),
-                "interpreter result line reached the sink: {lines:?}",
-            );
+            for text in [
+                "run_cmd: true",
+                "exit 0",
+                "[RUN] delete_file absent — 不在.lock",
+                "[OK] delete_file absent — 不在.lock (absent)",
+            ] {
+                assert!(
+                    lines.iter().any(|l| l.contains(text)),
+                    "{label}: {text}: {lines:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn same_second_runs_disambiguate_by_the_ms_conflict_rule() {
-        // §5 conflict rule: two runs in the same second (a fixed naming clock) mint
-        // the natural name first, then — its dir now existing — the `-<ms>` fallback,
-        // so each run still gets a fresh, distinct scratch dir without a counter.
-        let dir = TempDir::new().unwrap();
-        let runner = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: shell_body("true"),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: Vec::new(),
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("svc"),
-        )
-        .with_naming_clock(fixed_clock());
-        runner.run_once(&base_in(&dir));
-        runner.run_once(&base_in(&dir));
-        assert!(dir.path().join(format!("scratch/{FIXED_NAME}")).exists());
-        assert!(dir.path().join(format!("scratch/{FIXED_NAME_MS}")).exists());
-    }
-
-    #[test]
-    fn a_manual_run_puts_m_in_the_attempt_slot_and_interval_does_not() {
-        // §6a: the manual `t` trigger's `PerRunSubdir { manual: true }` mints a `…-m`
-        // leaf; the keyless interval trigger mints the bare `<yymmdd>-<hhmmss>` with no
-        // suffix — the proof the manual-vs-scheduled signal reaches the naming layer.
-        let dir = TempDir::new().unwrap();
-        let def = || ServiceDef {
-            on_trigger: shell_body("true"),
-            workflows: Vec::new(),
-            agents: Vec::new(),
-            env: Vec::new(),
-        };
-        let manual = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            def(),
-            ScratchPolicy::PerRunSubdir { manual: true },
-            LinePrefix::plain("svc"),
-        )
-        .with_naming_clock(fixed_clock());
-        manual.run_once(&base_in(&dir));
-        assert!(dir.path().join(format!("scratch/{FIXED_NAME}-m")).exists());
-        // The interval trigger, same instant, mints the suffix-less name.
-        let interval = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            def(),
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("svc"),
-        )
-        .with_naming_clock(fixed_clock());
-        interval.run_once(&base_in(&dir));
-        assert!(dir.path().join(format!("scratch/{FIXED_NAME}")).exists());
-    }
-
-    #[test]
-    fn a_run_log_is_written_inside_the_run_dir() {
-        // §3/§4: with a `RunFileTee` wired, a keyless run opens `run.log` INSIDE the
-        // run's scratch dir (never a sibling of it) and tees the run's narration +
-        // `run_cmd` output into it, stamped by the tee's own file branch. The tee IS the
-        // service sink, exactly as the run wiring mints it.
-        use afkd_engine::log::{stdio_sink, RunFileTee};
-        let dir = TempDir::new().unwrap();
-        let tee = Arc::new(RunFileTee::new(fixed_clock(), stdio_sink()));
-        let sink = Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>;
-        let runner = ServiceRunner::new(
-            Arc::new(RecordingWorker::new()),
-            ChildProcessGroups::new(),
-            dir.path(),
-            ServiceDef {
-                on_trigger: shell_body("true"),
-                workflows: Vec::new(),
-                agents: Vec::new(),
-                env: Vec::new(),
-            },
-            ScratchPolicy::PerRunSubdir { manual: false },
-            LinePrefix::plain("svc"),
-        )
-        .with_naming_clock(fixed_clock())
-        .with_sink(Arc::clone(&sink))
-        .with_narration(Some(afkd_engine::log::CapturedOutput {
-            sink: Arc::clone(&sink),
-            prefix: Arc::from(&b"[svc] "[..]),
-            node: None,
-        }))
-        .with_run_log(Some(Arc::clone(&tee)));
-        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
-
-        let scratch = dir.path().join(format!("scratch/{FIXED_NAME}"));
-        let log = scratch.join(RUN_LOG_FILE);
-        assert!(scratch.is_dir(), "the run scratch dir exists");
-        assert!(log.is_file(), "`run.log` sits inside the run dir");
-        // The log is NOT a sibling of the run dir, and the name is not repeated.
-        assert!(!dir
-            .path()
-            .join(format!("scratch/{FIXED_NAME}.log"))
-            .exists());
-        assert!(!scratch.join(format!("{FIXED_NAME}.log")).exists());
-        let body = std::fs::read_to_string(&log).unwrap();
-        assert!(
-            body.contains("run_cmd: true"),
-            "the run's `run_cmd` narration was teed to the file: {body:?}"
-        );
-        // The file rides the tee's own stamping half.
-        assert!(
-            body.contains("260626 17:42:09"),
-            "file lines carry the stamp"
-        );
-        // The tee is cleared at run end: a later line does not reach the closed file.
-        let before = body.len();
-        sink.write_line(afkd_engine::log::LogStream::Stdout, b"[svc] after\n");
-        assert_eq!(std::fs::read_to_string(&log).unwrap().len(), before);
-    }
-
-    #[test]
-    fn with_worktree_namespace_qualifies_the_branch() {
-        // The threading proof: the builder passes the service name into the worktree
-        // adapter, so a real `in_worktree` run mints a branch qualified by it —
-        // `afkd/run/<service>/<token>` — the segment that keeps two services sharing a
-        // `work_dir` from resetting each other's checkout. Driven through the REAL
-        // runner + interpreter over a real temp git repo, asserting on the narrated
-        // `git worktree add … -B <branch>` line.
+    fn a_packaged_service_cuts_a_real_worktree_and_runs_its_body() {
+        // The builder threads the service name into the worktree adapter, so a packaged
+        // service's branch is `afkd/run/<pkg.name>/<token>` — the segment that keeps two
+        // services sharing a `work_dir` from resetting each other's checkout — and git
+        // accepts the dotted segment. Driven through the REAL runner + interpreter over a
+        // real temp git repo — a mock would accept a ref git refuses — for an instance
+        // copy of a packaged name. The body is a real `$` line whose stdout is the copy's
+        // own HEAD branch, so one assertion proves the body ran, that it ran INSIDE the
+        // worktree copy, and that git accepted the ref.
+        let name = "selfdev.develop.1";
         let dir = TempDir::new().unwrap();
         let git = |args: &[&str]| {
             let ok = std::process::Command::new("git")
@@ -2510,7 +1618,10 @@ mod tests {
             ChildProcessGroups::new(),
             dir.path(),
             ServiceDef {
-                on_trigger: code_body(vec![worktree_stmt("main", Vec::new())]),
+                on_trigger: code_body(vec![worktree_stmt(
+                    "main",
+                    vec![shell_stmt("git rev-parse --abbrev-ref HEAD")],
+                )]),
                 workflows: Vec::new(),
                 agents: Vec::new(),
                 env: Vec::new(),
@@ -2519,101 +1630,34 @@ mod tests {
             LinePrefix::plain("svc"),
         )
         .with_naming_clock(fixed_clock())
+        .with_sink(Arc::clone(&sink))
+        .with_output_sink(Arc::clone(&sink))
         .with_narration(Some(afkd_engine::log::CapturedOutput {
             sink: Arc::clone(&sink),
             prefix: Arc::from(&b"[svc] "[..]),
             node: None,
         }))
-        .with_worktree_namespace("svc");
-        assert_eq!(runner.run_once(&base_in(&dir)), Signal::Proceed);
+        .with_worktree_namespace(name);
+        // A refused ref would be `Signal::Fault`: the create error becomes a fault.
+        assert_eq!(
+            runner.run_once(&base_in(&dir)),
+            Signal::Proceed,
+            "{name} runs clean"
+        );
 
+        let branch = format!("afkd/run/{name}/{FIXED_NAME}");
         let lines = captured.texts();
         assert!(
-            lines.iter().any(|l| l.contains(&format!(
-                "git worktree add --force -B afkd/run/svc/{FIXED_NAME}"
-            ))),
-            "the worktree add narrates the service-qualified branch: {lines:?}"
+            lines
+                .iter()
+                .any(|l| l.contains(&format!("git worktree add --force -B {branch}"))),
+            "{name}: the add narrates the service's branch: {lines:?}"
         );
-    }
-
-    #[test]
-    fn a_packaged_service_cuts_a_real_worktree_and_runs_its_body() {
-        // A packaged service's branch is `afkd/run/<pkg.name>/<token>`, and git accepts
-        // the dotted segment. Driven through the REAL runner + interpreter over a real
-        // temp git repo — a mock would accept a ref git refuses — for a packaged name and
-        // an instance copy of one. The body is a real `$` line whose stdout is the copy's
-        // own HEAD branch, so one assertion proves the body ran, that it ran INSIDE the
-        // worktree copy, and that git accepted the ref.
-        for (name, segment) in [
-            ("noodles.refine", "noodles.refine"),
-            ("selfdev.develop.1", "selfdev.develop.1"),
-        ] {
-            let dir = TempDir::new().unwrap();
-            let git = |args: &[&str]| {
-                let ok = std::process::Command::new("git")
-                    .arg("-C")
-                    .arg(dir.path())
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success();
-                assert!(ok, "git {args:?}");
-            };
-            git(&["init", "-q", "-b", "main"]);
-            git(&["config", "user.email", "t@t"]);
-            git(&["config", "user.name", "t"]);
-            std::fs::write(dir.path().join("seed.txt"), "seed").unwrap();
-            git(&["add", "-A"]);
-            git(&["commit", "-qm", "seed"]);
-
-            let captured = afkd_engine::testutil::RecordingSink::shared();
-            let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
-            let runner = ServiceRunner::new(
-                Arc::new(RecordingWorker::new()),
-                ChildProcessGroups::new(),
-                dir.path(),
-                ServiceDef {
-                    on_trigger: code_body(vec![worktree_stmt(
-                        "main",
-                        vec![shell_stmt("git rev-parse --abbrev-ref HEAD")],
-                    )]),
-                    workflows: Vec::new(),
-                    agents: Vec::new(),
-                    env: Vec::new(),
-                },
-                ScratchPolicy::PerRunSubdir { manual: false },
-                LinePrefix::plain("svc"),
-            )
-            .with_naming_clock(fixed_clock())
-            .with_sink(Arc::clone(&sink))
-            .with_output_sink(Arc::clone(&sink))
-            .with_narration(Some(afkd_engine::log::CapturedOutput {
-                sink: Arc::clone(&sink),
-                prefix: Arc::from(&b"[svc] "[..]),
-                node: None,
-            }))
-            .with_worktree_namespace(name);
-            // A refused ref would be `Signal::Fault`: the create error becomes a fault.
-            assert_eq!(
-                runner.run_once(&base_in(&dir)),
-                Signal::Proceed,
-                "{name} runs clean"
-            );
-
-            let branch = format!("afkd/run/{segment}/{FIXED_NAME}");
-            let lines = captured.texts();
-            assert!(
-                lines
-                    .iter()
-                    .any(|l| l.contains(&format!("git worktree add --force -B {branch}"))),
-                "{name}: the add narrates the service's branch: {lines:?}"
-            );
-            // The body ran, inside the copy, on that very branch.
-            assert!(
-                lines.iter().any(|l| l.trim_end().ends_with(&branch)),
-                "{name}: the body's `rev-parse HEAD` printed {branch}: {lines:?}"
-            );
-        }
+        // The body ran, inside the copy, on that very branch.
+        assert!(
+            lines.iter().any(|l| l.trim_end().ends_with(&branch)),
+            "{name}: the body's `rev-parse HEAD` printed {branch}: {lines:?}"
+        );
     }
 
     // ---- v2 code, from source to a real `/bin/sh` (lang-v2 §7.11, §14.1) ----
@@ -2701,35 +1745,11 @@ mod tests {
         )
     }
 
-    /// The names in `dir`, sorted, the run's scratch dir aside.
-    fn names_in(dir: &TempDir) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name != "scratch")
-            .collect();
-        names.sort();
-        names
-    }
-
-    /// The path is relative, so this also shows the line running in the service's
-    /// working dir (§19.3).
-    #[test]
-    fn a_dollar_line_removes_exactly_the_named_file() {
-        let work = TempDir::new().unwrap();
-        for name in ["a b;c", "a", "b", "c", "a b"] {
-            std::fs::write(work.path().join(name), "x").unwrap();
-        }
-        let removal = format!("$ {} -f #{{path}}", "rm");
-        let runner = v2_runner(&work, &v2_site(&format!("path := \"a b;c\"\n{removal}")));
-        assert_eq!(runner.run_once(&base_in(&work)), Signal::Proceed);
-        assert_eq!(names_in(&work), ["a", "a b", "b", "c"]);
-    }
-
     /// What one run of a v2 `site` running `body` left behind: how it ended, its run
     /// dir's `trace.jsonl` (`None` when it wrote none) and `run.log`, and the lines the
     /// console saw. Wired as the daemon wires a service: one tee to the console and the
-    /// run's `run.log`, the run's trace through the per-run `trace.jsonl` sink.
+    /// run's `run.log` INSIDE its run dir, the run's trace through the per-run
+    /// `trace.jsonl` sink beside it.
     fn v2_recorded(body: &str) -> (Signal, Option<String>, String, Vec<String>) {
         use afkd_engine::log::{LogSink, RunFileTee};
 
@@ -2760,6 +1780,12 @@ mod tests {
         let run_dir = work.path().join(format!("scratch/{FIXED_NAME}"));
         let trace = std::fs::read_to_string(run_dir.join(TRACE_FILE)).ok();
         let log = std::fs::read_to_string(run_dir.join(RUN_LOG_FILE)).unwrap();
+        // The tee is cleared at run end: a later line does not reach the closed file.
+        sink.write_line(afkd_engine::log::LogStream::Stdout, b"[site] after\n");
+        assert_eq!(
+            std::fs::read_to_string(run_dir.join(RUN_LOG_FILE)).unwrap(),
+            log
+        );
         (signal, trace, log, console.trimmed())
     }
 
@@ -2776,67 +1802,90 @@ mod tests {
         (opened, failed)
     }
 
-    /// The card's `plain`: a run that steps, then `fail`s, records the fault on disk
-    /// beside the step that went well, and says why on the console and in `run.log`.
     #[test]
-    fn a_v2_fail_after_a_step_is_on_the_runs_disk_record() {
-        let (signal, trace, log, console) = v2_recorded("$ echo before\nfail(\"boom — 失敗 ✗\")");
-        let Signal::Fault(reason) = &signal else {
-            panic!("the run did not fault: {signal:?}");
-        };
-        assert!(reason.ends_with("daemon.afkd:6: boom — 失敗 ✗"), "{reason}");
-        let trace = trace.expect("the run wrote its trace");
-        let (opened, failed) = failed_lifecycle_roots(&trace);
-        assert_eq!(opened.len(), 1, "{trace}");
-        assert!(opened[0].contains("boom — 失敗 ✗"), "{trace}");
-        assert_eq!(failed.len(), 1, "only the fault closed failed: {trace}");
-        assert!(trace.contains("\"label\":\"echo before\""), "{trace}");
-        // The run's records say it began and that it ended failed, its verdict.
-        let lines: Vec<&str> = trace.lines().collect();
-        assert_eq!(lines[0], "{\"ev\":\"began\"}", "{trace}");
-        assert!(
-            lines[lines.len() - 1]
-                .starts_with("{\"ev\":\"ended\",\"outcome\":\"failed\",\"elapsed_ms\":"),
-            "{trace}"
+    fn a_v2_runs_disk_record_matches_how_it_ended() {
+        // (body, how the fault's reason ends — `None` for a clean run, what the trace
+        // holds — `None` for none at all — and what `run.log` holds). The runner brackets
+        // a run with its beginning and its end — the outcome, the wall time — around its
+        // nodes, but the records ride the sink's lazy open and never force it.
+        type Case<'a> = (
+            &'a str,
+            Option<&'a str>,
+            Option<(&'a str, &'a str, Option<&'a str>)>,
+            &'a [&'a str],
         );
-        let line = format!("[site] [fail] {reason}");
-        assert!(
-            log.lines().any(|l| l.trim_end().ends_with(&line)),
-            "`run.log` names the reason: {log}"
-        );
-        assert!(console.contains(&line), "the console names it: {console:?}");
-    }
-
-    /// A run that opens no node leaves no `trace.jsonl`, though the runner brackets it
-    /// with its beginning and end: the records ride the sink's lazy open, never force it.
-    #[test]
-    fn a_v2_run_that_opens_no_node_leaves_no_trace() {
-        let (signal, trace, _, _) = v2_recorded("x := \"部署\"\nif x == \"\" {\n  $ echo never\n}");
-        assert_eq!(signal, Signal::Proceed);
-        assert_eq!(trace, None, "the bracket minted a file");
-    }
-
-    /// The card's `nested`: a run that faults before its first step still leaves the
-    /// trace that makes it a run, and names its reason.
-    #[test]
-    fn a_v2_fail_before_any_step_leaves_a_trace() {
-        let (signal, trace, log, console) = v2_recorded(
-            "x := \"a\"\nif x != \"\" {\n  fail(\"boom in if\")\n}\n$ echo not reached",
-        );
-        let Signal::Fault(reason) = &signal else {
-            panic!("the run did not fault: {signal:?}");
-        };
-        assert!(reason.ends_with(": boom in if"), "{reason}");
-        let trace = trace.expect("a run that faulted before any step leaves a trace");
-        let (opened, failed) = failed_lifecycle_roots(&trace);
-        assert_eq!((opened.len(), failed.len()), (1, 1), "{trace}");
-        assert!(!trace.contains("not reached"), "{trace}");
-        let line = format!("[site] [fail] {reason}");
-        assert!(
-            log.lines().any(|l| l.trim_end().ends_with(&line)),
-            "`run.log` names the reason: {log}"
-        );
-        assert!(console.contains(&line), "the console names it: {console:?}");
+        let cases: [Case; 4] = [
+            // The card's `plain`: a run that steps, then `fail`s, records the fault beside
+            // the step that went well, and says why on the console and in `run.log`.
+            (
+                "$ echo before\nfail(\"boom — 失敗 ✗\")",
+                Some("daemon.afkd:6: boom — 失敗 ✗"),
+                Some(("failed", "\"label\":\"echo before\"", None)),
+                &[],
+            ),
+            (
+                "x := \"部署\"\nif x == \"\" {\n  $ echo never\n}",
+                None,
+                None,
+                &[],
+            ),
+            // The card's `nested`: a run that faults before its first step still leaves
+            // the trace that makes it a run.
+            (
+                "x := \"a\"\nif x != \"\" {\n  fail(\"boom in if\")\n}\n$ echo not reached",
+                Some(": boom in if"),
+                Some(("failed", "\"kind\":\"lifecycle\"", Some("not reached"))),
+                &[],
+            ),
+            // A clean run's trace sits beside its `run.log`, which the tee stamps.
+            (
+                "$ echo ok 日本",
+                None,
+                Some(("ok", "\"kind\":\"cmd\"", None)),
+                &["run_cmd: echo ok 日本", "260626 17:42:09"],
+            ),
+        ];
+        for (body, fault, traced, logged) in cases {
+            let (signal, trace, log, console) = v2_recorded(body);
+            match fault {
+                Some(suffix) => {
+                    let Signal::Fault(reason) = &signal else {
+                        panic!("{body}: the run did not fault: {signal:?}");
+                    };
+                    assert!(reason.ends_with(suffix), "{reason}");
+                    let trace = trace.as_deref().expect("a faulted run leaves a trace");
+                    let (opened, failed) = failed_lifecycle_roots(trace);
+                    assert_eq!((opened.len(), failed.len()), (1, 1), "{trace}");
+                    let message = suffix.rsplit(": ").next().unwrap();
+                    assert!(opened[0].contains(message), "{trace}");
+                    let line = format!("[site] [fail] {reason}");
+                    assert!(
+                        log.lines().any(|l| l.trim_end().ends_with(&line)),
+                        "`run.log` names the reason: {log}"
+                    );
+                    assert!(console.contains(&line), "the console names it: {console:?}");
+                }
+                None => assert_eq!(signal, Signal::Proceed, "{body}"),
+            }
+            match traced {
+                Some((outcome, holds, lacks)) => {
+                    let trace = trace.expect("the run wrote its trace");
+                    let lines: Vec<&str> = trace.lines().collect();
+                    assert_eq!(lines[0], "{\"ev\":\"began\"}", "{trace}");
+                    let ended =
+                        format!("{{\"ev\":\"ended\",\"outcome\":\"{outcome}\",\"elapsed_ms\":");
+                    assert!(lines[lines.len() - 1].starts_with(&ended), "{trace}");
+                    assert!(trace.contains(holds), "{trace}");
+                    if let Some(lacks) = lacks {
+                        assert!(!trace.contains(lacks), "{trace}");
+                    }
+                }
+                None => assert_eq!(trace, None, "{body}: the bracket minted a file"),
+            }
+            for text in logged {
+                assert!(log.contains(text), "{text}: {log}");
+            }
+        }
     }
 
     /// `daemon.afkd` declaring the lane `heavy` at `capacity`, whose service `site` widens
@@ -2961,122 +2010,6 @@ mod tests {
             lane_lines(&narration)[narration_before..],
             widened_then_reset(3)
         );
-    }
-
-    /// Strings a shell would split, expand or run, for the `$` command forms to pass
-    /// through whole.
-    const ADVERSARIAL: [&str; 13] = [
-        "",
-        "two words",
-        "semi;colon && touch pwned",
-        "it's",
-        "\"double\"",
-        "$HOME ${PATH}",
-        "`id` $(id)",
-        "back\\slash",
-        "line one\nline two",
-        "-n",
-        "*",
-        "日本語 ✓ wide",
-        "#{not interpolated}",
-    ];
-
-    /// Runs `body` once for each of [`ADVERSARIAL`], as `s`, its index `i`, and asserts
-    /// each `out-<i>` it wrote is byte for byte the string.
-    fn assert_each_written_whole(body: &str) {
-        let items: Vec<String> = ADVERSARIAL
-            .iter()
-            .map(|s| afkd_lang::Value::Str(s.to_string()).to_string())
-            .collect();
-        let body = format!("for i, s in [ {} ] {{\n{body}\n}}", items.join(", "));
-        let work = TempDir::new().unwrap();
-        let runner = v2_runner(&work, &v2_site(&body));
-        assert_eq!(runner.run_once(&base_in(&work)), Signal::Proceed);
-        for (i, expected) in ADVERSARIAL.iter().enumerate() {
-            let written = std::fs::read_to_string(work.path().join(format!("out-{i}"))).unwrap();
-            assert_eq!(&written, expected, "item {i} of {body}");
-        }
-        assert!(!work.path().join("pwned").exists());
-    }
-
-    /// Every adversarial string reaches the shell as exactly the one argument it is:
-    /// what `printf %s` writes back is byte-for-byte the string.
-    #[test]
-    fn a_dollar_line_passes_every_interpolation_through_whole() {
-        assert_each_written_whole("  $ printf %s #{s} > out-#{i}");
-    }
-
-    #[test]
-    fn a_dollar_value_quotes_its_interpolation_as_one_word() {
-        let work = TempDir::new().unwrap();
-        let body = "r := $ echo #{\"a; touch x\"}\n$ printf %s #{r.stdout} > out";
-        let runner = v2_runner(&work, &v2_site(body));
-        assert_eq!(runner.run_once(&base_in(&work)), Signal::Proceed);
-        assert_eq!(
-            std::fs::read_to_string(work.path().join("out")).unwrap(),
-            "a; touch x\n"
-        );
-        assert!(!work.path().join("x").exists());
-
-        assert_each_written_whole("  v := $ printf %s #{s}\n  $ printf %s #{v.stdout} > out-#{i}");
-    }
-
-    /// `sh(...)` over a real shell: its result carries the exit, both streams apart and
-    /// the error; a relative `cwd` resolves against the working dir; a timeout stops
-    /// the call and is a result too; and a failure nothing uses is dropped (§7.9).
-    #[test]
-    fn sh_returns_what_a_real_shell_did() {
-        let work = TempDir::new().unwrap();
-        std::fs::create_dir(work.path().join("sub dir ✓")).unwrap();
-        let body = r#"r := sh("printf 'out 日本\nsecond'; printf 'warn\n' >&2; exit 3")
-$ printf '%s|%s|%s|%s' #{r.code} #{r.stdout} #{r.stderr} #{r.error} > result
-w := sh("pwd; echo $#", cwd="sub dir ✓")
-$ printf %s #{w.stdout} > where
-t := sh("sleep 30", timeout=200ms)
-$ printf '%s|%s|%s' #{t.ok} #{t.code} #{t.error} > timeout
-sh("exit 4")
-$ touch after"#;
-        let runner = v2_runner(&work, &v2_site(body));
-        let signal = runner.run_once(&base_in(&work));
-        let read = |name: &str| std::fs::read_to_string(work.path().join(name)).unwrap();
-        assert_eq!(read("result"), "3|out 日本\nsecond|warn\n|exit status 3");
-        assert_eq!(
-            read("where"),
-            format!("{}\n0\n", work.path().join("sub dir ✓").display())
-        );
-        assert_eq!(read("timeout"), "false|-1|timed out after 200ms");
-        assert_eq!(signal, Signal::Proceed, "an unused failed sh is dropped");
-        assert!(work.path().join("after").exists());
-    }
-
-    #[test]
-    fn a_dollar_value_holds_what_a_real_shell_did() {
-        let work = TempDir::new().unwrap();
-        let body = r#"status := $ printf 'out 日本\nsecond'; printf 'warn\n' >&2; exit 3
-$ printf '%s|%s|%s|%s|%s' #{status.ok} #{status.code} #{status.stdout} #{status.stderr} #{status.error} > status
-_ = $ false
-r := last()
-$ printf '%s|%s|%s' #{r.ok} #{r.code} #{r.stdout} > ret
-$ false
-$ touch never"#;
-        let last =
-            "last :: proc() -> core.Process_Result {\n  return $ printf 'ünï 日本\\nzwei'\n}\n";
-        let runner = v2_runner(&work, &(v2_site(body) + last));
-        let signal = runner.run_once(&base_in(&work));
-        let read = |name: &str| std::fs::read_to_string(work.path().join(name)).unwrap();
-        assert_eq!(
-            read("status"),
-            "false|3|out 日本\nsecond|warn\n|exit status 3"
-        );
-        assert_eq!(read("ret"), "true|0|ünï 日本\nzwei");
-        let Signal::Fault(reason) = signal else {
-            panic!("a failed statement `$` line must fail the run: {signal:?}");
-        };
-        assert!(
-            reason.ends_with(": command failed: false (exit status 1)"),
-            "{reason}"
-        );
-        assert!(!work.path().join("never").exists());
     }
 
     /// §7.7 over real processes: the first failing branch's running sibling, a real

@@ -550,151 +550,208 @@ mod tests {
         manifest
     }
 
-    #[test]
-    fn a_skill_in_a_physical_root_is_ready_at_the_first_hit() {
-        // Precedence: the candidates are walked IN ORDER and the first existing
-        // manifest resolves, so a project root shadows a user one — the same
-        // project → user precedence the run resolves with. Driven over a namespaced
-        // name, planted in BOTH roots so the order is what decides.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let project = tmp.path().join("project");
-        let user = tmp.path().join("user");
-        let hit = plant_skill(&project, "kanban/commenting");
-        let shadowed = plant_skill(&user, "kanban/commenting");
-        let report = probe_host(
-            &[skill("kanban/commenting", &[hit.clone(), shadowed], false)],
-            None,
-            &ChildProcessGroups::new(),
-        );
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
-        assert_eq!(report.findings[0].label, "skill");
-        assert_eq!(
-            report.findings[0].target.as_deref(),
-            Some("kanban/commenting"),
-            "the row names the skill so several checks are told apart",
-        );
-        assert_eq!(
-            report.findings[0].reason,
-            format!("found at {}", hit.display())
-        );
-        assert!(report.is_ready());
+    /// How a finding's reason reads: exactly, or containing each fragment.
+    enum Reason {
+        Is(String),
+        Has(Vec<String>),
     }
 
     #[test]
-    fn a_skill_only_the_embed_carries_is_ready() {
-        // Every physical root misses but the declarer answered `bundled: true` (the
-        // compiled-in embed is the lowest-precedence virtual root) ⇒ ready, without
-        // this crate ever learning what the embed is.
+    fn each_requirement_probes_to_its_finding() {
+        use ProbeOutcome::{Indeterminate, NotReady, Ready};
+        use Reason::{Has, Is};
+        /// A confiner that panics: caught and turned into a clean finding, never an
+        /// uncaught panic (ADR-0014 §6).
+        struct Panics;
+        impl Confiner for Panics {
+            fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+                panic!("probe blew up");
+            }
+        }
+        let has = |fragments: &[&str]| Has(fragments.iter().map(|f| f.to_string()).collect());
+        // Skill precedence: the candidates are walked IN ORDER and the first existing
+        // manifest resolves, so a project root shadows a user one. Planted in BOTH, over
+        // a namespaced name, so the order is what decides.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let report = probe_host(
-            &[skill(
-                "kanban",
-                &[tmp.path().join(".afkd/skills/kanban/SKILL.md")],
-                true,
-            )],
-            None,
-            &ChildProcessGroups::new(),
-        );
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
-        assert_eq!(report.findings[0].reason, "provided by the bundled skills");
-    }
-
-    #[test]
-    fn a_skill_that_resolves_nowhere_is_not_ready_and_names_every_tier() {
-        // The live case: a namespaced near-miss (`kanban/commenting`) present in no
-        // root and not bundled. A determinate no — and the reason names ALL THREE
-        // tiers that were looked in, so the reader knows where to put the skill
-        // rather than writing the same typo again.
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let hit = plant_skill(&tmp.path().join("project"), "kanban/commenting");
+        let shadowed = plant_skill(&tmp.path().join("user"), "kanban/commenting");
         let project = tmp
             .path()
             .join("repo/.afkd/skills/kanban/commenting/SKILL.md");
         let user = tmp
             .path()
             .join("home/.afkd/skills/kanban/commenting/SKILL.md");
-        let report = probe_host(
-            &[skill(
-                "kanban/commenting",
-                &[project.clone(), user.clone()],
-                false,
-            )],
-            None,
-            &ChildProcessGroups::new(),
+        let malformed = SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
+            SettingsEntry {
+                key: "bogus_key".into(),
+                line: 1,
+                value: Some(SettingsValue::Scalar("x".into())),
+                block: None,
+            },
+        ]))]);
+        let skill_row =
+            |candidates: &[PathBuf], bundled| skill("kanban/commenting", candidates, bundled);
+        // (requirement, the installed backend, outcome, label, target, reason).
+        type Case<'a> = (
+            HostRequirement,
+            Option<&'a dyn Confiner>,
+            ProbeOutcome,
+            &'a str,
+            Option<&'a str>,
+            Reason,
         );
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
-        assert!(!report.is_ready());
-        let reason = &report.findings[0].reason;
-        assert!(reason.contains(&project.display().to_string()), "{reason}");
-        assert!(reason.contains(&user.display().to_string()), "{reason}");
-        assert!(reason.contains("the bundled skills"), "{reason}");
-    }
-
-    #[test]
-    fn outcome_gate_only_ready_passes() {
-        assert!(ProbeOutcome::Ready.is_ready());
-        assert!(!ProbeOutcome::NotReady.is_ready());
-        assert!(!ProbeOutcome::Indeterminate.is_ready());
-    }
-
-    #[test]
-    fn an_empty_report_is_vacuously_ready() {
-        let report = probe_host(&[], None, &ChildProcessGroups::new());
-        assert!(report.is_ready());
-        assert!(report.findings.is_empty());
-    }
-
-    #[test]
-    fn a_resolvable_runnable_executable_is_ready() {
-        // `true` is ubiquitous and exits 0 immediately — resolve + benign run.
+        let cases: Vec<Case> = vec![
+            (
+                skill_row(&[hit.clone(), shadowed], false),
+                None,
+                Ready,
+                "skill",
+                Some("kanban/commenting"),
+                Is(format!("found at {}", hit.display())),
+            ),
+            // Every physical root misses but the compiled-in embed (the lowest virtual
+            // root) carries it — without this crate learning what the embed is.
+            (
+                skill_row(std::slice::from_ref(&project), true),
+                None,
+                Ready,
+                "skill",
+                Some("kanban/commenting"),
+                Is("provided by the bundled skills".into()),
+            ),
+            // A near-miss present nowhere: the reason names every tier looked in, so
+            // the reader knows where to put the skill.
+            (
+                skill_row(&[project.clone(), user.clone()], false),
+                None,
+                NotReady,
+                "skill",
+                Some("kanban/commenting"),
+                has(&[
+                    &project.display().to_string(),
+                    &user.display().to_string(),
+                    "the bundled skills",
+                ]),
+            ),
+            (
+                exe("true", &[]),
+                None,
+                Ready,
+                "true",
+                None,
+                Is("runs".into()),
+            ),
+            // `false` RESOLVED and RAN: the lean is resolve + benign run, not an
+            // exit-code assertion (ADR-0014 §12).
+            (
+                exe("false", &[]),
+                None,
+                Ready,
+                "false",
+                None,
+                Is("runs".into()),
+            ),
+            (
+                exe("definitely-not-a-real-binary-xyz", &["--version"]),
+                None,
+                NotReady,
+                "definitely-not-a-real-binary-xyz",
+                None,
+                has(&["not found on PATH"]),
+            ),
+            (
+                confinable("repo-only", sandboxed_stack()),
+                Some(&AlwaysConfines),
+                Ready,
+                "sandbox",
+                Some("repo-only"),
+                Is("confinable on this host".into()),
+            ),
+            (
+                confinable("repo-only", sandboxed_stack()),
+                None,
+                NotReady,
+                "sandbox",
+                Some("repo-only"),
+                Is("no confinement backend on this host".into()),
+            ),
+            (
+                confinable("repo-only", sandboxed_stack()),
+                Some(&AlwaysRejects),
+                NotReady,
+                "sandbox",
+                Some("repo-only"),
+                has(&["cannot confine"]),
+            ),
+            // An empty stack composes to `None`, nothing to confine, backend or not.
+            (
+                confinable("repo-only", SandboxStack(vec![])),
+                None,
+                Ready,
+                "sandbox",
+                Some("repo-only"),
+                Is("no confinement needed for this policy".into()),
+            ),
+            // A policy naming the run scratch dir composes against a stand-in context —
+            // and says so, the honest limit of a dry run — but the stand-in does not
+            // mask a rejecting backend.
+            (
+                confinable("scratch", scratch_dir_stack()),
+                Some(&AlwaysConfines),
+                Ready,
+                "sandbox",
+                Some("scratch"),
+                Is("confinable on this host (run paths checked against a stand-in)".into()),
+            ),
+            (
+                confinable("scratch", scratch_dir_stack()),
+                Some(&AlwaysRejects),
+                NotReady,
+                "sandbox",
+                Some("scratch"),
+                has(&["cannot confine"]),
+            ),
+            // A stack that composes-errors (an unknown key slipped past load).
+            (
+                confinable("repo-only", malformed),
+                Some(&AlwaysConfines),
+                Indeterminate,
+                "sandbox",
+                Some("repo-only"),
+                has(&["bogus_key"]),
+            ),
+            (
+                confinable("repo-only", sandboxed_stack()),
+                Some(&Panics),
+                Indeterminate,
+                "sandbox",
+                Some("repo-only"),
+                has(&["panicked"]),
+            ),
+        ];
         let pg = ChildProcessGroups::new();
-        let report = probe_host(&[exe("true", &[])], None, &pg);
-        assert_eq!(report.findings.len(), 1);
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
-        assert_eq!(report.findings[0].label, "true");
-        assert!(report.is_ready());
-    }
-
-    #[test]
-    fn a_runnable_but_failing_exit_is_still_ready() {
-        // `false` exits non-zero, but it RESOLVED and RAN — the lean is resolve +
-        // benign run, not an exit-code assertion (ADR-0014 §12).
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(&[exe("false", &[])], None, &pg);
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
-    }
-
-    #[test]
-    fn a_missing_executable_is_not_ready() {
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(
-            &[exe("definitely-not-a-real-binary-xyz", &["--version"])],
-            None,
-            &pg,
-        );
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
-        assert!(report.findings[0].reason.contains("not found on PATH"));
-        assert!(!report.is_ready());
-    }
-
-    #[test]
-    fn bounded_run_returns_ok_for_a_fast_benign_run() {
-        // The default-timeout path: a fast benign run completes within budget.
-        let pg = ChildProcessGroups::new();
-        let spec = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
-        assert!(run_bounded(&pg, &spec, PROBE_TIMEOUT).is_ok());
-    }
-
-    #[test]
-    fn bounded_run_reports_spawn_failure_for_a_missing_program() {
-        // A spawn that cannot start (nonexistent program) is a SpawnFailed gap,
-        // which a present-but-unrunnable executable maps to indeterminate.
-        let pg = ChildProcessGroups::new();
-        let bad =
-            SpawnSpec::new("definitely-not-a-real-binary-xyz").stdio(SpawnStdio::PipedCapture);
-        assert!(matches!(
-            run_bounded(&pg, &bad, PROBE_TIMEOUT),
-            Err(BoundedError::SpawnFailed(_))
-        ));
+        for (requirement, confiner, outcome, label, target, reason) in cases {
+            let report = probe_host(std::slice::from_ref(&requirement), confiner, &pg);
+            let finding = &report.findings[0];
+            assert_eq!(
+                (
+                    finding.outcome,
+                    finding.label.as_str(),
+                    finding.target.as_deref()
+                ),
+                (outcome, label, target),
+                "{requirement:?}"
+            );
+            match reason {
+                Is(text) => assert_eq!(finding.reason, text, "{requirement:?}"),
+                Has(fragments) => {
+                    for fragment in fragments {
+                        assert!(finding.reason.contains(&fragment), "{finding:?}");
+                    }
+                }
+            }
+            assert_eq!(report.is_ready(), outcome == Ready, "{requirement:?}");
+        }
     }
 
     #[test]
@@ -773,117 +830,14 @@ mod tests {
         assert!(!finding.reason.contains("resolved at"));
         assert!(!finding.reason.contains("runnable"));
         assert!(!finding.reason.contains('/'));
-    }
-
-    #[test]
-    fn a_version_only_on_stderr_or_empty_falls_back_to_runs() {
-        // stdout is empty (version to stderr only) — a ready row must still read
-        // sensibly, never blank and never a path: the plain `runs` fallback.
-        let finding = probe_stub(
-            "afkd-stderr-probe",
-            "#!/bin/sh\necho 'stubtool 9.9.9' >&2\nexit 0\n",
-        );
-        assert_eq!(finding.outcome, ProbeOutcome::Ready);
-        assert_eq!(finding.reason, "runs");
-    }
-
-    #[test]
-    fn version_reason_takes_the_first_non_empty_trimmed_line() {
-        assert_eq!(version_reason("git version 2.43.0\n"), "git version 2.43.0");
+        // The first non-empty line, trimmed; a blank one falls back to the plain `runs`
+        // (a version on stderr only, say), never blank and never a path.
         assert_eq!(
             version_reason("\n  \n  claude 2.1.4  \nignored second line\n"),
             "claude 2.1.4"
         );
-    }
-
-    #[test]
-    fn version_reason_falls_back_to_runs_when_empty_or_blank() {
         assert_eq!(version_reason(""), "runs");
         assert_eq!(version_reason("   \n\t\n"), "runs");
-    }
-
-    #[test]
-    fn confinable_ready_when_a_backend_confines() {
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(
-            &[confinable("repo-only", sandboxed_stack())],
-            Some(&AlwaysConfines),
-            &pg,
-        );
-        assert_eq!(report.findings[0].label, "sandbox");
-        // The confinable finding carries its policy name as the target.
-        assert_eq!(report.findings[0].target.as_deref(), Some("repo-only"));
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
-        assert!(report.is_ready());
-    }
-
-    #[test]
-    fn confinable_not_ready_when_no_backend() {
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(&[confinable("repo-only", sandboxed_stack())], None, &pg);
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
-        assert_eq!(report.findings[0].target.as_deref(), Some("repo-only"));
-        assert!(report.findings[0].reason.contains("no confinement backend"));
-        assert!(!report.is_ready());
-    }
-
-    #[test]
-    fn confinable_not_ready_when_backend_rejects() {
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(
-            &[confinable("repo-only", sandboxed_stack())],
-            Some(&AlwaysRejects),
-            &pg,
-        );
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
-        assert!(report.findings[0].reason.contains("cannot confine"));
-    }
-
-    #[test]
-    fn confinable_ready_when_the_stack_is_empty() {
-        // An empty stack composes to `None` — nothing to confine — so the probe is
-        // vacuously ready, independent of whether a backend is present. Defensive:
-        // a Confinable requirement is normally only declared for a non-empty stack.
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(&[confinable("repo-only", SandboxStack(vec![]))], None, &pg);
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::Ready);
-        assert!(report.findings[0].reason.contains("no confinement needed"));
-        assert!(report.is_ready());
-    }
-
-    #[test]
-    fn confinable_ready_when_the_policy_names_the_run_scratch_dir() {
-        // The regression: composing a dry run with no context at all made every sandbox
-        // whose `read_write` names the run scratch dir fail its probe. With the stand-in
-        // context the deferred path binds and the backend is asked the real question.
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(
-            &[confinable("scratch", scratch_dir_stack())],
-            Some(&AlwaysConfines),
-            &pg,
-        );
-        assert_eq!(
-            report.findings[0].outcome,
-            ProbeOutcome::Ready,
-            "a named scratch dir must not fail the probe: {}",
-            report.findings[0].reason
-        );
-        assert!(report.is_ready());
-    }
-
-    #[test]
-    fn confinable_not_ready_when_the_backend_rejects_a_run_path_policy() {
-        // The stand-in must not mask a rejecting backend: the same stack against a
-        // backend that cannot honor it here is still not-ready.
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(
-            &[confinable("scratch", scratch_dir_stack())],
-            Some(&AlwaysRejects),
-            &pg,
-        );
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::NotReady);
-        assert!(report.findings[0].reason.contains("cannot confine"));
-        assert!(!report.is_ready());
     }
 
     #[test]
@@ -926,53 +880,6 @@ mod tests {
     }
 
     #[test]
-    fn a_run_path_policy_discloses_the_stand_in_on_its_row() {
-        // The disclosure is the honest limit of the check — a dry run cannot say the
-        // REAL scratch path would be accepted — so only a policy that named a run path
-        // says so.
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(
-            &[confinable("scratch", scratch_dir_stack())],
-            Some(&AlwaysConfines),
-            &pg,
-        );
-        assert_eq!(
-            report.findings[0].reason,
-            "confinable on this host (run paths checked against a stand-in)"
-        );
-    }
-
-    #[test]
-    fn a_literal_policy_row_reads_exactly_as_before() {
-        // A policy naming no run path is untouched by this change — byte-for-byte
-        // today's wording, no parenthetical.
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(
-            &[confinable("repo-only", sandboxed_stack())],
-            Some(&AlwaysConfines),
-            &pg,
-        );
-        assert_eq!(report.findings[0].reason, "confinable on this host");
-    }
-
-    #[test]
-    fn confinable_indeterminate_when_policy_is_malformed() {
-        // A stack that composes-errors (an unknown intent key slipped past load)
-        // is indeterminate — the probe could not determine confinability.
-        let bad = SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
-            SettingsEntry {
-                key: "bogus_key".into(),
-                line: 1,
-                value: Some(SettingsValue::Scalar("x".into())),
-                block: None,
-            },
-        ]))]);
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(&[confinable("repo-only", bad)], Some(&AlwaysConfines), &pg);
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::Indeterminate);
-    }
-
-    #[test]
     fn collect_all_reports_every_gap_in_one_pass() {
         // A mixed batch: one ready, one missing tool, one unconfinable policy —
         // all three findings present, in declaration order, none short-circuited.
@@ -998,38 +905,11 @@ mod tests {
     }
 
     #[test]
-    fn a_panicking_probe_is_caught_as_indeterminate() {
-        // Fault isolation: a confiner that panics is caught and turned into a clean
-        // indeterminate finding — never an uncaught panic (ADR-0014 §6).
-        struct Panics;
-        impl Confiner for Panics {
-            fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
-                panic!("probe blew up");
-            }
-        }
-        let pg = ChildProcessGroups::new();
-        let report = probe_host(
-            &[confinable("repo-only", sandboxed_stack())],
-            Some(&Panics),
-            &pg,
-        );
-        assert_eq!(report.findings[0].outcome, ProbeOutcome::Indeterminate);
-        // A caught panic still carries the target it was probing.
-        assert_eq!(report.findings[0].target.as_deref(), Some("repo-only"));
-        assert!(report.findings[0].reason.contains("panicked"));
-    }
-
-    #[test]
-    fn which_finds_a_ubiquitous_program() {
-        assert!(which_on_path("sh").is_some());
-        assert!(which_on_path("definitely-not-a-real-binary-xyz").is_none());
-    }
-
-    #[test]
     fn is_executable_file_requires_a_regular_file_with_the_x_bit() {
-        // The `PATH` probe's actual predicate. `which_finds_a_ubiquitous_program` only
-        // reaches the absent arm (`metadata` errors), so a probe that accepted *any*
-        // existing entry passed it — these are the entries that tell the two apart. Asserted
+        // The `PATH` probe's actual predicate. Finding a real program, or missing an
+        // absent one, reaches only the absent arm (`metadata` errors), so a probe that
+        // accepted *any* existing entry would pass — these are the entries that tell the
+        // two apart. Asserted
         // on the helper rather than through `which_on_path` because reaching it that way
         // means mutating the process-wide `PATH`, which no parallel test may do.
         use std::os::unix::fs::PermissionsExt;

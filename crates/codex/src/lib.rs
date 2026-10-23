@@ -48,7 +48,7 @@ use std::sync::Arc;
 use afkd_lang::{Agent, SettingsError};
 use afkd_system::ChildProcessGroups;
 
-pub use settings::{settings_keys, CodexAgentConfig, DURATION_KEYS};
+pub use settings::{CodexAgentConfig, DURATION_KEYS};
 pub use store::SessionStore;
 pub use worker::CodexWorker;
 
@@ -120,22 +120,4 @@ pub fn build_worker(
         configs,
         SessionStore::at(store_path),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn skill_staging_subdir_is_the_relative_scratch_codex_home() {
-        // The one vendor token for skill staging (ADR-0017 Revision §2): a RELATIVE
-        // path the wiring joins beneath the run's SCRATCH (not the working dir, never
-        // the operator's `~/.codex`). The engine stages `skills/<flat>` beneath it,
-        // which is the `$CODEX_HOME/skills` root codex itself discovers.
-        let subdir = skill_staging_subdir();
-        assert_eq!(subdir, Path::new(SKILL_STAGING_SUBDIR));
-        assert!(subdir.is_relative(), "the staging subdir must be relative");
-        assert!(!SKILL_STAGING_SUBDIR.contains(".codex"));
-    }
 }

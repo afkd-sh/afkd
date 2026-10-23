@@ -39,18 +39,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_id_is_deterministic_and_a_valid_uuid() {
-        let a = session_id(Some("groomer"), "bot", "digest");
-        let b = session_id(Some("groomer"), "bot", "digest");
-        assert_eq!(a, b, "the same triple derives the same id");
-        // A hyphenated lower-case uuid string is what claude's flags expect.
-        assert!(Uuid::parse_str(&a).is_ok(), "renders a valid uuid: {a}");
-        assert_eq!(a, a.to_lowercase());
-    }
-
-    #[test]
-    fn session_id_diverges_on_service_agent_or_key() {
+    fn session_id_is_pinned_and_keyed_by_the_whole_triple() {
+        // A literal, not a recomputation: the id is a v5 uuid under `NAMESPACE`, and a
+        // changed namespace or name format would orphan every live conversation. The
+        // hyphenated lower-case form is what claude's flags expect.
         let base = session_id(Some("groomer"), "bot", "digest");
+        assert_eq!(base, "f55e8485-eae3-5e12-b858-e9e2b34dc52a");
         assert_ne!(
             base,
             session_id(Some("other"), "bot", "digest"),
@@ -66,8 +60,7 @@ mod tests {
             session_id(Some("groomer"), "bot", "other"),
             "key matters"
         );
-        // An absent service is distinct from a service literally named the empty
-        // string only in that both fold to "" — documented: `None` == `Some("")`.
+        // An absent service folds to the empty string.
         assert_eq!(
             session_id(None, "bot", "digest"),
             session_id(Some(""), "bot", "digest")

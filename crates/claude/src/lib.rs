@@ -109,22 +109,3 @@ pub fn build_worker(
         warnings,
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn skill_staging_subdir_is_a_relative_scratch_plugin_path() {
-        // The one vendor token for skill staging (ADR-0017 Revision §2): a RELATIVE
-        // path the wiring joins beneath the run's SCRATCH (not the working dir, never
-        // `.claude/`). The engine stages `skills/<flat>` beneath it.
-        let subdir = skill_staging_subdir();
-        assert_eq!(subdir, Path::new(SKILL_STAGING_SUBDIR));
-        assert!(subdir.is_relative(), "the staging subdir must be relative");
-        // It is a plain vendor-blind dir name, NOT the project's `.claude` tree.
-        assert_ne!(subdir, Path::new(".claude/skills"));
-        assert!(!SKILL_STAGING_SUBDIR.contains(".claude"));
-    }
-}

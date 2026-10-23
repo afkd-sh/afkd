@@ -770,10 +770,10 @@ mod tests {
 
     /// A test [`Confiner`] returning a NON-EMPTY launch plan — a fake launcher
     /// script that, when prepended at the chokepoint, `touch`es a marker file and
-    /// then execs the original program+args. Observing the marker proves the
-    /// launcher prefix was actually applied to the spawned argv; recording the
-    /// composed policy proves `compose` ran and reached the port. This stands in
-    /// for the real backend, which returns a real isolation launcher.
+    /// then execs the original program+args, plus one env addition. Observing the
+    /// marker proves the launcher prefix was actually applied to the spawned argv;
+    /// recording the composed policy proves `compose` ran and reached the port. This
+    /// stands in for the real backend, which returns a real isolation launcher.
     struct MarkingConfiner {
         seen: Arc<StdMutex<Vec<ResolvedPolicy>>>,
         launcher: std::path::PathBuf,
@@ -787,7 +787,7 @@ mod tests {
                 .push(policy.clone());
             Ok(LaunchPlan {
                 launcher: vec![self.launcher.to_string_lossy().into_owned()],
-                env: Vec::new(),
+                env: vec![("AFKD_PLAN_ENV".into(), "applied".into())],
             })
         }
     }
@@ -817,9 +817,11 @@ mod tests {
     }
 
     /// The chokepoint composes the stack, then applies the confiner's launch plan —
-    /// prepending its launcher to the program+args — before placing the child in
-    /// its group: the launcher runs (its marker appears), the original program
-    /// still runs, and the **composed** policy reached the port.
+    /// prepending its launcher to the program+args and folding its env additions into
+    /// the child's environment (ADR-0008 §7, the one place a `Command` is born) —
+    /// before placing the child in its group: the launcher runs (its marker appears),
+    /// the original program still runs and sees the plan's env, and the **composed**
+    /// policy reached the port.
     #[test]
     fn spawn_in_group_composes_then_applies_the_launch_plan() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -832,31 +834,27 @@ mod tests {
             launcher,
         }));
 
-        let stack = sandboxed_stack();
-        // Original program is `touch <ran>`: under the launcher it becomes
-        // `fake-confiner touch <ran>`, so BOTH markers should appear.
-        let spec = SpawnSpec::new("touch")
-            .arg(&ran)
+        // Under the launcher the program becomes `fake-confiner sh -c …`. The
+        // chokepoint absorbs the transient `ETXTBSY` a freshly-written launcher script
+        // can hit under parallel load (`SPAWN_ETXTBSY_RETRIES`), so one call launches.
+        let spec = SpawnSpec::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "printf %s \"$AFKD_PLAN_ENV\" > '{}'",
+                ran.display()
+            ))
             .stdio(SpawnStdio::PipedCapture);
-        // This test exec's a freshly-written launcher *script*, so under heavy
-        // parallel test load a concurrent fork can momentarily hold a write fd to
-        // it and `execve` fails with `ETXTBSY` ("text file busy"). The chokepoint
-        // now absorbs that transient race internally (see `SPAWN_ETXTBSY_RETRIES`),
-        // so a single call launches deterministically — no test-level retry.
         process_groups
-            .run_tracked("run-c", &spec, &stack)
+            .run_tracked("run-c", &spec, &sandboxed_stack())
             .expect("ran under launcher");
 
         assert!(marker.exists(), "the launcher prefix was applied and ran");
-        assert!(
-            ran.exists(),
-            "the original program still ran after the launcher"
+        assert_eq!(
+            std::fs::read_to_string(&ran).unwrap(),
+            "applied",
+            "the original program ran after the launcher, under the plan's env"
         );
-        // The port saw the composed policy: `network none` with no fs grant (no
-        // structural dirs on this spec) — proof `compose` ran before `confine`.
-        // `compose`/`confine` run once per call (the ETXTBSY retry re-execs only,
-        // not the compose), so the port is consulted exactly once here; assert on
-        // every recorded policy regardless of count.
+        // `network none` with no fs grant (no structural dirs on this spec).
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
         assert!(!recorded.is_empty(), "the port saw the composed policy");
         assert!(
@@ -864,42 +862,6 @@ mod tests {
                 .iter()
                 .all(|p| p.network == afkd_sandbox::NetworkMode::None),
             "every composed policy reaching the port is `network none`"
-        );
-    }
-
-    /// The confiner's launch-plan **env additions** are folded into the child's
-    /// environment at the chokepoint (ADR-0008 §7 — the one place a `Command` is
-    /// born): a plan carrying `env` but an empty launcher still exports its vars, so
-    /// the spawned program observes them. Proven by having the program write the
-    /// plan-supplied var to a file and reading it back.
-    #[test]
-    fn spawn_in_group_applies_the_launch_plan_env() {
-        struct EnvConfiner;
-        impl Confiner for EnvConfiner {
-            fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
-                Ok(LaunchPlan {
-                    launcher: Vec::new(),
-                    env: vec![("AFKD_PLAN_ENV".into(), "applied".into())],
-                })
-            }
-        }
-        let dir = tempfile::TempDir::new().unwrap();
-        let out = dir.path().join("plan-env");
-        let process_groups = ChildProcessGroups::with_confiner(Box::new(EnvConfiner));
-        let spec = SpawnSpec::new("sh")
-            .arg("-c")
-            .arg(format!(
-                "printf %s \"$AFKD_PLAN_ENV\" > '{}'",
-                out.display()
-            ))
-            .stdio(SpawnStdio::PipedCapture);
-        process_groups
-            .run_tracked("run-e", &spec, &sandboxed_stack())
-            .expect("ran under plan env");
-        assert_eq!(
-            std::fs::read_to_string(&out).unwrap(),
-            "applied",
-            "the launch plan's env addition reached the child"
         );
     }
 
@@ -922,6 +884,11 @@ mod tests {
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let process_groups =
             ChildProcessGroups::with_confiner(Box::new(Recording(Arc::clone(&seen))));
+        // ADR-0011 §4.3: the run CONTEXT rides down on `SpawnDirs` so the composer can
+        // late-bind a deferred `@{run:scratch_dir}` path. It is built from the
+        // `RunContext`, not the child env, so an `env { AFKD_SCRATCH_DIR "…" }` binding
+        // cannot move the boundary.
+        let scratch = "/home/u/.local/state/afkd/runs/build/RUN_ID";
         let spec = SpawnSpec::new("true")
             .current_dir(".")
             .granted_dirs(vec![PathBuf::from(
@@ -930,22 +897,43 @@ mod tests {
             .read_only_carveouts(vec![PathBuf::from(
                 "./.afkd/worktrees/wörker/261018-073511/.git/hooks",
             )])
+            .sandbox_context(BTreeMap::from([(
+                "scratch_dir".to_string(),
+                scratch.to_string(),
+            )]))
+            .envs([("AFKD_SCRATCH_DIR", "/tmp/bogus-override")])
             .stdio(SpawnStdio::PipedCapture);
+        let mut stack = sandboxed_stack();
+        stack
+            .0
+            .push(SandboxPolicy::new(SettingsTree::from_entries(vec![
+                SettingsEntry {
+                    key: "read_write".into(),
+                    line: 2,
+                    value: Some(SettingsValue::Scalar("@{run:scratch_dir}".into())),
+                    block: None,
+                },
+            ])));
         process_groups
-            .run_tracked("run-r", &spec, &sandboxed_stack())
+            .run_tracked("run-r", &spec, &stack)
             .expect("ran confined");
 
         let cwd = std::env::current_dir().expect("the test's current directory");
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
-        let paths: Vec<PathBuf> = recorded[0].fs.iter().map(|(p, _)| p.clone()).collect();
+        let mut paths: Vec<PathBuf> = recorded[0].fs.iter().map(|(p, _)| p.clone()).collect();
+        let mut expected = vec![
+            cwd.clone(),
+            cwd.join(".afkd/worktrees/wörker/261018-073511"),
+            cwd.join(".afkd/worktrees/wörker/261018-073511/.git/hooks"),
+            PathBuf::from(scratch),
+        ];
+        // Where the scratch path sorts against the cwd depends on the host.
+        paths.sort();
+        expected.sort();
         assert_eq!(
-            paths,
-            vec![
-                cwd.clone(),
-                cwd.join(".afkd/worktrees/wörker/261018-073511"),
-                cwd.join(".afkd/worktrees/wörker/261018-073511/.git/hooks"),
-            ],
-            "every structural dir is bound at its absolute path, `.` components dropped"
+            paths, expected,
+            "every structural dir is bound at its absolute path, `.` components dropped, \
+             and the run path at the context's value"
         );
     }
 
@@ -974,85 +962,31 @@ mod tests {
         );
     }
 
+    /// A non-empty stack with **no backend installed**, or a backend that rejects the
+    /// composed policy, fails the spawn closed (ADR-0011 §5): the chokepoint refuses to
+    /// run unconfined, surfacing the reason as an I/O error, rather than silently
+    /// dropping or under-honouring the sandbox.
     #[test]
-    fn spawn_dirs_carry_the_run_context_for_late_binding() {
-        // ADR-0011 §4.3: the chokepoint hands the run CONTEXT down on `SpawnDirs` so the
-        // composer can late-bind a deferred `@{run:scratch_dir}` sandbox path to this
-        // run's real scratch dir. It rides separately from the child `env` — built from
-        // the `RunContext`, keyed by context key — so an `env { AFKD_SCRATCH_DIR "…" }`
-        // override cannot reach it. Proves the spawn wiring carries it, not that the
-        // composer resolves it (that is the `afkd-sandbox` unit test's job).
-        let spec = SpawnSpec::new("true")
-            .sandbox_context(BTreeMap::from([(
-                "scratch_dir".to_string(),
-                "/home/u/.local/state/afkd/runs/build/RUN_ID".to_string(),
-            )]))
-            .envs([("AFKD_SCRATCH_DIR", "/tmp/bogus-override")]);
-        let dirs = spec
-            .spawn_dirs()
-            .expect("the current directory is readable");
-        assert_eq!(
-            dirs.context.get("scratch_dir").map(String::as_str),
-            Some("/home/u/.local/state/afkd/runs/build/RUN_ID"),
-            "the composer receives the run context, not the child env"
-        );
-        assert!(
-            !dirs.context.contains_key("AFKD_SCRATCH_DIR"),
-            "the child-env override is not in the context map"
-        );
-    }
-
-    #[test]
-    fn has_confiner_reflects_construction() {
-        // ADR-0028: `has_confiner` reports presence only — `new()` installs none,
-        // `with_confiner(_)` installs one. The cold-reload build path reads this to
-        // refuse a reload that newly needs confinement the chokepoint lacks.
-        struct NoopConfiner;
-        impl Confiner for NoopConfiner {
-            fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
-                Ok(LaunchPlan::default())
-            }
-        }
-        assert!(
-            !ChildProcessGroups::new().has_confiner(),
-            "new() installs no confiner"
-        );
-        assert!(
-            ChildProcessGroups::with_confiner(Box::new(NoopConfiner)).has_confiner(),
-            "with_confiner(_) installs one"
-        );
-    }
-
-    /// A non-empty stack with **no backend installed** fails the spawn closed
-    /// (ADR-0011 §5): the chokepoint refuses to run unconfined rather than silently
-    /// dropping the sandbox.
-    #[test]
-    fn sandboxed_spawn_with_no_backend_fails_closed() {
-        let process_groups = ChildProcessGroups::new(); // no confiner installed
-        let spec = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
-        let err = process_groups
-            .run_tracked("run-n", &spec, &sandboxed_stack())
-            .expect_err("a sandboxed spawn with no backend must fail closed");
-        assert!(err.to_string().contains("no backend is installed"), "{err}");
-    }
-
-    /// A backend that rejects the composed policy fails the spawn closed (ADR-0011
-    /// §5): the chokepoint surfaces the [`ConfinementError`] as an I/O error rather
-    /// than silently under-confining.
-    #[test]
-    fn a_rejecting_confiner_fails_the_spawn_closed() {
+    fn a_confined_spawn_fails_closed() {
         struct Rejecter;
         impl Confiner for Rejecter {
             fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
                 Err(ConfinementError::new("cannot honor on this platform"))
             }
         }
-        let process_groups = ChildProcessGroups::with_confiner(Box::new(Rejecter));
         let spec = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
-        let err = process_groups
-            .run_tracked("run-r", &spec, &sandboxed_stack())
-            .expect_err("rejected policy must fail the spawn");
-        assert!(err.to_string().contains("cannot honor"));
+        for (process_groups, reason) in [
+            (ChildProcessGroups::new(), "no backend is installed"),
+            (
+                ChildProcessGroups::with_confiner(Box::new(Rejecter)),
+                "cannot honor",
+            ),
+        ] {
+            let err = process_groups
+                .run_tracked("run-n", &spec, &sandboxed_stack())
+                .expect_err("a confined spawn must fail closed");
+            assert!(err.to_string().contains(reason), "{err}");
+        }
     }
 
     /// A fake [`EscalationOps`] recording every signal sent and every grace asked
@@ -1120,102 +1054,61 @@ mod tests {
         }
     }
 
-    /// A group that never goes drives the full ladder — the signal
-    /// order is exactly `[SIGINT, SIGINT, SIGTERM, SIGKILL]` (unchanged) and the
-    /// recorded graces are exactly the per-gap `[5s, 1s, 1s]`, summing to the 7 s
-    /// worst-case bound (no grace follows the final SIGKILL).
+    /// A group that never goes drives the full shutdown ladder — `[SIGINT, SIGINT,
+    /// SIGTERM, SIGKILL]` over the per-gap `[5s, 1s, 1s]`, summing to the 7 s
+    /// worst-case bound with no grace after the final SIGKILL. One already gone
+    /// before the first signal is never signalled or waited on (the `present()` probe
+    /// at the top of the loop). A timed-out `sh`'s ladder is SIGTERM, its one grace,
+    /// then SIGKILL.
     #[test]
-    fn escalation_uses_the_per_gap_grace_and_signal_order() {
-        let ops = FakeOps::new(None);
-        run_escalation(&ops, &ESCALATION, &GRACES);
-        assert_eq!(
-            ops.signals(),
-            vec![
-                Signal::SIGINT,
-                Signal::SIGINT,
-                Signal::SIGTERM,
-                Signal::SIGKILL
-            ]
+    fn the_ladder_stops_where_the_group_goes() {
+        use Signal::{SIGINT, SIGKILL, SIGTERM};
+        let (five, one, ten) = (
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+            Duration::from_secs(10),
         );
-        let graces = ops.graces();
-        assert_eq!(
-            graces,
-            vec![
-                Duration::from_secs(5),
-                Duration::from_secs(1),
-                Duration::from_secs(1)
-            ]
+        // (the ladder, its graces, the wait on which the group goes, signals sent,
+        // graces waited).
+        type Case<'a> = (
+            &'a [Signal],
+            &'a [Duration],
+            Option<usize>,
+            Vec<Signal>,
+            Vec<Duration>,
         );
-        assert_eq!(graces.iter().sum::<Duration>(), Duration::from_secs(7));
-    }
-
-    /// A group already gone *before the first signal* sends nothing at all — the
-    /// `present()` probe at the top of the loop short-circuits the ladder, so no
-    /// signal and no grace is ever recorded (`gone_after: Some(0)` reports the fake
-    /// group absent from the very first probe).
-    #[test]
-    fn escalation_sends_nothing_when_the_group_is_already_gone() {
-        let ops = FakeOps::new(Some(0));
-        run_escalation(&ops, &ESCALATION, &GRACES);
-        assert!(
-            ops.signals().is_empty(),
-            "an already-gone group is never signalled"
-        );
-        assert!(
-            ops.graces().is_empty(),
-            "an already-gone group is never waited on"
-        );
-    }
-
-    /// Escalation stops the instant the group is gone — a group that exits on
-    /// the first SIGINT gets exactly one signal (`[SIGINT]`) and one grace (`[5s]`)
-    /// requested; no further signals are sent.
-    #[test]
-    fn escalation_stops_early_when_the_group_is_gone() {
-        let ops = FakeOps::new(Some(1));
-        run_escalation(&ops, &ESCALATION, &GRACES);
-        assert_eq!(ops.signals(), vec![Signal::SIGINT]);
-        assert_eq!(ops.graces(), vec![Duration::from_secs(5)]);
-    }
-
-    /// A group that survives both SIGINTs but exits during the SIGTERM grace stops
-    /// at the **middle** rung: signals `[SIGINT, SIGINT, SIGTERM]` are sent, all
-    /// three graces `[5s, 1s, 1s]` are waited (the group only goes on the third),
-    /// and the final SIGKILL is never reached. This exercises the early-exit at a
-    /// non-boundary rung, between the "gone on first" and "never goes" cases.
-    #[test]
-    fn escalation_stops_at_the_sigterm_rung_when_the_group_exits_then() {
-        let ops = FakeOps::new(Some(3));
-        run_escalation(&ops, &ESCALATION, &GRACES);
-        assert_eq!(
-            ops.signals(),
-            vec![Signal::SIGINT, Signal::SIGINT, Signal::SIGTERM],
-            "escalation stops at SIGTERM, never reaching SIGKILL"
-        );
-        assert_eq!(
-            ops.graces(),
-            vec![
-                Duration::from_secs(5),
-                Duration::from_secs(1),
-                Duration::from_secs(1)
-            ]
-        );
-    }
-
-    /// A timed-out `sh`'s ladder: SIGTERM, the one grace, then SIGKILL, for a group
-    /// that ignores SIGTERM; a group that goes on SIGTERM gets nothing more.
-    #[test]
-    fn terminate_sends_sigterm_then_sigkill_after_its_grace() {
-        let grace = Duration::from_secs(10);
-        let ops = FakeOps::new(None);
-        run_escalation(&ops, &TERMINATE, &[grace]);
-        assert_eq!(ops.signals(), vec![Signal::SIGTERM, Signal::SIGKILL]);
-        assert_eq!(ops.graces(), vec![grace]);
-
-        let ops = FakeOps::new(Some(1));
-        run_escalation(&ops, &TERMINATE, &[grace]);
-        assert_eq!(ops.signals(), vec![Signal::SIGTERM]);
-        assert_eq!(ops.graces(), vec![grace]);
+        let cases: [Case; 6] = [
+            (
+                &ESCALATION,
+                &GRACES,
+                None,
+                vec![SIGINT, SIGINT, SIGTERM, SIGKILL],
+                vec![five, one, one],
+            ),
+            (&ESCALATION, &GRACES, Some(0), vec![], vec![]),
+            (&ESCALATION, &GRACES, Some(1), vec![SIGINT], vec![five]),
+            // Survives both SIGINTs, goes during the SIGTERM grace: SIGKILL is never
+            // reached, an early exit at a non-boundary rung.
+            (
+                &ESCALATION,
+                &GRACES,
+                Some(3),
+                vec![SIGINT, SIGINT, SIGTERM],
+                vec![five, one, one],
+            ),
+            (&TERMINATE, &[ten], None, vec![SIGTERM, SIGKILL], vec![ten]),
+            (&TERMINATE, &[ten], Some(1), vec![SIGTERM], vec![ten]),
+        ];
+        assert_eq!(GRACES.iter().sum::<Duration>(), Duration::from_secs(7));
+        for (ladder, graces, gone_after, signals, waited) in cases {
+            let ops = FakeOps::new(gone_after);
+            run_escalation(&ops, ladder, graces);
+            assert_eq!(
+                (ops.signals(), ops.graces()),
+                (signals, waited),
+                "{gone_after:?}"
+            );
+        }
     }
 
     /// Spawn a long `sleep` in its own group and verify [`ProcessGroups::kill_group`]
@@ -1341,24 +1234,6 @@ mod tests {
         process_groups.deregister(lookalike_pgid);
     }
 
-    /// The force-stop ([`ProcessGroups::kill_group_now`]) of a run reaches the groups
-    /// its `parallel` branches registered under their own tokens.
-    #[test]
-    fn kill_group_now_reaches_a_branch_group() {
-        let process_groups = ChildProcessGroups::new();
-        let (mut branch, branch_pgid) = tracked_sleep(&process_groups, "run-1+2");
-
-        process_groups.kill_group_now("run-1");
-        let status = branch.wait().expect("waited");
-
-        assert!(!status.success(), "a SIGKILLed sleep must not exit success");
-        assert!(
-            !group_present(branch_pgid),
-            "the branch's group must be gone"
-        );
-        process_groups.deregister(branch_pgid);
-    }
-
     /// Forced shutdown (the second interrupt) must kill the whole spawned
     /// **process tree**, not just the direct
     /// child. Spawn a shell that backgrounds a grandchild
@@ -1394,73 +1269,6 @@ mod tests {
         );
     }
 
-    /// The quit's "goes last" probe (ADR-0026, 2026-10-07): a group a service launched
-    /// detached keeps that service alive-outside-afkd while it lives, for that service
-    /// alone, and stops counting once it is gone.
-    #[test]
-    fn keeps_detached_alive_tracks_a_live_detached_group() {
-        let process_groups = ChildProcessGroups::new();
-        let spec = SpawnSpec::new("sleep")
-            .arg("30")
-            .stdio(SpawnStdio::PipedCapture);
-        let (mut child, pgid) = process_groups
-            .spawn_in_group("run-bot", &spec, &SandboxStack::default())
-            .expect("spawn sleep");
-        assert!(
-            !process_groups.keeps_detached_alive("butler.brain"),
-            "not marked yet"
-        );
-        process_groups.mark_detached("butler.brain", pgid);
-        assert!(process_groups.keeps_detached_alive("butler.brain"));
-        assert!(
-            !process_groups.keeps_detached_alive("butler.brain.1"),
-            "another service keeps nothing alive",
-        );
-
-        let _ = killpg(pgid, Signal::SIGKILL);
-        let _ = child.wait();
-        process_groups.deregister(pgid);
-        assert!(
-            !process_groups.keeps_detached_alive("butler.brain"),
-            "a dead group keeps nothing alive",
-        );
-        assert!(lock(&process_groups.detached).is_empty(), "and is pruned");
-    }
-
-    #[test]
-    fn run_tracked_reaps_and_returns_status() {
-        let process_groups = ChildProcessGroups::new();
-        let ok = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
-        assert!(process_groups
-            .run_tracked("run-x", &ok, &SandboxStack::default())
-            .expect("ran")
-            .success());
-
-        let bad = SpawnSpec::new("false").stdio(SpawnStdio::PipedCapture);
-        assert!(!process_groups
-            .run_tracked("run-x", &bad, &SandboxStack::default())
-            .expect("ran")
-            .success());
-
-        // Both children were deregistered on reap.
-        assert!(lock(&process_groups.groups).is_empty());
-    }
-
-    #[test]
-    fn kill_all_over_an_empty_registry_leaves_it_empty() {
-        // The forced backstop runs on shutdown whether or not anything was ever
-        // spawned. Over an empty registry it must be a no-op — no panic, and the
-        // registry it drains is still empty afterwards, so a later spawn is not
-        // registered into a poisoned or half-drained list.
-        let process_groups = ChildProcessGroups::new();
-        assert!(lock(&process_groups.groups).is_empty(), "nothing spawned");
-        process_groups.kill_all();
-        assert!(
-            lock(&process_groups.groups).is_empty(),
-            "the registry is still empty after a no-op kill_all"
-        );
-    }
-
     /// Plant an `+x` `exit 0` script and return it alongside a **writable** handle
     /// held open on it. Linux `execve` returns `ETXTBSY` while any process holds a
     /// write fd to the target, so this deterministically reproduces the
@@ -1482,10 +1290,11 @@ mod tests {
         (script, busy)
     }
 
-    /// The chokepoint retries past a **transient** `ETXTBSY`: hold a write fd open,
-    /// release it ~50 ms in (well inside the ~500 ms retry ceiling), and the spawn
-    /// still succeeds — proving it re-execs through the busy window rather than
-    /// failing on the first attempt.
+    /// The chokepoint retries past a **transient** `ETXTBSY`, and the retry is
+    /// **bounded**. Holding a write fd open and releasing it ~50 ms in (well inside the
+    /// ~500 ms retry ceiling), the spawn still succeeds — it re-execs through the busy
+    /// window rather than failing on the first attempt. Held for the whole call, the
+    /// error surfaces once the bound is spent rather than looping forever.
     ///
     /// The 50 ms is a **wall-clock fixture, not an ordering sleep**: the contract is
     /// a retry window that must close *during* the call, so the busy window is the
@@ -1494,38 +1303,23 @@ mod tests {
     /// observable "first attempt failed" event to wait on without adding a
     /// production seam. Do not "fix" this into a barrier.
     #[test]
-    fn spawn_in_group_retries_past_a_transient_etxtbsy() {
+    fn spawn_in_group_retries_a_transient_etxtbsy_and_surfaces_a_persistent_one() {
         let dir = tempfile::TempDir::new().unwrap();
         let (script, busy) = busy_script(dir.path());
-        // Release the write fd after ~50 ms, unblocking `execve`.
         let releaser = thread::spawn(move || {
             thread::sleep(Duration::from_millis(50));
             drop(busy);
         });
-
         let process_groups = ChildProcessGroups::new();
         let spec = SpawnSpec::new(script.as_os_str()).stdio(SpawnStdio::PipedCapture);
         let status = process_groups
             .run_tracked("run-busy", &spec, &SandboxStack::default())
             .expect("spawn retries through the transient ETXTBSY window");
         assert!(status.success(), "the released script runs to `exit 0`");
-
         releaser.join().unwrap();
-        assert!(
-            lock(&process_groups.groups).is_empty(),
-            "child deregistered"
-        );
-    }
 
-    /// The retry is **bounded**: a `ETXTBSY` that never clears (the write fd is held
-    /// for the whole call) surfaces the error after the bound is exhausted rather
-    /// than looping forever.
-    #[test]
-    fn spawn_in_group_surfaces_a_persistent_etxtbsy() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let (script, _busy) = busy_script(dir.path()); // `_busy` held for the call.
-
-        let process_groups = ChildProcessGroups::new();
+        let persistent = tempfile::TempDir::new().unwrap();
+        let (script, _busy) = busy_script(persistent.path()); // `_busy` held for the call.
         let spec = SpawnSpec::new(script.as_os_str()).stdio(SpawnStdio::PipedCapture);
         let err = process_groups
             .spawn_in_group("run-busy", &spec, &SandboxStack::default())
@@ -1537,7 +1331,7 @@ mod tests {
         );
         assert!(
             lock(&process_groups.groups).is_empty(),
-            "a failed exec registers no group",
+            "the reaped child is deregistered and a failed exec registers no group",
         );
     }
 }

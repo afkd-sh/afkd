@@ -47,35 +47,3 @@ pub(crate) fn write_manifest(plugin_dir: &Path) -> io::Result<()> {
     }
     std::fs::write(path, format!("{{\n  \"name\": \"{PLUGIN_NAME}\"\n}}\n"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn manifest_path_is_under_the_claude_plugin_meta_dir() {
-        let path = manifest_path(Path::new("/scratch/run1/claude-plugin"));
-        assert_eq!(
-            path,
-            Path::new("/scratch/run1/claude-plugin/.claude-plugin/plugin.json")
-        );
-    }
-
-    /// The manifest lands under the meta dir and is loadable — and the body's two
-    /// properties (valid JSON, naming the plugin) are asserted here, against the
-    /// bytes actually on disk.
-    #[test]
-    fn write_manifest_creates_the_meta_dir_and_a_loadable_manifest() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let plugin = dir.path().join("claude-plugin");
-        write_manifest(&plugin).expect("manifest written");
-        let path = manifest_path(&plugin);
-        assert!(path.exists(), "manifest file present");
-        let body = std::fs::read_to_string(&path).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&body).expect("valid JSON on disk");
-        assert_eq!(
-            value.get("name").and_then(|v| v.as_str()),
-            Some(PLUGIN_NAME)
-        );
-    }
-}

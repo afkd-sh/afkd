@@ -364,186 +364,154 @@ mod tests {
     const TURN_COMPLETED: &str = r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":0}}"#;
 
     #[test]
-    fn final_message_is_the_last_agent_message_verbatim() {
-        // Two messages in one turn: the reply is the last one, its text exactly as the
-        // agent wrote it (multi-line, unicode, quotes). Every other item and frame is
-        // passed over, a completed command included.
-        let first = r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"looking…"}}"#;
-        let command = r#"{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"bash -lc ls","aggregated_output":"a.rs\n","exit_code":0,"status":"completed"}}"#;
-        let last = r#"{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"yes\n\nThe diff renames `ünï` — \"safe\" ✓"}}"#;
-        let stdout = [
-            THREAD_STARTED,
-            ITEM_STARTED,
-            first,
-            last,
-            command,
-            TURN_COMPLETED,
-        ]
-        .join("\n");
-        assert_eq!(
-            final_message(&stdout).as_deref(),
-            Some("yes\n\nThe diff renames `ünï` — \"safe\" ✓")
-        );
-        // The documented stream's own message, verbatim.
-        let documented = [THREAD_STARTED, ITEM_STARTED, ITEM_COMPLETED, TURN_COMPLETED].join("\n");
-        assert_eq!(final_message(&documented).as_deref(), Some("…"));
-        // A run that sent no message, and an empty stream, have none.
-        let silent = [THREAD_STARTED, ITEM_STARTED, TURN_COMPLETED].join("\n");
-        assert_eq!(final_message(&silent), None);
-        assert_eq!(final_message(""), None);
-    }
-
-    #[test]
-    fn the_documented_stream_renders_only_the_work() {
-        // The four documented lines, in order: the thread and turn frames are
-        // housekeeping and render nothing, the started command narrates itself, and
-        // the agent's message renders verbatim.
-        assert_eq!(decode_event(THREAD_STARTED), Vec::<String>::new());
-        assert_eq!(
-            decode_event(ITEM_STARTED),
-            vec!["tool: command_execution(bash -lc ls)".to_string()]
-        );
-        assert_eq!(decode_event(ITEM_COMPLETED), vec!["…".to_string()]);
-        assert_eq!(decode_event(TURN_COMPLETED), Vec::<String>::new());
-    }
-
-    #[test]
-    fn an_agent_message_renders_multi_line_unicode_text_verbatim() {
-        // The realistic body: several lines, wide characters, and a `{` that must not
-        // be mistaken for a JSON dump. serde un-escapes the `\n`s, so the decoded line
-        // spans several physical lines — which the drain frames individually.
-        let line = r#"{"type":"item.completed","item":{"id":"item_9","type":"agent_message","text":"デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added"}}"#;
-        assert_eq!(
-            decode_event(line),
-            vec!["デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added".to_string()]
-        );
-    }
-
-    #[test]
-    fn reasoning_and_unknown_frames_render_nothing() {
-        // Reasoning is codex's `thinking` analogue — the frame that leaks a wall of
-        // private text into the ring if it is not suppressed, at both ends of its life.
-        let started = r#"{"type":"item.started","item":{"id":"r1","type":"reasoning","status":"in_progress"}}"#;
-        let completed = r#"{"type":"item.completed","item":{"id":"r1","type":"reasoning","text":"long private chain of thought"}}"#;
-        assert_eq!(decode_event(started), Vec::<String>::new());
-        assert_eq!(decode_event(completed), Vec::<String>::new());
-        // A future event type is swallowed, not dumped.
-        assert_eq!(
-            decode_event(r#"{"type":"turn.started","turn_id":"t1"}"#),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            decode_event(r#"{"type":"turn.failed","error":{"message":"boom"}}"#),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn each_item_type_renders_its_own_argument() {
-        // Per-type projection, with the fallback for a type this provider has never
-        // heard of — the render is always a line, never a JSON dump.
-        let cases = [
+    fn each_event_renders_its_lines() {
+        // Parity: `decode_event` and the rendered half of `StreamState::feed` are the two
+        // surfaces that render one event line, so every row is asserted through both.
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            // The documented stream: the thread and turn frames are housekeeping, the
+            // started command narrates itself, the agent's message renders verbatim.
+            (THREAD_STARTED, vec![]),
+            (ITEM_STARTED, vec!["tool: command_execution(bash -lc ls)"]),
+            (ITEM_COMPLETED, vec!["…"]),
+            (TURN_COMPLETED, vec![]),
+            // serde un-escapes the `\n`s, so one decoded line spans several physical
+            // lines (the drain frames each), and a `{` is not a JSON dump.
             (
-                r#"{"type":"item.started","item":{"id":"i","type":"file_change","path":"crates/codex/src/args.rs"}}"#,
-                "tool: file_change(crates/codex/src/args.rs)",
+                r#"{"type":"item.completed","item":{"id":"item_9","type":"agent_message","text":"デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added"}}"#,
+                vec!["デプロイ done\n  - touched `src/{a,b}.rs`\n  - 2 tests added"],
+            ),
+            // Reasoning is codex's `thinking`: a wall of private text if not suppressed,
+            // at both ends of its life.
+            (
+                r#"{"type":"item.started","item":{"id":"r1","type":"reasoning","status":"in_progress"}}"#,
+                vec![],
             ),
             (
-                r#"{"type":"item.started","item":{"id":"i","type":"web_search","query":"codex exec --json"}}"#,
-                "tool: web_search(codex exec --json)",
+                r#"{"type":"item.completed","item":{"id":"r1","type":"reasoning","text":"long private chain of thought"}}"#,
+                vec![],
+            ),
+            (r#"{"type":"turn.started","turn_id":"t1"}"#, vec![]),
+            (
+                r#"{"type":"turn.failed","error":{"message":"boom"}}"#,
+                vec![],
+            ),
+            // Each item type projects its own argument, not the first string it holds.
+            (
+                r#"{"type":"item.started","item":{"id":"i","type":"file_change","kind":"update","path":"crates/codex/src/args.rs"}}"#,
+                vec!["tool: file_change(crates/codex/src/args.rs)"],
+            ),
+            (
+                r#"{"type":"item.started","item":{"id":"i","type":"web_search","action":"search","query":"codex exec --json"}}"#,
+                vec!["tool: web_search(codex exec --json)"],
             ),
             (
                 r#"{"type":"item.started","item":{"id":"i","type":"mcp_tool_call","server":"kanban","tool":"post_comment"}}"#,
-                "tool: mcp_tool_call(kanban/post_comment)",
+                vec!["tool: mcp_tool_call(kanban/post_comment)"],
             ),
             (
                 r#"{"type":"item.started","item":{"id":"i","type":"todo_list","items":[{"text":"a"},{"text":"b"}]}}"#,
-                "tool: todo_list(2 items)",
+                vec!["tool: todo_list(2 items)"],
             ),
+            // A type this provider has never heard of: its first string, else an
+            // ellipsis — never a dump.
             (
-                // An unheard-of type with a string field: the first string wins.
                 r#"{"type":"item.started","item":{"id":"i","type":"some_future_item","detail":"whatever"}}"#,
-                "tool: some_future_item(whatever)",
+                vec!["tool: some_future_item(whatever)"],
             ),
             (
-                // ...and with none: an ellipsis, never a dump.
                 r#"{"type":"item.started","item":{"id":"i","type":"some_future_item","n":3}}"#,
-                "tool: some_future_item(…)",
+                vec!["tool: some_future_item(…)"],
             ),
+            // `aggregated_output` is a defensive read: absent, the completion renders
+            // nothing (its start narrated the call), never an empty `tool result:`.
+            (
+                r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"completed","exit_code":0,"aggregated_output":"Cargo.toml\nsrc\n"}}"#,
+                vec!["tool result: Cargo.toml\nsrc\n"],
+            ),
+            (
+                r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"completed"}}"#,
+                vec![],
+            ),
+            // The one fallback: a line that is not JSON is never lost.
+            ("thinking...\n", vec!["thinking..."]),
         ];
         for (line, expected) in cases {
-            let out = decode_event(line);
-            assert_eq!(out, vec![expected.to_string()], "{line}");
-            assert!(!out[0].contains('{'), "no JSON dump: {out:?}");
+            assert_eq!(decode_event(line), expected, "{line}");
+            let (rendered, _) = StreamState::new(Some(7), ids()).feed(line, at(0, 0));
+            assert_eq!(rendered, expected, "{line}");
         }
+        let (_, events) = StreamState::new(None, ids()).feed("not json at all\n", at(0, 0));
+        assert!(events.is_empty(), "junk correlates nothing: {events:?}");
     }
 
     #[test]
-    fn a_completion_renders_output_only_when_it_carries_one() {
-        // D6: an `aggregated_output` is a defensive read — present, it renders as a
-        // result body; absent, the completion renders NOTHING (its start already
-        // narrated the call), never an empty `tool result:` line.
-        let with_output = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"completed","exit_code":0,"aggregated_output":"Cargo.toml\nsrc\n"}}"#;
-        assert_eq!(
-            decode_event(with_output),
-            vec!["tool result: Cargo.toml\nsrc\n".to_string()]
+    fn the_locators_read_the_stream() {
+        let thread = Some("0199a213-81c0-7800-8aa1-bbab2a035a53");
+        let first = r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"looking…"}}"#;
+        let last = r#"{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"yes\n\nThe diff renames `ünï` — \"safe\" ✓"}}"#;
+        let command = r#"{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"bash -lc ls","aggregated_output":"a.rs\n","exit_code":0,"status":"completed"}}"#;
+        let error = r#"{"type":"error","message":"boom"}"#;
+        let no_thread = r#"{"type":"thread.started","thread_id":""}"#;
+        // (stdout lines, `final_message`, `terminal_event`, `thread_id`).
+        type Case<'a> = (
+            Vec<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
         );
-        let without = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"completed"}}"#;
-        assert_eq!(decode_event(without), Vec::<String>::new());
-    }
-
-    #[test]
-    fn unparseable_junk_falls_back_to_raw_trimmed() {
-        // The one fallback that stays: a line that is not JSON is never lost.
-        assert_eq!(
-            decode_event("thinking...\n"),
-            vec!["thinking...".to_string()]
-        );
-    }
-
-    // ---- the locators --------------------------------------------------------
-
-    #[test]
-    fn terminal_event_finds_the_last_terminal_line() {
-        let stdout =
-            format!("{THREAD_STARTED}\n{ITEM_STARTED}\n{ITEM_COMPLETED}\n{TURN_COMPLETED}\n");
-        let terminal = terminal_event(&stdout).expect("a terminal line is present");
-        assert!(terminal.contains(r#""type":"turn.completed""#));
-        assert!(terminal.contains(r#""input_tokens":24763"#));
-        // A failure terminal is found too, and the LAST one wins.
-        let failed = format!(
-            "{THREAD_STARTED}\n{TURN_COMPLETED}\n{{\"type\":\"error\",\"message\":\"boom\"}}\n"
-        );
-        assert_eq!(
-            terminal_event(&failed),
-            Some(r#"{"type":"error","message":"boom"}"#)
-        );
-    }
-
-    #[test]
-    fn terminal_event_is_none_without_one() {
-        // A run killed by the deadline mid-turn: items but no terminal frame.
-        let stdout = format!("{THREAD_STARTED}\n{ITEM_STARTED}\n");
-        assert_eq!(terminal_event(&stdout), None);
-        assert_eq!(terminal_event(""), None);
-        assert_eq!(terminal_event("not json at all\n"), None);
-    }
-
-    #[test]
-    fn thread_id_reads_the_first_started_conversation() {
-        let stdout = format!("{THREAD_STARTED}\n{ITEM_STARTED}\n{TURN_COMPLETED}\n");
-        assert_eq!(
-            thread_id(&stdout).as_deref(),
-            Some("0199a213-81c0-7800-8aa1-bbab2a035a53")
-        );
-        // No conversation started (the pruned-rollout resume shape) ⇒ `None`, which is
-        // what the worker's miss detector keys off.
-        assert_eq!(thread_id(&format!("{TURN_COMPLETED}\n")), None);
-        assert_eq!(thread_id("garbage\n"), None);
-        // A `thread.started` with an empty id is no id at all.
-        assert_eq!(
-            thread_id(r#"{"type":"thread.started","thread_id":""}"#),
-            None
-        );
+        let cases: Vec<Case> = vec![
+            (
+                vec![THREAD_STARTED, ITEM_STARTED, ITEM_COMPLETED, TURN_COMPLETED],
+                Some("…"),
+                Some(TURN_COMPLETED),
+                thread,
+            ),
+            // The reply is the last message, verbatim; a later command is passed over.
+            (
+                vec![
+                    THREAD_STARTED,
+                    ITEM_STARTED,
+                    first,
+                    last,
+                    command,
+                    TURN_COMPLETED,
+                ],
+                Some("yes\n\nThe diff renames `ünï` — \"safe\" ✓"),
+                Some(TURN_COMPLETED),
+                thread,
+            ),
+            (
+                vec![THREAD_STARTED, ITEM_STARTED, TURN_COMPLETED],
+                None,
+                Some(TURN_COMPLETED),
+                thread,
+            ),
+            (vec![], None, None, None),
+            // A failure terminal is found too, and the last one wins.
+            (
+                vec![THREAD_STARTED, TURN_COMPLETED, error],
+                None,
+                Some(error),
+                thread,
+            ),
+            // A run killed by the deadline mid-turn: items but no terminal frame.
+            (vec![THREAD_STARTED, ITEM_STARTED], None, None, thread),
+            (vec!["not json at all"], None, None, None),
+            // No conversation id (the pruned-rollout resume shape) is what the worker's
+            // miss detector keys off, and an empty id is no id at all.
+            (
+                vec![no_thread, TURN_COMPLETED],
+                None,
+                Some(TURN_COMPLETED),
+                None,
+            ),
+        ];
+        for (lines, message, terminal, id) in cases {
+            let stdout = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+            assert_eq!(final_message(&stdout).as_deref(), message, "{stdout}");
+            assert_eq!(terminal_event(&stdout), terminal, "{stdout}");
+            assert_eq!(thread_id(&stdout).as_deref(), id, "{stdout}");
+        }
     }
 
     // ---- StreamState correlator ---------------------------------------------
@@ -567,17 +535,6 @@ mod tests {
         Arc::new(AtomicU64::new(1))
     }
 
-    /// The `Opened` nodes among `events`, in order.
-    fn opens(events: &[TraceEvent]) -> Vec<&TraceNode> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                TraceEvent::Opened { node, .. } => Some(node),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// An `item.started` frame for a command execution.
     fn started(id: &str, command: &str) -> String {
         format!(
@@ -594,132 +551,102 @@ mod tests {
     }
 
     #[test]
-    fn feed_rendered_half_matches_decode_event() {
-        // Widening the frame model with correlation moved not one rendered line.
+    fn the_correlator_pairs_items_by_id() {
         let mut state = StreamState::new(Some(7), ids());
-        for line in [THREAD_STARTED, ITEM_STARTED, ITEM_COMPLETED, TURN_COMPLETED] {
-            let (rendered, _events) = state.feed(line, at(0, 0));
-            assert_eq!(rendered, decode_event(line), "{line}");
-        }
-    }
-
-    #[test]
-    fn pairs_one_item_with_its_completion() {
-        let mut state = StreamState::new(Some(7), ids());
-        let (_r, open_ev) = state.feed(&started("item_1", "bash -lc ls"), at(0, 0));
-        let (_r, close_ev) = state.feed(
-            &completed("item_1", "completed", 0, "one\\ntwo\\nthree"),
-            at(1, 500),
-        );
-
-        let opened = opens(&open_ev);
-        assert_eq!(opened.len(), 1);
-        let node = opened[0];
-        assert_eq!(node.kind, NodeKind::Tool);
-        assert_eq!(node.label, "command_execution");
-        assert_eq!(node.detail, "bash -lc ls");
-        assert_eq!(node.parent, Some(7));
-
-        assert_eq!(close_ev.len(), 1);
-        match &close_ev[0] {
-            TraceEvent::Closed {
+        let opened = |id, detail: &str, at| TraceEvent::Opened {
+            node: TraceNode {
                 id,
-                status,
-                elapsed_ms,
-                out,
-                ..
-            } => {
-                assert_eq!(*id, node.id, "the close carries the opener's node id");
-                assert_eq!(*status, NodeStatus::Ok);
-                assert_eq!(*elapsed_ms, 1_500);
-                assert_eq!(*out, Some(OutSize::Lines(3)));
-            }
-            other => panic!("expected a Closed, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn interleaved_items_pair_by_id_not_order() {
-        // A opens, B opens, B closes, A closes — the case a last-item-wins correlator
-        // gets wrong. Codex runs several items per turn, so this is the normal shape.
-        let mut state = StreamState::new(Some(1), ids());
-        let (_r, a_open) = state.feed(&started("item_a", "cargo build"), at(0, 0));
-        let (_r, b_open) = state.feed(&started("item_b", "cargo test"), at(0, 0));
-        let a_node = opens(&a_open)[0].id;
-        let b_node = opens(&b_open)[0].id;
-        assert_ne!(a_node, b_node);
-
-        let (_r, b_close) = state.feed(&completed("item_b", "completed", 0, "ok"), at(0, 10));
-        let (_r, a_close) = state.feed(&completed("item_a", "completed", 0, "ok"), at(0, 20));
-        assert!(matches!(&b_close[0], TraceEvent::Closed { id, .. } if *id == b_node));
-        assert!(matches!(&a_close[0], TraceEvent::Closed { id, .. } if *id == a_node));
-    }
-
-    #[test]
-    fn an_item_with_no_completion_stays_open() {
-        // A run cut short by the deadline leaves its last item open — no fabricated
-        // close — and an unknown completion id closes nothing.
-        let mut state = StreamState::new(None, ids());
-        let (_r, open_ev) = state.feed(&started("item_1", "sleep 600"), at(0, 0));
-        assert_eq!(opens(&open_ev).len(), 1);
-        let (_r, stray) = state.feed(&completed("item_9", "completed", 0, "x"), at(0, 1));
-        assert!(stray.is_empty(), "an unknown id closes nothing");
-    }
-
-    #[test]
-    fn a_failed_item_closes_failed() {
-        // Both defensive failure reads: an explicit `failed` status, and a non-zero
-        // exit code under a status that does not say so.
-        for line in [
-            completed("item_1", "failed", 0, "boom"),
-            completed("item_1", "completed", 2, "boom"),
-        ] {
-            let mut state = StreamState::new(None, ids());
-            state.feed(&started("item_1", "false"), at(0, 0));
-            let (_r, close_ev) = state.feed(&line, at(0, 5));
-            match &close_ev[0] {
-                TraceEvent::Closed { status, .. } => assert_eq!(*status, NodeStatus::Failed),
-                other => panic!("expected a Closed, got {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn out_size_is_none_when_no_output_is_reported() {
-        // D6 at the trace surface: a completion with no `aggregated_output` closes
-        // `out: None` — "unknown", never a fabricated `Lines(0)`.
-        let mut state = StreamState::new(None, ids());
-        state.feed(&started("item_1", "bash -lc ls"), at(0, 0));
-        let bare = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","status":"completed"}}"#;
-        let (_r, close_ev) = state.feed(bare, at(0, 5));
-        assert!(matches!(
-            &close_ev[0],
-            TraceEvent::Closed {
-                out: None,
-                status: NodeStatus::Ok,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn prose_items_open_no_node() {
-        // The agent's own message and its reasoning are prose, not work: they render
-        // (or not) but never appear in the run tree as tool calls.
-        let mut state = StreamState::new(Some(3), ids());
+                parent: Some(7),
+                kind: NodeKind::Tool,
+                label: "command_execution".into(),
+                detail: detail.into(),
+            },
+            at,
+        };
+        let closed = |id, elapsed_ms, lines| TraceEvent::Closed {
+            id,
+            status: NodeStatus::Ok,
+            elapsed_ms,
+            out: Some(OutSize::Lines(lines)),
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
         let message_start = r#"{"type":"item.started","item":{"id":"item_3","type":"agent_message","status":"in_progress"}}"#;
         let reasoning_start = r#"{"type":"item.started","item":{"id":"r1","type":"reasoning","status":"in_progress"}}"#;
-        for line in [message_start, reasoning_start, ITEM_COMPLETED] {
-            let (_r, events) = state.feed(line, at(0, 0));
-            assert!(events.is_empty(), "{line} correlated {events:?}");
+        // A opens, B opens, B closes, A closes — the case a last-item-wins correlator
+        // gets wrong, and codex's normal shape: it runs several items per turn. Prose
+        // is not work and opens nothing; an unknown completion id closes nothing; an
+        // item cut short by the deadline stays open (no fabricated close).
+        let script = [
+            (
+                started("item_a", "cargo build"),
+                at(0, 0),
+                vec![opened(1, "cargo build", at(0, 0))],
+            ),
+            (
+                started("item_b", "cargo test"),
+                at(0, 0),
+                vec![opened(2, "cargo test", at(0, 0))],
+            ),
+            (message_start.to_string(), at(0, 1), vec![]),
+            (reasoning_start.to_string(), at(0, 1), vec![]),
+            (
+                completed("item_b", "completed", 0, "ok"),
+                at(0, 10),
+                vec![closed(2, 10, 1)],
+            ),
+            (
+                completed("item_a", "completed", 0, "one\\ntwo\\nthree"),
+                at(1, 500),
+                vec![closed(1, 1_500, 3)],
+            ),
+            (ITEM_COMPLETED.to_string(), at(1, 600), vec![]),
+            (completed("item_9", "completed", 0, "x"), at(1, 700), vec![]),
+            (
+                started("item_c", "sleep 600"),
+                at(2, 0),
+                vec![opened(3, "sleep 600", at(2, 0))],
+            ),
+        ];
+        for (line, now, expected) in script {
+            assert_eq!(state.feed(&line, now).1, expected, "{line}");
         }
     }
 
     #[test]
-    fn unparseable_line_renders_raw_and_correlates_nothing() {
-        let mut state = StreamState::new(None, ids());
-        let (rendered, events) = state.feed("not json at all\n", at(0, 0));
-        assert_eq!(rendered, vec!["not json at all".to_string()]);
-        assert!(events.is_empty());
+    fn a_completion_closes_with_its_status_and_size() {
+        // Both failure reads are defensive — an explicit `failed` status, or a non-zero
+        // exit under a status that does not say so — and a completion with no
+        // `aggregated_output` reports no size, never a fabricated `Lines(0)`.
+        let bare = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","status":"completed"}}"#;
+        let cases = [
+            (
+                completed("item_1", "completed", 0, "ok"),
+                NodeStatus::Ok,
+                Some(OutSize::Lines(1)),
+            ),
+            (
+                completed("item_1", "failed", 0, "boom"),
+                NodeStatus::Failed,
+                Some(OutSize::Lines(1)),
+            ),
+            (
+                completed("item_1", "completed", 2, "boom"),
+                NodeStatus::Failed,
+                Some(OutSize::Lines(1)),
+            ),
+            (bare.to_string(), NodeStatus::Ok, None),
+        ];
+        for (line, expected_status, expected_out) in cases {
+            let mut state = StreamState::new(None, ids());
+            state.feed(&started("item_1", "false"), at(0, 0));
+            match state.feed(&line, at(0, 5)).1.as_slice() {
+                [TraceEvent::Closed { status, out, .. }] => {
+                    assert_eq!((*status, out), (expected_status, &expected_out), "{line}");
+                }
+                other => panic!("expected one Closed for {line}, got {other:?}"),
+            }
+        }
     }
 }

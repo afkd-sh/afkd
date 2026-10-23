@@ -103,32 +103,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stragglers_excludes_self_and_keeps_the_rest() {
-        // A realistic multi-pid roster with a trailing newline: self is dropped, every
-        // other pid survives in order.
-        let listing = "840500\n840514\n840511\n";
-        assert_eq!(cgroup_stragglers(listing, 840500), vec![840514, 840511]);
-    }
-
-    #[test]
-    fn stragglers_ignores_blank_and_garbage_lines() {
-        // The parser must survive a truncated read / a stray blank line without
-        // panicking or emitting a bogus pid.
-        let listing = "\n123\n  \nnot-a-pid\n456\n";
-        assert_eq!(cgroup_stragglers(listing, 999), vec![123, 456]);
-    }
-
-    #[test]
-    fn stragglers_self_only_is_empty() {
-        // The healthy exit case: afkd is the last member, so there is nothing to reap.
-        assert!(cgroup_stragglers("840500\n", 840500).is_empty());
-        assert!(cgroup_stragglers("", 840500).is_empty());
-    }
-
-    #[test]
-    fn stragglers_tolerates_no_trailing_newline() {
-        // A `cgroup.procs` body without a trailing newline still parses its last pid.
-        assert_eq!(cgroup_stragglers("111\n222", 111), vec![222]);
+    fn stragglers_per_listing() {
+        // (the `cgroup.procs` body, afkd's own pid, what is left to reap). The parser
+        // must survive a truncated read or a stray blank line without panicking or
+        // emitting a bogus pid.
+        let cases: [(&str, i32, Vec<i32>); 5] = [
+            // A realistic roster: self is dropped, every other pid survives in order.
+            ("840500\n840514\n840511\n", 840500, vec![840514, 840511]),
+            ("\n123\n  \nnot-a-pid\n456\n", 999, vec![123, 456]),
+            // The healthy exit: afkd is the last member, so there is nothing to reap.
+            ("840500\n", 840500, vec![]),
+            ("", 840500, vec![]),
+            ("111\n222", 111, vec![222]),
+        ];
+        for (listing, self_pid, expected) in cases {
+            assert_eq!(
+                cgroup_stragglers(listing, self_pid),
+                expected,
+                "{listing:?}"
+            );
+        }
     }
 
     #[test]

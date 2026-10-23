@@ -1266,10 +1266,9 @@ fn a_stop_tears_scopes_down_innermost_first() {
 }
 
 /// The evaluator hands the spawn chokepoint the stack of every enclosing sandbox,
-/// outer to inner, which `afkd-sandbox::compose` meets
-/// (`network_host_then_none_composes_to_none`,
-/// `network_child_cannot_escalate_past_parent`, `fs_three_levels_compose_pointwise`):
-/// the engine cannot reach that crate from its tests, which depends on it.
+/// outer to inner, which `afkd-sandbox::compose` meets (the level rows of its
+/// `compose_meets_every_level`): the engine cannot reach that crate from its tests, which
+/// depends on it.
 #[test]
 fn nested_sandboxes_stack_outer_to_inner_for_the_meet() {
     let h = Harness::new(
@@ -2764,7 +2763,7 @@ fn a_field_its_plugin_did_not_send_fails_the_run_naming_it() {
 /// A sandbox that does not list the scratch dir still binds it read-write (lang-v2
 /// §10.1): the lowered policy carries the run's scratch dir as a deferred reference, and
 /// the spawn chokepoint binds it against the run's own context
-/// (`afkd-sandbox`'s `deferred_scratch_ref_resolves_to_the_current_run_at_spawn`).
+/// (the deferred-scratch rows of `afkd-sandbox`'s `compose_meets_every_level`).
 #[test]
 fn a_sandbox_omitting_scratch_still_binds_it() {
     let src = service(

@@ -317,7 +317,7 @@ demo :: service(interval) {
     // ...and lands complete in this run's `run.log` — the forensic record stays whole,
     // carrying both afkd's `[RUN]` narration and the agent's verbatim line. (That afkd's
     // narration still tees to the journal is proven by the
-    // `interpreter_narration_reaches_the_sink_on_every_trigger` unit test, without this
+    // `narration_reaches_the_sink_on_every_trigger` unit test, without this
     // rapid-fire scenario's stdout-flush race.)
     let logs = run_logs(dir.path(), "demo");
     assert!(

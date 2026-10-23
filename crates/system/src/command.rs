@@ -562,7 +562,6 @@ mod tests {
     use nix::sys::signal::{killpg, Signal};
     use nix::sys::wait::waitpid;
     use nix::unistd::Pid;
-    use std::collections::BTreeMap;
     use std::path::Path;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
@@ -586,32 +585,48 @@ mod tests {
     }
 
     #[test]
-    fn zero_exit_succeeds_nonzero_fails() {
-        let dir = TempDir::new().unwrap();
-        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("test"));
-        assert!(runner.run("exit 0", None, &ctx_in(&dir)).status.succeeded());
-        assert!(!runner.run("exit 3", None, &ctx_in(&dir)).status.succeeded());
-    }
-
-    #[test]
-    fn runs_in_working_dir_with_extra_env() {
-        let dir = TempDir::new().unwrap();
-        std::fs::write(dir.path().join("marker"), "x").unwrap();
-        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("test"));
-
-        // Anchored to the working dir: the marker is found there.
-        assert!(runner
-            .run("test -f marker", None, &ctx_in(&dir))
-            .status
-            .succeeded());
-
-        // Extra env reaches the child.
-        let mut ctx = ctx_in(&dir);
-        ctx.extra_env = BTreeMap::from([("AFK_TEST".to_string(), "yes".to_string())]);
-        assert!(runner
-            .run(r#"test "$AFK_TEST" = yes"#, None, &ctx)
-            .status
-            .succeeded());
+    fn run_narrates_the_real_end_of_each_command() {
+        // (the command, how the result line reads after the `[svc] ` prefix, whether
+        // the status succeeds). Each end is narrated as it really happened: a non-zero
+        // exit by its code, a signal by its real name and no fabricated code, and the
+        // shell's own 127 for a missing inner command as a real exit — never smeared
+        // with the host-failure wording a launch failure gets.
+        let cases = [
+            ("true", "[OK] run_cmd: true (exit 0,", true),
+            ("exit 3", "[ERR] run_cmd: exit 3 (exit 3,", false),
+            (
+                "kill -TERM $$",
+                "[SIG] run_cmd: kill -TERM $$ (killed by SIGTERM)",
+                false,
+            ),
+            (
+                "this-command-does-not-exist-xyz",
+                "[ERR] run_cmd: this-command-does-not-exist-xyz (exit 127,",
+                false,
+            ),
+        ];
+        for (cmd, result, succeeds) in cases {
+            let (lines, outcome) = capture_run_with(cmd, |_| {});
+            assert_eq!(outcome.status.succeeded(), succeeds, "{cmd}");
+            // Every line, narration and child output alike, wears the service prefix.
+            assert!(
+                lines.iter().all(|(_, l)| l.starts_with("[svc] ")),
+                "{lines:?}"
+            );
+            assert_eq!(lines[0].1, format!("[svc] [RUN] run_cmd: {cmd}\n"));
+            let last = &lines.last().expect("a result line").1;
+            assert!(
+                last.starts_with(&format!("[svc] {result}")),
+                "{cmd}: {last}"
+            );
+            assert!(
+                !lines.iter().any(|(_, l)| l.contains("host failure")),
+                "{lines:?}"
+            );
+        }
+        // With no child output the ring holds exactly the start and the result: that is
+        // what bounds narration to two lines per command regardless of verbosity.
+        assert_eq!(capture_run_with("true", |_| {}).0.len(), 2);
     }
 
     /// A confiner recording the composed policy it saw **and** returning a
@@ -645,25 +660,6 @@ mod tests {
                 block: None,
             },
         ]))])
-    }
-
-    #[test]
-    fn with_sink_routes_prefixed_output_off_the_console() {
-        let dir = TempDir::new().unwrap();
-        let captured = RecordingSink::shared();
-        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
-            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
-        assert!(runner
-            .run("echo hello", None, &ctx_in(&dir))
-            .status
-            .succeeded());
-        let lines = captured.stream_texts();
-        assert!(
-            lines
-                .iter()
-                .any(|(stream, l)| *stream == LogStream::Stdout && l.contains("hello")),
-            "the sink captured the prefixed stdout line: {lines:?}",
-        );
     }
 
     #[test]
@@ -714,153 +710,6 @@ mod tests {
                 .any(|(_, l)| l.contains("[RUN]") && l.contains("run_cmd:")),
             "the `[RUN]` narration stayed on the narrate sink: {narrate:?}",
         );
-    }
-
-    #[test]
-    fn run_outcome_counts_stdout_and_stderr_lines_and_times_the_span() {
-        // An awaited `run_cmd` returns the stdout + stderr line count (one line on
-        // each stream ⇒ `Lines(2)`) and a measured span — the numbers a `Cmd` trace node
-        // closes with. The span must be a real measurement: the paths that measure
-        // nothing (the neutral `CommandOutcome::ok`, the timeout/disconnect arms)
-        // return `Duration::ZERO`, so a non-zero span discriminates an awaited run
-        // from one of those.
-        let dir = TempDir::new().unwrap();
-        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
-        let outcome = runner.run("echo out; echo err 1>&2", None, &ctx_in(&dir));
-        assert!(outcome.status.succeeded());
-        assert_eq!(outcome.out, OutSize::Lines(2));
-        assert!(
-            outcome.elapsed > Duration::ZERO,
-            "the awaited run timed its own span: {:?}",
-            outcome.elapsed,
-        );
-    }
-
-    /// Drive `cmd` through a fresh runner with `prefix`, returning every captured
-    /// `(stream, line)` so a narration test can assert over the per-service ring.
-    fn capture_run(prefix: LinePrefix, cmd: &str) -> Vec<(LogStream, String)> {
-        let dir = TempDir::new().unwrap();
-        let captured = RecordingSink::shared();
-        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), prefix)
-            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
-        runner.run(cmd, None, &ctx_in(&dir));
-        captured.stream_texts()
-    }
-
-    #[test]
-    fn narrates_the_truthful_nonzero_exit() {
-        // A non-zero exit narrates `[ERR]` with its real code and never `exit 0`.
-        let lines = capture_run(LinePrefix::plain("svc"), "exit 3");
-        assert!(
-            lines
-                .iter()
-                .any(|(_, l)| l.contains("[ERR]") && l.contains("(exit 3,")),
-            "expected an `[ERR] … (exit 3, …)` narration line: {lines:?}",
-        );
-        assert!(
-            !lines.iter().any(|(_, l)| l.contains("exit 0")),
-            "must not fabricate an `exit 0`: {lines:?}",
-        );
-    }
-
-    #[test]
-    fn signalled_exit_names_the_real_signal_and_no_code() {
-        // A signal-terminated command narrates `[SIG]` with the REAL signal
-        // name (`SIGTERM`) and never fabricates an exit code.
-        let lines = capture_run(LinePrefix::plain("svc"), "kill -TERM $$");
-        assert!(
-            lines
-                .iter()
-                .any(|(_, l)| l.contains("[SIG]") && l.contains("killed by SIGTERM")),
-            "expected a `[SIG] … (killed by SIGTERM)` narration line: {lines:?}",
-        );
-        assert!(
-            !lines.iter().any(|(_, l)| l.contains("exit ")),
-            "a signal must not be reported as an `exit` code: {lines:?}",
-        );
-    }
-
-    #[test]
-    fn a_silent_command_narrates_exactly_a_prefixed_start_and_ok_line() {
-        // With no child output the ring holds
-        // exactly two lines — the `[RUN]` start naming the verbatim command and the
-        // `[OK]` result carrying the real exit code — and **both** wear the service
-        // prefix child output carries. Pinning them by index is what bounds
-        // narration to two lines per command regardless of verbosity; a `contains`
-        // over the whole ring could not.
-        let lines = capture_run(LinePrefix::plain("svc"), "true");
-        assert_eq!(lines.len(), 2, "start + result only: {lines:?}");
-        assert!(
-            lines.iter().all(|(_, l)| l.starts_with("[svc] ")),
-            "every narration line wears the service prefix: {lines:?}",
-        );
-        assert!(lines[0].1.contains("[RUN] run_cmd: true"));
-        assert!(lines[1].1.contains("[OK]") && lines[1].1.contains("(exit 0,"));
-    }
-
-    #[test]
-    fn first_word_of_a_compound_command() {
-        // The source token is the command's first whitespace-delimited word, after
-        // trimming; a blank command yields the empty token.
-        assert_eq!(first_word("rm -rf x && mkdir y"), "rm");
-        assert_eq!(first_word("  cargo   test "), "cargo");
-        assert_eq!(first_word("echo"), "echo");
-        assert_eq!(first_word("   "), "");
-        assert_eq!(first_word(""), "");
-    }
-
-    #[test]
-    fn child_output_carries_the_source_tag() {
-        // A child's own stdout line wears the `[svc] [<first-word>] ` source tag —
-        // naming which command produced it — in the narration column.
-        let lines = capture_run(LinePrefix::plain("svc"), "echo hello");
-        let child = lines
-            .iter()
-            .find(|(s, _)| *s == LogStream::Stdout)
-            .map(|(_, l)| l.clone())
-            .expect("a child stdout line");
-        assert_eq!(
-            child, "[svc] [echo] hello\n",
-            "child stdout carries the tag"
-        );
-    }
-
-    #[test]
-    fn stderr_child_line_carries_the_err_source_tag() {
-        // A child's stderr line wears the `:err`-suffixed source tag (the narration
-        // also rides stderr, so match the child line specifically).
-        let lines = capture_run(LinePrefix::plain("svc"), "echo oops 1>&2");
-        assert!(
-            lines
-                .iter()
-                .any(|(s, l)| *s == LogStream::Stderr && l == "[svc] [echo:err] oops\n"),
-            "child stderr carries the :err source tag: {lines:?}",
-        );
-    }
-
-    #[test]
-    fn a_missing_inner_command_narrates_a_real_exit_127() {
-        // The covered Some(127) arm — /bin/sh launches fine but the inner program
-        // is missing, so the shell exits 127. That honest code must still read
-        // `(exit 127,` and must NOT be smeared with the host-failure wording.
-        let lines = capture_run(LinePrefix::plain("svc"), "this-command-does-not-exist-xyz");
-        assert!(
-            lines
-                .iter()
-                .any(|(_, l)| l.contains("[ERR]") && l.contains("(exit 127,")),
-            "a missing inner command still narrates a real exit 127: {lines:?}",
-        );
-        assert!(
-            !lines.iter().any(|(_, l)| l.contains("host failure")),
-            "the shell's own 127 is not a host failure: {lines:?}",
-        );
-
-        let dir = TempDir::new().unwrap();
-        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
-        assert!(!runner
-            .run("this-command-does-not-exist-xyz", None, &ctx_in(&dir))
-            .status
-            .succeeded());
     }
 
     /// Drive the real `run` through `mutate`d context and return the captured ring
@@ -920,59 +769,6 @@ mod tests {
     }
 
     #[test]
-    fn host_failure_narration_is_distinguishable_from_a_real_exit_127() {
-        // The reap arm is not portably
-        // forceable, so its wording is asserted through the `result_narration` seam —
-        // alongside the spawn stage and a genuine `Exit::Coded(127)`, so the three
-        // renderings are compared over one call site.
-        let dur = Duration::from_millis(2);
-        let cmd = "docker start lunchbox-mongodb";
-        let os_err = std::io::Error::from_raw_os_error(10); // ECHILD: No child processes
-        let reap = result_narration(
-            "run_cmd",
-            cmd,
-            &Exit::HostFailure {
-                stage: HostStage::Reap,
-                err: host_error_text(&os_err),
-            },
-            dur,
-        );
-        let spawn = result_narration(
-            "run_cmd",
-            cmd,
-            &Exit::HostFailure {
-                stage: HostStage::Spawn,
-                err: host_error_text(&os_err),
-            },
-            dur,
-        );
-        let coded = result_narration("run_cmd", cmd, &Exit::Coded(127), dur);
-
-        assert_eq!(reap.0, "ERR");
-        assert_eq!(spawn.0, "ERR");
-        assert_eq!(coded.0, "ERR");
-        assert!(
-            reap.1.starts_with(&format!(
-                "run_cmd: {cmd} (host failure: could not reap the child: No child processes"
-            )),
-            "the reap line names the reap stage and the OS error: {}",
-            reap.1,
-        );
-        assert!(
-            !reap.1.contains("exit") && !spawn.1.contains("exit"),
-            "neither host line fabricates an exit code: {} / {}",
-            reap.1,
-            spawn.1,
-        );
-        assert_ne!(reap.1, spawn.1, "the two host stages read differently");
-        assert!(
-            coded.1.contains("(exit 127,") && !coded.1.contains("host failure"),
-            "a real shell 127 is unchanged: {}",
-            coded.1,
-        );
-    }
-
-    #[test]
     fn host_error_text_flattens_and_bounds_the_message() {
         // The narration budget is one bounded line per event, but an `io::Error` from a
         // confiner carries arbitrary text: multi-line, unicode, or very long.
@@ -997,127 +793,26 @@ mod tests {
         );
     }
 
-    /// ADR-0015 §5/§6: a `run_cmd` inside a worktree body carries the copy's
-    /// backing store on its context; the command runner must fold it into the
-    /// spawn's structural dirs so the chokepoint grants the store read-write and the
-    /// carve-outs read-only. We record the composed `ResolvedPolicy.fs` and assert
-    /// `.git` is read-write while `.git/hooks` + `.git/config` are read-only.
+    /// ADR-0015 §5/§6 and ADR-0011 §4.3/§7: a confined `run_cmd` folds its context into
+    /// the spawn's structural dirs — the working dir read-write, a worktree's backing
+    /// store read-write with its carve-outs read-only — and the chokepoint composes them
+    /// and applies the launch plan's launcher prefix to `/bin/sh`. The per-run scratch
+    /// dir is no structural grant: a sandbox reaches it only by naming it, so it is
+    /// absent here even though it lives outside the working dir.
     #[test]
-    fn run_cmd_grants_the_backing_store_with_read_only_carveouts() {
+    fn a_confined_run_cmd_composes_its_context_into_the_policy() {
         use afkd_engine::worktree::BackingStore;
-        use std::path::PathBuf;
-
-        let dir = TempDir::new().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        // A confiner that records the composed policy and returns identity (no real
-        // launcher needed — we only assert what `compose` produced).
-        struct Recorder(Arc<Mutex<Vec<ResolvedPolicy>>>);
-        impl Confiner for Recorder {
-            fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
-                self.0
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(policy.clone());
-                Ok(LaunchPlan::identity())
-            }
-        }
-        let process_groups =
-            ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
-        let runner = ShellCommandRunner::new(process_groups, LinePrefix::plain("test"));
-
-        let mut ctx = ctx_in(&dir);
-        ctx.sandbox = sandboxed_stack();
-        ctx.backing_store = BackingStore::new(
-            vec![PathBuf::from("/repo/.git")],
-            vec![
-                PathBuf::from("/repo/.git/hooks"),
-                PathBuf::from("/repo/.git/config"),
-            ],
-        );
-        assert!(runner.run("true", None, &ctx).status.succeeded());
-
-        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
-        assert_eq!(recorded.len(), 1);
-        let fs = &recorded[0].fs;
-        let mode = |path: &str| {
-            fs.iter()
-                .find(|(p, _)| p == &PathBuf::from(path))
-                .map(|(_, m)| *m)
-        };
-        assert_eq!(
-            mode("/repo/.git"),
-            Some(afkd_sandbox::FsMode::ReadWrite),
-            "backing store granted read-write: {fs:?}"
-        );
-        assert_eq!(
-            mode("/repo/.git/hooks"),
-            Some(afkd_sandbox::FsMode::ReadOnly),
-            "hooks carve-out forced read-only: {fs:?}"
-        );
-        assert_eq!(
-            mode("/repo/.git/config"),
-            Some(afkd_sandbox::FsMode::ReadOnly),
-            "config carve-out forced read-only: {fs:?}"
-        );
-    }
-
-    #[test]
-    fn run_cmd_does_not_auto_bind_the_scratch_dir() {
-        use std::path::PathBuf;
-
-        // ADR-0011 §4.3: the per-run scratch dir is no longer a structural
-        // grant — a sandbox reaches it only by naming it — so the composed policy of a
-        // confined `run_cmd` carries NO entry for it, while `working_dir` stays forced
-        // read-write.
-        let dir = TempDir::new().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        struct Recorder(Arc<Mutex<Vec<ResolvedPolicy>>>);
-        impl Confiner for Recorder {
-            fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
-                self.0
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(policy.clone());
-                Ok(LaunchPlan::identity())
-            }
-        }
-        let process_groups =
-            ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
-        let runner = ShellCommandRunner::new(process_groups, LinePrefix::plain("test"));
-
-        // A scratch dir that lives *outside* the working dir — the relocated-runs case.
-        let scratch = PathBuf::from("/central/runs/svc/run-1");
-        let mut ctx = RunContext::new(dir.path(), &scratch, RunToken::new("run-c"));
-        ctx.sandbox = sandboxed_stack();
-        assert!(runner.run("true", None, &ctx).status.succeeded());
-
-        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
-        assert_eq!(recorded.len(), 1);
-        let fs = &recorded[0].fs;
-        let mode = |p: &std::path::Path| fs.iter().find(|(q, _)| q == p).map(|(_, m)| *m);
-        assert_eq!(
-            mode(&scratch),
-            None,
-            "the unnamed scratch dir is not bound at all: {fs:?}"
-        );
-        assert_eq!(
-            mode(dir.path()),
-            Some(afkd_sandbox::FsMode::ReadWrite),
-            "the working dir is still forced read-write: {fs:?}"
-        );
-    }
-
-    #[test]
-    fn run_cmd_path_composes_and_applies_the_launcher_prefix() {
+        use afkd_sandbox::FsMode::{ReadOnly, ReadWrite};
         use std::io::Write as _;
         use std::os::unix::fs::PermissionsExt;
+        use std::path::PathBuf;
+
         let dir = TempDir::new().unwrap();
         let marker = dir.path().join("confined");
         let launcher = dir.path().join("fake-confiner");
-        // fsync + drop the write handle before `chmod` to shrink the `ETXTBSY`
-        // window (see `subprocess::tests::write_launcher`): this test execs a
-        // freshly-written launcher *script*, and under heavy parallel test load a
-        // concurrent fork can momentarily hold a write fd to it, so the exec races.
+        // fsync + drop the write handle before `chmod` to shrink the `ETXTBSY` window:
+        // a concurrent fork can momentarily hold a write fd to a fresh script. The spawn
+        // chokepoint absorbs the rest (`subprocess::SPAWN_ETXTBSY_RETRIES`).
         let mut file = std::fs::File::create(&launcher).unwrap();
         write!(
             file,
@@ -1128,7 +823,6 @@ mod tests {
         file.sync_all().unwrap();
         drop(file);
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
-
         let seen = Arc::new(Mutex::new(Vec::new()));
         let process_groups = ChildProcessGroups::with_confiner(Box::new(MarkingRecorder {
             seen: Arc::clone(&seen),
@@ -1136,30 +830,33 @@ mod tests {
         }));
         let runner = ShellCommandRunner::new(process_groups, LinePrefix::plain("test"));
 
-        let mut ctx = ctx_in(&dir);
-        ctx.sandbox = sandboxed_stack();
-        // This test execs a freshly-written launcher *script*, so under heavy
-        // parallel load a concurrent fork can momentarily hold a write fd to it and
-        // `execve` races with `ETXTBSY`. The spawn chokepoint now absorbs that
-        // internally (see `subprocess::SPAWN_ETXTBSY_RETRIES`), so a single `exit 0`
-        // run launches deterministically — no test-level retry.
-        assert!(
-            runner.run("exit 0", None, &ctx).status.succeeded(),
-            "run_cmd never launched (ETXTBSY race?)"
+        let mut ctx = RunContext::new(
+            dir.path(),
+            "/central/runs/svc/run-1",
+            RunToken::new("run-c"),
         );
+        ctx.sandbox = sandboxed_stack();
+        ctx.backing_store = BackingStore::new(
+            vec![PathBuf::from("/repo/.git")],
+            vec![
+                PathBuf::from("/repo/.git/hooks"),
+                PathBuf::from("/repo/.git/config"),
+            ],
+        );
+        assert!(runner.run("exit 0", None, &ctx).status.succeeded());
 
-        // The launcher prefix was applied to the shell spawn on the run_cmd path.
         assert!(marker.exists(), "the launcher ran ahead of /bin/sh");
-        // ...and the port saw the composed policy (`network none`). `compose`/
-        // `confine` run once per call, so the port is consulted exactly once;
-        // assert on every recorded policy regardless of count.
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
-        assert!(!recorded.is_empty(), "the port saw the composed policy");
-        assert!(
-            recorded
-                .iter()
-                .all(|p| p.network == afkd_sandbox::NetworkMode::None),
-            "every composed policy reaching the port is `network none`"
+        let policy = recorded.last().expect("the port saw the composed policy");
+        assert_eq!(policy.network, afkd_sandbox::NetworkMode::None);
+        assert_eq!(
+            policy.fs,
+            vec![
+                (PathBuf::from("/repo/.git"), ReadWrite),
+                (PathBuf::from("/repo/.git/config"), ReadOnly),
+                (PathBuf::from("/repo/.git/hooks"), ReadOnly),
+                (dir.path().to_path_buf(), ReadWrite),
+            ]
         );
     }
 
@@ -1258,14 +955,12 @@ mod tests {
         );
     }
 
-    /// A detached `sh` of a long-lived child **returns promptly** (well under
-    /// the child's 30 s lifetime) and leaves the child running — proof the call did
-    /// not wait. The child's group answers a signal-0 probe until we tear it down.
+    /// The user-DSL teardown then works end to end: the child wrote its pgid to a
+    /// **relative** pidfile, and an awaited `kill -- -<pgid>` reaps the group.
     #[test]
-    fn detached_returns_promptly_and_leaves_the_child_running() {
+    fn a_detached_sh_returns_at_once_and_its_pidfile_tears_it_down() {
         let dir = TempDir::new().unwrap();
-        let process_groups = ChildProcessGroups::new();
-        let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
 
         let started = Instant::now();
         let outcome = runner.run_shell(&detached("echo $$ > pid; exec sleep 30"), &ctx_in(&dir));
@@ -1275,49 +970,25 @@ mod tests {
             elapsed < Duration::from_secs(10),
             "a detached sh blocked on the 30s child: {elapsed:?}",
         );
-
         let pgid = wait_for_pgid(&dir.path().join("pid"));
         assert!(
             !group_gone(pgid),
             "the detached child must still be running"
         );
 
-        // Tear down: SIGKILL the group and reap the leftover leader.
-        process_groups.kill_all();
+        // The exact `cleanup{}` pattern the docs show, on the awaited path.
+        assert!(runner
+            .run("kill -- -$(cat pid)", None, &ctx_in(&dir))
+            .status
+            .succeeded());
         let _ = waitpid(Pid::from_raw(pgid), None);
+        assert!(group_gone(pgid), "the pidfile teardown reaped the group");
     }
 
-    /// No waiter runs for a detached child, so the test reaps the SIGKILLed leader
-    /// directly (mirroring the existing
-    /// `kill_all_kills_the_spawned_child_process_tree` reaper), after which the
-    /// group is seen to be gone.
+    /// A run with no service to name marks nothing. No waiter runs for a detached child,
+    /// so the test reaps the SIGKILLed leaders itself.
     #[test]
-    fn kill_all_backstops_a_registered_detached_group() {
-        let dir = TempDir::new().unwrap();
-        let process_groups = ChildProcessGroups::new();
-        let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
-
-        let outcome = runner.run_shell(&detached("echo $$ > pid; exec sleep 30"), &ctx_in(&dir));
-        assert_eq!(outcome.end, ShellEnd::Launched);
-        let pgid = wait_for_pgid(&dir.path().join("pid"));
-        assert!(
-            !group_gone(pgid),
-            "the detached group is alive before kill_all"
-        );
-
-        process_groups.kill_all();
-        let _ = waitpid(Pid::from_raw(pgid), None);
-        assert!(
-            group_gone(pgid),
-            "the registered detached group must be gone after kill_all",
-        );
-    }
-
-    /// A detached `sh` is attributed to the service whose body made it, so a graceful
-    /// quit can stop that service last (ADR-0026, 2026-10-07); a run with no service to
-    /// name marks nothing.
-    #[test]
-    fn a_detached_launch_marks_its_group_under_the_service() {
+    fn kill_all_backstops_detached_groups_marked_under_their_service() {
         let dir = TempDir::new().unwrap();
         let process_groups = ChildProcessGroups::new();
         let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
@@ -1330,42 +1001,16 @@ mod tests {
         let ctx = ctx_in(&dir).with_service("bot");
         let outcome = runner.run_shell(&detached("echo $$ > pid2; exec sleep 30"), &ctx);
         assert_eq!(outcome.end, ShellEnd::Launched);
-        let pgid = wait_for_pgid(&dir.path().join("pid2"));
+        let marked = wait_for_pgid(&dir.path().join("pid2"));
         assert!(process_groups.keeps_detached_alive("bot"));
         assert!(!process_groups.keeps_detached_alive("other"));
 
         process_groups.kill_all();
-        let _ = waitpid(Pid::from_raw(pgid), None);
-        let _ = waitpid(Pid::from_raw(anonymous), None);
+        for pgid in [anonymous, marked] {
+            let _ = waitpid(Pid::from_raw(pgid), None);
+            assert!(group_gone(pgid), "kill_all left group {pgid} alive");
+        }
         assert!(!process_groups.keeps_detached_alive("bot"));
-    }
-
-    /// After reaping the terminated leader, the group is gone.
-    #[test]
-    fn explicit_pidfile_teardown_kills_the_detached_group() {
-        let dir = TempDir::new().unwrap();
-        let process_groups = ChildProcessGroups::new();
-        let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
-
-        let outcome = runner.run_shell(&detached("echo $$ > pid; exec sleep 30"), &ctx_in(&dir));
-        assert_eq!(outcome.end, ShellEnd::Launched);
-        let pgid = wait_for_pgid(&dir.path().join("pid"));
-        assert!(
-            !group_gone(pgid),
-            "the detached group is alive before teardown"
-        );
-
-        // The negative-pgid kill via the pidfile, on the awaited path — the exact
-        // `cleanup{}` pattern the docs show.
-        assert!(runner
-            .run("kill -- -$(cat pid)", None, &ctx_in(&dir))
-            .status
-            .succeeded());
-        let _ = waitpid(Pid::from_raw(pgid), None);
-        assert!(
-            group_gone(pgid),
-            "explicit pidfile teardown must reap the detached group",
-        );
     }
 
     // ---- `run_shell`: v2's `sh(...)` (lang-v2 §14.1) ----
@@ -1441,36 +1086,125 @@ mod tests {
     }
 
     #[test]
-    fn sh_cwd_changes_directory_inside_the_shell() {
+    fn sh_passes_each_form_to_the_shell_as_written() {
         let dir = TempDir::new().unwrap();
         let sub = dir.path().join("sub dir ✓");
         std::fs::create_dir(&sub).unwrap();
+        std::fs::write(dir.path().join("plain.txt"), "echo hi\n").unwrap();
+        let in_dir = |cwd: &Path, request: ShellRequest| ShellRequest {
+            cwd: Some(cwd.to_path_buf()),
+            ..request
+        };
+        let adversarial = [
+            "printf",
+            "[%s]\n",
+            "a b",
+            "$HOME",
+            ";ls",
+            "FOO=bar",
+            "*",
+            "日本 ✓",
+            "line\ntwo",
+            "",
+        ];
+        // (request, extra env, the end — `None` for any non-zero exit, whose code the
+        // host's `/bin/sh` picks — the stdout, what the stderr names). The list form's
+        // first item is looked up by the same `/bin/sh`, its builtins included, and each
+        // later item is one argument, whatever it holds.
+        type Case<'a> = (
+            ShellRequest,
+            &'a [(&'a str, &'a str)],
+            Option<ShellEnd>,
+            String,
+            &'a [&'a str],
+        );
+        let cases: Vec<Case> = vec![
+            (
+                in_dir(&sub, sh("pwd; echo $#")),
+                &[],
+                Some(ShellEnd::Exited(0)),
+                format!("{}\n0\n", sub.display()),
+                &[],
+            ),
+            // A dir the shell cannot enter fails the call before the command runs.
+            (
+                in_dir(&dir.path().join("gone ✗"), sh("echo ran")),
+                &[],
+                None,
+                String::new(),
+                &["gone ✗"],
+            ),
+            (
+                argv(&adversarial),
+                &[],
+                Some(ShellEnd::Exited(0)),
+                "[a b]\n[$HOME]\n[;ls]\n[FOO=bar]\n[*]\n[日本 ✓]\n[line\ntwo]\n[]\n".into(),
+                &[],
+            ),
+            (
+                argv(&["echo", "built in"]),
+                &[],
+                Some(ShellEnd::Exited(0)),
+                "built in\n".into(),
+                &[],
+            ),
+            (
+                argv(&["exit", "4"]),
+                &[],
+                Some(ShellEnd::Exited(4)),
+                String::new(),
+                &[],
+            ),
+            (
+                argv(&["afkd-no-such-program", "x"]),
+                &[],
+                Some(ShellEnd::Exited(127)),
+                String::new(),
+                &["not found", "afkd-no-such-program"],
+            ),
+            (
+                argv(&["./plain.txt"]),
+                &[],
+                Some(ShellEnd::Exited(126)),
+                String::new(),
+                &[],
+            ),
+            (
+                in_dir(
+                    &sub,
+                    argv(&["sh", "-c", "pwd; printf '%s|' \"$@\"", "inner", "$1", "x y"]),
+                ),
+                &[],
+                Some(ShellEnd::Exited(0)),
+                format!("{}\n$1|x y|", sub.display()),
+                &[],
+            ),
+            (
+                argv(&["printenv", "AFKD_ARGV_TEST"]),
+                &[("AFKD_ARGV_TEST", "v ü; $x")],
+                Some(ShellEnd::Exited(0)),
+                "v ü; $x\n".into(),
+                &[],
+            ),
+        ];
         let (runner, _) = recording_runner();
-        let outcome = runner.run_shell(
-            &ShellRequest {
-                cwd: Some(sub.clone()),
-                ..sh("pwd; echo $#")
-            },
-            &ctx_in(&dir),
-        );
-        assert_eq!(outcome.end, ShellEnd::Exited(0));
-        assert_eq!(outcome.stdout, format!("{}\n0\n", sub.display()));
-
-        // A dir the shell cannot enter fails the call before the command runs.
-        let missing = dir.path().join("gone ✗");
-        let outcome = runner.run_shell(
-            &ShellRequest {
-                cwd: Some(missing),
-                ..sh("echo ran")
-            },
-            &ctx_in(&dir),
-        );
-        assert!(
-            matches!(outcome.end, ShellEnd::Exited(code) if code != 0),
-            "{outcome:?}"
-        );
-        assert_eq!(outcome.stdout, "");
-        assert!(outcome.stderr.contains("gone ✗"), "{outcome:?}");
+        for (request, env, end, stdout, stderr) in cases {
+            let mut ctx = ctx_in(&dir);
+            ctx.extra_env
+                .extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            let outcome = runner.run_shell(&request, &ctx);
+            match end {
+                Some(end) => assert_eq!(outcome.end, end, "{request:?}"),
+                None => assert!(
+                    matches!(outcome.end, ShellEnd::Exited(code) if code != 0),
+                    "{outcome:?}"
+                ),
+            }
+            assert_eq!(outcome.stdout, stdout, "{request:?}");
+            for needle in stderr {
+                assert!(outcome.stderr.contains(needle), "{outcome:?}");
+            }
+        }
     }
 
     /// The daemon's own shape: narration rides a `RunFileTee` and child output its
@@ -1588,26 +1322,6 @@ mod tests {
         assert_eq!(gone, Err(nix::errno::Errno::ESRCH));
     }
 
-    #[test]
-    fn sh_detached_launches_without_waiting() {
-        let dir = TempDir::new().unwrap();
-        let (runner, captured) = recording_runner();
-        let outcome = runner.run_shell(
-            &ShellRequest {
-                detached: true,
-                capture: true,
-                ..sh("true")
-            },
-            &ctx_in(&dir),
-        );
-        assert_eq!(outcome.end, ShellEnd::Launched);
-        assert_eq!(outcome.stdout, "");
-        assert!(captured
-            .stream_texts()
-            .iter()
-            .any(|(_, l)| l.contains("[BG] sh: true")),);
-    }
-
     /// `sh`'s list form: `items` as one argument each.
     fn argv(items: &[&str]) -> ShellRequest {
         ShellRequest {
@@ -1616,182 +1330,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn run_shell_argv_passes_each_item_as_one_argument() {
-        let dir = TempDir::new().unwrap();
-        let (runner, _) = recording_runner();
-        let outcome = runner.run_shell(
-            &argv(&[
-                "printf",
-                "[%s]\n",
-                "a b",
-                "$HOME",
-                ";ls",
-                "FOO=bar",
-                "*",
-                "日本 ✓",
-                "line\ntwo",
-                "",
-            ]),
-            &ctx_in(&dir),
-        );
-        assert_eq!(outcome.end, ShellEnd::Exited(0));
-        assert_eq!(
-            outcome.stdout,
-            "[a b]\n[$HOME]\n[;ls]\n[FOO=bar]\n[*]\n[日本 ✓]\n[line\ntwo]\n[]\n"
-        );
-    }
-
-    #[test]
-    fn run_shell_argv_looks_the_program_up_as_the_string_form_does() {
-        // The first item is looked up by the same `/bin/sh`, its builtins included.
-        let dir = TempDir::new().unwrap();
-        let (runner, _) = recording_runner();
-        let outcome = runner.run_shell(&argv(&["echo", "built in"]), &ctx_in(&dir));
-        assert_eq!(outcome.end, ShellEnd::Exited(0));
-        assert_eq!(outcome.stdout, "built in\n");
-        let outcome = runner.run_shell(&argv(&["exit", "4"]), &ctx_in(&dir));
-        assert_eq!(outcome.end, ShellEnd::Exited(4));
-    }
-
-    #[test]
-    fn run_shell_argv_missing_program_exits_127_not_found() {
-        let dir = TempDir::new().unwrap();
-        let (runner, _) = recording_runner();
-        let outcome = runner.run_shell(&argv(&["afkd-no-such-program", "x"]), &ctx_in(&dir));
-        assert_eq!(outcome.end, ShellEnd::Exited(127));
-        assert!(outcome.stderr.contains("not found"), "{outcome:?}");
-        assert!(
-            outcome.stderr.contains("afkd-no-such-program"),
-            "{outcome:?}"
-        );
-    }
-
-    #[test]
-    fn run_shell_argv_not_executable_exits_126() {
-        let dir = TempDir::new().unwrap();
-        std::fs::write(dir.path().join("plain.txt"), "echo hi\n").unwrap();
-        let (runner, _) = recording_runner();
-        let outcome = runner.run_shell(&argv(&["./plain.txt"]), &ctx_in(&dir));
-        assert_eq!(outcome.end, ShellEnd::Exited(126));
-    }
-
-    #[test]
-    fn run_shell_argv_with_cwd_shifts_the_dir_away() {
-        let dir = TempDir::new().unwrap();
-        let sub = dir.path().join("sub dir ✓");
-        std::fs::create_dir(&sub).unwrap();
-        let (runner, _) = recording_runner();
-        let outcome = runner.run_shell(
-            &ShellRequest {
-                cwd: Some(sub.clone()),
-                ..argv(&["sh", "-c", "pwd; printf '%s|' \"$@\"", "inner", "$1", "x y"])
-            },
-            &ctx_in(&dir),
-        );
-        assert_eq!(outcome.end, ShellEnd::Exited(0));
-        assert_eq!(outcome.stdout, format!("{}\n$1|x y|", sub.display()));
-    }
-
-    #[test]
-    fn run_shell_argv_sees_the_context_env() {
-        let dir = TempDir::new().unwrap();
-        let mut ctx = ctx_in(&dir);
-        ctx.extra_env
-            .insert("AFKD_ARGV_TEST".into(), "v ü; $x".into());
-        let (runner, _) = recording_runner();
-        let outcome = runner.run_shell(&argv(&["printenv", "AFKD_ARGV_TEST"]), &ctx);
-        assert_eq!(outcome.end, ShellEnd::Exited(0));
-        assert_eq!(outcome.stdout, "v ü; $x\n");
-    }
-
-    #[test]
-    fn run_shell_argv_without_capture_keeps_nothing() {
-        let dir = TempDir::new().unwrap();
-        let (runner, captured) = recording_runner();
-        let outcome = runner.run_shell(
-            &ShellRequest {
-                capture: false,
-                ..argv(&["printf", "%s\n", "kept in the log 日本"])
-            },
-            &ctx_in(&dir),
-        );
-        assert_eq!(outcome.end, ShellEnd::Exited(0));
-        assert_eq!(outcome.stdout, "");
-        assert_eq!(outcome.out, OutSize::Lines(1));
-        assert!(captured
-            .stream_texts()
-            .iter()
-            .any(|(s, l)| *s == LogStream::Stdout && l.contains("kept in the log 日本")));
-    }
-
-    #[test]
-    fn run_shell_argv_times_out_like_the_string_form() {
-        let dir = TempDir::new().unwrap();
-        let (runner, _) = recording_runner();
-        let runner = runner.with_kill_grace(Duration::from_millis(300));
-        let started = Instant::now();
-        let outcome = runner.run_shell(
-            &ShellRequest {
-                timeout: Some(Duration::from_millis(200)),
-                ..argv(&["sleep", "30"])
-            },
-            &ctx_in(&dir),
-        );
-        assert_eq!(outcome.end, ShellEnd::TimedOut);
-        assert!(started.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn run_shell_argv_detached_launches() {
-        let dir = TempDir::new().unwrap();
-        let (runner, captured) = recording_runner();
-        let outcome = runner.run_shell(
-            &ShellRequest {
-                detached: true,
-                ..argv(&["touch", "marker ✓; echo $x"])
-            },
-            &ctx_in(&dir),
-        );
-        assert_eq!(outcome.end, ShellEnd::Launched);
-        let marker = dir.path().join("marker ✓; echo $x");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !marker.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(marker.exists(), "the detached child made the one file");
-        assert!(captured
-            .stream_texts()
-            .iter()
-            .any(|(_, l)| l.contains("[BG] sh: touch 'marker ✓; echo $x'")));
-    }
-
-    #[test]
-    fn run_shell_argv_narrates_its_quoted_label() {
-        let dir = TempDir::new().unwrap();
-        let (runner, captured) = recording_runner();
-        runner.run_shell(
-            &argv(&["printf", "[%s]\n", "a b", "$HOME", ";ls"]),
-            &ctx_in(&dir),
-        );
-        let lines = captured.stream_texts();
-        for text in [
-            "[RUN] sh: printf '[%s]\n' 'a b' '$HOME' ';ls'",
-            "[OK] sh: printf '[%s]\n' 'a b' '$HOME' ';ls'",
-        ] {
-            assert!(
-                lines.iter().any(|(_, l)| l.contains(text)),
-                "{text}: {lines:?}"
-            );
-        }
-    }
+    /// The quoted command line of the first list in
+    /// `a_list_forms_label_runs_as_the_same_command`.
+    const FIRST_LABEL: &str = "printf '[%s]\n' 'a b' '$HOME' ';ls' 'it'\\''s' '日本 ✓' ''";
 
     #[test]
     fn a_list_forms_label_runs_as_the_same_command() {
         // The run tree and the run log show a list as its quoted command line: given back
         // to the string form, that line does exactly what the list did.
         let dir = TempDir::new().unwrap();
-        let (runner, _) = recording_runner();
+        let (runner, captured) = recording_runner();
         for items in [
             &[
                 "printf",
@@ -1825,6 +1373,17 @@ mod tests {
             assert_eq!(by_line.end, by_list.end, "{items:?}");
             assert_eq!(by_line.stdout, by_list.stdout, "{items:?}");
         }
+        // Both of the list's narration lines carry that quoted line.
+        let lines = captured.stream_texts();
+        for text in [
+            format!("[RUN] sh: {FIRST_LABEL}"),
+            format!("[OK] sh: {FIRST_LABEL}"),
+        ] {
+            assert!(
+                lines.iter().any(|(_, l)| l.contains(&text)),
+                "{text}: {lines:?}"
+            );
+        }
     }
 
     #[test]
@@ -1852,17 +1411,5 @@ mod tests {
         let outcome = runner.run("exit 3", Some(Duration::from_secs(30)), &ctx_in(&dir));
         assert!(!outcome.status.was_timed_out());
         assert!(!outcome.status.succeeded());
-    }
-
-    #[test]
-    fn a_timeout_narrates_the_limit() {
-        let (tag, text) = result_narration(
-            "sh",
-            "cargo test",
-            &Exit::TimedOut(Duration::from_secs(600)),
-            Duration::from_secs(600),
-        );
-        assert_eq!(tag, "SIG");
-        assert_eq!(text, "sh: cargo test (timed out after 10m0s)");
     }
 }

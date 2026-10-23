@@ -287,111 +287,84 @@ Inter-|   Receive                                                |  Transmit
 ";
 
     #[test]
-    fn a_normal_delta_yields_a_rounded_busy_share() {
-        // 100 busy jiffies out of 1000 moved: exactly 10%, read off the aggregate
-        // line only (the per-core lines below it must not be summed in).
+    fn cpu_share_per_delta() {
+        // The fixture reads the aggregate line only — the per-core lines below it must
+        // not be summed in — as (busy, total) jiffies.
         let prev = parse_cpu(STAT).unwrap();
-        let now = parse_cpu(STAT_LATER).unwrap();
+        let later = parse_cpu(STAT_LATER).unwrap();
         let total = 2255 + 34 + 2290 + 22625563 + 6290 + 127 + 456;
         assert_eq!(prev, (total - 22625563 - 6290, total));
-        assert_eq!(now.1 - prev.1, 1000, "the fixture moves 1000 jiffies");
-        assert_eq!(cpu_pct(prev, now), 10);
+        let cases = [
+            // 100 busy jiffies out of the 1000 that moved: exactly 10%.
+            (prev, later, 10),
+            // 62.5% rounds half up, not down to 62.
+            ((0, 0), (5, 8), 63),
+            // A busy delta past the total (counters sampled a hair apart) clamps at 100
+            // rather than overshooting.
+            ((0, 0), (12, 10), 100),
+            // No jiffies moved: 0, and nothing divides by zero.
+            (prev, prev, 0),
+            // A counter reset reads 0 rather than a spike.
+            (later, prev, 0),
+        ];
+        for (from, to, expected) in cases {
+            assert_eq!(cpu_pct(from, to), expected, "{from:?} -> {to:?}");
+        }
     }
 
     #[test]
-    fn the_share_rounds_half_up() {
-        // 5 of 8 jiffies is 62.5% — half up, so 63 rather than a floored 62.
-        assert_eq!(cpu_pct((0, 0), (5, 8)), 63);
-        // …and a fully-pegged interval clamps at 100 rather than overshooting.
-        assert_eq!(cpu_pct((10, 10), (110, 110)), 100);
+    fn rate_per_delta() {
+        let cases = [
+            // 600 kB over a measured half second is 1.2 MB/s, not 600 kB/s.
+            (1_000_000, 1_600_000, Duration::from_millis(500), 1_200_000),
+            // A zero-length interval reads 0 rather than dividing by zero.
+            (0, 1_000, Duration::ZERO, 0),
+            // A counter reset reads 0 rather than a spike.
+            (4_000_000_000, 12_345, Duration::from_secs(1), 0),
+        ];
+        for (prev, now, elapsed, expected) in cases {
+            assert_eq!(rate(prev, now, elapsed), expected, "{prev} -> {now}");
+        }
     }
 
     #[test]
-    fn a_zero_length_delta_reads_zero() {
-        // Two identical passes: no jiffies moved at all, so the share is 0 and
-        // nothing divides by zero.
-        let same = parse_cpu(STAT).unwrap();
-        assert_eq!(cpu_pct(same, same), 0);
-    }
-
-    #[test]
-    fn a_counter_reset_reads_zero_rather_than_a_spike() {
-        // The second pass sits *below* the first (a counter reset), on both the
-        // jiffy share and the byte rate.
-        let high = parse_cpu(STAT_LATER).unwrap();
-        let low = parse_cpu(STAT).unwrap();
-        assert_eq!(cpu_pct(high, low), 0);
-        assert_eq!(rate(4_000_000_000, 12_345, Duration::from_secs(1)), 0);
-    }
-
-    #[test]
-    fn a_rate_divides_by_the_measured_elapsed() {
-        // Half a second of gap over 600 kB is 1.2 MB/s, not 600 kB/s: the tick is
-        // measured, never assumed.
+    fn proc_parsers_read_a_whole_file_or_nothing() {
+        // A short read, per-core lines with no aggregate, and a line cut mid-number:
+        // no sample, never a share off half a line or a zero the kernel never wrote.
+        for stat in [
+            "cpu  2255 34 2290\n",
+            "cpu0 1132 34 1441 11311718 3675 127 438 0\n",
+            "cpu  2255 34 22\u{fffd}0 226 6290 127 456 0\n",
+        ] {
+            assert_eq!(parse_cpu(stat), None, "{stat:?}");
+        }
+        // The full file parses to bytes (it is in kB); a kernel too old to publish
+        // MemAvailable gives no sample rather than one built out of MemFree.
         assert_eq!(
-            rate(1_000_000, 1_600_000, Duration::from_millis(500)),
-            1_200_000
+            parse_meminfo(MEMINFO),
+            Some((16_311_236 * 1024, 10_173_548 * 1024))
         );
-        // A zero-length interval reads 0 rather than dividing by zero.
-        assert_eq!(rate(0, 1_000, Duration::ZERO), 0);
-    }
-
-    #[test]
-    fn a_meminfo_without_mem_available_yields_no_sample() {
-        // A kernel too old to publish MemAvailable: no sample rather than a wrong
-        // one built out of MemFree.
         let older: String = MEMINFO
             .lines()
             .filter(|l| !l.starts_with("MemAvailable:"))
             .map(|l| format!("{l}\n"))
             .collect();
         assert_eq!(parse_meminfo(&older), None);
-        // The full file parses to bytes (the file is kB).
-        assert_eq!(
-            parse_meminfo(MEMINFO),
-            Some((16_311_236 * 1024, 10_173_548 * 1024))
-        );
-    }
-
-    #[test]
-    fn net_dev_sums_every_interface_but_lo() {
-        // eth0 + wlan0 on both directions; `lo`'s 9.8M is excluded, and the
-        // distinct tx values prove the 9th-field offset (a 1st-field read would
-        // report the rx sum on both).
-        assert_eq!(parse_net_dev(NET_DEV), (1_500_000, 325_000));
-    }
-
-    #[test]
-    fn net_dev_skips_a_partial_row_and_a_lo_only_host() {
-        // A row cut short mid-read carries no tx counter: skipped, not counted as
-        // a rx-only interface.
+        // eth0 + wlan0 both ways; `lo`'s 9.8M is excluded, and the distinct tx values
+        // prove the 9th-field offset. A row cut short carries no tx counter and a
+        // full-width garbled row reported nothing, so both are skipped whole; a
+        // `lo`-only host moves no external traffic.
         let partial = format!("{NET_DEV}  eth1: 42 1 0 0\n");
-        assert_eq!(parse_net_dev(&partial), (1_500_000, 325_000));
-        // …and a full-width row whose counters are garbled is skipped whole rather than
-        // contributing the zero it never reported.
         let garbled = format!("{NET_DEV}  eth1: 4\u{fffd}2 1 0 0 0 0 0 0 99 1 0 0 0 0 0 0\n");
-        assert_eq!(parse_net_dev(&garbled), (1_500_000, 325_000));
-        // A host with only `lo` moves no external traffic — (0, 0), not a fault.
         let lo_only: String = NET_DEV.lines().take(3).map(|l| format!("{l}\n")).collect();
-        assert_eq!(parse_net_dev(&lo_only), (0, 0));
-    }
-
-    #[test]
-    fn a_partial_stat_line_yields_no_sample() {
-        // A short read leaves fewer than the eight fields the total needs: None,
-        // rather than a share computed off half a line.
-        assert_eq!(parse_cpu("cpu  2255 34 2290\n"), None);
-        // …as does a file with per-core lines but no aggregate one.
-        assert_eq!(
-            parse_cpu("cpu0 1132 34 1441 11311718 3675 127 438 0\n"),
-            None
-        );
-        // …and so does a line cut mid-number, which `str::parse` rejects: a garbled field
-        // is a fault, never a zero the kernel never reported.
-        assert_eq!(
-            parse_cpu("cpu  2255 34 22\u{fffd}0 226 6290 127 456 0\n"),
-            None
-        );
+        for (net_dev, expected) in [
+            (NET_DEV.to_string(), (1_500_000, 325_000)),
+            (partial, (1_500_000, 325_000)),
+            (garbled, (1_500_000, 325_000)),
+            (lo_only, (0, 0)),
+        ] {
+            assert_eq!(parse_net_dev(&net_dev), expected, "{net_dev}");
+        }
     }
 
     #[test]

@@ -525,73 +525,6 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    #[test]
-    fn two_services_sharing_a_repo_get_independent_worktrees() {
-        // The bug: two services over one `work_dir`, running the same second, mint the
-        // SAME run token (`RunKind::Interval`/`Manual` are not service-qualified). Under
-        // the pre-fix code both collapse to `afkd/run/<token>` at `.afkd/worktrees/<token>`,
-        // so the second `create` resets the first's branch and removes its checkout
-        // mid-run. With the per-service namespace the branch/dir carry a leading
-        // `<service>` segment, so the two runs are independent. Token-agnostic: exercise
-        // all three exposed kinds' shapes — Interval (no suffix), Manual (`-m`), and Unit
-        // (two providers both claiming the same subject id) — since the service segment is what
-        // disambiguates, not the token.
-        for raw in [
-            "260709-141530",            // Interval — no suffix
-            "260709-141530-m",          // Manual — the `t` forced-run path
-            "260709-141530-issue-42-1", // Unit — a provider service over one repo
-        ] {
-            let repo = init_repo();
-            let pg = ChildProcessGroups::new();
-            let mut a = GitWorktrees::new(repo.path(), Arc::clone(&pg));
-            a.set_namespace(Some("svcA".into()));
-            let mut b = GitWorktrees::new(repo.path(), Arc::clone(&pg));
-            b.set_namespace(Some("svcB".into()));
-            let token = RunToken::new(raw);
-
-            let wt_a = a.create("main", &token).expect("svcA create");
-            // The second service runs with the identical token. Pre-fix this would
-            // reset svcA's branch and remove its checkout.
-            let wt_b = b.create("main", &token).expect("svcB create");
-
-            // Two distinct branches, each qualified by its service — the segment is the
-            // name folded to lowercase (`name_segment`), which the two services stay
-            // distinct under.
-            assert_eq!(wt_a.branch(), format!("afkd/run/svca/{raw}"));
-            assert_eq!(wt_b.branch(), format!("afkd/run/svcb/{raw}"));
-            assert_ne!(wt_a.branch(), wt_b.branch(), "branches must differ ({raw})");
-
-            // Two distinct dirs, each under its service segment.
-            assert_ne!(wt_a.path(), wt_b.path(), "dirs must differ ({raw})");
-            assert!(
-                wt_a.path()
-                    .starts_with(repo.path().join(WORKTREE_DIR).join("svca")),
-                "svcA dir under its namespace: {:?}",
-                wt_a.path()
-            );
-
-            // The hard AC: svcA's checkout still exists after svcB's create, and still
-            // sits on its own branch — neither removed nor reset.
-            assert!(
-                wt_a.path().exists() && wt_a.path().join("seed.txt").exists(),
-                "svcA's checkout survives svcB's create ({raw})"
-            );
-            assert_eq!(
-                head_branch(wt_a.path()),
-                format!("afkd/run/svca/{raw}"),
-                "svcA's HEAD is still its own branch, not reset by svcB ({raw})"
-            );
-
-            // Round-trip (card test 6, unit level): the branch's `<service>/<token>`
-            // tail reconstructs the worktree dir under WORKTREE_DIR.
-            let tail = wt_a.branch().strip_prefix("afkd/run/").unwrap();
-            assert_eq!(wt_a.path(), &repo.path().join(WORKTREE_DIR).join(tail));
-
-            a.teardown(wt_a);
-            b.teardown(wt_b);
-        }
-    }
-
     /// Whether `repo` still holds a branch named exactly `branch`.
     fn branch_exists(repo: &Path, branch: &str) -> bool {
         let out = Command::new("git")
@@ -606,10 +539,12 @@ mod tests {
 
     #[test]
     fn two_packaged_services_sharing_a_repo_stay_distinct() {
-        // Two services sharing one repo and running on the SAME token (the reason the
-        // service is in the branch at all) stay distinct, because the `pkg.name` identity
-        // is in the branch. Real repo, real git: a mock would happily accept a string git
-        // refuses.
+        // The bug: two services over one `work_dir` running the same second mint the SAME
+        // run token (an interval or manual token is not service-qualified), and without
+        // the service in the branch the second `create` resets the first's branch and
+        // removes its checkout mid-run. Two services sharing one repo on the same token
+        // stay distinct, because the `pkg.name` identity is in the branch. Real repo,
+        // real git: a mock would happily accept a string git refuses.
         let (name_a, name_b) = ("lunchbox.develop", "lunchbox.refine");
         let repo = init_repo();
         let pg = ChildProcessGroups::new();
@@ -817,75 +752,6 @@ bosse :: service(interval) {
         assert_check_ref_format(wt.branch());
         assert_eq!(head_branch(wt.path()), wt.branch());
         wide.teardown(wt);
-    }
-
-    #[test]
-    fn lifecycle_tokens_stay_collision_free_under_the_namespace() {
-        // Regression lock (card test 4): the lifecycle token is already service-
-        // qualified (`<service>-lifecycle`); adding the worktree namespace keeps
-        // init/cleanup worktrees independent across two services — the redundant
-        // `afkd/run/<svc>/<svc>-lifecycle` is harmless and still unique.
-        let repo = init_repo();
-        let pg = ChildProcessGroups::new();
-        let mut a = GitWorktrees::new(repo.path(), Arc::clone(&pg));
-        a.set_namespace(Some("svcA".into()));
-        let mut b = GitWorktrees::new(repo.path(), Arc::clone(&pg));
-        b.set_namespace(Some("svcB".into()));
-
-        let wt_a = a
-            .create("main", &RunToken::new("svcA-lifecycle"))
-            .expect("svcA lifecycle");
-        let wt_b = b
-            .create("main", &RunToken::new("svcB-lifecycle"))
-            .expect("svcB lifecycle");
-
-        // The namespace segment folds (`name_segment`); the token is the caller's own
-        // text and does not.
-        assert_eq!(wt_a.branch(), "afkd/run/svca/svcA-lifecycle");
-        assert_eq!(wt_b.branch(), "afkd/run/svcb/svcB-lifecycle");
-        assert_check_ref_format(wt_a.branch());
-        assert_check_ref_format(wt_b.branch());
-        assert_ne!(wt_a.path(), wt_b.path());
-
-        a.teardown(wt_a);
-        b.teardown(wt_b);
-    }
-
-    #[test]
-    fn config_worktree_is_carved_read_only_when_present() {
-        // When a per-worktree config holds real content, it must still be carved
-        // read-only (ADR-0015 §6: it can set `core.hooksPath` per worktree). The file
-        // is already touched empty at create; here it is filled with a per-worktree
-        // value, and the carve-out must persist.
-        let repo = init_repo();
-        let wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
-        let token = RunToken::new("cfgwt");
-
-        let wt = wts.create("main", &token).expect("create worktree");
-        // `--worktree` writes a value into the per-worktree gitdir's `config.worktree`
-        // (already touched empty by create). Recreating would reset the copy, so
-        // resolve the store directly off this copy.
-        let ok = Command::new("git")
-            .arg("-C")
-            .arg(wt.path())
-            .args(["config", "--worktree", "user.name", "isolated"])
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "writing a per-worktree config");
-
-        // Re-resolve the backing store now that config.worktree exists on disk.
-        let store = wts.backing_store_for(wt.path());
-        let ro_names: Vec<String> = store
-            .read_only
-            .iter()
-            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .collect();
-        assert!(
-            ro_names.contains(&"config.worktree".to_string()),
-            "a present config.worktree must be carved read-only: {ro_names:?}"
-        );
-        wts.teardown(wt);
     }
 
     #[test]

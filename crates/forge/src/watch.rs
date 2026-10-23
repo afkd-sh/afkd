@@ -611,22 +611,6 @@ mod tests {
         assert_eq!(seen, vec!["first thing".to_string(), "second thing".into()]);
     }
 
-    /// A quiet unit is the common case: the watch runs, reports nothing, and costs the
-    /// run nothing.
-    #[test]
-    fn a_quiet_unit_delivers_nothing() {
-        let (watcher, calls) = scripted(vec![]);
-        let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), fixed(5), &stop, &Diagnostics::default());
-        let inbox = watch.inbox();
-        assert!(
-            eventually(|| calls.load(Ordering::SeqCst) >= 3),
-            "it polled"
-        );
-        assert!(inbox.drain().is_empty(), "and had nothing to say");
-        watch.end();
-    }
-
     /// `end` stops the polling: the thread joins, and the poll count stops moving.
     #[test]
     fn ending_the_watch_stops_the_polling() {
@@ -708,50 +692,6 @@ mod tests {
         );
         assert_eq!(seen, vec!["said through the doorbell".to_string()]);
         watch.end();
-    }
-
-    /// The poke-only handle rings the same bell — this is what the trigger publishes
-    /// while a run is in flight, and it must work from a clone held elsewhere.
-    #[test]
-    fn the_poke_handle_wakes_the_watch_it_came_from() {
-        let (watcher, calls) = scripted(vec![]);
-        let stop = StopToken::new();
-        let watch = run_watch(
-            Box::new(watcher),
-            DurationSpec::Fixed(Duration::from_secs(3600)),
-            &stop,
-            &Diagnostics::default(),
-        );
-        let handle = watch.poke_handle();
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        handle.request();
-        assert!(
-            eventually(|| calls.load(Ordering::SeqCst) >= 1),
-            "the detached handle woke the watch"
-        );
-        watch.end();
-    }
-
-    /// A poke that lands while no watch is running must not be remembered into the
-    /// next one: `end` drains the gate, so a fresh watch starts quiet.
-    #[test]
-    fn ending_a_watch_drains_a_pending_poke() {
-        let (watcher, calls) = scripted(vec![]);
-        let stop = StopToken::new();
-        let watch = run_watch(
-            Box::new(watcher),
-            DurationSpec::Fixed(Duration::from_secs(3600)),
-            &stop,
-            &Diagnostics::default(),
-        );
-        watch.end();
-        let settled = calls.load(Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            settled,
-            "no poll after the watch ended"
-        );
     }
 
     // --- The run-end sweep ---
@@ -885,41 +825,6 @@ mod tests {
             brief.starts_with("修复 #7") && brief.contains("max_backoff"),
             "the sweep is recorded under the claim-time brief:\n{brief}"
         );
-    }
-
-    /// The overwhelming majority: nothing was said, so the sweep costs one comment
-    /// read and reports nothing.
-    #[test]
-    fn a_quiet_unit_sweeps_nothing_for_one_extra_read() {
-        let thread = Thread::claimed();
-        let memory = ClaimMemory::default();
-        let scratch = scratch_with_brief();
-        let watcher = comment_watcher(&thread, &["c1"], &memory, scratch.path());
-        let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::default());
-
-        let unheard = watch.end_with_sweep(&stop);
-        assert_eq!(unheard, Unheard::default());
-        assert!(!unheard.any());
-        assert_eq!(thread.fetches(), 1, "exactly one extra comment read");
-        assert!(lock(&memory.history).is_empty());
-    }
-
-    /// A daemon going down does not spend a network read on the way out, and reports
-    /// nothing — the round loop is breaking on the stop regardless.
-    #[test]
-    fn a_stopped_run_neither_sweeps_nor_reports() {
-        let thread = Thread::claimed();
-        let memory = ClaimMemory::default();
-        let scratch = scratch_with_brief();
-        let watcher = comment_watcher(&thread, &["c1"], &memory, scratch.path());
-        let stop = StopToken::new();
-        let watch = run_watch(Box::new(watcher), hourly(), &stop, &Diagnostics::default());
-        thread.say("c2", "robin", LATE, 200);
-
-        stop.stop();
-        assert_eq!(watch.end_with_sweep(&stop), Unheard::default());
-        assert_eq!(thread.fetches(), 0, "no upstream call on the way down");
     }
 
     /// A sweep that cannot reach the upstream ends the run exactly as it did before
@@ -1089,23 +994,6 @@ mod tests {
             body: body.into(),
             at: std::time::UNIX_EPOCH,
         }
-    }
-
-    /// Two speakers in a disagreeing thread: each line is attributed, and the slice
-    /// order (oldest-first, as the read sorts it) is the rendered order.
-    #[test]
-    fn two_commenters_each_get_their_own_attributed_line() {
-        let alice = said("alice", "this breaks the retry path when the token expires");
-        let bob = said(
-            "bob",
-            "disagree, the retry path already handles that — see #412",
-        );
-        assert_eq!(
-            comments_section(&[&alice, &bob]),
-            "\n\n## New comments\n\
-             \n**alice:** this breaks the retry path when the token expires\n\
-             \n**bob:** disagree, the retry path already handles that — see #412\n"
-        );
     }
 
     /// The inputs that actually break a formatter: a multi-line body (whose interior

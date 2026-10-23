@@ -2,20 +2,19 @@
 //! `ClaudeWorker` and a PATH-stub `claude` that echoes the argv it saw (the
 //! `path-stub-claude-worker` hermetic pattern). No real CLI is invoked.
 //!
-//! Two behaviours are pinned:
+//! Three behaviours are pinned:
 //!
-//! 1. **round-trip** — a `session "digest"` agent spawns with `--resume <uuid>`, and
-//!    the uuid recorded from the child's argv equals the deterministic
-//!    [`afkd_claude::session::session_id`] recomputed in-test — proving the id
-//!    round-trips through the flags.
-//! 2. **resume→cold fallback** — a stub that fails a `--resume` with the not-found
+//! 1. **resume→cold fallback** — a stub that fails a `--resume` with the not-found
 //!    marker (a spawn *success* that classifies `NoReply`) is respawned once under the
 //!    same id in `--session-id` create mode, yielding `Finished` — proving the miss
 //!    detection, the respawn, and the stable id across both.
-//! 3. **session values** — a task sent on a v2 session value (lang-v2 §9.5) carries its
+//! 2. **session values** — a task sent on a v2 session value (lang-v2 §9.5) carries its
 //!    key, which an agent with no `session` setting folds into the id as a setting key
-//!    is: its first send mints the conversation, a later one resumes it, and another
-//!    key is another conversation.
+//!    is: its first send mints the conversation, a later one resumes it, another key is
+//!    another conversation, and each outcome names the id that round-tripped through
+//!    the flags.
+//! 3. **cold runs** — no setting, or a claimless `@{run:thread}` key, names no
+//!    conversation.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -107,51 +106,6 @@ fn session_task(dir: &std::path::Path) -> WorkerTask {
         service_name: Some("svc".into()),
         ..WorkerTask::new("bot", WORKER_KIND, "go", dir)
     }
-}
-
-#[test]
-fn resume_flag_carries_the_deterministic_session_id() {
-    // A stub that records its argv and always succeeds: the single spawn is a
-    // `--resume <uuid>`, and the uuid equals the pure derivation for this
-    // service/agent/key triple.
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    let log = dir.path().join("argv.log");
-    let (_stub_dir, stub) = shell_stub(&format!(
-        "echo \"$@\" >> '{}'\nprintf '%s\\n' '{SUCCESS_ENVELOPE}'\nexit 0",
-        log.display()
-    ));
-    let worker = worker_with(&stub, "digest");
-    let task = session_task(dir.path());
-
-    let outcome = run_until_finished(&worker, &task);
-    assert!(
-        matches!(outcome, RunOutcome::Finished { .. }),
-        "{outcome:?}"
-    );
-
-    let expected = session_id(Some("svc"), "bot", "digest");
-    // The outcome names the conversation it ran in, a v2 `reply`'s `session`, beside
-    // the envelope's final message.
-    match &outcome {
-        RunOutcome::Finished { text, session, .. } => {
-            assert_eq!(text, "done");
-            assert_eq!(session.as_deref(), Some(expected.as_str()));
-        }
-        other => panic!("expected Finished, got {other:?}"),
-    }
-    let lines = argv_lines(&log);
-    let resume = lines
-        .iter()
-        .find_map(|l| value_after(l, "--resume"))
-        .expect("a --resume invocation was recorded");
-    assert_eq!(resume, expected, "the recorded id matches the derivation");
-    // The resume path carries no `-n` name (the label rides the mint only).
-    assert!(
-        !lines
-            .iter()
-            .any(|l| l.split_whitespace().any(|t| t == "-n")),
-        "no -n on the resume path: {lines:?}"
-    );
 }
 
 #[test]
@@ -280,21 +234,16 @@ exit 0"#,
     };
     let chat = session_id(Some("svc"), "bot", "run1/session-1");
     let notes = session_id(Some("svc"), "bot", "notes — メモ ✓");
-    for task in [
-        sent_on("run1", "run1/session-1"),
-        sent_on("run1", "run1/session-1"),
-        sent_on("run1", "notes — メモ ✓"),
-        sent_on("run2", "notes — メモ ✓"),
+    // Each outcome names the conversation it ran in — a v2 `reply`'s `session`.
+    for (task, id) in [
+        (sent_on("run1", "run1/session-1"), &chat),
+        (sent_on("run1", "run1/session-1"), &chat),
+        (sent_on("run1", "notes — メモ ✓"), &notes),
+        (sent_on("run2", "notes — メモ ✓"), &notes),
     ] {
         let outcome = run_until_finished(&worker, &task);
         assert!(
-            matches!(
-                &outcome,
-                RunOutcome::Finished {
-                    session: Some(_),
-                    ..
-                }
-            ),
+            matches!(&outcome, RunOutcome::Finished { session: Some(s), .. } if s == id),
             "{outcome:?}"
         );
     }

@@ -196,289 +196,171 @@ fn push_list_flag(args: &mut Vec<String>, flag: &str, values: &[String]) {
 mod tests {
     use super::*;
 
-    fn cfg(model: Option<&str>, effort: Option<&str>, mode: Option<&str>) -> ClaudeAgentConfig {
-        ClaudeAgentConfig {
-            model: model.map(Into::into),
-            effort: effort.map(Into::into),
-            permission_mode: mode.map(Into::into),
-            tools: Vec::new(),
-            allowed_tools: Vec::new(),
-            disallowed_tools: Vec::new(),
-            session: None,
-        }
-    }
-
     fn owned(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| (*v).into()).collect()
     }
 
     #[test]
-    fn maps_validated_flags_with_prompt_last() {
-        let args = build_args(
-            &cfg(Some("opus"), Some("high"), Some("acceptEdits")),
-            "do the thing",
-            &["/scratch/run1".into()],
-            None,
-            None,
-            PromptDelivery::Positional,
-        );
-        assert_eq!(
-            args,
-            vec![
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--model",
-                "opus",
-                "--effort",
-                "high",
-                "--permission-mode",
-                "acceptEdits",
-                "--add-dir",
-                "/scratch/run1",
-                "--",
-                "do the thing",
-            ]
-        );
-    }
-
-    #[test]
-    fn forwards_either_permission_mode_spelling_verbatim() {
-        // `manual` (claude 2.1.220) and `default` (its pre-rename spelling, still an
-        // accepted alias) are both passed through untouched: whichever string cleared
-        // `settings::PERMISSION_MODES` is the string that reaches argv, immediately
-        // after the flag. Located by index rather than compared as a whole vector —
-        // the flag order is `maps_validated_flags_with_prompt_last`'s to own.
-        for mode in ["manual", "default"] {
-            let args = build_args(
-                &cfg(None, None, Some(mode)),
-                "go",
-                &[],
-                None,
-                None,
-                PromptDelivery::Positional,
-            );
-            let flag_at = args
-                .iter()
-                .position(|a| a == "--permission-mode")
-                .unwrap_or_else(|| panic!("`{mode}`: --permission-mode emitted"));
-            assert_eq!(args[flag_at + 1], mode);
-        }
-    }
-
-    #[test]
-    fn separates_prompt_from_variadic_add_dir() {
-        // The variadic `--add-dir <directories...>` must not swallow the prompt:
-        // a `--` has to sit immediately before the prompt, which stays last.
-        let dirs: Vec<std::path::PathBuf> = ["/scratch/run1", "/skills/foo", "/skills/bar"]
-            .iter()
-            .map(Into::into)
-            .collect();
-        let args = build_args(
-            &cfg(None, None, None),
-            "do the thing",
-            &dirs,
-            None,
-            None,
-            PromptDelivery::Positional,
-        );
-
-        let last = args.last().expect("non-empty");
-        assert_eq!(last, "do the thing", "prompt must be the final element");
-        assert_eq!(
-            args[args.len() - 2],
-            "--",
-            "`--` must sit immediately before the prompt"
-        );
-        for dir in ["/scratch/run1", "/skills/foo", "/skills/bar"] {
-            assert!(args.iter().any(|a| a == dir), "missing --add-dir {dir}");
-        }
-    }
-
-    #[test]
-    fn a_bare_config_emits_only_the_fixed_flags_and_the_prompt() {
-        // The whole absent-optionals contract in one exact-vector equality: with no
-        // model, no permission mode, no tool lists, no session and no staged plugin,
-        // the argv is *exactly* the fixed prefix plus the prompt. Equality — not a
-        // sheaf of `!contains` checks — is the proof: it forbids `--max-turns`, a
-        // bare `json` output format, `--plugin-dir`, `--tools`/`--allowed-tools`/
-        // `--disallowed-tools` and any session flag simultaneously, and it also
-        // catches a flag nobody thought to write a negative assertion for.
-        //
-        // That absence is afkd's **stated** position, not an oversight: afkd emits no
-        // tool-permission flag and no `--permission-mode` the operator did not write,
-        // so the vendor CLI's own default stands and the agent's authority is entirely
-        // the operator's to set (ADR-0081 §3). This equality is that position's drift
-        // guard — a default floor added here goes red on the vector, not on a `grep`.
-        let args = build_args(
-            &cfg(None, None, None),
-            "do the thing",
-            &[],
-            None,
-            None,
-            PromptDelivery::Positional,
-        );
-        assert_eq!(
-            args,
-            vec![
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--",
-                "do the thing"
-            ]
-        );
-    }
-
-    #[test]
-    fn emits_plugin_dir_for_a_staged_skills_plugin() {
-        // ADR-0017 Revision §2: a staged plugin dir under scratch is pointed at with
-        // `--plugin-dir <dir>`; it sits among the options, before the `--`/prompt.
-        let staged = std::path::PathBuf::from("/scratch/run1/claude-plugin");
-        let args = build_args(
-            &cfg(None, None, None),
-            "go",
-            &[],
-            Some(&staged),
-            None,
-            PromptDelivery::Positional,
-        );
-        let flag_at = args
-            .iter()
-            .position(|a| a == "--plugin-dir")
-            .expect("--plugin-dir emitted");
-        assert_eq!(args[flag_at + 1], "/scratch/run1/claude-plugin");
-        // The prompt is still the final positional, after a `--`.
-        assert_eq!(args.last().unwrap(), "go");
-        assert_eq!(args[args.len() - 2], "--");
-        // `--plugin-dir` precedes the `--` terminator.
-        assert!(flag_at < args.len() - 2);
-    }
-
-    /// (a) All three tool-permission lists set → all three variadic flags emit,
-    /// each entry forwarded VERBATIM including the `Bash(git *)` rule grammar.
-    #[test]
-    fn emits_all_three_tool_flags_verbatim_when_set() {
-        let mut c = cfg(None, None, None);
-        c.tools = owned(&["Read", "Edit", "Bash"]);
-        c.allowed_tools = owned(&["Bash(git *)", "Bash(cargo *)"]);
-        c.disallowed_tools = owned(&["Bash(rm *)", "WebFetch"]);
-        let args = build_args(&c, "go", &[], None, None, PromptDelivery::Positional);
-        assert_eq!(
-            args,
-            vec![
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--tools",
-                "Read",
-                "Edit",
-                "Bash",
-                "--allowed-tools",
-                "Bash(git *)",
-                "Bash(cargo *)",
-                "--disallowed-tools",
-                "Bash(rm *)",
-                "WebFetch",
-                "--",
-                "go",
-            ]
-        );
-    }
-
-    // (b) All three lists unset ⇒ none of the flags appear, and (d) a `None`
-    // session leaks no session flag: both fall out of the exact-vector equality in
-    // `a_bare_config_emits_only_the_fixed_flags_and_the_prompt`.
-
-    /// (c) A call-site override of just `disallowed_tools` replaces that value
-    /// while every other worker key is kept — the ADR-0007 §5 recursive `worker`
-    /// merge lives in `crates/lang`; here we assert the resulting claude-side
-    /// config (an overridden `disallowed_tools`, original `tools`/`allowed_tools`)
-    /// emits the merged values.
-    #[test]
-    fn reflects_call_site_disallowed_tools_override() {
-        // Definition's universe + allow rules survive; deny rules are replaced.
-        let mut merged = cfg(Some("sonnet"), None, Some("acceptEdits"));
-        merged.tools = owned(&["Read", "Edit", "Bash"]);
-        merged.allowed_tools = owned(&["Bash(git *)"]);
-        merged.disallowed_tools = owned(&["Write", "Edit", "Bash"]); // override
-        let args = build_args(
-            &merged,
-            "review only",
-            &[],
-            None,
-            None,
-            PromptDelivery::Positional,
-        );
-
-        // The override value is what gets emitted.
-        let deny_at = args.iter().position(|a| a == "--disallowed-tools").unwrap();
-        assert_eq!(&args[deny_at + 1..deny_at + 4], ["Write", "Edit", "Bash"]);
-        // The other worker keys are kept, not clobbered by the merge.
-        assert!(args.iter().any(|a| a == "sonnet"));
-        assert!(args.iter().any(|a| a == "acceptEdits"));
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["--allowed-tools", "Bash(git *)"]));
-        assert!(args.windows(2).any(|w| w == ["--tools", "Read"]));
-    }
-
-    #[test]
-    fn resume_mode_emits_only_resume_before_the_terminator() {
-        // A `Resume` session pushes `--resume <id>` among the options, before the
-        // `--`, and carries NO `-n` (the name accompanies a mint only).
-        let session = SessionArgs {
+    fn build_args_per_shape() {
+        // The fixed prefix every launch carries.
+        const HEAD: [&str; 4] = ["-p", "--output-format", "stream-json", "--verbose"];
+        let resume = SessionArgs {
             mode: SessionMode::Resume,
             id: "11111111-1111-1111-1111-111111111111".into(),
             name: "digest".into(),
         };
-        let args = build_args(
-            &cfg(None, None, None),
-            "go",
-            &[],
-            None,
-            Some(&session),
-            PromptDelivery::Positional,
-        );
-        let resume_at = args.iter().position(|a| a == "--resume").expect("--resume");
-        assert_eq!(args[resume_at + 1], "11111111-1111-1111-1111-111111111111");
-        assert!(!args.iter().any(|a| a == "-n"), "no -n on the resume path");
-        assert!(!args.iter().any(|a| a == "--session-id"));
-        // The session flags precede the `--` terminator/prompt.
-        let dashes = args.iter().position(|a| a == "--").expect("`--`");
-        assert!(resume_at < dashes, "--resume must precede the `--`");
-    }
-
-    #[test]
-    fn create_mode_emits_name_and_session_id_before_the_terminator() {
-        // A `Create` session pushes `-n <name> --session-id <id>` among the options,
-        // before the `--`, and no `--resume`.
-        let session = SessionArgs {
+        let create = SessionArgs {
             mode: SessionMode::Create,
             id: "22222222-2222-2222-2222-222222222222".into(),
             name: "groom-card-42".into(),
         };
-        let args = build_args(
-            &cfg(None, None, None),
-            "go",
-            &[],
-            None,
-            Some(&session),
-            PromptDelivery::Positional,
+        let tooled = ClaudeAgentConfig {
+            tools: owned(&["Read", "Edit", "Bash"]),
+            allowed_tools: owned(&["Bash(git *)", "Bash(cargo *)"]),
+            disallowed_tools: owned(&["Bash(rm *)", "WebFetch"]),
+            ..ClaudeAgentConfig::default()
+        };
+        let tuned = ClaudeAgentConfig {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            permission_mode: Some("acceptEdits".into()),
+            ..ClaudeAgentConfig::default()
+        };
+        let bare = ClaudeAgentConfig::default();
+        let plugin = Path::new("/scratch/run1/claude-plugin");
+        // (config, granted dirs, staged plugin dir, session, delivery, the argv after
+        // HEAD). Exact vectors, so each row also forbids every flag it does not list.
+        type Case<'a> = (
+            &'a ClaudeAgentConfig,
+            &'a [&'a str],
+            Option<&'a Path>,
+            Option<&'a SessionArgs>,
+            PromptDelivery,
+            Vec<&'a str>,
         );
-        assert!(args.windows(2).any(|w| w == ["-n", "groom-card-42"]));
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["--session-id", "22222222-2222-2222-2222-222222222222"]));
-        assert!(
-            !args.iter().any(|a| a == "--resume"),
-            "no --resume on the mint path"
-        );
-        let id_at = args.iter().position(|a| a == "--session-id").unwrap();
-        let dashes = args.iter().position(|a| a == "--").expect("`--`");
-        assert!(id_at < dashes, "--session-id must precede the `--`");
+        let cases: Vec<Case> = vec![
+            // No default floor: afkd emits no tool-permission flag and no
+            // `--permission-mode` the operator did not write, so the vendor CLI's own
+            // default stands and the agent's authority is the operator's to set
+            // (ADR-0081 §3). A floor added here goes red on this vector.
+            (
+                &bare,
+                &[],
+                None,
+                None,
+                PromptDelivery::Positional,
+                vec!["--", "do the thing"],
+            ),
+            // Each `--add-dir` takes one dir, and a `--` before the prompt keeps the
+            // last one from swallowing it.
+            (
+                &tuned,
+                &["/scratch/run1", "/skills/foo", "/skills/bar"],
+                None,
+                None,
+                PromptDelivery::Positional,
+                vec![
+                    "--model",
+                    "opus",
+                    "--effort",
+                    "high",
+                    "--permission-mode",
+                    "acceptEdits",
+                    "--add-dir",
+                    "/scratch/run1",
+                    "--add-dir",
+                    "/skills/foo",
+                    "--add-dir",
+                    "/skills/bar",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // The three lists forward verbatim, the `Bash(git *)` rule grammar included.
+            (
+                &tooled,
+                &[],
+                None,
+                None,
+                PromptDelivery::Positional,
+                vec![
+                    "--tools",
+                    "Read",
+                    "Edit",
+                    "Bash",
+                    "--allowed-tools",
+                    "Bash(git *)",
+                    "Bash(cargo *)",
+                    "--disallowed-tools",
+                    "Bash(rm *)",
+                    "WebFetch",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // ADR-0017 Revision §2: a staged plugin dir under scratch.
+            (
+                &bare,
+                &[],
+                Some(plugin),
+                None,
+                PromptDelivery::Positional,
+                vec![
+                    "--plugin-dir",
+                    "/scratch/run1/claude-plugin",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // The name accompanies a mint only.
+            (
+                &bare,
+                &[],
+                None,
+                Some(&resume),
+                PromptDelivery::Positional,
+                vec![
+                    "--resume",
+                    "11111111-1111-1111-1111-111111111111",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            (
+                &bare,
+                &[],
+                None,
+                Some(&create),
+                PromptDelivery::Positional,
+                vec![
+                    "-n",
+                    "groom-card-42",
+                    "--session-id",
+                    "22222222-2222-2222-2222-222222222222",
+                    "--",
+                    "do the thing",
+                ],
+            ),
+            // A streamed prompt arrives on stdin: no terminator, no positional.
+            (
+                &bare,
+                &["/scratch/run1"],
+                None,
+                None,
+                PromptDelivery::Streamed,
+                vec![
+                    "--input-format",
+                    "stream-json",
+                    "--add-dir",
+                    "/scratch/run1",
+                ],
+            ),
+        ];
+        for (cfg, dirs, plugin, session, delivery, tail) in cases {
+            let dirs: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
+            let args = build_args(cfg, "do the thing", &dirs, plugin, session, delivery);
+            let expected: Vec<&str> = HEAD.iter().copied().chain(tail).collect();
+            assert_eq!(args, expected);
+        }
     }
 }

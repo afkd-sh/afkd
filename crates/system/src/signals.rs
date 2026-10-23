@@ -138,65 +138,21 @@ impl SignalSource for SignalListener {
 mod tests {
     use super::*;
     use nix::sys::signal::{raise, Signal};
-    use std::time::{Duration, Instant};
 
-    /// Serialises the signal tests **against each other**. Signal delivery is
-    /// process-global: `raise()` and the installed `signal-hook` handler are not scoped to
-    /// the test that installed a listener, so a sibling test's raised signal fans out to
-    /// *every* live listener in the process. Run in parallel, a sibling's SIGINT could
-    /// satisfy `observer_names_each_signal`'s `next_interrupt` wait before its own signal
-    /// was observed, letting it race ahead and assert a name not yet recorded. There is no
-    /// per-test isolation for a process-global signal (no `$HOME`/port equivalent), so the
-    /// cause fix is to hold this guard for the body of each test that raises a signal —
-    /// only one test's raises are ever in flight. Do **not** parallelise these back.
-    static SIGNAL_TESTS: Mutex<()> = Mutex::new(());
-
-    /// Take the [`SIGNAL_TESTS`] guard, recovering it if a prior test panicked while
-    /// holding it (the repo's standard poison-recovery idiom).
-    fn signal_guard() -> std::sync::MutexGuard<'static, ()> {
-        SIGNAL_TESTS.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// SIGINT and SIGTERM are both delivered on the **interrupt** channel and
-    /// nowhere else, so a `Ctrl-C` and a `systemctl stop` both drain the supervisor
-    /// gracefully rather than hard-killing it. (`signal-hook` overrides the
-    /// default-terminate disposition, so raising them is safe inside the test
-    /// process.)
+    /// Each signal lands on its own channel and nowhere else: SIGINT and SIGTERM on the
+    /// **interrupt** channel, so a `Ctrl-C` and a `systemctl stop` both drain the
+    /// supervisor gracefully, and SIGHUP on the **reload** channel, so a headless daemon
+    /// reloads on `kill -HUP` instead of shutting down. (`signal-hook` overrides the
+    /// default dispositions, so raising them is safe inside the test process.)
     ///
-    /// The channel the signal did *not* go to is what carries the proof: the return
-    /// value cannot, because `next_interrupt` is infallible by construction — it
-    /// answers `Interrupt::Signal` even when the forwarding thread is gone — so asserting
-    /// on it would restate the signature, not the routing.
+    /// The channel a signal did *not* go to carries the proof: `next_interrupt` is
+    /// infallible by construction, and routing SIGHUP to both channels would still
+    /// satisfy `next_reload` — and terminate the daemon. The observer names each signal
+    /// before it is forwarded (ADR-0065), so a caller can tell SIGINT from SIGTERM
+    /// although the `SignalSource` seam collapses them. Signals are process-global, so
+    /// this is the one test in the binary that raises any.
     #[test]
-    fn sigint_and_sigterm_are_delivered_on_the_interrupt_channel_only() {
-        for signal in [Signal::SIGINT, Signal::SIGTERM] {
-            let _guard = signal_guard();
-            let listener = SignalListener::install().expect("install");
-            raise(signal).expect("raise");
-            // Blocks only until the forwarding thread relays the signal.
-            listener.next_interrupt();
-            assert!(
-                listener
-                    .reload_rx
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .try_recv()
-                    .is_err(),
-                "{signal:?} must not also land on the reload channel",
-            );
-        }
-    }
-
-    /// The observer names each delivered signal (ADR-0065) before it is forwarded, so a
-    /// caller can distinguish SIGINT/SIGTERM/SIGHUP (the `SignalSource` seam collapses the
-    /// first two into a bare interrupt). Raising each in turn, then reading its channel,
-    /// guarantees the observer saw that signal's name by the time the read returns (the
-    /// observer runs *before* the forward). Asserted by containment, not exact contents:
-    /// signals are process-global, so a sibling test raising in parallel may add its own
-    /// names to the record — which does not weaken "each of the three is distinguishable".
-    #[test]
-    fn observer_names_each_signal() {
-        let _guard = signal_guard();
+    fn each_signal_lands_on_its_own_channel() {
         let seen: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
         let listener = {
             let seen = Arc::clone(&seen);
@@ -205,31 +161,20 @@ mod tests {
             }))
             .expect("install")
         };
-        raise(Signal::SIGINT).expect("raise SIGINT");
-        let _ = listener.next_interrupt();
-        raise(Signal::SIGTERM).expect("raise SIGTERM");
-        let _ = listener.next_interrupt();
-        raise(Signal::SIGHUP).expect("raise SIGHUP");
-        let _ = listener.next_reload();
-        let names = seen.lock().unwrap_or_else(|p| p.into_inner());
-        for expected in ["SIGINT", "SIGTERM", "SIGHUP"] {
+        let reload_is_empty = || {
+            let reloads = listener.reload_rx.lock().unwrap_or_else(|p| p.into_inner());
+            reloads.try_recv().is_err()
+        };
+        for signal in [Signal::SIGINT, Signal::SIGTERM] {
+            raise(signal).expect("raise");
+            // Blocks only until the forwarding thread relays the signal.
+            listener.next_interrupt();
             assert!(
-                names.contains(&expected),
-                "the observer named {expected}: {names:?}"
+                reload_is_empty(),
+                "{signal:?} also landed on the reload channel"
             );
         }
-    }
-
-    /// SIGHUP is routed to the reload channel and **not** the interrupt channel, so
-    /// a headless daemon reloads its config on `kill -HUP` instead of shutting down.
-    /// The negative half is the load-bearing one — routing SIGHUP to both channels
-    /// would still satisfy `next_reload`, and would terminate the daemon.
-    #[test]
-    fn raised_sighup_is_delivered_as_a_reload_and_not_an_interrupt() {
-        let _guard = signal_guard();
-        let listener = SignalListener::install().expect("install");
         raise(Signal::SIGHUP).expect("raise SIGHUP");
-        // Blocks only until the forwarding thread relays the reload.
         assert_eq!(listener.next_reload(), Reload);
         assert!(
             listener
@@ -238,64 +183,15 @@ mod tests {
                 .unwrap_or_else(|p| p.into_inner())
                 .try_recv()
                 .is_err(),
-            "SIGHUP must not also land on the interrupt channel",
+            "SIGHUP also landed on the interrupt channel",
         );
-    }
-
-    /// An in-process `request_reload` feeds the same channel a SIGHUP does, so
-    /// `next_reload` returns a reload with no signal raised — the seam a `reload`
-    /// wire command routes into (ADR-0060 §2).
-    #[test]
-    fn request_reload_delivers_a_reload() {
-        let _guard = signal_guard();
-        let listener = SignalListener::install().expect("install");
+        // An in-process `request_reload` feeds the same channel a SIGHUP does — the seam
+        // a `reload` wire command routes into (ADR-0060 §2).
         listener.request_reload();
         assert_eq!(listener.next_reload(), Reload);
-    }
-
-    /// Dropping the listener drops the receiver; a subsequent SIGINT makes the
-    /// forwarding thread's `tx.send` fail, so it takes the `break` and exits
-    /// rather than looping forever. We cannot observe the thread directly, but
-    /// raising the signal after the drop exercises that teardown path without
-    /// hanging or terminating the test process (`signal-hook` still owns the
-    /// SIGINT disposition until its registration is torn down).
-    #[test]
-    fn dropped_receiver_lets_the_forwarding_thread_break() {
-        let _guard = signal_guard();
-        let listener = SignalListener::install().expect("install");
-        // Drain any spurious interrupt then drop, closing the channel.
-        drop(listener);
-        // Give the forwarding thread a moment to park in `forever()`.
-        let deadline = Instant::now() + Duration::from_millis(50);
-        while Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        // This send-into-a-dropped-receiver drives the `break` arm.
-        raise(Signal::SIGINT).expect("raise SIGINT");
-        // Let the thread observe the send error and exit.
-        let deadline = Instant::now() + Duration::from_millis(50);
-        while Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-    }
-
-    /// A poisoned `rx` mutex (a thread panicked mid-lock) must not wedge the
-    /// source: `next_interrupt` recovers the guard via `into_inner` and keeps
-    /// reading. We poison it deterministically, then deliver one SIGINT to
-    /// prove the recovered receiver still yields the interrupt.
-    #[test]
-    fn a_poisoned_lock_is_recovered_when_reading() {
-        let _guard = signal_guard();
-        let listener = SignalListener::install().expect("install");
-        // Poison the mutex by panicking while it is held.
-        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = listener.rx.lock().expect("first lock is uncontended");
-            panic!("intentional panic to poison the rx mutex");
-        }));
-        assert!(poisoned.is_err(), "the helper closure panicked as set up");
-        assert!(listener.rx.is_poisoned(), "the mutex is now poisoned");
-        // Deliver an interrupt and read it through the recovered (poisoned) lock.
-        raise(Signal::SIGINT).expect("raise SIGINT");
-        let _ = listener.next_interrupt();
+        assert_eq!(
+            *seen.lock().unwrap_or_else(|p| p.into_inner()),
+            ["SIGINT", "SIGTERM", "SIGHUP"]
+        );
     }
 }

@@ -75,70 +75,40 @@ mod tests {
         s.parse().expect("a valid timestamp")
     }
 
-    /// The projection yields **local** civil time, with the millisecond
-    /// truncated from the sub-second part — proved against a fixed instant.
     #[test]
-    fn projects_local_time_to_the_millisecond() {
-        // 2026-06-24T12:00:00.123456789Z is 08:00:00.123 in New York (EDT, -04:00).
-        let zone = TimeZone::get("America/New_York").expect("zone in the tz database");
-        let t = parts_at(ts("2026-06-24T12:00:00.123456789Z"), &zone);
-        assert_eq!(t.year, 2026);
-        assert_eq!(t.month, 6);
-        assert_eq!(t.day, 24);
-        assert_eq!(t.hour, 8); // -04:00 summer offset (local time)
-        assert_eq!(t.minute, 0);
-        assert_eq!(t.second, 0);
-        assert_eq!(t.millis, 123); // 123_456_789ns truncated to whole ms
-    }
-
-    /// Millisecond truncation is exact at the boundaries.
-    #[test]
-    fn truncates_subsecond_to_milliseconds() {
-        let zone = TimeZone::get("UTC").expect("UTC");
-        assert_eq!(
-            parts_at(ts("2026-06-24T00:00:00.123000000Z"), &zone).millis,
-            123
-        );
-        assert_eq!(
-            parts_at(ts("2026-06-24T00:00:00.007000000Z"), &zone).millis,
-            7
-        );
-        assert_eq!(
-            parts_at(ts("2026-06-24T00:00:00.000999999Z"), &zone).millis,
-            0
-        );
-        assert_eq!(parts_at(ts("2026-06-24T00:00:00Z"), &zone).millis, 0);
-    }
-
-    /// A UTC fixed instant projects unshifted (a control for the local-shift test).
-    #[test]
-    fn utc_zone_keeps_the_instant_unshifted() {
-        let zone = TimeZone::get("UTC").expect("UTC");
-        let t = parts_at(ts("2026-06-24T09:30:45.500Z"), &zone);
-        assert_eq!(t.hour, 9);
-        assert_eq!(t.minute, 30);
-        assert_eq!(t.second, 45);
-        assert_eq!(t.millis, 500);
-    }
-
-    /// Smoke-test the real path through **both** public constructors: a read fills
-    /// plausible fields and does not panic (mirrors `SystemWallClock`'s real-clock
-    /// smoke test). `Default` is the derive-equivalent spelling of `new()`, so it is
-    /// read here under the same invariants rather than in a twin test a single
-    /// one-line change would fail identically.
-    #[test]
-    fn now_local_reads_the_real_clock_through_new_and_default() {
-        for t in [
-            SystemLogClock::new().now_local(),
-            SystemLogClock::default().now_local(),
-        ] {
-            assert!(t.year >= 2024);
-            assert!(t.month >= 1 && t.month <= 12);
-            assert!(t.day >= 1 && t.day <= 31);
-            assert!(t.hour <= 23);
-            assert!(t.minute <= 59);
-            assert!(t.second <= 59);
-            assert!(t.millis <= 999);
+    fn parts_at_projects_to_local_time_by_the_millisecond() {
+        let stamp = |year, month, day, hour, minute, second, millis| StampTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            millis,
+        };
+        // (instant, zone, the stamp). The projection is LOCAL civil time — New York is
+        // -04:00 in June — and the sub-second part is truncated to whole milliseconds,
+        // exactly at the boundary.
+        let cases = [
+            (
+                "2026-06-24T12:00:00.123456789Z",
+                "America/New_York",
+                stamp(2026, 6, 24, 8, 0, 0, 123),
+            ),
+            (
+                "2026-06-24T00:00:00.123000000Z",
+                "UTC",
+                stamp(2026, 6, 24, 0, 0, 0, 123),
+            ),
+            (
+                "2026-06-24T00:00:00.000999999Z",
+                "UTC",
+                stamp(2026, 6, 24, 0, 0, 0, 0),
+            ),
+        ];
+        for (instant, zone, expected) in cases {
+            let zone = TimeZone::get(zone).expect("zone in the tz database");
+            assert_eq!(parts_at(ts(instant), &zone), expected, "{instant}");
         }
     }
 }

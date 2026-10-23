@@ -73,17 +73,6 @@ const ALLOWED_KEYS: &[&str] = &[KEY_NETWORK, KEY_READ_ONLY, KEY_READ_WRITE];
 /// tighter of the two unapplied.
 const REPEATABLE_KEYS: &[&str] = &[KEY_READ_ONLY, KEY_READ_WRITE];
 
-/// This crate's full sandbox-policy vocabulary — the sorted [`ALLOWED_KEYS`] (the
-/// `network`/`read_only`/`read_write` intent keys). The sandbox block is parsed by
-/// the config layer's *generic* settings tree, so the authority for these keys lives
-/// here, not in `afkd-lang`; tooling reads this to prove the grammar highlights every
-/// policy key (the VS Code grammar drift guard).
-pub fn settings_keys() -> Vec<&'static str> {
-    let mut keys = ALLOWED_KEYS.to_vec();
-    keys.sort_unstable();
-    keys
-}
-
 /// The `network` values accepted, in privilege order (ADR-0011 §4.1).
 const NETWORK_VALUES: [&str; 3] = ["none", "loopback", "host"];
 
@@ -651,19 +640,29 @@ mod tests {
     use afkd_engine::sandbox::SandboxPolicy;
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 
-    /// Build a sandbox attachment from `(key, value)` entries at the given lines.
-    fn attach(entries: Vec<(&str, SettingsValue, usize)>) -> SandboxPolicy {
+    /// Build a sandbox attachment from `(key, value, line)` entries; a `None` value is
+    /// a bare, value-less line.
+    fn level(entries: &[(&str, Option<SettingsValue>, usize)]) -> SandboxPolicy {
         SandboxPolicy::new(SettingsTree::from_entries(
             entries
-                .into_iter()
+                .iter()
                 .map(|(key, value, line)| SettingsEntry {
                     key: key.to_string(),
-                    line,
-                    value: Some(value),
+                    line: *line,
+                    value: value.clone(),
                     block: None,
                 })
                 .collect(),
         ))
+    }
+
+    /// Build a sandbox attachment from `(key, value, line)` entries.
+    fn attach(entries: Vec<(&str, SettingsValue, usize)>) -> SandboxPolicy {
+        let entries: Vec<_> = entries
+            .into_iter()
+            .map(|(k, v, l)| (k, Some(v), l))
+            .collect();
+        level(&entries)
     }
 
     fn scalar(v: &str) -> SettingsValue {
@@ -674,25 +673,25 @@ mod tests {
         SettingsValue::List(items.iter().map(|s| s.to_string()).collect())
     }
 
-    /// Compose a stack of attachments with no structural dirs, expecting success.
-    fn compose_ok(levels: Vec<SandboxPolicy>) -> ResolvedPolicy {
-        compose(&SandboxStack(levels), &SpawnDirs::default())
-            .expect("valid policy")
-            .expect("non-empty stack ⇒ Some")
+    /// The structural dirs and run context of one spawn.
+    fn dirs(
+        working_dir: Option<&str>,
+        granted: &[&str],
+        carveouts: &[&str],
+        context: &[(&str, &str)],
+    ) -> SpawnDirs {
+        SpawnDirs::new(
+            working_dir.map(PathBuf::from),
+            granted.iter().map(PathBuf::from).collect(),
+        )
+        .with_carveouts(carveouts.iter().map(PathBuf::from).collect())
+        .with_context(
+            context
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
     }
-
-    /// Compose a stack with the given structural dirs, expecting success.
-    fn compose_with_dirs(levels: Vec<SandboxPolicy>, dirs: SpawnDirs) -> ResolvedPolicy {
-        compose(&SandboxStack(levels), &dirs)
-            .expect("valid policy")
-            .expect("non-empty stack ⇒ Some")
-    }
-
-    fn fs_entry(path: &str, mode: FsMode) -> (PathBuf, FsMode) {
-        (PathBuf::from(path), mode)
-    }
-
-    // --- structure / edges -------------------------------------------------
 
     #[test]
     fn empty_stack_is_unsandboxed_none() {
@@ -709,900 +708,438 @@ mod tests {
     }
 
     #[test]
-    fn single_level_stack_validates_and_is_a_no_op_reduction() {
-        // One attachment (a lone enclosing scope) ⇒ the meet is a no-op reduction,
-        // but compose still validates and forces structural dirs.
-        let rp = compose_with_dirs(
-            vec![attach(vec![
-                ("network", scalar("host"), 1),
-                ("read_write", scalar("/repo"), 2),
-            ])],
-            SpawnDirs::new(Some(PathBuf::from("/work")), Vec::new()),
+    fn compose_meets_every_level() {
+        use FsMode::{ReadOnly as Ro, ReadWrite as Rw};
+        type Case = (
+            &'static str,
+            Vec<SandboxPolicy>,
+            SpawnDirs,
+            NetworkMode,
+            Vec<(&'static str, FsMode)>,
         );
-        assert_eq!(rp.network, NetworkMode::Host);
-        assert_eq!(
-            rp.fs,
-            vec![
-                fs_entry("/repo", FsMode::ReadWrite),
-                fs_entry("/work", FsMode::ReadWrite),
-            ]
-        );
-    }
-
-    // --- deferred `@{run:…}` late-bind (ADR-0011 §4.3) ---------------------
-
-    /// A `SpawnDirs` carrying only the run **context** (no structural dirs), so a
-    /// late-bind test isolates the deferral from the structural-dir forcing. Keyed by
-    /// context key (`scratch_dir`/`name`), built off the run's `RunContext`.
-    fn context_only(pairs: &[(&str, &str)]) -> SpawnDirs {
-        SpawnDirs::default().with_context(
-            pairs
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
-        )
-    }
-
-    #[test]
-    fn deferred_scratch_ref_resolves_to_the_current_run_at_spawn() {
-        // A `read_write "@{run:scratch_dir}"` reaches compose as a literal path;
-        // the composer late-binds it against the run context, so it lands as the run's
-        // real scratch dir bound read-write — and re-running with a different run id
-        // resolves to the NEW dir (proves it is per-run, not frozen at load).
-        let level = || attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]);
-
-        let a = compose_with_dirs(
-            vec![level()],
-            context_only(&[(
-                "scratch_dir",
-                "/home/u/.local/state/afkd/runs/build/260721-024129-A",
-            )]),
-        );
-        assert_eq!(
-            a.fs,
-            vec![fs_entry(
-                "/home/u/.local/state/afkd/runs/build/260721-024129-A",
-                FsMode::ReadWrite
-            )],
-            "the literal ref is gone; the resolved scratch dir is bound rw"
-        );
-
-        let b = compose_with_dirs(
-            vec![level()],
-            context_only(&[(
-                "scratch_dir",
-                "/home/u/.local/state/afkd/runs/build/260721-030000-B",
-            )]),
-        );
-        assert_eq!(
-            b.fs,
-            vec![fs_entry(
-                "/home/u/.local/state/afkd/runs/build/260721-030000-B",
-                FsMode::ReadWrite
-            )],
-            "a second run resolves to its own run id, not the first"
-        );
-    }
-
-    #[test]
-    fn deferred_ref_inside_a_composite_path_interpolates() {
-        // The shipped form is the bare token, but a composite `@{run:scratch_dir}/sub`
-        // path (and a `@{run:name}` leaf) must interpolate too — the ref is a substring,
-        // not the whole atom.
-        let rp = compose_with_dirs(
-            vec![attach(vec![
-                ("read_only", scalar("@{run:scratch_dir}/cache"), 2),
-                ("read_write", scalar("@{run:scratch_dir}/@{run:name}"), 3),
-            ])],
-            context_only(&[("scratch_dir", "/runs/svc/RUN_ID"), ("name", "RUN_ID")]),
-        );
-        assert!(
-            rp.fs
-                .contains(&fs_entry("/runs/svc/RUN_ID/cache", FsMode::ReadOnly)),
-            "{:?}",
-            rp.fs
-        );
-        assert!(
-            rp.fs
-                .contains(&fs_entry("/runs/svc/RUN_ID/RUN_ID", FsMode::ReadWrite)),
-            "{:?}",
-            rp.fs
-        );
-    }
-
-    #[test]
-    fn a_named_scratch_missing_from_the_context_fails_closed() {
-        // AC (fail-closed): if a sandbox names scratch but the run context lacks the key,
-        // the spawn must fail rather than bind a literal `@{run:…}` path.
-        let err = compose(
-            &SandboxStack(vec![attach(vec![(
-                "read_write",
-                scalar("@{run:scratch_dir}"),
-                2,
-            )])]),
-            &context_only(&[]),
-        )
-        .expect_err("a missing context key fails closed");
-        assert!(
-            err.message().contains("scratch_dir"),
-            "the error names the unresolved key: {}",
-            err.message()
-        );
-    }
-
-    #[test]
-    fn a_path_with_no_deferred_ref_is_untouched() {
-        // The common case: a plain absolute path carries no ref, so a non-empty run
-        // context changes nothing — the resolve pass is a no-op over it.
-        let rp = compose_with_dirs(
-            vec![attach(vec![("read_write", scalar("/repo"), 2)])],
-            context_only(&[("scratch_dir", "/runs/svc/RUN_ID")]),
-        );
-        assert_eq!(rp.fs, vec![fs_entry("/repo", FsMode::ReadWrite)]);
-    }
-
-    #[test]
-    fn a_level_folds_read_write_declared_on_several_lines() {
-        // A level's fs declarations are gathered **in source order** across every
-        // line of the key (ADR-0011 §4.2), so the two-line shape the shipped
-        // examples use — a literal tree plus the per-run scratch dir — grants both.
-        // Order between the lines is immaterial to the resulting map, but the
-        // presence of the second line is not: dropping it (config C) composes a
-        // strictly smaller grant.
-        let ctx =
-            || context_only(&[("scratch_dir", "/home/u/.local/state/afkd/runs/build/RUN_ID")]);
+        let none = || dirs(None, &[], &[], &[]);
+        let work = || dirs(Some("/work"), &[], &[], &[]);
+        let net = |mode: &str| attach(vec![("network", scalar(mode), 1)]);
+        let rw = |path: &str| attach(vec![("read_write", scalar(path), 1)]);
+        let ro = |path: &str| attach(vec![("read_only", scalar(path), 1)]);
+        let scratch = "/home/u/.local/state/afkd/runs/build/RUN_ID";
         let literal = "/srv/déploiement/acme repo";
-        let scratch_bound = fs_entry(
-            "/home/u/.local/state/afkd/runs/build/RUN_ID",
-            FsMode::ReadWrite,
-        );
-
-        // A — the literal first, the scratch dir on the following line.
-        let a = compose_with_dirs(
-            vec![attach(vec![
-                ("network", scalar("none"), 1),
-                ("read_write", scalar(literal), 2),
-                ("read_write", scalar("@{run:scratch_dir}"), 3),
-            ])],
-            ctx(),
-        );
-        // B — the same two lines, written the other way round.
-        let b = compose_with_dirs(
-            vec![attach(vec![
-                ("network", scalar("none"), 1),
-                ("read_write", scalar("@{run:scratch_dir}"), 2),
-                ("read_write", scalar(literal), 3),
-            ])],
-            ctx(),
-        );
-        // C — the literal alone, the scratch line never written.
-        let c = compose_with_dirs(
-            vec![attach(vec![
-                ("network", scalar("none"), 1),
-                ("read_write", scalar(literal), 2),
-            ])],
-            ctx(),
-        );
-
-        assert_eq!(a.fs, b.fs, "both lines are read whichever comes first");
-        assert!(
-            a.fs.contains(&fs_entry(literal, FsMode::ReadWrite)),
-            "{:?}",
-            a.fs
-        );
-        assert!(a.fs.contains(&scratch_bound), "{:?}", a.fs);
-        // A and C are distinguishable: C grants strictly less.
-        assert_ne!(a.fs, c.fs);
-        assert!(!c.fs.contains(&scratch_bound), "{:?}", c.fs);
-        assert!(c.fs.contains(&fs_entry(literal, FsMode::ReadWrite)));
-
-        // The same fold for `read_only`, and for a mixed pair of both keys — both
-        // lists reach `resolve_level_fs` whole, as its doc comment specifies.
-        let mixed = compose_with_dirs(
-            vec![attach(vec![
-                ("read_only", scalar("/usr"), 1),
-                ("read_write", list(&[literal, "/var/tmp/acme"]), 2),
-                ("read_only", list(&["/etc/ssl", "/nix/store"]), 3),
-                ("read_write", scalar("@{run:scratch_dir}"), 4),
-            ])],
-            ctx(),
-        );
-        for expected in [
-            fs_entry("/usr", FsMode::ReadOnly),
-            fs_entry("/etc/ssl", FsMode::ReadOnly),
-            fs_entry("/nix/store", FsMode::ReadOnly),
-            fs_entry(literal, FsMode::ReadWrite),
-            fs_entry("/var/tmp/acme", FsMode::ReadWrite),
-            scratch_bound.clone(),
-        ] {
-            assert!(
-                mixed.fs.contains(&expected),
-                "{expected:?} in {:?}",
-                mixed.fs
-            );
-        }
-    }
-
-    #[test]
-    fn a_path_key_faults_only_when_no_occurrence_carries_a_value() {
-        // `string_list`'s "expects one or more path values" arm reads the *folded*
-        // list: a value-less line beside a valued one contributes nothing and is
-        // absorbed, while a key whose every occurrence is value-less still faults,
-        // reported at its first occurrence.
-        let value_less = |line: usize| SettingsEntry {
-            key: "read_write".into(),
-            line,
-            value: None,
-            block: None,
-        };
-        let rescued = compose_ok(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
-            value_less(2),
-            SettingsEntry {
-                key: "read_write".into(),
-                line: 3,
-                value: Some(scalar("/srv/déploiement")),
-                block: None,
-            },
-        ]))]);
-        assert!(rescued
-            .fs
-            .contains(&fs_entry("/srv/déploiement", FsMode::ReadWrite)));
-
-        let err = compose(
-            &SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
-                value_less(2),
-                value_less(3),
-            ]))]),
-            &SpawnDirs::default(),
-        )
-        .expect_err("no occurrence carries a usable value");
-        assert!(
-            err.message().contains("one or more path values"),
-            "{}",
-            err.message()
-        );
-        assert_eq!(err.line(), 2, "reported at the key's first occurrence");
-    }
-
-    // --- the declaration-side "did this name a run path" query ---------------
-
-    #[test]
-    fn names_run_path_sees_a_deferred_path_in_any_position() {
-        // The disclosure `doctor` prints must not depend on WHERE the reference was
-        // written, so every shape a real policy uses answers true: the sole `read_write`
-        // line, the one-line list form beside a literal, a composite subpath, a
-        // `@{run:name}` leaf, and a reference that only appears on a deeper level of the
-        // stack.
-        let sole = attach(vec![
-            ("network", scalar("none"), 1),
-            ("read_write", scalar("@{run:scratch_dir}"), 2),
-        ]);
-        assert!(names_run_path(&SandboxStack(vec![sole])));
-
-        let one_line = attach(vec![(
-            "read_write",
-            list(&["@{run:scratch_dir}", "/srv/data"]),
-            2,
-        )]);
-        assert!(names_run_path(&SandboxStack(vec![one_line])));
-
-        let composite = attach(vec![("read_only", scalar("@{run:scratch_dir}/logs"), 2)]);
-        assert!(names_run_path(&SandboxStack(vec![composite])));
-
-        let named = attach(vec![("read_write", scalar("/var/tmp/@{run:name}"), 2)]);
-        assert!(names_run_path(&SandboxStack(vec![named])));
-
-        // Only the innermost level names one — the query is over the whole chain.
-        let outer = attach(vec![("network", scalar("none"), 1)]);
-        let inner = attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]);
-        assert!(names_run_path(&SandboxStack(vec![outer, inner])));
-    }
-
-    #[test]
-    fn names_run_path_is_false_for_a_literal_only_policy() {
-        // A policy of literals — however many paths, however deep the strings — named no
-        // run path, so its `doctor` row keeps the plain wording.
-        let literal = attach(vec![
-            ("network", scalar("none"), 1),
-            ("read_write", scalar("/srv/repo"), 2),
+        // (label, levels outer to inner, the spawn's dirs, composed network, composed
+        // fs in canonical order). The meet is commutative and the structural forcing
+        // runs after it, so every row also composes the same with its levels reversed.
+        let cases: Vec<Case> = vec![
             (
-                "read_only",
-                list(&["/usr", "/etc", "/tmp/@run-not-a-ref"]),
-                3,
+                "one level is a no-op reduction that still forces the working dir",
+                vec![attach(vec![
+                    ("network", scalar("host"), 1),
+                    ("read_write", scalar("/repo"), 2),
+                ])],
+                work(),
+                NetworkMode::Host,
+                vec![("/repo", Rw), ("/work", Rw)],
             ),
-        ]);
-        assert!(!names_run_path(&SandboxStack(vec![literal])));
-        // An empty stack names nothing either (no sandbox anywhere in the chain).
-        assert!(!names_run_path(&SandboxStack(vec![])));
-    }
-
-    #[test]
-    fn names_run_path_reads_the_declaration_not_the_composed_grant() {
-        // Declaration-based (and key-blind): a reference an inner level's meet
-        // eliminates — here the outer level grants nothing, so the composed fs is empty —
-        // was still checked against the stand-in, so the row must still disclose it.
-        let stack = SandboxStack(vec![
-            attach(vec![("read_only", scalar("/srv/repo"), 1)]),
-            attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]),
-        ]);
-        let rp = compose(
-            &stack,
-            &context_only(&[("scratch_dir", "/runs/svc/RUN_ID")]),
-        )
-        .expect("valid policy")
-        .expect("non-empty stack ⇒ Some");
-        assert!(
-            !rp.fs
-                .iter()
-                .any(|(path, _)| path.starts_with("/runs/svc/RUN_ID")),
-            "the meet dropped the deferred grant: {:?}",
-            rp.fs
-        );
-        assert!(names_run_path(&stack));
-    }
-
-    // --- network meet (§4.1 table) -----------------------------------------
-
-    #[test]
-    fn network_host_then_none_composes_to_none() {
-        // | host | none | none |  child clamps down to none.
-        let rp = compose_ok(vec![
-            attach(vec![("network", scalar("host"), 1)]),
-            attach(vec![("network", scalar("none"), 1)]),
-        ]);
-        assert_eq!(rp.network, NetworkMode::None);
-    }
-
-    #[test]
-    fn network_child_cannot_escalate_past_parent() {
-        // | loopback | host | loopback |  child cannot escalate above the ceiling.
-        let rp = compose_ok(vec![
-            attach(vec![("network", scalar("loopback"), 1)]),
-            attach(vec![("network", scalar("host"), 1)]),
-        ]);
-        assert_eq!(rp.network, NetworkMode::Loopback);
-    }
-
-    #[test]
-    fn network_unset_child_inherits_parent() {
-        // | host | (unset) | host |  a level silent on network inherits.
-        let rp = compose_ok(vec![
-            attach(vec![("network", scalar("host"), 1)]),
-            // A level that sets only fs leaves network unset.
-            attach(vec![("read_write", scalar("/x"), 1)]),
-        ]);
-        assert_eq!(rp.network, NetworkMode::Host);
-    }
-
-    #[test]
-    fn network_unset_everywhere_is_secure_default_none() {
-        // | (unset) | (unset) | none |  secure default when no level sets the axis.
-        let rp = compose_ok(vec![
-            attach(vec![("read_write", scalar("/a"), 1)]),
-            attach(vec![("read_write", scalar("/a"), 1)]),
-        ]);
-        assert_eq!(rp.network, NetworkMode::None);
-    }
-
-    // --- fs meet, Model A (§4.2 table) -------------------------------------
-
-    #[test]
-    fn fs_narrow_to_subtree_drops_the_parent() {
-        // parent rw "/a", child rw "/a/b" ⇒ only /a/b rw (/a: min(rw,none)=none).
-        let rp = compose_ok(vec![
-            attach(vec![("read_write", scalar("/a"), 1)]),
-            attach(vec![("read_write", scalar("/a/b"), 1)]),
-        ]);
-        assert_eq!(rp.fs, vec![fs_entry("/a/b", FsMode::ReadWrite)]);
-    }
-
-    #[test]
-    fn fs_child_cannot_upgrade_ro_to_rw() {
-        // parent ro "/a", child rw "/a" ⇒ /a: min(ro,rw)=ro.
-        let rp = compose_ok(vec![
-            attach(vec![("read_only", scalar("/a"), 1)]),
-            attach(vec![("read_write", scalar("/a"), 1)]),
-        ]);
-        assert_eq!(rp.fs, vec![fs_entry("/a", FsMode::ReadOnly)]);
-    }
-
-    #[test]
-    fn fs_silence_inherits_without_clobber() {
-        // parent rw "/a", child sets only network ⇒ child inherits parent's fs.
-        let rp = compose_ok(vec![
-            attach(vec![("read_write", scalar("/a"), 1)]),
-            attach(vec![("network", scalar("none"), 1)]),
-        ]);
-        assert_eq!(rp.fs, vec![fs_entry("/a", FsMode::ReadWrite)]);
-    }
-
-    #[test]
-    fn fs_disjoint_grants_become_empty() {
-        // parent rw "/a", child rw "/b" (disjoint, both SET) ⇒ both gone.
-        let rp = compose_ok(vec![
-            attach(vec![("read_write", scalar("/a"), 1)]),
-            attach(vec![("read_write", scalar("/b"), 1)]),
-        ]);
-        assert!(
-            rp.fs.is_empty(),
-            "disjoint grants meet to empty: {:?}",
-            rp.fs
-        );
-    }
-
-    #[test]
-    fn fs_within_policy_most_specific_prefix_wins() {
-        // Within ONE policy: read_write "/a" then read_only "/a/b" ⇒ /a/b is ro,
-        // /a stays rw. Single-level stack, so the level's own access function shows.
-        let rp = compose_ok(vec![attach(vec![
-            ("read_write", scalar("/a"), 1),
-            ("read_only", scalar("/a/b"), 2),
-        ])]);
-        assert_eq!(
-            rp.fs,
-            vec![
-                fs_entry("/a", FsMode::ReadWrite),
-                fs_entry("/a/b", FsMode::ReadOnly),
-            ]
-        );
-    }
-
-    #[test]
-    fn fs_cross_level_most_specific_prefix_clamps_subtree() {
-        // parent rw "/a"; child ro "/a/b". The child is SET on fs, so its access
-        // function is: /a/b ro, /a none. Meet at /a/b: min(rw, ro)=ro; at /a:
-        // min(rw, none)=none. ⇒ only /a/b ro.
-        let rp = compose_ok(vec![
-            attach(vec![("read_write", scalar("/a"), 1)]),
-            attach(vec![("read_only", scalar("/a/b"), 1)]),
-        ]);
-        assert_eq!(rp.fs, vec![fs_entry("/a/b", FsMode::ReadOnly)]);
-    }
-
-    #[test]
-    fn fs_three_levels_compose_pointwise() {
-        // Three levels: rw "/a" ; rw "/a" ; ro "/a/b". /a: min(rw,rw,none)=none;
-        // /a/b: min(rw,rw,ro)=ro. ⇒ only /a/b ro.
-        let rp = compose_ok(vec![
-            attach(vec![("read_write", scalar("/a"), 1)]),
-            attach(vec![("read_write", scalar("/a"), 1)]),
-            attach(vec![("read_only", scalar("/a/b"), 1)]),
-        ]);
-        assert_eq!(rp.fs, vec![fs_entry("/a/b", FsMode::ReadOnly)]);
-    }
-
-    #[test]
-    fn fs_unset_everywhere_secure_default_only_structural_dirs() {
-        // No level sets fs (both set only network) ⇒ secure default: only the
-        // structural dirs are visible.
-        let rp = compose_with_dirs(
-            vec![
-                attach(vec![("network", scalar("host"), 1)]),
-                attach(vec![("network", scalar("host"), 1)]),
-            ],
-            SpawnDirs::new(Some(PathBuf::from("/work")), Vec::new()),
-        );
-        assert_eq!(rp.fs, vec![fs_entry("/work", FsMode::ReadWrite)]);
-    }
-
-    #[test]
-    fn fs_path_list_supports_multiple_paths() {
-        // A read_only/read_write list with several paths, single level.
-        let rp = compose_ok(vec![attach(vec![
-            ("read_write", list(&["/a", "/b"]), 1),
-            ("read_only", scalar("/c"), 2),
-        ])]);
-        assert_eq!(
-            rp.fs,
-            vec![
-                fs_entry("/a", FsMode::ReadWrite),
-                fs_entry("/b", FsMode::ReadWrite),
-                fs_entry("/c", FsMode::ReadOnly),
-            ]
-        );
-    }
-
-    // --- §4.3 structural-dir forcing ---------------------------------------
-
-    #[test]
-    fn structural_dirs_forced_rw_even_when_not_in_policy() {
-        // working_dir + granted_dirs are RW although no policy names them.
-        let rp = compose_with_dirs(
-            vec![attach(vec![("network", scalar("none"), 1)])],
-            SpawnDirs::new(
-                Some(PathBuf::from("/work")),
-                vec![PathBuf::from("/run/scratch")],
+            // §4.1: the min over the levels that set the axis.
+            (
+                "host meets none",
+                vec![net("host"), net("none")],
+                none(),
+                NetworkMode::None,
+                vec![],
             ),
-        );
-        assert_eq!(
-            rp.fs,
-            vec![
-                fs_entry("/run/scratch", FsMode::ReadWrite),
-                fs_entry("/work", FsMode::ReadWrite),
-            ]
-        );
-    }
-
-    #[test]
-    fn structural_dirs_override_a_meet_that_made_them_none() {
-        // The meet would drop /work (disjoint grants → empty), but §4.3 forces it
-        // back to RW: structural dirs are never narrowable.
-        let rp = compose_with_dirs(
-            vec![
-                attach(vec![("read_write", scalar("/a"), 1)]),
-                attach(vec![("read_write", scalar("/b"), 1)]),
-            ],
-            SpawnDirs::new(Some(PathBuf::from("/work")), Vec::new()),
-        );
-        assert_eq!(rp.fs, vec![fs_entry("/work", FsMode::ReadWrite)]);
-    }
-
-    #[test]
-    fn structural_dir_overrides_a_meet_that_made_it_read_only() {
-        // The meet makes /work ro (parent ro, child ro), but §4.3 forces it RW.
-        let rp = compose_with_dirs(
-            vec![
-                attach(vec![("read_only", scalar("/work"), 1)]),
-                attach(vec![("read_only", scalar("/work"), 1)]),
-            ],
-            SpawnDirs::new(Some(PathBuf::from("/work")), Vec::new()),
-        );
-        assert_eq!(rp.fs, vec![fs_entry("/work", FsMode::ReadWrite)]);
-    }
-
-    // --- §6 read-only carve-outs inside the read-write union (ADR-0015) -----
-
-    /// Compose with structural dirs that include read-only carve-outs.
-    fn compose_with_carveouts(
-        levels: Vec<SandboxPolicy>,
-        working_dir: Option<&str>,
-        granted: &[&str],
-        carveouts: &[&str],
-    ) -> ResolvedPolicy {
-        let dirs = SpawnDirs::new(
-            working_dir.map(PathBuf::from),
-            granted.iter().map(PathBuf::from).collect(),
-        )
-        .with_carveouts(carveouts.iter().map(PathBuf::from).collect());
-        compose(&SandboxStack(levels), &dirs)
-            .expect("valid policy")
-            .expect("non-empty stack ⇒ Some")
-    }
-
-    #[test]
-    fn backing_store_union_is_forced_read_write() {
-        // The worktree union (working tree + backing store) is forced read-write by
-        // the same structural mechanism, even though no policy names the store.
-        let rp = compose_with_carveouts(
-            vec![attach(vec![("network", scalar("none"), 1)])],
-            Some("/work"),
-            &["/scratch", "/store"],
-            &[],
-        );
-        assert_eq!(
-            rp.fs,
-            vec![
-                fs_entry("/scratch", FsMode::ReadWrite),
-                fs_entry("/store", FsMode::ReadWrite),
-                fs_entry("/work", FsMode::ReadWrite),
-            ]
-        );
-    }
-
-    #[test]
-    fn carveouts_are_forced_read_only_inside_the_read_write_parent() {
-        // THE SECURITY PROPERTY (ADR-0015 §6): the read-write store root is granted
-        // read-write, but two subpaths are carved read-only — a
-        // read-only island inside the read-write parent.
-        let rp = compose_with_carveouts(
-            vec![attach(vec![("network", scalar("none"), 1)])],
-            None,
-            &["/store"],
-            &["/store/locked", "/store/sealed"],
-        );
-        assert_eq!(
-            rp.fs,
-            vec![
-                fs_entry("/store", FsMode::ReadWrite),
-                fs_entry("/store/locked", FsMode::ReadOnly),
-                fs_entry("/store/sealed", FsMode::ReadOnly),
-            ]
-        );
-    }
-
-    #[test]
-    fn carveout_survives_canonical_order_after_its_read_write_parent() {
-        // The carve-out must be EMITTED after its read-write parent so a backend
-        // with later-bind-wins semantics renders it read-only. The canonical `fs`
-        // is sorted ancestor-before-descendant, so the parent precedes the carve-out
-        // regardless of insertion order — assert the index relationship directly.
-        let rp = compose_with_carveouts(
-            vec![attach(vec![("network", scalar("none"), 1)])],
-            None,
-            &["/store"],
-            &["/store/locked"],
-        );
-        let parent = rp
-            .fs
-            .iter()
-            .position(|(p, _)| p == Path::new("/store"))
-            .expect("rw parent present");
-        let carveout = rp
-            .fs
-            .iter()
-            .position(|(p, _)| p == Path::new("/store/locked"))
-            .expect("ro carve-out present");
-        assert!(
-            parent < carveout,
-            "the read-write parent must precede its read-only carve-out so a \
-             later-bind-wins backend renders the island read-only: fs = {:?}",
-            rp.fs
-        );
-        assert_eq!(rp.fs[parent].1, FsMode::ReadWrite);
-        assert_eq!(rp.fs[carveout].1, FsMode::ReadOnly);
-    }
-
-    #[test]
-    fn carveout_overrides_a_policy_that_made_the_subpath_read_write() {
-        // Even if a policy explicitly grants the carve-out subpath read-write, the
-        // structural carve-out forces it read-only (it runs after the meet, §6) — a
-        // confined caller cannot widen a carve-out by naming it read-write.
-        let rp = compose_with_carveouts(
-            vec![attach(vec![("read_write", list(&["/store/locked"]), 1)])],
-            None,
-            &["/store"],
-            &["/store/locked"],
-        );
-        assert_eq!(rp.fs[0], fs_entry("/store", FsMode::ReadWrite));
-        assert_eq!(rp.fs[1], fs_entry("/store/locked", FsMode::ReadOnly));
-    }
-
-    #[test]
-    fn no_carveouts_leaves_the_union_fully_read_write() {
-        // An empty carve-out list (the non-worktree shape) forces nothing
-        // read-only: the structural grant is the plain read-write union.
-        let rp = compose_with_carveouts(
-            vec![attach(vec![("network", scalar("none"), 1)])],
-            Some("/work"),
-            &["/store"],
-            &[],
-        );
-        assert!(rp.fs.iter().all(|(_, m)| *m == FsMode::ReadWrite));
-    }
-
-    // --- order independence -------------------------------------------------
-
-    #[test]
-    fn composition_is_order_independent() {
-        // The meet is commutative: swapping the chain order yields the same policy.
-        let a = attach(vec![
-            ("network", scalar("host"), 1),
-            ("read_write", scalar("/a"), 2),
-        ]);
-        let b = attach(vec![
-            ("network", scalar("loopback"), 1),
-            ("read_only", scalar("/a"), 2),
-        ]);
-        let forward = compose_ok(vec![a.clone(), b.clone()]);
-        let backward = compose_ok(vec![b, a]);
-        assert_eq!(forward, backward);
-        assert_eq!(forward.network, NetworkMode::Loopback);
-        assert_eq!(forward.fs, vec![fs_entry("/a", FsMode::ReadOnly)]);
-    }
-
-    // --- the published key vocabulary (§4) ---------------------------------
-
-    #[test]
-    fn settings_keys_is_the_sorted_vocabulary_the_validator_enforces() {
-        // The published list, by name and in sorted order (the sibling crates pin
-        // theirs the same way).
-        assert_eq!(settings_keys(), vec!["network", "read_only", "read_write"]);
-
-        // …and it is a view of the *same* vocabulary `LevelPolicy::validate`
-        // enforces, not a second hand-maintained copy of it: every published key is
-        // one an attachment may declare, and a key the list omits is rejected. The
-        // probe value `"none"` is both a legal `network` mode (§4.1) and a legal
-        // path string (§4.2), so one fixture serves all three keys without the test
-        // knowing which axis it is on.
-        for key in settings_keys() {
-            let stack = SandboxStack(vec![attach(vec![(key, scalar("none"), 1)])]);
-            assert_eq!(
-                validate(&stack),
-                Ok(()),
-                "published key `{key}` is rejected"
-            );
-        }
-        // The unpublished side: the removed `enforcement` (§5), a near-miss of a
-        // published key in the two shapes drift takes (case, separator), and the
-        // degenerate empty key.
-        for key in ["enforcement", "NETWORK", "read-only", "xyzzy", ""] {
-            let stack = SandboxStack(vec![attach(vec![(key, scalar("none"), 4)])]);
-            let err = validate(&stack).expect_err("unpublished key");
-            assert!(
-                err.message().contains(&format!("unknown setting `{key}`")),
-                "{}",
-                err.message()
-            );
-            assert_eq!(err.line(), 4);
+            (
+                "a child cannot escalate past its parent",
+                vec![net("loopback"), net("host")],
+                none(),
+                NetworkMode::Loopback,
+                vec![],
+            ),
+            (
+                "a level silent on network inherits",
+                vec![net("host"), rw("/x")],
+                none(),
+                NetworkMode::Host,
+                vec![("/x", Rw)],
+            ),
+            (
+                "network unset everywhere is the secure default",
+                vec![rw("/a"), rw("/a")],
+                none(),
+                NetworkMode::None,
+                vec![("/a", Rw)],
+            ),
+            // §4.2: the pointwise meet of the per-level access functions.
+            (
+                "both axes meet at once, so a child cannot upgrade ro",
+                vec![
+                    attach(vec![
+                        ("network", scalar("host"), 1),
+                        ("read_write", scalar("/a"), 2),
+                    ]),
+                    attach(vec![
+                        ("network", scalar("loopback"), 1),
+                        ("read_only", scalar("/a"), 2),
+                    ]),
+                ],
+                none(),
+                NetworkMode::Loopback,
+                vec![("/a", Ro)],
+            ),
+            (
+                "narrowing to a subtree drops the parent",
+                vec![rw("/a"), rw("/a/b")],
+                none(),
+                NetworkMode::None,
+                vec![("/a/b", Rw)],
+            ),
+            (
+                "a level silent on fs inherits",
+                vec![rw("/a"), net("none")],
+                none(),
+                NetworkMode::None,
+                vec![("/a", Rw)],
+            ),
+            (
+                "disjoint grants meet to empty",
+                vec![rw("/a"), rw("/b")],
+                none(),
+                NetworkMode::None,
+                vec![],
+            ),
+            (
+                "within a level the most specific prefix wins",
+                vec![attach(vec![
+                    ("read_write", scalar("/a"), 1),
+                    ("read_only", scalar("/a/b"), 2),
+                ])],
+                none(),
+                NetworkMode::None,
+                vec![("/a", Rw), ("/a/b", Ro)],
+            ),
+            (
+                "across levels the most specific prefix clamps the subtree",
+                vec![rw("/a"), ro("/a/b")],
+                none(),
+                NetworkMode::None,
+                vec![("/a/b", Ro)],
+            ),
+            (
+                "three levels compose pointwise",
+                vec![rw("/a"), rw("/a"), ro("/a/b")],
+                none(),
+                NetworkMode::None,
+                vec![("/a/b", Ro)],
+            ),
+            (
+                "a list of paths",
+                vec![attach(vec![
+                    ("read_write", list(&["/a", "/b"]), 1),
+                    ("read_only", scalar("/c"), 2),
+                ])],
+                none(),
+                NetworkMode::None,
+                vec![("/a", Rw), ("/b", Rw), ("/c", Ro)],
+            ),
+            // The fs grants are declaration lists, so a repeated line adds to them.
+            (
+                "a repeated read_write adds every grant",
+                vec![attach(vec![
+                    ("read_only", scalar("/usr/lib/afkd/skills"), 2),
+                    ("network", scalar("none"), 3),
+                    ("read_write", scalar("/srv/afkd/runs"), 4),
+                    ("read_write", scalar("/home/dev/Ünïcødé 空間/📦"), 5),
+                ])],
+                none(),
+                NetworkMode::None,
+                vec![
+                    ("/home/dev/Ünïcødé 空間/📦", Rw),
+                    ("/srv/afkd/runs", Rw),
+                    ("/usr/lib/afkd/skills", Ro),
+                ],
+            ),
+            (
+                "a value-less line beside a valued one contributes nothing",
+                vec![level(&[
+                    ("read_write", None, 2),
+                    ("read_write", Some(scalar("/srv/déploiement")), 3),
+                ])],
+                none(),
+                NetworkMode::None,
+                vec![("/srv/déploiement", Rw)],
+            ),
+            // §4.3: the structural dirs are forced read-write after the meet, never
+            // narrowable, whatever the meet made of them.
+            (
+                "only network set leaves just the structural dirs",
+                vec![net("host"), net("host")],
+                work(),
+                NetworkMode::Host,
+                vec![("/work", Rw)],
+            ),
+            (
+                "the working dir and the backing store union are forced read-write",
+                vec![net("none")],
+                dirs(Some("/work"), &["/scratch", "/store"], &[], &[]),
+                NetworkMode::None,
+                vec![("/scratch", Rw), ("/store", Rw), ("/work", Rw)],
+            ),
+            (
+                "a structural dir the meet made none",
+                vec![rw("/a"), rw("/b")],
+                work(),
+                NetworkMode::None,
+                vec![("/work", Rw)],
+            ),
+            (
+                "a structural dir the meet made read-only",
+                vec![ro("/work"), ro("/work")],
+                work(),
+                NetworkMode::None,
+                vec![("/work", Rw)],
+            ),
+            // ADR-0015 §6: read-only islands inside the read-write store, after their
+            // parent in canonical order so a later-bind-wins backend renders them so.
+            (
+                "carve-outs are read-only inside their read-write parent",
+                vec![net("none")],
+                dirs(None, &["/store"], &["/store/locked", "/store/sealed"], &[]),
+                NetworkMode::None,
+                vec![("/store", Rw), ("/store/locked", Ro), ("/store/sealed", Ro)],
+            ),
+            (
+                "a policy naming a carve-out read-write cannot widen it",
+                vec![attach(vec![("read_write", list(&["/store/locked"]), 1)])],
+                dirs(None, &["/store"], &["/store/locked"], &[]),
+                NetworkMode::None,
+                vec![("/store", Rw), ("/store/locked", Ro)],
+            ),
+            // §4.3: a deferred `@{run:KEY}` path late-binds against the run context.
+            (
+                "a deferred scratch ref resolves to the run's dir",
+                vec![rw("@{run:scratch_dir}")],
+                dirs(None, &[], &[], &[("scratch_dir", scratch)]),
+                NetworkMode::None,
+                vec![(scratch, Rw)],
+            ),
+            (
+                "a ref inside a composite path interpolates",
+                vec![attach(vec![
+                    ("read_only", scalar("@{run:scratch_dir}/cache"), 2),
+                    ("read_write", scalar("@{run:scratch_dir}/@{run:name}"), 3),
+                ])],
+                dirs(
+                    None,
+                    &[],
+                    &[],
+                    &[("scratch_dir", "/runs/svc/RUN_ID"), ("name", "RUN_ID")],
+                ),
+                NetworkMode::None,
+                vec![
+                    ("/runs/svc/RUN_ID/RUN_ID", Rw),
+                    ("/runs/svc/RUN_ID/cache", Ro),
+                ],
+            ),
+            (
+                "a plain path is untouched under a context",
+                vec![rw("/repo")],
+                dirs(None, &[], &[], &[("scratch_dir", "/runs/svc/RUN_ID")]),
+                NetworkMode::None,
+                vec![("/repo", Rw)],
+            ),
+            (
+                "every line of both keys folds, a run path among them",
+                vec![attach(vec![
+                    ("read_only", scalar("/usr"), 1),
+                    ("read_write", list(&[literal, "/var/tmp/acme"]), 2),
+                    ("read_only", list(&["/etc/ssl", "/nix/store"]), 3),
+                    ("read_write", scalar("@{run:scratch_dir}"), 4),
+                ])],
+                dirs(None, &[], &[], &[("scratch_dir", scratch)]),
+                NetworkMode::None,
+                vec![
+                    ("/etc/ssl", Ro),
+                    (scratch, Rw),
+                    ("/nix/store", Ro),
+                    (literal, Rw),
+                    ("/usr", Ro),
+                    ("/var/tmp/acme", Rw),
+                ],
+            ),
+        ];
+        for (label, levels, dirs, network, fs) in cases {
+            let expected = ResolvedPolicy {
+                network,
+                fs: fs.into_iter().map(|(p, m)| (PathBuf::from(p), m)).collect(),
+            };
+            let reversed: Vec<_> = levels.iter().rev().cloned().collect();
+            for stack in [levels, reversed] {
+                let composed = compose(&SandboxStack(stack), &dirs).expect(label);
+                assert_eq!(composed.as_ref(), Some(&expected), "{label}");
+            }
         }
     }
 
-    // --- validation errors (§6) --------------------------------------------
-
     #[test]
-    fn unknown_key_is_a_policy_error_with_a_hint() {
-        let err = compose(
-            &SandboxStack(vec![attach(vec![("netwrok", scalar("none"), 7)])]),
-            &SpawnDirs::default(),
-        )
-        .expect_err("unknown key");
-        assert!(
-            err.message().contains("unknown setting"),
-            "{}",
-            err.message()
+    fn invalid_policies_name_key_and_line() {
+        type Case = (
+            &'static str,
+            SandboxPolicy,
+            SpawnDirs,
+            &'static str,
+            usize,
+            bool,
         );
-        assert!(
-            err.message().contains("did you mean `network`"),
-            "{}",
-            err.message()
-        );
-        assert_eq!(err.line(), 7);
+        // (label, the one level, the spawn's dirs, the error as shown, its line, and
+        // whether the offline `validate` refuses it too — a missing run-context key
+        // is a spawn-time fault, so it validates clean).
+        let cases: Vec<Case> = vec![
+            (
+                "a run path the context cannot resolve fails closed",
+                attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]),
+                dirs(None, &[], &[], &[]),
+                "invalid sandbox policy: sandbox path: run-context key `scratch_dir` has no \
+                 value for this run",
+                0,
+                false,
+            ),
+            (
+                "a path key no occurrence of which carries a value",
+                level(&[("read_write", None, 2), ("read_write", None, 3)]),
+                SpawnDirs::default(),
+                "invalid sandbox policy (line 2): setting `read_write` expects one or more \
+                 path values",
+                2,
+                true,
+            ),
+            (
+                "an unknown key, with a hint",
+                attach(vec![("netwrok", scalar("none"), 7)]),
+                SpawnDirs::default(),
+                "invalid sandbox policy (line 7): unknown setting `netwrok`; did you mean \
+                 `network`?",
+                7,
+                true,
+            ),
+            // `network` is a single mode, so a second line could only have meant an
+            // override that find-first would leave unapplied in silence.
+            (
+                "a repeated network",
+                attach(vec![
+                    ("read_only", scalar("/usr/lib/afkd/skills"), 2),
+                    ("network", scalar("none"), 3),
+                    ("read_write", scalar("@{run:scratch_dir}"), 4),
+                    ("network", scalar("host"), 6),
+                ]),
+                SpawnDirs::default(),
+                "invalid sandbox policy (line 6): setting `network` is set more than once \
+                 (line 3 already set it); keep one",
+                6,
+                true,
+            ),
+            (
+                "a bad network mode",
+                attach(vec![("network", scalar("vpn"), 4)]),
+                SpawnDirs::default(),
+                "invalid sandbox policy (line 4): unknown `network` mode `vpn` (expected one \
+                 of none, loopback, host)",
+                4,
+                true,
+            ),
+            (
+                "a list for network",
+                attach(vec![("network", list(&["a", "b"]), 8)]),
+                SpawnDirs::default(),
+                "invalid sandbox policy (line 8): setting `network` expects a single value",
+                8,
+                true,
+            ),
+        ];
+        for (label, attachment, dirs, shown, line, offline) in cases {
+            let stack = SandboxStack(vec![attachment]);
+            let err = compose(&stack, &dirs).expect_err(label);
+            assert_eq!(err.to_string(), shown, "{label}");
+            // The message the load error carries is the shown text inside its frame.
+            assert!(shown.ends_with(&format!(": {}", err.message())), "{label}");
+            assert_eq!(err.line(), line, "{label}");
+            let expected = if offline { Err(err) } else { Ok(()) };
+            assert_eq!(validate(&stack), expected, "{label}");
+        }
     }
 
     #[test]
-    fn enforcement_key_is_an_unknown_key() {
-        // ADR-0011 §5 removed `enforcement` from the DSL, so it is just an unknown
-        // key here (a load-time PolicyError).
-        let err = compose(
-            &SandboxStack(vec![attach(vec![("enforcement", scalar("required"), 3)])]),
-            &SpawnDirs::default(),
-        )
-        .expect_err("enforcement is unknown");
-        assert!(
-            err.message().contains("unknown setting `enforcement`"),
-            "{}",
-            err.message()
-        );
-        assert_eq!(err.line(), 3);
-    }
-
-    #[test]
-    fn a_repeated_network_is_a_policy_error() {
-        // `network` is a single mode (§4.1), so it is NOT in `REPEATABLE_KEYS`: a
-        // second line can only ever have meant an override, and find-first would
-        // keep `none` and leave the OPEN `host` unapplied in silence. The fault
-        // names the key, the line to delete, and the line that already set it.
-        let err = compose(
-            &SandboxStack(vec![attach(vec![
-                ("read_only", scalar("/usr/lib/afkd/skills"), 2),
-                ("network", scalar("none"), 3),
-                ("read_write", scalar("@{run:scratch_dir}"), 4),
-                ("network", scalar("host"), 6),
-            ])]),
-            &SpawnDirs::default(),
-        )
-        .expect_err("a repeated network is a load-time fault");
-        assert_eq!(
-            err.message(),
-            "setting `network` is set more than once (line 3 already set it); keep one"
-        );
-        assert_eq!(err.line(), 6, "the repeat's line — the one to delete");
-    }
-
-    #[test]
-    fn a_repeated_read_write_still_composes() {
-        // The declared half of the same rule on the same block: the fs grants ARE
-        // declaration lists (§4.2), so an operator may split them one per line and
-        // every grant lands in the composed policy — including a wide/unicode path.
-        let rp = compose_ok(vec![attach(vec![
-            ("read_only", scalar("/usr/lib/afkd/skills"), 2),
-            ("network", scalar("none"), 3),
-            ("read_write", scalar("/srv/afkd/runs"), 4),
-            ("read_write", scalar("/home/dev/Ünïcødé 空間/📦"), 5),
-        ])]);
-        assert_eq!(rp.network, NetworkMode::None);
-        assert_eq!(
-            rp.fs,
-            vec![
-                fs_entry("/home/dev/Ünïcødé 空間/📦", FsMode::ReadWrite),
-                fs_entry("/srv/afkd/runs", FsMode::ReadWrite),
-                fs_entry("/usr/lib/afkd/skills", FsMode::ReadOnly),
-            ]
-        );
-    }
-
-    #[test]
-    fn bad_network_value_is_a_policy_error() {
-        let err = compose(
-            &SandboxStack(vec![attach(vec![("network", scalar("vpn"), 4)])]),
-            &SpawnDirs::default(),
-        )
-        .expect_err("bad network");
-        assert!(
-            err.message().contains("unknown `network` mode `vpn`"),
-            "{}",
-            err.message()
-        );
-        assert_eq!(err.line(), 4);
-    }
-
-    #[test]
-    fn non_string_path_is_a_policy_error() {
-        // A `read_write` with no usable string value (a bare flag entry) is a
-        // non-string-path fault.
-        let bad = SandboxPolicy::new(SettingsTree::from_entries(vec![SettingsEntry {
-            key: "read_write".into(),
-            line: 5,
-            value: None,
-            block: None,
-        }]));
-        let err =
-            compose(&SandboxStack(vec![bad]), &SpawnDirs::default()).expect_err("non-string path");
-        assert!(
-            err.message().contains("expects one or more path values"),
-            "{}",
-            err.message()
-        );
-        assert_eq!(err.line(), 5);
-    }
-
-    #[test]
-    fn network_non_scalar_value_is_a_policy_error() {
-        // `network` given a list (not a single value) is a malformed-intent fault.
-        let err = compose(
-            &SandboxStack(vec![attach(vec![("network", list(&["a", "b"]), 8)])]),
-            &SpawnDirs::default(),
-        )
-        .expect_err("network must be scalar");
-        assert!(
-            err.message().contains("expects a single value"),
-            "{}",
-            err.message()
-        );
-        assert_eq!(err.line(), 8);
-    }
-
-    #[test]
-    fn policy_error_display_includes_line() {
-        let err = PolicyError::new("boom", 12);
-        assert!(err.to_string().contains("line 12"));
-        assert!(err.to_string().contains("boom"));
-        let no_line = PolicyError::new("nope", 0);
-        assert!(!no_line.to_string().contains("line"));
-    }
-
-    // --- the offline `validate` entry (§6, dirs-free) ----------------------
-
-    #[test]
-    fn validate_accepts_a_well_formed_stack_without_dirs() {
-        // The hermetic load-time check: every level's intent keys are well-formed,
-        // no SpawnDirs needed, no meet computed.
-        let stack = SandboxStack(vec![
-            attach(vec![
-                ("network", scalar("host"), 1),
-                ("read_write", scalar("/repo"), 2),
-            ]),
-            attach(vec![("read_only", list(&["/usr"]), 1)]),
-        ]);
-        assert_eq!(validate(&stack), Ok(()));
-    }
-
-    #[test]
-    fn validate_rejects_a_malformed_intent_key_offline() {
-        // A malformed level fails at load (with a source line) — including the
-        // removed `enforcement`, which is just an unknown key (§5).
-        let stack = SandboxStack(vec![attach(vec![("enforcement", scalar("required"), 9)])]);
-        let err = validate(&stack).expect_err("enforcement is unknown");
-        assert!(
-            err.message().contains("unknown setting `enforcement`"),
-            "{}",
-            err.message()
-        );
-        assert_eq!(err.line(), 9);
-    }
-
-    #[test]
-    fn validate_of_an_empty_stack_is_ok() {
-        assert_eq!(validate(&SandboxStack::default()), Ok(()));
+    fn names_run_path_reads_every_declaration() {
+        // The disclosure `doctor` prints must not depend on WHERE the reference was
+        // written, and reads the declaration, not the composed grant.
+        let cases: Vec<(&str, Vec<SandboxPolicy>, bool)> = vec![
+            (
+                "the sole read_write line",
+                vec![attach(vec![
+                    ("network", scalar("none"), 1),
+                    ("read_write", scalar("@{run:scratch_dir}"), 2),
+                ])],
+                true,
+            ),
+            (
+                "the list form beside a literal",
+                vec![attach(vec![(
+                    "read_write",
+                    list(&["@{run:scratch_dir}", "/srv/data"]),
+                    2,
+                )])],
+                true,
+            ),
+            (
+                "a composite subpath",
+                vec![attach(vec![(
+                    "read_only",
+                    scalar("@{run:scratch_dir}/logs"),
+                    2,
+                )])],
+                true,
+            ),
+            (
+                "a run-name leaf",
+                vec![attach(vec![(
+                    "read_write",
+                    scalar("/var/tmp/@{run:name}"),
+                    2,
+                )])],
+                true,
+            ),
+            (
+                "only the inner level names one",
+                vec![
+                    attach(vec![("network", scalar("none"), 1)]),
+                    attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]),
+                ],
+                true,
+            ),
+            // The outer level grants nothing there, so the meet drops the run path, but
+            // it was still checked against the stand-in.
+            (
+                "a reference the meet eliminates",
+                vec![
+                    attach(vec![("read_only", scalar("/srv/repo"), 1)]),
+                    attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]),
+                ],
+                true,
+            ),
+            (
+                "literals only",
+                vec![attach(vec![
+                    ("network", scalar("none"), 1),
+                    ("read_write", scalar("/srv/repo"), 2),
+                    (
+                        "read_only",
+                        list(&["/usr", "/etc", "/tmp/@run-not-a-ref"]),
+                        3,
+                    ),
+                ])],
+                false,
+            ),
+            ("an empty stack", vec![], false),
+        ];
+        for (label, levels, expected) in cases {
+            assert_eq!(names_run_path(&SandboxStack(levels)), expected, "{label}");
+        }
     }
 }

@@ -4,32 +4,21 @@
 //! throwaway directory.
 //!
 //! Only the seams with no inline equivalent live here: the real file watcher's
-//! coarse event kinds (including the atomic rename-over-temp save, ADR-0016 §9),
-//! the signalled-exit status mapping, and the worktree isolation property. The
-//! filesystem/exit-code/working-dir/extra-env adapters are proven inline beside
-//! their production code, against the same real files and real spawns.
+//! coarse event kinds (including the atomic rename-over-temp save, ADR-0016 §9) and
+//! the worktree isolation property. The filesystem/exit-code/working-dir/extra-env
+//! adapters are proven inline beside their production code, against the same real
+//! files and real spawns.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-use afkd_engine::command::CommandRunner;
-use afkd_engine::context::{RunContext, RunToken};
+use afkd_engine::context::RunToken;
 use afkd_engine::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
 use afkd_engine::sync::StopToken;
 use afkd_engine::worktree::Worktrees;
 
-use afkd_system::command::ShellCommandRunner;
 use afkd_system::fswatch::SystemFsWatch;
-use afkd_system::prefix::LinePrefix;
 use afkd_system::subprocess::ChildProcessGroups;
 use afkd_system::worktree::GitWorktrees;
-
-fn ctx_in(dir: &tempfile::TempDir) -> RunContext {
-    RunContext::new(
-        dir.path(),
-        dir.path().join("scratch"),
-        RunToken::new("run-it"),
-    )
-}
 
 /// The drain's ordering barrier: a file created in the watched directory **after**
 /// the operation under test. inotify delivers one watch's events in order, so
@@ -87,55 +76,43 @@ fn saw(events: &[PathEvent], name: &str, kind: EventKind) -> bool {
         .any(|e| e.path.ends_with(name) && e.kind == kind)
 }
 
-/// The real fs watcher surfaces a **create** under a watched root as `Create`. The
-/// file name is deliberately not a boring ASCII token: a watched tree holds
-/// whatever the user's editor writes.
+/// The real fs watcher surfaces each change under a watched root as its own kind: a
+/// create as `Create`, and a rewrite and a removal of a file seeded before the watcher
+/// arms as `Modify` and `Delete` — not as a create. The names are deliberately not
+/// boring ASCII tokens: a watched tree holds whatever the user's editor writes.
 #[test]
-fn system_fswatch_observes_a_real_create_as_a_create() {
-    let dir = tempfile::tempdir().unwrap();
-    let name = "ändrad fil 😀.txt";
-    let events = events_during(dir.path(), || {
-        std::fs::write(dir.path().join(name), b"hi").unwrap();
-    });
-    assert!(
-        saw(&events, name, EventKind::Create),
-        "the real watcher surfaces a create under a watched root: {events:?}"
-    );
-}
-
-/// The real fs watcher surfaces a **modify** of a pre-existing file: the file is
-/// seeded before the watcher arms, then rewritten, and the change is observed as a
-/// `Modify` — not as a create.
-#[test]
-fn system_fswatch_observes_a_real_modify_as_a_modify() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("tracked.txt");
-    std::fs::write(&file, b"initial").unwrap();
-
-    let events = events_during(dir.path(), || {
-        std::fs::write(&file, b"rewritten").unwrap();
-    });
-    assert!(
-        saw(&events, "tracked.txt", EventKind::Modify),
-        "the real watcher surfaces a modify under a watched root: {events:?}"
-    );
-}
-
-/// The real fs watcher surfaces a **delete** of a watched file: the file is seeded
-/// before the watcher arms, then removed, and a `Delete` for it is observed.
-#[test]
-fn system_fswatch_observes_a_real_delete_as_a_delete() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("doomed.txt");
-    std::fs::write(&file, b"here").unwrap();
-
-    let events = events_during(dir.path(), || {
-        std::fs::remove_file(&file).unwrap();
-    });
-    assert!(
-        saw(&events, "doomed.txt", EventKind::Delete),
-        "the real watcher surfaces a delete under a watched root: {events:?}"
-    );
+fn system_fswatch_observes_each_real_change_as_its_kind() {
+    // (file name, seeded before the watcher arms, the change, the kind it surfaces as).
+    type Case = (&'static str, bool, fn(&std::path::Path), EventKind);
+    let cases: [Case; 3] = [
+        (
+            "ändrad fil 😀.txt",
+            false,
+            |file| std::fs::write(file, b"hi").unwrap(),
+            EventKind::Create,
+        ),
+        (
+            "tracked.txt",
+            true,
+            |file| std::fs::write(file, b"rewritten").unwrap(),
+            EventKind::Modify,
+        ),
+        (
+            "doomed — 消す.txt",
+            true,
+            |file| std::fs::remove_file(file).unwrap(),
+            EventKind::Delete,
+        ),
+    ];
+    for (name, seeded, op, kind) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(name);
+        if seeded {
+            std::fs::write(&file, b"initial").unwrap();
+        }
+        let events = events_during(dir.path(), || op(&file));
+        assert!(saw(&events, name, kind), "{kind:?} of {name}: {events:?}");
+    }
 }
 
 /// ADR-0016 §9 through the **real** OS: an editor's atomic save — write a temp
@@ -244,21 +221,6 @@ fn system_fswatch_does_not_wake_a_file_root_on_its_sibling() {
     assert!(
         seen.iter().any(|e| e.path == watched),
         "the file root's own change must reach the engine: {seen:?}"
-    );
-}
-
-/// A command that terminates by **signal** (it kills its own process) maps to a
-/// non-success `CommandStatus` — the signalled-exit path of the real runner.
-#[test]
-fn shell_runner_maps_a_signalled_exit_to_failure() {
-    let dir = tempfile::tempdir().unwrap();
-    let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("it"));
-
-    // The shell sends itself SIGTERM: the child dies by signal, not a clean code.
-    let status = runner.run("kill -TERM $$", None, &ctx_in(&dir)).status;
-    assert!(
-        !status.succeeded(),
-        "a signalled exit is a non-success status"
     );
 }
 

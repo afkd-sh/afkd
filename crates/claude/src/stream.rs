@@ -551,251 +551,176 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decodes_assistant_text_block() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"X"}]}}"#;
-        assert_eq!(decode_event(line), vec!["X".to_string()]);
+    fn each_frame_renders_its_lines() {
+        // Parity: `decode_event` and the rendered half of `StreamState::feed` are the two
+        // surfaces that render one stream line, so every row is asserted through both.
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"X"}]}}"#,
+                vec!["X"],
+            ),
+            // Each known tool renders its most informative input, not its first string.
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo check"}}]}}"#,
+                vec!["tool: Bash(cargo check)"],
+            ),
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"p"}}]}}"#,
+                vec!["tool: Read(p)"],
+            ),
+            (
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"exit 0"}]}}"#,
+                vec!["tool result: exit 0"],
+            ),
+            // An array-shaped `tool_result` (as `Read`/`Grep` return) renders its text.
+            (
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"line one"}]}]}}"#,
+                vec!["tool result: line one"],
+            ),
+            // The noise frames render nothing, with real extra fields so the
+            // empty-struct-variant contract holds. The result envelope is summarised by
+            // the engine's `[OK] run_agent: …` line instead (reversing ADR-0035).
+            (
+                r#"{"type":"system","subtype":"thinking_tokens","tokens":42}"#,
+                vec![],
+            ),
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"num_turns":3}"#,
+                vec![],
+            ),
+            (r#"{"type":"rate_limit_event","retry_after":30}"#, vec![]),
+            // The 23-per-run leak: an empty `thinking` plus a base64 `signature`.
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"AAAABBBB"}]}}"#,
+                vec![],
+            ),
+            // Multi-block turns render their text and tool lines, never JSON.
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"S"},{"type":"text","text":"hello"}]}}"#,
+                vec!["hello"],
+            ),
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"running"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#,
+                vec!["running", "tool: Bash(ls)"],
+            ),
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Grep","input":{"pattern":"x"}}]}}"#,
+                vec!["tool: Grep(x)"],
+            ),
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Grep","input":{"pattern":"x","path":"src"}}]}}"#,
+                vec!["tool: Grep(x src)"],
+            ),
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Glob","input":{"path":"crates","pattern":"**/*.rs"}}]}}"#,
+                vec!["tool: Glob(**/*.rs)"],
+            ),
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Task","input":{"description":"do it"}}]}}"#,
+                vec!["tool: Task(do it)"],
+            ),
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebFetch","input":{"prompt":"summarise it","url":"http://x"}}]}}"#,
+                vec!["tool: WebFetch(http://x)"],
+            ),
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"a"},{"content":"b"}]}}]}}"#,
+                vec!["tool: TodoWrite(2 items)"],
+            ),
+            // An unknown tool: its first string input, else an ellipsis — never a dump.
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__foo__bar","input":{"query":"hi"}}]}}"#,
+                vec!["tool: mcp__foo__bar(hi)"],
+            ),
+            (
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Foo","input":{"n":1}}]}}"#,
+                vec!["tool: Foo(…)"],
+            ),
+            // The one fallback that stays: a line that is not JSON survives raw.
+            ("not json at all\n", vec!["not json at all"]),
+            // A future frame type is ignored, not dumped.
+            (r#"{"type":"some_new_frame","payload":{"a":1}}"#, vec![]),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(decode_event(line), expected, "{line}");
+            let (rendered, _) = StreamState::new(None, ids()).feed(line, at(0, 0));
+            assert_eq!(rendered, expected, "{line}");
+        }
+        let (_, events) = StreamState::new(None, ids()).feed("not json at all\n", at(0, 0));
+        assert!(events.is_empty(), "junk correlates nothing: {events:?}");
     }
 
     #[test]
-    fn decodes_a_bash_tool_use_keyed_on_command() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo check"}}]}}"#;
-        assert_eq!(
-            decode_event(line),
-            vec!["tool: Bash(cargo check)".to_string()]
-        );
+    fn result_envelope_is_the_last_result_line() {
+        let init = r#"{"type":"system","subtype":"init"}"#;
+        let text = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#;
+        let success = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2}"#;
+        let error = r#"{"type":"result","subtype":"error","is_error":true}"#;
+        let cases = [
+            (vec![init, text, success], Some(success)),
+            (vec![init, text], None),
+            // Defensive: should two result lines appear, the terminal one wins.
+            (vec![error, success], Some(success)),
+        ];
+        for (lines, expected) in cases {
+            let stdout = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+            assert_eq!(result_envelope(&stdout), expected, "{stdout}");
+        }
     }
 
     #[test]
-    fn decodes_a_read_tool_use_keyed_on_file_path() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"p"}}]}}"#;
-        assert_eq!(decode_event(line), vec!["tool: Read(p)".to_string()]);
-    }
-
-    #[test]
-    fn decodes_a_string_tool_result() {
-        let line =
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"exit 0"}]}}"#;
-        assert_eq!(decode_event(line), vec!["tool result: exit 0".to_string()]);
-    }
-
-    // An array-shaped `tool_result` (as `Read`/`Grep` return) renders its text.
-    #[test]
-    fn decodes_an_array_shaped_tool_result() {
-        let line = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"line one"}]}]}}"#;
-        assert_eq!(
-            decode_event(line),
-            vec!["tool result: line one".to_string()]
-        );
-    }
-
-    // The four noise frames each render zero lines — pinned with real extra
-    // fields (`subtype`, a `signature`) so the empty-struct-variant contract holds.
-    #[test]
-    fn system_frame_renders_nothing() {
-        let line = r#"{"type":"system","subtype":"thinking_tokens","tokens":42}"#;
-        assert_eq!(decode_event(line), Vec::<String>::new());
-    }
-
-    #[test]
-    fn result_frame_renders_nothing() {
-        // Reverses ADR-0035: the terminal envelope no longer prints (it is summarised
-        // by the engine's `[OK] run_agent: …` line).
-        let line = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":3}"#;
-        assert_eq!(decode_event(line), Vec::<String>::new());
-    }
-
-    #[test]
-    fn rate_limit_event_frame_renders_nothing() {
-        let line = r#"{"type":"rate_limit_event","retry_after":30}"#;
-        assert_eq!(decode_event(line), Vec::<String>::new());
-    }
-
-    #[test]
-    fn thinking_block_renders_nothing() {
-        // The 23-per-run leak: an empty `thinking` field plus a base64 `signature`.
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"AAAABBBB"}]}}"#;
-        assert_eq!(decode_event(line), Vec::<String>::new());
-    }
-
-    // Multi-block turns render the text/tool lines and never any JSON.
-    #[test]
-    fn multi_block_thinking_then_text_renders_only_the_text() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"S"},{"type":"text","text":"hello"}]}}"#;
-        let out = decode_event(line);
-        assert_eq!(out, vec!["hello".to_string()]);
-        assert!(out.iter().all(|l| !l.contains('{')));
-    }
-
-    #[test]
-    fn multi_block_text_then_tool_use_renders_both() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"running"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#;
-        let out = decode_event(line);
-        assert_eq!(
-            out,
-            vec!["running".to_string(), "tool: Bash(ls)".to_string()]
-        );
-        assert!(out.iter().all(|l| !l.contains('{')));
-    }
-
-    // The tools that used to leak now each render a `tool: …` line, no JSON.
-    // This inverts the former `tool_use_with_no_known_input_field_falls_back_to_raw`.
-    #[test]
-    fn grep_tool_use_renders_its_pattern() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Grep","input":{"pattern":"x"}}]}}"#;
-        let out = decode_event(line);
-        assert_eq!(out, vec!["tool: Grep(x)".to_string()]);
-        assert!(out.iter().all(|l| !l.contains('{')));
-    }
-
-    #[test]
-    fn grep_tool_use_joins_pattern_and_path() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Grep","input":{"pattern":"x","path":"src"}}]}}"#;
-        assert_eq!(decode_event(line), vec!["tool: Grep(x src)".to_string()]);
-    }
-
-    #[test]
-    fn glob_task_webfetch_render_their_arg() {
-        let glob = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Glob","input":{"pattern":"**/*.rs"}}]}}"#;
-        assert_eq!(decode_event(glob), vec!["tool: Glob(**/*.rs)".to_string()]);
-        let task = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Task","input":{"description":"do it"}}]}}"#;
-        assert_eq!(decode_event(task), vec!["tool: Task(do it)".to_string()]);
-        let fetch = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"WebFetch","input":{"url":"http://x"}}]}}"#;
-        assert_eq!(
-            decode_event(fetch),
-            vec!["tool: WebFetch(http://x)".to_string()]
-        );
-    }
-
-    #[test]
-    fn todo_write_renders_the_item_count() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"a"},{"content":"b"}]}}]}}"#;
-        assert_eq!(
-            decode_event(line),
-            vec!["tool: TodoWrite(2 items)".to_string()]
-        );
-    }
-
-    #[test]
-    fn unknown_tool_renders_its_first_string_input() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__foo__bar","input":{"query":"hi"}}]}}"#;
-        let out = decode_event(line);
-        assert_eq!(out, vec!["tool: mcp__foo__bar(hi)".to_string()]);
-        assert!(out.iter().all(|l| !l.contains('{')));
-    }
-
-    #[test]
-    fn unknown_tool_with_no_string_input_renders_an_ellipsis() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Foo","input":{"n":1}}]}}"#;
-        let out = decode_event(line);
-        assert_eq!(out, vec!["tool: Foo(…)".to_string()]);
-        assert!(out.iter().all(|l| !l.contains('{')));
-    }
-
-    // A line that is not JSON still survives raw — the one fallback that stays.
-    #[test]
-    fn unparseable_junk_falls_back_to_raw_trimmed() {
-        assert_eq!(
-            decode_event("not json at all\n"),
-            vec!["not json at all".to_string()]
-        );
-    }
-
-    // A future/unknown frame type is ignored, not dumped.
-    #[test]
-    fn unknown_frame_type_renders_nothing() {
-        let line = r#"{"type":"some_new_frame","payload":{"a":1}}"#;
-        assert_eq!(decode_event(line), Vec::<String>::new());
-    }
-
-    #[test]
-    fn result_envelope_finds_the_last_result_line() {
-        let stdout = concat!(
-            r#"{"type":"system","subtype":"init"}"#,
-            "\n",
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
-            "\n",
-            r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2}"#,
-            "\n",
-        );
-        let envelope = result_envelope(stdout).expect("a result line is present");
-        assert!(envelope.contains(r#""type":"result""#));
-        assert!(envelope.contains(r#""num_turns":2"#));
-    }
-
-    #[test]
-    fn result_envelope_is_none_without_a_result_line() {
-        let stdout = concat!(
-            r#"{"type":"system","subtype":"init"}"#,
-            "\n",
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
-            "\n",
-        );
-        assert_eq!(result_envelope(stdout), None);
-    }
-
-    #[test]
-    fn result_envelope_returns_the_last_of_several() {
-        // A defensive case: should two result lines appear, the terminal one wins.
-        let stdout = concat!(
-            r#"{"type":"result","subtype":"error","is_error":true}"#,
-            "\n",
-            r#"{"type":"result","subtype":"success","is_error":false}"#,
-            "\n",
-        );
-        assert_eq!(
-            result_envelope(stdout),
-            Some(r#"{"type":"result","subtype":"success","is_error":false}"#)
-        );
-    }
-
-    #[test]
-    fn pending_background_tasks_reads_the_three_probes() {
+    fn pending_background_tasks_per_stream() {
         use task_fixtures::*;
-        // Background Bash: started before the only result, notified after it — the
-        // task claude killed with the run.
-        let background = jsonl(&[
-            BG_CHANGED_ON,
-            BG_STARTED,
-            RESULT_1,
-            BG_CHANGED_OFF,
-            BG_KILLED,
-            BG_STOPPED,
-        ]);
-        assert_eq!(pending_background_tasks(&background), 1);
-        // The envelope alone still reads success: the backstop, not `classify`, is
-        // what tells this run apart.
-        assert_eq!(result_envelope(&background), Some(RESULT_1));
-
-        // Monitor: notified between the first and the second result, so the last
-        // result has nothing pending.
-        let monitor = jsonl(&[MON_STARTED, RESULT_1, MON_DONE, RESULT_2]);
-        assert_eq!(pending_background_tasks(&monitor), 0);
-
-        // Foreground Bash emits no task event at all.
-        let foreground = jsonl(&[r#"{"type":"system","subtype":"init"}"#, RESULT_1]);
-        assert_eq!(pending_background_tasks(&foreground), 0);
-
-        // A task started and no result line: the run never finished, so there is no
-        // final result to hold the task against.
-        assert_eq!(pending_background_tasks(&jsonl(&[BG_STARTED])), 0);
-        assert_eq!(pending_background_tasks(""), 0);
-    }
-
-    #[test]
-    fn pending_background_tasks_counts_each_open_id_once() {
-        use task_fixtures::*;
-        // Two distinct tasks open at the last result count twice; a repeated start of
-        // the same id counts once; a notification for an id never started is inert.
-        let two = jsonl(&[BG_STARTED, MON_STARTED, BG_STARTED, RESULT_1]);
-        assert_eq!(pending_background_tasks(&two), 2);
-        let stray = jsonl(&[MON_DONE, BG_STARTED, RESULT_1]);
-        assert_eq!(pending_background_tasks(&stray), 1);
-        // A tool_result whose text merely quotes the frame is not a task event.
-        let quoted = jsonl(&[
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"x\"}"}]}}"#,
-            RESULT_1,
-        ]);
-        assert_eq!(pending_background_tasks(&quoted), 0);
+        let init = r#"{"type":"system","subtype":"init"}"#;
+        let quoted = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"x\"}"}]}}"#;
+        let cases: Vec<(&str, Vec<&str>, usize)> = vec![
+            // Started before the only result, notified after it: the task claude
+            // killed with the run.
+            (
+                "a background Bash",
+                vec![
+                    BG_CHANGED_ON,
+                    BG_STARTED,
+                    RESULT_1,
+                    BG_CHANGED_OFF,
+                    BG_KILLED,
+                    BG_STOPPED,
+                ],
+                1,
+            ),
+            // Notified between the first and the second result.
+            (
+                "a Monitor",
+                vec![MON_STARTED, RESULT_1, MON_DONE, RESULT_2],
+                0,
+            ),
+            (
+                "a foreground Bash emits no task event",
+                vec![init, RESULT_1],
+                0,
+            ),
+            // No final result to hold the task against: the run never finished.
+            ("a task and no result", vec![BG_STARTED], 0),
+            ("an empty stream", vec![], 0),
+            (
+                "each open id once",
+                vec![BG_STARTED, MON_STARTED, BG_STARTED, RESULT_1],
+                2,
+            ),
+            (
+                "a stray notification is inert",
+                vec![MON_DONE, BG_STARTED, RESULT_1],
+                1,
+            ),
+            ("a tool_result quoting the frame", vec![quoted, RESULT_1], 0),
+        ];
+        for (label, lines, expected) in cases {
+            assert_eq!(
+                pending_background_tasks(&jsonl(&lines)),
+                expected,
+                "{label}"
+            );
+        }
     }
 
     // ---- StreamState correlator ---------------------------------------------
@@ -819,25 +744,6 @@ mod tests {
         Arc::new(AtomicU64::new(1))
     }
 
-    /// The `Opened` nodes among `events`, in order.
-    fn opens(events: &[TraceEvent]) -> Vec<&TraceNode> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                TraceEvent::Opened { node, .. } => Some(node),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The `Closed` events among `events`, in order.
-    fn closes(events: &[TraceEvent]) -> Vec<&TraceEvent> {
-        events
-            .iter()
-            .filter(|e| matches!(e, TraceEvent::Closed { .. }))
-            .collect()
-    }
-
     /// An assistant frame carrying one `tool_use` block with `id`/`name`/`input`.
     fn tool_use_line(id: &str, name: &str, input: &str) -> String {
         format!(
@@ -852,198 +758,107 @@ mod tests {
         )
     }
 
-    // The rendered half of `feed` is byte-identical to `decode_event`'s output —
-    // widening the frame model moved not one rendered line.
     #[test]
-    fn feed_rendered_half_matches_decode_event() {
-        let line = tool_use_line("t1", "Bash", r#"{"command":"cargo check"}"#);
-        let mut state = StreamState::new(Some(7), ids());
-        let (rendered, _events) = state.feed(&line, at(0, 0));
-        assert_eq!(rendered, decode_event(&line));
-        assert_eq!(rendered, vec!["tool: Bash(cargo check)".to_string()]);
-    }
-
-    // One `tool_use` + its `tool_result` ⇒ exactly one Opened + one Closed with the
-    // same node id, the elapsed from the two stamps, and `out` from the result body.
-    #[test]
-    fn pairs_one_call_with_its_result() {
-        let mut state = StreamState::new(Some(7), ids());
-        let (_r, open_ev) = state.feed(
-            &tool_use_line("t1", "Bash", r#"{"command":"ls"}"#),
-            at(0, 0),
-        );
-        let (_r, close_ev) = state.feed(
-            &tool_result_line("t1", false, "one\\ntwo\\nthree"),
-            at(1, 500),
-        );
-
-        let opened = opens(&open_ev);
-        assert_eq!(opened.len(), 1);
-        let node = opened[0];
-        assert_eq!(node.kind, NodeKind::Tool);
-        assert_eq!(node.label, "Bash");
-        assert_eq!(node.detail, "ls");
-        assert_eq!(node.parent, Some(7));
-
-        assert_eq!(close_ev.len(), 1);
-        match &close_ev[0] {
-            TraceEvent::Closed {
+    fn the_correlator_pairs_nests_and_closes_by_id() {
+        let mut state = StreamState::new(Some(42), ids());
+        let opened = |id, parent, label: &str, detail: &str| TraceEvent::Opened {
+            node: TraceNode {
                 id,
-                status,
-                elapsed_ms,
-                out,
-                ..
-            } => {
-                assert_eq!(*id, node.id, "the close carries the opener's node id");
-                assert_eq!(*status, NodeStatus::Ok);
-                assert_eq!(*elapsed_ms, 1_500);
-                assert_eq!(*out, Some(OutSize::Lines(3)));
-            }
-            other => panic!("expected a Closed, got {other:?}"),
-        }
-    }
-
-    // `is_error: true` closes the node `Failed`.
-    #[test]
-    fn an_errored_result_closes_failed() {
-        let mut state = StreamState::new(None, ids());
-        state.feed(&tool_use_line("t1", "Bash", r#"{"command":"x"}"#), at(0, 0));
-        let (_r, close_ev) = state.feed(&tool_result_line("t1", true, "boom"), at(0, 10));
-        match &close_ev[0] {
-            TraceEvent::Closed { status, .. } => assert_eq!(*status, NodeStatus::Failed),
-            other => panic!("expected a Closed, got {other:?}"),
-        }
-    }
-
-    // Two interleaved calls (A open, B open, B close, A close) pair by id, not by
-    // arrival order — the case a last-call-wins correlator gets wrong.
-    #[test]
-    fn interleaved_calls_pair_by_id_not_order() {
-        let mut state = StreamState::new(Some(1), ids());
-        let (_r, a_open) = state.feed(&tool_use_line("a", "Bash", r#"{"command":"a"}"#), at(0, 0));
-        let (_r, b_open) = state.feed(&tool_use_line("b", "Bash", r#"{"command":"b"}"#), at(0, 0));
-        let a_node = opens(&a_open)[0].id;
-        let b_node = opens(&b_open)[0].id;
-        assert_ne!(a_node, b_node);
-
-        // B closes first, then A — each close must carry its OWN opener's node id.
-        let (_r, b_close) = state.feed(&tool_result_line("b", false, "b"), at(0, 0));
-        let (_r, a_close) = state.feed(&tool_result_line("a", false, "a"), at(0, 0));
-        assert!(matches!(&b_close[0], TraceEvent::Closed { id, .. } if *id == b_node));
-        assert!(matches!(&a_close[0], TraceEvent::Closed { id, .. } if *id == a_node));
-    }
-
-    // A `Task` tool's child calls carry `parent_tool_use_id` and nest UNDER the Task
-    // node, not under the agent.
-    #[test]
-    fn task_children_nest_under_the_task_node() {
-        let agent_node = 42;
-        let mut state = StreamState::new(Some(agent_node), ids());
-        // The Task call itself, at the agent level (no parent_tool_use_id).
-        let (_r, task_open) = state.feed(
-            &tool_use_line("task1", "Task", r#"{"description":"sub"}"#),
-            at(0, 0),
-        );
-        let task_node = opens(&task_open)[0].id;
-        assert_eq!(opens(&task_open)[0].parent, Some(agent_node));
-
-        // A child frame produced by that sub-agent carries parent_tool_use_id=task1.
+                parent: Some(parent),
+                kind: NodeKind::Tool,
+                label: label.into(),
+                detail: detail.into(),
+            },
+            at: at(0, 0),
+        };
+        let closed = |id, status, elapsed_ms, lines| TraceEvent::Closed {
+            id,
+            status,
+            elapsed_ms,
+            out: Some(OutSize::Lines(lines)),
+            cost: None,
+            turns: None,
+            tokens: None,
+        };
+        // A `Task` sub-agent's frames carry `parent_tool_use_id` and nest UNDER the Task
+        // node, not the agent; its child is never answered, so it stays open (no
+        // fabricated close). Two interleaved calls — A open, B open, B close, A close —
+        // pair by id, not by arrival order, the case a last-call-wins correlator gets
+        // wrong. An unknown id closes nothing.
         let child = r#"{"type":"assistant","parent_tool_use_id":"task1","message":{"content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"inner"}}]}}"#;
-        let (_r, child_open) = state.feed(child, at(0, 0));
-        assert_eq!(
-            opens(&child_open)[0].parent,
-            Some(task_node),
-            "the child parents onto the Task node, not the agent"
-        );
+        let script = [
+            (
+                tool_use_line("task1", "Task", r#"{"description":"sub"}"#),
+                at(0, 0),
+                vec![opened(1, 42, "Task", "sub")],
+            ),
+            (
+                child.to_string(),
+                at(0, 0),
+                vec![opened(2, 1, "Bash", "inner")],
+            ),
+            (
+                tool_use_line("a", "Bash", r#"{"command":"a"}"#),
+                at(0, 0),
+                vec![opened(3, 42, "Bash", "a")],
+            ),
+            (
+                tool_use_line("b", "Bash", r#"{"command":"b"}"#),
+                at(0, 0),
+                vec![opened(4, 42, "Bash", "b")],
+            ),
+            (
+                tool_result_line("b", true, "boom"),
+                at(0, 10),
+                vec![closed(4, NodeStatus::Failed, 10, 1)],
+            ),
+            (
+                tool_result_line("a", false, "one\\ntwo\\nthree"),
+                at(1, 500),
+                vec![closed(3, NodeStatus::Ok, 1_500, 3)],
+            ),
+            (tool_result_line("nope", false, "x"), at(2, 0), vec![]),
+        ];
+        for (line, now, expected) in script {
+            assert_eq!(state.feed(&line, now).1, expected, "{line}");
+        }
     }
 
-    // A `tool_use` with no matching result leaves the node open — no fabricated Closed.
     #[test]
-    fn a_call_with_no_result_stays_open() {
-        let mut state = StreamState::new(None, ids());
-        let (_r, open_ev) =
-            state.feed(&tool_use_line("t1", "Bash", r#"{"command":"x"}"#), at(0, 0));
-        assert_eq!(opens(&open_ev).len(), 1);
-        // A different call's result never closes the orphan, and no close is fabricated.
-        let (_r, other) = state.feed(&tool_result_line("nope", false, "x"), at(0, 0));
-        assert!(closes(&other).is_empty(), "an unknown id closes nothing");
-    }
-
-    // Edit/Write close with Diff{added,removed}; Bash/Read close with Lines(n).
-    #[test]
-    fn out_size_is_per_tool() {
-        // Edit: added = new_string lines, removed = old_string lines.
-        let mut state = StreamState::new(None, ids());
-        state.feed(
-            &tool_use_line(
-                "e",
+    fn out_size_per_tool() {
+        // Edit/Write carry their strings in the call, so the diff is known at open;
+        // Bash/Read size from the RESULT body; any other tool reports no size.
+        let cases = [
+            (
                 "Edit",
                 r#"{"file_path":"f","old_string":"a\nb","new_string":"a\nB\nc\nd"}"#,
-            ),
-            at(0, 0),
-        );
-        let (_r, edit_close) = state.feed(&tool_result_line("e", false, "ok"), at(0, 0));
-        assert!(matches!(
-            &edit_close[0],
-            TraceEvent::Closed {
-                out: Some(OutSize::Diff {
+                Some(OutSize::Diff {
                     added: 4,
-                    removed: 2
+                    removed: 2,
                 }),
-                ..
-            }
-        ));
-
-        // Write: added = content lines, removed = 0.
-        let mut state = StreamState::new(None, ids());
-        state.feed(
-            &tool_use_line("w", "Write", r#"{"file_path":"f","content":"x\ny\nz"}"#),
-            at(0, 0),
-        );
-        let (_r, write_close) = state.feed(&tool_result_line("w", false, "ok"), at(0, 0));
-        assert!(matches!(
-            &write_close[0],
-            TraceEvent::Closed {
-                out: Some(OutSize::Diff {
+            ),
+            (
+                "Write",
+                r#"{"file_path":"f","content":"x\ny\nz"}"#,
+                Some(OutSize::Diff {
                     added: 3,
-                    removed: 0
+                    removed: 0,
                 }),
-                ..
+            ),
+            ("Read", r#"{"file_path":"f"}"#, Some(OutSize::Lines(2))),
+            ("Grep", r#"{"pattern":"x"}"#, None),
+        ];
+        for (name, input, expected) in cases {
+            let mut state = StreamState::new(None, ids());
+            state.feed(&tool_use_line("t", name, input), at(0, 0));
+            match state
+                .feed(&tool_result_line("t", false, "l1\\nl2"), at(0, 0))
+                .1
+                .as_slice()
+            {
+                [TraceEvent::Closed { out, .. }] => assert_eq!(out, &expected, "{name}"),
+                other => panic!("expected one Closed for {name}, got {other:?}"),
             }
-        ));
-
-        // Read: Lines(n) from the RESULT body (not the input).
-        let mut state = StreamState::new(None, ids());
-        state.feed(
-            &tool_use_line("r", "Read", r#"{"file_path":"f"}"#),
-            at(0, 0),
-        );
-        let (_r, read_close) = state.feed(&tool_result_line("r", false, "l1\\nl2"), at(0, 0));
-        assert!(matches!(
-            &read_close[0],
-            TraceEvent::Closed {
-                out: Some(OutSize::Lines(2)),
-                ..
-            }
-        ));
-
-        // A tool with no OUT projection (Grep) closes `out: None`.
-        let mut state = StreamState::new(None, ids());
-        state.feed(&tool_use_line("g", "Grep", r#"{"pattern":"x"}"#), at(0, 0));
-        let (_r, grep_close) = state.feed(&tool_result_line("g", false, "hit"), at(0, 0));
-        assert!(matches!(
-            &grep_close[0],
-            TraceEvent::Closed { out: None, .. }
-        ));
-    }
-
-    // A line that does not parse mirrors `decode_event`'s raw-line fallback and
-    // correlates nothing — the pure/effectful boundary holds for the stateful path too.
-    #[test]
-    fn unparseable_line_renders_raw_and_correlates_nothing() {
-        let mut state = StreamState::new(None, ids());
-        let (rendered, events) = state.feed("not json at all\n", at(0, 0));
-        assert_eq!(rendered, vec!["not json at all".to_string()]);
-        assert!(events.is_empty());
+        }
     }
 }

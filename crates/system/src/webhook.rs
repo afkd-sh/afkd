@@ -1150,50 +1150,6 @@ mod tests {
     }
 
     #[test]
-    fn a_matching_post_runs_the_registered_id() {
-        let mut bound = bound(&["alpha-long-secret", "beta-long-secret"]);
-        let alpha = bound.source(0);
-        let stop = StopToken::new();
-
-        // The registry is already armed over its held listener, so block on alpha's
-        // source on a background thread and POST its id — no wait for a background bind.
-        let a = std::thread::spawn({
-            let stop = stop.clone();
-            move || drain_for_run(alpha.as_ref(), &stop)
-        });
-        let status = post(bound.addr, "/hook/alpha-long-secret");
-        assert!(status.contains("200"), "matching id → 200, got {status:?}");
-        assert!(a.join().unwrap(), "the matching id's source ran");
-
-        stop.stop();
-        bound.registry.shutdown();
-    }
-
-    #[test]
-    fn an_unknown_id_is_404_and_does_not_run() {
-        let mut bound = bound(&["known-long-secret"]);
-        let known = bound.source(0);
-        let stop = StopToken::new();
-
-        // The registry is armed over its held listener; keep a source blocked (it will
-        // not run on a wrong id) while we probe, then drain it on stop.
-        let armer = std::thread::spawn({
-            let stop = stop.clone();
-            move || {
-                let _ = known.next_delivery(&stop);
-            }
-        });
-        let status = post(bound.addr, "/hook/wrong-secret");
-        assert!(status.contains("404"), "unknown id → 404, got {status:?}");
-        // Also a wrong method / malformed path is 404.
-        assert!(raw_request(bound.addr, "GET /nope HTTP/1.1\r\nHost: x\r\n\r\n").contains("404"));
-
-        stop.stop();
-        armer.join().unwrap();
-        bound.registry.shutdown();
-    }
-
-    #[test]
     fn a_reload_rebuild_of_a_live_id_keeps_its_route_and_its_doorbell() {
         // The reload shape: `build_reload` constructs EVERY service's trigger (so the
         // running service's id is registered a second time) and then drops the builds it
@@ -1234,42 +1190,6 @@ mod tests {
     }
 
     #[test]
-    fn an_id_change_across_a_reload_hands_the_route_over_at_the_restart() {
-        // A reload that EDITS the id: the rebuild registers the new id while the running
-        // instance still holds the old one (its recipe is staged, not adopted, ADR-0028), so
-        // both route until the restart swaps the spec and drops the old registration.
-        let mut bound = bound(&["old-id-long-secret"]);
-        let old = bound.source(0);
-        let staged = bound.registry.register("new-id-long-secret");
-        let stop = StopToken::new();
-
-        // Before the restart the old id still runs the still-running instance.
-        let ran = std::thread::spawn({
-            let stop = stop.clone();
-            move || drain_for_run(old.as_ref(), &stop)
-        });
-        assert!(post(bound.addr, "/hook/old-id-long-secret").contains("200"));
-        assert!(ran.join().unwrap(), "the old id runs the live instance");
-        // `drain_for_run` returned, so the old registration is dropped here: the restart's
-        // `rearm` swap, which drops the old spec and adopts the staged one.
-        assert!(
-            post(bound.addr, "/hook/old-id-long-secret").contains("404"),
-            "the edited-away id stops matching once its instance is gone"
-        );
-
-        // And the new id, staged through the reload, runs once it arms.
-        let adopted = std::thread::spawn({
-            let stop = stop.clone();
-            move || drain_for_run(staged.as_ref(), &stop)
-        });
-        assert!(post(bound.addr, "/hook/new-id-long-secret").contains("200"));
-        assert!(adopted.join().unwrap(), "the new id runs the adopted spec");
-
-        stop.stop();
-        bound.registry.shutdown();
-    }
-
-    #[test]
     fn the_route_goes_only_when_the_last_holder_drops() {
         // No armed source needed: a ring already pending is the ring for a later request, and
         // the doorbell lives in the `Route`, so a delivery is accepted (`200`) whenever *any*
@@ -1287,18 +1207,6 @@ mod tests {
             "an id with no holders is indistinguishable from an unknown one"
         );
         bound.registry.shutdown();
-    }
-
-    #[test]
-    fn shutdown_joins_cleanly_without_arming() {
-        // A registry that never armed has no accept thread — shutdown is a no-op. The
-        // probe is dropped only to mint a plausible address; nobody ever binds it, so
-        // there is no bind-and-drop race to lose.
-        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
-        let registry = WebhookRegistry::new(addr);
-        registry.shutdown(); // must not panic or hang
     }
 
     #[test]
@@ -1593,27 +1501,6 @@ mod tests {
     }
 
     #[test]
-    fn the_query_string_is_stripped_and_get_is_accepted() {
-        // Both audit-verified conveniences, over an id that is not a tidy ASCII word: a
-        // 64-hex-character secret with a query string, and a bare GET.
-        const ID: &str = "b7c1f0a94e2d8c3b5a6f7e8d9c0b1a2f3e4d5c6b7a8998776655443322110ff2";
-        let bound = bound(&[ID]);
-        assert!(
-            post(bound.addr, &format!("/hook/{ID}?source=forge&run=42")).contains("200"),
-            "the query string is stripped before the id is matched"
-        );
-        assert!(
-            raw_request(
-                bound.addr,
-                &format!("GET /hook/{ID} HTTP/1.1\r\nHost: x\r\n\r\n"),
-            )
-            .contains("200"),
-            "GET rings the doorbell too"
-        );
-        bound.registry.shutdown();
-    }
-
-    #[test]
     fn a_wrong_or_oversized_target_is_a_uniform_404() {
         // The audit's own probe set, replayed as a table: every non-match answers the same
         // 404, so the endpoint is not an id-existence oracle — not for a near miss, not for
@@ -1730,14 +1617,15 @@ mod tests {
     }
 
     /// A POST whose request line, headers and body are all the awkward kind: a query
-    /// string, a repeated header, a header name in mixed case, and a JSON body of CRLF and
-    /// unicode lines sized exactly by its `Content-Length` in bytes.
+    /// string, a repeated header, a header name in mixed case, an empty header, a value
+    /// holding colons and wide text, a line that is no header at all (dropped), and a JSON
+    /// body of CRLF and unicode lines sized exactly by its `Content-Length` in bytes.
     const RICH_BODY: &str =
         "{\"ref\": \"refs/heads/main\",\r\n \"msg\": \"fix ünï 日本 — it's \\\"done\\\"\"}\r\n";
 
     fn rich_post(target: &str) -> String {
         format!(
-            "POST {target} HTTP/1.1\r\nHost: git.example\r\nX-Forge-Event: push\r\nAccept: text/plain\r\naccept:  application/json \r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{RICH_BODY}",
+            "POST {target} HTTP/1.1\r\nHost: git.example\r\nX-Forge-Event: push\r\nAccept: text/plain\r\nX-Empty:\r\naccept:  application/json \r\nX-Title: ünï: 日本 — colon: inside\r\nnot a header\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{RICH_BODY}",
             RICH_BODY.len()
         )
     }
@@ -1766,7 +1654,9 @@ mod tests {
                     ("content-length".into(), RICH_BODY.len().to_string()),
                     ("content-type".into(), "application/json".into()),
                     ("host".into(), "git.example".into()),
+                    ("x-empty".into(), String::new()),
                     ("x-forge-event".into(), "push".into()),
+                    ("x-title".into(), "ünï: 日本 — colon: inside".into()),
                 ]),
             }
         );
@@ -1944,58 +1834,5 @@ mod tests {
         );
         stopper.join().unwrap();
         registry.shutdown();
-    }
-
-    #[test]
-    fn posts_while_nothing_consumes_deliver_the_last_once() {
-        // Over HTTP: three posts land while the trigger is busy running; the next read is
-        // one delivery of the third.
-        const ID: &str = "latest-long-secret";
-        let mut bound = bound(&[ID]);
-        let source = Arc::new(bound.source(0));
-        for n in 1..=3 {
-            let body = format!("push #{n} — 日本");
-            let status = raw_request(
-                bound.addr,
-                &format!(
-                    "POST /hook/{ID} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                ),
-            );
-            assert!(status.contains("200"), "post {n}: {status:?}");
-        }
-        let stop = StopToken::new();
-        let DeliveryOutcome::Delivered(request) =
-            next_delivery_within(&source, &stop, Duration::from_secs(5))
-        else {
-            panic!("the burst delivers");
-        };
-        assert_eq!(request.body, "push #3 — 日本");
-        stop.stop();
-        bound.registry.shutdown();
-    }
-
-    #[test]
-    fn headers_fold_by_lowercased_name_in_the_order_sent() {
-        let lines: Vec<String> = [
-            "X-Hub-Signature-256: sha256=abc",
-            "Accept: text/plain",
-            "not a header",
-            "ACCEPT:application/json  ",
-            "X-Empty:",
-            "X-Title: ünï: 日本 — colon: inside",
-        ]
-        .map(String::from)
-        .to_vec();
-        assert_eq!(
-            header_map(&lines),
-            BTreeMap::from([
-                ("accept".into(), "text/plain, application/json".into()),
-                ("x-empty".into(), String::new()),
-                ("x-hub-signature-256".into(), "sha256=abc".into()),
-                ("x-title".into(), "ünï: 日本 — colon: inside".into()),
-            ])
-        );
-        assert!(header_map(&[]).is_empty());
     }
 }

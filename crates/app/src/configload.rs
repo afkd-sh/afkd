@@ -534,7 +534,7 @@ reviews :: service(kanban.pr) {
         // A service's `env` and `sandbox` cover every slot it has (lang-v2 §12.1): its
         // trigger hooks are confined by its sandbox exactly as `init`/`cleanup` are, and
         // run with its env baseline, which `ServiceRunner::context_for` merges for every
-        // body (`service_env_baseline_reaches_every_lifecycle_body`). The sandbox lists no
+        // body (`context_for_builds_each_runs_context`). The sandbox lists no
         // scratch dir and still binds it read-write.
         let (_dir, entry, providers) = installed_tree(&[
             (

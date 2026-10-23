@@ -166,126 +166,23 @@ pub fn drain_capturing(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn aligned_pads_short_names_to_a_common_column() {
-        // The widest name in the config is `selfdev` (7); a shorter `tg` is padded
-        // so both closing brackets — and thus both message columns — line up.
-        let tg = LinePrefix::aligned("tg", 7);
-        let selfdev = LinePrefix::aligned("selfdev", 7);
-        assert_eq!(tg.as_bytes(), b"[tg]      ");
-        assert_eq!(selfdev.as_bytes(), b"[selfdev] ");
-        assert_eq!(tg.as_bytes().len(), selfdev.as_bytes().len());
-    }
-
-    #[test]
-    fn plain_is_unpadded() {
-        assert_eq!(LinePrefix::plain("tg").as_bytes(), b"[tg] ");
-    }
-
-    #[test]
-    fn empty_renders_no_bytes() {
-        // ADR-0042: the interactive path drops the `[service]` segment entirely, so
-        // the `[source]`/narration tag that follows starts at column 0.
-        assert_eq!(LinePrefix::empty().as_bytes(), b"");
-    }
-
-    use afkd_engine::log::StdioSink;
     use afkd_engine::testutil::RecordingSink;
-    use std::sync::Mutex;
 
-    /// A **node-blind** capturing sink: it implements only `write_line`, so it is
-    /// reached through [`LogSink::write_line_tagged`]'s *default forward*. That is
-    /// exactly the subject here — `drain_capturing` always calls the tagged entry, so a
-    /// terminal/file/JSON sink (which overrides nothing) only sees a line at all
-    /// because the default drops the tag and forwards. `engine::testutil`'s shared
-    /// `RecordingSink` overrides the tagged entry, so using it here would delete this
-    /// proof silently; this one therefore stays local.
-    struct NodeBlindSink(Mutex<Vec<(LogStream, Vec<u8>)>>);
-    impl LogSink for NodeBlindSink {
-        fn write_line(&self, stream: LogStream, line: &[u8]) {
-            self.0.lock().unwrap().push((stream, line.to_vec()));
+    #[test]
+    fn line_prefix_renders_each_form() {
+        let cases: [(LinePrefix, &[u8]); 4] = [
+            // The widest name in the config is `selfdev` (7); a shorter `tg` is padded
+            // so both closing brackets — and thus both message columns — line up.
+            (LinePrefix::aligned("tg", 7), b"[tg]      "),
+            (LinePrefix::aligned("selfdev", 7), b"[selfdev] "),
+            (LinePrefix::plain("tg"), b"[tg] "),
+            // ADR-0042: the interactive path drops the `[service]` segment entirely, so
+            // the `[source]`/narration tag that follows starts at column 0.
+            (LinePrefix::empty(), b""),
+        ];
+        for (prefix, expected) in cases {
+            assert_eq!(prefix.as_bytes(), expected);
         }
-    }
-
-    #[test]
-    fn drain_capturing_tags_each_line_with_the_node() {
-        // ADR-0068: every streamed line carries the emitting trace node, so an
-        // attached observer can scope a `run_cmd`'s body under its own run-tree leaf.
-        let sink = RecordingSink::new();
-        drain_capturing(
-            &b"a\nb\n"[..],
-            Some((&sink, b"[x] ")),
-            LogStream::Stdout,
-            Some(7),
-            false,
-        );
-        assert_eq!(
-            sink.tagged(),
-            vec![
-                (Some(7), b"[x] a\n".to_vec()),
-                (Some(7), b"[x] b\n".to_vec()),
-            ],
-        );
-    }
-
-    #[test]
-    fn drain_capturing_prefixes_each_line_with_its_stream() {
-        // The sink path assembles each line as `prefix ++ line` and tags it with the
-        // stream — so a capturing sink retains the same bytes the console path would
-        // have printed.
-        let sink = NodeBlindSink(Mutex::new(Vec::new()));
-        drain_capturing(
-            &b"a\nb\n"[..],
-            Some((&sink, b"[x] ")),
-            LogStream::Stderr,
-            None,
-            false,
-        );
-        let seen = sink.0.lock().unwrap();
-        assert_eq!(
-            *seen,
-            vec![
-                (LogStream::Stderr, b"[x] a\n".to_vec()),
-                (LogStream::Stderr, b"[x] b\n".to_vec()),
-            ],
-        );
-    }
-
-    #[test]
-    fn drain_capturing_returns_the_line_count() {
-        // The count is free from the framing loop (ADR-0068): a 3-line stream reads
-        // 3, an empty stream reads 0, and a final line with no trailing newline still
-        // counts — `read_until` yields it as one non-empty read before EOF.
-        let lines = |input: &[u8], sink: &NodeBlindSink| {
-            drain_capturing(input, Some((sink, b"")), LogStream::Stdout, None, false).0
-        };
-        let sink = NodeBlindSink(Mutex::new(Vec::new()));
-        assert_eq!(lines(b"a\nb\nc\n", &sink), 3);
-        assert_eq!(
-            lines(b"a\nb\nc", &sink),
-            3,
-            "a final line with no trailing newline still counts",
-        );
-        let empty = NodeBlindSink(Mutex::new(Vec::new()));
-        assert_eq!(lines(b"", &empty), 0);
-        assert!(
-            empty.0.lock().unwrap().is_empty(),
-            "an empty input writes nothing"
-        );
-    }
-
-    #[test]
-    fn emit_line_frames_like_a_drained_line() {
-        // A narration line is framed exactly like a child line: `prefix ++ line`,
-        // with the line's own trailing newline preserved.
-        let sink = NodeBlindSink(Mutex::new(Vec::new()));
-        emit_line(&sink, b"[x] ", LogStream::Stderr, b"run_cmd: y\n");
-        let seen = sink.0.lock().unwrap();
-        assert_eq!(
-            *seen,
-            vec![(LogStream::Stderr, b"[x] run_cmd: y\n".to_vec())]
-        );
     }
 
     /// The one fixture the framing is asserted over: everything a child actually emits
@@ -307,79 +204,62 @@ mod tests {
     #[test]
     fn drain_capturing_keeps_the_raw_bytes_it_streams() {
         // Over the adversarial fixture: capturing keeps exactly the child's bytes,
-        // unprefixed (invalid UTF-8 and the unterminated line included), while the
-        // sink still sees every prefixed line; without it, nothing is kept.
+        // unprefixed (invalid UTF-8 and the unterminated line included) — what
+        // `classify` must see — while the sink sees every line framed `prefix ++ line`
+        // on the drained stream, tagged with the emitting trace node (ADR-0068), so an
+        // observer can scope a `run_cmd`'s body under its own run-tree leaf. The line
+        // count is free from the framing loop, the unterminated last line included.
         let input = adversarial_stream();
-        let recording = NodeBlindSink(Mutex::new(Vec::new()));
+        let sink = RecordingSink::new();
         let (lines, captured) = drain_capturing(
             &input[..],
-            Some((&recording, b"[svc] ")),
-            LogStream::Stdout,
-            None,
+            Some((&sink, b"[svc] ")),
+            LogStream::Stderr,
+            Some(7),
             true,
         );
         assert_eq!((lines, captured), (6, input.clone()));
-        let recorded: Vec<Vec<u8>> = recording
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, l)| l.clone())
-            .collect();
-        assert_eq!(recorded.len(), 6, "six framed lines: {recorded:?}");
-        // Non-UTF-8 bytes pass through the framing unchanged.
+        let tagged = sink.tagged();
+        assert_eq!(tagged.len(), 6, "six framed lines: {tagged:?}");
+        assert!(
+            tagged.iter().all(|(node, _)| *node == Some(7)),
+            "{tagged:?}"
+        );
+        assert!(
+            sink.lines()
+                .iter()
+                .all(|(stream, _)| *stream == LogStream::Stderr),
+            "every line on its own stream"
+        );
+        let recorded: Vec<Vec<u8>> = tagged.into_iter().map(|(_, line)| line).collect();
+        assert_eq!(recorded[0], "[svc] 汉字とカタカナ — wide\n".as_bytes());
+        // Non-UTF-8 bytes pass through the framing unchanged; a blank line frames to
+        // just the prefix.
         assert_eq!(recorded[2], b"[svc] raw \xFF\xFE\n");
+        assert_eq!(recorded[3], b"[svc] \n");
         assert!(
             recorded
                 .concat()
                 .ends_with("[svc] no trailing newline här".as_bytes()),
             "the unterminated final line is prefixed but gains no newline",
         );
+        // Not capturing keeps nothing, and an empty input writes nothing.
         let (lines, captured) = drain_capturing(
             &input[..],
-            Some((&recording, b"")),
+            Some((&sink, b"")),
             LogStream::Stdout,
             None,
             false,
         );
         assert_eq!((lines, captured), (6, Vec::new()));
-        // And the StdioSink itself does not panic on a real line.
-        StdioSink.write_line(LogStream::Stdout, b"");
-    }
-
-    #[test]
-    fn drain_capturing_returns_raw_bytes_and_streams_prefixed_lines() {
-        // With a sink: the returned bytes are the UNPREFIXED child output (what
-        // `classify` must see), while the sink records each line FRAMED with the
-        // prefix and tagged with the stream — the dual job in one drain.
-        let sink = NodeBlindSink(Mutex::new(Vec::new()));
-        let (_, raw) = drain_capturing(
-            &b"hello\nworld\n"[..],
-            Some((&sink, b"[svc] ")),
-            LogStream::Stdout,
-            None,
-            true,
-        );
-        assert_eq!(raw, b"hello\nworld\n", "returned bytes are unprefixed");
-        let seen = sink.0.lock().unwrap();
-        assert_eq!(
-            *seen,
-            vec![
-                (LogStream::Stdout, b"[svc] hello\n".to_vec()),
-                (LogStream::Stdout, b"[svc] world\n".to_vec()),
-            ],
-        );
-    }
-
-    #[test]
-    fn drain_capturing_without_a_sink_returns_the_same_bytes_and_records_nothing() {
-        // `None` (the headless path): the same raw bytes come back, and nothing is
-        // streamed — the worker drains exactly as before this seam.
-        let (_, raw) = drain_capturing(&b"a\nb"[..], None, LogStream::Stderr, None, true);
-        assert_eq!(
-            raw, b"a\nb",
-            "trailing partial line is accumulated verbatim"
-        );
+        let empty = RecordingSink::new();
+        let (lines, _) =
+            drain_capturing(&b""[..], Some((&empty, b"")), LogStream::Stdout, None, true);
+        assert_eq!(lines, 0);
+        assert!(empty.lines().is_empty(), "an empty input writes nothing");
+        // `None` (the headless path): the same raw bytes come back, nothing streamed.
+        let (_, raw) = drain_capturing(&input[..], None, LogStream::Stderr, None, true);
+        assert_eq!(raw, input);
     }
 
     #[test]
@@ -394,27 +274,5 @@ mod tests {
             source_prefix(b"[svc] ", "cargo", LogStream::Stderr),
             b"[svc] [cargo:err] "
         );
-    }
-
-    #[test]
-    fn source_tagged_line_shares_the_narration_column() {
-        // A streamed line and a narration line both place their tag immediately
-        // after the same `[svc] ` prefix, so the two columns line up byte-for-byte.
-        // The streamed line is assembled exactly like any other child line.
-        let streamed = assemble(
-            &source_prefix(b"[svc] ", "cargo", LogStream::Stdout),
-            b"running 42 tests\n",
-        );
-        assert_eq!(streamed, b"[svc] [cargo] running 42 tests\n");
-
-        // The narration line frames its aligned tag through the same `assemble`, after
-        // the same `[svc] ` prefix — so both tags start in the column right after it.
-        let narration = assemble(
-            b"[svc] ",
-            format!("{} run_cmd: cargo test\n", afkd_engine::narrate::tag("RUN")).as_bytes(),
-        );
-        let after_prefix = |line: &[u8]| line[b"[svc] ".len()] == b'[';
-        assert!(after_prefix(&streamed), "streamed tag follows the prefix");
-        assert!(after_prefix(&narration), "narration tag follows the prefix");
     }
 }

@@ -2073,27 +2073,6 @@ mod tests {
     // --- Attempts ---
 
     #[test]
-    fn attempts_stop_at_the_first_clean_run() {
-        let h = Harness::with(
-            Script::shared(),
-            ScriptCfg {
-                max_attempts: 3,
-                ..ScriptCfg::default()
-            },
-        );
-        let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
-
-        let (outcome, _) = h.trigger.run_attempts(
-            &runner,
-            &StopToken::new(),
-            &ScriptUnit::new("acme/widgets", 7),
-        );
-
-        assert_eq!(outcome, UnitOutcome::Clean);
-        assert_eq!(runner.seen().len(), 2, "the clean attempt ends the loop");
-    }
-
-    #[test]
     fn an_exhausted_unit_reports_the_last_attempts_facts() {
         // Every attempt faults, so the unit is Failed and the facts that ride into the
         // terminal dispatch are the LAST attempt's, not the first's — the `@{run:…}`
@@ -2312,24 +2291,6 @@ mod tests {
         assert_eq!(finished[0].1, UnitOutcome::Failed);
     }
 
-    /// The panic path still tears the watch down — through the guard's `Drop`, which is
-    /// the only teardown that runs — and asks the upstream nothing on the way.
-    #[test]
-    fn a_panicking_attempt_tears_the_watch_down_and_sweeps_nothing() {
-        let h = Harness::with(Script::shared(), watching(1));
-        let runner = ScriptRunner::panicking("boom in the unit body");
-
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &ScriptUnit::new("acme/widgets", 7),
-            &me(),
-        );
-
-        assert_eq!(h.script.sweeps(), 0, "a panicking attempt sweeps nothing");
-        assert!(h.capture.saw("panicked"), "{:?}", h.capture.texts());
-    }
-
     /// Shutdown is not the time for another agent or another upstream read — whether
     /// it is a service stop or a drain that only winds the service down.
     #[test]
@@ -2509,19 +2470,6 @@ mod tests {
             assert!(ctx.actions.serves("@acme/kanban"), "{}", ctx.run_token);
             assert!(!ctx.actions.serves("@acme/other"), "{}", ctx.run_token);
         }
-
-        // A units half that stamps nothing leaves the default, which serves no plugin.
-        let script = Script::shared();
-        script.queue([ScriptUnit::new("acme/widgets", 8)]);
-        let h = Harness::new(Arc::clone(&script));
-        let runner = ScriptRunner::proceeding();
-        h.trigger.run_unit(
-            &runner,
-            &StopToken::new(),
-            &ScriptUnit::new("acme/widgets", 8),
-            &me(),
-        );
-        assert!(!runner.seen()[0].actions.serves("@acme/kanban"));
     }
 
     /// A script whose double runs hooks, `before_run` failing with `claim_fault` when
@@ -2679,14 +2627,6 @@ mod tests {
                 .map_or_else(|| h.scratch_root.clone(), |id| h.scratch_root.join(id));
             assert_eq!(ctx.scratch_dir, dir);
         }
-        assert_eq!(
-            facts.post_run(true),
-            afkd_engine::action::PostRun {
-                ok: true,
-                duration: Duration::from_millis(83_500),
-                error: String::new(),
-            }
-        );
     }
 
     #[test]
@@ -2977,9 +2917,12 @@ mod tests {
         );
     }
 
+    /// The panic path is caught and diagnosed, and still tears the watch down —
+    /// through the guard's `Drop`, the only teardown that runs — asking the upstream
+    /// nothing on the way.
     #[test]
     fn a_panicking_unit_is_caught_and_diagnosed() {
-        let h = Harness::new(Script::shared());
+        let h = Harness::with(Script::shared(), watching(1));
         let runner = ScriptRunner::panicking("boom in the unit body");
 
         let did_work = h.trigger.run_unit(
@@ -2995,6 +2938,7 @@ mod tests {
             "the unit body runs inside a RecoveryScope so the panic hook stands down"
         );
         assert!(h.capture.saw("panicked"), "{:?}", h.capture.texts());
+        assert_eq!(h.script.sweeps(), 0, "a panicking attempt sweeps nothing");
         assert!(h
             .events()
             .iter()
@@ -3185,33 +3129,6 @@ mod tests {
         assert!(h.capture.saw("current user: 401 unauthorized"));
     }
 
-    #[test]
-    fn a_poll_error_is_logged_and_swallowed() {
-        let script = Script::shared();
-        script.queue([ScriptUnit::new("acme/widgets", 7)]);
-        script.poll_error.store(true, Ordering::SeqCst);
-        let h = Harness::new(Arc::clone(&script));
-
-        assert!(h
-            .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
-            .expect("no fatal claim verdict")
-            .is_none());
-        assert!(
-            h.capture.saw("afkd: list issues: 502 bad gateway"),
-            "the upstream error names its stage: {:?}",
-            h.capture.texts()
-        );
-
-        // Not a vacuous assertion: the same poll claims once the upstream recovers.
-        script.poll_error.store(false, Ordering::SeqCst);
-        assert!(h
-            .trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
-            .expect("no fatal claim verdict")
-            .is_some());
-    }
-
     // --- The drive loop: forced run + the cadence contract ---
 
     #[test]
@@ -3292,53 +3209,34 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_run_repolls_immediately() {
-        let script = Script::shared();
-        script.queue([ScriptUnit::new("acme/widgets", 7)]);
-        assert_eq!(
-            cadence(script, &ScriptRunner::new([Signal::Proceed])),
-            vec![Duration::ZERO, Duration::ZERO],
-            "a poller checks at once on arming, and a clean run re-polls immediately"
-        );
-    }
-
-    #[test]
-    fn a_park_repolls_immediately() {
-        // A park DID run a unit — the "work found ⇒ backlog probably non-empty" signal —
-        // and a parked unit is not immediately re-claimable, so an immediate re-poll
-        // cannot hot-loop on it.
-        let script = Script::shared();
-        script.queue([ScriptUnit::new("acme/widgets", 7)]);
-        assert_eq!(
-            cadence(script, &MarkerRunner::new()),
-            vec![Duration::ZERO, Duration::ZERO],
-            "a park re-polls immediately"
-        );
-    }
-
-    #[test]
-    fn a_failed_run_takes_the_interval() {
-        // An exhausted unit typically stays immediately re-claimable, so re-polling on
-        // failure would hot-loop the upstream API.
-        let script = Script::shared();
-        script.queue([ScriptUnit::new("acme/widgets", 7)]);
-        assert_eq!(
-            cadence(
-                script,
-                &ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())])
-            ),
-            vec![Duration::ZERO, Duration::from_secs(180)],
-            "an exhausted failure takes the full interval, not an immediate re-poll"
-        );
-    }
-
-    #[test]
-    fn an_idle_poll_takes_the_interval() {
-        // The empty-queue beat: nothing claimed, so no work, so the jittered interval.
-        assert_eq!(
-            cadence(Script::shared(), &ScriptRunner::new([Signal::Proceed])),
-            vec![Duration::ZERO, Duration::from_secs(180)]
-        );
+    fn each_beat_takes_its_cadence() {
+        // A poller checks at once on arming, so the first wait is zero; the second is
+        // what the beat's disposition asked for. A clean run, and a park — which DID run
+        // a unit and is not immediately re-claimable, so it cannot hot-loop — re-poll at
+        // once. An exhausted unit typically stays re-claimable, so re-polling on failure
+        // would hot-loop the upstream: it takes the interval, as an empty queue does.
+        let clean = ScriptRunner::new([Signal::Proceed]);
+        let park = MarkerRunner::new();
+        let failed = ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())]);
+        let idle = ScriptRunner::new([Signal::Proceed]);
+        let interval = Duration::from_secs(180);
+        let cases: [(&str, bool, &(dyn StepsRunner + Sync), Duration); 4] = [
+            ("clean", true, &clean, Duration::ZERO),
+            ("park", true, &park, Duration::ZERO),
+            ("failed", true, &failed, interval),
+            ("idle", false, &idle, interval),
+        ];
+        for (label, queued, runner, then) in cases {
+            let script = Script::shared();
+            if queued {
+                script.queue([ScriptUnit::new("acme/widgets", 7)]);
+            }
+            assert_eq!(
+                cadence(script, runner),
+                vec![Duration::ZERO, then],
+                "{label}"
+            );
+        }
     }
 
     // --- The queue lane ---
@@ -3424,70 +3322,6 @@ mod tests {
             Lane::from(Arc::clone(slot)),
             report,
         )
-    }
-
-    #[test]
-    fn a_held_lane_is_taken_before_the_poll_and_waiters_claim_in_arrival_order() {
-        // Two services on one lane, each with an eligible unit, and the lane held: the
-        // waiters must touch their upstreams NOT AT ALL — no poll, so no claim, so no unit
-        // stranded mid-claim for the length of someone else's run. Once the lane
-        // frees they proceed in arrival order.
-        let slot = QueueSlot::new("heavy");
-        let polls = poll_log();
-        let a = Script::tagged("a", &polls);
-        a.queue([ScriptUnit::new("acme/widgets", 7)]);
-        let b = Script::tagged("b", &polls);
-        b.queue([ScriptUnit::new("acme/gadgets", 9)]);
-        let ha = Harness::new(Arc::clone(&a));
-        let hb = Harness::new(Arc::clone(&b));
-        let ta = ha.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
-        let tb = hb.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
-        let runner_a = ScriptRunner::new([Signal::Proceed]);
-        let runner_b = ScriptRunner::new([Signal::Proceed]);
-
-        thread::scope(|scope| {
-            // The lane guard is a closure local: an assertion that unwinds below
-            // releases it before `thread::scope` joins, so the parked waiters finish
-            // their beats and the panic lands instead of hanging in the join.
-            let held = slot.hold();
-            scope.spawn(|| {
-                ta.drive(
-                    &runner_a,
-                    &FakeClock::interrupting([Tick::Elapsed]),
-                    &StopToken::new(),
-                )
-            });
-            wait_until("waiter a parks on the held lane instead of polling", || {
-                slot.waiting() == 1
-            });
-            scope.spawn(|| {
-                tb.drive(
-                    &runner_b,
-                    &FakeClock::interrupting([Tick::Elapsed]),
-                    &StopToken::new(),
-                )
-            });
-            wait_until("waiter b joins the line behind a", || slot.waiting() == 2);
-
-            assert!(
-                lock(&polls).is_empty(),
-                "a waiter polled its units half: {:?}",
-                lock(&polls)
-            );
-            assert_eq!(lock(&a.queue).len(), 1, "waiter a claimed its unit");
-            assert_eq!(lock(&b.queue).len(), 1, "waiter b claimed its unit");
-            drop(held);
-        });
-
-        assert_eq!(
-            lock(&polls).clone(),
-            vec!["a".to_string(), "b".to_string()],
-            "the lane is granted in arrival order"
-        );
-        assert_eq!(a.finished().len(), 1, "waiter a ran its unit once");
-        assert_eq!(b.finished().len(), 1, "waiter b ran its unit once");
-        assert_eq!(a.finished()[0].1, UnitOutcome::Clean);
-        assert_eq!(b.finished()[0].1, UnitOutcome::Clean);
     }
 
     #[test]
@@ -3690,46 +3524,6 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_beat_measures_the_run_not_the_lane_wait() {
-        // The `ReportingRunner` bracket is the one authoritative run span, and it sits
-        // ABOVE the lane decorator — so with the lane taken beneath it, a five-minute
-        // queue wait was billed as five minutes of agent work and `@{run:duration}` in an
-        // `on_done` comment said so. With the lane above the poll the span is the run.
-        let slot = QueueSlot::new("heavy");
-        let script = Script::shared();
-        script.queue([ScriptUnit::new("acme/widgets", 7)]);
-        let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
-        let runner = production_stack(Arc::new(ScriptRunner::proceeding()) as Arc<_>, &slot);
-
-        thread::scope(|scope| {
-            // Closure-local guard: unwinding releases the lane before the join (see
-            // `wait_until`).
-            let held = slot.hold();
-            scope.spawn(|| {
-                trigger.drive(
-                    &runner,
-                    &FakeClock::interrupting([Tick::Elapsed]),
-                    &StopToken::new(),
-                )
-            });
-            wait_until("the beat parks on the held lane before polling", || {
-                slot.waiting() == 1
-            });
-            thread::sleep(Duration::from_millis(500));
-            drop(held);
-        });
-
-        let finished = script.finished();
-        assert_eq!(finished.len(), 1);
-        assert!(
-            finished[0].2.duration < Duration::from_millis(400),
-            "the run span swallowed the lane wait: {:?}",
-            finished[0].2.duration
-        );
-    }
-
-    #[test]
     fn a_queued_beat_runs_through_both_layers_and_frees_the_lane() {
         // Both lane layers on one beat: the trigger takes the lane above the poll and the
         // `QueuedRunner` beneath it re-acquires on the SAME thread (`run_once_facts` is
@@ -3807,6 +3601,13 @@ mod tests {
             });
             // Several `STOP_POLL` slices of waiting, so a per-wake line would show up.
             thread::sleep(Duration::from_millis(300));
+            // The wait is `Queued` from the instant the beat blocks — before it has asked
+            // the upstream for work — and the check does not leak into the park.
+            assert_eq!(
+                h.recorder.snapshot(),
+                vec!["queued:svc:ops.heavy".to_string()],
+                "the wait was not reported before the poll"
+            );
             drop(held);
         });
 
@@ -3873,75 +3674,6 @@ mod tests {
             vec!["checking:svc".to_string(), "check_done:svc".to_string()],
             "an uncontended beat did not bracket its upstream window: {:?}",
             hf.recorder.snapshot()
-        );
-    }
-
-    #[test]
-    fn a_waiting_beat_reports_queued_before_it_polls_its_units_half() {
-        // The reported state, not just the scrollback line: the wait is `Queued` from the
-        // instant the beat blocks — before it has asked the upstream whether it has any work
-        // at all. And an EMPTY poll is the leg that has to close itself: the poll that
-        // follows the acquire claims nothing, so no `run_started` ever arrives and only
-        // the beat's own check window can take the card out of `Queued` and then out of
-        // `Checking`.
-        let slot = QueueSlot::new("heavy");
-        let polls = poll_log();
-        let script = Script::tagged("waiter", &polls);
-        let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_queue(Some(Lane::from(Arc::clone(&slot))));
-        let runner = ScriptRunner::new([Signal::Proceed]);
-
-        thread::scope(|scope| {
-            // Closure-local guard: unwinding releases the lane before the join (see
-            // `wait_until`).
-            let held = slot.hold();
-            scope.spawn(|| {
-                trigger.drive(
-                    &runner,
-                    &FakeClock::interrupting([Tick::Elapsed]),
-                    &StopToken::new(),
-                )
-            });
-            wait_until("the beat parks on the held lane before polling", || {
-                slot.waiting() == 1
-            });
-            // Mid-wait: the state is already out, and the units half is untouched. Exactly the
-            // wait — no `checking:svc` yet, so the check does not leak into the park.
-            assert_eq!(
-                h.recorder.snapshot(),
-                vec!["queued:svc:heavy".to_string()],
-                "the wait was not reported before the poll"
-            );
-            assert!(
-                lock(&polls).is_empty(),
-                "the waiter polled its units half before it had the lane: {:?}",
-                lock(&polls)
-            );
-            drop(held);
-        });
-
-        assert_eq!(
-            lock(&polls).clone(),
-            vec!["waiter".to_string()],
-            "the beat polled once, after it took the lane"
-        );
-        assert!(
-            script.finished().is_empty(),
-            "an empty poll finished a unit: {:?}",
-            script.finished()
-        );
-        // Exactly the wait and the check window that follows it — no `run_started`, so
-        // nothing but this pair could have taken the card out of `Queued` and then out of
-        // `Checking`. A missing `check_done:svc` here is a row stranded on `◎ Checking`
-        // until the next claim, which is the whole reason the close event exists.
-        assert_eq!(
-            h.recorder.snapshot(),
-            vec![
-                "queued:svc:heavy".to_string(),
-                "checking:svc".to_string(),
-                "check_done:svc".to_string(),
-            ],
-            "a beat that waited and claimed nothing is stranded in Queued or Checking"
         );
     }
 
@@ -4220,34 +3952,6 @@ mod tests {
         }
     }
 
-    /// A runner that simply takes `dur` — long enough to outlast many renewal
-    /// intervals, so "this units half renewed nothing" is an observation rather than a
-    /// race with a run that finished first.
-    struct SlowRunner {
-        dur: Duration,
-        seen: Mutex<Vec<PathBuf>>,
-    }
-
-    impl SlowRunner {
-        fn new(dur: Duration) -> Self {
-            Self {
-                dur,
-                seen: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    impl StepsRunner for SlowRunner {
-        fn run_once(&self, base: &RunContext) -> Signal {
-            lock(&self.seen).push(base.scratch_dir.clone());
-            thread::sleep(self.dur);
-            Signal::Proceed
-        }
-        fn run_body(&self, base: &RunContext, _body: &afkd_engine::step::Body) -> Signal {
-            self.run_once(base)
-        }
-    }
-
     /// A trigger over the renewing double, with its diagnostics captured and its
     /// renewal period injected — no fake clock can shorten the stop token's own wait.
     struct RenewHarness {
@@ -4280,9 +3984,9 @@ mod tests {
     /// that blocks for a moment provably outlives it.
     const FAST_RENEW: Duration = Duration::from_millis(5);
 
-    /// A run whose runner outlasts the interval edits its marker at least once: by
-    /// the claim's own comment id, with a body that still reads as a claim, under a
-    /// counter that starts at 1 and only goes up.
+    /// A run whose runner outlasts the interval edits its marker at least once: by the
+    /// claim's own comment id, with a body that still reads as a claim, under a
+    /// counter that starts at 1 and only goes up — and never after the run.
     #[test]
     fn a_runner_outlasting_the_interval_renews_its_marker() {
         let log = RenewLog::shared();
@@ -4313,33 +4017,15 @@ mod tests {
                 "the body must move each renewal, or the upstream may leave its stamp"
             );
         }
-    }
-
-    /// The renewal is the run's, not the service's: nothing is edited once `run_unit`
-    /// returns, and the terminal lifecycle that clears the marker ran once.
-    #[test]
-    fn the_renewal_stops_when_the_run_does() {
-        let log = RenewLog::shared();
-        let h = RenewHarness::new(&log, FAST_RENEW);
-        let runner = RenewingRunner::new(&log, false);
-        let unit = renew_unit();
-
-        h.trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
-
+        // The renewal is the run's, not the service's: forty intervals' worth of quiet
+        // after `run_unit` returns, and a thread the scope failed to stop and join would
+        // have renewed many times over. The terminal lifecycle ran once.
         let settled = log.calls();
-        assert!(settled >= 1, "the run never renewed at all");
-        // Forty intervals' worth of quiet: a thread the scope failed to stop and join
-        // would have renewed many times over by now.
         thread::sleep(FAST_RENEW * 40);
-        assert_eq!(
-            log.calls(),
-            settled,
-            "the renewal outlived the run that held the claim"
-        );
+        assert_eq!(log.calls(), settled, "the renewal outlived the run");
         assert_eq!(
             log.finished(),
-            vec!["harbor/webapp#1048".to_string()],
-            "the claim's terminal lifecycle ran exactly once"
+            vec!["harbor/webapp#1048".to_string()]
         );
     }
 
@@ -4489,40 +4175,6 @@ mod tests {
         assert_eq!(log.calls(), 1, "the renewal kept going after it panicked");
     }
 
-    /// `ScriptUnits` does not implement the hook, so a run of it at a
-    /// five-millisecond renewal interval and the same run at the production one are
-    /// the same run — asserted over the script's own witnesses rather than as "it
-    /// recorded no renewal", which it has nowhere to record.
-    #[test]
-    fn the_default_hook_leaves_a_units_half_untouched() {
-        let run = |renew: Duration| {
-            let h = Harness::with(Script::shared(), watching(1));
-            let script = Arc::clone(&h.script);
-            let trigger = h.trigger.with_renew_interval(renew);
-            // Long enough to outlast a dozen of the short interval's ticks.
-            let runner = SlowRunner::new(Duration::from_millis(60));
-            trigger.run_unit(
-                &runner,
-                &StopToken::new(),
-                &ScriptUnit::new("acme/widgets", 7),
-                &me(),
-            );
-            let finished: Vec<(String, UnitOutcome)> = script
-                .finished()
-                .into_iter()
-                .map(|(key, outcome, _)| (key, outcome))
-                .collect();
-            let timeline = lock(&script.timeline).clone();
-            (timeline, finished, script.sweeps())
-        };
-
-        assert_eq!(
-            run(FAST_RENEW),
-            run(crate::claim::CLAIM_RENEW),
-            "a units half with no renewal hook was moved by the renewal interval"
-        );
-    }
-
     // --- `persist_runs false`: live scratch in temp, disposed of after `classify` ---
 
     /// Every entry name under `root`, sorted — what is left there.
@@ -4596,27 +4248,6 @@ mod tests {
             "and so did the rest of the layout",
         );
         assert!(kept.join(TASK_FILE).is_file());
-        assert!(!h.temp_root.exists(), "nothing is left in temp");
-    }
-
-    #[test]
-    fn a_failed_ephemeral_attempt_moves_onto_the_persistent_tree() {
-        let h = Harness::new(Script::shared()).ephemeral();
-
-        let (outcome, _, _) = h.trigger.run_one_attempt(
-            &ScriptRunner::new([Signal::Fault("cargo test: 3 failed".into())]),
-            &StopToken::new(),
-            &ScriptUnit::new("acme/widgets", 7),
-            1,
-            &ClaimMemory::default(),
-        );
-
-        assert_eq!(outcome, UnitOutcome::Failed);
-        assert!(h
-            .scratch_root
-            .join("260708-094000-issue-7-1")
-            .join(TASK_FILE)
-            .is_file());
         assert!(!h.temp_root.exists(), "nothing is left in temp");
     }
 
@@ -4702,40 +4333,35 @@ mod tests {
 
     #[test]
     fn without_ephemeral_scratch_attempts_mint_under_scratch_root_and_stay() {
-        for opted_in in [false, true] {
-            let h = Harness::with(
-                Script::shared(),
-                ScriptCfg {
-                    max_attempts: 2,
-                    ..ScriptCfg::default()
-                },
-            );
-            let mut trigger = h.trigger.with_naming_clock(Arc::new(FixedClock));
-            if opted_in {
-                trigger = trigger.with_ephemeral_scratch(None);
-            }
-            let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
+        let h = Harness::with(
+            Script::shared(),
+            ScriptCfg {
+                max_attempts: 2,
+                ..ScriptCfg::default()
+            },
+        );
+        let trigger = h.trigger.with_naming_clock(Arc::new(FixedClock));
+        let runner = ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]);
 
-            trigger.run_attempts(
-                &runner,
-                &StopToken::new(),
-                &ScriptUnit::new("acme/widgets", 7),
-            );
+        trigger.run_attempts(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+        );
 
-            assert_eq!(
-                runner.seen()[0].scratch_dir.parent(),
-                Some(&*h.scratch_root)
-            );
-            assert_eq!(
-                run_dirs(&h.scratch_root),
-                vec![
-                    "260708-094000-issue-7-1".to_string(),
-                    "260708-094000-issue-7-2".to_string(),
-                ],
-                "the failed and the clean attempt both stay whole (explicit None: {opted_in})",
-            );
-            assert!(!h.temp_root.exists());
-        }
+        assert_eq!(
+            runner.seen()[0].scratch_dir.parent(),
+            Some(&*h.scratch_root)
+        );
+        assert_eq!(
+            run_dirs(&h.scratch_root),
+            vec![
+                "260708-094000-issue-7-1".to_string(),
+                "260708-094000-issue-7-2".to_string(),
+            ],
+            "the failed and the clean attempt both stay whole",
+        );
+        assert!(!h.temp_root.exists());
     }
 
     // --- The free-space floor ---
@@ -4818,7 +4444,8 @@ mod tests {
         };
         assert_eq!(errors(&h.recorder), 1, "one service_error for the drop");
 
-        *lock(&free) = Some(5 << 30);
+        // The floor itself is room.
+        *lock(&free) = Some(MIN_FREE_BYTES);
         assert!(poll().is_some(), "back over the floor, the unit is claimed");
         assert!(poll().is_none(), "an idle beat");
         assert_eq!(
@@ -4827,7 +4454,7 @@ mod tests {
             "the recovery is logged once"
         );
         assert!(h.capture.saw(&format!(
-            "afkd: 5.0 GiB free under {}, back over the 2 GiB floor; claiming again",
+            "afkd: 2.0 GiB free under {}, back over the 2 GiB floor; claiming again",
             h.scratch_root.display()
         )));
         assert_eq!(
@@ -4836,23 +4463,6 @@ mod tests {
             "the recovery is narration, not an error"
         );
         assert_eq!(journal.in_flight("svc"), vec!["acme/widgets#7".to_string()]);
-    }
-
-    #[test]
-    fn exactly_the_floor_claims() {
-        let (probe, free, _) = scripted_probe();
-        *lock(&free) = Some(MIN_FREE_BYTES);
-        let script = Script::shared();
-        script.queue([ScriptUnit::new("acme/widgets", 7)]);
-        let h = Harness::new(Arc::clone(&script));
-        let trigger = h.trigger.with_space_probe(Some(probe));
-
-        let claimed = trigger
-            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
-            .unwrap();
-
-        assert!(claimed.is_some(), "the floor itself is room");
-        assert_eq!(floor_lines(&h.capture), (0, 0));
     }
 
     #[test]

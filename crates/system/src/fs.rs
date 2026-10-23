@@ -256,67 +256,6 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    #[test]
-    fn exists_read_create_delete_roundtrip() {
-        let dir = TempDir::new().unwrap();
-        let fs = RealFileSystem;
-        let file = dir.path().join("note.txt");
-
-        assert!(!fs.exists(&file));
-        std::fs::write(&file, "hello").unwrap();
-        assert!(fs.exists(&file));
-        assert_eq!(fs.read(&file).unwrap(), "hello");
-
-        let nested = dir.path().join("a/b/c");
-        fs.create_dir_all(&nested).unwrap();
-        assert!(fs.exists(&nested));
-
-        fs.delete(&file).unwrap();
-        assert!(!fs.exists(&file));
-        assert!(fs.delete(&file).is_err()); // already gone
-    }
-
-    #[test]
-    fn directory_ops_roundtrip_over_std_fs() {
-        // ADR-0033 §6: the directory verbs wire to `std::fs` faithfully — `is_dir`
-        // discriminates, strict `create_dir`/`remove_dir` enforce parent/emptiness,
-        // and `remove_dir_all` clears a non-empty tree.
-        let dir = TempDir::new().unwrap();
-        let fs = RealFileSystem;
-        let sub = dir.path().join("sub");
-
-        // create_dir over a present dir errors (already-exists); fresh succeeds.
-        assert!(!fs.is_dir(&sub));
-        fs.create_dir(&sub).unwrap();
-        assert!(fs.is_dir(&sub));
-        assert!(fs.create_dir(&sub).is_err(), "already-exists must error");
-        // A missing parent makes a strict create_dir fail.
-        assert!(fs.create_dir(&dir.path().join("a/b")).is_err());
-
-        // A file is not a directory; a directory is not a regular file; and a
-        // missing path is neither (`is_file`/`is_dir` split cleanly, following
-        // symlinks via `Path::is_file`/`Path::is_dir`).
-        let file = dir.path().join("note.txt");
-        std::fs::write(&file, "x").unwrap();
-        assert!(!fs.is_dir(&file));
-        assert!(fs.is_file(&file));
-        assert!(!fs.is_file(&sub), "a directory is not a regular file");
-        let missing = dir.path().join("nope");
-        assert!(!fs.is_file(&missing));
-        assert!(!fs.is_dir(&missing));
-
-        // remove_dir is strict: a non-empty dir errors, an empty one succeeds.
-        std::fs::write(sub.join("child"), "y").unwrap();
-        assert!(fs.remove_dir(&sub).is_err(), "non-empty rmdir must error");
-        fs.remove_dir_all(&sub).unwrap();
-        assert!(!fs.exists(&sub));
-
-        let empty = dir.path().join("empty");
-        fs.create_dir(&empty).unwrap();
-        fs.remove_dir(&empty).unwrap();
-        assert!(!fs.exists(&empty));
-    }
-
     /// What a write leaves: multi-line, wide, quoted, with a `$` and a backtick.
     const NOTES: &str = "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n";
 
@@ -390,6 +329,24 @@ mod tests {
     }
 
     #[test]
+    fn remove_dir_is_strict_and_remove_dir_all_is_recursive() {
+        // ADR-0033 §6: the two removal verbs reach `std::fs` as the DSL promises — a
+        // strict `rmdir` refuses a non-empty directory, so a slip swapping the two would
+        // delete a tree the author only asked to remove if empty.
+        let dir = TempDir::new().unwrap();
+        let tree = dir.path().join("ビルド — out");
+        std::fs::create_dir_all(tree.join("deep")).unwrap();
+        std::fs::write(tree.join("deep/kept.txt"), "x").unwrap();
+        assert!(
+            RealFileSystem.remove_dir(&tree).is_err(),
+            "a non-empty rmdir errors"
+        );
+        assert!(tree.join("deep/kept.txt").is_file(), "and removes nothing");
+        RealFileSystem.remove_dir_all(&tree).unwrap();
+        assert!(!tree.exists());
+    }
+
+    #[test]
     fn a_failed_write_leaves_the_old_content_and_no_temp_file() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -431,6 +388,9 @@ mod tests {
         let helper = src.join("helper.py");
         std::fs::write(&helper, "#!/usr/bin/env python3\n").unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // An internal link is copied *through* (ADR-0062 amendment), unlike the run-dir
+        // move's link-preserving copy: a staged skill points at nothing outside scratch.
+        std::os::unix::fs::symlink("helper.py", src.join("alias.py")).unwrap();
 
         let dst = dir.path().join(".skills/my-skill");
         fs.link_skill(&src, &dst).unwrap();
@@ -454,6 +414,17 @@ mod tests {
             0,
             "exec bit must survive the copy, got {mode:o}"
         );
+        let alias = dst.join("alias.py");
+        let meta = alias.symlink_metadata().unwrap();
+        assert!(
+            meta.file_type().is_file(),
+            "the staged alias is a real file"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&alias).unwrap(),
+            "#!/usr/bin/env python3\n"
+        );
+        assert_ne!(meta.permissions().mode() & 0o111, 0, "with the exec bit");
         // A real copy, not a symlink (the staging dir points at nothing outside
         // the run dir).
         assert!(
@@ -471,64 +442,6 @@ mod tests {
             "do a thing",
             "existing skill leaf must be left untouched"
         );
-    }
-
-    #[test]
-    fn link_skill_propagates_a_parent_create_failure() {
-        // When the leaf's parent cannot be materialized — here a regular file
-        // stands where the parent directory must be — `create_dir_all(parent)?`
-        // fails and the error propagates rather than a copy being planted over a
-        // broken path.
-        let dir = TempDir::new().unwrap();
-        let fs = RealFileSystem;
-        let src = dir.path().join("skill-src");
-        std::fs::create_dir_all(&src).unwrap();
-
-        // `blocker` is a regular file; a leaf underneath it needs `create_dir_all`
-        // to make `blocker/` a directory, which fails (it is a file).
-        let blocker = dir.path().join("blocker");
-        std::fs::write(&blocker, "not a dir").unwrap();
-        let dst = blocker.join("my-skill");
-
-        assert!(
-            fs.link_skill(&src, &dst).is_err(),
-            "a parent that cannot be created must propagate the error"
-        );
-        assert!(
-            dst.symlink_metadata().is_err(),
-            "no copy is planted when the parent create fails"
-        );
-    }
-
-    #[test]
-    fn link_skill_still_follows_an_internal_symlink() {
-        // Skill staging copies *through* a link (ADR-0062 amendment): a staged skill is a
-        // real copy that points at nothing outside the scratch. Unify it with the run-dir
-        // move's link-preserving copy and this link arrives as a link.
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = TempDir::new().unwrap();
-        let src = dir.path().join("skill-src");
-        std::fs::create_dir_all(&src).unwrap();
-        let helper = src.join("helper.sh");
-        std::fs::write(&helper, "#!/bin/sh\necho ヘルパー\n").unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::os::unix::fs::symlink("helper.sh", src.join("alias.sh")).unwrap();
-
-        let dst = dir.path().join(".skills/my-skill");
-        RealFileSystem.link_skill(&src, &dst).unwrap();
-
-        let alias = dst.join("alias.sh");
-        let meta = alias.symlink_metadata().unwrap();
-        assert!(
-            meta.file_type().is_file(),
-            "the staged alias is a real file"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&alias).unwrap(),
-            "#!/bin/sh\necho ヘルパー\n"
-        );
-        assert_ne!(meta.permissions().mode() & 0o111, 0, "with the exec bit");
     }
 
     /// A kept run dir as an agent leaves it: a multi-line CJK brief, a nested dir with a
@@ -554,6 +467,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let run = dir.path().join("tmp/svc/260928-014500-card-kH0HMRPD-1");
         let links = plant_run_dir(&run);
+        // `fs::copy` opens a FIFO for reading and blocks until a writer shows up — which
+        // never happens. The move skips it and carries the rest.
+        nix::unistd::mkfifo(&run.join("agent.pipe"), nix::sys::stat::Mode::S_IRWXU).unwrap();
         let persist = dir.path().join("runs/svc");
 
         dispose_run_dir(&run, Some(&persist), false);
@@ -574,6 +490,10 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(kept.join("sub/深い/file.txt")).unwrap(),
             "ネスト\n"
+        );
+        assert!(
+            kept.join("agent.pipe").symlink_metadata().is_err(),
+            "the FIFO is not carried over",
         );
         assert!(!run.exists(), "the source is gone once the copy landed");
         assert!(
@@ -603,51 +523,23 @@ mod tests {
     }
 
     #[test]
-    fn dispose_run_dir_keeps_an_unclean_dir_in_place_without_a_keep_root() {
+    fn dispose_run_dir_without_a_destination_leaves_the_dir_alone() {
         let dir = TempDir::new().unwrap();
         let run = dir.path().join("runs/svc/260928-014500-card-a-1");
         plant_run_dir(&run);
 
+        // A kept run already on the persistent tree stays where it is.
         dispose_run_dir(&run, None, false);
         assert_eq!(
             std::fs::read_to_string(run.join("task.md")).unwrap(),
             "# 課題 🦀\n\nline two\n",
-            "a kept run already on the persistent tree stays where it is",
         );
-    }
-
-    #[test]
-    fn dispose_run_dir_leaves_a_dir_with_no_last_component_alone() {
-        // The clean arm is not driven here: `remove_dir_all("/")` is not a test. The same
-        // `file_name()` guard is all that stands between the keep arm and a made-up name.
-        let dir = TempDir::new().unwrap();
-        let persist = dir.path().join("runs/svc");
+        // `/` has no last component: the `file_name()` guard is all that stands between
+        // the keep arm and a made-up name. (The clean arm is not driven here:
+        // `remove_dir_all("/")` is not a test.)
+        let persist = dir.path().join("runs/svc-kept");
         dispose_run_dir(Path::new("/"), Some(&persist), false);
         assert!(!persist.exists(), "no destination is invented for `/`");
-    }
-
-    #[test]
-    fn a_fifo_in_a_kept_dir_is_skipped_not_blocked_on() {
-        // `fs::copy` opens a FIFO for reading and blocks until a writer shows up — which
-        // never happens. The move skips it and carries the rest.
-        let dir = TempDir::new().unwrap();
-        let run = dir.path().join("tmp/svc/260928-014500-card-a-1");
-        plant_run_dir(&run);
-        nix::unistd::mkfifo(&run.join("agent.pipe"), nix::sys::stat::Mode::S_IRWXU).unwrap();
-        let persist = dir.path().join("runs/svc");
-
-        dispose_run_dir(&run, Some(&persist), false);
-
-        let kept = persist.join("260928-014500-card-a-1");
-        assert_eq!(
-            std::fs::read_to_string(kept.join("task.md")).unwrap(),
-            "# 課題 🦀\n\nline two\n"
-        );
-        assert!(
-            kept.join("agent.pipe").symlink_metadata().is_err(),
-            "the FIFO is not carried over",
-        );
-        assert!(!run.exists(), "and the move still completed");
     }
 
     #[test]

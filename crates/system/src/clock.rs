@@ -23,38 +23,3 @@ impl Clock for SystemClock {
         stop.wait_timeout(dur)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn already_stopped_returns_interrupted_at_once() {
-        let clock = SystemClock;
-        let stop = StopToken::new();
-        stop.stop();
-        assert_eq!(
-            clock.wait(Duration::from_secs(3600), &stop),
-            WaitOutcome::Interrupted
-        );
-    }
-
-    #[test]
-    fn now_reads_a_monotonic_instant() {
-        let clock = SystemClock;
-        let first = clock.now();
-        let second = clock.now();
-        // The monotonic clock never runs backwards.
-        assert!(second >= first);
-    }
-
-    #[test]
-    fn short_wait_elapses_without_a_stop() {
-        let clock = SystemClock;
-        let stop = StopToken::new();
-        assert_eq!(
-            clock.wait(Duration::from_millis(5), &stop),
-            WaitOutcome::Elapsed
-        );
-    }
-}

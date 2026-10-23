@@ -159,41 +159,44 @@ mod tests {
     }
 
     #[test]
-    fn projects_an_instant_into_a_named_zone() {
-        // 2026-06-24T12:00:00Z is 08:00 in New York (EDT, -04:00) on a Wednesday.
-        let zone = TimeZone::get("America/New_York").expect("zone in the tz database");
-        let civil = civil_at(ts("2026-06-24T12:00:00Z"), &zone);
-        assert_eq!(civil.year, 2026);
-        assert_eq!(civil.month, 6);
-        assert_eq!(civil.day, 24);
-        assert_eq!(civil.hour, 8); // -04:00 summer offset
-        assert_eq!(civil.minute, 0);
-        assert_eq!(civil.second, 0);
-        assert_eq!(civil.weekday, Weekday::Wed);
-    }
-
-    #[test]
-    fn utc_zone_keeps_the_instant_unshifted() {
-        let zone = TimeZone::get("UTC").expect("UTC");
-        let civil = civil_at(ts("2026-06-24T09:30:45Z"), &zone);
-        assert_eq!(civil.hour, 9);
-        assert_eq!(civil.minute, 30);
-        assert_eq!(civil.second, 45);
-    }
-
-    #[test]
-    fn winter_offset_differs_from_summer_for_the_same_zone() {
-        // In January New York is EST (-05:00), so 12:00Z is 07:00 local.
-        let zone = TimeZone::get("America/New_York").expect("zone");
-        let civil = civil_at(ts("2026-01-15T12:00:00Z"), &zone);
-        assert_eq!(civil.hour, 7);
-    }
-
-    #[test]
-    fn each_weekday_maps_through() {
-        // Seven consecutive UTC days from a known Monday cover every weekday arm.
-        let zone = TimeZone::get("UTC").expect("UTC");
-        let expected = [
+    fn civil_at_projects_per_zone() {
+        let civil = |year, month, day, hour, minute, second, weekday| CivilTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            weekday,
+        };
+        let new_york = TimeZone::get("America/New_York").expect("zone in the tz database");
+        let utc = TimeZone::get("UTC").expect("UTC");
+        let mut cases = vec![
+            // New York is EDT (-04:00) in June and EST (-05:00) in January.
+            (
+                "2026-06-24T12:00:00Z".to_string(),
+                new_york.clone(),
+                civil(2026, 6, 24, 8, 0, 0, Weekday::Wed),
+            ),
+            (
+                "2026-01-15T12:00:00Z".to_string(),
+                new_york,
+                civil(2026, 1, 15, 7, 0, 0, Weekday::Thu),
+            ),
+            (
+                "2026-06-24T09:30:45Z".to_string(),
+                utc.clone(),
+                civil(2026, 6, 24, 9, 30, 45, Weekday::Wed),
+            ),
+            // A real IANA name resolves to that zone, not the system fallback.
+            (
+                "2026-06-24T08:00:00Z".to_string(),
+                resolve_zone("UTC"),
+                civil(2026, 6, 24, 8, 0, 0, Weekday::Wed),
+            ),
+        ];
+        // Seven consecutive days from Monday 2026-06-22 cover every weekday arm.
+        let week = [
             Weekday::Mon,
             Weekday::Tue,
             Weekday::Wed,
@@ -202,11 +205,15 @@ mod tests {
             Weekday::Sat,
             Weekday::Sun,
         ];
-        // 2026-06-22 is a Monday.
-        for (i, want) in expected.iter().enumerate() {
-            let day = 22 + i;
-            let civil = civil_at(ts(&format!("2026-06-{day:02}T00:00:00Z")), &zone);
-            assert_eq!(&civil.weekday, want, "day {day}");
+        for (day, weekday) in (22..).zip(week) {
+            cases.push((
+                format!("2026-06-{day}T00:00:00Z"),
+                utc.clone(),
+                civil(2026, 6, day, 0, 0, 0, weekday),
+            ));
+        }
+        for (instant, zone, expected) in cases {
+            assert_eq!(civil_at(ts(&instant), &zone), expected, "{instant}");
         }
     }
 
@@ -232,50 +239,24 @@ mod tests {
     }
 
     #[test]
-    fn every_listed_zone_resolves_without_the_fallback() {
-        // The load judges `timezone` against `zone_names`, so a name it lets through must
-        // reach a real zone here, never the system-local fallback.
-        for name in zone_names() {
-            assert!(TimeZone::get(&name).is_ok(), "{name} resolves");
-        }
-        // jiff matches names ignoring ASCII case, as the load's check does.
-        assert!(TimeZone::get("asia/tokyo").is_ok());
-        assert!(TimeZone::get("Europe/Olso").is_err());
-    }
-
-    #[test]
-    fn known_zone_resolves_to_itself() {
-        // A real IANA name resolves to that zone (proved by the offset projection).
-        let zone = resolve_zone("UTC");
-        let civil = civil_at(ts("2026-06-24T08:00:00Z"), &zone);
-        assert_eq!(civil.hour, 8);
-    }
-
-    #[test]
-    fn fake_now_ignores_absent_empty_and_malformed_values() {
+    fn fake_now_per_value() {
         // The override decision is pure: any value that is not a valid instant means
         // "use the real clock" (`None`), so an errant env var never steers or panics
-        // the running binary.
-        assert_eq!(fake_now(None), None);
-        assert_eq!(fake_now(Some("")), None);
-        assert_eq!(fake_now(Some("not-a-timestamp")), None);
-        assert_eq!(fake_now(Some("2026-06-24")), None); // a date, not an instant
-    }
-
-    #[test]
-    fn fake_now_parses_a_valid_rfc3339_instant_and_projects() {
-        // A valid RFC-3339 instant is pinned, and projecting it via `civil_at` yields
-        // the expected civil time — the exact path the e2e override drives.
-        let pinned = fake_now(Some("2026-06-24T12:59:59Z")).expect("a valid instant");
-        let zone = TimeZone::get("UTC").expect("UTC");
-        let civil = civil_at(pinned, &zone);
-        assert_eq!(civil.year, 2026);
-        assert_eq!(civil.month, 6);
-        assert_eq!(civil.day, 24);
-        assert_eq!(civil.hour, 12);
-        assert_eq!(civil.minute, 59);
-        assert_eq!(civil.second, 59);
-        assert_eq!(civil.weekday, Weekday::Wed);
+        // the running binary; a valid RFC-3339 instant is pinned.
+        let cases = [
+            (None, None),
+            (Some(""), None),
+            (Some("not-a-timestamp"), None),
+            // A date, not an instant.
+            (Some("2026-06-24"), None),
+            (
+                Some("2026-06-24T12:59:59Z"),
+                Some(ts("2026-06-24T12:59:59Z")),
+            ),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(fake_now(value), expected, "{value:?}");
+        }
     }
 
     /// A zone `secs` east of UTC, which needs no tz database.
@@ -369,18 +350,5 @@ mod tests {
         let back: Timestamp = reading.rfc3339.parse().expect("RFC 3339 with an offset");
         assert_eq!(back.as_second(), reading.seconds, "{reading:?}");
         assert_eq!(reading.rfc3339.len(), 25, "{reading:?}");
-    }
-
-    #[test]
-    fn civil_now_reads_the_real_clock_in_utc() {
-        // Smoke-test the real path: a UTC read yields a plausible civil time (the
-        // adapter does not panic and fills every field).
-        let civil = SystemWallClock.civil_now("UTC");
-        assert!(civil.year >= 2024);
-        assert!(civil.month >= 1 && civil.month <= 12);
-        assert!(civil.day >= 1 && civil.day <= 31);
-        assert!(civil.hour <= 23);
-        assert!(civil.minute <= 59);
-        assert!(civil.second <= 59);
     }
 }

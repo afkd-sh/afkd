@@ -512,96 +512,64 @@ mod tests {
     }
 
     #[test]
-    fn build_worker_launches_the_codex_program() {
-        // `build_worker` (the production entry point) names the `codex` program;
-        // `host_requirements` then names it too, which is what `doctor` probes.
+    fn build_worker_declares_the_codex_executable() {
+        // `build_worker` (the production entry point) names the `codex` program, with a
+        // benign `--version` probe — what makes `afkd doctor` report a missing CLI as a
+        // host need (ADR-0014 §3/§7).
         let worker = crate::build_worker(&[], ChildProcessGroups::new(), None).unwrap();
-        match &worker.host_requirements()[0] {
-            HostRequirement::Executable { program, .. } => assert_eq!(program, "codex"),
-            other => panic!("expected an Executable requirement, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn declares_its_program_as_an_executable_requirement() {
-        // The worker declares an executable readiness requirement naming its own
-        // program, with a benign `--version` probe — OS-free (ADR-0014 §3/§7). This is
-        // what makes `afkd doctor` report a missing `codex` CLI as a host need.
-        let worker = CodexWorker::with_program(
-            "codex",
-            ChildProcessGroups::new(),
-            BTreeMap::new(),
-            SessionStore::at(None),
+        assert_eq!(
+            worker.host_requirements(),
+            vec![HostRequirement::Executable {
+                program: "codex".into(),
+                probe_args: vec!["--version".into()],
+            }]
         );
-        let reqs = worker.host_requirements();
-        assert_eq!(reqs.len(), 1);
-        match &reqs[0] {
-            HostRequirement::Executable {
-                program,
-                probe_args,
-            } => {
-                assert_eq!(program, "codex");
-                assert_eq!(probe_args, &["--version".to_string()]);
-            }
-            other => panic!("expected an Executable requirement, got {other:?}"),
-        }
     }
 
     #[test]
-    fn classify_turn_completed_is_finished_with_the_token_total() {
-        // The documented terminal line: a completed turn is `Finished`, and its token
-        // figure is `input_tokens + output_tokens` = 24763 + 122 = 24885. It is NOT
-        // the four-way sum (49 333): `cached_input_tokens` is a subset of the input
-        // count and `reasoning_output_tokens` of the output count, so adding all four
-        // double-counts. One `codex exec` is one turn, and codex reports no USD
-        // figure, so the `[OK]` line renders `(1 turns, <dur>, 24885 tok)`. The text
-        // and the session are the stream's, not this frame's.
-        match classify(TURN_COMPLETED) {
-            RunOutcome::Finished {
-                turns,
-                cost,
-                tokens,
-                text,
-                session,
-                ..
-            } => {
-                assert_eq!(turns, Some(1), "one exec is one turn");
-                assert_eq!(cost, None, "codex reports no USD figure");
-                assert_eq!(tokens, Some(24_885));
-                assert_eq!((text.as_str(), session), ("", None));
-            }
-            other => panic!("expected Finished, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn classify_reads_a_partial_usage_block_and_reports_absence_as_unknown() {
-        // Each usage field is best-effort (a missing one counts as 0), but a turn with
-        // no `usage` object at all reports `None` — "unknown", never a fabricated 0.
-        match classify(r#"{"type":"turn.completed","usage":{"output_tokens":7}}"#) {
-            RunOutcome::Finished { tokens, .. } => assert_eq!(tokens, Some(7)),
-            other => panic!("expected Finished, got {other:?}"),
-        }
-        match classify(r#"{"type":"turn.completed"}"#) {
-            RunOutcome::Finished { tokens, .. } => assert_eq!(tokens, None),
-            other => panic!("expected Finished, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn classify_failure_absence_and_garbage_are_no_reply() {
+    fn classify_reads_the_terminal_event() {
+        // The documented terminal line's token figure is `input_tokens + output_tokens`
+        // = 24763 + 122 = 24885, NOT the four-way sum (49 333): `cached_input_tokens`
+        // is a subset of the input count and `reasoning_output_tokens` of the output
+        // count. One `codex exec` is one turn, codex reports no USD figure, and the
+        // text and the session are the stream's, not this frame's. Each usage field
+        // is best-effort, but no `usage` object at all is "unknown", never a 0.
+        let finished = |tokens| RunOutcome::Finished {
+            turns: Some(1),
+            cost: None,
+            tokens,
+            text: String::new(),
+            session: None,
+            fields: BTreeMap::new(),
+        };
         // A failed turn, a run-level error, no terminal event at all (the locator hands
-        // over `""`), and garbage all classify `NoReply` — and none of them is
-        // `Unfinished`, which codex can never reach: it reports no turn limit.
-        for terminal in [
-            r#"{"type":"turn.failed","error":{"message":"boom"}}"#,
-            r#"{"type":"error","message":"stream disconnected"}"#,
-            "",
-            "   ",
-            "not json at all",
-            r#"{"type":"item.started","item":{"id":"i","type":"command_execution"}}"#,
-        ] {
-            assert_eq!(classify(terminal), RunOutcome::NoReply, "{terminal:?}");
+        // over `""`) and garbage are all `NoReply` — never `Unfinished`, which codex
+        // cannot reach: it reports no turn limit.
+        let cases = [
+            (TURN_COMPLETED, finished(Some(24_885))),
+            (
+                r#"{"type":"turn.completed","usage":{"output_tokens":7}}"#,
+                finished(Some(7)),
+            ),
+            (r#"{"type":"turn.completed"}"#, finished(None)),
+            (
+                r#"{"type":"turn.failed","error":{"message":"boom"}}"#,
+                RunOutcome::NoReply,
+            ),
+            (
+                r#"{"type":"error","message":"stream disconnected"}"#,
+                RunOutcome::NoReply,
+            ),
+            ("", RunOutcome::NoReply),
+            ("   ", RunOutcome::NoReply),
+            ("not json at all", RunOutcome::NoReply),
+            (
+                r#"{"type":"item.started","item":{"id":"i","type":"command_execution"}}"#,
+                RunOutcome::NoReply,
+            ),
+        ];
+        for (terminal, expected) in cases {
+            assert_eq!(classify(terminal), expected, "{terminal:?}");
         }
     }
 
@@ -633,78 +601,6 @@ mod tests {
             ..task
         };
         assert_eq!(plan_session(&digest, &bare).as_deref(), Some("/bot/digest"));
-    }
-
-    #[test]
-    fn a_shared_session_keeps_one_thread_per_service_and_agent() {
-        // `session shared` lowers to the constant key `shared`: one conversation for the
-        // agent in its service, whatever the run claimed or whether it claimed at all.
-        let cfg = CodexAgentConfig {
-            session: Some("shared".into()),
-            ..Default::default()
-        };
-        let task = |service: &str, agent: &str, claim: Option<&str>| WorkerTask {
-            service_name: Some(service.into()),
-            claim: claim.map(String::from),
-            ..WorkerTask::new(agent, crate::WORKER_KIND, "go", ".")
-        };
-        let key = |t: WorkerTask| plan_session(&cfg, &t);
-        let mine = key(task("site ✓", "reviewer", Some("card 42")));
-        assert_eq!(mine.as_deref(), Some("site ✓/reviewer/shared"));
-        assert_eq!(key(task("site ✓", "reviewer", Some("card 43"))), mine);
-        assert_eq!(key(task("site ✓", "reviewer", None)), mine);
-        assert_ne!(key(task("other", "reviewer", Some("card 42"))), mine);
-        assert_ne!(key(task("site ✓", "builder", Some("card 42"))), mine);
-    }
-
-    #[test]
-    fn a_session_values_key_wins_over_the_setting_and_carries_across_runs() {
-        // A send on a session value (lang-v2 §9.5) names its key: it wins over the
-        // agent's setting, is taken verbatim, needs no setting, and folds into the same
-        // store key in another run, so that run resumes the recorded thread.
-        let per_claim = CodexAgentConfig {
-            session: Some("@{run:thread}".into()),
-            ..Default::default()
-        };
-        let task = |run: &str, key: &str| WorkerTask {
-            run_token: run.into(),
-            service_name: Some("site ✓".into()),
-            claim: Some("card 42".into()),
-            session: Some(key.into()),
-            ..WorkerTask::new("reviewer", crate::WORKER_KIND, "go", ".")
-        };
-        let mine = plan_session(&per_claim, &task("run1", "notes ✓"));
-        assert_eq!(mine.as_deref(), Some("site ✓/reviewer/notes ✓"));
-        assert_eq!(
-            plan_session(&CodexAgentConfig::default(), &task("run2", "notes ✓")),
-            mine
-        );
-        assert_eq!(
-            plan_session(&per_claim, &task("run1", "@{run:thread}")).as_deref(),
-            Some("site ✓/reviewer/@{run:thread}"),
-            "the key is not substituted"
-        );
-        assert_ne!(plan_session(&per_claim, &task("run1", "other")), mine);
-    }
-
-    #[test]
-    fn plan_session_is_none_when_absent_or_claimless() {
-        // No `session` setting ⇒ no plan (cold, and nothing is ever recorded). An
-        // `@{run:thread}` key on a claimless run ⇒ no plan either (the cold-start
-        // fallback), never a conversation keyed on an empty claim.
-        let task = WorkerTask {
-            service_name: Some("s".into()),
-            ..WorkerTask::new("bot", crate::WORKER_KIND, "go", ".")
-        };
-        assert!(plan_session(&CodexAgentConfig::default(), &task).is_none());
-        let cfg = CodexAgentConfig {
-            session: Some("@{run:thread}".into()),
-            ..Default::default()
-        };
-        assert!(
-            plan_session(&cfg, &task).is_none(),
-            "a claimless @{{run:thread}} key cold-starts"
-        );
     }
 
     #[test]
@@ -974,33 +870,6 @@ mod tests {
             "stderr line streamed with the :err source tag: {seen:?}",
         );
         assert!(matches!(outcome, RunOutcome::Finished { .. }));
-    }
-
-    #[test]
-    fn decode_split_breaks_on_embedded_carriage_returns() {
-        // An embedded `\r` (and a `\r\n`) in a decoded body is a line break — each
-        // sub-line is framed independently with the source prefix, so none reaches the
-        // stamping sink carrying a raw `\r`. A non-JSON input line decodes verbatim, so
-        // `foo\rbar` and `foo\r\nbar` both render to the two lines `foo` / `bar`, with
-        // no spurious empty from the CRLF pair.
-        for input in [&b"foo\rbar\n"[..], &b"foo\r\nbar\n"[..]] {
-            let sink = RecordingSink::new();
-            drain_decoding(input, Some((&sink, b"[svc] ")), None);
-            assert_eq!(
-                sink.texts(),
-                vec!["[svc] foo\n".to_string(), "[svc] bar\n".to_string()],
-                "input {input:?} should split into two prefixed lines, no spurious empty",
-            );
-        }
-    }
-
-    #[test]
-    fn headless_drain_is_byte_identical_and_records_nothing() {
-        // With `None` capture and `None` trace, `drain_decoding` returns the input bytes
-        // unchanged and streams nothing — the headless path is wholly untouched.
-        let input = b"a\r\nb\n";
-        let acc = drain_decoding(&input[..], None, None);
-        assert_eq!(acc, input);
     }
 
     #[test]

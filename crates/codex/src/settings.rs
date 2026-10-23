@@ -34,16 +34,6 @@ const ALLOWED_KEYS: &[&str] = &["effort", "model", "session"];
 /// thing a provider *says*.
 pub const DURATION_KEYS: &[&str] = &[];
 
-/// This worker's full `worker { … }` prop-bag vocabulary — the sorted
-/// [`ALLOWED_KEYS`]. The one queryable surface tooling needs to prove the grammar
-/// highlights every Codex worker key (the VS Code grammar drift guard); a view of the
-/// private table, not a copy.
-pub fn settings_keys() -> Vec<&'static str> {
-    let mut keys = ALLOWED_KEYS.to_vec();
-    keys.sort_unstable();
-    keys
-}
-
 /// A validated per-agent Codex configuration: the plain values the launcher maps onto
 /// `codex exec` flags. Defaults to "no flags" (an unconfigured agent).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -135,111 +125,81 @@ mod tests {
     }
 
     #[test]
-    fn reads_model_effort_and_session() {
-        let agent = agent_with(vec![
-            scalar("model", "gpt-5.1-codex"),
-            scalar("effort", "high"),
-            scalar("session", "@{run:thread}"),
-        ]);
-        let cfg = validate(&agent).expect("valid");
-        assert_eq!(cfg.model.as_deref(), Some("gpt-5.1-codex"));
-        assert_eq!(cfg.effort.as_deref(), Some("high"));
-        assert_eq!(cfg.session.as_deref(), Some("@{run:thread}"));
-    }
-
-    #[test]
-    fn an_unrecognized_model_still_loads_verbatim() {
-        // D2: no `KNOWN_MODELS` for codex — any model name loads silently and forwards
-        // as written, so a model that shipped after afkd works with no release.
-        for model in ["gpt-5.1-codex", "o4-mini", "some-future-model"] {
-            let cfg = validate(&agent_with(vec![scalar("model", model)])).expect("valid");
-            assert_eq!(cfg.model.as_deref(), Some(model));
+    fn validate_reads_each_setting() {
+        let cases: Vec<(Vec<SettingsEntry>, CodexAgentConfig)> = vec![
+            (
+                vec![
+                    scalar("model", "gpt-5.1-codex"),
+                    scalar("effort", "high"),
+                    scalar("session", "@{run:thread}"),
+                ],
+                CodexAgentConfig {
+                    model: Some("gpt-5.1-codex".into()),
+                    effort: Some("high".into()),
+                    session: Some("@{run:thread}".into()),
+                },
+            ),
+            // No `KNOWN_MODELS` for codex: any model name loads silently and forwards
+            // as written, so a model that shipped after afkd works with no release.
+            (
+                vec![scalar("model", "some-future-model")],
+                CodexAgentConfig {
+                    model: Some("some-future-model".into()),
+                    ..CodexAgentConfig::default()
+                },
+            ),
+            // `effort` is codex's own enum: `minimal` is legal here and not a claude
+            // level.
+            (
+                vec![scalar("effort", "minimal")],
+                CodexAgentConfig {
+                    effort: Some("minimal".into()),
+                    ..CodexAgentConfig::default()
+                },
+            ),
+            (Vec::new(), CodexAgentConfig::default()),
+        ];
+        for (entries, expected) in cases {
+            assert_eq!(validate(&agent_with(entries)), Ok(expected));
         }
     }
 
     #[test]
-    fn rejects_an_unrecognized_effort_with_its_line() {
-        // `effort` is a closed enum, and it is codex's — `minimal` is legal here and is
-        // NOT a claude level, `max` is a claude level and is NOT legal here.
-        let cfg = validate(&agent_with(vec![scalar("effort", "minimal")])).expect("valid");
-        assert_eq!(cfg.effort.as_deref(), Some("minimal"));
-        let err = validate(&agent_with(vec![scalar("effort", "max")])).unwrap_err();
-        assert_eq!(err.key, "effort");
-        assert_eq!(err.line, 7);
-        assert!(
-            err.problem.contains("is not a recognized effort level"),
-            "{}",
-            err.problem
-        );
-        let err = validate(&agent_with(vec![scalar("effort", "ludicrous")])).unwrap_err();
-        assert_eq!(err.key, "effort");
-    }
-
-    #[test]
-    fn core_field_keys_are_unknown_vendor_settings() {
-        // `skills`/`timeout` are typed `Agent` fields, `worker` is the shell carrying
-        // the settings, and `max_turns` left the DSL entirely (ADR-0006 §7). Each
-        // reaching the settings tree is an unknown-setting fault — the guard on the
-        // whitelist itself.
-        for entry in [
-            list("skills", &["code/review"], 8),
-            scalar("timeout", "30m"),
-            scalar("max_turns", "12"),
-            scalar("worker", "codex"),
-        ] {
-            let key = entry.key.clone();
-            let Err(err) = validate(&agent_with(vec![entry])) else {
-                panic!("`{key}` must not be a recognized vendor setting");
-            };
-            assert_eq!(err.key, key);
-            assert!(
-                err.problem.contains("unknown setting"),
-                "`{key}`: {}",
-                err.problem
-            );
+    fn validate_rejects_with_key_and_line() {
+        // (the one bad entry, what the problem says). `max` is a claude level and not
+        // a codex one. `skills`/`timeout` are typed `Agent` fields, `worker` is the
+        // shell carrying the settings, and `max_turns` left the DSL (ADR-0006 §7).
+        // Codex has no per-tool rule grammar and no permission mode, so the four
+        // claude-only keys are unknown here too.
+        let cases = [
+            (scalar("effort", "max"), "is not a recognized effort level"),
+            (
+                list("skills", &["code/review"], 8),
+                "unknown setting `skills`",
+            ),
+            (scalar("timeout", "30m"), "unknown setting `timeout`"),
+            (scalar("max_turns", "12"), "unknown setting `max_turns`"),
+            (scalar("worker", "codex"), "unknown setting `worker`"),
+            (
+                scalar("permission_mode", "Read"),
+                "unknown setting `permission_mode`",
+            ),
+            (scalar("tools", "Read"), "unknown setting `tools`"),
+            (
+                scalar("allowed_tools", "Read"),
+                "unknown setting `allowed_tools`",
+            ),
+            (
+                scalar("disallowed_tools", "Read"),
+                "unknown setting `disallowed_tools`",
+            ),
+            (scalar("modle", "gpt-5.1-codex"), "did you mean `model`"),
+        ];
+        for (entry, problem) in cases {
+            let (key, line) = (entry.key.clone(), entry.line);
+            let err = validate(&agent_with(vec![entry])).expect_err(&key);
+            assert_eq!((err.key.as_str(), err.line), (key.as_str(), line));
+            assert!(err.problem.contains(problem), "`{key}`: {}", err.problem);
         }
-    }
-
-    #[test]
-    fn claude_only_keys_are_unknown_here() {
-        for key in [
-            "permission_mode",
-            "tools",
-            "allowed_tools",
-            "disallowed_tools",
-        ] {
-            let Err(err) = validate(&agent_with(vec![scalar(key, "Read")])) else {
-                panic!("`{key}` must not be a codex setting");
-            };
-            assert_eq!(err.key, key);
-            assert!(
-                err.problem.contains("unknown setting"),
-                "`{key}`: {}",
-                err.problem
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_setting_is_rejected_with_a_hint() {
-        let err = validate(&agent_with(vec![scalar("modle", "gpt-5.1-codex")])).unwrap_err();
-        assert_eq!(err.key, "modle");
-        assert!(
-            err.problem.contains("did you mean `model`"),
-            "{}",
-            err.problem
-        );
-    }
-
-    #[test]
-    fn absent_optionals_default_to_none() {
-        let cfg = validate(&agent_with(Vec::new())).expect("valid");
-        assert_eq!(cfg, CodexAgentConfig::default());
-    }
-
-    #[test]
-    fn settings_keys_are_sorted_and_complete() {
-        assert_eq!(settings_keys(), vec!["effort", "model", "session"]);
-        assert!(DURATION_KEYS.is_empty(), "codex reads no duration setting");
     }
 }

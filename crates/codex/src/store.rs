@@ -110,37 +110,30 @@ mod tests {
 
     #[test]
     fn records_and_reads_back_a_thread_id() {
+        // The realistic shape of `<service>/<agent>/<key>`: a packaged service, unicode
+        // and a `/`-bearing claim.
+        let key = "afkd.selfdev/デプロイ bot/groom-cards/1OW0pvbF#2";
+        let thread = "0199a213-81c0-7800-8aa1-bbab2a035a53";
         let dir = tempfile::tempdir().unwrap();
         let (store, path) = store_at(dir.path());
-        assert_eq!(store.get("svc/bot/card-42"), None, "cold before any record");
+        assert_eq!(store.get(key), None, "cold before any record");
 
-        store.record("svc/bot/card-42", "0199a213-81c0-7800-8aa1-bbab2a035a53");
+        store.record(key, thread);
+        assert_eq!(store.get(key).as_deref(), Some(thread));
+        // The on-disk shape an operator reads: pretty JSON with a trailing newline
+        // (the `claims.json` idiom), and the rename consumed the sibling temp file.
         assert_eq!(
-            store.get("svc/bot/card-42").as_deref(),
-            Some("0199a213-81c0-7800-8aa1-bbab2a035a53")
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{{\n  \"{key}\": \"{thread}\"\n}}\n")
         );
-        // The on-disk shape an operator reads: pretty JSON, one entry per key, with a
-        // trailing newline (the `claims.json` idiom).
-        let body = std::fs::read_to_string(&path).unwrap();
-        assert!(body.ends_with("}\n"), "trailing newline: {body:?}");
-        assert!(body.contains("\n  \"svc/bot/card-42\""), "pretty: {body:?}");
-    }
-
-    #[test]
-    fn a_reload_from_the_same_path_sees_the_recorded_id() {
-        // "The map survives a daemon restart": a *second* store over the same path —
-        // what a config reload (a new router, a new store) or a restart builds — reads
-        // the entry the first one recorded, because nothing is cached in memory.
-        let dir = tempfile::tempdir().unwrap();
-        let (first, path) = store_at(dir.path());
-        first.record("svc/bot/card-42", "thread-1");
-
+        assert!(!path.with_extension("json.tmp").exists());
+        // The map survives a restart: a second store over the same path — what a
+        // config reload or a restart builds — reads it, because nothing is cached.
         let reloaded = SessionStore::at(Some(path));
-        assert_eq!(
-            reloaded.get("svc/bot/card-42").as_deref(),
-            Some("thread-1"),
-            "a freshly-built store reads the persisted entry"
-        );
+        assert_eq!(reloaded.get(key).as_deref(), Some(thread));
+        // A different id for the same key replaces it (a cold start after a miss).
+        store.record(key, "t-2");
+        assert_eq!(reloaded.get(key).as_deref(), Some("t-2"));
     }
 
     #[test]
@@ -193,38 +186,5 @@ mod tests {
             map.get("svc/bot/card-3").map(String::as_str),
             Some("thread-c")
         );
-    }
-
-    #[test]
-    fn the_temp_file_is_consumed_and_keys_hold_adversarial_text() {
-        // The rename consumed the sibling temp (no `.json.tmp` litter), and a key
-        // carrying a packaged service, unicode and a `/`-bearing claim round-trips
-        // through the JSON exactly — the realistic shape of `<service>/<agent>/<key>`.
-        let dir = tempfile::tempdir().unwrap();
-        let (store, path) = store_at(dir.path());
-        let key = "afkd.selfdev/デプロイ bot/groom-cards/1OW0pvbF#2";
-        store.record(key, "0199a213-81c0-7800-8aa1-bbab2a035a53");
-        assert_eq!(
-            store.get(key).as_deref(),
-            Some("0199a213-81c0-7800-8aa1-bbab2a035a53")
-        );
-        assert!(
-            !path.with_extension("json.tmp").exists(),
-            "the rename should have consumed the temp file"
-        );
-    }
-
-    #[test]
-    fn recording_the_same_id_twice_is_idempotent() {
-        // A resume re-records the id it just used; the file must not churn.
-        let dir = tempfile::tempdir().unwrap();
-        let (store, path) = store_at(dir.path());
-        store.record("k", "t-1");
-        let first = std::fs::read_to_string(&path).unwrap();
-        store.record("k", "t-1");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
-        // A *different* id for the same key replaces it (a cold-start after a miss).
-        store.record("k", "t-2");
-        assert_eq!(store.get("k").as_deref(), Some("t-2"));
     }
 }
