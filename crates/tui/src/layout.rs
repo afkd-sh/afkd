@@ -2038,7 +2038,7 @@ mod tests {
         // compile-time version only when the daemon's differs, the dot and state word, the
         // uptime through the shared two-unit `format_elapsed` (seconds dropped from an hour up,
         // so a 1s tick never jitters it), the `up`/`down` tally (no `down` while all are
-        // alive), and the session's summed tokens and cost.
+        // alive), and the session's summed tokens and cost, `$0.00` on an empty board.
         const CLIENT: &str = env!("CARGO_PKG_VERSION");
         let line = |m: &DashboardModel, after: u64| {
             let p = plan_header(&view(m, m.started + Duration::from_secs(after)).header, 200);
@@ -2099,6 +2099,12 @@ mod tests {
                 spent,
                 0,
                 format!("afkd {CLIENT} · ● Running 0s · 2 up | 1.5k tok · $0.34 · afkd.conf"),
+            ),
+            (
+                "no services",
+                DashboardModel::seed("afkd.conf", Instant::now(), vec![]),
+                0,
+                format!("afkd {CLIENT} · ● Running 0s · 0 up | {calm}"),
             ),
             (
                 "under an hour",

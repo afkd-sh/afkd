@@ -418,15 +418,17 @@ pub fn render_status(
 
     if let Some(v) = &value {
         if let Some(services) = v["services"].as_array() {
-            // Tokens and cost summed across services, as the dashboard header folds them.
+            // Tokens and cost summed across services, as the dashboard header folds them. The
+            // cost folds from `0.0`: `f64`'s `Sum` starts from `-0.0`, which an empty `services`
+            // would print as `$-0.00`.
             let tokens: u64 = services
                 .iter()
                 .map(|s| s["tokens"].as_u64().unwrap_or(0))
                 .sum();
-            let cost: f64 = services
+            let cost = services
                 .iter()
                 .map(|s| s["cost"].as_f64().unwrap_or(0.0))
-                .sum();
+                .fold(0.0, |total, cost| total + cost);
             lines[0].push_str(&format!(" · {tokens} tok · ${cost:.2}"));
 
             for s in services {
@@ -803,7 +805,8 @@ mod tests {
         // snapshot appends the run-wide usage. ADR-0079 §2b: a report read off another
         // daemon's wire says whose it is, in the header and nowhere else, so the remote
         // header is the local one with the endpoint inserted — a missed arm would silently
-        // report as the local daemon.
+        // report as the local daemon. Over an empty `services` the usage reads
+        // `0 tok · $0.00`, not `$-0.00`.
         let running = r#"{"pid":4123,"config_path":"/h/.config/afkd/afkd.conf",
             "started_ms":1000,"updated_ms":5000,
             "services":[{"name":"stlkr2","state":"busy","runs":12,"failures":1,"errors":0,
@@ -813,6 +816,7 @@ mod tests {
             "services":[{"name":"noodles.discuss","state":"idle","runs":3,"failures":1,
               "errors":0,"breadcrumb":null,"last_error":null,"last_run":null,
               "tokens":2048,"turns":4,"cost":0.92}]}"#;
+        let empty = r#"{"pid":9,"config_path":"c","started_ms":0,"updated_ms":1000,"services":[]}"#;
         let endpoint = "orion:8788";
         for (snapshot, pid, now, header) in [
             (
@@ -826,6 +830,12 @@ mod tests {
                 None,
                 61_000,
                 "afkd: not running (last seen 1m00s ago) · 2048 tok · $0.92",
+            ),
+            (
+                Some(empty),
+                None,
+                61_000,
+                "afkd: not running (last seen 1m00s ago) · 0 tok · $0.00",
             ),
             (
                 None,

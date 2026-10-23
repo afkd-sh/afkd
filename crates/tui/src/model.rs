@@ -1637,9 +1637,13 @@ impl DashboardModel {
         self.cards.iter().map(|c| c.tokens_total).sum()
     }
 
-    /// The session's total agent cost in USD across every card.
+    /// The session's total agent cost in USD across every card. It folds from `0.0`: `f64`'s
+    /// `Sum` starts from `-0.0`, which a board with no services would print as `$-0.00`.
     pub fn total_cost(&self) -> f64 {
-        self.cards.iter().map(|c| c.cost_total).sum()
+        self.cards
+            .iter()
+            .map(|c| c.cost_total)
+            .fold(0.0, |total, cost| total + cost)
     }
 
     /// The row cards surviving the `/` needle alone. A family matches by its base, its group
