@@ -1,7 +1,8 @@
 //! The `instances auto` pool controller: one copy is always idle and ready. The moment none
 //! is, and none waits at a lane's door, afkd mints another; a copy idle for
-//! [`IDLE_COOL_DOWN`] while another idle copy exists is stopped and dropped. A copy queued at
-//! a door proves the lane is the bottleneck, so a narrowed lane throttles the pool. The base
+//! [`IDLE_COOL_DOWN`] while another spare exists is stopped and dropped. A copy waiting at a
+//! door before its poll has claimed nothing, so it is a spare like an idle one. A copy queued
+//! at a door proves the lane is the bottleneck, so a narrowed lane throttles the pool. The base
 //! is copy 0, `<base>.0`, never minted or retired; copies above it are named through the one
 //! [`instance_name`] rule. Stopping the base parks the pool: it mints nothing and every
 //! ephemeral retires on its cool-down. [`Autoscale`] decorates the [`Reporter`], forwarding
@@ -49,26 +50,48 @@ const MINT_CRASH_LIMIT: u32 = 3;
 /// it exists so a stop that never settles cannot disable retiring for the daemon's life.
 const RETIRE_SETTLE_LIMIT: Duration = Duration::from_secs(3600);
 
-/// One pool member's live state. `Idle` alone is capacity and alone carries a clock. A poll
-/// is not occupation: a poller cycles idle, checking, idle every beat, and reading that as
-/// busy would mint on every beat.
+/// One pool member's live state. `Idle` and `QueuedToPoll` are the spares and carry a clock.
+/// A poll is not occupation: a poller cycles idle, checking, idle every beat, and reading
+/// that as busy would mint on every beat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Member {
     /// Armed and unoccupied since this instant: the pool's spare capacity.
     Idle {
-        /// When this idle spell began, refreshed by a real state change, never by a poll,
-        /// or a spare poller would never cool down.
+        /// When this idle spell began, refreshed by a real state change, never by a poll or
+        /// a wait to poll, or a spare poller would never cool down.
         since: Instant,
     },
     /// Occupied: a run is running.
     Busy,
-    /// Parked at a lane's door: neither capacity nor reason to mint, and clockless, so a
-    /// waiter is never retired for age.
+    /// Parked at a lane's door with a run already due: neither capacity nor reason to mint,
+    /// and clockless, so it is never retired for age.
     Queued,
+    /// Parked at a lane's door before its beat polls: it has claimed nothing, so it is a
+    /// spare like `Idle` and carries the idle spell it entered the wait with. Still a cue not
+    /// to mint: another copy would only join the same line.
+    QueuedToPoll {
+        /// When this idle spell began, kept across the wait and the poll that follows it.
+        since: Instant,
+    },
     /// A `Stop` is in flight: not capacity, not retirable again.
     Retiring,
     /// Its `init` faulted. Never capacity; dropped like a retired copy.
     Crashed,
+}
+
+impl Member {
+    /// When this spare's idle spell began, or `None` for a member that is no spare.
+    fn spare_since(&self) -> Option<Instant> {
+        match self {
+            Member::Idle { since } | Member::QueuedToPoll { since } => Some(*since),
+            _ => None,
+        }
+    }
+
+    /// Whether it waits at a lane's door, whichever wait it is.
+    fn at_the_door(&self) -> bool {
+        matches!(self, Member::Queued | Member::QueuedToPoll { .. })
+    }
 }
 
 /// The one action a tick may take on one pool, by index, resolved to a name only at the seam.
@@ -157,20 +180,24 @@ fn instance_index(base: &str, name: &str) -> Option<usize> {
 
 /// The policy, whole and pure: what one pool does this tick.
 ///
+/// A spare is a member idle or waiting at a door before its poll; a copy waiting with a run
+/// already due is no spare.
+///
 /// 1. One mint and one retire at a time, tracked apart: a retire never blocks a mint, since
 ///    the retiring copy keeps its index in `taken`; a brief second spare is shed by the
-///    cool-down. A copy whose stop is on the wire is never idle, whatever its last edge.
+///    cool-down. A copy whose stop is on the wire is never a spare, nor at a door, whatever
+///    its last edge.
 /// 2. A reload-forced drain retires the next ephemeral regardless, a queued one included, or
 ///    a drain declared while the lane is shut would never clear its flag.
 /// 3. A base absent, retiring or crashed parks the pool: no mint. A base at a lane's door is
 ///    in service. The controller never arms, stops or retires the base itself.
 /// 4. Too many crashed mints: no mint, for good until a reload re-creates the pool. A live
 ///    pool freezes whole; a parked one still drains through rule 6.
-/// 5. No member idle, none at a door, and room under the ceiling: mint at the lowest free
-///    index. So on a lane of N a pool settles at N running plus one waiting.
-/// 6. More than one member idle and the longest-idle ephemeral cooled past `cool_down`:
+/// 5. No spare, none at a door, and room under the ceiling: mint at the lowest free index.
+///    So on a lane of N a pool settles at N running plus one waiting.
+/// 6. More than one spare and the longest-idle ephemeral spare cooled past `cool_down`:
 ///    retire it, which keeps the last spare warm. A parked pool drops "more than one" and
-///    sheds every cooled copy; a busy or queued one goes when it next reads idle.
+///    sheds every cooled copy; a busy or queued one goes when it next reads as a spare.
 /// 7. Otherwise nothing.
 fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
     if pool.retire_all {
@@ -180,32 +207,42 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
         // The lowest still-stoppable ephemeral, a queued one included.
         return pool
             .ephemerals()
-            .find(|(_, m)| matches!(m, Member::Idle { .. } | Member::Busy | Member::Queued))
+            .find(|(_, m)| {
+                matches!(
+                    m,
+                    Member::Idle { .. }
+                        | Member::Busy
+                        | Member::Queued
+                        | Member::QueuedToPoll { .. }
+                )
+            })
             .map(|(k, _)| Action::Retire(k));
     }
     // The base puts the pool in service; both gates below gate the mint alone.
     let base_live = matches!(
         pool.members.get(&0),
-        Some(Member::Idle { .. } | Member::Busy | Member::Queued)
+        Some(Member::Idle { .. } | Member::Busy | Member::Queued | Member::QueuedToPoll { .. })
     );
     if base_live && pool.mint_crashes >= MINT_CRASH_LIMIT {
         return None;
     }
-    let idle: Vec<(usize, Instant)> = pool
+    let spares: Vec<(usize, Instant)> = pool
         .members
         .iter()
         // The copy whose stop is on the wire is not capacity, or a run it won before the
         // drive loop saw the token would decline the mint for the whole drain.
         .filter(|(k, _)| Some(**k) != pool.retiring_index())
-        .filter_map(|(k, m)| match m {
-            Member::Idle { since } => Some((*k, *since)),
-            _ => None,
-        })
+        .filter_map(|(k, m)| m.spare_since().map(|since| (*k, since)))
         .collect();
-    // A copy at a door proves the lane is the bottleneck. Retiring and queued are exclusive,
-    // so no `retiring_index` filter here.
-    let queued = pool.members.values().any(|m| matches!(m, Member::Queued));
-    if idle.is_empty() {
+    // A copy at a door proves the lane is the bottleneck. Not the one whose stop is on the
+    // wire: its beat can still announce a wait before it sees the token, and it is leaving
+    // the line.
+    let queued = pool
+        .members
+        .iter()
+        .filter(|(k, _)| Some(**k) != pool.retiring_index())
+        .any(|(_, m)| m.at_the_door());
+    if spares.is_empty() {
         if !base_live || queued {
             return None;
         }
@@ -221,13 +258,14 @@ fn decide(pool: &Pool, now: Instant, cool_down: Duration) -> Option<Action> {
             .map(Action::Spawn);
     }
     // The warm spare is for a live base only.
-    if base_live && idle.len() <= 1 {
+    if base_live && spares.len() <= 1 {
         return None;
     }
     if pool.retiring.is_some() {
         return None;
     }
-    idle.into_iter()
+    spares
+        .into_iter()
         .filter(|(k, _)| *k > 0)
         .min_by_key(|(_, since)| *since)
         .filter(|(_, since)| now.duration_since(*since) >= cool_down)
@@ -389,7 +427,8 @@ impl Autoscale {
     }
 
     /// Commit a chosen retire under the pool lock, re-confirmed: a copy that took work since
-    /// the snapshot must not be stopped for being idle. `None` abandons it for the next tick.
+    /// the snapshot must not be stopped for being a spare. `None` abandons it for the next
+    /// tick.
     /// A reload-forced drain is not re-confirmed; its reason is read from the live pool.
     fn commit_retire(&self, base: &str, index: usize) -> Option<(String, &'static str)> {
         // Read before the lock, and stamped on the slot, so the settle limit measures from
@@ -397,7 +436,11 @@ impl Autoscale {
         let now = self.clock.now();
         let mut pools = self.pools();
         let pool = pools.get_mut(base)?;
-        if !pool.retire_all && !matches!(pool.members.get(&index), Some(Member::Idle { .. })) {
+        let spare = pool
+            .members
+            .get(&index)
+            .is_some_and(|m| m.spare_since().is_some());
+        if !pool.retire_all && !spare {
             return None;
         }
         pool.retiring = Some((index, now));
@@ -616,11 +659,16 @@ impl Autoscale {
         let Some(pool) = pools.get_mut(&base) else {
             return;
         };
-        // An already-idle member keeps its instant, or a spare poller would never cool down.
-        if let (Member::Idle { .. }, Some(Member::Idle { .. })) = (state, pool.members.get(&index))
-        {
-            return;
-        }
+        // A spare staying a spare keeps its instant, or a poller that polls or waits to poll
+        // would never cool down.
+        let state = match (
+            state,
+            pool.members.get(&index).and_then(Member::spare_since),
+        ) {
+            (Member::Idle { .. }, Some(since)) => Member::Idle { since },
+            (Member::QueuedToPoll { .. }, Some(since)) => Member::QueuedToPoll { since },
+            _ => state,
+        };
         pool.members.insert(index, state);
         // A member that arrived without our mint (adopted, or operator-restarted) must still
         // be off the spawn search.
@@ -888,13 +936,27 @@ impl Reporter for Autoscale {
     fn queue_waiting(&self, service: &str, queue: &str) {
         self.inner.queue_waiting(service, queue);
         // A wait at a door is not work: folding it `Busy` would grow the pool against a lane
-        // that admits nothing. `run_started` or `check_started` closes it.
+        // that admits nothing. A run is due, though, so it is no spare either. `run_started`
+        // closes it.
         self.set_member(service, Member::Queued);
+    }
+
+    fn queue_waiting_to_poll(&self, service: &str, queue: &str) {
+        self.inner.queue_waiting_to_poll(service, queue);
+        // The beat waits before it polls, having claimed nothing: a spare, keeping the idle
+        // spell it had. `check_started` closes it.
+        self.set_member(
+            service,
+            Member::QueuedToPoll {
+                since: self.clock.now(),
+            },
+        );
     }
 
     fn check_started(&self, service: &str) {
         self.inner.check_started(service);
-        // A poll is not occupation. It also closes a `queue_waiting`.
+        // A poll is not occupation. It also closes a `queue_waiting_to_poll`, keeping the
+        // spell the wait carried.
         self.set_member(service, self.idle_now());
     }
 
@@ -1118,6 +1180,11 @@ mod tests {
         Member::Idle { since: now - ago }
     }
 
+    /// A member waiting at a lane's door before its poll, idle for `ago` at `now`.
+    fn waiting_for(now: Instant, ago: Duration) -> Member {
+        Member::QueuedToPoll { since: now - ago }
+    }
+
     /// `pool` with `edit` applied: the in-flight and drain fields a row sets by hand.
     fn edited(mut pool: Pool, edit: impl FnOnce(&mut Pool)) -> Pool {
         edit(&mut pool);
@@ -1143,6 +1210,7 @@ mod tests {
         let cool = TEST_COOL_DOWN;
         let just_under = cool - Duration::from_millis(1);
         let idle = |ago| idle_for(now, ago);
+        let waiting = |ago| waiting_for(now, ago);
         let all_busy: Vec<(usize, Member)> =
             (0..MAX_INSTANCES).map(|k| (k, Member::Busy)).collect();
         let four = |queued: Option<usize>| {
@@ -1338,17 +1406,31 @@ mod tests {
             // The whole shape of the fault: one copy at a door that admits nothing holds the
             // mint, since another copy would only join the same line one deeper.
             (
-                "a queued base alone grows for nobody",
+                "a base waiting with a run due grows for nobody",
                 pool_with(&[(0, Member::Queued)]),
                 None,
             ),
             (
-                "a lane of one settles at the base plus one at the door",
+                "a waiting base alone grows for nobody",
+                pool_with(&[(0, waiting(Duration::ZERO))]),
+                None,
+            ),
+            (
+                "a lane of one settles at the base plus one at the door with a run due",
                 pool_with(&[(0, Member::Busy), (1, Member::Queued)]),
                 None,
             ),
             (
-                "one queued copy among busy ones is still the bottleneck",
+                "a lane of two settles at two running plus one waiting to poll",
+                pool_with(&[
+                    (0, Member::Busy),
+                    (1, Member::Busy),
+                    (2, waiting(cool * 10)),
+                ]),
+                None,
+            ),
+            (
+                "one copy with a run due among busy ones is still the bottleneck",
                 four(Some(2)),
                 None,
             ),
@@ -1357,18 +1439,114 @@ mod tests {
                 four(None),
                 Some(Action::Spawn(4)),
             ),
-            // A wait is neither work nor a spare, and a queued base is in service, not
-            // parked: the pool keeps its last warm spare however long it has cooled …
+            // A wait for a due run is neither work nor a spare, and such a base is in
+            // service, not parked: the pool keeps its last warm spare however long it has
+            // cooled …
             (
-                "a queued base keeps its one cooled spare",
+                "a base waiting with a run due keeps its one cooled spare",
                 pool_with(&[(0, Member::Queued), (1, idle(cool * 2))]),
                 None,
             ),
-            // … and sheds only the cooled surplus.
+            // … and sheds only the cooled surplus …
             (
-                "a queued base sheds its cooled surplus",
+                "a base waiting with a run due sheds its cooled surplus",
                 pool_with(&[(0, Member::Queued), (1, idle(cool)), (2, idle(cool * 2))]),
                 Some(Action::Retire(2)),
+            ),
+            // … while the copies waiting with a run due are never retired for age.
+            (
+                "copies waiting with a run due are never retired for age",
+                pool_with(&[
+                    (0, idle(Duration::ZERO)),
+                    (1, Member::Queued),
+                    (2, Member::Queued),
+                ]),
+                None,
+            ),
+            // A wait before the poll has claimed nothing: that copy is a spare, so a shut
+            // lane sheds its waiters one at a time, coldest first, down to the base.
+            (
+                "a shut lane sheds the coldest waiting copy",
+                pool_with(&[
+                    (0, waiting(cool * 4)),
+                    (1, waiting(cool)),
+                    (2, waiting(cool * 2)),
+                    (3, waiting(cool * 3)),
+                    (4, waiting(just_under)),
+                ]),
+                Some(Action::Retire(3)),
+            ),
+            (
+                "the base and one cooled waiting copy: the copy goes",
+                pool_with(&[(0, waiting(cool * 10)), (1, waiting(cool))]),
+                Some(Action::Retire(1)),
+            ),
+            (
+                "a shut lane keeps the base as its one waiter",
+                pool_with(&[(0, waiting(cool * 10))]),
+                None,
+            ),
+            (
+                "one idle and two cooled waiters keep exactly one spare",
+                pool_with(&[
+                    (0, Member::Busy),
+                    (1, idle(Duration::ZERO)),
+                    (2, waiting(cool * 2)),
+                    (3, waiting(cool * 3)),
+                ]),
+                Some(Action::Retire(3)),
+            ),
+            (
+                "the coldest of idle and waiting goes, an idle one included",
+                pool_with(&[
+                    (0, Member::Busy),
+                    (1, idle(cool * 3)),
+                    (2, waiting(cool * 2)),
+                ]),
+                Some(Action::Retire(1)),
+            ),
+            (
+                "a lone waiting spare stays",
+                pool_with(&[(0, Member::Busy), (1, waiting(cool * 10_000))]),
+                None,
+            ),
+            (
+                "a waiter not yet cooled stays",
+                pool_with(&[(0, idle(cool * 2)), (1, waiting(just_under))]),
+                None,
+            ),
+            // Three cooled waiters, for the same reason as the idle row above.
+            (
+                "a retire in flight blocks a second waiter's retire",
+                edited(
+                    pool_with(&[
+                        (0, waiting(cool * 2)),
+                        (1, waiting(cool * 2)),
+                        (2, waiting(cool * 2)),
+                    ]),
+                    |p| p.retiring = Some((1, now)),
+                ),
+                None,
+            ),
+            (
+                "a waiting copy with its stop on the wire is never the spare",
+                edited(
+                    pool_with(&[
+                        (0, Member::Busy),
+                        (1, waiting(Duration::ZERO)),
+                        (2, Member::Busy),
+                    ]),
+                    |p| p.retiring = Some((1, now)),
+                ),
+                Some(Action::Spawn(3)),
+            ),
+            (
+                "retire_all drains a copy waiting to poll",
+                edited(
+                    pool_with(&[(0, idle(Duration::ZERO)), (1, waiting(Duration::ZERO))]),
+                    |p| p.retire_all = true,
+                ),
+                Some(Action::Retire(1)),
             ),
             (
                 "a pool that never armed mints nothing",
@@ -1405,6 +1583,21 @@ mod tests {
                     "the last copy goes too",
                     parked_pool(base, &[(1, idle(cool))]),
                     Some(Action::Retire(1)),
+                ),
+                (
+                    "a waiting copy goes too",
+                    parked_pool(base, &[(1, waiting(cool))]),
+                    Some(Action::Retire(1)),
+                ),
+                (
+                    "the coldest of idle and waiting goes first",
+                    parked_pool(base, &[(1, idle(cool)), (2, waiting(cool * 2))]),
+                    Some(Action::Retire(2)),
+                ),
+                (
+                    "a copy waiting with a run due stays",
+                    parked_pool(base, &[(1, Member::Queued)]),
+                    None,
                 ),
                 (
                     "one copy at a time",
@@ -1466,14 +1659,23 @@ mod tests {
         }
     }
 
-    // --- a copy at a lane's door is neither capacity nor a mint's cue -----------
+    // --- a copy at a lane's door is never capacity; before its poll it is a spare --
 
-    /// A harness whose `bosse` is armed and parked at the `hold` lane's door — the fold
-    /// every close below starts from.
+    /// A harness whose `bosse` is armed and parked at the `hold` lane's door with a run
+    /// already due — the runner path's fold every close below starts from.
     fn waiting_at_the_door() -> Harness {
         let h = Harness::new(HELD);
         h.autoscale.service_armed("bosse.0");
         h.autoscale.queue_waiting("bosse.0", "hold");
+        h
+    }
+
+    /// [`waiting_at_the_door`] for a beat that waits before it polls: the claim-bearing
+    /// path's fold.
+    fn waiting_to_poll() -> Harness {
+        let h = Harness::new(HELD);
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.queue_waiting_to_poll("bosse.0", "hold");
         h
     }
 
@@ -1487,28 +1689,163 @@ mod tests {
         assert_eq!(h.members("bosse.0"), vec![(0, Member::Busy)]);
 
         // The claim-bearing path: the beat raises `check_started` the instant it wins the
-        // lane, having claimed nothing yet. The idle spell starts at the **door-exit**, so
-        // the cool-down runs from here rather than from the arm before the wait.
-        let h = waiting_at_the_door();
+        // lane, having claimed nothing yet. The idle spell it armed with runs on through
+        // the wait and the poll, so the cool-down counts from the arm, not the door-exit.
+        let h = waiting_to_poll();
+        let armed = h.clock.now();
         h.clock.advance(TEST_COOL_DOWN);
         h.autoscale.check_started("bosse.0");
         assert_eq!(
             h.members("bosse.0"),
-            vec![(
-                0,
-                Member::Idle {
-                    since: h.clock.now()
-                }
-            )],
-            "winning the lane stamps a fresh idle spell",
+            vec![(0, Member::Idle { since: armed })],
+            "winning the lane keeps the spell the wait carried",
         );
 
         // A wait a stop cuts short is closed by neither, by contract — the drain's own
         // edge lands microseconds later and folds `Retiring`, so a doomed waiter is never
-        // counted as capacity.
-        let h = waiting_at_the_door();
-        h.autoscale.service_stopping("bosse.0");
-        assert_eq!(h.members("bosse.0"), vec![(0, Member::Retiring)]);
+        // counted as capacity. Either wait.
+        for h in [waiting_at_the_door(), waiting_to_poll()] {
+            h.autoscale.service_stopping("bosse.0");
+            assert_eq!(h.members("bosse.0"), vec![(0, Member::Retiring)]);
+        }
+    }
+
+    #[test]
+    fn a_wait_to_poll_never_restarts_the_idle_clock() {
+        // A spare on a contended lane queues on most beats. If the wait, or the poll that
+        // follows it, refreshed the idle stamp, the spare would never cool down. Arm two
+        // copies, have both wait at the door and then poll across the whole cool-down, and
+        // assert the copy keeps its arm instant throughout and still retires.
+        let h = Harness::new(HELD);
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
+        let armed = h.clock.now();
+        for _ in 0..10 {
+            h.clock.advance(TEST_COOL_DOWN / 5);
+            for copy in ["bosse.0", "bosse.1"] {
+                h.autoscale.queue_waiting_to_poll(copy, "hold");
+            }
+            assert_eq!(
+                h.members("bosse.0")[1],
+                (1, Member::QueuedToPoll { since: armed }),
+                "the wait carries the spell in",
+            );
+            for copy in ["bosse.0", "bosse.1"] {
+                h.autoscale.check_started(copy);
+                h.autoscale.check_finished(copy);
+            }
+            assert_eq!(
+                h.members("bosse.0")[1],
+                (1, Member::Idle { since: armed }),
+                "and the poll carries it out",
+            );
+        }
+        let _ = h.drain();
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            vec!["Stop:bosse.1".to_string()],
+            "the spare cooled down though it queued on every beat",
+        );
+    }
+
+    #[test]
+    fn a_wait_for_a_due_run_still_drops_the_idle_clock() {
+        // A copy waiting with a run already due holds that run: stopping it would lose it.
+        // So its wait drops the spell and it is never retired for age, however long the lane
+        // stays shut; only the run's end starts a fresh spell.
+        let h = Harness::new(HELD);
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
+        h.autoscale.queue_waiting("bosse.1", "hold");
+        h.clock.advance(TEST_COOL_DOWN * 10);
+        let _ = h.drain();
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new(), "a due run's waiter stays");
+        assert_eq!(h.members("bosse.0")[1], (1, Member::Queued));
+
+        h.autoscale.run_started("bosse.1");
+        h.autoscale.run_ok("bosse.1", Duration::ZERO);
+        h.clock.advance(TEST_COOL_DOWN - Duration::from_millis(1));
+        h.autoscale.tick();
+        assert_eq!(
+            h.drain(),
+            Vec::<String>::new(),
+            "its spell restarted at the run's end",
+        );
+        h.clock.advance(Duration::from_millis(1));
+        h.autoscale.tick();
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
+    }
+
+    /// Settle the retire the last tick sent: the stop's two edges, which drop the copy.
+    fn settle_retire(h: &Harness, copy: &str) {
+        h.autoscale.service_stopping(copy);
+        h.autoscale.service_paused(copy, true);
+        assert_eq!(h.drain(), vec![format!("Remove:{copy}")], "{copy} drops");
+    }
+
+    #[test]
+    fn a_pool_waiting_to_poll_on_a_shut_lane_sheds_to_its_base() {
+        // The symptom: a pool grown to five behind a lane brownout holds shut, every copy's
+        // beat parked at the door before its poll. All five are spares, so the four copies
+        // retire on their clocks — longest-idle first, one per settled stop — and the base
+        // stays as the pool's one waiter.
+        let h = Harness::new(HELD);
+        for copy in 0..5 {
+            let name = sibling("bosse.0", copy);
+            h.autoscale.service_armed(&name);
+            h.autoscale.queue_waiting_to_poll(&name, "hold");
+            h.clock.advance(Duration::from_secs(60));
+        }
+        h.clock.advance(TEST_COOL_DOWN);
+        let _ = h.drain();
+        for copy in ["bosse.1", "bosse.2", "bosse.3", "bosse.4"] {
+            h.autoscale.tick();
+            assert_eq!(h.drain(), vec![format!("Stop:{copy}")], "the coldest goes");
+            h.autoscale.tick();
+            assert_eq!(h.drain(), Vec::<String>::new(), "one retire at a time");
+            settle_retire(&h, copy);
+        }
+        assert!(
+            matches!(h.members("bosse.0")[..], [(0, Member::QueuedToPoll { .. })]),
+            "the base is kept, still waiting: {:?}",
+            h.members("bosse.0"),
+        );
+        h.clock.advance(TEST_COOL_DOWN * 10);
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new(), "and nothing grows or goes");
+
+        // A busy base, one copy idle and the rest at the door: still exactly one spare
+        // kept. `bosse.2` won the lane and ran, so it is the latest to idle and it stays.
+        let h = Harness::new(HELD);
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.run_started("bosse.0");
+        for copy in ["bosse.1", "bosse.2", "bosse.3"] {
+            h.autoscale.service_armed(copy);
+            h.autoscale.queue_waiting_to_poll(copy, "hold");
+            h.clock.advance(Duration::from_secs(60));
+        }
+        h.autoscale.check_started("bosse.2");
+        h.autoscale.run_started("bosse.2");
+        h.autoscale.run_ok("bosse.2", Duration::ZERO);
+        h.clock.advance(TEST_COOL_DOWN);
+        let _ = h.drain();
+        for copy in ["bosse.1", "bosse.3"] {
+            h.autoscale.tick();
+            assert_eq!(h.drain(), vec![format!("Stop:{copy}")], "a waiter goes");
+            settle_retire(&h, copy);
+        }
+        h.autoscale.tick();
+        assert_eq!(h.drain(), Vec::<String>::new(), "the last spare stays");
+        assert_eq!(
+            h.members("bosse.0")
+                .into_iter()
+                .map(|(k, m)| (k, m.spare_since().is_some()))
+                .collect::<Vec<_>>(),
+            vec![(0, false), (2, true)],
+            "a busy base and exactly one spare",
+        );
     }
 
     // --- A poll is never occupation ---------------------------------------
@@ -1590,6 +1927,44 @@ mod tests {
         );
         assert_eq!(h.members("bosse.0")[1], (1, Member::Retiring));
         assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(1));
+    }
+
+    #[test]
+    fn a_retire_of_a_waiting_copy_commits_and_backs_off_once_it_runs() {
+        // The commit's re-read accepts a copy still waiting before its poll — it has
+        // claimed nothing — and backs off from one whose wait has since become a run.
+        let h = Harness::new(HELD);
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
+        h.autoscale.service_armed("bosse.2");
+        h.clock.advance(TEST_COOL_DOWN);
+        h.autoscale.queue_waiting_to_poll("bosse.1", "hold");
+        assert_eq!(
+            h.autoscale.commit_retire("bosse.0", 1),
+            Some(("bosse.1".to_string(), "idle past the cool-down")),
+            "a waiter is retired as a spare",
+        );
+        assert_eq!(h.members("bosse.0")[1], (1, Member::Retiring));
+
+        h.autoscale.queue_waiting_to_poll("bosse.2", "hold");
+        h.autoscale.check_started("bosse.2");
+        h.autoscale.run_started("bosse.2");
+        assert_eq!(h.autoscale.commit_retire("bosse.0", 2), None, "it runs now");
+        assert_eq!(
+            h.members("bosse.0")[2],
+            (2, Member::Busy),
+            "not overwritten"
+        );
+
+        // And a wait for a due run is never confirmed as a spare.
+        h.autoscale.run_ok("bosse.2", Duration::ZERO);
+        h.autoscale.queue_waiting("bosse.2", "hold");
+        assert_eq!(
+            h.autoscale.commit_retire("bosse.0", 2),
+            None,
+            "a run is due"
+        );
+        assert_eq!(h.members("bosse.0")[2], (2, Member::Queued));
     }
 
     #[test]
@@ -2524,10 +2899,21 @@ mod tests {
         inbox: Arc<crate::headless::InterruptInbox>,
         handle: std::thread::JoinHandle<afkd_engine::supervisor::Shutdown>,
         home: tempfile::TempDir,
+        clock: Arc<ManualClock>,
     }
 
     impl PoolRun {
         fn start(config: Config, home: tempfile::TempDir) -> Self {
+            Self::start_with(config, home, ProviderRegistry::builtin())
+        }
+
+        /// [`Self::start`] under `providers`, for a pool on an installed plugin's kind.
+        fn start_with(
+            config: Config,
+            home: tempfile::TempDir,
+            providers: ProviderRegistry,
+        ) -> Self {
+            let providers = Arc::new(providers);
             let clock = ManualClock::new();
             let daemon = Arc::new(DaemonLog::start(
                 home.path(),
@@ -2561,7 +2947,7 @@ mod tests {
             let observer = Arc::clone(&autoscale) as Arc<dyn Reporter>;
             let (process_groups, active_runs, queues, provider_settings, services) =
                 match crate::build_first(
-                    &ProviderRegistry::builtin(),
+                    &providers,
                     &config,
                     None,
                     Some(Arc::clone(&observer)),
@@ -2586,7 +2972,7 @@ mod tests {
                     crate::FirstBuild::Refused(why) => panic!("unexpected refusal: {why}"),
                 };
             autoscale.attach_build(
-                Arc::new(ProviderRegistry::builtin()),
+                providers,
                 Arc::clone(&process_groups),
                 Arc::clone(&active_runs),
                 Arc::clone(&queues),
@@ -2610,6 +2996,7 @@ mod tests {
                 inbox,
                 handle,
                 home,
+                clock,
             }
         }
 
@@ -2773,6 +3160,147 @@ mod tests {
 
         // The drain cuts the lane wait rather than waiting on it: the waiter is dropped
         // within one `STOP_POLL` slice and the run simply never starts.
+        run.inbox.raise(Interrupt::Signal);
+        let _ = run.handle.join();
+    }
+
+    /// A registry holding one installed plugin under `root`, `linear`, whose main trigger
+    /// kind is a board tracker: the forge spine, which takes its lane before it polls.
+    fn linear_registry(root: &std::path::Path) -> ProviderRegistry {
+        let dir = root.join("linear");
+        std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+        std::fs::write(
+            dir.join(crate::plugins::MANIFEST_FILENAME),
+            "name = \"linear\"\nversion = \"0.3.1\"\nproto = 2\nshape = \"provider\"\n\
+             source = \"https://example.com/linear\"\nexec = \"afkd-linear\"\n\n\
+             [[kind]]\nname = \"linear\"\nrole = \"trigger\"\nmain = true\n\
+             [[kind.setting]]\nname = \"board\"\ntype = \"string\"\nrequired = true\n\
+             [[kind.setting]]\nname = \"poll_interval\"\ntype = \"duration\"\n\
+             [[kind.slot]]\nname = \"on_run\"\n\
+             param = [ { name = \"run\", type = \"afkd.Run\" } ]\n",
+        )
+        .expect("manifest");
+        let (plugins, faults) = crate::plugins::Plugins::load_from(root);
+        assert!(
+            faults.is_empty(),
+            "the fixture manifest is broken: {faults:?}"
+        );
+        ProviderRegistry::with_plugins(plugins)
+    }
+
+    /// The card's case on the real supervisor: an `instances auto` pool on a plugin tracker
+    /// behind a lane held shut, as brownout holds `shared.develop`. Every beat takes the lane
+    /// before it polls, so every copy parks at the door having claimed nothing — and the
+    /// plugin's binary is never spawned, which is what lets a test drive a plugin kind.
+    ///
+    /// Each copy's wait is the forge beat's own `queue_waiting_to_poll`, through the
+    /// production build and the controller as the outermost reporter. The base's one run
+    /// is a stand-in, driven into the controller by hand, since a real one would need the
+    /// lane open and the plugin answering; it is what lets the pool mint a copy at all.
+    #[test]
+    fn a_copy_waiting_to_poll_on_a_shut_lane_retires_as_a_spare() {
+        let home = tempfile::TempDir::new().unwrap();
+        let work = home.path().to_path_buf();
+        let providers = linear_registry(&work.join("plugins"));
+        let config = crate::testconfig::load_tree_with(
+            &[(
+                "daemon.afkd",
+                format!(
+                    r#"import "core"
+
+                    import "@local/linear"
+
+                    daemon {{
+                      runs_dir "{work}/runs"
+                    }}
+
+                    hold :: queue {{ capacity 0 }}
+
+                    bosse :: service(linear) {{
+                      board         "https://linear.example/acme/板-backlog"
+                      poll_interval 1h
+                      instances     auto
+                      queue         hold
+                      work_dir      "{work}"
+                      on_run(run: core.Run) {{
+                        $ true
+                      }}
+                    }}
+                    "#,
+                    work = work.display(),
+                ),
+            )],
+            &providers,
+        );
+        let run = PoolRun::start_with(config, home, providers);
+        let waiting = |m: Option<Member>| matches!(m, Some(Member::QueuedToPoll { .. }));
+
+        // The base's first beat parks at the door: a spare, and a cue not to mint.
+        run.wait_for("queued_to_poll:bosse.0:hold");
+        run.wait_member("`bosse.0` to fold waiting to poll", "bosse.0", 0, waiting);
+        for _ in 0..3 {
+            run.autoscale.tick();
+        }
+        assert_eq!(
+            run.autoscale.pools()["bosse.0"].members.len(),
+            1,
+            "no copy grew"
+        );
+        assert_eq!(run.autoscale.pools()["bosse.0"].minting, None);
+
+        // The stand-in run takes the base's spare away, so the pool mints `bosse.1`, whose
+        // first beat parks at the same door. A busy base plus one waiter is the lane-of-N
+        // bound, so the pool then holds.
+        run.autoscale.run_started("bosse.0");
+        run.autoscale.tick();
+        run.wait_for("armed:bosse.1");
+        run.wait_for("queued_to_poll:bosse.1:hold");
+        run.wait_member("`bosse.1` to fold waiting to poll", "bosse.0", 1, waiting);
+        run.clock.advance(TEST_COOL_DOWN * 10);
+        run.autoscale.tick();
+        assert!(
+            !run.events.snapshot().iter().any(|e| e == "armed:bosse.2"),
+            "a waiter blocks a mint: {:?}",
+            run.events.snapshot(),
+        );
+        assert_eq!(
+            run.autoscale.pools()["bosse.0"].retiring_index(),
+            None,
+            "a lone waiting spare stays",
+        );
+
+        // The base frees up: two spares, and the waiter, cooled since it armed though it
+        // never left the door, is the one that goes. A plain stop cuts its wait.
+        run.autoscale.run_ok("bosse.0", Duration::ZERO);
+        run.autoscale.tick();
+        run.wait_for("paused:bosse.1:true");
+        run.wait_member("`bosse.1` to drop", "bosse.0", 1, |m| m.is_none());
+        let seen = run.events.snapshot();
+        assert!(
+            !seen
+                .iter()
+                .any(|e| e == "checking:bosse.1" || e.starts_with("run_started:bosse.1")),
+            "the retired waiter never polled or ran: {seen:?}",
+        );
+        let log = run.daemon_log();
+        assert!(
+            log.contains("bosse.1: retiring (idle past the cool-down)"),
+            "the retire is narrated: {log}",
+        );
+        // The status drop follows the table's, outside the pool lock.
+        run.wait_until("`afkd status` to drop `bosse.1`", |run| {
+            !run.status_names().contains(&"bosse.1".to_string())
+        });
+        assert_eq!(
+            run.autoscale.pools()["bosse.0"]
+                .members
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![0],
+            "the pool is back to its base",
+        );
+
         run.inbox.raise(Interrupt::Signal);
         let _ = run.handle.join();
     }

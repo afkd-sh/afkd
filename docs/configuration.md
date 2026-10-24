@@ -757,8 +757,8 @@ service keeps its plain name, so raising a count from 1 to 2 renames it to `deve
 `instances auto` runs an **elastic pool** of up to 10 copies, named `.N` from the start.
 `develop.0` always exists and is never retired; afkd starts the next copy at the lowest free
 index the moment no copy is idle, and stops and drops a copy that has been idle for **10
-minutes** while another copy is idle, so a retired copy's index is reused and its history
-spans several lifetimes. Stopping the base stops the pool: it starts nothing more, and every
+minutes** while another copy is idle or waiting at its lane's door before it checks for
+work, so a retired copy's index is reused and its history spans several lifetimes. Stopping the base stops the pool: it starts nothing more, and every
 copy retires on its own 10-minute clock. `auto` injects `AFKD_INSTANCE` only — a shard by
 `AFKD_INSTANCE_COUNT` cannot be sound over a pool that resizes.
 
@@ -767,6 +767,11 @@ next item; on a clock, watch or webhook trigger each copy runs its own schedule,
 validate warning, as is `auto` on a lane of capacity 1 (the lane serializes the copies). A copy
 waiting at a lane's door is never counted as capacity, so on a lane of capacity `N` a pool
 settles at `N` running copies plus one waiting, and on a paused lane it grows nothing at all.
+A copy waiting there before it has claimed anything — every tracker trigger takes its lane
+before it checks for work — is a spare like an idle one: waiting does not restart its
+10-minute clock, and surplus waiters retire on it, the one idle longest first, while the base
+stays. So a pool on a paused lane shrinks back to `develop.0`, waiting alone. A copy waiting
+with a run already due is never retired for age, since stopping it would lose that run.
 
 The plain name addresses every copy — `daemon.stop(develop)` stops them all, and
 `afkd restart develop` restarts them all — while `develop.1` addresses one, and

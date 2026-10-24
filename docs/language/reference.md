@@ -3109,7 +3109,7 @@ Under a tracker trigger each attempt is a run of its own, so an item that fails 
 ### 10.6 Instances
 
 - **`instances N`**, N from 2 to 10, runs N independent copies of the service, named `develop.0` to `develop.<N-1>`: `selfdev.develop.0` and so on in another package. Each copy has `AFKD_INSTANCE`, its index, and `AFKD_INSTANCE_COUNT` in its commands' environment. With `instances 1`, the default, the service keeps its plain name.
-- **`instances auto`** runs an elastic pool of up to 10 copies, named `.N` from the start. `develop.0` always runs. Another copy starts, at the lowest free index, when no copy is idle, and a copy idle for 10 minutes while another copy is idle stops, so an index is reused. A pool copy has `AFKD_INSTANCE` only.
+- **`instances auto`** runs an elastic pool of up to 10 copies, named `.N` from the start. `develop.0` always runs. Another copy starts, at the lowest free index, when no copy is idle, and a copy idle for 10 minutes while another copy is idle stops, so an index is reused. A copy waiting at its lane before it claims anything counts as idle, its wait leaving its 10-minute clock running; a copy waiting with a run already due is never stopped for age. A pool copy has `AFKD_INSTANCE` only.
 - A pool adds capacity only behind a trigger that claims work, where another copy claims the next item. Behind any other trigger every copy runs its own schedule, which is a warning, and so is a pool on a lane of capacity 1.
 - **Addressing.** The plain name addresses every copy, `daemon.stop(develop)`, a copy is `develop.1`, and a computed copy `develop[i]`. The names `develop.0` to `develop.9` are reserved whenever `instances` is above 1 or `auto`.
 - The copies share the service's lane and priority (§9.2).

@@ -999,11 +999,12 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
                 // Take the lane before anything remote: a beat that cannot get it claims nothing,
                 // so a waiter never holds a unit it will not start on. The guard covers the whole
                 // beat; the `QueuedRunner` beneath re-enters it as a no-op, which is why the wait
-                // is announced here.
+                // is announced here, as a wait to poll: having claimed nothing, the waiter is a
+                // spare the pool controller may retire.
                 let _lane = match &self.queue {
                     None => None,
                     Some(lane) => match lane.acquire_notifying(stop, || {
-                        self.diag.report().queue_waiting(lane.name());
+                        self.diag.report().queue_waiting_to_poll(lane.name());
                         self.diag
                             .narrate(&format!("afkd: waiting for queue {}", lane.name()));
                     }) {
@@ -3169,7 +3170,7 @@ mod tests {
         // here would be a window nothing could honestly close.
         assert_eq!(
             h.recorder.snapshot(),
-            vec!["queued:svc:heavy".to_string()],
+            vec!["queued_to_poll:svc:heavy".to_string()],
             "a stop-cut wait announced something other than the wait itself"
         );
     }
@@ -3256,7 +3257,7 @@ mod tests {
             // the upstream for work — and the check does not leak into the park.
             assert_eq!(
                 h.recorder.snapshot(),
-                vec!["queued:svc:ops.heavy".to_string()],
+                vec!["queued_to_poll:svc:ops.heavy".to_string()],
                 "the wait was not reported before the poll"
             );
             drop(held);
@@ -3283,7 +3284,7 @@ mod tests {
         assert_eq!(
             lane_edges(h.recorder.snapshot()),
             vec![
-                "queued:svc:ops.heavy".to_string(),
+                "queued_to_poll:svc:ops.heavy".to_string(),
                 "checking:svc".to_string(),
                 "check_done:svc".to_string(),
             ],
@@ -3312,7 +3313,7 @@ mod tests {
             hf.recorder
                 .snapshot()
                 .iter()
-                .all(|e| !e.starts_with("queued:")),
+                .all(|e| !e.starts_with("queued:") && !e.starts_with("queued_to_poll:")),
             "an uncontended beat reported a lane edge: {:?}",
             hf.recorder.snapshot()
         );
@@ -3369,7 +3370,7 @@ mod tests {
         assert_eq!(
             lane_edges(h.recorder.snapshot()),
             vec![
-                "queued:svc:heavy".to_string(),
+                "queued_to_poll:svc:heavy".to_string(),
                 "checking:svc".to_string(),
                 "run_started:svc".to_string(),
                 "run_ok:svc".to_string(),

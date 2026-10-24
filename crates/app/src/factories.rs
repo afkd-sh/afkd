@@ -1706,7 +1706,7 @@ mod tests {
         // The state half of the same park, on the lane the resolver stamped.
         assert_eq!(
             recorder.snapshot(),
-            vec!["queued:triage:ops.heavy".to_string()],
+            vec!["queued_to_poll:triage:ops.heavy".to_string()],
             "the reporter did not reach the built trigger"
         );
         // Cut the wait rather than granting it: the beat ends having polled nothing — and
@@ -1716,7 +1716,7 @@ mod tests {
         drop(held);
         assert_eq!(
             recorder.snapshot(),
-            vec!["queued:triage:ops.heavy".to_string()],
+            vec!["queued_to_poll:triage:ops.heavy".to_string()],
             "a stop-cut wait announced a close"
         );
     }

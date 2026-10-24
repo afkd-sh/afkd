@@ -752,7 +752,10 @@ exists, the next copy starts at the lowest free index the moment no copy is idle
 copy idle for **10 minutes** while another is idle is retired. It injects `AFKD_INSTANCE`
 only. A pool adds capacity only behind a claim-bearing trigger — on a clock, watch or
 webhook each copy runs its own schedule, which warns, as does `auto` on a lane of capacity 1 —
-and a copy waiting at a lane's door is never counted as capacity. The plain name
+and a copy waiting at a lane's door is never counted as capacity. A copy waiting there
+before it has claimed anything counts as idle, its clock still running, so surplus waiters
+retire the same way and a paused lane shrinks the pool to `develop.0`; a copy waiting with a
+run already due is never retired for age. The plain name
 addresses every copy (`daemon.stop(develop)`), `develop.1` one, `develop[i]` a computed
 one. `afkd top` shows the copies as one row, `develop ×3`, whose keys reach every copy.
 

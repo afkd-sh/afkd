@@ -43,7 +43,8 @@ shard_worker :: service(interval) {
 // (`card_worker.1`, `card_worker.2`, … through the same names `instances N` uses); a
 // copy that has been idle for 10 minutes while another copy is also idle is stopped
 // (its in-flight item finishes and its `on_stop` runs) and then dropped from the
-// dashboard entirely. Names are `.N` from the start: copy 0, `card_worker.0`, is the
+// dashboard entirely. A copy waiting at its lane's door before it has claimed anything
+// counts as idle, so a shut lane sheds the waiting copies the same way. Names are `.N` from the start: copy 0, `card_worker.0`, is the
 // base, always there and never retired. The ceiling is the same 10 copies, base
 // included, and `auto` takes no number.
 //

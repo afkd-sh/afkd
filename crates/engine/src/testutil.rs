@@ -1960,6 +1960,11 @@ impl Reporter for RecordingReporter {
         // an exact-match vector no lane test owns.
         self.push(format!("queued:{service}:{queue}"));
     }
+    fn queue_waiting_to_poll(&self, service: &str, queue: &str) {
+        // Recorded apart from `queue_waiting`, rather than through the default, so a test can
+        // tell the beat's pre-poll wait from a due run's.
+        self.push(format!("queued_to_poll:{service}:{queue}"));
+    }
     fn check_started(&self, service: &str) {
         // Recorded unconditionally, like `queue_waiting`: the pair fires on every beat of
         // a poller — an *uncontended* one included — but only ever from a forge trigger's

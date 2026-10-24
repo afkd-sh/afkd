@@ -10,8 +10,10 @@
 //! armed, and a `Restart` would hang for a lane-mate's run.
 //!
 //! A claim-bearing (forge) trigger acquires before it polls, because its beat does
-//! irreversible remote work, and the [`QueuedRunner`] beneath it re-acquires on the same
-//! thread, which is why [`QueueSlot`] is re-entrant per owning thread. The waiting line is
+//! irreversible remote work, and announces its wait as
+//! [`Reporter::queue_waiting_to_poll`](crate::report::Reporter::queue_waiting_to_poll),
+//! since it has claimed nothing yet. The [`QueuedRunner`] beneath it re-acquires on the
+//! same thread, which is why [`QueueSlot`] is re-entrant per owning thread. The waiting line is
 //! bounded by structure: each service has at most one run waiting, so a paused lane banks
 //! one run per member. The lane is process-local.
 
