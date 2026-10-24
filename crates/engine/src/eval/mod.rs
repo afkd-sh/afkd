@@ -186,6 +186,9 @@ pub(crate) struct Fault {
     /// The run's record already names this fault: a failed `$` line's `Cmd` node
     /// closed failed and the command seam narrated its `[ERR]`.
     pub(crate) recorded: bool,
+    /// Not a failure: the run's stdout is gone (§14.11), so it ends here as a success
+    /// with nothing said.
+    pub(crate) ends_quietly: bool,
 }
 
 impl Fault {
@@ -193,6 +196,14 @@ impl Fault {
     fn recorded(self) -> Self {
         Self {
             recorded: true,
+            ..self
+        }
+    }
+
+    /// This fault, marked as the quiet end a gone stdout makes.
+    fn quiet(self) -> Self {
+        Self {
+            ends_quietly: true,
             ..self
         }
     }
@@ -245,6 +256,8 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
     };
     let signal = match ended {
         Ok(()) => Signal::Proceed,
+        // Every scope it unwound through tore down on the way out; nothing is recorded.
+        Err(fault) if fault.ends_quietly => Signal::Proceed,
         Err(fault) => {
             if !fault.recorded {
                 record_fault(interp, ctx, &fault.reason);

@@ -10,6 +10,7 @@
 //! how the language binds them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -37,6 +38,7 @@ use crate::control::{
     QUIT_REFUSAL,
 };
 use crate::filesystem::FileSystem;
+use crate::log::LogStream;
 use crate::logclock::EpochLogClock;
 use crate::payload::{Item, Payload, WebhookRequest};
 use crate::process::ProcessGroups;
@@ -815,6 +817,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
             Err(Fault {
                 reason: format!("daemon.afkd:3: {reason}"),
                 recorded: false,
+                ends_quietly: false,
             })
         );
     }
@@ -917,6 +920,10 @@ impl CommandRunner for StopsOnFirstRun {
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
         self.inner.run_shell(req, ctx)
     }
+
+    fn print(&self, stream: LogStream, text: &str, ctx: &RunContext) -> io::Result<()> {
+        self.inner.print(stream, text, ctx)
+    }
 }
 
 #[test]
@@ -960,6 +967,10 @@ impl CommandRunner for WindsDownOnRun {
 
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
         self.inner.run_shell(req, ctx)
+    }
+
+    fn print(&self, stream: LogStream, text: &str, ctx: &RunContext) -> io::Result<()> {
+        self.inner.print(stream, text, ctx)
     }
 }
 
@@ -1490,6 +1501,10 @@ impl CommandRunner for GatedCommands {
 
     fn run_shell(&self, _: &ShellRequest, _: &RunContext) -> ShellOutcome {
         ShellOutcome::ok()
+    }
+
+    fn print(&self, _: LogStream, _: &str, _: &RunContext) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -4181,6 +4196,10 @@ impl CommandRunner for WatchesControl {
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
         self.inner.run_shell(req, ctx)
     }
+
+    fn print(&self, stream: LogStream, text: &str, ctx: &RunContext) -> io::Result<()> {
+        self.inner.print(stream, text, ctx)
+    }
 }
 
 #[test]
@@ -4435,6 +4454,79 @@ fn a_scripts_read_line_asks_its_reporter() {
         ]
     );
     assert_eq!(h.commands.seen(), ["echo ['feature/日本 ✓'] [''] 'true'"]);
+}
+
+#[test]
+fn io_prints_go_through_the_command_seam() {
+    // §14.11: `print` writes its text as is, `println` and `eprintln` add the newline,
+    // a left-out text writes an empty line, and a multi-line text is one write.
+    let h = Harness::new(
+        "io.print(\"a \")\nio.println(\"日本 ✓\\nsecond\")\nio.println()\n$ echo between\nio.print(\"\")\nio.eprintln(\"done\")",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.printed(),
+        [
+            (LogStream::Stdout, "a ".to_string()),
+            (LogStream::Stdout, "日本 ✓\nsecond\n".to_string()),
+            (LogStream::Stdout, "\n".to_string()),
+            (LogStream::Stdout, String::new()),
+            (LogStream::Stderr, "done\n".to_string()),
+        ]
+    );
+    assert_eq!(h.commands.seen(), ["echo between"]);
+    // No node of its own, as `io.read_line`'s.
+    assert_eq!(
+        h.opened()
+            .into_iter()
+            .map(|(.., label)| label)
+            .collect::<Vec<_>>(),
+        ["echo between"]
+    );
+}
+
+#[test]
+fn a_failed_stdout_print_ends_the_run_quietly() {
+    // Stdout is gone, as a script piped into `head` finds: the run ends there as a
+    // success, with no fault recorded and no `[fail]` said, and nothing after it runs.
+    let mut h = Harness::new("io.println(\"x\")\n$ echo never", "");
+    h.commands = MockCommands::new().failing_prints();
+    let (signal, record) = h.recorded_run();
+    assert_eq!(signal, Signal::Proceed);
+    assert!(h.commands.seen().is_empty());
+    assert!(record.faults().is_empty(), "{:?}", record.faults());
+    assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
+
+    // From inside a scope in a `parallel` branch: the scope tears down, no later branch
+    // launches and nothing after the statement runs.
+    let mut h = Harness::new(
+        "parallel(max=1) {\n  with git.worktree(\"main\") {\n    io.print(\"日本 ✓ \")\n    $ echo never\n  }\n  $ echo sibling\n}\n$ echo after",
+        "",
+    );
+    h.commands = MockCommands::new().failing_prints();
+    let (signal, record) = h.recorded_run();
+    assert_eq!(signal, Signal::Proceed);
+    assert!(h.commands.seen().is_empty(), "{:?}", h.commands.seen());
+    assert_eq!(
+        (h.worktrees.created().len(), h.worktrees.teardown_count()),
+        (1, 1)
+    );
+    assert!(record.faults().is_empty(), "{:?}", record.faults());
+    assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
+}
+
+#[test]
+fn a_failed_stderr_print_is_dropped() {
+    // Only a gone stdout ends the run: a line stderr could not take is dropped.
+    let mut h = Harness::new("io.eprintln(\"warned\")\n$ echo after", "");
+    h.commands = MockCommands::new().failing_prints();
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.printed(),
+        [(LogStream::Stderr, "warned\n".to_string())]
+    );
+    assert_eq!(h.commands.seen(), ["echo after"]);
 }
 
 /// A lane declared at capacity 3.

@@ -1,12 +1,14 @@
 // case: fail
 // spec: 3.4, 14.11
-// Under `as`, the std hint for a bare `read_line` names the file's own spelling.
+// Under `as`, the std hint for a bare `read_line` or `eprintln` names the file's own
+// spelling.
 import "core"; import "core:manual"; import "core:io" as term
 
 asker :: service(manual) {
   on_run(run: core.Run) {
     name := read_line() // error: unknown name "read_line" // hint: did you mean "term.read_line()"?
     again := io.read_line() // error: unknown name "io" // hint: this file imports "core:io" as term: write term.read_line
+    eprintln() // error: unknown name "eprintln" // hint: did you mean "term.eprintln()"?
     $ echo #{name ?? ""} #{again ?? ""}
   }
 }

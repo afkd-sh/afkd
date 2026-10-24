@@ -3727,7 +3727,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.Time` | §14.8 |
 | `import "core:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
 | `import "core:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.Error` | §14.10 |
-| `import "core:io"` | `io` | `io.read_line` | §14.11 |
+| `import "core:io"` | `io` | `io.read_line`, `io.print`, `io.println`, `io.eprintln` | §14.11 |
 | `import "core:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "core:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "core:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -4102,7 +4102,7 @@ The prelude is built in. Everything else is a std package of the `core` or `vend
 | `core:time` | `time` | waiting | §14.8 |
 | `core:strconv` | `strconv` | text to numbers | §14.9 |
 | `core:json` | `json` | values out of JSON text | §14.10 |
-| `core:io` | `io` | the terminal's input | §14.11 |
+| `core:io` | `io` | the terminal: reading a line, printing | §14.11 |
 | `core:interval`, `core:daily`, `core:hourly`, `core:monthly`, `core:manual`, `core:fswatch`, `core:webhook` | the kind's name | a service kind each | §14.12 |
 | `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.13 |
 
@@ -4530,6 +4530,9 @@ $ echo #{note ?? "no note — 日本"}
 | Signature | Does |
 | --- | --- |
 | `io.read_line(prompt: string = "") -> string?` | shows `prompt`, then reads one line the user types; `nil` at the end of input |
+| `io.print(text: string)` | writes `text` to stdout as it is |
+| `io.println(text: string = "")` | writes `text` and a newline to stdout |
+| `io.eprintln(text: string = "")` | writes `text` and a newline to stderr |
 
 - **The prompt goes to stderr**, as it is, with no newline added, so a script's stdout stays clean when it is piped. With no prompt, or `""`, nothing is written.
 - **The line comes from stdin**, a terminal or a pipe alike, so `echo main | afkd do_something.afkd` answers it. It comes back without its `\n` or `\r\n`, and a `\r` anywhere else is kept. A last line with no newline is still a line. Bytes that are not UTF-8 read as U+FFFD.
@@ -4549,12 +4552,38 @@ main :: proc(args: list[string]) {
 }
 ```
 
+`io.print`, `io.println` and `io.eprintln` write to the user without starting a shell, so text that looks like shell syntax is written as it is.
+
+- **One `string` argument.** String interpolation does the formatting, so there is no format string and no variadic call. `io.print` needs its text. `io.println()` alone writes an empty line, and `io.eprintln()` does the same on stderr.
+- **Streams.** `io.print` and `io.println` write to stdout, `io.eprintln` to stderr. Each call is written at once, never buffered, so the lines land among a `$` line's output in the order they ran.
+- **In a script** they write to the terminal byte for byte (§18.3): `io.print("name: ")` leaves the line open.
+- **In a service run** they write where a `$` line's output goes: the run's `run.log` and `afkd top`. Each line is tagged `[io]`, or `[io:err]` from `io.eprintln`, as a command's lines are tagged with its name. A text is split into its lines there, and a last line with no newline is ended, so it never runs into the next line of the log.
+- **A closed stdout ends a script quietly.** When stdout is gone, as for a script piped into `head`, the print that cannot write ends the script there with exit 0. Nothing is printed, every open `with` scope tears down, and the scratch directory is removed as when `main` returns. A closed stderr is dropped, and the run goes on. A service run never ends this way: like every call, a print never fails the run by itself (§4.13).
+- They return nothing, so each is a statement of its own.
+- They open no node in the run tree and narrate nothing.
+
+```afkd
+import "core:io"
+
+main :: proc(args: list[string]) {
+  io.println("reviewing #{len(args)} branches")
+  for branch in args {
+    io.println("- #{branch}")
+  }
+  io.eprintln("done")
+}
+```
+
 **Errors**
 
 - `expected string, found string?`, for `s: string = io.read_line()`. Hint: `io.read_line() may be nil: give a fallback with io.read_line() ?? …, or copy it into a local and check that: x := io.read_line(), then if x != nil { … }`.
 - `expected string, found int`, with the note `parameter prompt of io.read_line takes a string`, for a prompt of another type.
-- `std namespace io has no member "<name>"`. Hint: `did you mean "read_line"?`.
-- `unknown name "read_line"`, for a bare `read_line(…)`. Hint: `did you mean "io.read_line()"?`, with the file's `as` name for `core:io`.
+- `missing argument text of io.print`, for `io.print()`.
+- `expected string, found int`, with the note `parameter text of io.println takes a string`, for a text of another type.
+- `io.println returns nothing, so it is a statement only`, for `x := io.println("a")`. Hint: `call it on a line of its own`.
+- `io.eprintln takes 1 positional argument`, for a second argument. Hint: `remove the extra argument`.
+- `std namespace io has no member "<name>"`. Hint: the member it is close to, `did you mean "read_line"?` for `io.readline` and `did you mean "println"?` for `io.printline`, or else `its members are read_line, print, println and eprintln`.
+- `unknown name "read_line"`, for a bare `read_line(…)`. Hint: `did you mean "io.read_line()"?`, with the file's `as` name for `core:io`. A bare `print`, `println` or `eprintln` reads the same, its hint naming it: `unknown name "println"`, hint `did you mean "io.println()"?`.
 - `io is not imported in this file` (§12.5).
 
 ### 14.12 Trigger packages
@@ -4916,7 +4945,7 @@ Each run records a tree of what it did, one node per:
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines.
-- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters, `io.read_line` and `time.now`, `time.since` and `time.to_unix` open none either.
+- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters, `io.read_line`, `io.print`, `io.println`, `io.eprintln` and `time.now`, `time.since` and `time.to_unix` open none either.
 - The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
 
 ```text
@@ -4984,7 +5013,7 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 
 - **One run.** Each invocation is one run, with a fresh run id in the same form as an `interval` run's (§17.2). Its scratch directory is `<temp>/afkd/scripts/<file stem>/<run id>`, under the system's temp directory. `run.scratch_dir` names it, and `$AFKD_SCRATCH_DIR` holds it for every command and agent, as in a service run (§17.4).
 - **The current directory** is the one afkd was started in. Relative paths, `git.worktree`'s repository and the project's `.afkd/skills` all start there (§17.3).
-- **Output.** `$` lines and `sh` calls write to the terminal untagged, their stdout to stdout and their stderr to stderr, as from a shell. afkd's step narration and an agent's live output go to stderr, in the daemon console's format.
+- **Output.** `$` lines and `sh` calls write to the terminal untagged, their stdout to stdout and their stderr to stderr, as from a shell. `io.print` and `io.println` write to stdout and `io.eprintln` to stderr (§14.11). Once stdout is closed, as when the script is piped into `head`, the next print ends the script with exit 0. afkd's step narration and an agent's live output go to stderr, in the daemon console's format.
 - **Input.** `io.read_line` reads a line the user types, or one piped in, after showing its prompt on stderr (§14.11). In a service run, which has no user, it is `nil`.
 - **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, and exits 1.
 - **Interrupting.** Ctrl-C (SIGINT), or SIGTERM, stops the script. The running step's commands and agents get SIGTERM, then SIGKILL 10 seconds later, or at once on a second interrupt. The run then stops: the signalled step fails, or the next statement fails with `stopped`. Every open `with` scope tears down innermost first (§17.6). The exit code is 130, and the scratch directory is kept. SIGHUP is not caught, so closing the terminal ends the script.

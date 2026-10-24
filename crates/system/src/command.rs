@@ -2,7 +2,7 @@
 //! working directory, in its own tracked process group.
 
 use std::ffi::OsString;
-use std::io::BufReader;
+use std::io::{self, BufReader};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -17,7 +17,7 @@ use afkd_engine::log::{stdio_sink, LogSink, LogStream};
 use afkd_engine::trace::OutSize;
 
 use crate::cgroup::OomKill;
-use crate::prefix::{drain_capturing, emit_line, source_prefix, LinePrefix};
+use crate::prefix::{drain_capturing, emit_line, emit_text, source_prefix, LinePrefix};
 use crate::subprocess::{self, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 /// How long a timed-out `sh(...)` call's group has between SIGTERM and SIGKILL.
@@ -463,6 +463,24 @@ impl CommandRunner for ShellCommandRunner {
             stderr: String::from_utf8_lossy(&awaited.stderr).into_owned(),
         }
     }
+
+    fn print(&self, stream: LogStream, text: &str, ctx: &RunContext) -> io::Result<()> {
+        // Where a `$` line's output goes, tagged `[io]` as a command's by its first word;
+        // a script's terminal takes the bytes as they are.
+        let sink = self.output_sink.as_ref().unwrap_or(&self.sink);
+        let prefix = match self.untagged {
+            true => Vec::new(),
+            false => source_prefix(self.prefix.as_bytes(), "io", stream),
+        };
+        emit_text(
+            sink.as_ref(),
+            &prefix,
+            stream,
+            text.as_bytes(),
+            ctx.trace_node,
+            !self.untagged,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -626,6 +644,51 @@ mod tests {
                 .any(|(_, l)| l.contains("[RUN]") && l.contains("run_cmd:")),
             "the `[RUN]` narration stayed on the narrate sink: {narrate:?}",
         );
+    }
+
+    #[test]
+    fn print_writes_where_a_command_s_output_goes() {
+        // §14.11: on the child-output sink, never the narration's, each line tagged
+        // `[io]` and with the step's node as a `$` line's; the multi-line text splits into
+        // records, the unterminated last one ended so it never merges into the next.
+        let dir = TempDir::new().unwrap();
+        let narrate = RecordingSink::shared();
+        let output = RecordingSink::shared();
+        let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
+            .with_sink(Arc::clone(&narrate) as Arc<dyn LogSink>)
+            .with_output_sink(Arc::clone(&output) as Arc<dyn LogSink>);
+        let ctx = ctx_in(&dir).with_node(7);
+        assert!(runner
+            .print(LogStream::Stdout, "日本 ✓ $HOME\n\nlast", &ctx)
+            .is_ok());
+        assert!(runner.print(LogStream::Stderr, "warned\n", &ctx).is_ok());
+        assert!(runner.print(LogStream::Stdout, "", &ctx).is_ok());
+        let lines: Vec<_> = output
+            .records()
+            .into_iter()
+            .map(|r| (r.stream, String::from_utf8(r.line).unwrap(), r.node))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (
+                    LogStream::Stdout,
+                    "[svc] [io] 日本 ✓ $HOME\n".into(),
+                    Some(7)
+                ),
+                (LogStream::Stdout, "[svc] [io] \n".into(), Some(7)),
+                (LogStream::Stdout, "[svc] [io] last\n".into(), Some(7)),
+                (LogStream::Stderr, "[svc] [io:err] warned\n".into(), Some(7)),
+            ]
+        );
+        assert!(narrate.records().is_empty(), "{:?}", narrate.texts());
+
+        // A script's terminal takes the bytes as they are: a prompt stays unended.
+        let (runner, captured) = recording_runner();
+        let runner = runner.with_untagged_output();
+        assert!(runner.print(LogStream::Stdout, "名前: ", &ctx).is_ok());
+        assert!(runner.print(LogStream::Stdout, "a\nb\n", &ctx).is_ok());
+        assert_eq!(captured.texts(), ["名前: ", "a\n", "b\n"]);
     }
 
     /// Drive the real `run` through `mutate`d context and return the captured ring

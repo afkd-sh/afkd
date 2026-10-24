@@ -3,7 +3,7 @@
 //! caller-prepared run, its arguments the run's payload, under a fresh scratch dir in the
 //! temp dir. Its commands write to the terminal as they would from a shell; afkd's
 //! narration goes to stderr in the daemon console's format. `io.read_line` reads the
-//! terminal's stdin.
+//! terminal's stdin, and `io.print`, `io.println` and `io.eprintln` write to it.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -222,20 +222,28 @@ fn watch_interrupts(
 }
 
 /// The terminal a script runs in: each line verbatim to the real stdout or stderr by its
-/// stream, as the command wrote it, and flushed, so a prompt without a newline shows.
+/// stream, as the command wrote it, and flushed, so a prompt without a newline shows. It
+/// says whether a line was written, so `io.print` can end the script once stdout is gone.
 struct TerminalSink;
 
 impl LogSink for TerminalSink {
     fn write_line(&self, stream: LogStream, line: &[u8]) {
         // A write error is ignored: a closed terminal must never fault a run.
+        let _ = self.try_write_line_tagged(stream, line, None);
+    }
+
+    fn try_write_line_tagged(
+        &self,
+        stream: LogStream,
+        line: &[u8],
+        _: Option<u64>,
+    ) -> io::Result<()> {
         match stream {
             LogStream::Stdout => {
                 let mut out = io::stdout().lock();
-                let _ = out.write_all(line).and_then(|()| out.flush());
+                out.write_all(line).and_then(|()| out.flush())
             }
-            LogStream::Stderr => {
-                let _ = io::stderr().lock().write_all(line);
-            }
+            LogStream::Stderr => io::stderr().lock().write_all(line),
         }
     }
 }

@@ -1,10 +1,12 @@
 //! The command seam: running a shell command line in a run's context. The pure engine
 //! calls it but never satisfies it; real process work lives in the adapter crate.
 
+use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::context::RunContext;
+use crate::log::LogStream;
 use crate::trace::OutSize;
 
 /// The result of running a shell command, a plain value so a fake runner can construct
@@ -253,6 +255,12 @@ pub trait CommandRunner {
     /// registered under the run token so `kill_all` can reap it, but never joined. Required
     /// rather than defaulted to `run`, which would silently drop the capture and timeout.
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome;
+
+    /// Write `text`, from `io.print`, `io.println` or `io.eprintln` (§14.11), on `stream`
+    /// where this runner's commands' output goes. `Err` only when that destination is a
+    /// terminal whose stream is gone. Required rather than defaulted, which would
+    /// silently drop the output.
+    fn print(&self, stream: LogStream, text: &str, ctx: &RunContext) -> io::Result<()>;
 }
 
 #[cfg(test)]

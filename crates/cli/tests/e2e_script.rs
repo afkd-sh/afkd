@@ -970,3 +970,152 @@ fn ctrl_c_while_reading_stops_the_script() {
         text(&out.stdout)
     );
 }
+
+/// The card's `io.println` example (§14.11), verbatim.
+const PRINTS: &str = r#"import "core:io"
+
+main :: proc(args: list[string]) {
+  io.println("reviewing #{len(args)} branches")
+  for branch in args {
+    io.println("- #{branch}")
+  }
+  io.eprintln("done")
+}
+"#;
+
+#[test]
+fn the_cards_print_example_writes_stdout_and_stderr() {
+    let place = Place::new();
+    let script = place.write("review.afkd", PRINTS);
+    let out = place.run(&[script.to_str().unwrap(), "feature/x", "日本 語 ✓"]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(stdout, "reviewing 2 branches\n- feature/x\n- 日本 語 ✓\n");
+    // No `$` line runs, so nothing narrates: stderr is the print alone.
+    assert_eq!(stderr, "done\n");
+
+    // Text that looks like shell is written as is, a `print` leaves the line open for a
+    // `$` line's output, and `println()` alone is an empty line.
+    let script = place.write(
+        "verbatim.afkd",
+        "import \"core:io\"\n\nmain :: proc(args: list[string]) {\n  io.println(\"$HOME `id` 'q' * ; ls\")\n  io.print(\"a: \")\n  $ echo b\n  io.println(\"c\\n日本 ✓\")\n  io.println()\n  io.print(\"\")\n}\n",
+    );
+    let out = place.run(&[script.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "$HOME `id` 'q' * ; ls\na: b\nc\n日本 ✓\n\n"
+    );
+}
+
+#[test]
+fn a_closed_stdout_ends_the_script_quietly() {
+    // As a CLI piped into `head`: once stdout is gone the script ends there with status 0,
+    // saying nothing, and its scratch dir goes as a finished run's does.
+    let place = Place::new();
+    let after = place.files.path().join("after");
+    let script = place.write(
+        "flood.afkd",
+        &format!(
+            "import \"core:io\"\n\nmain :: proc(args: list[string]) {{\n  for i in 0..<10000000 {{\n    io.println(\"line #{{i}} 日本 ✓\")\n  }}\n  $ touch {}\n}}\n",
+            after.display()
+        ),
+    );
+    let mut child = place
+        .command(place.files.path(), &[script.to_str().unwrap()], &[])
+        .spawn()
+        .expect("spawn the script");
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("a piped stdout"));
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut stdout, &mut first).expect("read the first line");
+    assert_eq!(first, "line 0 日本 ✓\n");
+    drop(stdout);
+    let out = wait_or_kill(Daemon::new(child), BUDGET);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    // Nothing said: no `$` line ran, and the end is no failure.
+    assert_eq!(stderr, "");
+    assert!(!after.exists(), "the run went on past the closed stdout");
+    assert!(place.scratch_dirs("flood").is_empty());
+
+    // A closed stderr is dropped: the run goes on. The read holds the script until the
+    // test has closed its stderr.
+    let script = place.write(
+        "warn.afkd",
+        &format!(
+            "import \"core:io\"\n\nmain :: proc(args: list[string]) {{\n  _ = io.read_line()\n  io.eprintln(\"warned 日本 ✓\")\n  $ touch {}\n  io.println(\"still here\")\n}}\n",
+            after.display()
+        ),
+    );
+    let mut child = place
+        .command(place.files.path(), &[script.to_str().unwrap()], &[])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn the script");
+    drop(child.stderr.take());
+    let mut stdin = child.stdin.take().expect("a piped stdin");
+    std::io::Write::write_all(&mut stdin, b"go\n").expect("release the read");
+    let out = wait_or_kill(Daemon::new(child), BUDGET);
+    drop(stdin);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(after.exists(), "the run stopped at the closed stderr");
+    assert_eq!(text(&out.stdout), "still here\n");
+}
+
+#[test]
+fn a_service_run_s_print_lands_in_its_run_log() {
+    // A service run prints where its `$` lines' output goes, the run's own log, each
+    // line tagged `[io]` as a command's by its source, in order with them.
+    let place = Place::new();
+    let home = place.home.path();
+    std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
+    let speaker = format!(
+        "import \"core\"; import \"core:io\"; import \"core:manual\"\n\nspeaker :: service(manual) {{\n  on_run(run: core.Run) {{\n    io.println(\"日本 ✓ $HOME `id`\")\n    $ echo between\n    io.print(\"名前: \")\n    io.eprintln(\"warned\")\n    $ touch {after}\n  }}\n}}\n",
+        after = home.join("after").display(),
+    );
+    write_tree(home, "", &[("lunchbox", &speaker)]);
+    let mut cmd = Command::new(bin_path());
+    clear_layout_env(&mut cmd)
+        .current_dir(home)
+        .env("HOME", home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    arm_pdeathsig(&mut cmd);
+    let daemon = Daemon::new(cmd.spawn().expect("spawn afkd (headless)"));
+    assert!(
+        wait_for(&socket_path(home), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let out = run_subcommand_args(home, &["run", "lunchbox.speaker"]);
+    assert!(out.status.success(), "afkd run: {}", text(&out.stderr));
+    assert!(wait_for(&home.join("after"), BUDGET), "the run never ended");
+    let (ok, status) = place.ask(&["status"]);
+    let row = status
+        .lines()
+        .find(|line| line.trim_start().starts_with("lunchbox.speaker "))
+        .unwrap_or_else(|| panic!("no speaker row:\n{status}"));
+    assert!(ok && row.contains("runs 1"), "{row}");
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+
+    let logs = run_logs(home, "lunchbox.speaker");
+    let log = logs
+        .iter()
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .find(|log| log.contains("[echo] between"))
+        .unwrap_or_else(|| panic!("no run.log holds the run: {logs:?}"));
+    let at = |needle: &str| {
+        log.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in run.log:\n{log}"))
+    };
+    assert!(
+        at("[io] 日本 ✓ $HOME `id`\n") < at("[echo] between\n"),
+        "{log}"
+    );
+    // The unended `print` is a record of its own, not run into the next line.
+    assert!(at("[echo] between\n") < at("[io] 名前: \n"), "{log}");
+    assert!(at("[io] 名前: \n") < at("[io:err] warned\n"), "{log}");
+}

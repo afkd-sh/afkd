@@ -2,8 +2,9 @@
 //! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
 //! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
-//! both clocks, and it, `time.since`, `time.to_unix`, the json getters and
-//! `io.read_line`, which asks the run's reporter, open no node.
+//! both clocks, and it, `time.since`, `time.to_unix`, the json getters,
+//! `io.read_line`, which asks the run's reporter, and `io.print`, `io.println` and
+//! `io.eprintln`, which write through the command seam, open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -21,6 +22,7 @@ use super::{expected, ms, spelled, Evaluator, Fault, SelfAction};
 use crate::command::{shell_quote, ShellRequest};
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
+use crate::log::LogStream;
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
@@ -123,6 +125,31 @@ impl Evaluator<'_, '_> {
         }))
     }
 
+    /// `io.print`, `io.println` or `io.eprintln` (§14.11), named `name`: its text written
+    /// where the run's `$` lines write, `println`'s and `eprintln`'s with a newline. A gone
+    /// stdout ends the run quietly; a gone stderr drops the line and the run goes on.
+    fn io_print(
+        &self,
+        frame: &mut Frame,
+        name: &str,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let text = match self.bind(frame, args, ["text"], ctx)? {
+            [None] => String::new(),
+            [text] => string(frame, text, &format!("io.{name}'s text"))?,
+        };
+        let (stream, text) = match name {
+            "print" => (LogStream::Stdout, text),
+            "println" => (LogStream::Stdout, text + "\n"),
+            _ => (LogStream::Stderr, text + "\n"),
+        };
+        match self.seams.commands.print(stream, &text, ctx) {
+            Err(_) if stream == LogStream::Stdout => Err(frame.fault("stdout is gone").quiet()),
+            _ => Ok(Val::Unit),
+        }
+    }
+
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
     /// `None`, that `sh`, `len` and `delete_key` aside.
     pub(super) fn std(
@@ -184,6 +211,7 @@ impl Evaluator<'_, '_> {
                     .read_line(&prompt, &ctx.stop)
                     .map_or(Val::Nil, Val::Str))
             }
+            (Some("io"), "print" | "println" | "eprintln") => self.io_print(frame, name, args, ctx),
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),

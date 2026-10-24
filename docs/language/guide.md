@@ -3108,6 +3108,20 @@ main :: proc(args: list[string]) {
 }
 ```
 
+- It prints with the same package: `io.println("text")` writes a line to stdout, `io.print` writes its text with no newline, and `io.eprintln` writes a line to stderr. Unlike `$ echo`, nothing goes through a shell, so `$HOME` or a backtick in the text is printed as written. Piped into `head`, the script stops quietly with exit code 0 once `head` has its lines. In a service the same calls write to the run's log, beside the output of its `$` lines.
+
+```afkd
+import "core:io"
+
+main :: proc(args: list[string]) {
+  io.println("reviewing #{len(args)} branches")
+  for branch in args {
+    io.println("- #{branch}")
+  }
+  io.eprintln("done")
+}
+```
+
 Full rules: [Scripts](reference.md#18-scripts) in the language reference.
 
 ## Where next

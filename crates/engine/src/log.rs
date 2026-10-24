@@ -38,6 +38,19 @@ pub trait LogSink: Send + Sync {
         let _ = node;
         self.write_line(stream, line);
     }
+
+    /// [`write_line_tagged`](Self::write_line_tagged), saying whether the line was
+    /// written, for `io.print` (§14.11). A best-effort sink always reports it written;
+    /// only a script's terminal reports a failed write, once its stream is gone.
+    fn try_write_line_tagged(
+        &self,
+        stream: LogStream,
+        line: &[u8],
+        node: Option<u64>,
+    ) -> std::io::Result<()> {
+        self.write_line_tagged(stream, line, node);
+        Ok(())
+    }
 }
 
 /// The default sink: write each prefixed line to the real `stdout`/`stderr` as printable

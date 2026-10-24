@@ -1,0 +1,11 @@
+// case: check
+// spec: 14.11, 3.7
+import "core:io"
+
+main :: proc(args: list[string]) {
+  io.println("reviewing #{len(args)} branches")
+  for branch in args {
+    io.println("- #{branch}")
+  }
+  io.eprintln("done")
+}

@@ -456,6 +456,11 @@ pub struct MockCommands {
     shells: Mutex<Vec<ShellCall>>,
     /// The timeout each `run` call was given, in order.
     run_timeouts: Mutex<Vec<Option<Duration>>>,
+    /// Every `print` call's stream and text, in order.
+    printed: Mutex<Vec<(LogStream, String)>>,
+    /// Whether every `print` fails as a closed stream would, set by
+    /// [`Self::failing_prints`].
+    fail_prints: bool,
 }
 
 /// One [`CommandRunner::run_shell`] call a [`MockCommands`] saw: the request, and the
@@ -525,6 +530,20 @@ impl MockCommands {
     pub fn shells(&self) -> Vec<ShellCall> {
         lock(&self.shells).clone()
     }
+
+    /// This runner with every `print` failing as a closed stream would; the call is
+    /// still recorded.
+    pub fn failing_prints(self) -> Self {
+        Self {
+            fail_prints: true,
+            ..self
+        }
+    }
+
+    /// The `print` calls made, in order: each one's stream and text.
+    pub fn printed(&self) -> Vec<(LogStream, String)> {
+        lock(&self.printed).clone()
+    }
 }
 
 impl CommandRunner for MockCommands {
@@ -547,6 +566,14 @@ impl CommandRunner for MockCommands {
         lock(&self.shell_scripted)
             .pop_front()
             .unwrap_or_else(ShellOutcome::ok)
+    }
+
+    fn print(&self, stream: LogStream, text: &str, _ctx: &RunContext) -> io::Result<()> {
+        lock(&self.printed).push((stream, text.to_string()));
+        match self.fail_prints {
+            true => Err(io::ErrorKind::BrokenPipe.into()),
+            false => Ok(()),
+        }
     }
 }
 

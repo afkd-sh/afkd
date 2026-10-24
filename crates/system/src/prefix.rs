@@ -2,7 +2,7 @@
 //! service produces attributable, and [`drain_capturing`], the one loop that streams a
 //! child pipe into the run's [`LogSink`].
 
-use std::io::BufRead;
+use std::io::{self, BufRead};
 
 use afkd_engine::log::{LogSink, LogStream};
 
@@ -69,6 +69,28 @@ pub fn source_prefix(service_prefix: &[u8], source: &str, stream: LogStream) -> 
 /// as a child output line is. Best-effort.
 pub fn emit_line(sink: &dyn LogSink, prefix: &[u8], stream: LogStream, line: &[u8]) {
     sink.write_line(stream, &assemble(prefix, line));
+}
+
+/// Write `text` through `sink` a line at a time, each framed with `prefix` and tagged with
+/// `node`, as a child's drained output is; with `terminate`, an unterminated last line
+/// gets its `\n`, so it never merges into the next record. Stops at the first line the
+/// sink could not write, with its error.
+pub fn emit_text(
+    sink: &dyn LogSink,
+    prefix: &[u8],
+    stream: LogStream,
+    text: &[u8],
+    node: Option<u64>,
+    terminate: bool,
+) -> io::Result<()> {
+    for chunk in text.split_inclusive(|&byte| byte == b'\n') {
+        let mut line = assemble(prefix, chunk);
+        if terminate && !chunk.ends_with(b"\n") {
+            line.push(b'\n');
+        }
+        sink.try_write_line_tagged(stream, &line, node)?;
+    }
+    Ok(())
 }
 
 /// Assemble one output line, `prefix ++ chunk`, byte for byte with no synthesised
@@ -227,5 +249,44 @@ mod tests {
             source_prefix(b"[svc] ", "cargo", LogStream::Stderr),
             b"[svc] [cargo:err] "
         );
+    }
+
+    /// A terminal whose stream closes after `room` lines: each later write fails.
+    struct ClosesAfter {
+        room: std::sync::atomic::AtomicUsize,
+        inner: RecordingSink,
+    }
+
+    impl LogSink for ClosesAfter {
+        fn write_line(&self, stream: LogStream, line: &[u8]) {
+            let _ = self.try_write_line_tagged(stream, line, None);
+        }
+
+        fn try_write_line_tagged(
+            &self,
+            stream: LogStream,
+            line: &[u8],
+            node: Option<u64>,
+        ) -> io::Result<()> {
+            use std::sync::atomic::Ordering;
+            let left = self.room.load(Ordering::SeqCst);
+            if left == 0 {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.room.store(left - 1, Ordering::SeqCst);
+            self.inner.write_line_tagged(stream, line, node);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn emit_text_stops_at_the_first_line_its_sink_could_not_write() {
+        let sink = ClosesAfter {
+            room: 1.into(),
+            inner: RecordingSink::new(),
+        };
+        let written = emit_text(&sink, b"", LogStream::Stdout, b"a\nb\nc", None, false);
+        assert_eq!(written.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(sink.inner.texts(), ["a\n"]);
     }
 }

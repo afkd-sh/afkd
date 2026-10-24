@@ -1,13 +1,15 @@
 // case: fail
 // spec: 3.4, 14.11
 // `io` is `core:io`'s (§14.11): without the import it is an error like every `core:`
-// namespace's, and a bare `read_line` is an unknown name whose hint is the std one.
+// namespace's, and a bare `read_line` or `println` is an unknown name whose hint is the
+// std one.
 import "core"; import "core:manual"
 
 asker :: service(manual) {
   on_run(run: core.Run) {
     name := io.read_line("branch: ") // error: io is not imported in this file // hint: add import "core:io" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     rest := read_line("日本 ✓: ") // error: unknown name "read_line" // hint: did you mean "io.read_line()"?
+    println("日本 ✓ #{name ?? ""}") // error: unknown name "println" // hint: did you mean "io.println()"?
     $ echo #{name ?? ""} #{rest ?? ""}
   }
 }

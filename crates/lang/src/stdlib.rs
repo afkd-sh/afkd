@@ -517,6 +517,9 @@ static FUNCTIONS: &[StdFn] = &[
         &[default("prompt", StdTy::Str)],
         Some(StdTy::OptStr),
     ),
+    fun(Some("io"), "print", &[pos("text", StdTy::Str)], None),
+    fun(Some("io"), "println", &[default("text", StdTy::Str)], None),
+    fun(Some("io"), "eprintln", &[default("text", StdTy::Str)], None),
     // §9.5
     fun(
         Some("claude"),
@@ -737,9 +740,11 @@ mod tests {
             ["string", "int", "float", "bool", "strings", "ints"]
         );
         assert!(lookup(None, "strings").is_none());
-        assert_eq!(members("io"), ["read_line"]);
-        assert!(lookup(None, "read_line").is_none());
-        assert_eq!(namespaces_of("read_line"), ["io"]);
+        assert_eq!(members("io"), ["read_line", "print", "println", "eprintln"]);
+        for name in ["read_line", "print", "println", "eprintln"] {
+            assert!(lookup(None, name).is_none(), "{name}");
+            assert_eq!(namespaces_of(name), ["io"], "{name}");
+        }
         assert!(members("svc").is_empty());
         assert!(members("queue").is_empty());
         assert!(members("afkd").is_empty());
@@ -882,6 +887,27 @@ mod tests {
             [("prompt", Some(&Type::String), false, Presence::Default)]
         );
         assert_eq!(sig.rets, [Type::optional(Type::String)]);
+    }
+
+    #[test]
+    fn io_prints_take_one_string_and_return_nothing() {
+        // `print` needs its text; `println` and `eprintln` alone write an empty line.
+        for (name, presence) in [
+            ("print", Presence::Required),
+            ("println", Presence::Default),
+            ("eprintln", Presence::Default),
+        ] {
+            let print = lookup(Some("io"), name).unwrap();
+            assert!(print.error_value.is_none(), "{name}");
+            let sig = print.signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(
+                shapes,
+                [("text", Some(&Type::String), false, presence)],
+                "{name}"
+            );
+            assert!(sig.rets.is_empty(), "{name}");
+        }
     }
 
     #[test]
