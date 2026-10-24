@@ -95,6 +95,8 @@ mod report;
 mod semantic;
 #[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 mod settings;
+#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+mod size;
 #[cfg(test)]
 mod testload;
 #[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
@@ -150,6 +152,7 @@ pub use schema::{
 };
 pub use semantic::{semantically_eq, StripSpans};
 pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
+pub use size::{format_size, parse_size};
 pub use suggest::nearest as nearest_keyword;
 pub use triggers::{
     daily_config, fswatch_config, hourly_config, monthly_config, webhook_config, DailyConfig,

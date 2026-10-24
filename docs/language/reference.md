@@ -2708,9 +2708,15 @@ A sandbox is a named confinement policy for the commands and agents that run ins
 | `network` | `none`, `loopback` or `host` | `none` | `none` has no network at all, `loopback` a loopback of its own, isolated from the host's, and `host` the host's network |
 | `read_only` | `list[string]` of absolute paths | `[ ]` | bound read-only |
 | `read_write` | `list[string]` of absolute paths | `[ ]` | bound read-write |
+| `memory` | a size string, such as `"8G"` | half of afkd's own memory limit, or of the machine's RAM | a ceiling on each command and agent |
+| `swap` | a size string, such as `"1G"` | half of afkd's own swap limit, or of the machine's swap | a ceiling on each command and agent |
 
-- A sandbox sets at least one of its three keys.
+- A sandbox sets at least one of `network`, `read_only` and `read_write`. `memory` and `swap` alone do not count: a sandbox denies the filesystem and the network by default.
 - Every path is absolute.
+- A size is a whole number with an optional `K`, `M`, `G` or `T`, uppercase and counted in 1024s, so `"8G"` is 8 GiB. Bare digits are bytes. `swap "0"` allows no swap at all.
+- Each command and agent a confined step starts runs in a cgroup of its own, under its sandbox's ceiling. One over its ceiling is killed alone, and its step fails as a killed command does. The run's log says `out of memory: killed at its 64M memory ceiling`.
+- A command or agent with no ceiling of its own, outside any sandbox too, gets the default.
+- A host where afkd cannot make cgroups runs every step uncapped, except that a step whose sandbox sets a ceiling is refused. afkd says why at start and on `afkd doctor`'s `memory` row. [Running under a service manager](../cli.md#running-under-a-service-manager) lists what the unit needs.
 - The run's scratch directory is bound read-write in every sandbox, so it is never listed.
 - A `read_write` path at or under `/dev` is bound as a device, and a `read_only` one as a plain file.
 - A sandbox is a value of type `core.Sandbox` (§2.8). Its name is `lower_snake`, and it may be declared in a block of code as a local definition (§5.6).
@@ -2731,6 +2737,14 @@ offline :: sandbox {
 gpu :: sandbox {
   read_write "/dev/dri/renderD128"
 }
+
+build_jail :: sandbox {
+  network    none
+  read_write REPO
+  read_only  "/usr/", "/etc/"
+  memory     "8G"
+  swap       "1G"
+}
 ```
 
 **Errors**
@@ -2738,13 +2752,15 @@ gpu :: sandbox {
 - `sandbox "<name>" sets none of network, read_only and read_write`. Hint: `set at least one of them`.
 - `read_only takes an absolute path, not "./相対"`, and the same for `read_write`. Hint: `start it with /; a relative path, "." included, is an error here`.
 - `network has no value "loopbak"`, with the note `network takes none, loopback or host`. Hint: `did you mean "loopback"?`.
+- `memory takes a size such as "8G", not "8 GB"`, and the same for `swap`. Hint: `write a whole number and one of K, M, G or T, counted in 1024s`.
+- `memory must be more than 0`. Hint: `a step with no memory cannot start; leave memory out for the default`.
 - Warning: `the run's scratch dir is bound automatically`, for a listed `run.scratch_dir`. Hint: `remove it: every sandbox binds the run's scratch dir read-write`.
 
 ### 8.2 Applying a sandbox
 
 - **To a service.** The setting `sandbox repo_jail` confines every slot of the service (§10.2): `on_start`, `on_stop`, `on_run`, and a tracker's hooks. A plugin action a slot calls still runs in the plugin's own process: the sandbox confines the slot's commands and agents, not the plugin.
 - **To a block.** `with sandbox(repo_jail) { … }` confines one block (§4.12).
-- **Nesting tightens.** Nested sandboxes compose by meet: the network is the narrower of the two, and the paths are those both bind, each with the lesser access. An inner scope never widens the outer one.
+- **Nesting tightens.** Nested sandboxes compose by meet: the network is the narrower of the two, the paths are those both bind, each with the lesser access, and the memory and swap ceilings are the lower of the two. An inner scope never widens the outer one.
 - **Into calls.** The confinement reaches every proc called inside it and every agent sent to, sends on a session included (§6.5).
 - **A process tree per step.** Each confined command runs in its own pid namespace, so its process tree ends with it, and its pids are its own.
 - A service whose `work_dir` is not at or under a path its sandbox binds is a warning: its commands would start in a directory they cannot see.

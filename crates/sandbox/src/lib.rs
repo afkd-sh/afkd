@@ -28,10 +28,20 @@ const KEY_NETWORK: &str = "network";
 const KEY_READ_ONLY: &str = "read_only";
 /// The `read_write` intent key: a list of paths to bind read-write.
 const KEY_READ_WRITE: &str = "read_write";
+/// The `memory` ceiling key: a size such as `"8G"` ([`afkd_lang::parse_size`]).
+const KEY_MEMORY: &str = "memory";
+/// The `swap` ceiling key, a size as `memory` is.
+const KEY_SWAP: &str = "swap";
 
 /// The intent keys an attachment may declare; anything else is an unknown-key
 /// [`PolicyError`].
-const ALLOWED_KEYS: &[&str] = &[KEY_NETWORK, KEY_READ_ONLY, KEY_READ_WRITE];
+const ALLOWED_KEYS: &[&str] = &[
+    KEY_NETWORK,
+    KEY_READ_ONLY,
+    KEY_READ_WRITE,
+    KEY_MEMORY,
+    KEY_SWAP,
+];
 
 /// The intent keys an attachment may declare more than once: the two fs grants, which
 /// accumulate. A second `network` is a fault, since keeping the first would silently drop
@@ -89,6 +99,9 @@ pub enum FsMode {
 /// any path absent from [`fs`](Self::fs) is invisible. `fs` already includes the
 /// structural dirs forced read-write, sorted by path with one entry per path, and
 /// `network` is always concrete.
+///
+/// The two ceilings are not the confiner's: the spawn chokepoint enforces them with a
+/// cgroup of the child's own, so a backend ignores them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedPolicy {
     /// The composed network privilege.
@@ -96,10 +109,14 @@ pub struct ResolvedPolicy {
     /// The composed filesystem grant, `(path, mode)` sorted by path; any path absent is
     /// invisible.
     pub fs: Vec<(PathBuf, FsMode)>,
+    /// The composed memory ceiling in bytes, or `None` when no level sets one.
+    pub memory: Option<u64>,
+    /// The composed swap ceiling in bytes, or `None` when no level sets one.
+    pub swap: Option<u64>,
 }
 
-/// An attachment that failed intent validation: an unknown key, a bad `network` value or
-/// a non-string path. The offline, load-time failure class, distinct from a backend's
+/// An attachment that failed intent validation: an unknown key, a bad `network` value, a
+/// bad size or a non-string path. The offline, load-time failure class, distinct from a backend's
 /// [`ConfinementError`] when a well-formed policy cannot be honoured on this platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyError {
@@ -181,6 +198,8 @@ pub fn compose(
 
     let network = meet_network(&levels);
     let mut fs = meet_fs(&levels);
+    let memory = meet_ceiling(&levels, |l| l.memory);
+    let swap = meet_ceiling(&levels, |l| l.swap);
 
     // Before forcing the structural dirs, late-bind a deferred `@{run:KEY}` path the meet
     // keyed on its literal, keeping its mode; a missing key fails closed.
@@ -192,6 +211,8 @@ pub fn compose(
     Ok(Some(ResolvedPolicy {
         network,
         fs: fs.into_iter().collect(),
+        memory,
+        swap,
     }))
 }
 
@@ -241,6 +262,10 @@ struct LevelPolicy {
     network: Option<NetworkMode>,
     /// The level's declared fs prefixes, or `None` if it set no fs line, so it inherits.
     fs: Option<Vec<(PathBuf, FsMode)>>,
+    /// The level's `memory` ceiling in bytes, or `None` if it did not set one.
+    memory: Option<u64>,
+    /// The level's `swap` ceiling in bytes, or `None` if it did not set one.
+    swap: Option<u64>,
 }
 
 impl LevelPolicy {
@@ -264,7 +289,26 @@ impl LevelPolicy {
             Some(resolve_level_fs(&ro, &rw))
         };
 
-        Ok(Self { network, fs })
+        Ok(Self {
+            network,
+            fs,
+            memory: size(tree, KEY_MEMORY)?,
+            swap: size(tree, KEY_SWAP)?,
+        })
+    }
+}
+
+/// A size key's bytes, or `None` if absent; an error if it is not one size. The language
+/// already refuses a bad size, so this is the chokepoint's own defence.
+fn size(tree: &SettingsTree, key: &str) -> Result<Option<u64>, PolicyError> {
+    match find_scalar(tree, key)? {
+        None => Ok(None),
+        Some((value, line)) => afkd_lang::parse_size(value).map(Some).ok_or_else(|| {
+            PolicyError::new(
+                format!("setting `{key}` expects a size such as `8G`, not `{value}`"),
+                line,
+            )
+        }),
     }
 }
 
@@ -329,6 +373,12 @@ fn meet_network(levels: &[LevelPolicy]) -> NetworkMode {
         .filter_map(|l| l.network)
         .min()
         .unwrap_or(NetworkMode::None)
+}
+
+/// A ceiling's meet: the min over the levels that set it, else `None`, so a nested
+/// sandbox can only lower its parent's.
+fn meet_ceiling(levels: &[LevelPolicy], axis: impl Fn(&LevelPolicy) -> Option<u64>) -> Option<u64> {
+    levels.iter().filter_map(axis).min()
 }
 
 /// The filesystem meet: the pointwise meet of the access functions of the levels that set
@@ -758,11 +808,80 @@ mod tests {
             let expected = ResolvedPolicy {
                 network,
                 fs: fs.into_iter().map(|(p, m)| (PathBuf::from(p), m)).collect(),
+                memory: None,
+                swap: None,
             };
             let reversed: Vec<_> = levels.iter().rev().cloned().collect();
             for stack in [levels, reversed] {
                 let composed = compose(&SandboxStack(stack), &dirs).expect(label);
                 assert_eq!(composed.as_ref(), Some(&expected), "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn ceilings_meet_by_minimum() {
+        const M: u64 = 1 << 20;
+        const G: u64 = 1 << 30;
+        let sized = |memory: Option<&str>, swap: Option<&str>| {
+            let mut entries = vec![("network", scalar("loopback"), 1)];
+            entries.extend(memory.map(|m| ("memory", scalar(m), 2)));
+            entries.extend(swap.map(|s| ("swap", scalar(s), 3)));
+            attach(entries)
+        };
+        // (label, three levels outer to inner, composed memory, composed swap).
+        type Case = (&'static str, [SandboxPolicy; 3], Option<u64>, Option<u64>);
+        let cases: Vec<Case> = vec![
+            (
+                "no level sets a ceiling",
+                [sized(None, None), sized(None, None), sized(None, None)],
+                None,
+                None,
+            ),
+            (
+                "an inner level lowers the outer one",
+                [
+                    sized(Some("8G"), Some("1G")),
+                    sized(None, None),
+                    sized(Some("512M"), Some("0")),
+                ],
+                Some(512 * M),
+                Some(0),
+            ),
+            (
+                "an inner level cannot raise it",
+                [
+                    sized(Some("2G"), None),
+                    sized(Some("8G"), Some("4G")),
+                    sized(None, Some("1G")),
+                ],
+                Some(2 * G),
+                Some(G),
+            ),
+            (
+                "a level silent on one ceiling leaves the other's meet alone",
+                [
+                    sized(None, Some("256M")),
+                    sized(Some("64M"), None),
+                    sized(Some("300"), None),
+                ],
+                Some(300),
+                Some(256 * M),
+            ),
+        ];
+        let dirs = dirs(Some("/work"), &[], &[], &[]);
+        for (label, levels, memory, swap) in cases {
+            let expected = ResolvedPolicy {
+                network: NetworkMode::Loopback,
+                fs: vec![(PathBuf::from("/work"), FsMode::ReadWrite)],
+                memory,
+                swap,
+            };
+            // The meet is commutative: every order of the three composes alike.
+            for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2], [2, 0, 1]] {
+                let stack = SandboxStack(order.iter().map(|&i| levels[i].clone()).collect());
+                let composed = compose(&stack, &dirs).expect(label);
+                assert_eq!(composed.as_ref(), Some(&expected), "{label} {order:?}");
             }
         }
     }
@@ -830,6 +949,27 @@ mod tests {
                 SpawnDirs::default(),
                 "invalid sandbox policy (line 4): unknown `network` mode `vpn` (expected one \
                  of none, loopback, host)",
+                4,
+                true,
+            ),
+            (
+                "a memory that is not a size",
+                attach(vec![
+                    ("network", scalar("none"), 1),
+                    ("memory", scalar("8 GB"), 2),
+                ]),
+                SpawnDirs::default(),
+                "invalid sandbox policy (line 2): setting `memory` expects a size such as \
+                 `8G`, not `8 GB`",
+                2,
+                true,
+            ),
+            (
+                "a repeated swap",
+                attach(vec![("swap", scalar("1G"), 3), ("swap", scalar("2G"), 4)]),
+                SpawnDirs::default(),
+                "invalid sandbox policy (line 4): setting `swap` is set more than once \
+                 (line 3 already set it); keep one",
                 4,
                 true,
             ),

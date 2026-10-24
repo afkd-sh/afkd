@@ -185,9 +185,10 @@ answered, 1 when it could not be reached.
 
 `--managed` (ADR-0058) is the other run-only flag: it declares that this daemon was
 launched by a process manager — the shipped systemd unit sets it in `ExecStart` — so the
-daemon may sweep its own cgroup empty as its last act at exit. It is off for every dev,
-test, and manual run, and is never inherited, which is exactly what keeps the sweep from
-running for a transient `afkd`. Never write it into a hand-run command.
+daemon may sweep its own cgroup empty as its last act at exit and, where the unit sets
+`Delegate=yes` and `OOMPolicy=continue`, give each run a memory ceiling of its own. It is
+off for every dev, test, and manual run, and is never inherited, which is exactly what keeps
+the sweep from running for a transient `afkd`. Never write it into a hand-run command.
 
 **Where afkd keeps its files.** Two XDG base directories (ADR-0075), each resolved
 independently:
@@ -481,13 +482,22 @@ warned about by `validate` and passed by `doctor`: that pair is intended.
 A **sandbox** is a named OS confinement policy, enforced by the platform backend
 (Bubblewrap, `bwrap`, on Linux).
 
-| Key          | Value                            | Default                  |
-|--------------|----------------------------------|--------------------------|
-| `network`    | `none`, `loopback` or `host`     | `none`                   |
-| `read_only`  | `list[string]` of absolute paths | nothing bound read-only  |
-| `read_write` | `list[string]` of absolute paths | nothing bound read-write |
+| Key          | Value                            | Default                         |
+|--------------|----------------------------------|---------------------------------|
+| `network`    | `none`, `loopback` or `host`     | `none`                          |
+| `read_only`  | `list[string]` of absolute paths | nothing bound read-only         |
+| `read_write` | `list[string]` of absolute paths | nothing bound read-write        |
+| `memory`     | a size string, such as `"8G"`    | half of afkd's limit, or of RAM |
+| `swap`       | a size string, such as `"1G"`    | half of afkd's swap, or of swap |
 
-- A sandbox setting none of the three is an error, and every path must be absolute.
+- A sandbox setting none of `network`, `read_only` and `read_write` is an error, and every
+  path must be absolute.
+- `memory` and `swap` are ceilings on each command and agent, counted in 1024s (`"512M"`,
+  `"8G"`; `swap "0"` allows none). Each runs in a cgroup of its own; one over its ceiling
+  is killed alone, its step fails, and its `run.log` says `out of memory`. Unsandboxed
+  steps get the default. Where afkd cannot make cgroups (its unit needs `--managed`,
+  `Delegate=yes` and `OOMPolicy=continue`), a sandbox that sets a ceiling refuses its
+  steps and the rest run uncapped.
 - **The run's scratch directory is bound read-write in every sandbox**, never listed.
 - A `read_write` path at or under `/dev` is bound as a device, so a confined step can
   open a granted GPU node; under `read_only` it is a plain file. Every sandbox gets the

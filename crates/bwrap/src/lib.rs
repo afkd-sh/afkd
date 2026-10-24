@@ -245,6 +245,8 @@ mod tests {
         ResolvedPolicy {
             network,
             fs: fs.iter().map(|(p, m)| (PathBuf::from(p), *m)).collect(),
+            memory: None,
+            swap: None,
         }
     }
 
@@ -493,6 +495,8 @@ mod tests {
         let policy = ResolvedPolicy {
             network: NetworkMode::None,
             fs: fs.iter().map(|(p, m)| (p.clone(), *m)).collect(),
+            memory: None,
+            swap: None,
         };
         let argv = launcher_for(policy);
 

@@ -16,6 +16,7 @@ use afkd_engine::context::RunContext;
 use afkd_engine::log::{stdio_sink, LogSink, LogStream};
 use afkd_engine::trace::OutSize;
 
+use crate::cgroup::OomKill;
 use crate::prefix::{drain_capturing, emit_line, source_prefix, LinePrefix};
 use crate::subprocess::{self, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
@@ -100,6 +101,9 @@ enum Exit {
     Signalled(i32),
     /// The call's timeout passed, and its group was stopped.
     TimedOut(Duration),
+    /// The kernel killed it at its cgroup's memory ceiling. Told by the leaf's
+    /// `memory.events`, since a confiner turns the inner kill into an exit code.
+    OutOfMemory(OomKill),
     /// The host, not the command, failed: the shell could not be launched or reaped. Carries
     /// the OS error's text, so the narration names the real fault rather than an exit code.
     HostFailure { stage: HostStage, err: String },
@@ -164,6 +168,7 @@ fn result_narration(verb: &str, cmd: &str, exit: &Exit, dur: Duration) -> (&'sta
                 afkd_engine::narrate::format_duration(*limit)
             ),
         ),
+        Exit::OutOfMemory(oom) => ("SIG", format!("{verb}: {cmd} ({})", oom.describe())),
         Exit::HostFailure { stage, err } => (
             "ERR",
             format!(
@@ -336,12 +341,15 @@ impl ShellCommandRunner {
         if let Some(watchdog) = watchdog {
             let _ = watchdog.join();
         }
-        self.process_groups.deregister(pgid);
+        let oom = self.process_groups.deregister(pgid);
 
-        let exit = match (timeout, status) {
-            (Some(limit), _) if timed_out.load(Ordering::SeqCst) => Exit::TimedOut(limit),
+        let exit = match (timeout, status, oom) {
+            (Some(limit), _, _) if timed_out.load(Ordering::SeqCst) => Exit::TimedOut(limit),
+            // The ceiling's kill wins over the status, which a confiner may have made an
+            // exit code.
+            (_, Ok(_), Some(oom)) => Exit::OutOfMemory(oom),
             // The real signal number, so the narration never invents one.
-            (_, Ok(status)) => match status.code() {
+            (_, Ok(status), None) => match status.code() {
                 Some(code) => Exit::Coded(code),
                 None => {
                     use std::os::unix::process::ExitStatusExt;
@@ -350,7 +358,7 @@ impl ShellCommandRunner {
             },
             // coverage: the OS could not reap the child, which cannot be forced portably, so
             // its wording is covered against `result_narration` directly.
-            (_, Err(e)) => Exit::HostFailure {
+            (_, Err(e), _) => Exit::HostFailure {
                 stage: HostStage::Reap,
                 err: host_error_text(&e),
             },
@@ -379,9 +387,8 @@ impl ShellCommandRunner {
             Ok((_child, pgid)) => {
                 // Attributed to the service, since the run token names only the run, so a
                 // graceful quit can stop it last.
-                if let Some(service) = &ctx.service {
-                    self.process_groups.mark_detached(service, pgid);
-                }
+                self.process_groups
+                    .mark_detached(ctx.service.as_deref(), pgid);
                 self.narrate("BG", &format!("{verb}: {cmd}"));
                 Ok(())
             }
@@ -407,7 +414,7 @@ impl CommandRunner for ShellCommandRunner {
         // On a host failure the code is inert; the `Exit` holds the truth.
         let status = match awaited.exit {
             Exit::Coded(code) => CommandStatus::code(code),
-            Exit::Signalled(_) => CommandStatus::signalled(),
+            Exit::Signalled(_) | Exit::OutOfMemory(_) => CommandStatus::signalled(),
             Exit::TimedOut(_) => CommandStatus::timed_out(),
             Exit::HostFailure { .. } => CommandStatus::code(127),
         };
@@ -441,6 +448,8 @@ impl CommandRunner for ShellCommandRunner {
         let end = match awaited.exit {
             Exit::Coded(code) => ShellEnd::Exited(code),
             Exit::Signalled(sig) => ShellEnd::Signalled(sig),
+            // The kernel's OOM kill is a SIGKILL.
+            Exit::OutOfMemory(_) => ShellEnd::Signalled(nix::sys::signal::Signal::SIGKILL as i32),
             Exit::TimedOut(_) => ShellEnd::TimedOut,
             Exit::HostFailure { stage, err } => {
                 ShellEnd::HostFailure(format!("{}: {err}", stage.describe()))
@@ -633,6 +642,59 @@ mod tests {
         mutate(&mut ctx);
         let outcome = runner.run(cmd, None, &ctx);
         (captured.stream_texts(), outcome)
+    }
+
+    /// A step its cgroup ceiling killed fails as a killed command does, and its result line
+    /// names the OOM and the ceiling, though the shell's own status, as a confiner reports
+    /// it, is a plain exit code. The fake tree's `memory.events` is the kernel's word.
+    #[test]
+    fn an_oom_killed_step_names_its_ceiling() {
+        use crate::cgroup::{fake, Ceiling, MemoryCeilings};
+        let dir = tempfile::TempDir::new().unwrap();
+        let (tree, runs, _steer) = fake::capped(
+            dir.path(),
+            Ceiling {
+                memory: 3 << 30,
+                swap: 512 << 20,
+            },
+        )
+        .unwrap();
+        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(tree)));
+        let work = TempDir::new().unwrap();
+        let ctx = ctx_in(&work);
+        let captured = RecordingSink::shared();
+        let runner = ShellCommandRunner::new(Arc::clone(&groups), LinePrefix::plain("svc"))
+            .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
+        let hog = format!(
+            "for d in '{}'/*/; do printf 'oom_kill 1\\noom_group_kill 1\\n' > \"$d/memory.events\"; \
+             done; echo \"大きな入力 ✗\"; exit 137",
+            runs.display()
+        );
+        let outcome = runner.run(&hog, None, &ctx);
+        assert!(!outcome.status.succeeded());
+        assert_eq!(outcome.status, CommandStatus::signalled());
+        let lines = captured.stream_texts();
+        assert!(
+            lines.iter().any(|(_, l)| l
+                == &format!(
+                    "[svc] [SIG] run_cmd: {hog} (out of memory: killed at its 3G memory ceiling)\n"
+                )),
+            "{lines:#?}"
+        );
+        assert!(lines.iter().any(|(_, l)| l.contains("大きな入力 ✗")));
+
+        // `sh(...)` reads it as the kernel's SIGKILL, and a calm step beside it is untouched.
+        assert_eq!(
+            runner.run_shell(&sh(&hog), &ctx).end,
+            ShellEnd::Signalled(nix::sys::signal::Signal::SIGKILL as i32)
+        );
+        assert!(runner.run("echo 穏やか", None, &ctx).status.succeeded());
+        assert_eq!(
+            std::fs::read_dir(&runs).unwrap().count(),
+            0,
+            "every leaf is gone"
+        );
+        assert_eq!(groups.tracked_groups(), 0);
     }
 
     /// Each result line must name the launch stage AND its own OS error, and must

@@ -82,6 +82,12 @@ pub fn run_headless(
         }));
     }
 
+    // What every child is capped with, fixed for the daemon's life, decided before anything
+    // spawns: a `--managed` daemon its unit delegates a cgroup to moves into `daemon/` and
+    // caps each child under `runs/`; anything else runs uncapped and says why, once.
+    let ceilings = Arc::new(afkd_system::cgroup::detect(managed));
+    daemon.memory(&ceilings.describe());
+
     // The caller holds the instance lock for the whole run: two daemons would double-run
     // every trigger and race the same claims.
 
@@ -235,6 +241,7 @@ pub fn run_headless(
         None,
         Some(Arc::clone(&observer)),
         format,
+        Arc::clone(&ceilings),
     )? {
         FirstBuild::Ready {
             process_groups,
@@ -270,11 +277,13 @@ pub fn run_headless(
         reporter.set_status(status);
     }
 
-    // The host gets the live lane registry, so `+`/`-` move the lanes runs wait on, and the
-    // config path, so `afkd @host doctor` re-reads the file as it is now.
+    // The host gets the live lane registry, so `+`/`-` move the lanes runs wait on, the
+    // config path, so `afkd @host doctor` re-reads the file as it is now, and the memory
+    // ceilings, so that pass answers for this daemon's cgroups.
     if let Some(host) = &socket_host {
         host.set_lanes(Arc::clone(&queues));
         host.set_config_path(config_path);
+        host.set_memory_ceilings(Arc::clone(&ceilings));
     }
     // The reporter gets the lanes too, outside the host block, so an `afkd_queue` step
     // works even when the socket failed to bind.
@@ -456,10 +465,10 @@ pub fn run_headless(
     };
     reporter.mark_exited(reason);
 
-    // After every drain and reap, a `--managed` daemon kills any straggler in its own cgroup,
-    // so systemd's relaunch is not stalled waiting for it to empty. Inert without
-    // `--managed`, so a manual run never touches a sibling.
-    for pid in afkd_system::cgroup::sweep_own_cgroup(managed) {
+    // After every drain and reap, a `--managed` daemon kills any straggler in its cgroup tree,
+    // `daemon/` and every run's leaf, so systemd's relaunch is not stalled waiting for it to
+    // empty. Inert without `--managed`, so a manual run never touches a sibling.
+    for pid in afkd_system::cgroup::sweep_cgroup_tree(managed, ceilings.tree_root()) {
         daemon.swept(pid);
     }
 
@@ -2404,6 +2413,7 @@ mod tests {
             None,
             Some(Arc::clone(observer)),
             LogFormat::Console,
+            afkd_system::cgroup::MemoryCeilings::unmanaged(),
         )
         .expect("builds")
         {

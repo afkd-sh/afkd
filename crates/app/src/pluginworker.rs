@@ -221,11 +221,15 @@ impl Worker for PluginWorker {
         // makes the reaper return.
         let (reply, status) = rx.recv().unwrap_or((None, None));
         let _ = reaper.join();
-        self.process_groups.deregister(pgid);
+        let oom = self.process_groups.deregister(pgid);
 
         let Some(reply) = reply else {
-            // No code means a signal: the engine's deadline kill, among others.
-            let ended = status.map_or_else(|| "it could not be reaped".to_string(), exit_sentence);
+            // No code means a signal: the engine's deadline kill, among others. Its cgroup's
+            // word wins, since a confiner turns the kernel's kill into an exit code.
+            let ended = match oom {
+                Some(oom) => oom.sentence(),
+                None => status.map_or_else(|| "it could not be reaped".to_string(), exit_sentence),
+            };
             return Err(self.fault(format!("{ended} without writing an outcome envelope")));
         };
         let envelope: OutcomeEnvelope = serde_json::from_str(&reply)
@@ -925,6 +929,43 @@ role = "worker"
             ),
             other => panic!("expected a no-envelope fault, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_oom_killed_plugin_names_its_ceiling() {
+        // A worker plugin its cgroup ceiling killed faults with the OOM, not with the exit
+        // code a confiner would have made of the kill; the fake tree's `memory.events`,
+        // which the plugin itself marks, stands in for the kernel's.
+        use afkd_system::cgroup::{fake, Ceiling, MemoryCeilings};
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (tree, runs, _) = fake::capped(
+            &tmp.path().join("cgroup"),
+            Ceiling {
+                memory: 512 << 20,
+                swap: 0,
+            },
+        )
+        .expect("the fake tree");
+        let decl = plugin_dir(
+            tmp.path(),
+            &format!(
+                "#!/bin/sh\nhead -n 1 > /dev/null\necho '確保中…' >&2\nfor d in '{}'/*/; do echo 'oom_kill 1' > \"$d/memory.events\"; done\nexit 137\n",
+                runs.display()
+            ),
+        );
+        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(tree)));
+        let worker = PluginWorker::new(&decl, BTreeMap::new(), Arc::clone(&groups));
+        match worker.run(&adversarial_task(tmp.path())) {
+            Err(WorkerError::Unavailable(sentence)) => assert!(
+                sentence.ends_with(
+                    "it ran out of memory (killed at its 512M memory ceiling) without writing \
+                     an outcome envelope"
+                ),
+                "{sentence}"
+            ),
+            other => panic!("expected an out-of-memory fault, got {other:?}"),
+        }
+        assert_eq!(std::fs::read_dir(&runs).expect("runs").count(), 0);
     }
 
     #[test]

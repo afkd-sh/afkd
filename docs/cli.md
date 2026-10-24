@@ -234,22 +234,32 @@ on.
 
 Everything `validate` does, plus one readiness row per thing the config actually
 needs: a worker CLI that must be on `PATH`, a sandbox policy that must be
-confinable, a skill that must resolve. A config that needs nothing gets an honest
-`0 of 0`.
+confinable, a skill that must resolve. The last row, `memory`, says what each
+run is capped at, or why runs are not capped (see [Running under a service
+manager](#running-under-a-service-manager)). It never fails the pass. A config
+that needs nothing gets just the memory row: `1 of 1`.
 
 ```text
 ✓ claude   2.1.223 (Claude Code)
 ✓ sandbox  repo_only  → confinable on this host
+✓ memory   each run capped at 15.6G of memory and 4G of swap by default
 
-✓ ready — 2 of 2 checks passed
+✓ ready — 3 of 3 checks passed
 ```
 
 ```text
 ✗ claude   `claude` was not found on PATH
 ✗ sandbox  repo_only  → no confinement backend on this host
+✓ memory   runs are not capped: its unit afkd.service does not set Delegate=yes, so afkd may not make cgroups under it
 
-✗ not ready — 0 of 2 checks passed (2 failed: claude, sandbox/repo_only)
+✗ not ready — 1 of 3 checks passed (2 failed: claude, sandbox/repo_only)
 ```
+
+A sandbox that sets a `memory` or `swap` ceiling also needs afkd to make
+cgroups, so its row fails where afkd cannot. A local `afkd doctor` is never the
+daemon its unit starts, so it cannot tell whether that daemon can. It marks
+the row as not determined and points at `afkd @host doctor`, which asks the
+running daemon.
 
 An invalid config still exits `1` here — `doctor` never reports on a config it
 could not build. A *valid* config on an unready host exits `3`, deliberately
@@ -266,7 +276,7 @@ the exit codes are the same `0` / `3`. A daemon that could not be reached, or
 that refused the pass, exits `1` with the reason on stderr and prints no report:
 "could not ask" and "not ready" are different answers.
 
-Three things are deliberately asymmetric with the local pass:
+Four things are deliberately asymmetric with the local pass:
 
 - The `[PATH]` is the local pass's alone.
 - **A configured `endpoint` in `top.afkd` does not redirect it.** Every other
@@ -278,6 +288,11 @@ Three things are deliberately asymmetric with the local pass:
   a daemon whose `daemon` block opted out with `password nil` refuses it — while
   still answering `status`, `runs` and `queue` as before. Give the endpoint a real
   `password` in that block and the pass runs.
+- **The memory row answers for the process running the pass.** The daemon
+  reports the cgroups it made at start, and judges each sandbox's ceiling
+  against them. A local pass makes none, so its memory row reads `runs are
+  not capped` with the `--managed` reason, and a sandbox's ceiling is not
+  determined.
 
 The daemon runs at most one pass at a time and re-reads its config file for each
 one, so a query arriving while another is in flight is refused rather than
@@ -1289,7 +1304,7 @@ under follow), hidden when everything fits.
 |---|---|---|
 | `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `trace`, or the bare run — it is unrecognised input. The five verbs that read and write this host's own plugins and skills trees, and `self-uninstall`, say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
 | `--log-format console\|json` | the bare run, `afkd validate` and `afkd doctor` | For the run, the format of afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate` and `doctor`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
-| `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
+| `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
 | `--check` | `afkd fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
 | `--yes`, `--config`, `--dry-run` | `afkd self-uninstall` only | `--yes` removes items 1 to 6 without asking, `--config` adds your configuration, and `--dry-run` only lists. Anywhere in the arguments; beside any other command they are unrecognised input. |
@@ -1349,6 +1364,44 @@ To run it unattended under systemd, use the reference unit at
 generous stop timeout. Point `--log-format json` at journald and pipe through
 `jq`. Keep API keys and forge tokens in the unit's `EnvironmentFile`, never in
 the committed config.
+
+**Each run's memory ceiling.** Every command and agent a run starts gets a
+cgroup of its own, capped at its sandbox's `memory` and `swap` or else at half
+of what afkd itself may use: the unit's `MemoryMax`, or the machine's RAM and
+swap when it has none. A run that reaches its ceiling is killed alone. Its step
+fails, its `run.log` says `out of memory`, and afkd and every other run carry
+on. Three lines in the unit make that possible:
+
+- **`--managed` in `ExecStart`.** afkd makes cgroups only when its unit started
+  it. A hand-run or test daemon never does.
+- **`Delegate=yes`.** It hands afkd the unit's cgroup. afkd moves itself into
+  `daemon/` and puts each run under `runs/`.
+- **`OOMPolicy=continue`.** A run killed at its ceiling also counts against the
+  unit, and systemd's default, `stop`, would then stop afkd with every run in
+  flight.
+
+afkd does not trust a cgroup it can write to: every unit of a user manager can
+write its own without delegation. It asks systemd at start instead, as these
+read it, and caps runs only when both read right:
+
+```sh
+systemctl show -p Delegate -p OOMPolicy afkd          # a system unit
+systemctl --user show -p Delegate -p OOMPolicy afkd   # a user unit
+```
+
+Otherwise runs go uncapped, as before, and afkd says why once at start in
+`daemon.log` and on the `memory` row of `afkd doctor`. A sandbox that sets its
+own ceiling refuses its steps then, rather than run them uncapped.
+
+An existing install needs those three lines added by hand, because a self-update
+replaces the binary, never the unit file. Add them to the `[Service]` section of
+the system unit, as the reference template is, or of a user unit in
+`~/.config/systemd/user/afkd.service`, then reload and restart it:
+
+```sh
+systemctl daemon-reload && systemctl restart afkd                 # a system unit
+systemctl --user daemon-reload && systemctl --user restart afkd   # a user unit
+```
 
 Under a daemon, the live tail of afkd's own narration is the journal:
 

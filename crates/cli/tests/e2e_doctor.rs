@@ -208,7 +208,7 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
 
         // Non-vacuous: the comparison is over a report with real rows in it, across both
         // probe kinds and both target shapes, and the verdict really moved between the arms.
-        for row in ["claude", "skill", "telegram"] {
+        for row in ["claude", "skill", "telegram", "memory"] {
             assert!(
                 remote_out.contains(row),
                 "[{arm}] the report is missing the `{row}` row; stdout=\n{remote_out}"
@@ -221,6 +221,63 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
 
         drain(daemon);
     }
+}
+
+/// A sandbox with a memory ceiling, judged by a local pass, which is never the daemon its
+/// unit starts with `--managed` and so cannot tell whether the host's daemon could make
+/// cgroups: the row is indeterminate and the gate fails, pointing at `afkd @host doctor`,
+/// whether or not this host has a confinement backend, since the ceiling is judged first.
+/// The `memory` row says the runs are not capped, and is never what fails. Local only: the
+/// fixture's `PATH` holds its stubs alone, where a daemon finds no `bwrap` and refuses a
+/// config applying a sandbox, and the remote half of the memory row is the parity case
+/// above.
+#[test]
+fn doctor_flags_a_memory_sandbox_it_cannot_vouch_for() {
+    let bin = stub_bin_dir();
+    let main = r#"import "core"; import "core:manual"
+
+tight :: sandbox {
+  network   none
+  read_only "/usr", "/etc"
+  memory    "64M"
+  swap      "16M"
+}
+
+hog :: service(manual) {
+  sandbox tight
+  on_run(run: core.Run) {
+    $ echo "膨張 — swelling"; head -c 300M /dev/zero | tail > /dev/null
+  }
+}
+"#;
+    let dir = dir_with_tree(main, &[("lunchbox", LUNCHBOX)]);
+    let (code, out, err) = afkd(dir.path(), bin.path(), &["doctor"]);
+    assert_eq!(code, Some(3), "stdout=\n{out}\nstderr=\n{err}");
+    let row = |label: &str| {
+        out.lines()
+            .find(|line| line.split_whitespace().nth(1) == Some(label))
+            .unwrap_or_else(|| panic!("no `{label}` row; stdout=\n{out}"))
+            .to_string()
+    };
+    let sandbox = row("sandbox");
+    for fragment in [
+        "tight",
+        "sets a memory ceiling",
+        "--managed",
+        "`afkd @host doctor`",
+    ] {
+        assert!(sandbox.contains(fragment), "{fragment}: {sandbox}");
+    }
+    assert!(!sandbox.starts_with('✓'), "{sandbox}");
+    assert_eq!(
+        row("memory"),
+        "✓ memory   runs are not capped: afkd makes cgroups only when its service unit \
+         starts it with --managed"
+    );
+    assert!(
+        out.contains("could not be determined"),
+        "worded apart from a not-ready row; stdout=\n{out}"
+    );
 }
 
 /// A config nested to the parser's bound passes the same over the wire: the daemon's doctor

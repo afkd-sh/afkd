@@ -1,7 +1,9 @@
 //! The child process-group adapter [`ChildProcessGroups`] behind [`ProcessGroups`]: every
 //! spawning adapter shares one, each child goes in its own process group registered as
 //! `(run token, pgid)`, and that record is the single mechanism behind both the deadline
-//! cut-short and the forced-shutdown kill, so no child outlives the daemon.
+//! cut-short and the forced-shutdown kill, so no child outlives the daemon. Under a
+//! [`MemoryCeilings::Capped`] tree each child also joins a cgroup leaf of its own before it
+//! execs, capped at its sandbox's memory and swap ceiling or the default.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -19,6 +21,8 @@ use afkd_sandbox::{compose, Confiner};
 use nix::errno::Errno;
 use nix::sys::signal::{killpg, Signal};
 pub use nix::unistd::Pid;
+
+use crate::cgroup::{Leaf, MemoryCeilings, OomKill};
 
 /// Bound on the `ETXTBSY` exec retry at the spawn chokepoint. `execve` fails with it
 /// while any process holds a write fd to the binary, and a concurrent `fork()` briefly
@@ -244,8 +248,7 @@ struct Group {
 }
 
 /// The child process-group adapter: every live child group, plus the confinement
-/// backend applied at the spawn chokepoint.
-#[derive(Default)]
+/// backend and memory ceilings applied at the spawn chokepoint.
 pub struct ChildProcessGroups {
     groups: Mutex<Vec<Group>>,
     /// The groups launched detached, by service, for
@@ -256,20 +259,39 @@ pub struct ChildProcessGroups {
     /// but a spawn whose stack composes to a real policy fails closed rather than run
     /// unconfined.
     confiner: Option<Box<dyn Confiner>>,
+    /// The cgroup tree every child is capped in, or why there is none. Fixed at
+    /// construction, as the confiner is.
+    ceilings: Arc<MemoryCeilings>,
+    /// Each live child's cgroup leaf, by group, left when it is deregistered.
+    leaves: Mutex<Vec<(Pid, Leaf)>>,
 }
 
 impl ChildProcessGroups {
-    /// A fresh adapter with no confiner installed.
+    /// A fresh adapter with no confiner installed and no cgroups.
     pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
+        Self::build(None, MemoryCeilings::unmanaged())
     }
 
     /// An adapter whose chokepoint applies `confiner` to every spawn with a real policy.
     pub fn with_confiner(confiner: Box<dyn Confiner>) -> Arc<Self> {
+        Self::build(Some(confiner), MemoryCeilings::unmanaged())
+    }
+
+    /// An adapter with `confiner`, if any, whose children are capped by `ceilings`: the
+    /// daemon's, with the verdict [`crate::cgroup::detect`] reached at start.
+    pub fn build(confiner: Option<Box<dyn Confiner>>, ceilings: Arc<MemoryCeilings>) -> Arc<Self> {
         Arc::new(Self {
-            confiner: Some(confiner),
-            ..Self::default()
+            groups: Mutex::new(Vec::new()),
+            detached: Mutex::new(Vec::new()),
+            confiner,
+            ceilings,
+            leaves: Mutex::new(Vec::new()),
         })
+    }
+
+    /// What this chokepoint caps its children with, for `doctor`.
+    pub fn ceilings(&self) -> &Arc<MemoryCeilings> {
+        &self.ceilings
     }
 
     /// Whether a confinement backend is installed. The backend is baked in at construction,
@@ -278,15 +300,34 @@ impl ChildProcessGroups {
         self.confiner.is_some()
     }
 
-    /// Record that `service` launched the group `pgid` detached, a process it keeps alive
-    /// outside afkd, which a graceful quit stops last.
-    pub fn mark_detached(&self, service: &str, pgid: Pid) {
-        lock(&self.detached).push((service.to_string(), pgid));
+    /// Record that the group `pgid` was launched detached, a process kept alive outside
+    /// afkd: by `service`, if any, so a graceful quit stops it last. It is never reaped, so
+    /// its cgroup leaf lingers until its last process exits.
+    pub fn mark_detached(&self, service: Option<&str>, pgid: Pid) {
+        if let Some(service) = service {
+            lock(&self.detached).push((service.to_string(), pgid));
+        }
+        if let (Some(leaf), MemoryCeilings::Capped(tree)) = (self.take_leaf(pgid), &*self.ceilings)
+        {
+            tree.linger(leaf);
+        }
     }
 
-    /// Forget a group once its child has been reaped.
-    pub fn deregister(&self, pgid: Pid) {
+    /// Forget a group once its child has been reaped, and remove its cgroup leaf: the
+    /// child's OOM kill, when its ceiling killed it.
+    pub fn deregister(&self, pgid: Pid) -> Option<OomKill> {
         lock(&self.groups).retain(|g| g.pgid != pgid);
+        match (self.take_leaf(pgid), &*self.ceilings) {
+            (Some(leaf), MemoryCeilings::Capped(tree)) => tree.leave(&leaf),
+            _ => None,
+        }
+    }
+
+    /// Take `pgid`'s cgroup leaf out of the record.
+    fn take_leaf(&self, pgid: Pid) -> Option<Leaf> {
+        let mut leaves = lock(&self.leaves);
+        let at = leaves.iter().position(|(owner, _)| *owner == pgid)?;
+        Some(leaves.swap_remove(at).1)
     }
 
     /// How many child groups are tracked, so a test can assert a per-call child leaves the
@@ -308,7 +349,9 @@ impl ChildProcessGroups {
     ///
     /// An empty stack composes to `None` and spawns exactly as described; a real policy goes
     /// through the backend's [`Confiner::confine`]; with no backend, or a malformed policy,
-    /// the spawn fails closed.
+    /// the spawn fails closed. A policy with a memory or swap ceiling on a chokepoint that
+    /// cannot make cgroups fails closed too, before any confinement; without one, an
+    /// uncapped chokepoint spawns as it always did.
     pub fn spawn_in_group(
         &self,
         token: &str,
@@ -321,24 +364,56 @@ impl ChildProcessGroups {
         } else {
             spec.spawn_dirs()?
         };
-        let plan =
-            match compose(sandbox, &dirs).map_err(|err| std::io::Error::other(err.to_string()))? {
-                None => LaunchPlan::identity(),
-                Some(resolved) => match &self.confiner {
-                    Some(confiner) => confiner
-                        .confine(&resolved)
-                        .map_err(|err| std::io::Error::other(err.to_string()))?,
-                    // No backend, but the policy needs confinement: fail closed.
-                    None => {
-                        return Err(std::io::Error::other(
-                            "sandbox confinement required but no backend is installed \
+        let resolved =
+            compose(sandbox, &dirs).map_err(|err| std::io::Error::other(err.to_string()))?;
+        let explicit = resolved
+            .as_ref()
+            .map_or((None, None), |policy| (policy.memory, policy.swap));
+        if let MemoryCeilings::Uncapped { reason, .. } = &*self.ceilings {
+            if explicit != (None, None) {
+                return Err(std::io::Error::other(format!(
+                    "a sandbox here sets a memory ceiling, but afkd cannot make cgroups: \
+                     {reason}; refusing to spawn uncapped"
+                )));
+            }
+        }
+        let plan = match resolved {
+            None => LaunchPlan::identity(),
+            Some(resolved) => match &self.confiner {
+                Some(confiner) => confiner
+                    .confine(&resolved)
+                    .map_err(|err| std::io::Error::other(err.to_string()))?,
+                // No backend, but the policy needs confinement: fail closed.
+                None => {
+                    return Err(std::io::Error::other(
+                        "sandbox confinement required but no backend is installed \
                          on this platform; refusing to spawn unconfined",
-                        ))
-                    }
-                },
-            };
+                    ))
+                }
+            },
+        };
         let mut command = spec.build(&plan);
         command.process_group(0);
+        // The leaf is made last, so a refused policy leaves none behind; a leaf that cannot
+        // be capped fails the spawn closed.
+        let leaf = match &*self.ceilings {
+            MemoryCeilings::Capped(tree) => {
+                let (leaf, procs) = tree.enter(token, explicit)?;
+                let procs = Arc::new(procs);
+                // SAFETY: the hook runs in the forked child before it execs, and does one
+                // `write(2)` on an fd the parent opened, which is async-signal-safe: no
+                // allocation, no lock. The fd is close-on-exec and outlives every attempt.
+                unsafe {
+                    command.pre_exec(move || {
+                        nix::unistd::write(&*procs, b"0")
+                            .map(drop)
+                            .map_err(std::io::Error::from)
+                    });
+                }
+                Some((tree, leaf))
+            }
+            MemoryCeilings::Uncapped { .. } => None,
+        };
         // Spawn under the groups lock so the child is registered at its birth; on
         // `ETXTBSY` retry, dropping the lock across each backoff so `kill_all` never
         // stalls, which is safe because a failed exec produced no child.
@@ -352,6 +427,9 @@ impl ChildProcessGroups {
                         token: token.to_string(),
                         pgid,
                     });
+                    if let Some((_, leaf)) = leaf {
+                        lock(&self.leaves).push((pgid, leaf));
+                    }
                     return Ok((child, pgid));
                 }
                 Err(e)
@@ -362,7 +440,12 @@ impl ChildProcessGroups {
                     attempts += 1;
                     std::thread::sleep(SPAWN_ETXTBSY_BACKOFF);
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if let Some((tree, leaf)) = leaf {
+                        tree.leave(&leaf);
+                    }
+                    return Err(e);
+                }
             }
         }
     }
@@ -783,6 +866,195 @@ mod tests {
                 .expect_err("a confined spawn must fail closed");
             assert!(err.to_string().contains(reason), "{err}");
         }
+    }
+
+    /// A `network none` stack with a second level setting the ceiling `key` to `size`.
+    fn ceiling_stack(key: &str, size: &str) -> SandboxStack {
+        let mut stack = sandboxed_stack();
+        stack
+            .0
+            .push(SandboxPolicy::new(SettingsTree::from_entries(vec![
+                SettingsEntry {
+                    key: key.into(),
+                    line: 2,
+                    value: Some(SettingsValue::Scalar(size.into())),
+                    block: None,
+                },
+            ])));
+        stack
+    }
+
+    /// A [`Confiner`] whose plan is the identity, counting its calls.
+    struct Passing(Arc<StdMutex<usize>>);
+
+    impl Confiner for Passing {
+        fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+            *self.0.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+            Ok(LaunchPlan::identity())
+        }
+    }
+
+    /// Under a capped tree every spawn gets a leaf of its own, capped at its sandbox's
+    /// ceiling or the default, and the child itself joined it before it exec'd: the
+    /// `pre_exec` hook wrote `0` to the leaf's `cgroup.procs`. A leaf whose `memory.events`
+    /// counts a kill reports it on deregister, and every leaf goes with its child.
+    #[test]
+    fn a_capped_spawn_enters_its_own_leaf_and_reports_an_oom() {
+        use crate::cgroup::{fake, Ceiling};
+        let dir = tempfile::TempDir::new().unwrap();
+        let (tree, runs, steer) = fake::capped(
+            dir.path(),
+            Ceiling {
+                memory: 2 << 30,
+                swap: 256 << 20,
+            },
+        )
+        .unwrap();
+        let groups = ChildProcessGroups::build(
+            Some(Box::new(Passing(Arc::default()))),
+            Arc::new(MemoryCeilings::Capped(tree)),
+        );
+        // Two children at once: the hog, which waits to be marked killed, and a calm one.
+        let hold = SpawnSpec::new("sh")
+            .arg("-c")
+            .arg("read -r _ || true")
+            .stdio(SpawnStdio::PipedDuplex);
+        let (mut hog, hog_pgid) = groups
+            .spawn_in_group("hog/run+1", &hold, &ceiling_stack("memory", "64M"))
+            .unwrap();
+        let (mut calm, calm_pgid) = groups
+            .spawn_in_group("calm/run", &hold, &SandboxStack::default())
+            .unwrap();
+        let leaf = |name: &str| runs.join(name);
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(leaf("hog_run+1.1/memory.max")), "67108864");
+        assert_eq!(read(leaf("hog_run+1.1/memory.swap.max")), "268435456");
+        assert_eq!(read(leaf("hog_run+1.1/memory.oom.group")), "1");
+        assert_eq!(
+            read(leaf("calm_run.2/memory.max")),
+            (2u64 << 30).to_string()
+        );
+        // Written by each child, not by afkd: the fake records afkd's own writes only.
+        for name in ["hog_run+1.1", "calm_run.2"] {
+            assert_eq!(read(leaf(&format!("{name}/cgroup.procs"))), "0", "{name}");
+        }
+        assert!(steer
+            .writes()
+            .iter()
+            .all(|(path, _)| !path.ends_with("cgroup.procs")));
+
+        std::fs::write(
+            leaf("hog_run+1.1/memory.events"),
+            "low 0\nhigh 0\nmax 7\noom 1\noom_kill 1\noom_group_kill 1\n",
+        )
+        .unwrap();
+        drop(hog.stdin.take());
+        drop(calm.stdin.take());
+        hog.wait().unwrap();
+        calm.wait().unwrap();
+        assert_eq!(
+            groups.deregister(hog_pgid),
+            Some(OomKill { ceiling: 64 << 20 })
+        );
+        assert_eq!(groups.deregister(calm_pgid), None);
+        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0);
+        assert!(lock(&groups.leaves).is_empty());
+    }
+
+    /// A ceiling the chokepoint cannot enforce refuses the spawn before anything runs,
+    /// whichever way it is uncapped and whichever ceiling is set, while a stack with no
+    /// ceiling still spawns uncapped, as every spawn did before cgroups.
+    #[test]
+    fn an_explicit_ceiling_without_cgroups_fails_closed() {
+        use crate::cgroup::UncappedCause;
+        let dir = tempfile::TempDir::new().unwrap();
+        let ran = dir.path().join("ran");
+        let spec = SpawnSpec::new("touch")
+            .arg(&ran)
+            .stdio(SpawnStdio::PipedCapture);
+        let host = Arc::new(MemoryCeilings::Uncapped {
+            reason: "its unit afkd.service does not set Delegate=yes, so afkd may not make \
+                     cgroups under it"
+                .into(),
+            cause: UncappedCause::Host,
+        });
+        for ceilings in [MemoryCeilings::unmanaged(), host] {
+            let confined = Arc::new(StdMutex::new(0));
+            let groups = ChildProcessGroups::build(
+                Some(Box::new(Passing(Arc::clone(&confined)))),
+                Arc::clone(&ceilings),
+            );
+            let MemoryCeilings::Uncapped { reason, .. } = &*ceilings else {
+                unreachable!()
+            };
+            for stack in [ceiling_stack("memory", "64M"), ceiling_stack("swap", "0")] {
+                let err = groups
+                    .spawn_in_group("run-m", &spec, &stack)
+                    .expect_err("an explicit ceiling must fail closed");
+                assert_eq!(
+                    err.to_string(),
+                    format!(
+                        "a sandbox here sets a memory ceiling, but afkd cannot make cgroups: \
+                         {reason}; refusing to spawn uncapped"
+                    )
+                );
+            }
+            assert_eq!(groups.tracked_groups(), 0);
+            assert_eq!(*confined.lock().unwrap(), 0, "the launcher never ran");
+            assert!(!ran.exists());
+
+            // The default ceiling only: spawns, uncapped.
+            groups
+                .run_tracked("run-m", &spec, &sandboxed_stack())
+                .unwrap();
+            assert!(ran.exists());
+            std::fs::remove_file(&ran).unwrap();
+        }
+    }
+
+    /// A detached child is never reaped, so its leaf is handed to the lingering list at
+    /// once: it survives every reap while its process holds it, and goes at the first
+    /// reap after.
+    #[test]
+    fn a_detached_leaf_is_freed_by_the_next_reap() {
+        use crate::cgroup::{fake, Ceiling};
+        let dir = tempfile::TempDir::new().unwrap();
+        let (tree, runs, steer) = fake::capped(
+            dir.path(),
+            Ceiling {
+                memory: 1 << 30,
+                swap: 0,
+            },
+        )
+        .unwrap();
+        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(tree)));
+        let spec = SpawnSpec::new("true").stdio(SpawnStdio::PipedCapture);
+        let (mut server, pgid) = groups
+            .spawn_in_group("web/serve", &spec, &SandboxStack::default())
+            .unwrap();
+        let server_leaf = runs.join("web_serve.1");
+        lock(&steer.busy).insert(server_leaf.clone());
+        groups.mark_detached(Some("web"), pgid);
+        assert!(lock(&groups.leaves).is_empty(), "the leaf left the record");
+        let MemoryCeilings::Capped(tree) = &**groups.ceilings() else {
+            unreachable!()
+        };
+        assert_eq!(tree.lingering(), 1);
+
+        groups
+            .run_tracked("web/build", &spec, &SandboxStack::default())
+            .unwrap();
+        assert!(server_leaf.exists(), "still busy");
+        assert_eq!(tree.lingering(), 1);
+
+        server.wait().unwrap();
+        lock(&steer.busy).clear();
+        groups
+            .run_tracked("web/build", &spec, &SandboxStack::default())
+            .unwrap();
+        assert!(!server_leaf.exists());
+        assert_eq!(tree.lingering(), 0);
+        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0);
     }
 
     /// A fake [`EscalationOps`] recording every signal sent and every grace asked

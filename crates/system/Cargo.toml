@@ -10,6 +10,11 @@ description = "afkd generic effectful adapters: the real command/filesystem/git-
 [lints]
 workspace = true
 
+[features]
+# Compiles `cgroup::fake` into a non-test build so a downstream crate can cap a spawn in a
+# plain directory from its own `[dev-dependencies]`. Never a default.
+testutil = []
+
 [dependencies]
 afkd-lang.workspace = true
 afkd-engine.workspace = true

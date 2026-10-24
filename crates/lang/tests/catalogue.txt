@@ -1787,6 +1787,16 @@ daemon.afkd:3:12: error: work_dir takes an absolute path, not "srv/リポ"
   work_dir "srv/リポ"
            ^^^^^^^^^^
   hint: start it with /; a relative path, "." included, is an error here
+== settings/size_not_a_size ==
+daemon.afkd:3:11: error: memory takes a size such as "8G", not "8 GB"
+  memory  "8 GB"
+          ^^^^^^
+  hint: write a whole number and one of K, M, G or T, counted in 1024s
+== settings/size_zero_memory ==
+daemon.afkd:3:11: error: memory must be more than 0
+  memory  "0"
+          ^^^
+  hint: a step with no memory cannot start; leave memory out for the default
 == settings/home_path ==
 daemon.afkd:3:9: error: a path in paths cannot start with ~
   paths "~/src/日本"

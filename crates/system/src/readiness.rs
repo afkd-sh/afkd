@@ -14,8 +14,10 @@ use std::time::Duration;
 
 use afkd_engine::readiness::HostRequirement;
 use afkd_engine::sandbox::{SandboxStack, SpawnDirs};
+use afkd_lang::format_size;
 use afkd_sandbox::{compose, Confiner};
 
+use crate::cgroup::{MemoryCeilings, UncappedCause};
 use crate::subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 /// How long a spawning probe may run before it is killed and reported indeterminate.
@@ -71,7 +73,8 @@ impl ReadinessReport {
 
 /// Probe the real host for every gathered [`HostRequirement`], collecting all findings.
 /// `confiner` is the platform's backend, if any, for a confinable probe;
-/// `process_groups` is the spawn chokepoint an executable probe spawns through.
+/// `process_groups` is the spawn chokepoint an executable probe spawns through, and its
+/// memory ceilings are what a sandbox's ceiling is judged against.
 pub fn probe_host(
     requirements: &[HostRequirement],
     confiner: Option<&dyn Confiner>,
@@ -101,7 +104,9 @@ fn probe_one(
             program,
             probe_args,
         } => probe_executable(program, probe_args, process_groups),
-        HostRequirement::Confinable { stack, .. } => probe_confinable(stack, confiner),
+        HostRequirement::Confinable { stack, .. } => {
+            probe_confinable(stack, confiner, process_groups.ceilings())
+        }
         HostRequirement::Skill {
             candidates,
             bundled,
@@ -162,10 +167,13 @@ fn probe_executable(
 
 /// Probe a confinement requirement: compose the stack and ask the backend for a dry-run
 /// plan, without spawning. A plan is ready; no backend or a rejection is not-ready; a
-/// policy malformed past load is indeterminate.
+/// policy malformed past load is indeterminate. A memory or swap ceiling is judged first,
+/// as the spawn refuses it first: not-ready where this host cannot make cgroups, and
+/// indeterminate where this process cannot tell.
 fn probe_confinable(
     stack: &SandboxStack,
     confiner: Option<&dyn Confiner>,
+    ceilings: &MemoryCeilings,
 ) -> (ProbeOutcome, String) {
     // No structural dirs: nothing spawns. The run context is a stand-in, since the
     // question is whether this host can confine this shape of policy; it is never
@@ -187,9 +195,38 @@ fn probe_confinable(
             "no confinement needed for this policy".to_string(),
         );
     };
+    let capped = match (ceilings, resolved.memory, resolved.swap) {
+        (_, None, None) => String::new(),
+        (MemoryCeilings::Uncapped { reason, cause }, ..) => {
+            return match cause {
+                UncappedCause::Host => (
+                    ProbeOutcome::NotReady,
+                    format!("sets a memory ceiling, but afkd cannot make cgroups here: {reason}"),
+                ),
+                UncappedCause::Unmanaged => (
+                    ProbeOutcome::Indeterminate,
+                    "sets a memory ceiling; only a daemon its service unit starts with \
+                     --managed makes cgroups, so this pass cannot tell — `afkd @host doctor` \
+                     asks the running daemon"
+                        .to_string(),
+                ),
+            }
+        }
+        (MemoryCeilings::Capped(tree), memory, swap) => {
+            let default = tree.default_ceiling();
+            format!(
+                ", memory capped at {} and swap at {}",
+                format_size(memory.unwrap_or(default.memory)),
+                format_size(swap.unwrap_or(default.swap))
+            )
+        }
+    };
     match confiner {
         Some(confiner) => match confiner.confine(&resolved) {
-            Ok(_plan) => (ProbeOutcome::Ready, ready_reason(stack)),
+            Ok(_plan) => (
+                ProbeOutcome::Ready,
+                format!("{}{capped}", ready_reason(stack)),
+            ),
             Err(err) => (
                 ProbeOutcome::NotReady,
                 format!("the confinement backend cannot confine this policy here: {err}"),
@@ -200,6 +237,18 @@ fn probe_confinable(
             ProbeOutcome::NotReady,
             "no confinement backend on this host".to_string(),
         ),
+    }
+}
+
+/// The `memory` row every report ends with: what runs are capped with, or why they are
+/// not. Always ready, since an uncapped default never stops work; only an explicit
+/// ceiling fails, on its own sandbox's row.
+pub fn memory_finding(ceilings: &MemoryCeilings) -> ProbeFinding {
+    ProbeFinding {
+        label: "memory".to_string(),
+        target: None,
+        outcome: ProbeOutcome::Ready,
+        reason: ceilings.describe(),
     }
 }
 
@@ -626,6 +675,138 @@ mod tests {
                 }
             }
             assert_eq!(report.is_ready(), outcome == Ready, "{requirement:?}");
+        }
+    }
+
+    /// A `network none` stack whose second level sets `memory "64M"`.
+    fn memory_stack() -> SandboxStack {
+        let mut stack = sandboxed_stack();
+        stack
+            .0
+            .push(SandboxPolicy::new(SettingsTree::from_entries(vec![
+                SettingsEntry {
+                    key: "memory".into(),
+                    line: 3,
+                    value: Some(SettingsValue::Scalar("64M".into())),
+                    block: None,
+                },
+            ])));
+        stack
+    }
+
+    #[test]
+    fn a_ceiling_row_fails_without_cgroups() {
+        use crate::cgroup::{fake, Ceiling};
+        use ProbeOutcome::{Indeterminate, NotReady, Ready};
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (tree, _, _) = fake::capped(
+            tmp.path(),
+            Ceiling {
+                memory: 14 << 30,
+                swap: 2 << 30,
+            },
+        )
+        .unwrap();
+        let host_reason = "its unit afkd.service does not set Delegate=yes, so afkd may not \
+                           make cgroups under it";
+        let host = MemoryCeilings::Uncapped {
+            reason: host_reason.into(),
+            cause: UncappedCause::Host,
+        };
+        let capped = MemoryCeilings::Capped(tree);
+        let unmanaged = MemoryCeilings::unmanaged();
+        let rejected = "the confinement backend cannot confine this policy here: confinement \
+                        failed: cannot honor on this platform";
+        let unconfinable = "no confinement backend on this host";
+        let confinable = "confinable on this host";
+        // (the ceilings, the installed backend, the outcome and reason for the memory
+        // stack, and the reason for the same stack with no ceiling, judged on its
+        // confinement alone). The ceiling is judged before the backend, so no backend at
+        // all still names it.
+        type Case<'a> = (
+            &'a MemoryCeilings,
+            Option<&'a dyn Confiner>,
+            ProbeOutcome,
+            String,
+            (ProbeOutcome, &'a str),
+        );
+        let cases: [Case; 6] = [
+            (
+                &host,
+                Some(&AlwaysConfines),
+                NotReady,
+                format!("sets a memory ceiling, but afkd cannot make cgroups here: {host_reason}"),
+                (Ready, confinable),
+            ),
+            (
+                &host,
+                None,
+                NotReady,
+                format!("sets a memory ceiling, but afkd cannot make cgroups here: {host_reason}"),
+                (NotReady, unconfinable),
+            ),
+            (
+                &unmanaged,
+                Some(&AlwaysConfines),
+                Indeterminate,
+                "sets a memory ceiling; only a daemon its service unit starts with --managed \
+                 makes cgroups, so this pass cannot tell — `afkd @host doctor` asks the running \
+                 daemon"
+                    .into(),
+                (Ready, confinable),
+            ),
+            (
+                &capped,
+                Some(&AlwaysConfines),
+                Ready,
+                "confinable on this host, memory capped at 64M and swap at 2G".into(),
+                (Ready, confinable),
+            ),
+            (
+                &capped,
+                Some(&AlwaysRejects),
+                NotReady,
+                rejected.into(),
+                (NotReady, rejected),
+            ),
+            (
+                &capped,
+                None,
+                NotReady,
+                unconfinable.into(),
+                (NotReady, unconfinable),
+            ),
+        ];
+        for (ceilings, confiner, outcome, reason, (plain, plain_reason)) in cases {
+            assert_eq!(
+                probe_confinable(&memory_stack(), confiner, ceilings),
+                (outcome, reason.clone()),
+                "{reason}"
+            );
+            assert_eq!(
+                probe_confinable(&sandboxed_stack(), confiner, ceilings),
+                (plain, plain_reason.to_string()),
+                "{reason}"
+            );
+        }
+
+        // The memory row, always ready, in the daemon log's own words.
+        for (ceilings, reason) in [
+            (
+                &capped,
+                "each run capped at 14G of memory and 2G of swap by default".to_string(),
+            ),
+            (&host, format!("runs are not capped: {host_reason}")),
+        ] {
+            assert_eq!(
+                memory_finding(ceilings),
+                ProbeFinding {
+                    label: "memory".into(),
+                    target: None,
+                    outcome: Ready,
+                    reason,
+                }
+            );
         }
     }
 

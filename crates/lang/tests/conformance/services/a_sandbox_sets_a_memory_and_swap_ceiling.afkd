@@ -1,0 +1,34 @@
+// case: check
+// spec: 10.1, 10.2
+// A sandbox's `memory` and `swap` are size strings counted in 1024s, a constant's too.
+// Each is a ceiling: an inner `with sandbox(…)` can only lower the service's, and `swap
+// "0"` allows no swap at all.
+import "core"; import "core:manual"
+
+TIGHT :: "512M"
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write "/home/user/Projects/webshop"
+  read_only  "/usr", "/etc"
+  memory     "8G"
+  swap       "1G"
+}
+
+probe :: sandbox {
+  network none
+  memory  TIGHT
+  swap    "0"
+}
+
+build :: service(manual) {
+  work_dir "/home/user/Projects/webshop"
+  sandbox  repo_jail
+
+  on_run(run: core.Run) {
+    $ cargo build
+    with sandbox(probe) {
+      $ cargo test -p afkd-lang -- "大きな入力"
+    }
+  }
+}

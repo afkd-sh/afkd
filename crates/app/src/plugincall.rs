@@ -33,6 +33,7 @@ use afkd_engine::context::RunContext;
 use afkd_engine::log::LogStream;
 use afkd_engine::sync::{read_lock, write_lock};
 use afkd_lang::Value;
+use afkd_system::cgroup::OomKill;
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::factories::ProviderRegistry;
@@ -131,8 +132,8 @@ impl PluginCallAdapter {
         let reply = live.call(CALL, line, self.call_deadline);
         // Unconditional: a per-call child that outlived its call would accumulate for the
         // daemon's life.
-        live.end();
-        decoded(reply, CALL)
+        let oom = live.end();
+        decoded(oom_named(reply, oom), CALL)
     }
 }
 
@@ -212,17 +213,17 @@ impl PluginCalls for PluginCallAdapter {
             &self.process_groups,
         )
         .map_err(fault)?;
-        let entered = decoded(
-            live.call(
-                ENTER,
-                &request(ENTER, Some(provider.proto), Some(&settings)),
-                self.call_deadline,
-            ),
+        let reply = live.call(
             ENTER,
-        )
-        .and_then(|reply| reply.agreed("the plugin refused to set the scope up"));
+            &request(ENTER, Some(provider.proto), Some(&settings)),
+            self.call_deadline,
+        );
+        let entered = decoded(reply.clone(), ENTER)
+            .and_then(|reply| reply.agreed("the plugin refused to set the scope up"));
         if let Err(problem) = entered {
-            live.end();
+            let oom = live.end();
+            // A reply that never came names its OOM; a refusal stands as written.
+            let problem = oom_named(reply, oom).err().unwrap_or(problem);
             return Err(fault(problem));
         }
         Ok(Box::new(CallScope {
@@ -231,6 +232,16 @@ impl PluginCalls for PluginCallAdapter {
             name: format!("{install}.{withable}"),
             deadline: self.call_deadline,
         }))
+    }
+}
+
+/// A failed reply as its child's OOM kill names it, when its cgroup ceiling killed it: the
+/// pipe only saw the child go. A reply that came is left alone, since the child answered
+/// before any kill.
+fn oom_named(reply: Result<String, String>, oom: Option<OomKill>) -> Result<String, String> {
+    match (reply, oom) {
+        (Err(_), Some(oom)) => Err(oom.sentence()),
+        (reply, _) => reply,
     }
 }
 
@@ -257,10 +268,11 @@ impl PluginScope for CallScope {
         let Some(mut live) = self.live.take() else {
             return Ok(());
         };
-        let answered = decoded(live.call(EXIT, &self.exit, self.deadline), EXIT)
-            .and_then(|reply| reply.agreed("the plugin refused to tear the scope down"));
-        live.end();
-        answered.map_err(|problem| format!("{} teardown: {problem}", self.name))
+        let reply = live.call(EXIT, &self.exit, self.deadline);
+        let oom = live.end();
+        decoded(oom_named(reply, oom), EXIT)
+            .and_then(|reply| reply.agreed("the plugin refused to tear the scope down"))
+            .map_err(|problem| format!("{} teardown: {problem}", self.name))
     }
 }
 
@@ -268,7 +280,8 @@ impl Drop for CallScope {
     /// A scope dropped unexited still ends its child, with no `exit` sent.
     fn drop(&mut self) {
         if let Some(live) = self.live.take() {
-            live.end();
+            // No reply is reported here, so neither is an OOM.
+            let _ = live.end();
         }
     }
 }
@@ -362,13 +375,14 @@ impl Live {
     }
 
     /// Take the child down, on every outcome: killed outright, since it has already answered
-    /// or forfeited and a plugin ignoring SIGINT would hold the call for seconds.
-    fn end(self) {
+    /// or forfeited and a plugin ignoring SIGINT would hold the call for seconds. Its OOM
+    /// kill, when its cgroup ceiling killed it.
+    fn end(self) -> Option<OomKill> {
         let Self {
             pipe,
             process_groups,
         } = self;
-        pipe.end(&process_groups, |pgid| process_groups.kill_pgid_now(pgid));
+        pipe.end(&process_groups, |pgid| process_groups.kill_pgid_now(pgid))
     }
 }
 
@@ -772,6 +786,58 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(30), "{tag}");
             assert_eq!(groups.tracked_groups(), 0, "{tag} left a group behind");
         }
+    }
+
+    #[test]
+    fn an_oom_killed_call_names_its_ceiling() {
+        let oom = Some(OomKill { ceiling: 64 << 20 });
+        let gone = || Err("it exited with status 137 before answering".to_string());
+        assert_eq!(
+            oom_named(gone(), oom),
+            Err("it ran out of memory (killed at its 64M memory ceiling)".to_string())
+        );
+        assert_eq!(oom_named(gone(), None), gone());
+        // The child answered before any kill: its reply stands.
+        assert_eq!(
+            oom_named(Ok(r#"{"ok":true}"#.into()), oom),
+            Ok(r#"{"ok":true}"#.to_string())
+        );
+
+        // Through a capped chokepoint: the action's child marks its own leaf killed, as the
+        // kernel would, and goes without answering, so the action's error names the OOM.
+        use afkd_system::cgroup::{fake, Ceiling, MemoryCeilings};
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (tree, runs, _) = fake::capped(
+            &tmp.path().join("cgroup"),
+            Ceiling {
+                memory: 256 << 20,
+                swap: 0,
+            },
+        )
+        .expect("the fake tree");
+        let body = format!(
+            "#!/bin/sh\nIFS= read -r request\nfor d in '{}'/*/; do echo 'oom_kill 1' > \"$d/memory.events\"; done\nexit 137\n",
+            runs.display()
+        );
+        let providers = registry(&tmp.path().join("plugins"), &body);
+        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(tree)));
+        let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
+            .with_call_deadline(Duration::from_secs(5));
+        let end = adapter
+            .call(
+                "@acme/kanban",
+                "note",
+                vec![(None, text("ふくらむ — swells"))],
+                &ctx(tmp.path()),
+            )
+            .expect("the call binds");
+        assert!(!end.ok);
+        assert_eq!(
+            end.error,
+            "it ran out of memory (killed at its 256M memory ceiling)"
+        );
+        assert_eq!(groups.tracked_groups(), 0);
+        assert_eq!(std::fs::read_dir(&runs).expect("runs").count(), 0);
     }
 
     #[test]

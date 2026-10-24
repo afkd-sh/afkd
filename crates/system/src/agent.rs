@@ -28,7 +28,8 @@ pub struct Drained {
 /// `feed_stdin`, when stdin is piped, runs on its own thread; `drain_stdout` reads stdout
 /// on the reaper thread and returns the bytes it kept, while stderr drains concurrently.
 /// `None` when the spawn failed or the reaper panicked; the group is deregistered on
-/// every path after a successful spawn.
+/// every path after a successful spawn. A child its cgroup ceiling killed says so in the
+/// run's log, under the agent's stderr tag.
 pub fn launch<D>(
     groups: &ChildProcessGroups,
     task: &WorkerTask,
@@ -105,7 +106,11 @@ where
     if let Some(feeder) = feeder {
         let _ = feeder.join();
     }
-    groups.deregister(pgid);
+    if let (Some(oom), Some((sink, prefix))) = (groups.deregister(pgid), capture(LogStream::Stderr))
+    {
+        let line = format!("{}\n", oom.describe());
+        emit_line(sink.as_ref(), &prefix, LogStream::Stderr, line.as_bytes());
+    }
     drained.map(|(stdout, stderr)| Drained {
         stdout,
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
@@ -124,5 +129,76 @@ pub fn emit_rendered(sink: &dyn LogSink, prefix: &[u8], rendered: &[String]) {
             framed.push(b'\n');
             emit_line(sink, prefix, LogStream::Stdout, &framed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cgroup::{fake, Ceiling, MemoryCeilings};
+    use afkd_engine::log::CapturedOutput;
+    use afkd_engine::testutil::RecordingSink;
+
+    /// An agent CLI its ceiling killed leaves one line in the run's log naming the OOM,
+    /// after whatever it wrote, under the agent's stderr tag; a calm one leaves none.
+    #[test]
+    fn an_oom_killed_agent_says_so_in_the_runs_log() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (tree, runs, _steer) = fake::capped(
+            dir.path(),
+            Ceiling {
+                memory: 7 << 30,
+                swap: 1 << 30,
+            },
+        )
+        .unwrap();
+        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(tree)));
+        let captured = RecordingSink::shared();
+        let task = WorkerTask {
+            run_token: "groom/261024-0101".into(),
+            log_capture: Some(CapturedOutput {
+                sink: Arc::clone(&captured) as Arc<dyn LogSink>,
+                prefix: Arc::from(&b"[groom] "[..]),
+                node: None,
+            }),
+            ..WorkerTask::new("レビュアー", "claude", "review the diff", dir.path())
+        };
+        let drain = |out: &mut dyn BufRead, _: Option<(&dyn LogSink, &[u8])>| {
+            let mut kept = Vec::new();
+            let _ = out.read_to_end(&mut kept);
+            kept
+        };
+        let oom = SpawnSpec::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "echo '思考中…' >&2; for d in '{}'/*/; do echo 'oom_kill 1' > \"$d/memory.events\"; done; exit 137",
+                runs.display()
+            ))
+            .stdio(crate::subprocess::SpawnStdio::PipedCapture);
+        let drained = launch(&groups, &task, &oom, None, drain).expect("launched");
+        assert_eq!(drained.stderr, "思考中…\n");
+        let lines: Vec<String> = captured
+            .stream_texts()
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
+        let tag =
+            String::from_utf8(source_prefix(b"[groom] ", "レビュアー", LogStream::Stderr)).unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                format!("{tag}思考中…\n"),
+                format!("{tag}out of memory: killed at its 7G memory ceiling\n"),
+            ]
+        );
+
+        let calm = SpawnSpec::new("true").stdio(crate::subprocess::SpawnStdio::PipedCapture);
+        launch(&groups, &task, &calm, None, drain).expect("launched");
+        assert_eq!(
+            captured.stream_texts().len(),
+            2,
+            "a calm agent adds nothing"
+        );
+        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0);
     }
 }

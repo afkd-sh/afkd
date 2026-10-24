@@ -66,6 +66,7 @@ use afkd_lang::{
     instance_base, DurationSpec, PluginSchema, SettingsEntry, SettingsError, SettingsTree,
     SettingsValue, Value, ValueType,
 };
+use afkd_system::cgroup::OomKill;
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::pluginaction::{CallReply, ScopeRequest, ENTER, EXIT};
@@ -706,8 +707,13 @@ impl Pipe {
 
     /// Take the child down: close its stdin, kill its group, join both readers, deregister.
     /// The reap runs beside the kill: an unreaped zombie answers the ladder's probe, so
-    /// reaping after would make every ladder gap time out in full.
-    pub(crate) fn end(self, groups: &ChildProcessGroups, kill: impl FnOnce(afkd_system::Pid)) {
+    /// reaping after would make every ladder gap time out in full. The child's OOM kill,
+    /// when its cgroup ceiling killed it.
+    pub(crate) fn end(
+        self,
+        groups: &ChildProcessGroups,
+        kill: impl FnOnce(afkd_system::Pid),
+    ) -> Option<OomKill> {
         let Self {
             stdin,
             replies,
@@ -727,7 +733,7 @@ impl Pipe {
         for reader in readers {
             let _ = reader.join();
         }
-        groups.deregister(pgid);
+        groups.deregister(pgid)
     }
 }
 
@@ -1024,7 +1030,9 @@ impl Wire {
 
     /// Take one child down, ending the tracked group by the service's token.
     fn end(&self, live: LiveChild) {
-        live.pipe.end(&self.process_groups, |_| {
+        // An arming belongs to no run, so there is no run log to name an OOM in; its death
+        // is the trigger's fault.
+        let _ = live.pipe.end(&self.process_groups, |_| {
             self.process_groups.kill_group(&self.token)
         });
     }

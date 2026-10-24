@@ -42,6 +42,7 @@ use afkd_engine::trace::{
     TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode, TraceSink,
 };
 use afkd_lang::BindSetting;
+use afkd_system::cgroup::MemoryCeilings;
 use afkd_system::clock::SystemClock;
 use afkd_tui::{config_order_rank, LOG_RING_CAPACITY};
 use serde::Serialize;
@@ -325,6 +326,9 @@ struct Inner {
     /// An `Arc<AtomicBool>` cleared by the pass's own RAII guard, so a panicking pass
     /// cannot leave the daemon refusing forever.
     doctor_running: Arc<AtomicBool>,
+    /// What this daemon caps its runs with, which a [`Command::Doctor`] pass reports and
+    /// judges each sandbox's ceiling against: the daemon's own verdict, not the pass's.
+    memory_ceilings: Arc<MemoryCeilings>,
 }
 
 impl Inner {
@@ -460,6 +464,7 @@ impl SocketHost {
             host_load: None,
             config_path: None,
             doctor_running: Arc::new(AtomicBool::new(false)),
+            memory_ceilings: MemoryCeilings::unmanaged(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
@@ -763,6 +768,11 @@ impl SocketHost {
     /// queries. A setter, like its siblings, since `start` sits at clippy's argument limit.
     pub(crate) fn set_config_path(&self, path: &Path) {
         lock(&self.shared).config_path = Some(path.to_path_buf());
+    }
+
+    /// Hand the host the daemon's memory ceilings, so `afkd @host doctor` answers for them.
+    pub(crate) fn set_memory_ceilings(&self, ceilings: Arc<MemoryCeilings>) {
+        lock(&self.shared).memory_ceilings = ceilings;
     }
 
     /// Hand the registry the live queue lanes, so a [`Command::QueueCapacity`] moves the
@@ -1996,9 +2006,13 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
              readiness passes - gate it with a `bind { password }`",
         );
     }
-    let (config_path, running) = {
+    let (config_path, running, ceilings) = {
         let inner = lock(shared);
-        (inner.config_path.clone(), Arc::clone(&inner.doctor_running))
+        (
+            inner.config_path.clone(),
+            Arc::clone(&inner.doctor_running),
+            Arc::clone(&inner.memory_ceilings),
+        )
     };
     let Some(path) = config_path else {
         return error_answer("this daemon has no config to check");
@@ -2022,7 +2036,7 @@ fn doctor_answer(shared: &Shared, gated: bool) -> Arc<str> {
             // best-effort. Discovery runs on this thread, so a remote and a local `doctor`
             // see the same registry; a broken manifest is the answer.
             let answer = crate::ProviderRegistry::installed_strict()
-                .and_then(|providers| crate::doctor(&path, &providers));
+                .and_then(|providers| crate::doctor(&path, &providers, &ceilings));
             let _ = tx.send(answer);
         });
     if spawned.is_err() {
@@ -5262,7 +5276,14 @@ mod tests {
         // broken since boot produces) crosses its own sentence, and the deadline its own.
         let (config_dir, _config_path) = probeless_config();
         let gone = config_dir.path().join("gone.afkd");
-        let fault = || crate::doctor(&gone, &crate::ProviderRegistry::builtin()).unwrap_err();
+        let fault = || {
+            crate::doctor(
+                &gone,
+                &crate::ProviderRegistry::builtin(),
+                &MemoryCeilings::unmanaged(),
+            )
+            .unwrap_err()
+        };
         assert_eq!(
             proto::from_line::<Frame>(pass_answer(Ok(Err(fault()))).trim_end()).unwrap(),
             Frame::Meta(Meta::Error {
@@ -6117,6 +6138,7 @@ mod tests {
             host_load: None,
             config_path: None,
             doctor_running: Arc::new(AtomicBool::new(false)),
+            memory_ceilings: MemoryCeilings::unmanaged(),
         }))
     }
 

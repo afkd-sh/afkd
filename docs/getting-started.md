@@ -153,15 +153,17 @@ daemon.afkd:49:13: error: unknown name "yes"
 ✗ /home/you/.config/afkd/daemon.afkd: invalid — 1 error, 0 warnings
 ```
 
-`doctor` adds the host half: one row per thing your config actually needs. The
-seeded `welcome` service needs nothing, so it reports `✓ ready — 0 of 0 checks
-passed`. Add an agent and a sandbox policy and the rows appear:
+`doctor` adds the host half: one row per thing your config actually needs, and a
+last `memory` row saying what each run is capped at. The seeded `welcome` service
+needs nothing else, so it reports `✓ ready — 1 of 1 checks passed`. Add an agent
+and a sandbox policy and the rows appear:
 
 ```text
 ✓ claude   2.1.223 (Claude Code)
 ✓ sandbox  repo_only  → confinable on this host
+✓ memory   each run capped at 15.6G of memory and 4G of swap by default
 
-✓ ready — 2 of 2 checks passed
+✓ ready — 3 of 3 checks passed
 ```
 
 On a box that has neither, the same config reports the gap instead — and exits
@@ -170,8 +172,9 @@ On a box that has neither, the same config reports the gap instead — and exits
 ```text
 ✗ claude   `claude` was not found on PATH
 ✗ sandbox  repo_only  → no confinement backend on this host
+✓ memory   runs are not capped: its unit afkd.service does not set Delegate=yes, so afkd may not make cgroups under it
 
-✗ not ready — 0 of 2 checks passed (2 failed: claude, sandbox/repo_only)
+✗ not ready — 1 of 3 checks passed (2 failed: claude, sandbox/repo_only)
 ```
 
 Neither command starts the supervisor, so both are safe to run from an editor

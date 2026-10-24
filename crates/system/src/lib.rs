@@ -30,7 +30,7 @@ pub use fs::RealFileSystem;
 pub use fswatch::LazyFsWatch;
 pub use logclock::SystemLogClock;
 pub use prefix::{drain_capturing, source_prefix, LinePrefix};
-pub use readiness::{probe_host, ProbeFinding, ProbeOutcome, ReadinessReport};
+pub use readiness::{memory_finding, probe_host, ProbeFinding, ProbeOutcome, ReadinessReport};
 pub use service::{ServiceDef, ServiceRunner};
 pub use signals::{Reload, SignalListener, SignalObserver};
 // Re-exported so a caller that holds the pgid `spawn_in_group` returns can name its type

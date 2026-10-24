@@ -631,6 +631,15 @@ s :: service(interval) {
     );
 }
 
+/// How many of `doctor`'s check lines are a `sandbox` row: `✓ sandbox …` or `✗ sandbox …`,
+/// not the verdict line that names a failed one.
+fn sandbox_rows(checks: &str) -> usize {
+    checks
+        .lines()
+        .filter(|line| line.split_whitespace().nth(1) == Some("sandbox"))
+        .count()
+}
+
 #[test]
 fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
     // The regression: `doctor`'s readiness probe resolves each service's sandbox against a
@@ -717,14 +726,17 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
         "bare vs qualified must read alike"
     );
     assert_eq!(bare_code, qualified_code);
-    // …and the shared reading is a real check, not a shared `0 of 0` blind spot. The
-    // *verdict* is left to the host's backend (`1 of 1` here, `0 of 1` where nothing
-    // can confine); what this pins is that the bare reference is probed at all, under
-    // the policy's resolved identity.
-    assert!(
-        !bare_checks.contains("0 of 0"),
+    // …and the shared reading is a real check, not a shared blind spot where no sandbox
+    // row is printed: one sandbox row beside the memory row every report ends with. The
+    // *verdict* is left to the host's backend (`2 of 2` here, `1 of 2` where nothing can
+    // confine); what this pins is that the bare reference is probed at all, under the
+    // policy's resolved identity.
+    assert_eq!(
+        sandbox_rows(&bare_checks),
+        1,
         "the bare reference must be probed: {bare_checks}"
     );
+    assert!(bare_checks.contains("of 2 checks"), "{bare_checks}");
     assert!(
         bare_checks.contains("sandbox") && bare_checks.contains("ops.scratch"),
         "the row names the resolved policy: {bare_checks}"
@@ -799,11 +811,14 @@ writer :: service(interval) {{
         "a `with sandbox` scope and the `sandbox` setting must read alike"
     );
     assert_eq!(scoped_code, setting_code);
-    // …and the shared reading is a real check, not a shared `0 of 0` blind spot.
-    assert!(
-        !scoped_checks.contains("0 of 0"),
+    // …and the shared reading is a real check, not a shared blind spot where no sandbox
+    // row is printed.
+    assert_eq!(
+        sandbox_rows(&scoped_checks),
+        1,
         "the `with sandbox` scope must be probed: {scoped_checks}"
     );
+    assert!(scoped_checks.contains("of 2 checks"), "{scoped_checks}");
     assert!(
         scoped_checks.contains("sandbox") && scoped_checks.contains("scratch"),
         "the row names the policy: {scoped_checks}"
@@ -1029,7 +1044,7 @@ fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
         .stdout(predicate::str::contains("✓ skill"))
         .stdout(predicate::str::contains("team/helper"))
         .stdout(predicate::str::contains("found at"))
-        .stdout(predicate::str::contains("✓ ready — 3 of 3 checks passed"));
+        .stdout(predicate::str::contains("✓ ready — 4 of 4 checks passed"));
 }
 
 #[test]

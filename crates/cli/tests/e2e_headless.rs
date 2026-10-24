@@ -569,6 +569,34 @@ fn daemon_log_records_start_and_exit() {
 }
 
 #[test]
+fn an_unmanaged_daemon_runs_uncapped_and_says_so_once() {
+    // A daemon its unit did not start with `--managed` never makes cgroups: its runs go
+    // uncapped, as every run did before ceilings, and it says so exactly once, at start, as
+    // a daemon record — in `daemon.log` and teed to stdout, never doubled onto stderr. Its
+    // run with no sandbox still runs.
+    let dir = dir_with_config(&main_package(&[], &guarded_service("a")));
+    let child = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&dir.path().join("a.marker"), Duration::from_secs(10)),
+        "service `a` must run uncapped"
+    );
+    signal_child(&child, libc::SIGTERM);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    assert_eq!(out.status.code(), Some(0), "SIGTERM drains → exit 0");
+
+    let warning = "memory: runs are not capped: afkd makes cgroups only when its service unit \
+                   starts it with --managed";
+    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
+    let records: Vec<&str> = log.lines().filter(|l| l.contains("memory: ")).collect();
+    assert_eq!(records.len(), 1, "one start-up verdict: {log}");
+    assert!(records[0].ends_with(warning), "{}", records[0]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.matches(warning).count(), 1, "{stdout}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("memory:"), "{stderr}");
+}
+
+#[test]
 fn daemon_records_and_operator_diagnostics_stay_on_disjoint_streams() {
     // ADR-0065 (amended): daemon *records* tee to stdout (→ journal), operator *diagnostics*
     // stay `eprintln!` on stderr. Neither stream carries the other's text, so no diagnostic

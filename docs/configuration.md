@@ -275,8 +275,17 @@ Bubblewrap (`bwrap`) on Linux.
 | `network`    | `none`, `loopback` or `host`           | `none`                       |
 | `read_only`  | `list[string]` of absolute paths       | nothing bound read-only      |
 | `read_write` | `list[string]` of absolute paths       | nothing bound read-write     |
+| `memory`     | a size string, such as `"8G"`          | half of afkd's own memory limit, or of the machine's RAM |
+| `swap`       | a size string, such as `"1G"`          | half of afkd's own swap limit, or of the machine's swap  |
 
-- A sandbox setting none of the three is an error, and every path must be absolute.
+- A sandbox setting none of `network`, `read_only` and `read_write` is an error, and every
+  path must be absolute.
+- **`memory` and `swap` are ceilings on each command and agent**, counted in 1024s
+  (`"512M"`, `"8G"`; `swap "0"` allows none). Each runs in a cgroup of its own, and one
+  over its ceiling is killed alone: its step fails and its `run.log` says `out of memory`.
+  A step outside any sandbox gets the default. Where afkd cannot make cgroups, a sandbox
+  that sets a ceiling refuses its steps and the rest run uncapped; see [Running under a
+  service manager](cli.md#running-under-a-service-manager).
 - **The run's scratch directory is always bound read-write**, in every sandbox; it is
   never listed.
 - A `read_write` path at or under `/dev` is bound so the node still works as a **device**

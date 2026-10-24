@@ -292,3 +292,69 @@ driver :: service(interval) {
         run_traces(dir.path(), "boxed_empty"),
     );
 }
+
+/// A sandbox with a memory ceiling on a daemon that cannot make cgroups — every test daemon,
+/// since none is started by its unit with `--managed` — refuses its step rather than run it
+/// uncapped, and the run's log says why. The refusal comes before any confinement, so the
+/// gate is only the daemon booting a config applying a policy. The hermetic chokepoint test
+/// (`afkd_system::subprocess`'s `an_explicit_ceiling_without_cgroups_fails_closed`) covers it
+/// on every host.
+#[test]
+fn a_memory_sandbox_refuses_its_step_on_an_unmanaged_daemon() {
+    if !bwrap_on_path() {
+        return;
+    }
+    let dir = dir_with_config(
+        r#"import "core"; import "core:interval"
+
+capped :: sandbox {
+  network none
+  memory  "64M"
+  swap    "0"
+}
+
+hog :: service(interval) {
+  every   100ms
+  sandbox capped
+
+  on_run(run: core.Run) {
+    $ echo "決して — never"; touch hog.ran
+  }
+}
+
+driver :: service(interval) {
+  every 100ms
+
+  on_run(run: core.Run) {
+    if sh("test ! -f done.marker").ok {
+      $ touch done.marker
+    }
+  }
+}
+"#,
+    );
+    let out = run_observing(dir.path(), DONE);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !dir.path().join("hog.ran").exists(),
+        "the capped step never ran"
+    );
+    let refusal = "a sandbox here sets a memory ceiling, but afkd cannot make cgroups: afkd \
+                   makes cgroups only when its service unit starts it with --managed; refusing \
+                   to spawn uncapped";
+    let logs = run_logs(dir.path(), "hog");
+    assert!(
+        logs.iter().any(|log| {
+            std::fs::read_to_string(log).is_ok_and(|body| {
+                body.lines()
+                    .any(|line| line.contains("[ERR] run_cmd: echo") && line.contains(refusal))
+            })
+        }),
+        "a hog run's log names the refusal: {logs:?}"
+    );
+}

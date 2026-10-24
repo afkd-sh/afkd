@@ -2009,6 +2009,16 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"core:manual\"\nsite :: service(manual) {\n  work_dir \"srv/リポ\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
+            "settings/size_not_a_size",
+            "memory takes a size such as \"8G\", not \"8 GB\"",
+            "jail :: sandbox {\n  network none\n  memory  \"8 GB\"\n}\n",
+        ),
+        main_case(
+            "settings/size_zero_memory",
+            "memory must be more than 0",
+            "jail :: sandbox {\n  network none\n  memory  \"0\"\n}\n",
+        ),
+        main_case(
             "settings/home_path",
             "cannot start with ~",
             "import \"core\"; import \"core:fswatch\"\ndocs :: service(fswatch) {\n  paths \"~/src/日本\"\n  on_run(run: core.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
@@ -2421,7 +2431,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 321;
+const SITES: usize = 323;
 
 #[test]
 fn the_catalogue_covers_every_site() {

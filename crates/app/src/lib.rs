@@ -37,8 +37,8 @@ use afkd_lang::{
 use afkd_sandbox::Confiner;
 use afkd_system::service::ScratchPolicy;
 use afkd_system::{
-    probe_host, ChildProcessGroups, LinePrefix, ServiceDef, ServiceRunner, SystemClock,
-    SystemLogClock,
+    memory_finding, probe_host, ChildProcessGroups, LinePrefix, ServiceDef, ServiceRunner,
+    SystemClock, SystemLogClock,
 };
 
 mod bootstrap;
@@ -187,6 +187,7 @@ pub use afkd_engine::worker;
 pub use afkd_lang;
 
 // Re-exported so the binary reaches the readiness types through this one façade.
+pub use afkd_system::cgroup::MemoryCeilings;
 pub use afkd_system::{ProbeFinding, ProbeOutcome, ReadinessReport};
 
 /// The skill frontmatter key naming a skill's required host executables, a
@@ -584,21 +585,27 @@ fn load_and_build(
 /// [`ConfigError`] and the host is never probed, since the probe set is undefined until
 /// construction succeeds. Collect-all: every probe runs. A plugin's host requirements come
 /// from its manifest as data; its executable is never spawned to ask.
+///
+/// `ceilings` is what the process answering caps runs with: the daemon's own for `afkd
+/// @host doctor`, [`MemoryCeilings::unmanaged`] for a local pass, which cannot tell what
+/// the host's daemon can do. Each sandbox's ceiling is judged against it, and the report
+/// ends with its `memory` row.
 pub fn doctor(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
+    ceilings: &Arc<MemoryCeilings>,
 ) -> Result<ReadinessReport, ConfigError> {
     let (services, _warnings) = load_and_build(providers, path)?;
     // The CLI prints every warning as one block from its up-front `validate_report`, so
     // emitting here would double-print mid-probe.
     let requirements = gather_host_requirements(&services);
     let confiner = probe_confiner();
-    let process_groups = ChildProcessGroups::new();
-    Ok(probe_host(
-        &requirements,
-        confiner.as_deref(),
-        &process_groups,
-    ))
+    // The sandbox rows are judged against the chokepoint's verdict, and an executable
+    // probe is capped like any other child.
+    let process_groups = ChildProcessGroups::build(None, Arc::clone(ceilings));
+    let mut report = probe_host(&requirements, confiner.as_deref(), &process_groups);
+    report.findings.push(memory_finding(ceilings));
+    Ok(report)
 }
 
 /// Collect every built node's stored host requirements, de-duplicated so a probe runs
@@ -704,18 +711,22 @@ pub(crate) enum FirstBuild {
 }
 
 /// Select the chokepoint for `config` and build its services through it, the start-up
-/// core of [`run_headless`], factored so reload retention and start-up cannot drift.
+/// core of [`run_headless`], factored so reload retention and start-up cannot drift. The
+/// chokepoint caps every child with `ceilings`, the verdict detected at start.
 pub(crate) fn build_first(
     providers: &ProviderRegistry,
     config: &Config,
     sink_for: Option<SinkFor>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
+    ceilings: Arc<MemoryCeilings>,
 ) -> Result<FirstBuild, ConfigError> {
     let process_groups = match select_confiner(config) {
-        ConfinerSelection::Unconfined => ChildProcessGroups::new(),
+        ConfinerSelection::Unconfined => ChildProcessGroups::build(None, ceilings),
         // One stateless confiner serves every policy-carrying spawn.
-        ConfinerSelection::Confiner(confiner) => ChildProcessGroups::with_confiner(confiner),
+        ConfinerSelection::Confiner(confiner) => {
+            ChildProcessGroups::build(Some(confiner), ceilings)
+        }
         ConfinerSelection::Refused(why) => return Ok(FirstBuild::Refused(why.message())),
     };
     // One production mint point, as for the chokepoint.
@@ -3996,6 +4007,7 @@ from . import helper
             None,
             None,
             LogFormat::Console,
+            MemoryCeilings::unmanaged(),
         )
         .expect("first build")
         {
@@ -4023,6 +4035,7 @@ from . import helper
             None,
             None,
             LogFormat::Console,
+            MemoryCeilings::unmanaged(),
         )
         .expect("first build")
         {

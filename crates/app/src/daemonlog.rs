@@ -146,6 +146,11 @@ impl DaemonLog {
         self.event(&format!("socket unavailable: {err}"));
     }
 
+    /// What runs are capped with, or why they are not: the start-up verdict.
+    pub(crate) fn memory(&self, text: &str) {
+        self.event(&format!("memory: {text}"));
+    }
+
     /// A shutdown or reload signal arrived.
     pub(crate) fn signal(&self, name: &str) {
         self.event(&format!("signal: {name}"));

@@ -211,6 +211,11 @@ pub enum StrRule {
     Absolute,
     /// A path that may be relative, but does not start with `~` (§13.5).
     Relative,
+    /// A memory size such as `"8G"` (§10.1), `0` too where `zero`.
+    Size {
+        /// Whether `"0"` is a value.
+        zero: bool,
+    },
 }
 
 /// What a map key's keys must be.
@@ -450,6 +455,8 @@ pub fn sandbox() -> Schema {
             .default(str_value("none")),
         Key::new("read_only", paths()).default(Value::List(Vec::new())),
         Key::new("read_write", paths()).default(Value::List(Vec::new())),
+        Key::new("memory", ValueType::Str(StrRule::Size { zero: false })),
+        Key::new("swap", ValueType::Str(StrRule::Size { zero: true })),
     ])
 }
 
@@ -1295,6 +1302,21 @@ fn value_rules<'a, C: SettingsCx<'a>>(
                 Diagnostic::error(span, format!("a path in {name} cannot start with ~"))
                     .hint("write \"#{HOME}/…\", with HOME :: env.get(\"HOME\") ?? \"/root\""),
             ),
+            StrRule::Size { zero } => match crate::parse_size(text) {
+                None => cx.push(
+                    Diagnostic::error(
+                        span,
+                        format!("{name} takes a size such as \"8G\", not \"{text}\""),
+                    )
+                    .hint("write a whole number and one of K, M, G or T, counted in 1024s"),
+                ),
+                Some(0) if !zero => cx.push(
+                    Diagnostic::error(span, format!("{name} must be more than 0")).hint(
+                        "a step with no memory cannot start; leave memory out for the default",
+                    ),
+                ),
+                Some(_) => {}
+            },
             StrRule::Absolute | StrRule::Relative => {}
         },
         (ValueType::List(item), Value::List(items)) => {
@@ -1490,6 +1512,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Float => "1.5".into(),
         ValueType::Bool => "true".into(),
         ValueType::Str(StrRule::Absolute) => "\"/…\"".into(),
+        ValueType::Str(StrRule::Size { .. }) => "\"8G\"".into(),
         ValueType::Str(_) | ValueType::Password { .. } => "\"…\"".into(),
         ValueType::Duration => "5m".into(),
         ValueType::Enum(words) | ValueType::Or(_, words) => {

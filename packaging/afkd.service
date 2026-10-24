@@ -29,8 +29,24 @@ Group=afkd
 Environment=AFKD_HOME=/var/lib/afkd
 EnvironmentFile=-/etc/afkd/afkd.env
 
-ExecStart=/usr/local/bin/afkd --log-format json
+# --managed tells afkd that this unit started it, the one thing that lets it sweep its
+# cgroup empty at exit (ADR-0058) and make a cgroup for each run below. A hand-run or test
+# afkd never does either.
+ExecStart=/usr/local/bin/afkd --managed --log-format json
 ExecReload=/bin/kill -HUP $MAINPID
+
+# Each run's memory ceiling. afkd moves itself into daemon/ and starts each command and
+# agent in a cgroup of its own under runs/, with the memory and swap ceiling of its
+# sandbox (`memory "8G"`, `swap "1G"`) or else half of what this unit may use. A run that
+# reaches it is OOM-killed alone; afkd and every other run carry on. afkd reads this
+# setting from systemd at start: without it, runs go uncapped, a sandbox that sets a
+# ceiling refuses its steps, and afkd says so at start and in `afkd doctor`. Do not add
+# ProtectControlGroups=yes, which makes that tree read-only.
+Delegate=yes
+# A run killed at its ceiling also counts in this unit's own memory.events, and the
+# default OOMPolicy=stop would then stop afkd with every run in flight. afkd caps runs
+# only when systemd reports this value.
+OOMPolicy=continue
 
 # Relaunch on a clean exit (the `afkd_quit` self-update drains and exits 0) and on
 # a crash, but never after an explicit `systemctl stop` (systemd does not restart an
@@ -59,6 +75,8 @@ PrivateTmp=true
 # connection adds to it. The accept loops survive hitting the ceiling (they back off and
 # keep accepting), and this is the headroom that keeps them from having to.
 LimitNOFILE=8192
+# A cap on afkd and all its runs together; with it set, a run with no ceiling of its own
+# is capped at half of it.
 # MemoryMax=8G
 # CPUQuota=400%
 

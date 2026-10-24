@@ -1,0 +1,39 @@
+// case: fail
+// spec: 10.1
+// `memory` and `swap` take a whole number with an optional K, M, G or T, uppercase:
+// not a spaced, lowercase or fractional size. `memory "0"` would leave a step no memory
+// to start in, while `swap "0"` means no swap.
+import "core"; import "core:manual"
+
+spaced :: sandbox {
+  network none
+  memory  "8 GB" // error: memory takes a size such as "8G", not "8 GB" // hint: write a whole number and one of K, M, G or T, counted in 1024s
+}
+
+lowercase :: sandbox {
+  network none
+  swap    "8g" // error: swap takes a size such as "8G", not "8g"
+}
+
+fractional :: sandbox {
+  network none
+  memory  "1.5G" // error: memory takes a size such as "8G", not "1.5G"
+}
+
+starved :: sandbox {
+  network none
+  memory  "0" // error: memory must be more than 0 // hint: a step with no memory cannot start; leave memory out for the default
+}
+
+no_swap :: sandbox {
+  network none
+  memory  "256M"
+  swap    "0"
+}
+
+build :: service(manual) {
+  sandbox no_swap
+  on_run(run: core.Run) {
+    $ echo "メモリ ✓"
+  }
+}

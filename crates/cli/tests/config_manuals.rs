@@ -4918,6 +4918,76 @@ fn the_packaged_unit_raises_the_fd_ceiling() {
     );
 }
 
+/// The comment block directly above the unit line that starts with `directive`, joined.
+fn comment_above(unit: &str, directive: &str) -> String {
+    let lines: Vec<&str> = unit.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with(directive))
+        .unwrap_or_else(|| panic!("packaging/afkd.service has no `{directive}` line"));
+    let mut block: Vec<&str> = lines[..at]
+        .iter()
+        .rev()
+        .take_while(|l| l.starts_with('#'))
+        .copied()
+        .collect();
+    block.reverse();
+    block.join("\n")
+}
+
+#[test]
+fn the_packaged_unit_delegates_its_cgroup_and_survives_a_run_oom() {
+    // Each run's memory ceiling needs three lines in the unit, and each is
+    // there with its reason directly above it — a bare directive would be deleted by the
+    // first operator who did not know what it holds up.
+    let exec = AFKD_SERVICE
+        .lines()
+        .find(|l| l.starts_with("ExecStart="))
+        .expect("packaging/afkd.service has an ExecStart");
+    assert!(exec.contains(" --managed"), "{exec}");
+    let managed = comment_above(AFKD_SERVICE, "ExecStart=");
+    assert!(
+        managed.contains("--managed") && managed.contains("cgroup"),
+        "the comment must say what --managed lets afkd do:\n{managed}"
+    );
+    for (directive, reasons) in [
+        (
+            "Delegate=yes",
+            &["daemon/", "runs/", "ProtectControlGroups"][..],
+        ),
+        (
+            "OOMPolicy=continue",
+            &["memory.events", "OOMPolicy=stop"][..],
+        ),
+    ] {
+        assert!(
+            AFKD_SERVICE.lines().any(|l| l == directive),
+            "packaging/afkd.service must set {directive}"
+        );
+        let comment = comment_above(AFKD_SERVICE, directive);
+        for reason in reasons {
+            assert!(
+                comment.contains(reason),
+                "the comment above {directive} must name `{reason}`:\n{comment}"
+            );
+        }
+    }
+    // …and the CLI page tells an existing install to add the same three, with reasons.
+    let section = section(CLI_MD, "Running under a service manager");
+    for needle in [
+        "`--managed` in `ExecStart`",
+        "`Delegate=yes`",
+        "`OOMPolicy=continue`",
+        "`stop`",
+        "systemctl --user daemon-reload",
+    ] {
+        assert!(
+            section.contains(needle),
+            "docs/cli.md's service-manager section must name {needle}"
+        );
+    }
+}
+
 #[test]
 fn the_packaged_unit_names_afkd_home_and_still_needs_home_for_codex() {
     // ADR-0075: the unit sets `AFKD_HOME=/var/lib/afkd`, which names afkd's OWN
