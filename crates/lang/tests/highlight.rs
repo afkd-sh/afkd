@@ -271,6 +271,18 @@ fn json_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
+fn io_is_a_namespace_only_before_a_dot() {
+    // Like `json`, `io` paints as the std package only when a `.` follows it.
+    let src = "ask :: proc(io: string) -> string {\n  line := io.read_line(io) ?? io\n  return line // 日本 ✓\n}\n";
+    assert_eq!(role_of(src, "io", 0), Role::Plain);
+    assert_eq!(role_of(src, "io", 1), Role::Identity);
+    assert_eq!(role_of(src, "read_line", 0), Role::Plain);
+    assert_eq!(role_of(src, "io", 2), Role::Plain);
+    assert_eq!(role_of(src, "io", 3), Role::Plain);
+    assert_tiles(src);
+}
+
+#[test]
 fn a_dollar_value_paints_as_a_dollar_line() {
     // After `:=`, `=` and `return` the `$` is the operator and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the interpolation is deferred.

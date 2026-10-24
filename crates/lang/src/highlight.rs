@@ -127,7 +127,7 @@ fn token_role(kind: &TokenKind) -> Option<Role> {
 fn word_role(name: &str, next: impl Fn(TokenKind) -> bool) -> Role {
     match name {
         "core" | "fs" | "git" | "env" => Role::Identity,
-        "daemon" | "time" | "strconv" | "json" if next(TokenKind::Dot) => Role::Identity,
+        "daemon" | "time" | "strconv" | "json" | "io" if next(TokenKind::Dot) => Role::Identity,
         "sh" | "len" | "delete_key" | "has_key" | "contains" | "int" | "float" | "fail" => {
             Role::Identity
         }

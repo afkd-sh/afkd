@@ -323,13 +323,14 @@ fn time_reads_are_core_time() {
 }
 
 /// The spec's std examples, §14.9's `strconv`, §14.2's `fs.write_file`, §14.8's
-/// time-bounded loop and §14.10's loop over an API answer, as check cases: each case's
-/// body after its two header lines.
-const SPEC_EXAMPLES: [&str; 4] = [
+/// time-bounded loop, §14.10's loop over an API answer and §14.11's asking script, as
+/// check cases: each case's body after its two header lines.
+const SPEC_EXAMPLES: [&str; 5] = [
     include_str!("conformance/calls/strconv_spec_example.afkd"),
     include_str!("conformance/calls/json_spec_example.afkd"),
     include_str!("conformance/calls/fs_write_file_spec_example.afkd"),
     include_str!("conformance/calls/time_spec_example.afkd"),
+    include_str!("conformance/calls/io_spec_example.afkd"),
 ];
 
 #[test]
@@ -457,6 +458,41 @@ fn json_is_core_json() {
     )]);
     assert_typecheck(aliased.path(), &[], &[], "");
     assert_eq!(std_lets(aliased.path()), getters);
+}
+
+/// A service that asks for a line with `core:io`, the file's std imports `imports` and the
+/// package read off `ns`.
+fn asker(imports: &str, ns: &str) -> String {
+    format!(
+        r##"import "core"; import "core:manual"{imports}
+
+asker :: service(manual) {{
+  on_run(run: core.Run) {{
+    name := {ns}.read_line("名前 — branch to review: ")
+    rest := {ns}.read_line()
+    $ echo "#{{name ?? "日本 ✓"}} #{{rest ?? ""}}"
+  }}
+}}
+"##
+    )
+}
+
+#[test]
+fn io_is_core_io() {
+    // `io.read_line` is `core:io`'s (§14.11), read off the name the file binds, its prompt
+    // optional. Without the import it is an error, and so is a bare `read_line`:
+    // `packages/io_not_imported`.
+    let reads = [(Some("io"), "read_line"), (Some("io"), "read_line")];
+    let imported = config_dir(&[("daemon.afkd", &asker("; import \"core:io\"", "io"))]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), reads);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &asker("; import \"core:io\" as term", "term"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), reads);
 }
 
 #[test]

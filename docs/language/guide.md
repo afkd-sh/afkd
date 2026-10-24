@@ -3094,6 +3094,19 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 - It declares constants, structs, enums, procs, agents and sandboxes. A service, a queue or a `daemon` block belongs in a daemon config.
 - `daemon.reload()` asks your running daemon to reload its config, and returns an error when none is running.
 - It drives the daemon's services and lanes by name: `daemon.stop("selfdev.develop")` waits until that service has drained, `daemon.set_capacity("heavy", 2)` widens a lane, and `daemon.start`, `daemon.restart`, `daemon.run` and `daemon.reset_capacity` work the same way. A name the daemon does not know comes back as the call's error. `daemon.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
+- It can ask you for input through the `io` package, `import "core:io"`: `io.read_line("branch to review: ")` shows its prompt on stderr and returns the line you type. Ctrl-D, or the end of a piped input, gives `nil`, so `echo feature/x | afkd review.afkd` answers it too. A service has no one to ask, so there it is always `nil`.
+
+This script asks for the branch instead of taking it as an argument:
+
+```afkd
+import "core:io"
+
+main :: proc(args: list[string]) {
+  name := io.read_line("branch to review: ") ?? ""
+  if name == "" { fail("no branch given") }
+  $ git fetch origin #{name}
+}
+```
 
 Full rules: [Scripts](reference.md#18-scripts) in the language reference.
 

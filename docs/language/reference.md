@@ -54,7 +54,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 
 12. [Packages and imports](#12-packages-and-imports): [packages](#121-packages), [the entry file and package main](#122-the-entry-file-and-package-main), [what loads](#123-what-loads), [`import`](#124-import), [std imports](#125-std-imports), [name resolution](#126-name-resolution), [qualified identity](#127-qualified-identity)
 13. [Plugins](#13-plugins): [importing a plugin](#131-importing-a-plugin), [leaves and `as`](#132-leaves-and-as), [what a plugin provides](#133-what-a-plugin-provides), [kinds](#134-kinds), [actions](#135-actions), [values](#136-values), [handle types](#137-handle-types), [withables](#138-withables), [plugin config files](#139-plugin-config-files), [conf packs](#1310-conf-packs)
-14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [trigger packages](#1411-trigger-packages), [vendor packages](#1412-vendor-packages)
+14. [Standard library](#14-standard-library): [the std packages](#141-the-std-packages), [prelude](#142-prelude), [`fs`](#143-fs), [`git`](#144-git), [`env`](#145-env), [`daemon`: services](#146-daemon-services), [`daemon`: reload, quit and capacity](#147-daemon-reload-quit-and-capacity), [`time`](#148-time), [`strconv`](#149-strconv), [`json`](#1410-json), [`io`](#1411-io), [trigger packages](#1412-trigger-packages), [vendor packages](#1413-vendor-packages)
 15. [Daemon and client configuration](#15-daemon-and-client-configuration): [the `daemon` block](#151-the-daemon-block), [the client file `top.afkd`](#152-the-client-file-topafkd)
 16. [Load-time validation](#16-load-time-validation): [when it runs](#161-when-it-runs), [the diagnostic shape](#162-the-diagnostic-shape), [errors by area](#163-errors-by-area), [warnings](#164-warnings), [the catalogue](#165-the-catalogue)
 17. [Runtime](#17-runtime): [when things are evaluated](#171-when-things-are-evaluated), [run data](#172-run-data), [the current directory](#173-the-current-directory), [the child environment](#174-the-child-environment), [locals and state](#175-locals-and-state), [stops, timeouts and teardown](#176-stops-timeouts-and-teardown), [the run tree](#177-the-run-tree)
@@ -262,7 +262,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 `sandbox` is both a definition kind and the prelude's withable `sandbox(…)` (§4.12).
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or field, not as an `import … as` name, and not as a package directory's name.
-- Nothing else is reserved. The std packages, `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json` and the trigger kinds, are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
+- Nothing else is reserved. The std packages, `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io` and the trigger kinds, are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
 
 **Errors**
 
@@ -3727,6 +3727,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.Time` | §14.8 |
 | `import "core:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
 | `import "core:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.Error` | §14.10 |
+| `import "core:io"` | `io` | `io.read_line` | §14.11 |
 | `import "core:interval"` | `interval` | the service kind `interval` | §11.2 |
 | `import "core:daily"` | `daily` | the service kind `daily` | §11.3 |
 | `import "core:hourly"` | `hourly` | the service kind `hourly` | §11.4 |
@@ -3734,8 +3735,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "core:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "core:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.session_open` | §7, §14.12 |
-| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.session_open` | §7, §14.12 |
+| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.session_open` | §7, §14.13 |
+| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.session_open` | §7, §14.13 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "core:interval" as periodic` gives `service(periodic)`, `import "core:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
@@ -3777,7 +3778,7 @@ triage :: service(hook) {
 **Errors**
 
 - `unknown collection "<name>"`, as in `unknown collection "acme"`. Hint: `std packages come from core, as in import "core:fs", and agent kinds from vendor, as in import "vendor:claude"`.
-- `unknown std package "<path>"`, and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:interval, core:daily, core:hourly, core:monthly, core:manual, core:fswatch, core:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
+- `unknown std package "<path>"`, and `unknown vendor package "<path>"`, with the note `the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:json, core:io, core:interval, core:daily, core:hourly, core:monthly, core:manual, core:fswatch, core:webhook`, or `the vendor packages are vendor:claude, vendor:codex`. Hint: `did you mean import "core:fs"?`, or `import one of the packages the note lists`.
 - `"<name>" is also a <what> imported in this file`, where `<what>` is `package`, `plugin` or `std package`, with the note `the package import is here (daemon.afkd:3)`. Hint: `import one of them under another name: import "core:daily" as std_daily or import "shared" as shared_pkg`, with `claude_agent` for a vendor package.
 - `<name> is not imported in this file`, as in `fs is not imported in this file`, `service kind hourly is not imported in this file` and `agent kind claude is not imported in this file`, with the note `a name from a std collection needs its import in each file that uses it`. Hint: `add import "core:fs" at the top of the file`.
 - `afkd.Run is now core.Run`, and the same for each retired spelling, with that note. Hint: `write core.Run, and add import "core" at the top of the file`, or `write core.Run` in a file that imports it.
@@ -3797,7 +3798,7 @@ A name that is not dotted resolves to the first of these that has it:
 - **No shadowing.** A local or a local definition never reuses a name of levels 1 to 4 that is visible where it is declared (§4.3, §5.6).
 - **No two meanings.** A top-level name of a package equal to a name one of its files imports is an error, and so are two imports of one file that bind one name (§12.4). So the order decides nothing for a name that resolves at all.
 - **Dotted names** resolve by their first segment, `a` in `a.b`, through the same levels: a local's field, a local definition's member, a top-level name's field or member, `shared.REPO` off a package, `kanban.move_to` off a plugin, `fs.read_file` off a std package.
-- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `fs`, `git`, `env`, `daemon`, `time`, `strconv` or `json`, a type such as `core.Run` or `webhook.Request`, and a kind such as `service(daily)` or `agent(claude)`. A file that imports the package under another name gets no such fallback.
+- **Std names without their import.** Where nothing else binds it, a std package's default name still resolves, before the prelude, as §12.5's missing-import error: a function of `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json` or `io`, a type such as `core.Run` or `webhook.Request`, and a kind such as `service(daily)` or `agent(claude)`. A file that imports the package under another name gets no such fallback.
 - A name that resolves nowhere is `unknown name "<name>"` (§1.4), whose hint names the nearest visible name, the plugin or package import that would bind it, or the std function it may mean.
 
 **Errors**
@@ -4101,8 +4102,9 @@ The prelude is built in. Everything else is a std package of the `core` or `vend
 | `core:time` | `time` | waiting | §14.8 |
 | `core:strconv` | `strconv` | text to numbers | §14.9 |
 | `core:json` | `json` | values out of JSON text | §14.10 |
-| `core:interval`, `core:daily`, `core:hourly`, `core:monthly`, `core:manual`, `core:fswatch`, `core:webhook` | the kind's name | a service kind each | §14.11 |
-| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.12 |
+| `core:io` | `io` | the terminal's input | §14.11 |
+| `core:interval`, `core:daily`, `core:hourly`, `core:monthly`, `core:manual`, `core:fswatch`, `core:webhook` | the kind's name | a service kind each | §14.12 |
+| `vendor:claude`, `vendor:codex` | `claude`, `codex` | an agent kind each, its types and `session_open` | §14.13 |
 
 - **Paths are relative to the current directory**: the service's `work_dir`, or the worktree inside `with git.worktree(…)` (§17.3). An `fs.Error`'s `path` is the path as the call was given it.
 - **No call fails the run by itself** (§4.13). A function that can fail returns a `core.Process_Result` or its package's error, `nil` when it worked. The few faults that do fail the run are listed with their functions.
@@ -4523,7 +4525,39 @@ $ echo #{note ?? "no note — 日本"}
 - `std namespace json has no member "<name>"`. Hint: `its members are string, int, float, bool, strings and ints`.
 - `json is not imported in this file` (§12.5).
 
-### 14.11 Trigger packages
+### 14.11 `io`
+
+| Signature | Does |
+| --- | --- |
+| `io.read_line(prompt: string = "") -> string?` | shows `prompt`, then reads one line the user types; `nil` at the end of input |
+
+- **The prompt goes to stderr**, as it is, with no newline added, so a script's stdout stays clean when it is piped. With no prompt, or `""`, nothing is written.
+- **The line comes from stdin**, a terminal or a pipe alike, so `echo main | afkd do_something.afkd` answers it. It comes back without its `\n` or `\r\n`, and a `\r` anywhere else is kept. A last line with no newline is still a line. Bytes that are not UTF-8 read as U+FFFD.
+- **The end of input is `nil`**: Ctrl-D at the start of a line, or a pipe that is closed or used up. An empty line is `""`, not `nil`. A read error counts as the end of input.
+- **Only the line is read.** stdin is read a byte at a time, so a command after the call reads what follows the line: `$ cat` after one `io.read_line()` prints the lines after the first.
+- **A service run has no user.** No terminal stands behind a service, so in a service run `io.read_line` is `nil` at once. It writes no prompt and never reads the daemon's stdin, and the code meets it as the end of input. Whether a call is reached from a service is known only when it runs, so this is not a load error, and like every call it never fails the run by itself (§4.13).
+- **Ctrl-C** while it waits stops the script as any interrupt does (§18.3): the call is `nil`, and the run stops at its next statement.
+- It opens no node in the run tree and narrates nothing, so no step's line lands inside its prompt.
+
+```afkd
+import "core:io"
+
+main :: proc(args: list[string]) {
+  name := io.read_line("branch to review: ") ?? ""
+  if name == "" { fail("no branch given") }
+  $ git fetch origin #{name}
+}
+```
+
+**Errors**
+
+- `expected string, found string?`, for `s: string = io.read_line()`. Hint: `io.read_line() may be nil: give a fallback with io.read_line() ?? …, or copy it into a local and check that: x := io.read_line(), then if x != nil { … }`.
+- `expected string, found int`, with the note `parameter prompt of io.read_line takes a string`, for a prompt of another type.
+- `std namespace io has no member "<name>"`. Hint: `did you mean "read_line"?`.
+- `unknown name "read_line"`, for a bare `read_line(…)`. Hint: `did you mean "io.read_line()"?`, with the file's `as` name for `core:io`.
+- `io is not imported in this file` (§12.5).
+
+### 14.12 Trigger packages
 
 Each compiled-in service kind is a package of its own, which binds the kind's name. Chapter 11 has each kind's settings and slots.
 
@@ -4547,7 +4581,7 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 - `std package core is not a value`. Hint: `core declares only types, such as core.Run`.
 - `service kind hourly is not imported in this file` (§11.1).
 
-### 14.12 Vendor packages
+### 14.13 Vendor packages
 
 `vendor:claude` and `vendor:codex` are afkd's compiled-in agent kinds, a package each.
 
@@ -4882,7 +4916,7 @@ Each run records a tree of what it did, one node per:
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines.
-- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters and `time.now`, `time.since` and `time.to_unix` open none either.
+- `with env.vars(…)` opens no node, since the values it overlays may be secrets. Expressions, `fs.read_file`, the `fs` predicates, `env.get`, the `strconv` calls, the `json` getters, `io.read_line` and `time.now`, `time.since` and `time.to_unix` open none either.
 - The tree is the run's `trace.jsonl`, in its run directory. `afkd trace <run dir>` renders it offline, and the dashboard's run view renders it live.
 
 ```text
@@ -4951,6 +4985,7 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 - **One run.** Each invocation is one run, with a fresh run id in the same form as an `interval` run's (§17.2). Its scratch directory is `<temp>/afkd/scripts/<file stem>/<run id>`, under the system's temp directory. `run.scratch_dir` names it, and `$AFKD_SCRATCH_DIR` holds it for every command and agent, as in a service run (§17.4).
 - **The current directory** is the one afkd was started in. Relative paths, `git.worktree`'s repository and the project's `.afkd/skills` all start there (§17.3).
 - **Output.** `$` lines and `sh` calls write to the terminal untagged, their stdout to stdout and their stderr to stderr, as from a shell. afkd's step narration and an agent's live output go to stderr, in the daemon console's format.
+- **Input.** `io.read_line` reads a line the user types, or one piped in, after showing its prompt on stderr (§14.11). In a service run, which has no user, it is `nil`.
 - **Exit codes.** `main` returning is exit 0, and the scratch directory is removed. `fail(…)` or any other fault of the run prints the reason on stderr and exits 1. The scratch directory is then kept, and its path printed. A load error prints the diagnostics as `afkd validate` prints them, and exits 1.
 - **Interrupting.** Ctrl-C (SIGINT), or SIGTERM, stops the script. The running step's commands and agents get SIGTERM, then SIGKILL 10 seconds later, or at once on a second interrupt. The run then stops: the signalled step fails, or the next statement fails with `stopped`. Every open `with` scope tears down innermost first (§17.6). The exit code is 130, and the scratch directory is kept. SIGHUP is not caught, so closing the terminal ends the script.
 - **Confinement.** None, unless the script opens `with sandbox(…)` (§8.2). The sandbox binds the scratch directory, as everywhere.

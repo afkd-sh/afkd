@@ -1112,10 +1112,11 @@ impl<'p> Resolved<'p> {
 impl<'p> Resolver<'p, '_> {
     /// Reports `name`, read at `span` of `file`, as undefined, with the best hint:
     /// the plugin or package import it lacks, else the one std function named like
-    /// `member`, the member read off it, else the v2 spelling of another language's
-    /// boolean or null, else the nearest visible name. A bare `sleep` is not unknown but
-    /// moved, and says so with its `time.sleep` spelling (§14.8). `locals` are the
-    /// visible locals, innermost first, all in `file`.
+    /// `member`, the member read off it, or like a bare `name` that is no primitive type,
+    /// else the v2 spelling of another language's boolean or null, else the nearest
+    /// visible name. A bare `sleep` is not unknown but moved, and says so with its
+    /// `time.sleep` spelling (§14.8). `locals` are the visible locals, innermost first,
+    /// all in `file`.
     pub(crate) fn undefined(
         &mut self,
         file: FileId,
@@ -1160,6 +1161,11 @@ impl<'p> Resolver<'p, '_> {
                 format!("package {name} is not imported in this file: add import \"{path}\"")
             });
         } else if let Some(hint) = member.and_then(|m| std_member_hint(m, &names.std)) {
+            diag = diag.hint(hint);
+        } else if let Some(hint) = (member.is_none() && !PRIMITIVES.contains(&name))
+            .then(|| std_member_hint(name, &names.std))
+            .flatten()
+        {
             diag = diag.hint(hint);
         } else if let Some(hint) = habit_hint(name) {
             diag = diag.hint(hint);
@@ -2687,8 +2693,8 @@ pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
 }
 
 /// A did-you-mean naming the one std function called `member`, as a file with std
-/// imports `std` reads it, for an unknown name read as `name.member`: `svc.stop()` is
-/// `daemon.stop()`.
+/// imports `std` reads it, for an unknown name read as `name.member` or a bare unknown
+/// `member`: `svc.stop()` is `daemon.stop()`, and `read_line()` is `io.read_line()`.
 fn std_member_hint(member: &str, std: &StdBindings) -> Option<String> {
     match stdlib::namespaces_of(member)[..] {
         [ns] => {

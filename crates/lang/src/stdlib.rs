@@ -510,6 +510,13 @@ static FUNCTIONS: &[StdFn] = &[
         error_value: Some(JSON_LIST),
         ..fun(Some("json"), "ints", JSON_GET, Some(StdTy::IntList))
     },
+    // §14.11
+    fun(
+        Some("io"),
+        "read_line",
+        &[default("prompt", StdTy::Str)],
+        Some(StdTy::OptStr),
+    ),
     // §9.5
     fun(
         Some("claude"),
@@ -730,6 +737,9 @@ mod tests {
             ["string", "int", "float", "bool", "strings", "ints"]
         );
         assert!(lookup(None, "strings").is_none());
+        assert_eq!(members("io"), ["read_line"]);
+        assert!(lookup(None, "read_line").is_none());
+        assert_eq!(namespaces_of("read_line"), ["io"]);
         assert!(members("svc").is_empty());
         assert!(members("queue").is_empty());
         assert!(members("afkd").is_empty());
@@ -862,6 +872,19 @@ mod tests {
     }
 
     #[test]
+    fn io_read_line_takes_an_optional_prompt_and_returns_an_optional_string() {
+        let read = lookup(Some("io"), "read_line").unwrap();
+        assert!(read.error_value.is_none());
+        let sig = read.signature();
+        let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+        assert_eq!(
+            shapes,
+            [("prompt", Some(&Type::String), false, Presence::Default)]
+        );
+        assert_eq!(sig.rets, [Type::optional(Type::String)]);
+    }
+
+    #[test]
     fn time_reads_take_and_give_a_time() {
         let now = lookup(Some("time"), "now").unwrap();
         assert!(now.error_value.is_none());
@@ -894,6 +917,7 @@ mod tests {
             (Some("json"), "int"),
             (Some("json"), "float"),
             (Some("json"), "bool"),
+            (Some("io"), "read_line"),
         ];
         let optional: Vec<_> = FUNCTIONS
             .iter()

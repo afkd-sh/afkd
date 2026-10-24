@@ -51,11 +51,12 @@ fn rendered(found: &[Found]) -> String {
 const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:git\"\n\
                              import \"core:env\"\nimport \"core:daemon\"\n\
                              import \"core:time\"\nimport \"core:strconv\"\n\
-                             import \"core:json\"\nimport \"core:interval\"\n\
-                             import \"core:daily\"\nimport \"core:hourly\"\n\
-                             import \"core:monthly\"\nimport \"core:manual\"\n\
-                             import \"core:fswatch\"\nimport \"core:webhook\"\n\
-                             import \"vendor:claude\"\nimport \"vendor:codex\"\n";
+                             import \"core:json\"\nimport \"core:io\"\n\
+                             import \"core:interval\"\nimport \"core:daily\"\n\
+                             import \"core:hourly\"\nimport \"core:monthly\"\n\
+                             import \"core:manual\"\nimport \"core:fswatch\"\n\
+                             import \"core:webhook\"\nimport \"vendor:claude\"\n\
+                             import \"vendor:codex\"\n";
 
 /// A `steps` block a reader would write: a backtick prompt with wide glyphs, a `$` line, a
 /// comment, and the use of a name the frame brings.

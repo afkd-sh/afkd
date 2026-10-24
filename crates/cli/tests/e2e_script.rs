@@ -710,3 +710,263 @@ fn a_script_after_a_flag_is_refused_with_a_hint() {
         assert!(!state_dir(place.home.path()).exists(), "{flag}: locked");
     }
 }
+
+const REVIEW: &str = r#"import "core:io"
+
+main :: proc(args: list[string]) {
+  name := io.read_line("branch to review: ") ?? ""
+  if name == "" { fail("no branch given") }
+  $ git fetch origin #{name}
+}
+"#;
+
+/// Run `git args…` in `dir`, panicking on a failure; its stdout.
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+    text(&out.stdout)
+}
+
+impl Place {
+    /// `afkd script` run in `cwd` with its stdin the slave of a fresh terminal, `typed`
+    /// written to that terminal's keyboard up front: a canonical terminal queues it a line
+    /// at a time, and `^D` at a line's start is end of input.
+    fn run_typing(&self, cwd: &Path, script: &Path, typed: &[u8]) -> Output {
+        let (master, slave) = open_pty(None);
+        let mut keyboard = std::fs::File::from(master);
+        let mut echo = keyboard.try_clone().expect("dup the pty master");
+        // The terminal echoes what is typed; draining it keeps its buffer from ever filling.
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut echo, &mut sink);
+        });
+        let child = self
+            .command(cwd, &[script.to_str().unwrap()], &[])
+            .stdin(Stdio::from(slave))
+            .spawn()
+            .expect("spawn the script");
+        let child = Daemon::new(child);
+        std::io::Write::write_all(&mut keyboard, typed).expect("type on the terminal");
+        wait_or_kill(child, BUDGET)
+    }
+}
+
+#[test]
+fn the_cards_example_reads_typed_input_and_ctrl_d_is_nil() {
+    let place = Place::new();
+    let upstream = place.files.path().join("upstream");
+    let work = place.files.path().join("work");
+    for dir in [&upstream, &work] {
+        std::fs::create_dir(dir).unwrap();
+        git_in(dir, &["init", "-q"]);
+    }
+    git_in(&upstream, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    git_in(&upstream, &["checkout", "-q", "-b", "feature/x"]);
+    git_in(
+        &upstream,
+        &["commit", "-q", "--allow-empty", "-m", "the work"],
+    );
+    let head = git_in(&upstream, &["rev-parse", "feature/x"]);
+    git_in(
+        &work,
+        &["remote", "add", "origin", upstream.to_str().unwrap()],
+    );
+    let script = place.write("review.afkd", REVIEW);
+
+    // A typed branch is read without its newline and fetched.
+    let out = place.run_typing(&work, &script, b"feature/x\n");
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(git_in(&work, &["rev-parse", "FETCH_HEAD"]), head);
+    assert!(
+        stderr.starts_with("branch to review: "),
+        "stderr=\n{stderr}"
+    );
+    assert!(!stdout.contains("branch to review"), "stdout=\n{stdout}");
+
+    // Ctrl-D is end of input: `nil`, which `?? ""` makes the refused empty name.
+    let out = place.run_typing(&work, &script, b"\x04");
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    assert!(
+        stderr.starts_with("branch to review: "),
+        "stderr=\n{stderr}"
+    );
+    assert!(stderr.contains("no branch given"), "stderr=\n{stderr}");
+    assert!(!stdout.contains("branch to review"), "stdout=\n{stdout}");
+}
+
+impl Place {
+    /// `afkd script` run in the script's dir with `input` piped to its stdin, then closed.
+    fn run_piped(&self, script: &Path, input: &[u8]) -> Output {
+        let mut child = self
+            .command(self.files.path(), &[script.to_str().unwrap()], &[])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn the script");
+        let mut stdin = child.stdin.take().expect("a piped stdin");
+        std::io::Write::write_all(&mut stdin, input).expect("pipe the input");
+        drop(stdin);
+        wait_or_kill(Daemon::new(child), BUDGET)
+    }
+}
+
+#[test]
+fn piped_lines_are_read_then_nil() {
+    // Two lines, the first wide and ended `\r\n`, an empty one, a last one with no newline,
+    // then the closed pipe: each is read whole and then `nil` ends the loop.
+    let place = Place::new();
+    let script = place.write(
+        "lines.afkd",
+        r#"import "core:io"
+
+main :: proc(args: list[string]) {
+  for _ in 0..<10 {
+    line := io.read_line("› ")
+    if line == nil { break }
+    $ printf '[%s]\n' #{line ?? ""}
+  }
+  $ echo eof
+}
+"#,
+    );
+    let out = place.run_piped(
+        &script,
+        "feature/日本 ✓\r\n\nlast line with no newline".as_bytes(),
+    );
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(
+        stdout,
+        "[feature/日本 ✓]\n[]\n[last line with no newline]\neof\n"
+    );
+    // Four prompts: three lines and the read that met the end.
+    assert_eq!(stderr.matches("› ").count(), 4, "stderr=\n{stderr}");
+
+    // A read takes its line and no more: a command after it reads the rest of the pipe.
+    let script = place.write(
+        "then_cat.afkd",
+        "import \"core:io\"\n\nmain :: proc(args: list[string]) {\n  $ printf '[%s]\\n' #{io.read_line() ?? \"nil\"}\n  $ cat\n}\n",
+    );
+    let out = place.run_piped(&script, b"one\ntwo\nthree\n");
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "[one]\ntwo\nthree\n");
+}
+
+#[test]
+fn a_service_run_reads_nil_and_goes_on() {
+    // A service run has no user: the read is `nil` at once, with no prompt, and the daemon's
+    // own stdin, which holds a line, is never read.
+    let place = Place::new();
+    let home = place.home.path();
+    std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
+    let asker = format!(
+        "import \"core\"; import \"core:io\"; import \"core:manual\"\n\nasker :: service(manual) {{\n  on_run(run: core.Run) {{\n    line := io.read_line(\"branch to review: \")\n    $ echo #{{line == nil}} #{{line ?? \"none\"}} > {answer}\n    $ touch {after}\n  }}\n}}\n",
+        answer = home.join("answer").display(),
+        after = home.join("after").display(),
+    );
+    write_tree(home, "", &[("lunchbox", &asker)]);
+    let mut cmd = Command::new(bin_path());
+    clear_layout_env(&mut cmd)
+        .current_dir(home)
+        .env("HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    arm_pdeathsig(&mut cmd);
+    let mut daemon = Daemon::new(cmd.spawn().expect("spawn afkd (headless)"));
+    let mut stdin = daemon.stdin.take().expect("a piped stdin");
+    std::io::Write::write_all(&mut stdin, b"leaked line\n").expect("write the daemon's stdin");
+    assert!(
+        wait_for(&socket_path(home), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let out = run_subcommand_args(home, &["run", "lunchbox.asker"]);
+    assert!(out.status.success(), "afkd run: {}", text(&out.stderr));
+    assert!(
+        wait_for(&home.join("after"), BUDGET),
+        "the run never went on"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("answer")).unwrap(),
+        "true none\n"
+    );
+    let (ok, status) = place.ask(&["status"]);
+    let row = status
+        .lines()
+        .find(|line| line.trim_start().starts_with("lunchbox.asker "))
+        .unwrap_or_else(|| panic!("no asker row:\n{status}"));
+    assert!(ok && row.contains("runs 1"), "{row}");
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    drop(stdin);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    for (what, said) in [
+        ("stdout", text(&out.stdout)),
+        ("stderr", text(&out.stderr)),
+        ("daemon.log", place.daemon_log()),
+    ] {
+        assert!(!said.contains("branch to review"), "{what}:\n{said}");
+    }
+    assert!(
+        place.daemon_log().contains("lunchbox.asker"),
+        "{}",
+        place.daemon_log()
+    );
+}
+
+#[test]
+fn ctrl_c_while_reading_stops_the_script() {
+    // A read waiting on a pipe nobody writes still ends on an interrupt, as any step does.
+    let place = Place::new();
+    let script = place.write(
+        "wait.afkd",
+        "import \"core:io\"\n\nmain :: proc(args: list[string]) {\n  line := io.read_line(\"waiting: \")\n  $ echo never #{line ?? \"nil\"}\n}\n",
+    );
+    let mut child = place
+        .command(place.files.path(), &[script.to_str().unwrap()], &[])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn the script");
+    // Held open, never written, until the script has exited.
+    let stdin = child.stdin.take().expect("a piped stdin");
+    let mut stderr = child.stderr.take().expect("a piped stderr");
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reader = {
+        let said = std::sync::Arc::clone(&said);
+        std::thread::spawn(move || {
+            let mut chunk = [0; 512];
+            while let Ok(n @ 1..) = std::io::Read::read(&mut stderr, &mut chunk) {
+                said.lock().unwrap().extend_from_slice(&chunk[..n]);
+            }
+        })
+    };
+    let child = Daemon::new(child);
+    let deadline = std::time::Instant::now() + BUDGET;
+    while !text(&said.lock().unwrap()).contains("waiting: ") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the prompt never showed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, BUDGET);
+    drop(stdin);
+    reader.join().expect("the stderr reader");
+    let stderr = text(&said.lock().unwrap());
+    assert_eq!(out.status.code(), Some(130), "stderr=\n{stderr}");
+    assert!(stderr.contains("afkd: interrupted"), "stderr=\n{stderr}");
+    assert!(
+        !text(&out.stdout).contains("never"),
+        "{}",
+        text(&out.stdout)
+    );
+}

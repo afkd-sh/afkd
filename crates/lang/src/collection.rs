@@ -68,7 +68,7 @@ const fn vendor(path: &'static str, kind: &'static str) -> StdPackage {
 }
 
 /// The std collections, `core` first, then `vendor`.
-pub const PACKAGES: [StdPackage; 17] = [
+pub const PACKAGES: [StdPackage; 18] = [
     core("core", "core", &crate::types::CORE_TYPES, false),
     core("core:fs", "fs", &["Error"], true),
     core("core:git", "git", &["Error"], true),
@@ -77,6 +77,7 @@ pub const PACKAGES: [StdPackage; 17] = [
     core("core:time", "time", &["Time"], true),
     core("core:strconv", "strconv", &["Error"], true),
     core("core:json", "json", &["Error"], true),
+    core("core:io", "io", &[], true),
     kind("core:interval", "interval"),
     kind("core:daily", "daily"),
     kind("core:hourly", "hourly"),
@@ -130,8 +131,8 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 }
 
 /// The names the std imports bind by default, in the collections' order: `core`, `fs`,
-/// `git`, `env`, `daemon`, `time`, `strconv`, `json`, `interval`, `daily`, `hourly`,
-/// `monthly`, `manual`, `fswatch`, `webhook`, `claude`, `codex`.
+/// `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `interval`, `daily`,
+/// `hourly`, `monthly`, `manual`, `fswatch`, `webhook`, `claude`, `codex`.
 pub fn std_names() -> Vec<&'static str> {
     PACKAGES.iter().map(|p| p.binds).collect()
 }
@@ -719,6 +720,7 @@ mod tests {
                 "core:time",
                 "core:strconv",
                 "core:json",
+                "core:io",
                 "core:interval",
                 "core:daily",
                 "core:hourly",
@@ -733,7 +735,7 @@ mod tests {
         assert_eq!(
             std_names(),
             [
-                "core", "fs", "git", "env", "daemon", "time", "strconv", "json", "interval",
+                "core", "fs", "git", "env", "daemon", "time", "strconv", "json", "io", "interval",
                 "daily", "hourly", "monthly", "manual", "fswatch", "webhook", "claude", "codex"
             ]
         );
@@ -824,8 +826,8 @@ mod tests {
         assert_eq!(
             split.labels[1].message,
             "the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, \
-             core:strconv, core:json, core:interval, core:daily, core:hourly, core:monthly, \
-             core:manual, core:fswatch, core:webhook"
+             core:strconv, core:json, core:io, core:interval, core:daily, core:hourly, \
+             core:monthly, core:manual, core:fswatch, core:webhook"
         );
         let acme = find("acme:x", Span::default()).unwrap_err();
         assert_eq!(acme.message, "unknown collection \"acme\"");

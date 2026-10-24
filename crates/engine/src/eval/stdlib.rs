@@ -1,8 +1,9 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.10) and `float`, `int`, `has_key`
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8-§14.11) and `float`, `int`, `has_key`
 //! and `contains` (§14.1): each over the seam or the interpreter's leaf that does it,
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
 //! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
-//! both clocks, and it, `time.since`, `time.to_unix` and the json getters open no node.
+//! both clocks, and it, `time.since`, `time.to_unix`, the json getters and
+//! `io.read_line`, which asks the run's reporter, open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -173,6 +174,16 @@ impl Evaluator<'_, '_> {
             (Some("json"), "bool") => self.json_get(frame, args, Want::Bool, false, ctx),
             (Some("json"), "strings") => self.json_get(frame, args, Want::String, true, ctx),
             (Some("json"), "ints") => self.json_get(frame, args, Want::Int, true, ctx),
+            (Some("io"), "read_line") => {
+                let prompt = match self.bind(frame, args, ["prompt"], ctx)? {
+                    [None] => String::new(),
+                    [prompt] => string(frame, prompt, "io.read_line's prompt")?,
+                };
+                Ok(ctx
+                    .report
+                    .read_line(&prompt, &ctx.stop)
+                    .map_or(Val::Nil, Val::Str))
+            }
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -744,6 +755,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("time", _) => "14.8",
         ("strconv", _) => "14.9",
         ("json", _) => "14.10",
+        ("io", _) => "14.11",
         _ => "14",
     }
 }

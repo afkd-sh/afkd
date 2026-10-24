@@ -40,6 +40,7 @@ use crate::filesystem::FileSystem;
 use crate::logclock::EpochLogClock;
 use crate::payload::{Item, Payload, WebhookRequest};
 use crate::process::ProcessGroups;
+use crate::report::ReportHandle;
 use crate::run_ref;
 use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
@@ -256,6 +257,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:time", &["time."]),
         ("core:strconv", &["strconv."]),
         ("core:json", &["json."]),
+        ("core:io", &["io."]),
         ("vendor:claude", &["claude.", "agent(claude)"]),
         ("vendor:codex", &["codex.", "agent(codex)"]),
     ] {
@@ -4400,6 +4402,39 @@ fn a_scripts_capacity_calls_name_the_lane() {
         ]
     );
     assert_eq!(h.closed("afkd_queue heavy").0, NodeStatus::Failed);
+}
+
+#[test]
+fn io_read_line_in_a_service_run_is_nil_at_once() {
+    // §14.11: a service run has no user, so the reporter's default answers `nil` without
+    // a prompt, and the run goes on as at end of input.
+    let h = Harness::new(
+        "a := io.read_line(\"名前: \")\nb := io.read_line()\n$ echo #{a == nil} #{b == nil}\n$ echo after",
+        "",
+    );
+    let ctx = h.ctx().with_report(ReportHandle::noop());
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true' 'true'", "echo after"]);
+}
+
+#[test]
+fn a_scripts_read_line_asks_its_reporter() {
+    // A script's reporter reads the terminal: each call shows its prompt, `""` when left
+    // out, and once the typed lines run out it is end of input. An empty line is `""`.
+    let mut h = Harness::case(
+        "import \"core\"; import \"core:io\"\n\nmain :: proc(run: core.Run, args: list[string]) {\n  a := io.read_line(\"branch: \")\n  b := io.read_line()\n  c := io.read_line(\"x\")\n  $ echo [#{a ?? \"nil\"}] [#{b ?? \"nil\"}] #{c == nil}\n}\n",
+    );
+    h.reporter = Arc::new(RecordingReporter::new().typing(&["feature/日本 ✓", ""]));
+    assert_eq!(run_script(&h, &[]), Signal::Proceed);
+    assert_eq!(
+        recorded(&h.reporter, "read_line"),
+        [
+            "read_line:site:branch: ",
+            "read_line:site:",
+            "read_line:site:x"
+        ]
+    );
+    assert_eq!(h.commands.seen(), ["echo ['feature/日本 ✓'] [''] 'true'"]);
 }
 
 /// A lane declared at capacity 3.

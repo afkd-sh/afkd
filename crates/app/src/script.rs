@@ -2,12 +2,16 @@
 //! foreground with no daemon. Its `main` runs through the daemon's own runner as one
 //! caller-prepared run, its arguments the run's payload, under a fresh scratch dir in the
 //! temp dir. Its commands write to the terminal as they would from a shell; afkd's
-//! narration goes to stderr in the daemon console's format.
+//! narration goes to stderr in the daemon console's format. `io.read_line` reads the
+//! terminal's stdin.
 
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -22,7 +26,7 @@ use afkd_engine::report::{ReportHandle, Reporter};
 use afkd_engine::run_id::{run_id, RunKind};
 use afkd_engine::signal::Signal;
 use afkd_engine::step::{Body, StepsRunner};
-use afkd_engine::sync::StopToken;
+use afkd_engine::sync::{lock, StopToken};
 use afkd_lang::{Config, ConfigError, LifecycleAction};
 use afkd_system::fs::dispose_run_dir;
 use afkd_system::service::ScratchPolicy;
@@ -249,6 +253,13 @@ impl LogSink for ToStderr {
     }
 }
 
+/// How often a script waiting on its user's line looks at its stop.
+const STDIN_STOP_POLL: Duration = Duration::from_millis(50);
+
+/// Held while one `io.read_line` shows its prompt and reads its line, so two `parallel`
+/// branches asking at once never interleave their bytes.
+static STDIN: Mutex<()> = Mutex::new(());
+
 /// How long a daemon has to announce the drain a script's `daemon.quit()` asked for: the
 /// request is raised at once, so this bounds only its liveness.
 const QUIT_ANSWER_WAIT: Duration = Duration::from_secs(5);
@@ -328,6 +339,60 @@ impl Reporter for ScriptReporter {
                 .to_string()),
         }
     }
+
+    /// Shows `prompt` on stderr and reads one line of stdin, terminal or pipe, on a thread
+    /// of its own, so an interrupt ends the wait: the run then stops at its next statement,
+    /// and the thread is left blocked in its read until the process exits.
+    fn read_line(&self, _: &str, prompt: &str, stop: &StopToken) -> Option<String> {
+        if stop.is_stopped() {
+            return None;
+        }
+        // A dup of fd 0, read unbuffered, so a later `$` line sees the rest of stdin.
+        let mut stdin = File::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
+        let prompt = prompt.to_string();
+        let (tx, rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("afkd-script-stdin".into())
+            .spawn(move || {
+                let _held = lock(&STDIN);
+                // A write error is ignored, as the terminal sink's.
+                let mut err = io::stderr().lock();
+                let _ = err.write_all(prompt.as_bytes()).and_then(|()| err.flush());
+                drop(err);
+                let _ = tx.send(read_line_from(&mut stdin));
+            })
+            .ok()?;
+        loop {
+            match rx.recv_timeout(STDIN_STOP_POLL) {
+                Ok(line) => return line,
+                Err(RecvTimeoutError::Timeout) if !stop.is_stopped() => {}
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+/// One line of `reader` without its `\n` or `\r\n`, read a byte at a time so nothing past
+/// it is taken; bytes that are not UTF-8 read as U+FFFD. `None` at end of input, which a
+/// read error is too; a last line with no newline is still a line.
+fn read_line_from(reader: &mut impl Read) -> Option<String> {
+    let mut line = Vec::new();
+    let mut byte = [0];
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) if byte[0] == b'\n' => {
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                return Some(String::from_utf8_lossy(&line).into_owned());
+            }
+            Ok(_) => line.push(byte[0]),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    (!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned())
 }
 
 /// Dial `target` and ask it to drain and exit as a SIGTERM does, reading back the drain's
@@ -378,6 +443,26 @@ mod tests {
         );
         let nodes: Vec<Option<u64>> = inner.tagged().into_iter().map(|(node, _)| node).collect();
         assert_eq!(nodes, [None, Some(7), None]);
+    }
+
+    #[test]
+    fn read_line_from_strips_one_line_ending_and_reads_no_further() {
+        // A lone `\r` inside a line is kept, an empty line is `""`, and a last line with
+        // no newline is a line before the end of input.
+        let mut input = io::Cursor::new("a\r\nb\n\n日本 ✓\rmid\nlast".as_bytes());
+        assert_eq!(read_line_from(&mut input).as_deref(), Some("a"));
+        assert_eq!(input.position(), 3, "nothing past the line is taken");
+        for want in ["b", "", "日本 ✓\rmid", "last"] {
+            assert_eq!(read_line_from(&mut input).as_deref(), Some(want));
+        }
+        assert_eq!(read_line_from(&mut input), None);
+        assert_eq!(read_line_from(&mut input), None);
+    }
+
+    #[test]
+    fn read_line_from_replaces_bytes_that_are_not_utf8() {
+        let mut input = io::Cursor::new(b"ok\xff\n".as_slice());
+        assert_eq!(read_line_from(&mut input).as_deref(), Some("ok\u{fffd}"));
     }
 
     #[test]

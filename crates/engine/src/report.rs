@@ -121,6 +121,15 @@ pub trait Reporter: Send + Sync {
         Err(NAMED_BY_A_SCRIPT.to_string())
     }
 
+    /// A body asked its user for a line, showing `prompt` (§14.11): the line without its
+    /// ending, or `None` at end of input or once `stop` flips. A service run has no user,
+    /// so it is `None` at once, with no prompt written and no stdin read; only a script's
+    /// reporter answers, reading the terminal.
+    fn read_line(&self, service: &str, prompt: &str, stop: &StopToken) -> Option<String> {
+        let _ = (service, prompt, stop);
+        None
+    }
+
     /// The run crossed the drain edge: an interrupt arrived. Fired once, daemon-wide, at the
     /// boundary every drain crosses, so a front-end can announce the shutdown.
     fn draining(&self) {}
@@ -317,6 +326,11 @@ impl ReportHandle {
     pub fn named_queue_capacity(&self, queue: &str, capacity: Option<usize>) -> Result<(), String> {
         self.reporter
             .named_queue_capacity(&self.service, queue, capacity)
+    }
+
+    /// Forward [`Reporter::read_line`] for the bound service, and its answer.
+    pub fn read_line(&self, prompt: &str, stop: &StopToken) -> Option<String> {
+        self.reporter.read_line(&self.service, prompt, stop)
     }
 
     /// Forward [`Reporter::service_next_run`] for the bound service.

@@ -439,9 +439,10 @@ impl PtyMaster {
 /// sizes the terminal: the frame-capturing harness passes `Some(...)` because it needs
 /// the columns to render every list cell in full, and its child reads that geometry
 /// back through crossterm's `size()`. `None` opens a null window — retained as the
-/// seam's neutral default. Callers are [`spawn_captured_sized`] (the TUI on the slave) and
-/// [`run_with_stderr_on_pty`] (only stderr on it).
-fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
+/// seam's neutral default. Callers are [`spawn_captured_sized`] (the TUI on the slave),
+/// [`run_with_stderr_on_pty`] (only stderr on it) and `e2e_script.rs`'s typed
+/// `io.read_line` (only stdin on it).
+pub(crate) fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
     let mut master_fd: libc::c_int = -1;
     let mut slave_fd: libc::c_int = -1;
     let ws_ptr = winsize

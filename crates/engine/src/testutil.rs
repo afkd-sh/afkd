@@ -1782,6 +1782,9 @@ pub struct RecordingReporter {
     named_outcome: Option<LifecycleOutcome>,
     /// The reason both named requests refuse with, set by [`Self::refusing_named`].
     refuse_named: Option<String>,
+    /// The lines `read_line` answers with, in order, set by [`Self::typing`]; once they
+    /// run out it is end of input.
+    typed: Mutex<VecDeque<String>>,
 }
 
 impl RecordingReporter {
@@ -1839,6 +1842,13 @@ impl RecordingReporter {
     /// script's reporter does with no daemon to ask; the request is still recorded.
     pub fn refusing_named(mut self, reason: &str) -> Self {
         self.refuse_named = Some(reason.to_string());
+        self
+    }
+
+    /// Answer `read_line` with `lines`, one per call, then end of input, as a user
+    /// typing them and then Ctrl-D would; the request is still recorded.
+    pub fn typing(self, lines: &[&str]) -> Self {
+        *lock(&self.typed) = lines.iter().map(|line| line.to_string()).collect();
         self
     }
 
@@ -2015,6 +2025,11 @@ impl Reporter for RecordingReporter {
         let capacity = capacity.map_or_else(|| "declared".to_string(), |n| n.to_string());
         self.push(format!("named_capacity:{service}:{queue}:{capacity}"));
         self.refuse_named.clone().map_or(Ok(()), Err)
+    }
+    fn read_line(&self, service: &str, prompt: &str, _stop: &StopToken) -> Option<String> {
+        // Fires only on a body's `io.read_line`, never on a drain.
+        self.push(format!("read_line:{service}:{prompt}"));
+        lock(&self.typed).pop_front()
     }
     fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
         // Inert unless `recording_next_run()` opted in: a drive loop emits this every
