@@ -224,8 +224,8 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
             "afkd",
             "Supervise the services headlessly (a server / systemd unit).",
         ),
-        ("afkd validate", "Check afkd.conf is well-formed."),
-        ("afkd doctor", "Check this host can run afkd.conf."),
+        ("afkd validate", "Check daemon.afkd is well-formed."),
+        ("afkd doctor", "Check this host can run daemon.afkd."),
         ("afkd top", "Attach the dashboard to a running daemon."),
         (
             "afkd @10.0.0.4 top",

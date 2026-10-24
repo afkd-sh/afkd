@@ -212,6 +212,42 @@ fn info_flags_ignore_a_broken_config() {
 }
 
 #[test]
+fn help_names_the_v2_entry_file_never_afkd_conf() {
+    // lang-v2 §3.2: afkd refuses the v1 `afkd.conf` entry file, so help that names it sends
+    // the reader to a file afkd no longer reads. The examples name `daemon.afkd`, the file
+    // afkd loads when no PATH is given.
+    for flag in ["--help", "-h"] {
+        let out = cmd_in(&empty_dir()).arg(flag).output().expect("spawn afkd");
+        assert_eq!(out.status.code(), Some(0), "afkd {flag} exits 0");
+        let help = String::from_utf8(out.stdout).expect("help is UTF-8");
+        let stale: Vec<&str> = help.lines().filter(|l| l.contains("afkd.conf")).collect();
+        assert!(
+            stale.is_empty(),
+            "afkd {flag} names the v1 entry file: {stale:#?}"
+        );
+        for invocation in ["afkd validate", "afkd doctor"] {
+            // `row` keeps a gutter of at least two spaces, so the label match cannot catch a
+            // longer invocation that starts with this one.
+            let label = format!("{invocation}  ");
+            let rows: Vec<&str> = help
+                .lines()
+                .filter(|l| l.trim_start().starts_with(&label))
+                .collect();
+            assert_eq!(
+                rows.len(),
+                1,
+                "afkd {flag}: one `{invocation}` row: {rows:#?}"
+            );
+            assert!(
+                rows[0].contains("daemon.afkd"),
+                "afkd {flag}: the `{invocation}` row names daemon.afkd: {:?}",
+                rows[0]
+            );
+        }
+    }
+}
+
+#[test]
 fn usage_refusals_exit_2() {
     // One binary-level instance of each refusal shape `main` maps to exit 2 — an unknown
     // switch, a verb missing its operand, a positional past the one `[PATH]` — before
