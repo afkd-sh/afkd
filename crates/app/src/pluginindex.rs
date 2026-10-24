@@ -438,6 +438,17 @@ mod tests {
                 "`{name}` is listed with `{}`, which afkd cannot fetch",
                 entry.source
             );
+            // Only the tarball leg fills the platform: in a clone URL it would be a literal.
+            if entry.source.contains(crate::fetch::PLATFORM_PLACEHOLDER) {
+                assert!(
+                    matches!(
+                        PluginSource::classify(&entry.source),
+                        PluginSource::Tarball(_)
+                    ),
+                    "`{name}` names a platform in `{}`, which is no tarball URL",
+                    entry.source
+                );
+            }
         }
     }
 

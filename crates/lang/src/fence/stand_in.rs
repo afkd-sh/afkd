@@ -15,15 +15,14 @@ use crate::schema::{PluginSchema, Schemas};
 const TRACKER_LEAF: [&str; 2] = ["tre", "llo"];
 
 /// The manifest the manuals' tracker fences are checked against: a transcription of the
-/// real `@afkd/<leaf>` manifest at version 0.5.0, from the `afkd-plugins` repository, which
+/// real `@afkd/<leaf>` manifest at version 0.6.0, from the `afkd-plugins` repository, which
 /// CI does not check out — so a drift from it shows here as a version to re-copy. Its
 /// `name` and `exec` lines are written by [`stand_ins`] from [`TRACKER_LEAF`], and once
 /// more for the overview's made-up `@acme/kanban`.
-const TRACKER_MANIFEST: &str = r#"version = "0.5.0"
+const TRACKER_MANIFEST: &str = r#"version = "0.6.0"
 proto = 2
 shape = "provider"
 source = "https://github.com/afkd-sh/afkd-plugins"
-build = "cargo build --release --locked"
 
 [[handle]]
 name = "Card"

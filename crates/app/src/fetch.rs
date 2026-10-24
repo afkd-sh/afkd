@@ -2,7 +2,10 @@
 //! copied, a git URL cloned, a `.tar.gz` URL streamed through a decoder, each into a
 //! caller-owned staging directory. Nothing here places, validates or records anything, so the
 //! guards can be tested over a tempdir. An archive is untrusted: every member is checked
-//! before it is written, and a body is capped while it streams, never buffered and judged.
+//! before it is written, and a body is capped while it streams, never buffered and judged. A
+//! tarball URL may hold [`PLATFORM_PLACEHOLDER`], filled with this host's platform just
+//! before the GET, so a compiled plugin's one recorded address reaches the finished binary
+//! built for this host.
 
 use std::fs;
 use std::io;
@@ -35,6 +38,16 @@ const REPORT_STEP: u64 = 64 * 1024;
 /// The archive extensions that make an `http(s)` URL a tarball rather than a clone.
 const TARBALL_SUFFIXES: [&str; 2] = [".tar.gz", ".tgz"];
 
+/// The word in a tarball URL that stands for [`host_platform`]: the URL as written is what is
+/// recorded, so `update` asks the same fixed address for this host's archive each time.
+pub(crate) const PLATFORM_PLACEHOLDER: &str = "{platform}";
+
+/// This host's platform as a release names its archive, `<arch>-<os>`: `x86_64-linux`,
+/// `aarch64-linux`, `aarch64-macos`.
+pub(crate) fn host_platform() -> String {
+    format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)
+}
+
 /// Where a plugin is being installed from, decided from the operator's word alone: pure over
 /// the string, so a typo faults the same whatever the network does. A bare name is resolved
 /// through the index before it gets here.
@@ -45,7 +58,7 @@ pub(crate) enum PluginSource {
     /// A git remote: a `git://`, `ssh://` or `file://` URL, a `git@host:path`, a URL ending
     /// `.git`, or any other `http(s)` URL, so a bare forge URL clones.
     Git(String),
-    /// An `http(s)` URL ending `.tar.gz` or `.tgz`.
+    /// An `http(s)` URL ending `.tar.gz` or `.tgz`, perhaps holding [`PLATFORM_PLACEHOLDER`].
     Tarball(String),
 }
 
@@ -145,6 +158,15 @@ pub(crate) enum FetchFault {
         url: String,
         /// The budget it exceeded.
         seconds: Duration,
+    },
+    /// A URL naming this host's platform answered 404: the release publishes no archive
+    /// built for it. Its own fault, so it never reads as a broken link.
+    #[error("no archive is published for {platform}, this host's platform (GET {url} answered HTTP 404)")]
+    NoPlatformArchive {
+        /// The URL requested, the placeholder filled.
+        url: String,
+        /// This host's platform, as the URL spelled it.
+        platform: String,
     },
     /// The server answered, with a status that is not a success.
     #[error("GET {url} answered HTTP {status}")]
@@ -291,19 +313,27 @@ fn clone_into(url: &str, stage: &Path, groups: &Arc<ChildProcessGroups>) -> Resu
     }
 }
 
-/// GET `url` and stream its body through gunzip into `stage`, buffering nothing: a member
-/// that would escape `stage` is refused before any of it is written.
+/// GET `template`, its [`PLATFORM_PLACEHOLDER`] filled, and stream its body through gunzip
+/// into `stage`, buffering nothing: a member that would escape `stage` is refused before any
+/// of it is written.
 fn unpack_tarball(
-    url: &str,
+    template: &str,
     stage: &Path,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<(), FetchFault> {
+    let platform = host_platform();
+    let url = &template.replace(PLATFORM_PLACEHOLDER, &platform);
+    let per_platform = url != template;
     let agent = ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(FETCH_TIMEOUT))
         .build()
         .new_agent();
     let response = agent.get(url).call().map_err(|err| match err {
+        ureq::Error::StatusCode(404) if per_platform => FetchFault::NoPlatformArchive {
+            url: url.to_string(),
+            platform: platform.clone(),
+        },
         ureq::Error::StatusCode(status) => FetchFault::Http {
             url: url.to_string(),
             status,
@@ -863,15 +893,28 @@ mod tests {
     }
 
     /// Serve `body` once from a loopback port under `status`, with a `Content-Length`, at a
-    /// `.tar.gz` URL. Returns the URL and the server thread to join once the fetch is done.
-    fn serve_tarball(status: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+    /// `.tar.gz` URL. Returns the URL and the server thread, which hands back the request
+    /// line once the fetch is done.
+    fn serve_tarball(status: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
+        serve_tarball_at("/linear-0.3.1.tar.gz", status, body)
+    }
+
+    /// [`serve_tarball`] at `path`, which may hold the placeholder.
+    fn serve_tarball_at(
+        path: &str,
+        status: &str,
+        body: Vec<u8>,
+    ) -> (String, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let status = status.to_string();
         let server = std::thread::spawn(move || {
-            if let Ok((mut socket, _)) = listener.accept() {
-                let mut sink = [0u8; 1024];
-                let _ = io::Read::read(&mut socket, &mut sink);
+            let Ok((mut socket, _)) = listener.accept() else {
+                return String::new();
+            };
+            let mut request = [0u8; 1024];
+            let read = io::Read::read(&mut socket, &mut request).unwrap_or(0);
+            {
                 let head = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/gzip\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n",
@@ -881,11 +924,10 @@ mod tests {
                 let _ = socket.write_all(&body);
                 let _ = socket.flush();
             }
+            let request = String::from_utf8_lossy(&request[..read]);
+            request.lines().next().unwrap_or_default().to_string()
         });
-        (
-            format!("http://127.0.0.1:{port}/linear-0.3.1.tar.gz"),
-            server,
-        )
+        (format!("http://127.0.0.1:{port}{path}"), server)
     }
 
     #[test]
@@ -976,6 +1018,92 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_platform_url_fetches_this_hosts_archive_and_a_404_names_the_platform() {
+        // A compiled plugin publishes one archive per platform behind one templated URL: the
+        // GET, and what `Downloading` shows, carry this host's platform; the template is what
+        // `recorded` keeps, so `update` asks the same address next time. A 404 there is "no
+        // archive for this host", not a broken link; on a plain URL it stays a plain 404.
+        let platform = host_platform();
+        // The two names the release workflows publish under.
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        assert_eq!(platform, "x86_64-linux");
+        #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+        assert_eq!(platform, "aarch64-linux");
+        let template = "/releases/download/linear/afkd-linear-{platform}.tar.gz";
+        let filled = template.replace(PLATFORM_PLACEHOLDER, &platform);
+        let archive = tar_gz(
+            &[
+                ("afkd-linear/afkd-plugin.toml", "name = \"@acme/linear\"\n"),
+                ("afkd-linear/afkd-linear", "\x7fELF…\n"),
+                (
+                    "afkd-linear/skills/linear/SKILL.md",
+                    "---\nname: linear\n---\n",
+                ),
+            ],
+            &["afkd-linear/"],
+        );
+        let groups = ChildProcessGroups::new();
+
+        let (url, server) = serve_tarball_at(template, "200 OK", archive);
+        let source = PluginSource::classify(&url);
+        assert!(matches!(source, PluginSource::Tarball(_)), "{source:?}");
+        assert_eq!(
+            source.recorded().expect("a URL"),
+            url,
+            "the template is recorded"
+        );
+        let root = tempfile::tempdir().expect("tempdir");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let landed = fetch_into(&source, root.path(), &groups, &|event| {
+            seen.borrow_mut().push(event)
+        })
+        .expect("this host's archive lands");
+        assert_eq!(
+            server.join().expect("server"),
+            format!("GET {filled} HTTP/1.1")
+        );
+        assert!(landed.join("skills/linear/SKILL.md").is_file());
+        assert!(
+            matches!(
+                seen.borrow().first(),
+                Some(InstallProgress::Downloading { url: shown, .. }) if *shown == url.replace(PLATFORM_PLACEHOLDER, &platform)
+            ),
+            "{:?}",
+            seen.borrow()
+        );
+
+        for (path, per_platform) in [(template, true), ("/linear-0.3.1.tar.gz", false)] {
+            let (url, server) = serve_tarball_at(path, "404 Not Found", Vec::new());
+            let root = tempfile::tempdir().expect("tempdir");
+            let fault = fetch_into(&PluginSource::classify(&url), root.path(), &groups, &|_| {})
+                .expect_err("a 404 lands nothing");
+            let _ = server.join();
+            let expanded = url.replace(PLATFORM_PLACEHOLDER, &platform);
+            match (per_platform, &fault) {
+                (
+                    true,
+                    FetchFault::NoPlatformArchive {
+                        url,
+                        platform: named,
+                    },
+                ) => {
+                    assert_eq!((url, named), (&expanded, &platform));
+                    assert_eq!(
+                        fault.to_string(),
+                        format!(
+                            "no archive is published for {platform}, this host's platform \
+                             (GET {expanded} answered HTTP 404)"
+                        )
+                    );
+                }
+                (false, FetchFault::Http { status: 404, url }) => assert_eq!(url, &expanded),
+                _ => panic!("{path}: {fault:?}"),
+            }
+            assert_eq!(std::fs::read_dir(root.path()).expect("read").count(), 0);
         }
     }
 }

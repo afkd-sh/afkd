@@ -4306,11 +4306,21 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
         install.contains("no signing") && install.contains("no verification"),
         "the `afkd install` section must say plainly that nothing is verified"
     );
-    // …and the two child bounds, so a timeout reads as a stated limit rather than a mystery.
-    for needle in ["120 seconds", "600 seconds", "64 mib"] {
+    // …and the clone's and the download's bounds, so a timeout reads as a stated limit
+    // rather than a mystery.
+    for needle in ["120 seconds", "64 mib"] {
         assert!(
             install.contains(needle),
             "the `afkd install` section does not state its {needle} bound"
+        );
+    }
+    // A plugin arrives finished: nothing is compiled here, and a compiled one is fetched for
+    // this host's platform through the URL's placeholder.
+    for needle in ["never builds", "{platform}"] {
+        assert!(
+            install.contains(needle),
+            "the `afkd install` section does not say a plugin is downloaded finished — \
+             {needle:?} is missing"
         );
     }
 

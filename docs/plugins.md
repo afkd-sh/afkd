@@ -95,7 +95,7 @@ nothing is reported. afkd never creates it for you.
 `afkd-plugin.toml` is read as **data** and never run. That is what lets `afkd validate`
 and `afkd doctor` answer completely offline, without ever spawning a stranger's binary.
 
-Thirteen top-level keys:
+Eleven top-level keys:
 
 | Key | Type | Required | What it is |
 |---|---|---|---|
@@ -105,7 +105,6 @@ Thirteen top-level keys:
 | `shape` | string | yes | `provider`, `companion` or `conf-pack` |
 | `source` | string | yes | where it came from; the install verbs rewrite this in place |
 | `exec` | string | shape-conditional | the program, relative to the plugin's own directory |
-| `build` | string | no | a command that builds `exec` from source at install time |
 | `[[handle]]` | table array | no | one [handle type](#the-tables): an item your plugin hands over |
 | `[[kind]]` | table array | no | one [trigger or worker kind](#the-tables) this plugin provides |
 | `[[action]]` | table array | no | one [action](#plugin-actions) a service's code may call |
@@ -114,7 +113,11 @@ Thirteen top-level keys:
 
 `exec` is **conditional, not optional**: a `provider` or a `companion` without one is
 refused, and a `conf-pack` *with* one is refused too, because a conf pack's whole payload
-is config files and there is nothing to run. `build` follows the same rule.
+is config files and there is nothing to run.
+
+There is no `build` key: afkd never builds a plugin, so what you publish is what runs. A
+manifest that still declares one is refused by `afkd install` and `afkd update`; one an
+older afkd already placed keeps loading until it is updated.
 
 Unknown top-level keys are tolerated, so a newer plugin's extra field is not a fault on an
 older afkd. `proto` is the one version gate: a manifest whose `proto` this afkd does not
@@ -220,7 +223,7 @@ a parameter that takes such an agent, and `echoer.Reply`, what a send to one ret
 `agent(echoer.deep)`, with `echoer.Deep_Agent` and `echoer.Deep_Reply`. A proc that takes
 an `echoer.Agent` takes no claude or other kind's agent (lang-v2 §9.3).
 
-A conf pack — no `exec`, no `build`, no kinds; its `.afkd` files are the
+A conf pack — no `exec`, no kinds; its `.afkd` files are the
 [package an import loads](lang-v2.md):
 
 ```toml
@@ -268,7 +271,7 @@ declares no `[config]` takes no settings of its own, so it gets `{}`.
 
 A config written in [the afkd language](lang-v2.md) — an entry file whose first line is
 `package main` — reads a plugin from its **`proto = 2`** manifest. It keeps the header above
-(`name`, `version`, `shape`, `source`, `exec`, `build`) and declares what the plugin
+(`name`, `version`, `shape`, `source`, `exec`) and declares what the plugin
 provides as **typed** tables: which kind is the main one, every setting's type, its handle
 types and their fields, each run slot's signature and whether it runs before or after the
 run, and every action's signature.
@@ -1438,15 +1441,19 @@ and `exec` is relative to it. There is no packaging step and no manifest of file
 in your repository is what is installed, minus the top-level `.git` (a `.git` nested
 inside your tree is yours and is carried).
 
-If your plugin needs compiling, declare `build`. It runs in that staging directory, before
-anything is placed, under a ten-minute bound, and failing it fails the install loudly with
-the command, its status and everything it wrote. Nothing is compiled when you declare no
-`build` line, which is why a scripting plugin installs on a host with no toolchain at all.
+**Nothing is built on the operator's host.** What is in the source is what is placed, so
+publish a release holding only what your plugin runs: the manifest, the executable, its
+skills and the files it reads — no sources, tests, fixtures or build output. A compiled
+plugin is built by you, once per platform, and published finished (below). A manifest that
+declares `build` is refused, by `install` and `update` alike.
 
 The `source` you were installed from is **rewritten into the placed manifest** — a URL
 verbatim, a local path made absolute, and for a named install the URL your index entry
-resolved to. That recorded value is exactly what `afkd update` re-resolves later: it never
-goes back to the index, so an update re-fetches the same URL or the same path and rebuilds.
+resolved to. That recorded value is exactly what `afkd update` re-fetches later: it never
+goes back to the index, so an update re-fetches the same URL or the same path and places
+what it finds there. The one exception is a plugin an older afkd installed as source from a
+tarball URL, whose manifest still declares `build`: its name is looked up once, and the
+answer is taken only inside that URL's own release directory.
 Placement is one `rename(2)`, so an interrupted install leaves either the previous plugin
 or nothing.
 
@@ -1475,9 +1482,10 @@ the string alone:
 |---|---|
 | a git remote | any `http(s)` URL that is not an archive, or a `git@host:path` scp-form. It is cloned shallowly at its default branch, and the manifest must be at the tree root |
 | a tarball | an `http(s)` URL ending `.tar.gz` or `.tgz`, streamed and capped at 64 MiB. One wrapper directory is tolerated — the shape every forge's archive already has. A member naming an absolute path, or climbing out with `..`, refuses the whole archive |
+| a tarball per platform | a tarball URL holding `{platform}`, which afkd fills with the operator's `<arch>-<os>` — `x86_64-linux`, `aarch64-linux` — before the download; the URL is recorded as written, so `update` asks the same address each time. This is how a compiled plugin ships: one archive per platform, its binary built static (musl on Linux) so it runs on any Linux of that CPU. A platform you publish no archive for answers 404, and the operator is told your plugin has no archive for their platform |
 | a local path | a directory on the operator's own host, recorded absolute |
 
-A clone is given 120 seconds and a declared build 600. Publishing a git URL is the
+A clone is given 120 seconds. Publishing a git URL is the
 simplest thing that works: a public repository with your manifest at its root is
 installable as it stands, and tagging is not required because `update` re-clones the
 default branch.

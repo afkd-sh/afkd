@@ -55,10 +55,10 @@ struct Manifest {
     /// for a conf pack.
     #[serde(default)]
     exec: Option<String>,
-    /// The command that builds the executable from a checkout, declared so a mistyped value
-    /// is a named fault.
+    /// Retired: afkd never builds a plugin. Read only to be noticed, at any value type, so a
+    /// manifest an older afkd placed keeps loading while the install verbs refuse a new one.
     #[serde(default)]
-    build: Option<String>,
+    build: Option<serde::de::IgnoredAny>,
 }
 
 /// A provider's trigger or worker kind.
@@ -147,6 +147,9 @@ pub(crate) struct InstalledPlugin {
     pub(crate) dir: PathBuf,
     /// What a config's checker reads of it.
     pub(crate) schema: afkd_lang::PluginSchema,
+    /// Whether its manifest still carries the retired `build`: an older afkd installed it as
+    /// source, so `update` may look its name up once to reach the finished release.
+    pub(crate) declares_build: bool,
 }
 
 /// Every plugin installed under one root, indexed by the kinds they provide. The empty value
@@ -257,20 +260,13 @@ impl Plugins {
         if manifest.name.trim().is_empty() {
             return Err("declares an empty `name`".to_string());
         }
-        // A conf pack's payload is config fragments, so `exec` or `build` contradicts it; the
-        // other two shapes are an executable.
+        // A conf pack's payload is config fragments, so an `exec` contradicts it; the other two
+        // shapes are an executable.
         let exec = match (manifest.shape, manifest.exec.as_deref()) {
             (PluginShape::ConfPack, Some(_)) => {
                 return Err(
                     "declares `exec`, but its shape is `conf-pack`; a conf pack ships \
                      config fragments and no executable"
-                        .to_string(),
-                )
-            }
-            (PluginShape::ConfPack, None) if manifest.build.is_some() => {
-                return Err(
-                    "declares `build`, but its shape is `conf-pack`; a conf pack ships \
-                     config fragments and has nothing to build"
                         .to_string(),
                 )
             }
@@ -330,6 +326,7 @@ impl Plugins {
             exec,
             dir: dir.to_path_buf(),
             schema: read.schema,
+            declares_build: manifest.build.is_some(),
         });
         Ok(())
     }
@@ -430,8 +427,6 @@ pub(crate) struct ManifestFacts {
     /// The program, as written; whether it agrees with the shape is
     /// [`Plugins::load_from`]'s rule.
     pub(crate) exec: Option<String>,
-    /// The command line that builds `exec`, if declared.
-    pub(crate) build: Option<String>,
     /// The byte range of the `source` value, quotes included, which install overwrites.
     pub(crate) source_span: std::ops::Range<usize>,
 }
@@ -455,15 +450,22 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
             manifest.name
         ));
     }
+    // A plugin arrives finished; a line asking this host to compile it is never run.
+    if manifest.build.is_some() {
+        return Err(BUILD_REFUSAL.to_string());
+    }
     Ok(ManifestFacts {
         name: manifest.name,
         version: manifest.version,
         shape: manifest.shape,
         exec: manifest.exec,
-        build: manifest.build,
         source_span: manifest.source.span(),
     })
 }
+
+/// The install verbs' refusal of a manifest declaring the retired `build`.
+pub(crate) const BUILD_REFUSAL: &str = "declares `build`, but afkd never builds a plugin: \
+     publish the finished tree, holding only what it runs, and drop the line";
 
 /// The scope an unscoped plugin is installed under.
 const LOCAL_SCOPE: &str = "@local";
@@ -677,7 +679,6 @@ proto = 2
 shape = "provider"
 source = "https://github.com/example/afkd-linear"
 exec = "afkd-linear"
-build = "cargo build --release"
 
 [[kind]]
 name = "linear"
@@ -858,6 +859,49 @@ exec = "webui"
         assert!(
             plugins.worker("@acme/kanban.card").is_none(),
             "a trigger is no worker"
+        );
+    }
+
+    #[test]
+    fn a_placed_manifest_still_declaring_build_keeps_loading() {
+        // An older afkd installed plugins as source, `build` line and all. The line is
+        // retired, but a daemon must not lose those plugins before they are updated: a
+        // provider and a conf pack carrying one load, at a string or any other value type,
+        // and say they declare it, so `update` knows they were installed as source.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let legacy = linear_manifest().replace(
+            "exec = \"afkd-linear\"\n",
+            "build = \"cargo build --release --locked\"\nexec = \"target/release/afkd-linear\"\n",
+        );
+        plant(tmp.path(), "linear", &legacy);
+        plant(
+            tmp.path(),
+            "notes",
+            &format!("{}build = [\"make\", \"-j8\"]\n", notes_pack_manifest()),
+        );
+        plant(
+            tmp.path(),
+            "media",
+            &linear_manifest().replacen("name = \"linear\"", "name = \"media\"", 1),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let declares = |name: &str| {
+            plugins
+                .installed()
+                .iter()
+                .find(|plugin| plugin.name == name)
+                .unwrap_or_else(|| panic!("{name} is listed"))
+                .declares_build
+        };
+        assert!(declares("linear") && declares("notes"));
+        assert!(!declares("media"), "a finished manifest declares none");
+        assert_eq!(
+            plugins
+                .trigger("@local/linear.linear")
+                .map(|kind| kind.exec.clone()),
+            Some(tmp.path().join("linear/target/release/afkd-linear")),
+            "a legacy provider's kinds still register at its old exec"
         );
     }
 
@@ -1048,8 +1092,7 @@ exec = "webui"
                 unusable("@/webui"),
             ),
             // A conf pack ships config fragments and nothing else (ADR-0082 §8): an `exec`
-            // is a protocol it does not speak, and a `build` is a stranger's command line run
-            // for a payload that is pure data.
+            // is a protocol it does not speak.
             (
                 "a conf pack with an exec",
                 "notes",
@@ -1057,19 +1100,6 @@ exec = "webui"
                 Says::Exactly(
                     "declares `exec`, but its shape is `conf-pack`; a conf pack ships config \
                      fragments and no executable"
-                        .into(),
-                ),
-            ),
-            (
-                "a conf pack with a build",
-                "notes",
-                format!(
-                    "{}build = \"cargo build --release\"\n",
-                    notes_pack_manifest()
-                ),
-                Says::Exactly(
-                    "declares `build`, but its shape is `conf-pack`; a conf pack ships config \
-                     fragments and has nothing to build"
                         .into(),
                 ),
             ),
@@ -1661,7 +1691,7 @@ settings = ["port"]
         );
     }
 
-    /// A realistic **conf-pack** manifest: no `exec`, no `build`, no kinds — the whole
+    /// A realistic **conf-pack** manifest: no `exec`, no kinds — the whole
     /// payload is the `.conf` fragments beside it — with a comment and a tolerated unknown
     /// field, the way a real pack would ship one.
     fn notes_pack_manifest() -> String {

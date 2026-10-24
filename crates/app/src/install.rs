@@ -2,11 +2,14 @@
 //! writer of the plugins tree, reachable from an operator's terminal alone: no daemon path,
 //! config key or reload calls here. Placement is atomic: every fetch lands in a staging
 //! directory, is validated there, and arrives by one `rename(2)`; any early return, a panic
-//! included, drops [`StagingDir`] and clears it. Installing runs a stranger's `build` line,
-//! and says so; nothing but the operator typing the source stands in the way. A bare name
-//! resolves through the index first, once, and never for `update` or `uninstall`, which use
-//! the recorded source. An unscoped plugin installs under `@local`. `update` and `uninstall`
-//! refuse while a service holds one of the plugin's kinds.
+//! included, drops [`StagingDir`] and clears it. A plugin arrives finished, holding only what
+//! it runs, and nothing on this host compiles it: a manifest declaring `build` is refused.
+//! Installing places a stranger's executable, and nothing but the operator typing the source
+//! stands in the way. A bare name resolves through the index first, once, and never for
+//! `uninstall`; `update` uses the recorded source, save the one bounded lookup that moves a
+//! plugin an older afkd installed as source onto its finished release ([`legacy_source`]).
+//! An unscoped plugin installs under `@local`. `update` and `uninstall` refuse while a
+//! service holds one of the plugin's kinds.
 
 use std::fs;
 use std::io;
@@ -20,7 +23,7 @@ use std::time::Duration;
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
 use afkd_lang::{nearest_keyword, PluginShape};
-use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
+use afkd_system::{ChildProcessGroups, SpawnSpec};
 
 use crate::factories::ProviderRegistry;
 use crate::fetch::{fetch_into, FetchFault, PluginSource};
@@ -31,10 +34,6 @@ use crate::plugins::{
     MANIFEST_FILENAME,
 };
 use crate::reconcile::{collect_reachable_refs, ReachableRefs};
-
-/// How long a manifest's `build` may run: a cold-cache release build of a compiled plugin.
-/// Without a bound the child would wedge the verb; the number is in `docs/cli.md`.
-const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The staging root's leaf, under the config directory rather than the plugins root, where
 /// a concurrent `afkd plugins` would report a staged manifest; the same filesystem, so the
@@ -87,11 +86,6 @@ pub enum InstallProgress {
         /// The running count.
         bytes: u64,
     },
-    /// The manifest's `build` line is running.
-    Building {
-        /// The line as the manifest declares it.
-        command: String,
-    },
 }
 
 /// A successful `afkd uninstall`.
@@ -124,7 +118,7 @@ pub enum UpdateOutcome {
         /// One sentence per holder, each naming the service that holds the kind.
         holders: Vec<String>,
     },
-    /// The fetch, manifest, validation or build failed; the plugin is as it was.
+    /// The fetch, manifest or validation failed; the plugin is as it was.
     Failed {
         /// The named fault, worded by the error that raised it.
         problem: String,
@@ -234,27 +228,19 @@ pub enum PluginVerbError {
         /// The one-line problem.
         problem: String,
     },
-    /// The declared `build` ran and failed, with its whole output: "the build failed" alone
-    /// throws away what the operator needs.
-    #[error("the declared build `{command}` failed ({status}):\n{output}")]
-    Build {
-        /// The line, as the manifest declares it.
-        command: String,
-        /// Its exit code, the signal that ended it, or why it never started.
-        status: String,
-        /// Everything it wrote, stdout and stderr together, in reading order.
-        output: String,
-    },
-    /// The build outlived [`BUILD_TIMEOUT`], and its process group was ended.
+    /// A per-platform source has no archive for this host: worded apart from a broken link,
+    /// since the remedy is another host or the author, not a retry.
     #[error(
-        "the declared build `{command}` did not finish within {}s and was cut short",
-        seconds.as_secs()
+        "`{plugin}` publishes no archive for {platform}, this host's platform (GET {url} \
+         answered HTTP 404); nothing was placed"
     )]
-    BuildTimedOut {
-        /// The line, as the manifest declares it.
-        command: String,
-        /// The budget it exceeded.
-        seconds: Duration,
+    NoPlatformArchive {
+        /// The plugin as the operator named it: the name, or the URL as typed.
+        plugin: String,
+        /// This host's platform.
+        platform: String,
+        /// The URL requested, the placeholder filled.
+        url: String,
     },
     /// The recorded source now declares a different plugin: advancing would place a tree
     /// under a name nobody asked about, so it is refused.
@@ -306,8 +292,8 @@ pub enum PluginVerbError {
 
 /// Install the plugin at `source`, a bare name, a path, a git URL or a `.tar.gz` URL, into
 /// `<config dir>/plugins`. Never an upgrade. Everything runs in staging: fetch, manifest
-/// peek, recorded source, validation, then the declared `build`, and one `rename(2)` places
-/// it. `progress` sees each step.
+/// peek, recorded source and validation, and one `rename(2)` places it. Nothing is built.
+/// `progress` sees each step.
 pub fn install_plugin(
     source: &str,
     progress: &dyn Fn(InstallProgress),
@@ -320,8 +306,14 @@ pub fn install_plugin(
 
     let groups = ChildProcessGroups::new();
     let stage = StagingDir::new(&config_dir)?;
-    let (root, facts) = fetch_and_peek(&requested.source, &stage, &groups, progress)
-        .map_err(|err| requested.blame(err))?;
+    let (root, facts) = fetch_and_peek(
+        &requested.source,
+        &requested.word,
+        &stage,
+        &groups,
+        progress,
+    )
+    .map_err(|err| requested.blame(err))?;
 
     let place = install_name(&facts.name);
     let live = plugins_root.join(&place);
@@ -337,7 +329,7 @@ pub fn install_plugin(
         });
     }
 
-    let prepared = prepare(&root, &facts, &place, &recorded, &stage, &groups, progress)?;
+    let prepared = prepare(&root, &facts, &place, &recorded, &stage)?;
     mkdir_parent(&live)?;
     rename(&prepared, &live)?;
 
@@ -351,7 +343,7 @@ pub fn install_plugin(
     })
 }
 
-/// Re-resolve each installed plugin's recorded source and advance it: `name`, or every plugin
+/// Re-fetch each installed plugin's recorded source and advance it: `name`, or every plugin
 /// in listing order. Nothing aborts the list: a held plugin is refused and a failed one left
 /// as it was, each placement atomic on its own. Only no anchor or an unknown name is `Err`.
 pub fn update_plugins(
@@ -418,10 +410,10 @@ fn advance(
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<UpdateOutcome, PluginVerbError> {
-    let resolved = PluginSource::classify(&entry.source);
+    let resolved = legacy_source(entry, PluginSource::classify(&entry.source), progress)?;
     let recorded = resolved.recorded()?;
     let stage = StagingDir::new(config_dir)?;
-    let (root, facts) = fetch_and_peek(&resolved, &stage, groups, progress)?;
+    let (root, facts) = fetch_and_peek(&resolved, &entry.name, &stage, groups, progress)?;
 
     // A source that has renamed itself is a different plugin: placing it would write under a
     // name nobody asked about. Checked before the version, so a rename is never a no-op.
@@ -432,7 +424,7 @@ fn advance(
         });
     }
 
-    // Decided on the declared version alone, before any build, so a no-op update costs one
+    // Decided on the declared version alone, before validation, so a no-op update costs one
     // fetch. A checkout edited without a version bump does not advance; `docs/cli.md` says so.
     if facts.version == entry.version {
         return Ok(UpdateOutcome::AlreadyCurrent {
@@ -440,15 +432,7 @@ fn advance(
         });
     }
 
-    let prepared = prepare(
-        &root,
-        &facts,
-        &entry.name,
-        &recorded,
-        &stage,
-        groups,
-        progress,
-    )?;
+    let prepared = prepare(&root, &facts, &entry.name, &recorded, &stage)?;
 
     // Old out, new in: between the two renames there is no plugin directory, never a
     // half-written one. A failed second rename puts the first back.
@@ -526,6 +510,56 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
         name: entry.name,
         warnings,
     })
+}
+
+/// The source `update` fetches for `entry`: `recorded`, unless an older afkd installed it as
+/// source from a tarball URL. Such a plugin's manifest still declares `build`, and its archive
+/// may since have become one per platform at another name, so the index is asked once and its
+/// answer taken only inside the recorded URL's own release directory. Anything else, the
+/// index not listing the name included, keeps the recorded source, which the fetched
+/// manifest's own `build` refusal then judges. A git URL or path is never looked up: the
+/// index must not hand a private plugin to whoever later publishes its name.
+fn legacy_source(
+    entry: &InstalledPlugin,
+    recorded: PluginSource,
+    progress: &dyn Fn(InstallProgress),
+) -> Result<PluginSource, PluginVerbError> {
+    let url = match &recorded {
+        PluginSource::Tarball(url) if entry.declares_build => url,
+        _ => return Ok(recorded),
+    };
+    let index = index_url();
+    progress(InstallProgress::Resolving {
+        name: entry.name.clone(),
+        index: index.clone(),
+    });
+    let listed = match resolve(&index, &entry.name) {
+        Ok(listed) => listed,
+        Err(IndexFault::NoSuchPlugin { .. }) => return Ok(recorded),
+        Err(fault) => return Err(fault.into()),
+    };
+    Ok(match PluginSource::classify(&listed) {
+        moved @ PluginSource::Tarball(_) if same_release_directory(url, &listed) => moved,
+        _ => recorded,
+    })
+}
+
+/// Whether `listed` names an asset in the same directory as `recorded`: everything up to the
+/// last `/`, scheme, host and path, byte-equal. For a forge release that is the same tag of
+/// the same repository, a publisher the operator already trusted, so an edited index entry
+/// can rename the asset but never re-point the plugin at another host, repository or tag. A
+/// `?` or `#` could fake a directory inside a query, so either refuses outright.
+fn same_release_directory(recorded: &str, listed: &str) -> bool {
+    if [recorded, listed]
+        .iter()
+        .any(|url| url.contains(['?', '#']))
+    {
+        return false;
+    }
+    match (recorded.rsplit_once('/'), listed.rsplit_once('/')) {
+        (Some((ours, _)), Some((theirs, _))) => ours == theirs,
+        _ => false,
+    }
 }
 
 impl From<FetchFault> for PluginVerbError {
@@ -656,16 +690,25 @@ impl Requested {
 }
 
 /// Fetch `source` into staging and read its manifest: early and cheap, so an already
-/// installed plugin is refused before any build or swap.
+/// installed plugin is refused before any swap. `asked_for` is the plugin as the operator
+/// named it, for a fault that has no manifest to read a name from.
 fn fetch_and_peek(
     source: &PluginSource,
+    asked_for: &str,
     stage: &StagingDir,
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<(PathBuf, ManifestFacts), PluginVerbError> {
     let work = stage.work();
     mkdir(&work)?;
-    let root = fetch_into(source, &work, groups, progress)?;
+    let root = fetch_into(source, &work, groups, progress).map_err(|fault| match fault {
+        FetchFault::NoPlatformArchive { url, platform } => PluginVerbError::NoPlatformArchive {
+            plugin: asked_for.to_string(),
+            platform,
+            url,
+        },
+        other => other.into(),
+    })?;
     let manifest_path = root.join(MANIFEST_FILENAME);
     if !manifest_path.is_file() {
         return Err(PluginVerbError::Manifest {
@@ -680,17 +723,14 @@ fn fetch_and_peek(
     Ok((root, facts))
 }
 
-/// Name the staged tree `place`, record its source, validate it, and run its declared
-/// build. Validation runs first: a manifest afkd will refuse must not get a stranger's build
-/// run on this host.
+/// Name the staged tree `place`, record its source and validate it. The tree is placed as it
+/// arrived: nothing in it is run or compiled on this host.
 fn prepare(
     root: &Path,
     facts: &ManifestFacts,
     place: &str,
     recorded: &str,
     stage: &StagingDir,
-    groups: &Arc<ChildProcessGroups>,
-    progress: &dyn Fn(InstallProgress),
 ) -> Result<PathBuf, PluginVerbError> {
     let named = stage.named();
     let staged = named.join(place);
@@ -699,15 +739,6 @@ fn prepare(
 
     record_source(&staged.join(MANIFEST_FILENAME), facts, recorded)?;
     validate_staged(&named, &staged, facts)?;
-
-    // No `build` line: nothing about a toolchain is looked at, so a scripting plugin installs
-    // without a compiler.
-    if let Some(line) = &facts.build {
-        progress(InstallProgress::Building {
-            command: line.clone(),
-        });
-        run_build(line, &staged, groups, BUILD_TIMEOUT)?;
-    }
     Ok(staged)
 }
 
@@ -803,39 +834,6 @@ fn toml_quoted(value: &str) -> String {
     out
 }
 
-/// Run the declared `build` as `/bin/sh -c <line>` in the staged directory, through the
-/// chokepoint, under `budget`, so a runaway `make -j` is ended with its whole group.
-fn run_build(
-    line: &str,
-    dir: &Path,
-    groups: &Arc<ChildProcessGroups>,
-    budget: Duration,
-) -> Result<(), PluginVerbError> {
-    let spec = SpawnSpec::new("/bin/sh")
-        .arg("-c")
-        .arg(line)
-        .current_dir(dir)
-        .stdio(SpawnStdio::PipedCapture);
-    let token = format!("install-build-{}", std::process::id());
-    match wait_bounded(groups, &token, &spec, budget) {
-        Ok(output) if output.status.success() => Ok(()),
-        Ok(output) => Err(PluginVerbError::Build {
-            command: line.to_string(),
-            status: exit_note(&output.status),
-            output: captured(&output),
-        }),
-        Err(Bounded::SpawnFailed(reason)) => Err(PluginVerbError::Build {
-            command: line.to_string(),
-            status: "it could not be started".to_string(),
-            output: reason,
-        }),
-        Err(Bounded::TimedOut) => Err(PluginVerbError::BuildTimedOut {
-            command: line.to_string(),
-            seconds: budget,
-        }),
-    }
-}
-
 /// Why a bounded child did not come back with an exit status.
 pub(crate) enum Bounded {
     /// The spawn failed: the program is absent or not executable.
@@ -845,9 +843,8 @@ pub(crate) enum Bounded {
 }
 
 /// Spawn `spec` through the chokepoint and wait at most `budget`, ending the whole group on
-/// expiry. Shared by the clone and the build. On expiry the group is killed outright, not
-/// laddered: a non-interactive shell's background children ignore `SIGINT`, and the ladder's
-/// grace would hand a runaway build seconds more.
+/// expiry: the clone's bound. On expiry the group is killed outright, not laddered: a clone
+/// that has already outlived its budget is handed no grace on top.
 pub(crate) fn wait_bounded(
     groups: &Arc<ChildProcessGroups>,
     token: &str,
@@ -872,30 +869,6 @@ pub(crate) fn wait_bounded(
     let _ = reaper.join();
     groups.deregister(pgid);
     result
-}
-
-/// How a child's exit is worded in a fault: its code, or the signal that ended it.
-fn exit_note(status: &std::process::ExitStatus) -> String {
-    use std::os::unix::process::ExitStatusExt;
-    match (status.code(), status.signal()) {
-        (Some(code), _) => format!("exit {code}"),
-        (None, Some(signal)) => format!("signal {signal}"),
-        (None, None) => "no status".to_string(),
-    }
-}
-
-/// Everything a build wrote, stdout then stderr, kept multi-line for a compiler diagnostic.
-fn captured(output: &Output) -> String {
-    let joined = [&output.stdout, &output.stderr]
-        .into_iter()
-        .map(|stream| String::from_utf8_lossy(stream).trim_end().to_string())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    match joined.is_empty() {
-        true => "it wrote nothing".to_string(),
-        false => joined,
-    }
 }
 
 /// Fold `.` and `..` out of a path without touching the filesystem.
@@ -1122,7 +1095,6 @@ fn write(path: &Path, body: &str) -> Result<(), PluginVerbError> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
 
     /// A realistic provider manifest, written the way a real out-of-tree plugin ships one:
     /// comments, a key order nothing sorts, an unknown top-level field the schema
@@ -1212,16 +1184,8 @@ role = "worker"
         let source = PluginSource::Path(fixture.to_path_buf());
         let out = (|| {
             let recorded = source.recorded()?;
-            let (tree, facts) = fetch_and_peek(&source, &stage, &groups, &|_| {})?;
-            prepare(
-                &tree,
-                &facts,
-                &install_name(&facts.name),
-                &recorded,
-                &stage,
-                &groups,
-                &|_| {},
-            )
+            let (tree, facts) = fetch_and_peek(&source, "linear", &stage, &groups, &|_| {})?;
+            prepare(&tree, &facts, &install_name(&facts.name), &recorded, &stage)
         })();
         // The staging dir is handed BACK rather than dropped here: a successful prepare
         // lives inside it, and dropping it would delete the very tree under assertion.
@@ -1319,8 +1283,9 @@ role = "worker"
         // typed table the manifest reader refuses (its other refusals are `manifest_v2`'s
         // rows); an `exec` that climbs out of the plugin's directory, which discovery
         // tolerates because it never runs anything, but install *places* the tree and the
-        // daemon would then run a file the plugin does not own; and a name that becomes a
-        // path escape under the plugins root.
+        // daemon would then run a file the plugin does not own; a name that becomes a path
+        // escape under the plugins root; and a manifest still declaring `build`, whose line
+        // must never run here (its `touch` would leave the marker).
         let proto_1 = "# afkd-linear, before manifest v2.\n\
                        name = \"linear\"\nversion = \"0.2.0\"\nproto = 1\nshape = \"provider\"\n\
                        source = \"https://github.com/example/afkd-linear\"\n\
@@ -1331,6 +1296,8 @@ role = "worker"
                        \n[[trigger.block]]\npath = \"on_done\"\n\
                        settings = [\"add_label\", \"comment\"]\nrepeatable = [\"add_label\"]\n";
         let linear = || linear_manifest("0.3.1", None, "provider");
+        let marker = tempfile::tempdir().expect("marker dir");
+        let ran = marker.path().join("the build ran");
         let protocol = |proto: u32| {
             format!("declares plugin protocol {proto}; this afkd requires manifest v2 (proto = 2)")
         };
@@ -1359,6 +1326,17 @@ role = "worker"
                 linear().replacen("name = \"linear\"", "name = \"../escape\"", 1),
                 "cannot be a plugin's path under the plugins root".into(),
             ),
+            (
+                "a manifest declaring build",
+                linear_manifest(
+                    "0.3.1",
+                    Some(&format!("touch '{}'", ran.display())),
+                    "provider",
+                ),
+                "declares `build`, but afkd never builds a plugin: publish the finished tree, \
+                 holding only what it runs, and drop the line"
+                    .into(),
+            ),
         ];
         for escape in ["../../../usr/bin/id", "/usr/bin/id", "nested/../../escape"] {
             rows.push((
@@ -1380,6 +1358,7 @@ role = "worker"
             assert!(!cleared(stage).exists(), "{label}: staging is cleared");
             assert!(!plugins_root.exists(), "{label}: nothing is placed");
         }
+        assert!(!ran.exists(), "a declared build never runs");
 
         // The negative control: an `exec` one directory DOWN is ordinary and installs.
         let root = tempfile::tempdir().expect("tempdir");
@@ -1391,69 +1370,6 @@ role = "worker"
         let (stage, out) = prepare_fixture(root.path(), &fixture);
         out.expect("a nested exec is fine");
         drop(stage);
-    }
-
-    #[test]
-    fn a_failing_build_aborts_with_its_own_output_and_clears_the_stage() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let fixture = plant_source(
-            root.path(),
-            "checkout",
-            &linear_manifest(
-                "0.3.1",
-                Some("echo compiling; echo 'nope' >&2; exit 7"),
-                "provider",
-            ),
-        );
-        let plugins_root = root.path().join("config").join("plugins");
-        let (stage, out) = prepare_fixture(root.path(), &fixture);
-
-        let fault = out.expect_err("a failing build must abort the install");
-        let rendered = fault.to_string();
-        // The line, the status and BOTH captured streams: an install that says only "the
-        // build failed" has thrown away the one thing the operator needs.
-        assert!(rendered.contains("echo compiling"), "{rendered}");
-        assert!(rendered.contains("exit 7"), "{rendered}");
-        assert!(rendered.contains("compiling"), "{rendered}");
-        assert!(rendered.contains("nope"), "{rendered}");
-        assert!(!cleared(stage).exists(), "staging is cleared");
-        assert!(!plugins_root.exists(), "nothing reaches the plugins root");
-    }
-
-    #[test]
-    fn a_build_that_hangs_is_ended_with_its_whole_group() {
-        // The assertion only a **group** kill can pass: the build line backgrounds a
-        // grandchild that would write a marker two seconds from now, then sleeps for a
-        // minute. Ending the `/bin/sh` alone would leave the grandchild to write it.
-        let root = tempfile::tempdir().expect("tempdir");
-        let marker = root.path().join("grandchild.marker");
-        let groups = ChildProcessGroups::new();
-        let started = Instant::now();
-        let fault = run_build(
-            "(sleep 2; touch grandchild.marker) & sleep 60",
-            root.path(),
-            &groups,
-            Duration::from_millis(200),
-        )
-        .expect_err("a hanging build must be cut short");
-        let elapsed = started.elapsed();
-
-        assert!(
-            matches!(fault, PluginVerbError::BuildTimedOut { .. }),
-            "{fault}"
-        );
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "the build returned in {elapsed:?}"
-        );
-        // Past the grandchild's own two seconds: if the group had survived, the marker
-        // would be here by now.
-        std::thread::sleep(Duration::from_secs(3));
-        assert!(
-            !marker.exists(),
-            "the backgrounded grandchild outlived the group kill and wrote {}",
-            marker.display()
-        );
     }
 
     /// Write every `(relative path, body)` in `files` under a fresh root that doubles as
@@ -1655,6 +1571,7 @@ quiet :: service(manual) {
                 exec: Some(PathBuf::from("/srv/plugins/linear/afkd-linear")),
                 dir: PathBuf::from("/srv/plugins/linear"),
                 schema: afkd_lang::PluginSchema::default(),
+                declares_build: false,
             },
             InstalledPlugin {
                 name: "notify".into(),
@@ -1667,6 +1584,7 @@ quiet :: service(manual) {
                 exec: Some(PathBuf::from("/srv/plugins/notify/notify")),
                 dir: PathBuf::from("/srv/plugins/notify"),
                 schema: afkd_lang::PluginSchema::default(),
+                declares_build: false,
             },
         ];
         let fault = find_installed(&installed, "linaer").expect_err("a typo is not installed");
@@ -1795,5 +1713,51 @@ quiet :: service(manual) {
                 "{dir}: nothing is placed at {elsewhere}"
             );
         }
+    }
+
+    #[test]
+    fn the_index_may_move_a_legacy_plugin_only_within_its_release_directory() {
+        // The bound on `update`'s one index lookup: the listed archive must sit in the very
+        // directory the operator's recorded URL does, or the index could re-point a plugin
+        // installed from one publisher at anyone's.
+        let recorded = "https://github.com/acme/afkd-plugins/releases/download/linear/\
+                        afkd-linear.tar.gz";
+        let accepted = [
+            "https://github.com/acme/afkd-plugins/releases/download/linear/\
+             afkd-linear-{platform}.tar.gz",
+            // Another asset name in the same tag, unicode and all, is still that tag.
+            "https://github.com/acme/afkd-plugins/releases/download/linear/リニア.tar.gz",
+        ];
+        for listed in accepted {
+            assert!(same_release_directory(recorded, listed), "{listed}");
+        }
+        let refused = [
+            // Another tag of the same repository.
+            "https://github.com/acme/afkd-plugins/releases/download/evil/\
+             afkd-linear-{platform}.tar.gz",
+            // Another repository on the same host.
+            "https://github.com/mallory/afkd-plugins/releases/download/linear/\
+             afkd-linear-{platform}.tar.gz",
+            // Another host, and a host that merely begins with the trusted one.
+            "https://evil.example/acme/afkd-plugins/releases/download/linear/x.tar.gz",
+            "https://github.com.evil/acme/afkd-plugins/releases/download/linear/x.tar.gz",
+            // The same path over another scheme, and with a different case.
+            "http://github.com/acme/afkd-plugins/releases/download/linear/x.tar.gz",
+            "https://GitHub.com/acme/afkd-plugins/releases/download/linear/x.tar.gz",
+            // A deeper directory under the trusted one is not that directory.
+            "https://github.com/acme/afkd-plugins/releases/download/linear/sub/x.tar.gz",
+            // A query or fragment spelling the trusted directory after its own.
+            "https://evil.example/x.tar.gz?x=/acme/afkd-plugins/releases/download/linear/",
+            "https://github.com/acme/afkd-plugins/releases/download/linear/x.tar.gz#frag",
+            // No directory at all.
+            "afkd-linear-{platform}.tar.gz",
+            "",
+        ];
+        for listed in refused {
+            assert!(!same_release_directory(recorded, listed), "{listed:?}");
+        }
+        // A recorded URL with a query trusts nothing, even its own spelling.
+        let queried = "https://plugins.internal/get?name=linear.tar.gz";
+        assert!(!same_release_directory(queried, queried));
     }
 }

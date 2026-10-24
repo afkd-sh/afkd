@@ -785,23 +785,19 @@ such as `@acme/linear` and `@other/linear`.
 
 **On a terminal you watch it happen.** Each step prints a line on stderr as it starts, and
 under it a live line that is redrawn in place until the step ends: a filling bar for a
-download whose size the server states, and otherwise a spinner beside a timer (a clone or
-a build) or a byte count. A clone or a build gets no bar because afkd cannot know how far
-along either is, and a bar that guessed would lie. When the step ends its live line stays
-behind at its final figure:
+download whose size the server states, and otherwise a spinner beside a timer (a clone) or
+a byte count. A clone gets no bar because afkd cannot know how far along it is, and a bar
+that guessed would lie. When the step ends its live line stays behind at its final figure:
 
 ```text
-Resolving linear through https://afkd.sh/plugins.json
-Cloning https://github.com/example/afkd-linear
-  3s
-Building `cargo build --release`
-  1m12s
-Installed @local/linear 0.3.1 (provider) from https://github.com/example/afkd-linear
+Resolving @afkd/trello through https://afkd.sh/plugins.json
+Downloading https://github.com/afkd-sh/afkd-plugins/releases/download/trello/afkd-trello-x86_64-linux.tar.gz
+  ████████████████████████ 100%  1.4 MiB / 1.4 MiB
+Installed @afkd/trello 0.6.0 (provider) from https://github.com/afkd-sh/afkd-plugins/releases/download/trello/afkd-trello-{platform}.tar.gz
 ```
 
 None of it reaches a pipe or a file: with stderr redirected, the confirmation or the fault
-is all there is. A build's own output is never shown as it runs; it is captured, and
-printed in full only if the build fails.
+is all there is.
 
 `@examples/web_ui`, the companion in this repository, is installed from a checkout by path
 — `afkd install ./examples/plugins/@examples/web_ui` — and not by name: it is an example that
@@ -839,22 +835,38 @@ is down never reads as "no such plugin".
 the placed manifest — for a name-installed plugin, the URL the index resolved to at
 install time. So an entry edited afterwards cannot re-point a plugin a daemon is already
 running, and an index outage cannot break an update. If a plugin moves to a new home,
-`afkd uninstall` it and install it by name again.
+`afkd uninstall` it and install it by name again. There is one bounded exception, for a
+plugin an older afkd installed as source from a tarball URL — its placed manifest still
+declares `build`. `update` looks its name up once, and takes the answer only if it names
+an archive in that recorded URL's own release directory (the same scheme, host and path up
+to the last `/`: for a GitHub release, the same tag); anything else, and the recorded
+source is used. A plugin installed from a git URL or a path is never looked up at all.
 
 **It never upgrades.** A plugin already installed under that name is refused, names
 `update`, and exits `1`. A plugin can be a running service's trigger provider, and a
 silent swap would change what that daemon does as a side effect of a command that
 reads like a first install.
 
-**Building.** Nothing is compiled unless the plugin's manifest declares a build line,
-so a scripting plugin installs on a host with no toolchain at all. When one is
-declared it runs in the plugin's own staged directory, and failing it fails the
-install loudly: the line, its exit status and everything it wrote reach stderr.
+**Nothing is built.** afkd never builds a plugin: what the source holds is placed as it
+is, so a plugin arrives finished, holding only what it runs, and no toolchain is needed on
+your host. A compiled plugin publishes one archive per platform, and its URL carries
+`{platform}`, which afkd fills with this host's `<arch>-<os>` (`x86_64-linux`,
+`aarch64-linux`) before the download — that URL, placeholder and all, is what is recorded,
+so an update asks the same address for this host's next archive. A platform the release
+publishes no archive for is refused naming the plugin and the platform, and nothing is
+placed:
+
+```text
+afkd install: `@afkd/trello` publishes no archive for aarch64-macos, this host's platform (GET https://github.com/afkd-sh/afkd-plugins/releases/download/trello/afkd-trello-aarch64-macos.tar.gz answered HTTP 404); nothing was placed
+```
+
+A manifest that still declares a `build` line is refused rather than run, by `install` and
+`update` alike.
 
 **Nothing is half-placed.** The fetch lands in a staging directory, is validated
-there, and reaches your plugins root by a single rename. A fetch that fails, a
-manifest afkd cannot believe, and a declared build that fails each abort with a named
-fault and leave either the previous plugin or nothing.
+there, and reaches your plugins root by a single rename. A fetch that fails and a
+manifest afkd cannot believe each abort with a named fault and leave either the previous
+plugin or nothing.
 
 **A companion plugin** is run by the **daemon**, not by you, and installing it is its
 opt-in: every installed companion runs, and uninstalling it is how to stop it. Its
@@ -883,8 +895,8 @@ does when a companion will not stay up, is in
 
 **A conf pack** is the third shape, and the one that runs nothing at all: its whole
 payload is config files — a service recipe, a sandbox policy, a set of named agents —
-so its manifest declares no kinds, no executable and no build line, and one that declares
-any of the three is refused naming the contradiction. Nothing is compiled and nothing is
+so its manifest declares no kinds and no executable, and one that declares either is
+refused naming the contradiction. Nothing is compiled and nothing is
 spawned; the files are placed under the plugin's own directory and that is the end of
 it. **afkd does not touch your config**: a file loads the pack's package with one
 `import "@scope/name"`, which [configuration](configuration.md#conf-packs) spells out.
@@ -902,10 +914,10 @@ Placing a plugin on another host would change little there on its own: a provide
 conf pack are armed by *config* — a service naming a kind, an `import` — and a companion
 by the next reload, and afkd will not edit a config file it cannot see or reload a daemon
 nobody asked it to. You have to reach that host anyway, and once there `afkd install` is
-one more line. The other half is the security property: an install runs a stranger's
-declared build line, so carrying it on the wire would turn a control channel that only
-starts, stops, runs and reads into one that fetches and compiles arbitrary code on the
-daemon's behalf.
+one more line. The other half is the security property: an install places a stranger's
+executable, so carrying it on the wire would turn a control channel that only starts,
+stops, runs and reads into one that fetches arbitrary code onto the host on the daemon's
+behalf.
 
 **There is no signing and no verification.** afkd checks no signature, no checksum
 and no publisher identity, and a plugin runs with your daemon's privileges. The one
@@ -913,15 +925,15 @@ thing between you and a stranger's code is that you typed the source yourself:
 nothing here is reachable from a running daemon, no config key triggers a fetch, and
 a reload never installs anything. Read what you install.
 
-**Bounds.** A clone is given 120 seconds and a declared build 600 seconds, after
-which that child's whole process group is ended and the install fails saying so. A
-tarball's body is capped at 64 MiB while it streams, and an archive member that would
-be written outside the staging directory refuses the whole archive.
+**Bounds.** A clone is given 120 seconds, after which its whole process group is ended
+and the install fails saying so. A tarball's body is capped at 64 MiB while it streams,
+and an archive member that would be written outside the staging directory refuses the
+whole archive.
 
 ### `afkd update [NAME]` — advance installed plugins
 
 **This updates your plugins, not afkd itself.** afkd's own update is a `git pull` and
-a rebuild — see [getting started](getting-started.md) — while this verb re-resolves
+a rebuild — see [getting started](getting-started.md) — while this verb re-fetches
 each installed plugin's recorded source and advances it.
 
 With a name it advances that one plugin; with none it sweeps every installed plugin:
@@ -942,9 +954,12 @@ On a terminal it shows the same progress as
 by the plugin it is for, so a sweep reads plugin by plugin.
 
 Each plugin advances from **its own recorded source** — the path or URL in its placed
-manifest — and never from the index, whether it was installed by name or by URL. See
-[`afkd install`](#afkd-install-source--fetch-a-plugin-and-place-it) for why, and for what
-to do when a plugin moves.
+manifest — and never from the index, whether it was installed by name or by URL. The one
+exception is a plugin an older afkd installed as source from a tarball URL, whose manifest
+still declares `build`: its name is looked up once, the answer is taken only inside that
+URL's own release directory, and it then lands its finished release instead of building.
+See [`afkd install`](#afkd-install-source--fetch-a-plugin-and-place-it) for why, and for
+what to do when a plugin moves.
 
 Whether there is anything to advance is decided on the version the fetched manifest
 declares. A local checkout you edited without bumping its version is therefore a
@@ -955,8 +970,8 @@ holds it — and, for a worker kind, the agent on it that the service reaches �
 never changes under a config that spells it. In the sweep that
 refusal applies to **that plugin alone**: it is skipped and named, every other plugin
 still advances, and the sweep exits `1`. A plugin that fails — an unreachable source,
-a manifest afkd cannot believe, a build that failed — is likewise left exactly as it
-was while the sweep goes on, and also exits `1`:
+a manifest afkd cannot believe, one that still declares `build` — is likewise left
+exactly as it was while the sweep goes on, and also exits `1`:
 
 ```text
 afkd update: @local/linear: refused — trigger linear is held by service cards

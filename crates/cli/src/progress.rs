@@ -31,7 +31,6 @@ pub(crate) fn header_line(event: &InstallProgress, plugin: Option<&str>) -> Opti
         InstallProgress::Copying { path } => format!("Copying {path}"),
         InstallProgress::Cloning { url } => format!("Cloning {url}"),
         InstallProgress::Downloading { url, .. } => format!("Downloading {url}"),
-        InstallProgress::Building { command } => format!("Building `{command}`"),
         InstallProgress::Downloaded { .. } => return None,
     };
     Some(match plugin {
@@ -104,7 +103,7 @@ pub(crate) fn format_elapsed(elapsed: Duration) -> String {
 /// What a live line shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Live {
-    /// A step with no total to measure against: a clone or a build, timed from `started`.
+    /// A step with no total to measure against: a clone, timed from `started`.
     Timer { started: Instant },
     /// A download: the running count, and the length the server stated, if any.
     Bytes { received: u64, total: Option<u64> },
@@ -241,11 +240,9 @@ impl Screen {
         let _ = self.out.flush();
         // The index lookup and a local copy are over too soon to be worth a live line.
         self.live = match event {
-            InstallProgress::Cloning { .. } | InstallProgress::Building { .. } => {
-                Some(Live::Timer {
-                    started: Instant::now(),
-                })
-            }
+            InstallProgress::Cloning { .. } => Some(Live::Timer {
+                started: Instant::now(),
+            }),
             InstallProgress::Downloading { total, .. } => Some(Live::Bytes { received: 0, total }),
             InstallProgress::Resolving { .. }
             | InstallProgress::Copying { .. }
@@ -434,7 +431,7 @@ mod tests {
             },
             Live::Timer { started },
         ];
-        // The build's bound, the longest a timer runs.
+        // Five times the clone's bound, past the longest a timer runs.
         let now = started + Duration::from_secs(600);
         for view in &views {
             for spinner in [Some('⠏'), None] {
@@ -468,15 +465,18 @@ mod tests {
     fn finish_leaves_the_cursor_on_a_fresh_line() {
         let out = Shared::default();
         let mut progress = Progress::new(Box::new(out.clone()));
-        progress.install(InstallProgress::Building {
-            command: "sleep 1".into(),
+        progress.install(InstallProgress::Cloning {
+            url: "git@forge.internal:plugins/afkd-linear.git".into(),
         });
         // Long enough for the ticker to redraw the spinner at least once.
         thread::sleep(TICK * 3);
         progress.finish();
         let text = out.text();
 
-        assert!(text.starts_with("Building `sleep 1`\n\r  ⠋ 0s"), "{text:?}");
+        assert!(
+            text.starts_with("Cloning git@forge.internal:plugins/afkd-linear.git\n\r  ⠋ 0s"),
+            "{text:?}"
+        );
         assert!(
             text.matches('\r').count() >= 3,
             "the ticker redrew: {text:?}"
@@ -507,10 +507,11 @@ mod tests {
         );
         // Whether or not the throttle lets this one draw, the freeze below draws it.
         progress.update("notify", InstallProgress::Downloaded { bytes: 1_572_864 });
+        // The sweep's next plugin, a clone: its header freezes the bar above.
         progress.update(
-            "notify",
-            InstallProgress::Building {
-                command: "make".into(),
+            "@local/web",
+            InstallProgress::Cloning {
+                url: "https://git.example.com/afkd-web.git".into(),
             },
         );
         progress.finish();
@@ -524,7 +525,10 @@ mod tests {
         // Frozen at the last count even when the throttle skipped drawing it live.
         let (_, frozen) = lines[1].rsplit_once('\r').expect("a draw");
         assert_eq!(frozen.trim_end(), "  1.5 MiB", "{text:?}");
-        assert_eq!(lines[2], "notify: Building `make`", "{text:?}");
+        assert_eq!(
+            lines[2], "@local/web: Cloning https://git.example.com/afkd-web.git",
+            "{text:?}"
+        );
         let (_, last) = lines[3].rsplit_once('\r').expect("a draw");
         assert_eq!(last, "  0s  ", "padded over `  ⠋ 0s`: {text:?}");
     }
