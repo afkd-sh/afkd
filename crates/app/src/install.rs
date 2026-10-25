@@ -8,8 +8,9 @@
 //! stands in the way. A bare name resolves through the index first, once, and never for
 //! `uninstall`; `update` uses the recorded source, save the one bounded lookup that moves a
 //! plugin an older afkd installed as source onto its finished release ([`legacy_source`]).
-//! An unscoped plugin installs under `@local`. `update` and `uninstall` refuse while a
-//! service holds one of the plugin's kinds.
+//! An unscoped plugin installs under `@local`. `update` refuses a held plugin only when the
+//! config would not load against its new version; `uninstall` refuses while a service holds
+//! one of the plugin's kinds.
 
 use std::fs;
 use std::io;
@@ -27,7 +28,7 @@ use afkd_system::{ChildProcessGroups, SpawnSpec};
 
 use crate::factories::ProviderRegistry;
 use crate::fetch::{fetch_into, FetchFault, PluginSource};
-use crate::paths::{anchor_unset, config_dir, Family, PLUGINS_SUBDIR_LEAF};
+use crate::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, PLUGINS_SUBDIR_LEAF};
 use crate::pluginindex::{index_url, is_name, resolve, IndexFault};
 use crate::plugins::{
     install_name, manifest_facts, same_plugin, InstalledPlugin, ManifestFacts, Plugins,
@@ -113,10 +114,15 @@ pub enum UpdateOutcome {
         /// The version both sides agree on.
         version: String,
     },
-    /// The config-of-record names one of its kinds, so it was left alone.
+    /// Its new version would not load the config of record, which holds one of its kinds;
+    /// nothing was placed.
     Refused {
+        /// The version that would have been placed.
+        version: String,
         /// One sentence per holder, each naming the service that holds the kind.
         holders: Vec<String>,
+        /// One headline per load error the new version causes.
+        problems: Vec<String>,
     },
     /// The fetch, manifest or validation failed; the plugin is as it was.
     Failed {
@@ -344,8 +350,9 @@ pub fn install_plugin(
 }
 
 /// Re-fetch each installed plugin's recorded source and advance it: `name`, or every plugin
-/// in listing order. Nothing aborts the list: a held plugin is refused and a failed one left
-/// as it was, each placement atomic on its own. Only no anchor or an unknown name is `Err`.
+/// in listing order. Nothing aborts the list: a held plugin whose new version breaks the
+/// config is refused and a failed one left as it was, each placement atomic on its own. Only
+/// no anchor or an unknown name is `Err`.
 pub fn update_plugins(
     name: Option<&str>,
     progress: &dyn Fn(&str, InstallProgress),
@@ -389,12 +396,8 @@ fn advance_one(
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
 ) -> UpdateOutcome {
-    // A plugin whose kind a service holds is not even fetched.
     let holders = config_holders(&entry.name, plugins_root, config);
-    if !holders.is_empty() {
-        return UpdateOutcome::Refused { holders };
-    }
-    match advance(entry, plugins_root, config_dir, groups, progress) {
+    match advance(entry, plugins_root, config_dir, holders, groups, progress) {
         Ok(outcome) => outcome,
         Err(problem) => UpdateOutcome::Failed {
             problem: problem.to_string(),
@@ -402,11 +405,13 @@ fn advance_one(
     }
 }
 
-/// The fetch-and-swap half of [`advance_one`].
+/// The fetch-and-swap half of [`advance_one`]. `holders` are the services holding one of
+/// its kinds, each a sentence.
 fn advance(
     entry: &InstalledPlugin,
     plugins_root: &Path,
     config_dir: &Path,
+    holders: Vec<String>,
     groups: &Arc<ChildProcessGroups>,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<UpdateOutcome, PluginVerbError> {
@@ -434,6 +439,19 @@ fn advance(
 
     let prepared = prepare(&root, &facts, &entry.name, &recorded, &stage)?;
 
+    // A held plugin advances only if the config still loads against what was staged.
+    if !holders.is_empty() {
+        let entry_file = config_dir.join(ENTRY_FILENAME);
+        let problems = staged_load_errors(&entry_file, plugins_root, &stage.named());
+        if !problems.is_empty() {
+            return Ok(UpdateOutcome::Refused {
+                version: facts.version,
+                holders,
+                problems,
+            });
+        }
+    }
+
     // Old out, new in: between the two renames there is no plugin directory, never a
     // half-written one. A failed second rename puts the first back.
     let live = plugins_root.join(&entry.name);
@@ -452,6 +470,22 @@ fn advance(
         from: entry.version.clone(),
         to: facts.version,
     })
+}
+
+/// The headline of every error the config at `entry_file` raises against the plugins under
+/// `plugins_root`, each plugin under `named` standing in for its namesake. There are holders
+/// only when the config of record loaded clean against the installed set, so every error here
+/// is the staged version's. Faults are ignored on both sides: a broken neighbour is not this
+/// verb's business, and the staged plugin has passed [`validate_staged`].
+fn staged_load_errors(entry_file: &Path, plugins_root: &Path, named: &Path) -> Vec<String> {
+    let trial = Plugins::load_from(plugins_root)
+        .0
+        .with_staged(Plugins::load_from(named).0);
+    crate::configload::collecting(entry_file, &ProviderRegistry::with_plugins(trial))
+        .errors
+        .iter()
+        .map(crate::configload::headline)
+        .collect()
 }
 
 /// Remove the installed plugin `name`'s directory and nothing else, by `rename(2)` into
@@ -1524,7 +1558,12 @@ quiet :: service(manual) {
                 PluginUpdate {
                     name: "linear".into(),
                     outcome: UpdateOutcome::Refused {
+                        version: "0.4.0".into(),
                         holders: vec!["trigger linear is held by service cards".into()],
+                        problems: vec![
+                            "daemon.afkd:15:3: error: unknown setting \"team\" for service(linear)"
+                                .into(),
+                        ],
                     },
                 },
                 PluginUpdate {
@@ -1629,11 +1668,17 @@ quiet :: service(manual) {
     }
 
     /// Hand-place a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,
-    /// its recorded source a checkout at 0.2.0 declaring `upstream` — what `update` meets
-    /// on a host that installed it before `@local`, or since.
-    fn placed_for_update(root: &Path, dir: &str, name: &str, upstream: &str) -> InstalledPlugin {
+    /// its recorded source a checkout at 0.2.0 declaring `upstream`, its manifest with `edit`
+    /// applied — what `update` meets on a host that installed it before `@local`, or since.
+    fn placed_for_update(
+        root: &Path,
+        dir: &str,
+        name: &str,
+        upstream: &str,
+        edit: &dyn Fn(String) -> String,
+    ) -> InstalledPlugin {
         let source = plant_kanban(root, "upstream", upstream, &|m| {
-            m.replace("version = \"0.1.0\"", "version = \"0.2.0\"")
+            edit(m.replace("version = \"0.1.0\"", "version = \"0.2.0\""))
         });
         let plugins_root = root.join("config").join("plugins");
         let placed = plugins_root.join(dir);
@@ -1651,12 +1696,14 @@ quiet :: service(manual) {
     fn advance_placed(
         root: &Path,
         entry: &InstalledPlugin,
+        holders: Vec<String>,
     ) -> Result<UpdateOutcome, PluginVerbError> {
         let plugins_root = root.join("config").join("plugins");
         advance(
             entry,
             &plugins_root,
             &root.join("config"),
+            holders,
             &ChildProcessGroups::new(),
             &|_| {},
         )
@@ -1681,9 +1728,9 @@ quiet :: service(manual) {
             ("kanban", "other", Err(("kanban", "@local/other"))),
         ] {
             let root = tempfile::tempdir().expect("tempdir");
-            let entry = placed_for_update(root.path(), dir, "kanban", upstream);
+            let entry = placed_for_update(root.path(), dir, "kanban", upstream, &|m| m);
             assert_eq!(entry.name, dir);
-            match (advance_placed(root.path(), &entry), want) {
+            match (advance_placed(root.path(), &entry, Vec::new()), want) {
                 (Ok(outcome), Ok(_)) => {
                     assert_eq!(
                         outcome,
@@ -1711,6 +1758,161 @@ quiet :: service(manual) {
             assert!(
                 !root.path().join("config/plugins").join(elsewhere).exists(),
                 "{dir}: nothing is placed at {elsewhere}"
+            );
+        }
+    }
+
+    /// Place `@acme/kanban` 0.1.0 under [`KANBAN_HOLDING_CONFIG`], its source a 0.2.0 with
+    /// `edit` applied, and run the sweep's unit of work on it as `update` would: the placed
+    /// manifest's bytes beforehand, and the outcome.
+    fn update_held_kanban(
+        root: &Path,
+        edit: &dyn Fn(String) -> String,
+    ) -> (Vec<u8>, UpdateOutcome) {
+        let name = "@acme/kanban";
+        let entry = placed_for_update(root, name, name, name, edit);
+        let config_dir = root.join("config");
+        let entry_file = config_dir.join(ENTRY_FILENAME);
+        fs::write(&entry_file, KANBAN_HOLDING_CONFIG).expect("write the config");
+        let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
+        let providers = ProviderRegistry::with_plugins(Plugins::load_from(&plugins_root).0);
+        let (config, warnings) = config_at(&entry_file, &providers);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.is_some(), "the holding config loads against 0.1.0");
+        let placed = fs::read(entry.dir.join(MANIFEST_FILENAME)).expect("placed manifest");
+        let outcome = advance_one(
+            &entry,
+            &plugins_root,
+            &config_dir,
+            config.as_ref(),
+            &ChildProcessGroups::new(),
+            &|_| {},
+        );
+        (placed, outcome)
+    }
+
+    /// `manifest` without the table that begins at `head`, up to the next table at its depth
+    /// or shallower; panics if `head` is absent, so a fixture edit cannot go vacuous.
+    fn without_table(manifest: &str, head: &str) -> String {
+        let start = manifest.find(head).expect("the table is in the fixture");
+        let indent = &head[..head.find("[[").expect("a table head")];
+        let rest = &manifest[start + head.len()..];
+        // The next table header at this depth or shallower: a sibling, or the parent's.
+        let end = rest
+            .match_indices('\n')
+            .map(|(at, _)| at + 1)
+            .find(|&at| {
+                let line = &rest[at..];
+                let depth = line.len() - line.trim_start_matches(' ').len();
+                line.trim_start_matches(' ').starts_with("[[") && depth <= indent.len()
+            })
+            .map_or(manifest.len(), |at| start + head.len() + at);
+        format!("{}{}", &manifest[..start], &manifest[end..])
+    }
+
+    #[test]
+    fn a_held_plugin_advances_when_the_config_still_loads_against_its_new_version() {
+        // The new version adds an optional setting: `cards` and `fast` still load, so the
+        // plugin they hold advances.
+        let root = tempfile::tempdir().expect("tempdir");
+        let board = "  [[kind.setting]]\n  name = \"board\"\n";
+        let (_, outcome) = update_held_kanban(root.path(), &|m| {
+            assert!(m.contains(board), "the fixture declares `board`");
+            m.replacen(
+                board,
+                &format!(
+                    "  [[kind.setting]]\n  name = \"swimlane\"\n  type = \"string\"\n\n{board}"
+                ),
+                1,
+            )
+        });
+        assert_eq!(
+            outcome,
+            UpdateOutcome::Advanced {
+                from: "0.1.0".into(),
+                to: "0.2.0".into()
+            }
+        );
+        assert_eq!(placed_version(root.path(), "@acme/kanban"), "0.2.0");
+        assert!(!root.path().join("config").join(STAGING_LEAF).exists());
+    }
+
+    #[test]
+    fn a_held_plugin_whose_new_version_breaks_the_config_is_refused_naming_each_service_and_error()
+    {
+        // Each leg is a 0.2.0 the holding config no longer loads against. The kind-gone leg
+        // also proves the trial drops the old kinds: were `fast` still resolvable, it would pass.
+        // Each leg's error is pinned by where the config uses what broke and one fragment;
+        // the message's wording is the language's.
+        type Edit = dyn Fn(String) -> String;
+        let legs: [(&str, &Edit, [&str; 2]); 3] = [
+            (
+                "kind gone",
+                &|m| without_table(&m, "[[kind]]\nname = \"fast\"\n"),
+                ["daemon.afkd:5:15: error: ", "\"kanban.fast\""],
+            ),
+            (
+                "setting gone",
+                &|m| without_table(&m, "  [[kind.setting]]\n  name = \"board\"\n"),
+                ["daemon.afkd:20:3: error: ", "\"board\""],
+            ),
+            (
+                "type changed",
+                &|m| {
+                    let board = "  name = \"board\"\n  type = \"string\"\n";
+                    assert!(m.contains(board), "the fixture declares `board` a string");
+                    m.replacen(board, "  name = \"board\"\n  type = \"int\"\n", 1)
+                },
+                ["daemon.afkd:20:9: error: ", "int"],
+            ),
+        ];
+        for (label, edit, [located, fragment]) in legs {
+            let root = tempfile::tempdir().expect("tempdir");
+            let (before, outcome) = update_held_kanban(root.path(), edit);
+            let UpdateOutcome::Refused {
+                version,
+                holders,
+                problems,
+            } = outcome
+            else {
+                panic!("{label}: {outcome:?}");
+            };
+            assert_eq!(version, "0.2.0", "{label}");
+            assert_eq!(
+                holders,
+                [
+                    "trigger card is held by service cards",
+                    "worker fast is held by service cards (agent fast)",
+                ],
+                "{label}"
+            );
+            assert!(!problems.is_empty(), "{label}");
+            for problem in &problems {
+                assert!(problem.starts_with("daemon.afkd:"), "{label}: {problem}");
+            }
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.starts_with(located) && p.contains(fragment)),
+                "{label}: {problems:?}"
+            );
+            assert_eq!(
+                placed_version(root.path(), "@acme/kanban"),
+                "0.1.0",
+                "{label}"
+            );
+            let placed = root
+                .path()
+                .join("config/plugins/@acme/kanban")
+                .join(MANIFEST_FILENAME);
+            assert_eq!(
+                fs::read(placed).expect("placed"),
+                before,
+                "{label}: untouched"
+            );
+            assert!(
+                !root.path().join("config").join(STAGING_LEAF).exists(),
+                "{label}"
             );
         }
     }

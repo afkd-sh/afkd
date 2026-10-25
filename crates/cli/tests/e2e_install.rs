@@ -324,7 +324,7 @@ fn update_advances_every_installed_plugin_and_by_name_only_one() {
     assert_eq!(host.total(), 0, "an ordinary update never reads the index");
 }
 
-// --- in use: `update` and `uninstall` refuse a plugin the config uses ------------------
+// --- in use: `uninstall` refuses a plugin the config uses, `update` one it would break ---
 //
 // Each refusal is asserted by its exact sentence, so the wording an operator reads is
 // pinned here and in `docs/cli.md` alike. A trigger kind is held by the service on it, and
@@ -332,6 +332,21 @@ fn update_advances_every_installed_plugin_and_by_name_only_one() {
 
 /// The sentence a refusal names `cards` with, holding `@local/linear`'s trigger kind.
 const CARDS_HOLDS_LINEAR: &str = "trigger linear is held by service cards";
+
+/// The line `update` refuses `@local/linear` 0.4.0 with when that version drops the `team`
+/// setting [`holding_config`] sets: the line `docs/cli.md` quotes, byte for byte.
+const LINEAR_BREAKS_REFUSAL: &str = "afkd update: @local/linear: refused — trigger linear is \
+                                     held by service cards, and 0.4.0 breaks the config: \
+                                     daemon.afkd:15:3: error: unknown setting \"team\" for \
+                                     service(linear)";
+
+/// `manifest` without its `team` setting: a new version that breaks [`holding_config`],
+/// which sets it.
+fn without_team(manifest: &str) -> String {
+    let team = "  [[kind.setting]]\n  name = \"team\"\n  type = \"string\"\n  required = true\n\n";
+    assert!(manifest.contains(team), "the fixture declares `team`");
+    manifest.replacen(team, "", 1)
+}
 
 /// A config that holds `@local/linear`: `cards` runs on its trigger kind, inside a sandbox,
 /// through a proc — a realistic whole rather than a bare `service(linear)` line.
@@ -362,24 +377,13 @@ cards :: service(linear) {
 }
 
 #[test]
-fn update_refuses_while_a_service_names_the_trigger_kind() {
-    // Exit 1, the holder named, and the plugin still installed at the
-    // version it was.
+fn update_advances_a_plugin_a_service_holds_while_the_config_still_loads() {
+    // `cards` holds the trigger kind, and 0.4.0 still loads the config, so the
+    // named update advances the held plugin. An afkd that refused every held plugin exits 1.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     let source = plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    edit_source(&source, &plugin_manifest("linear", "0.4.0"));
-
-    // The negative control: with the neutral config the same update advances.
-    let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
-    assert_eq!(code, Some(0), "{out}{err}");
-    assert_eq!(
-        listed_version(dir.path(), "@local/linear").as_deref(),
-        Some("0.4.0")
-    );
-
-    // …and once the config runs a service on the kind, it does not.
     std::fs::write(daemon_afkd(dir.path()), holding_config()).expect("write the config");
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(
@@ -387,19 +391,70 @@ fn update_refuses_while_a_service_names_the_trigger_kind() {
         Some(0),
         "the holding config is a valid one: {out}{err}"
     );
-    edit_source(&source, &plugin_manifest("linear", "0.5.0"));
+
+    edit_source(&source, &plugin_manifest("linear", "0.4.0"));
     let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
-    assert_eq!(code, Some(1), "{out}{err}");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("@local/linear: 0.3.1 → 0.4.0"), "{out}");
+    assert_eq!(
+        listed_version(dir.path(), "@local/linear").as_deref(),
+        Some("0.4.0")
+    );
+    assert!(!staging_root(dir.path()).exists());
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the config loads against what was placed: {out}{err}"
+    );
+
+    // `uninstall` still refuses the plugin `update` just advanced.
+    let (_, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
+    assert_eq!(code, Some(1), "held: {err}");
     assert!(
         err.contains(&format!(
-            "afkd update: @local/linear: refused — {CARDS_HOLDS_LINEAR}"
+            "plugin `@local/linear` provides a kind the config still names — \
+             {CARDS_HOLDS_LINEAR}; stop the service and remove the block, or edit the \
+             config, then try again"
         )),
-        "the refusal names the kind and the service that holds it: {err}"
+        "held by `cards`: {err}"
     );
     assert_eq!(
         listed_version(dir.path(), "@local/linear").as_deref(),
-        Some("0.4.0"),
+        Some("0.4.0")
+    );
+}
+
+#[test]
+fn update_refuses_a_held_plugin_whose_new_version_breaks_the_config() {
+    // 0.4.0 drops the `team` setting `cards` sets. Exit 1, the holder
+    // and the error named, and the plugin still installed at the version it was.
+    let dir = dir_with_config(&holding_config());
+    let source = plant_source(dir.path(), "linear", &manifest());
+    let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+
+    edit_source(&source, &without_team(&plugin_manifest("linear", "0.4.0")));
+    let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains(LINEAR_BREAKS_REFUSAL),
+        "the refusal names the service and the error: {err}"
+    );
+    assert!(out.contains("1 refused"), "{out}");
+    assert_eq!(
+        listed_version(dir.path(), "@local/linear").as_deref(),
+        Some("0.3.1"),
         "a refused update leaves the plugin exactly where it was"
+    );
+    assert!(!staging_root(dir.path()).exists());
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "the config still loads: {out}{err}");
+
+    // The line the manual quotes is the line the binary prints.
+    assert!(
+        include_str!("../../../docs/cli.md").contains(LINEAR_BREAKS_REFUSAL),
+        "docs/cli.md quotes the refusal: {LINEAR_BREAKS_REFUSAL}"
     );
 }
 
@@ -447,7 +502,11 @@ fn a_bare_update_skips_a_held_plugin_and_advances_the_rest() {
         })
         .collect();
     for (name, source) in &sources {
-        edit_source(source, &plugin_manifest(name, "0.4.0"));
+        let next = plugin_manifest(name, "0.4.0");
+        match name.as_str() {
+            "linear" => edit_source(source, &without_team(&next)),
+            _ => edit_source(source, &next),
+        }
     }
     // Only `linear` is imported and used by the config — `notify` and `pager` declare a
     // kind of the very same name, which under their own leaves is a different kind.
@@ -460,10 +519,8 @@ fn a_bare_update_skips_a_held_plugin_and_advances_the_rest() {
         "a sweep that refused anything is exit 1: {out}{err}"
     );
     assert!(
-        err.contains(&format!(
-            "afkd update: @local/linear: refused — {CARDS_HOLDS_LINEAR}"
-        )),
-        "…naming the kind and the service: {err}"
+        err.contains(LINEAR_BREAKS_REFUSAL),
+        "…naming the kind, the service and the error: {err}"
     );
     for name in ["@local/notify", "@local/pager"] {
         assert!(

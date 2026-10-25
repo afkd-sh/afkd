@@ -434,7 +434,8 @@ pub(crate) fn update_report(report: &UpdateReport) {
 }
 
 /// One plugin's line in an `afkd update` sweep. A refusal names every service holding one
-/// of the plugin's kinds: an operator who stops only the first is still refused by the next.
+/// of the plugin's kinds and every error its new version would raise in the config: an
+/// operator who fixes only the first is still refused by the next.
 pub(crate) fn update_line(entry: &PluginUpdate) -> String {
     let name = &entry.name;
     match &entry.outcome {
@@ -442,9 +443,15 @@ pub(crate) fn update_line(entry: &PluginUpdate) -> String {
         UpdateOutcome::AlreadyCurrent { version } => {
             format!("{name}: already current at {version}")
         }
-        UpdateOutcome::Refused { holders } => {
-            format!("afkd update: {name}: refused — {}", holders.join("; "))
-        }
+        UpdateOutcome::Refused {
+            version,
+            holders,
+            problems,
+        } => format!(
+            "afkd update: {name}: refused — {}, and {version} breaks the config: {}",
+            holders.join("; "),
+            problems.join("; ")
+        ),
         UpdateOutcome::Failed { problem } => format!("afkd update: {name}: {problem}"),
     }
 }
@@ -1069,9 +1076,16 @@ mod tests {
                 PluginUpdate {
                     name: "linear".into(),
                     outcome: UpdateOutcome::Refused {
+                        version: "0.4.0".into(),
                         holders: vec![
                             "trigger linear is held by service cards".into(),
                             "worker linear-bot is held by service cards (agent coder)".into(),
+                        ],
+                        problems: vec![
+                            "daemon.afkd:7:3: error: unknown setting \"team\" for service(linear)"
+                                .into(),
+                            "ops/看板.afkd:3:15: error: unknown agent kind \"linear.linear-bot\""
+                                .into(),
                         ],
                     },
                 },
@@ -1101,10 +1115,13 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                // Every holder is on the one line: an operator who stops only the first is
-                // still refused by the second.
+                // Every holder and every error is on the one line: an operator who fixes only
+                // the first is still refused by the second.
                 "afkd update: linear: refused — trigger linear is held by service cards; \
-                 worker linear-bot is held by service cards (agent coder)"
+                 worker linear-bot is held by service cards (agent coder), and 0.4.0 breaks \
+                 the config: daemon.afkd:7:3: error: unknown setting \"team\" for \
+                 service(linear); ops/看板.afkd:3:15: error: unknown agent kind \
+                 \"linear.linear-bot\""
                     .to_string(),
                 "notify: 1.2.0 → 1.3.0".to_string(),
                 "pager: already current at 0.9.1".to_string(),

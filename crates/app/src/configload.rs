@@ -67,7 +67,7 @@ const TOP_FILE: &str = "top.afkd";
 
 /// One line naming `finding`: a language fault's headline, or `file:line: message` for a
 /// refused `keys` binding.
-fn headline(finding: &Finding) -> String {
+pub(crate) fn headline(finding: &Finding) -> String {
     match &finding.error {
         ConfigError::Lang { .. } => finding.error.to_string(),
         error => format!("{}: {}", finding.location(), error.card_message()),

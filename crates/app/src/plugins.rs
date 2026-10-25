@@ -399,6 +399,29 @@ impl Plugins {
             .collect()
     }
 
+    /// This set with each plugin `staged` holds in place of its namesake here, kinds and
+    /// actions included: what the config would load against once `update` places it. The old
+    /// kinds go first, so one the new version dropped no longer resolves.
+    pub(crate) fn with_staged(mut self, staged: Plugins) -> Self {
+        let names: Vec<String> = staged.installed.iter().map(|p| p.name.clone()).collect();
+        let replaced = |plugin: &str| names.iter().any(|name| name == plugin);
+        self.triggers.retain(|_, kind| !replaced(&kind.plugin));
+        self.workers.retain(|_, kind| !replaced(&kind.plugin));
+        self.actions
+            .retain(|_, provider| !replaced(&provider.plugin));
+        for plugin in staged.installed {
+            // In its namesake's place, so the set keeps discovery order.
+            match self.installed.iter_mut().find(|p| p.name == plugin.name) {
+                Some(slot) => *slot = plugin,
+                None => self.installed.push(plugin),
+            }
+        }
+        self.triggers.extend(staged.triggers);
+        self.workers.extend(staged.workers);
+        self.actions.extend(staged.actions);
+        self
+    }
+
     /// Whether nothing is installed.
     pub(crate) fn is_empty(&self) -> bool {
         self.installed.is_empty()

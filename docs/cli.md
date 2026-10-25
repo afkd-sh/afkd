@@ -965,16 +965,22 @@ Whether there is anything to advance is decided on the version the fetched manif
 declares. A local checkout you edited without bumping its version is therefore a
 no-op success — bump the version, or uninstall and install it again.
 
-**A plugin whose kind your config still names is refused**, naming the service that
-holds it — and, for a worker kind, the agent on it that the service reaches — so a kind
-never changes under a config that spells it. In the sweep that
-refusal applies to **that plugin alone**: it is skipped and named, every other plugin
-still advances, and the sweep exits `1`. A plugin that fails — an unreachable source,
-a manifest afkd cannot believe, one that still declares `build` — is likewise left
-exactly as it was while the sweep goes on, and also exits `1`:
+**A plugin your config still uses advances only if your config still loads against the
+new version.** When a service holds one of its kinds — and, for a worker kind, through
+the agent on it that the service reaches — afkd loads your config against the new version
+before placing it. With no errors (warnings are fine) the plugin advances. Otherwise it is
+refused, naming each service that holds it and each error the new version would cause —
+a kind or setting your config uses that is gone, say, or a setting whose type changed —
+and nothing is placed. A running daemon keeps the kinds it loaded with your config, so
+run [`afkd reload`](#afkd-reload--re-read-a-daemons-config) after an update to load your
+config against the new version. In the sweep a refusal applies to **that plugin alone**:
+it is skipped and named, every other plugin still advances, and the sweep exits `1`. A
+plugin that fails — an unreachable source, a manifest afkd cannot believe, one that still
+declares `build` — is likewise left exactly as it was while the sweep goes on, and also
+exits `1`:
 
 ```text
-afkd update: @local/linear: refused — trigger linear is held by service cards
+afkd update: @local/linear: refused — trigger linear is held by service cards, and 0.4.0 breaks the config: daemon.afkd:15:3: error: unknown setting "team" for service(linear)
 @local/notify: 1.2.0 → 1.3.0
 1 advanced, 1 refused
 ```
@@ -1001,7 +1007,7 @@ afkd uninstall @local/linear
 Uninstalled @local/linear
 ```
 
-Like `update`, it refuses while your config still names one of the plugin's kinds,
+Unlike `update`, it refuses whenever your config still names one of the plugin's kinds,
 naming the service that holds it (and, for a worker kind, the agent it reaches), and
 exits `1`. Stop that service and take it out of the config first, or point the config at
 something else. An unknown name is a `1` too, with the nearest installed spelling as a
@@ -1437,7 +1443,7 @@ prints that transcript where you can see it.
 | Code | Meaning |
 |---|---|
 | `0` | Success — a script whose `main` returned, a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, or a run that drained gracefully. |
-| `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names, a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, or an unexpected fault escaped. |
+| `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, or an unexpected fault escaped. |
 | `2` | Usage error — a script after an option, an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, or a `self-uninstall` off a terminal without `--yes`. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain, or a script stopped by `Ctrl-C`. |
