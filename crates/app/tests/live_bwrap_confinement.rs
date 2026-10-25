@@ -409,6 +409,45 @@ fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
     }
 }
 
+#[test]
+fn a_nested_run_path_under_its_parents_grant_is_writable() {
+    // Two levels, as an `in_sandbox` inside a sandboxed service nests them: the outer one
+    // grants the whole runs dir, the inner one names `@{run:scratch_dir}`, which binds
+    // under it. The run path binds before the meet, so the scratch dir stays read-write
+    // rather than dropping out to a bare EACCES, while a sibling of it inside the runs
+    // dir, which the inner level never named, stays unwritable.
+    if !can_run_live() {
+        return;
+    }
+    let work = tempfile::TempDir::new().expect("workdir");
+    let runs = tempfile::TempDir::new().expect("runs dir");
+    let scratch = runs.path().join("build").join("RUN_ID");
+    let sibling = runs.path().join("build").join("OTHER_RUN");
+    for dir in [&scratch, &sibling] {
+        std::fs::create_dir_all(dir).expect("run dir");
+    }
+    let system = || ("read_only", list(&["/usr", "/etc/ssl"]));
+    let outer = stack_of(vec![
+        system(),
+        ("read_write", scalar(&runs.path().to_string_lossy())),
+    ]);
+    let inner = stack_of(vec![system(), ("read_write", scalar("@{run:scratch_dir}"))]);
+    let stack = SandboxStack(outer.0.into_iter().chain(inner.0).collect());
+
+    let stdout = run_scratch_probe(work.path(), &scratch, &sibling, &stack, "live-nested");
+
+    assert!(stdout.contains("EXEC-OK"), "process did not exec: {stdout}");
+    assert!(stdout.contains("WORK-OK"), "{stdout}");
+    assert!(stdout.contains("SCRATCH-OK"), "{stdout}");
+    assert!(stdout.contains("OUTSIDE-DENIED"), "{stdout}");
+    let written = std::fs::read_to_string(scratch.join("run.log")).expect("scratch write");
+    assert_eq!(written.trim_end(), "trace");
+    assert!(
+        !sibling.join("leak.txt").exists(),
+        "the un-named sibling must not have been written on the host"
+    );
+}
+
 /// Make a tiny git repo with one commit on `main`; return its temp dir.
 fn init_repo() -> tempfile::TempDir {
     let dir = tempfile::TempDir::new().expect("repo dir");

@@ -1,8 +1,8 @@
 //! afkd's sandbox policy algebra (ADR-0011): the canonical [`ResolvedPolicy`], [`compose`]
-//! (validate the intent keys, take the per-axis meet, force the structural dirs
-//! read-write), and the [`Confiner`] port backends implement. The only key-aware code
-//! below `system`, it names no isolation backend and does no I/O, so the spawn chokepoint
-//! and the offline `validate` share one definition of the law.
+//! (validate the intent keys, bind the run paths, take the per-axis meet, force the
+//! structural dirs read-write), and the [`Confiner`] port backends implement. The only
+//! key-aware code below `system`, it names no isolation backend and does no I/O, so the
+//! spawn chokepoint and the offline `validate` share one definition of the law.
 //!
 //! The invariant: every sandbox attachment is a ceiling for everything nested inside it,
 //! and the effective policy at a spawn is the meet of every attachment in its chain, so
@@ -48,8 +48,12 @@ const ALLOWED_KEYS: &[&str] = &[
 /// the tighter of the two.
 const REPEATABLE_KEYS: &[&str] = &[KEY_READ_ONLY, KEY_READ_WRITE];
 
-/// The `network` values accepted, in privilege order.
-const NETWORK_VALUES: [&str; 3] = ["none", "loopback", "host"];
+/// The `network` values accepted, in privilege order, each with the mode it names.
+const NETWORK_MODES: [(&str, NetworkMode); 3] = [
+    ("none", NetworkMode::None),
+    ("loopback", NetworkMode::Loopback),
+    ("host", NetworkMode::Host),
+];
 
 /// The network privilege of a composed policy, a total order `None < Loopback < Host`.
 /// The derived [`Ord`] is the privilege order, so the meet is [`Ord::min`] and the variant
@@ -68,18 +72,19 @@ pub enum NetworkMode {
 impl NetworkMode {
     /// Parse a `network` value, or a [`PolicyError`] at `line` for an unrecognized one.
     fn parse(value: &str, line: usize) -> Result<Self, PolicyError> {
-        match value {
-            "none" => Ok(NetworkMode::None),
-            "loopback" => Ok(NetworkMode::Loopback),
-            "host" => Ok(NetworkMode::Host),
-            other => Err(PolicyError::new(
-                format!(
-                    "unknown `network` mode `{other}` (expected one of {})",
-                    NETWORK_VALUES.join(", ")
-                ),
-                line,
-            )),
-        }
+        NETWORK_MODES
+            .iter()
+            .find(|(name, _)| *name == value)
+            .map(|&(_, mode)| mode)
+            .ok_or_else(|| {
+                PolicyError::new(
+                    format!(
+                        "unknown `network` mode `{value}` (expected one of {})",
+                        NETWORK_MODES.map(|(name, _)| name).join(", ")
+                    ),
+                    line,
+                )
+            })
     }
 }
 
@@ -116,8 +121,10 @@ pub struct ResolvedPolicy {
 }
 
 /// An attachment that failed intent validation: an unknown key, a bad `network` value, a
-/// bad size or a non-string path. The offline, load-time failure class, distinct from a backend's
-/// [`ConfinementError`] when a well-formed policy cannot be honoured on this platform.
+/// bad size or a non-string path, or at spawn a `@{run:KEY}` path this run has no value
+/// for. The offline, load-time failure class but for that last one, distinct from a
+/// backend's [`ConfinementError`] when a well-formed policy cannot be honoured on this
+/// platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyError {
     /// Human-readable description of what is malformed.
@@ -173,13 +180,17 @@ pub trait Confiner: Send + Sync {
 }
 
 /// Compose a containment [`SandboxStack`] into one [`ResolvedPolicy`]: validate every
-/// attachment's intent keys, take the per-axis meet, then force the structural
-/// [`SpawnDirs`] read-write. An empty stack is `Ok(None)`, unsandboxed, with nothing
-/// forced, since with nothing denied there is nothing to re-grant.
+/// attachment's intent keys and bind its `@{run:KEY}` paths against the run context, take
+/// the per-axis meet, then force the structural [`SpawnDirs`] read-write. An empty stack
+/// is `Ok(None)`, unsandboxed, with nothing forced, since with nothing denied there is
+/// nothing to re-grant.
 ///
 /// # Errors
 ///
-/// A [`PolicyError`] if any attachment declares an unknown key or a bad `network` value.
+/// A [`PolicyError`] if any attachment declares an unknown key or a non-repeatable one
+/// twice, a bad `network` value, a size that is not one, a value that is not a single
+/// string where one is expected, or a path key with no path value; and, at line `0`, if a
+/// `@{run:KEY}` path names a key this run's context has no value for.
 pub fn compose(
     stack: &SandboxStack,
     dirs: &SpawnDirs,
@@ -193,17 +204,13 @@ pub fn compose(
     let levels: Vec<LevelPolicy> = stack
         .0
         .iter()
-        .map(|p| LevelPolicy::validate(p.policy()))
+        .map(|p| LevelPolicy::validate(p.policy(), Some(&dirs.context)))
         .collect::<Result<_, _>>()?;
 
     let network = meet_network(&levels);
     let mut fs = meet_fs(&levels);
     let memory = meet_ceiling(&levels, |l| l.memory);
     let swap = meet_ceiling(&levels, |l| l.swap);
-
-    // Before forcing the structural dirs, late-bind a deferred `@{run:KEY}` path the meet
-    // keyed on its literal, keeping its mode; a missing key fails closed.
-    resolve_deferred_context_paths(&mut fs, &dirs.context)?;
 
     // After the meet, the structural dirs are forced read-write, never narrowable.
     force_structural_dirs(&mut fs, dirs);
@@ -218,15 +225,15 @@ pub fn compose(
 
 /// Validate every attachment's intent keys in `stack` without the meet or any
 /// [`SpawnDirs`]: the offline check the wiring and `validate` run, so a malformed policy
-/// fails at load with a source line rather than at first spawn. An empty stack is
-/// well-formed.
+/// fails at load with a source line rather than at first spawn. A `@{run:KEY}` path is
+/// left unbound, so a missing key is a spawn-time fault. An empty stack is well-formed.
 ///
 /// # Errors
 ///
 /// The first [`PolicyError`] any attachment raises.
 pub fn validate(stack: &SandboxStack) -> Result<(), PolicyError> {
     for attachment in &stack.0 {
-        LevelPolicy::validate(attachment.policy())?;
+        LevelPolicy::validate(attachment.policy(), None)?;
     }
     Ok(())
 }
@@ -261,6 +268,7 @@ struct LevelPolicy {
     /// The level's `network` mode, or `None` if it did not set the axis.
     network: Option<NetworkMode>,
     /// The level's declared fs prefixes, or `None` if it set no fs line, so it inherits.
+    /// Lifted for a spawn, its `@{run:KEY}` paths are already bound, so they are concrete.
     fs: Option<Vec<(PathBuf, FsMode)>>,
     /// The level's `memory` ceiling in bytes, or `None` if it did not set one.
     memory: Option<u64>,
@@ -269,8 +277,13 @@ struct LevelPolicy {
 }
 
 impl LevelPolicy {
-    /// Validate an attachment's opaque tree and lift it.
-    fn validate(tree: &SettingsTree) -> Result<Self, PolicyError> {
+    /// Validate an attachment's opaque tree and lift it, binding its `@{run:KEY}` paths
+    /// against `context` when one is given: [`compose`] passes the run's, the offline
+    /// [`validate`] none, which leaves every reference literal.
+    fn validate(
+        tree: &SettingsTree,
+        context: Option<&BTreeMap<String, String>>,
+    ) -> Result<Self, PolicyError> {
         tree.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)
             .map_err(|e| PolicyError::new(e.problem, e.line))?;
 
@@ -279,21 +292,27 @@ impl LevelPolicy {
             None => None,
         };
 
-        // A level sets fs iff it declared a line; within it the most specific declared prefix
-        // wins.
         let ro = string_list(tree, KEY_READ_ONLY)?;
         let rw = string_list(tree, KEY_READ_WRITE)?;
+        let memory = size(tree, KEY_MEMORY)?;
+        let swap = size(tree, KEY_SWAP)?;
+
+        // A level sets fs iff it declared a line; within it the most specific declared prefix
+        // wins. Its run paths are bound last, so any intent fault outranks a missing run key.
         let fs = if ro.is_empty() && rw.is_empty() {
             None
         } else {
-            Some(resolve_level_fs(&ro, &rw))
+            Some(resolve_level_fs(
+                &bind_run_paths(ro, context)?,
+                &bind_run_paths(rw, context)?,
+            ))
         };
 
         Ok(Self {
             network,
             fs,
-            memory: size(tree, KEY_MEMORY)?,
-            swap: size(tree, KEY_SWAP)?,
+            memory,
+            swap,
         })
     }
 }
@@ -419,34 +438,30 @@ fn level_access(grant: &[(PathBuf, FsMode)], path: &Path) -> Option<FsMode> {
         .map(|(_, mode)| *mode)
 }
 
-/// Late-bind each deferred `@{run:KEY}` path in the composed `fs` against the run's
-/// context map, keeping its mode, through [`afkd_lang::bind_run_context`], the one
-/// implementation every surface shares. The map comes from the `RunContext`, so an `env`
-/// binding cannot move the boundary.
+/// Bind each `@{run:KEY}` reference in a level's `paths` against the run's context map,
+/// through [`afkd_lang::bind_run_context`], the one implementation every surface shares,
+/// or leave them literal with no map. Bound before the meet, so a run path meets a
+/// concrete path that covers it, or that it covers, rather than both dropping out. The map
+/// comes from the `RunContext`, so an `env` binding cannot move the boundary.
 ///
 /// # Errors
 ///
 /// A [`PolicyError`] at line `0` when a referenced key is absent: an unresolvable scratch
 /// dir fails closed rather than binding a literal `@{run:…}` path.
-fn resolve_deferred_context_paths(
-    fs: &mut BTreeMap<PathBuf, FsMode>,
-    context: &BTreeMap<String, String>,
-) -> Result<(), PolicyError> {
-    // Collected first, so the map can be mutated.
-    let deferred: Vec<PathBuf> = fs
-        .keys()
-        .filter(|p| afkd_lang::has_context_ref(&p.to_string_lossy()))
-        .cloned()
-        .collect();
-    for key in deferred {
-        let literal = key.to_string_lossy();
-        let resolved = afkd_lang::bind_run_context(&literal, context)
-            .map_err(|msg| PolicyError::new(format!("sandbox path: {msg}"), 0))?;
-        if let Some(mode) = fs.remove(&key) {
-            fs.insert(PathBuf::from(resolved), mode);
-        }
-    }
-    Ok(())
+fn bind_run_paths(
+    paths: Vec<String>,
+    context: Option<&BTreeMap<String, String>>,
+) -> Result<Vec<String>, PolicyError> {
+    let Some(context) = context else {
+        return Ok(paths);
+    };
+    paths
+        .into_iter()
+        .map(|path| {
+            afkd_lang::bind_run_context(&path, context)
+                .map_err(|msg| PolicyError::new(format!("sandbox path: {msg}"), 0))
+        })
+        .collect()
 }
 
 /// Force the structural dirs read-write in the composed grant, overriding the meet even
@@ -562,6 +577,9 @@ mod tests {
         let rw = |path: &str| attach(vec![("read_write", scalar(path), 1)]);
         let ro = |path: &str| attach(vec![("read_only", scalar(path), 1)]);
         let scratch = "/home/u/.local/state/afkd/runs/build/RUN_ID";
+        let runs = "/var/lib/afkd/runs";
+        let run_dir = "/var/lib/afkd/runs/build/RUN_ID";
+        let in_runs = || dirs(None, &[], &[], &[("scratch_dir", run_dir)]);
         let literal = "/srv/déploiement/acme repo";
         // (label, levels outer to inner, the spawn's dirs, composed network, composed
         // fs in canonical order). The meet is commutative and the structural forcing
@@ -751,7 +769,8 @@ mod tests {
                 NetworkMode::None,
                 vec![("/store", Rw), ("/store/locked", Ro)],
             ),
-            // §4.3: a deferred `@{run:KEY}` path late-binds against the run context.
+            // §4.3: a deferred `@{run:KEY}` path binds against the run context per level,
+            // before the meet.
             (
                 "a deferred scratch ref resolves to the run's dir",
                 vec![rw("@{run:scratch_dir}")],
@@ -802,6 +821,37 @@ mod tests {
                     ("/usr", Ro),
                     ("/var/tmp/acme", Rw),
                 ],
+            ),
+            (
+                "a run path under a concrete parent grant keeps its mode",
+                vec![rw(runs), rw("@{run:scratch_dir}")],
+                in_runs(),
+                NetworkMode::None,
+                vec![(run_dir, Rw)],
+            ),
+            (
+                "a run path meets the same dir named by its value",
+                vec![rw("@{run:scratch_dir}"), rw(run_dir)],
+                in_runs(),
+                NetworkMode::None,
+                vec![(run_dir, Rw)],
+            ),
+            (
+                "a run path read-only under its parent's read-write clamps it",
+                vec![rw(runs), ro("@{run:scratch_dir}/cache")],
+                in_runs(),
+                NetworkMode::None,
+                vec![("/var/lib/afkd/runs/build/RUN_ID/cache", Ro)],
+            ),
+            (
+                "a run path and its value in one level resolve read-write",
+                vec![attach(vec![
+                    ("read_only", scalar("@{run:scratch_dir}"), 1),
+                    ("read_write", scalar(run_dir), 2),
+                ])],
+                in_runs(),
+                NetworkMode::None,
+                vec![(run_dir, Rw)],
             ),
         ];
         for (label, levels, dirs, network, fs) in cases {
