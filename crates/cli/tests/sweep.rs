@@ -4,10 +4,13 @@
 //! name. This is the post-`cargo test` cleanup `bcx` runs so a watchdog-orphaned
 //! test daemon can never survive the step.
 //!
-//! Rather than run a real 10-minute daemon, the test stands in two long-lived
-//! `sleep` binaries **renamed `afkd`** (so they share a running daemon's comm,
-//! the exact ambiguity the sweep's path-precision must resolve): one at the
-//! swept path `<tmp>/target/debug/afkd`, one control at `<tmp>/other/afkd`.
+//! Rather than run a real 10-minute daemon, the test stands in two long-lived copies
+//! of **this test binary renamed `afkd`**, each re-run into [`planted_afkd_stand_in`]
+//! (so they share a running daemon's comm, the exact ambiguity the sweep's
+//! path-precision must resolve): one at the swept path `<tmp>/target/debug/afkd`, one
+//! control at `<tmp>/other/afkd`. A copied `sleep` would not do: where `sleep` is a
+//! multicall binary that picks its program by its own name (Rust coreutils), it dies
+//! at once under any other.
 //!
 //! The group-kill leg (the `setsid` + pgid watchdog in `bcx`, 600s) is validated by
 //! construction and a green `bcx`, not a ten-minute test — the standard treatment
@@ -16,10 +19,10 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{pid_present, proc_live};
+use common::proc_live;
 use tempfile::TempDir;
 
 /// The absolute path to `tools/sweep-test-daemons` (workspace-root `tools/`, from the
@@ -28,28 +31,46 @@ fn sweep_script() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/sweep-test-daemons")
 }
 
-/// The first `sleep` on `PATH` — the stand-in binary the test renames to `afkd` so it
-/// shares a running daemon's comm. Absolute so the copy's `/proc/<pid>/exe`
-/// resolves back to the target path we planted it at.
-fn sleep_path() -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("sleep"))
-        .find(|p| p.is_file())
-        .expect("`sleep` on PATH")
+/// Set on a planted stand-in's environment; the stand-in test sleeps only under it.
+const STAND_IN: &str = "AFKD_SWEEP_STAND_IN";
+
+/// Not a test: the body of the daemon stand-in [`plant_afkd`] runs. Under [`STAND_IN`]
+/// it sleeps out the 600 s a leaked daemon would; anywhere else, as under
+/// `cargo test -- --ignored`, it returns at once.
+#[test]
+#[ignore = "the sweep test's planted afkd stand-in; plant_afkd runs it"]
+fn planted_afkd_stand_in() {
+    if std::env::var_os(STAND_IN).is_some() {
+        std::thread::sleep(Duration::from_secs(600));
+    }
 }
 
-/// Copy `sleep` to `<dir>/afkd`, marking it executable, and spawn it as a long-lived
-/// process — a daemon stand-in whose comm is `afkd` and whose exe lives at that path.
+/// Copy this test binary to `<dir>/afkd` and run it as the long-lived stand-in
+/// ([`planted_afkd_stand_in`]): its comm is `afkd` and its exe is that path, on any
+/// host — a copied `sleep` is not, where `sleep` is a multicall binary that picks its
+/// program by name (Rust coreutils).
 fn plant_afkd(dir: &Path) -> Child {
     std::fs::create_dir_all(dir).expect("mk afkd dir");
     let bin = dir.join("afkd");
-    std::fs::copy(sleep_path(), &bin).expect("copy sleep → afkd");
+    std::fs::copy(std::env::current_exe().expect("test binary path"), &bin)
+        .expect("copy test binary → afkd");
     // `fs::copy` carries the source's mode on Unix, so the copy is already executable.
+    // libtest's own chatter goes nowhere, not into this test's output.
     Command::new(&bin)
-        .arg("600")
+        .args(["planted_afkd_stand_in", "--exact", "--ignored"])
+        .env(STAND_IN, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("spawn planted afkd")
+}
+
+/// Whether `pid` is a live process executing `bin` — what the sweep's `pgrep -x afkd`
+/// and `/proc/<pid>/exe` match will see. A bare signal-0 probe also passes for a
+/// zombie and for a child between fork and exec.
+fn runs_as(pid: i32, bin: &Path) -> bool {
+    proc_live(pid) && std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == bin)
 }
 
 /// Poll `pred` to a deadline at 20 ms cadence; whether it became true in `budget`.
@@ -79,12 +100,15 @@ fn sweeps_a_target_afkd_and_spares_a_differently_pathed_one() {
     let mut control = plant_afkd(&control_dir);
     let swept_pid = swept.id() as i32;
     let control_pid = control.id() as i32;
+    // The kernel reports the physical path, and the temp dir may sit behind a symlink.
+    let swept_bin = std::fs::canonicalize(target_dir.join("afkd")).expect("swept afkd path");
+    let control_bin = std::fs::canonicalize(control_dir.join("afkd")).expect("control afkd path");
 
     // Both must be up (visible to `pgrep`) before the sweep runs, or the test would
     // race the exec and prove nothing.
     assert!(
-        within(Duration::from_secs(5), || pid_present(swept_pid)
-            && pid_present(control_pid)),
+        within(Duration::from_secs(5), || runs_as(swept_pid, &swept_bin)
+            && runs_as(control_pid, &control_bin)),
         "planted afkd processes never came up"
     );
 

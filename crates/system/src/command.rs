@@ -1304,6 +1304,24 @@ mod tests {
         Pid::from_raw(pid.trim().parse().unwrap())
     }
 
+    /// Whether `pgid`'s group empties within two seconds. A killed leader is reaped by
+    /// the runner, but a shell that forked its last command (dash does; bash execs it)
+    /// leaves a second member, a zombie until pid 1 reaps it a few milliseconds on, so a
+    /// single probe at the leader's reap races it. A member that outlives the kill keeps
+    /// the group, and this returns false.
+    fn group_empties(pgid: Pid) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if group_gone(pgid.as_raw()) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn sh_timeout_terms_then_kills_the_group() {
         let dir = TempDir::new().unwrap();
@@ -1327,10 +1345,8 @@ mod tests {
             "SIGKILL waited out the grace: {took:?}"
         );
         assert!(took < Duration::from_secs(10), "{took:?}");
-        let gone = killpg(group_of(&dir, "stubborn"), None::<Signal>);
-        assert_eq!(
-            gone,
-            Err(nix::errno::Errno::ESRCH),
+        assert!(
+            group_empties(group_of(&dir, "stubborn")),
             "the whole group is gone"
         );
         assert!(captured
@@ -1350,8 +1366,10 @@ mod tests {
         );
         assert_eq!(outcome.end, ShellEnd::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(5));
-        let gone = killpg(group_of(&dir, "polite"), None::<Signal>);
-        assert_eq!(gone, Err(nix::errno::Errno::ESRCH));
+        assert!(
+            group_empties(group_of(&dir, "polite")),
+            "the whole group is gone"
+        );
     }
 
     /// `sh`'s list form: `items` as one argument each.
@@ -1433,8 +1451,10 @@ mod tests {
         assert!(outcome.status.was_timed_out(), "{outcome:?}");
         assert!(!outcome.status.succeeded());
         assert!(started.elapsed() < Duration::from_secs(10));
-        let gone = killpg(group_of(&dir, "slow"), None::<Signal>);
-        assert_eq!(gone, Err(nix::errno::Errno::ESRCH));
+        assert!(
+            group_empties(group_of(&dir, "slow")),
+            "the whole group is gone"
+        );
         assert!(captured
             .stream_texts()
             .iter()
