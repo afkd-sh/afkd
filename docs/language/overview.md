@@ -620,9 +620,10 @@ import "core"
 import "@acme/kanban"
 
 triage :: service(kanban) {
-  board   "Engineering"
-  api_key "REPLACE_ME"
-  token   "REPLACE_ME"
+  board     "Engineering"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Inbox"
 
   on_run(run: core.Run, card: kanban.Card) {
     note(card)
@@ -1393,9 +1394,10 @@ pairing :: agent(claude) {
 }
 
 develop :: service(kanban) {
-  board   "Engineering"
-  api_key "REPLACE_ME"
-  token   "REPLACE_ME"
+  board     "Engineering"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Up for Grabs"
 
   on_run(run: core.Run, card: kanban.Card) {
     reply := worker <- "Work on the card \"#{card.title}\". Pick up where you left off."

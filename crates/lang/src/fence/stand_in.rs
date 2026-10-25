@@ -15,11 +15,11 @@ use crate::schema::{PluginSchema, Schemas};
 const TRACKER_LEAF: [&str; 2] = ["tre", "llo"];
 
 /// The manifest the manuals' tracker fences are checked against: a transcription of the
-/// real `@afkd/<leaf>` manifest at version 0.6.0, from the `afkd-plugins` repository, which
+/// real `@afkd/<leaf>` manifest at version 0.9.0, from the `afkd-plugins` repository, which
 /// CI does not check out — so a drift from it shows here as a version to re-copy. Its
 /// `name` and `exec` lines are written by [`stand_ins`] from [`TRACKER_LEAF`], and once
 /// more for the overview's made-up `@acme/kanban`.
-const TRACKER_MANIFEST: &str = r#"version = "0.6.0"
+const TRACKER_MANIFEST: &str = r#"version = "0.9.0"
 proto = 2
 shape = "provider"
 source = "https://github.com/afkd-sh/afkd-plugins"
@@ -66,7 +66,8 @@ claims = true
 
   [[kind.setting]]
   name = "pick_from"
-  type = "string"
+  type = "list[string]"
+  required = true
 
   [[kind.setting]]
   name = "require_member"
@@ -264,6 +265,42 @@ name = "comment"
 
   [[action.param]]
   name = "text"
+  type = "string"
+  required = true
+
+[[action]]
+name = "attach"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "path"
+  type = "string"
+  required = true
+
+  [[action.param]]
+  name = "name"
+  type = "string"
+  required = true
+
+[[action]]
+name = "fetch_attachment"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "name"
+  type = "string"
+  required = true
+
+  [[action.param]]
+  name = "to"
   type = "string"
   required = true
 "#;

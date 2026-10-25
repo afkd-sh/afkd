@@ -2159,6 +2159,95 @@ fn the_known_error_fence_reads_the_same_in_validate_and_in_process() {
     );
 }
 
+/// A complete tracker fence, its settings run left as `{settings}`. `@acme/kanban` is the
+/// tracker stand-in under a name this crate may spell.
+const TRACKER_FENCE: &str = r##"import "core"
+import "@acme/kanban"
+
+develop :: service(kanban) {
+{settings}
+
+  on_claim(card: kanban.Card) {
+    err := kanban.move_to(card, "In Progress — 進行中", at=.top)
+    if err != nil { fail(err.message) }
+  }
+
+  on_run(run: core.Run, card: kanban.Card) {
+    $ echo "#{card.title}" > "#{run.scratch_dir}/task.md"
+  }
+}
+"##;
+
+#[test]
+fn a_tracker_fence_without_pick_from_is_refused_as_one_without_api_key_is() {
+    // The tracker plugin refuses a service with no `pick_from`, as it refuses one with no
+    // `api_key`, so the docs fence check must too: the binary over the seeded stand-ins and
+    // `fence::check`, the code the site runs, read one fixture and agree.
+    let settings = [
+        ("board", r#"board     "Engineering — エンジニアリング""#),
+        ("api_key", r#"api_key   "REPLACE_ME""#),
+        ("token", r#"token     "REPLACE_ME""#),
+    ];
+    let fence_with = |omit: &str, extra: &str| {
+        let mut lines: Vec<String> = settings
+            .iter()
+            .filter(|(name, _)| *name != omit)
+            .map(|(_, line)| format!("  {line}"))
+            .collect();
+        if !extra.is_empty() {
+            lines.push(format!("  {extra}"));
+        }
+        TRACKER_FENCE.replace("{settings}", &lines.join("\n"))
+    };
+    let plugins = in_process_plugins();
+    let verdicts = |source: &str| {
+        let (ok, output) = validate_files(&[(ENTRY_FILE, &wrapped(Shape::Complete, source))]);
+        let input = fence::Input::Block {
+            shape: Shape::Complete,
+            source: source.to_string(),
+        };
+        let errors: Vec<String> = fence::check(&input, &plugins)
+            .iter()
+            .filter(|found| found.diagnostic.severity == afkd_lang::Severity::Error)
+            .map(|found| found.diagnostic.message.clone())
+            .collect();
+        (ok, output, errors)
+    };
+
+    let pick_from = r#"pick_from "Up for Grabs — 募集中""#;
+    for (omitted, source) in [
+        ("pick_from", fence_with("", "")),
+        ("api_key", fence_with("api_key", pick_from)),
+    ] {
+        let message = format!("missing required setting \"{omitted}\" for service(kanban)");
+        let (ok, output, errors) = verdicts(&source);
+        assert!(
+            !ok,
+            "a fence without {omitted} validates:\n{source}\n{output}"
+        );
+        assert!(
+            output.contains(&format!("error: {message}")),
+            "afkd validate does not print {message:?}:\n{output}"
+        );
+        assert_eq!(errors, [message], "in process, for:\n{source}");
+    }
+
+    for source in [
+        fence_with("", pick_from),
+        fence_with(
+            "",
+            r#"pick_from ["Up for Grabs — 募集中", "Backlog — 積み残し"]"#,
+        ),
+    ] {
+        let (ok, output, errors) = verdicts(&source);
+        assert!(
+            ok,
+            "a fence with pick_from does not validate:\n{source}\n{output}"
+        );
+        assert!(errors.is_empty(), "in process, for:\n{source}\n{errors:#?}");
+    }
+}
+
 /// How many same-fence uses `llms.txt` must resolve for this guard to mean anything. The
 /// floor sits well below the real count, so a routine doc edit does not red the guard, and
 /// well above zero, so a scanner gone blind does.

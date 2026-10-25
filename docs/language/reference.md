@@ -585,9 +585,10 @@ pick :: proc(urgent: bool) -> Target {
 }
 
 release :: service(kanban) {
-  board   "Releases — リリース"
-  api_key "REPLACE_ME"
-  token   "REPLACE_ME"
+  board     "Releases — リリース"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Ready — 出荷待ち"
 
   on_run(run: core.Run, card: kanban.Card) {
     target := pick(contains(card.labels, "urgent"))
@@ -915,9 +916,10 @@ import "core"
 import "@acme/kanban"
 
 triage :: service(kanban) {
-  board   "Engineering — エンジニアリング"
-  api_key "REPLACE_ME"
-  token   "REPLACE_ME"
+  board     "Engineering — エンジニアリング"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Inbox — 受信箱"
 
   on_run(run: core.Run, card: kanban.Card) {
     if contains(card.labels, "bug") {
@@ -2656,9 +2658,10 @@ coder :: agent(claude) {
 }
 
 develop :: service(kanban) {
-  board   "Engineering — エンジニアリング"
-  api_key "REPLACE_ME"
-  token   "REPLACE_ME"
+  board     "Engineering — エンジニアリング"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Up for Grabs"
 
   on_run(run: core.Run, card: kanban.Card) {
     plan := coder <- "Plan #{card.title}"
@@ -3143,9 +3146,10 @@ import "core:daemon"
 import "@acme/kanban"
 
 develop :: service(kanban) {
-  board   "Engineering — エンジニアリング"
-  api_key "REPLACE_ME"
-  token   "REPLACE_ME"
+  board     "Engineering — エンジニアリング"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Up for Grabs"
 
   on_run(run: core.Run, card: kanban.Card) {
     $ ./work-on.sh #{card.key}

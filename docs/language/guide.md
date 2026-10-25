@@ -2391,9 +2391,10 @@ Full rules: [plugins](reference.md#13-plugins), [writing a plugin](../plugins.md
 import "@afkd/trello"
 
 triage :: service(trello) {
-  board   "https://trello.com/b/BOARDID/app"
-  api_key "REPLACE_ME"
-  token   "REPLACE_ME"
+  board     "https://trello.com/b/BOARDID/app"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Inbox"
 
   on_run(run: core.Run, card: trello.Card) {
     $ echo #{card.title} >> #{run.scratch_dir}/seen.txt
@@ -2446,9 +2447,10 @@ A tracker adds hooks, slots that run around the run, and actions, calls that wri
 import "@afkd/trello"
 
 develop :: service(trello) {
-  board   "https://trello.com/b/BOARDID/app"
-  api_key env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
-  token   env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
+  board     "https://trello.com/b/BOARDID/app"
+  api_key   env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
+  token     env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
+  pick_from "Up for Grabs"
 
   on_claim(card: trello.Card) {
     moved := trello.move_to(card, "In Progress", at=.top)
@@ -2777,9 +2779,10 @@ notify :: proc(s: core.Service, card: trello.Card, outcome: core.Outcome) {
 }
 
 develop :: service(trello) {
-  board   "https://trello.com/b/BOARDID/app"
-  api_key "REPLACE_ME"
-  token   "REPLACE_ME"
+  board     "https://trello.com/b/BOARDID/app"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Up for Grabs"
 
   on_run(run: core.Run, card: trello.Card) {
     $ ./build-card.sh #{card.key} #{run.scratch_dir}

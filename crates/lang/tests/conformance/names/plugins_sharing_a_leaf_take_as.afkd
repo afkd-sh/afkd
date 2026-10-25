@@ -20,6 +20,7 @@ triage :: service(acme_kanban) {
   board     "acme-b"
   api_key   "acme-k"
   token     "acme-t"
+  pick_from "Triage — 選別"
   on_run(run: core.Run, card: acme_kanban.Card) {
     $ echo "#{card.key} ✓"
   }
