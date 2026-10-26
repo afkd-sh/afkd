@@ -80,6 +80,36 @@ impl Place {
             .output()
             .expect("run afkd")
     }
+
+    /// The executable `script` run through its `#!` line with `args`, the test binary's
+    /// `afkd` first on `PATH`.
+    fn exec(&self, script: &Path, args: &[&str]) -> Output {
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin_dir = bin_path().parent().unwrap().to_path_buf();
+        let path = format!(
+            "{}:{}",
+            bin_dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut cmd = Command::new(script);
+        clear_layout_env(&mut cmd)
+            .current_dir(self.files.path())
+            .env("HOME", self.home.path())
+            .env("TMPDIR", self.tmp())
+            .env("PATH", path)
+            .args(args)
+            .stdin(Stdio::null());
+        // A parallel test's fork can briefly hold the fresh script's write descriptor open.
+        (0..5)
+            .find_map(|_| match cmd.output() {
+                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                    None
+                }
+                other => Some(other.expect("execute the script")),
+            })
+            .expect("the script stayed busy")
+    }
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -316,11 +346,6 @@ fn a_broken_script_prints_what_validate_prints() {
     place.write("shared/shared.afkd", "X :: 1\n");
     let cases = [
         (
-            "both.afkd",
-            "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本\n  }\n}\n",
-            "a file with a main proc and a service is neither a script nor a daemon config",
-        ),
-        (
             "local.afkd",
             "import \"shared\"\n\nmain :: proc(args: list[string]) {\n  $ echo #{shared.X}\n}\n",
             "a script is a single file: it cannot import the package \"shared\"",
@@ -352,31 +377,7 @@ fn a_script_runs_through_its_shebang_line() {
         "hello.afkd",
         "#!/usr/bin/env afkd\nmain :: proc(args: list[string]) {\n  $ echo #{len(args)} #{args[0]} #{args[1]}\n}\n",
     );
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let bin_dir = bin_path().parent().unwrap().to_path_buf();
-    let path = format!(
-        "{}:{}",
-        bin_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let mut cmd = Command::new(&script);
-    clear_layout_env(&mut cmd)
-        .current_dir(place.files.path())
-        .env("HOME", place.home.path())
-        .env("TMPDIR", place.tmp())
-        .env("PATH", path)
-        .args(["a b", "--c"])
-        .stdin(Stdio::null());
-    // A parallel test's fork can briefly hold the fresh script's write descriptor open.
-    let out = (0..5)
-        .find_map(|_| match cmd.output() {
-            Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => {
-                std::thread::sleep(Duration::from_millis(50));
-                None
-            }
-            other => Some(other.expect("execute the script")),
-        })
-        .expect("the script stayed busy");
+    let out = place.exec(&script, &["a b", "--c"]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "2 a b --c\n");
 }
@@ -1118,4 +1119,298 @@ fn a_service_run_s_print_lands_in_its_run_log() {
     // The unended `print` is a record of its own, not run into the next line.
     assert!(at("[echo] between\n") < at("[io] 名前: \n"), "{log}");
     assert!(at("[io] 名前: \n") < at("[io:err] warned\n"), "{log}");
+}
+
+/// A file with `main` and two services, as `<stem>.afkd` holds it: `main` echoes its first
+/// argument and touches `main-ran` in `home`; `tick`'s and `pool`'s starts touch
+/// `<name>-started`, and their runs `<name>-ran`.
+fn mixed(home: &Path) -> String {
+    let at = |name: &str| home.join(name).display().to_string();
+    format!(
+        "#!/usr/bin/env afkd\nimport \"core\"; import \"core:manual\"\n\ntick :: service(manual) {{\n  on_start() {{\n    $ touch {tick_started}\n  }}\n\n  on_run(run: core.Run) {{\n    $ touch {tick_ran}\n  }}\n}}\n\nmain :: proc(args: list[string]) {{\n  $ echo main 日本 #{{args[0]}}\n  $ touch {main_ran}\n}}\n\npool :: service(manual) {{\n  instances 2\n  description \"工作 — two copies\"\n\n  on_start() {{\n    $ touch {pool_started}\n  }}\n\n  on_run(run: core.Run) {{\n    $ touch {pool_ran}\n  }}\n}}\n",
+        tick_started = at("tick-started"),
+        tick_ran = at("tick-ran"),
+        main_ran = at("main-ran"),
+        pool_started = at("pool-started"),
+        pool_ran = at("pool-ran"),
+    )
+}
+
+/// The skip warning for `service`, as a script run by hand prints it.
+fn skipped(service: &str) -> String {
+    format!("warning: {service} is a service and is skipped when the file runs as a script")
+}
+
+#[test]
+fn a_file_with_main_and_services_runs_as_a_script_by_hand() {
+    let place = Place::new();
+    let home = place.home.path();
+    let file = place.write("tool.afkd", &mixed(home));
+    let markers = ["tick-started", "tick-ran", "pool-started", "pool-ran"];
+    for how in ["afkd FILE", "#!"] {
+        let out = match how {
+            "afkd FILE" => place.run(&[file.to_str().unwrap(), "引数 ✓"]),
+            _ => place.exec(&file, &["引数 ✓"]),
+        };
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{how}: stderr=\n{stderr}");
+        assert_eq!(text(&out.stdout), "main 日本 引数 ✓\n", "{how}");
+        // One warning per declared service, a pool of copies once, in source order.
+        let warned: Vec<&str> = stderr
+            .lines()
+            .filter(|l| l.contains("is a service"))
+            .collect();
+        assert_eq!(warned.len(), 2, "{how}: stderr=\n{stderr}");
+        assert!(warned[0].ends_with(&skipped("tick")), "{how}: {warned:?}");
+        assert!(warned[1].ends_with(&skipped("pool")), "{how}: {warned:?}");
+        assert!(
+            warned[0].starts_with("tool.afkd:4:1: "),
+            "{how}: {warned:?}"
+        );
+        // No service started or ran.
+        for marker in markers {
+            assert!(!home.join(marker).exists(), "{how}: {marker}");
+        }
+        std::fs::remove_file(home.join("main-ran")).expect("main ran");
+    }
+
+    // `afkd validate` loads it as the daemon does: a daemon config, nothing to say.
+    let out = place.run(&["validate", file.to_str().unwrap()]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    assert!(!report.contains("warning"), "{report}");
+}
+
+#[test]
+fn a_scripts_service_error_is_reported_by_hand() {
+    // The file must stay a valid daemon file: its service's own error is reported by hand
+    // as `afkd validate` reports it, and neither runs.
+    let place = Place::new();
+    let file = place.write(
+        "beat.afkd",
+        "import \"core\"; import \"core:interval\"\n\nmain :: proc(args: list[string]) {\n  $ echo never\n}\n\nbeat :: service(interval) {\n  description \"鼓動 — no every\"\n  on_run(run: core.Run) {\n    $ echo beat\n  }\n}\n",
+    );
+    let path = file.to_str().unwrap();
+    for argv in [vec![path, "x"], vec!["validate", path]] {
+        let out = place.run(&argv);
+        let report = text(&out.stdout) + &text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{argv:?}: {report}");
+        assert!(
+            report.contains("missing required setting \"every\""),
+            "{argv:?}: {report}"
+        );
+        assert!(!text(&out.stdout).contains("never"), "{argv:?}: {report}");
+    }
+}
+
+#[test]
+fn a_daemon_entry_with_main_runs_its_services_and_not_main() {
+    let place = Place::new();
+    let home = place.home.path();
+    std::fs::create_dir_all(config_dir(home)).unwrap();
+    std::fs::write(daemon_afkd(home), mixed(home)).unwrap();
+
+    let out = run_subcommand_args(home, &["validate"]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    assert!(!report.contains("warning"), "{report}");
+
+    let daemon = spawn_headless(home, &[]);
+    assert!(
+        wait_for(&socket_path(home), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    assert!(
+        wait_for(&home.join("tick-started"), BUDGET),
+        "tick never started"
+    );
+    assert!(
+        wait_for(&home.join("pool-started"), BUDGET),
+        "pool never started"
+    );
+    let out = run_subcommand_args(home, &["run", "tick"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(wait_for(&home.join("tick-ran"), BUDGET), "tick never ran");
+    let out = run_subcommand_args(home, &["reload"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!home.join("main-ran").exists(), "the daemon called main");
+}
+
+impl Place {
+    /// The names in the daemon's config folder, sorted.
+    fn config_listing(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(config_dir(self.home.path()))
+            .expect("read the config folder")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+/// A file to install: `main` touches `main-ran` and `update`'s run touches `updated`, both
+/// in `home`.
+fn update_file(home: &Path) -> String {
+    format!(
+        "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {{\n  $ touch {main_ran}\n}}\n\nupdate :: service(manual) {{\n  description \"更新 — by hand or by the daemon\"\n  on_run(run: core.Run) {{\n    $ touch {updated}\n  }}\n}}\n",
+        main_ran = home.join("main-ran").display(),
+        updated = home.join("updated").display(),
+    )
+}
+
+#[test]
+fn install_puts_a_files_services_in_the_running_daemon() {
+    let place = Place::new();
+    let home = place.home.path();
+    std::fs::create_dir_all(config_dir(home)).unwrap();
+    std::fs::write(daemon_afkd(home), NEUTRAL).unwrap();
+    let text_of = update_file(home);
+    let file = place.write("update.afkd", &text_of);
+    let daemon = spawn_headless(home, &[]);
+    assert!(
+        wait_for(&socket_path(home), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let out = place.run(&["--install", file.to_str().unwrap()]);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout=\n{stdout}\nstderr=\n{stderr}"
+    );
+    let dest = config_dir(home).join("update.afkd");
+    assert!(
+        stdout.contains(&format!(
+            "installed {} as {}",
+            file.display(),
+            dest.display()
+        )),
+        "{stdout}"
+    );
+    assert!(stdout.contains("update: armed"), "{stdout}");
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), text_of);
+
+    let out = run_subcommand_args(home, &["run", "update"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(wait_for(&home.join("updated"), BUDGET), "update never ran");
+    let out = run_subcommand_args(home, &["status"]);
+    let status = text(&out.stdout);
+    assert!(
+        status
+            .lines()
+            .any(|l| l.trim_start().starts_with("update ")),
+        "{status}"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!home.join("main-ran").exists(), "the daemon called main");
+}
+
+#[test]
+fn install_refuses_and_copies_nothing() {
+    let place = Place::new();
+    let home = place.home.path();
+    std::fs::create_dir_all(config_dir(home)).unwrap();
+    std::fs::write(daemon_afkd(home), NEUTRAL).unwrap();
+    let daemon = spawn_headless(home, &[]);
+    assert!(
+        wait_for(&socket_path(home), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    let before = place.config_listing();
+
+    // A service named as one already in the config: the validate card, then the refusal.
+    let clash = place.write(
+        "noop.afkd",
+        "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n}\n\nnoop :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 重複\n  }\n}\n",
+    );
+    let out = place.run(&["--install", clash.to_str().unwrap()]);
+    let report = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{report}");
+    assert!(report.contains("is declared twice"), "{report}");
+    assert!(
+        text(&out.stderr)
+            .contains("afkd --install: the config does not validate with it, so it was not copied"),
+        "{report}"
+    );
+    assert_eq!(place.config_listing(), before);
+    let out = run_subcommand_args(home, &["status"]);
+    let rows = text(&out.stdout);
+    assert_eq!(
+        rows.lines()
+            .filter(|l| l.trim_start().starts_with("noop "))
+            .count(),
+        1,
+        "{rows}"
+    );
+
+    // A file of that name already there is kept as it was.
+    let kept = "// 既存 — mine\n";
+    std::fs::write(config_dir(home).join("update.afkd"), kept).unwrap();
+    let file = place.write("update.afkd", &update_file(home));
+    let out = place.run(&["--install", file.to_str().unwrap()]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("is already there: remove or rename it first"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(config_dir(home).join("update.afkd")).unwrap(),
+        kept
+    );
+
+    // No file is a usage refusal.
+    let out = place.run(&["--install"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        text(&out.stderr),
+        "afkd: --install needs a file: afkd --install FILE\n"
+    );
+
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
+#[test]
+fn install_with_no_daemon_copies_and_the_daemon_runs_it() {
+    let place = Place::new();
+    let home = place.home.path();
+    std::fs::create_dir_all(config_dir(home)).unwrap();
+    std::fs::write(daemon_afkd(home), NEUTRAL).unwrap();
+    let file = place.write("update.afkd", &update_file(home));
+
+    let out = place.run(&["--install", file.to_str().unwrap()]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        stdout.contains("no afkd daemon is running: the services start with it"),
+        "{stdout}"
+    );
+
+    let daemon = spawn_headless(home, &[]);
+    assert!(
+        wait_for(&socket_path(home), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    let out = run_subcommand_args(home, &["run", "update"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(wait_for(&home.join("updated"), BUDGET), "update never ran");
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!home.join("main-ran").exists(), "the daemon called main");
 }

@@ -48,7 +48,10 @@ fn plugin(dir: &TempDir, name: &str, shape: PluginShape) -> InstalledPlugin {
 
 /// Loads `dir`'s `daemon.afkd`.
 fn load_tree(dir: &TempDir, installed: &[InstalledPlugin]) -> Program {
-    let opts = LoadOptions { installed };
+    let opts = LoadOptions {
+        installed,
+        by_hand: false,
+    };
     load(&dir.path().join("daemon.afkd"), &opts)
 }
 
@@ -93,6 +96,7 @@ fn the_selfdev_fixture_loads_clean() {
     let installed = [kanban];
     let opts = LoadOptions {
         installed: &installed,
+        by_hand: false,
     };
     let program = load(&entry, &opts);
     assert_eq!(program.render_diagnostics(), "");
@@ -666,6 +670,7 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
         Path::new("daemon.afkd"),
         &LoadOptions {
             installed: &memory_installed,
+            by_hand: false,
         },
     );
 
@@ -833,20 +838,29 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     )
     .unwrap();
     let at = |name: &str| dir.path().join(name);
-    // (file, is a script, declares main)
-    let rows = [
-        ("s.afkd", true, true),
-        ("daemon.afkd", false, false),
-        ("both.afkd", false, true),
-        ("const.afkd", false, false),
-        ("s.txt", false, false),
-        ("dir.afkd", false, false),
-        ("missing.afkd", false, false),
-        ("latin1.afkd", false, false),
+    // (file, is a script however it loads, declares main, its services)
+    let rows: [(&str, bool, bool, &[&str]); 8] = [
+        ("s.afkd", true, true, &[]),
+        ("daemon.afkd", false, false, &["hello"]),
+        ("both.afkd", false, true, &["hello"]),
+        ("const.afkd", false, false, &[]),
+        ("s.txt", false, false, &[]),
+        ("dir.afkd", false, false, &[]),
+        ("missing.afkd", false, false, &[]),
+        ("latin1.afkd", false, false, &[]),
     ];
-    for (name, script, main) in rows {
+    for (name, script, main, services) in rows {
         assert_eq!(afkd_lang::is_script(&at(name)), script, "{name}");
         assert_eq!(afkd_lang::declares_main(&at(name)), main, "{name}");
+        assert_eq!(afkd_lang::service_names(&at(name)), services, "{name}");
+    }
+    // A file with both is a script by hand and a daemon config otherwise.
+    for by_hand in [false, true] {
+        let opts = LoadOptions {
+            installed: &[],
+            by_hand,
+        };
+        assert_eq!(load(&at("both.afkd"), &opts).script, by_hand);
     }
 
     // A script's load reads it alone, sibling `.afkd` files, the stray `plugins/` file
@@ -858,7 +872,10 @@ fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
         ("shared/shared.afkd", BROKEN),
         ("daemon.afkd", "X :: 1\n"),
     ]);
-    let opts = LoadOptions { installed: &[] };
+    let opts = LoadOptions {
+        installed: &[],
+        by_hand: false,
+    };
     let program = load(&tree.path().join("s.afkd"), &opts);
     assert!(program.script);
     assert_eq!(rendered(&program, &program.diagnostics), "");

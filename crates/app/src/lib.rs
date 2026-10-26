@@ -71,6 +71,9 @@ mod fetch;
 mod pluginindex;
 pub use pluginindex::IndexFault;
 
+mod fileinstall;
+pub use fileinstall::{install_file, install_file_live, InstallFileError, InstalledFile};
+
 mod install;
 pub use install::{
     install_plugin, uninstall_plugin, update_plugins, InstallProgress, InstallReport, PluginUpdate,
@@ -151,7 +154,7 @@ mod reloadclient;
 pub use reloadclient::run_reload;
 
 mod script;
-pub use afkd_lang::{declares_main, is_script};
+pub use afkd_lang::{declares_main, is_script, service_names};
 pub use script::{run_script, ScriptEnd};
 
 mod runs;
@@ -246,6 +249,17 @@ pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Conf
     Ok(config)
 }
 
+/// [`load`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script even
+/// beside services, each named in a warning as skipped (lang-v2 §3.7).
+pub fn load_script(
+    path: impl AsRef<Path>,
+    providers: &ProviderRegistry,
+) -> Result<Config, ConfigError> {
+    let (config, warnings) = configload::strict_script(path.as_ref(), providers)?;
+    emit_config_warnings(&warnings);
+    Ok(config)
+}
+
 /// The client verbs' best-effort read of the client defaults (`top.afkd`), `None` when it
 /// does not load. Warnings are dropped: they belong to the config commands.
 pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
@@ -295,6 +309,7 @@ pub fn validate(
 }
 
 /// The accumulating result the CLI's `validate` renders.
+#[derive(Debug)]
 pub struct ValidationReport {
     /// Every accumulated fault, located in its source file, in discovery order.
     pub errors: Vec<Finding>,
@@ -311,8 +326,19 @@ pub struct ValidationReport {
 /// cleanly, run the wiring pass too, so a wiring fault on a broken structure is never
 /// noise. Unlike [`validate`], a missing main file is a finding.
 pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> ValidationReport {
-    let path = path.as_ref();
-    let outcome: LoadOutcome = configload::collecting(path, providers);
+    validate_report_as(path.as_ref(), providers, false)
+}
+
+/// [`validate_report`], the entry file run by hand when `by_hand` (lang-v2 §3.7).
+fn validate_report_as(
+    path: &Path,
+    providers: &ProviderRegistry,
+    by_hand: bool,
+) -> ValidationReport {
+    let outcome: LoadOutcome = match by_hand {
+        true => configload::collecting_script(path, providers),
+        false => configload::collecting(path, providers),
+    };
 
     // The wiring pass is not attempted over an incomplete config.
     if !outcome.errors.is_empty() || outcome.stopped_early || outcome.config.is_none() {
@@ -352,8 +378,19 @@ pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> 
 /// so a local card and an `@host` card are byte-identical by construction. The registry
 /// comes back for the caller's next step.
 pub fn validate_report_installed(path: impl AsRef<Path>) -> (ValidationReport, ProviderRegistry) {
+    validate_installed_as(path.as_ref(), false)
+}
+
+/// [`validate_report_installed`] for a file run by hand, `afkd FILE`: a `main` proc makes
+/// it a script even beside services (lang-v2 §3.7).
+pub fn validate_script_installed(path: impl AsRef<Path>) -> (ValidationReport, ProviderRegistry) {
+    validate_installed_as(path.as_ref(), true)
+}
+
+/// [`validate_report_installed`], the entry file run by hand when `by_hand`.
+fn validate_installed_as(path: &Path, by_hand: bool) -> (ValidationReport, ProviderRegistry) {
     let (providers, manifest_faults) = ProviderRegistry::installed();
-    let mut report = validate_report(path, &providers);
+    let mut report = validate_report_as(path, &providers, by_hand);
     splice_manifest_faults(&mut report, manifest_faults);
     (report, providers)
 }

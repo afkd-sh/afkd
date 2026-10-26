@@ -1560,7 +1560,10 @@ mod tests {
             std::fs::write(dir.path().join("daemon.afkd"), src).unwrap();
             let program = load(
                 &dir.path().join("daemon.afkd"),
-                &LoadOptions { installed: &[] },
+                &LoadOptions {
+                    installed: &[],
+                    by_hand: false,
+                },
             );
             let env = |_: &str| None;
             let resolved = resolve(

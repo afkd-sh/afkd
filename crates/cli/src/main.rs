@@ -106,6 +106,7 @@ fn run() -> Result<Outcome> {
         Route::UnpackSkills => unpack_skills_mode(),
         Route::Plugins => plugins_mode(),
         Route::Install(source) => install_mode(source),
+        Route::InstallFile(file) => install_file_mode(file),
         Route::Update(name) => update_mode(name),
         Route::Uninstall(name) => uninstall_mode(name),
         Route::Trace(arg) => trace_mode(arg),
@@ -420,6 +421,28 @@ fn install_mode(source: Option<String>) -> Result<Outcome> {
     }
 }
 
+/// The `afkd --install FILE` mode: copy the file into the daemon's config folder, validate
+/// the config with it there, and hand it to a running daemon.
+fn install_file_mode(file: Option<String>) -> Result<Outcome> {
+    let Some(file) = file else {
+        eprintln!("{}", render::INSTALL_FILE_USAGE);
+        return Ok(Outcome::Usage);
+    };
+    match afkd_app::install_file(Path::new(&file)) {
+        Ok(installed) => {
+            render::file_installed(&file, &installed);
+            Ok(afkd_app::install_file_live(&installed)?)
+        }
+        Err(err) => {
+            if let afkd_app::InstallFileError::Invalid { entry, report } = &err {
+                render::validate_report(&entry.display().to_string(), report, false);
+            }
+            render::fault("afkd --install", err);
+            Ok(Outcome::Failure)
+        }
+    }
+}
+
 /// The `afkd update` mode: advance one named plugin, or every one. A bare `afkd update`
 /// updates plugins, never afkd itself. Any refused or failed plugin is exit 1, so a script
 /// gating on it cannot read a partial sweep as success.
@@ -559,7 +582,7 @@ fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Resu
 /// service included), 130 when interrupted.
 fn script_mode(path: &str, args: Vec<String>) -> Outcome {
     let path = Path::new(path);
-    let (report, providers) = afkd_app::validate_report_installed(path);
+    let (report, providers) = afkd_app::validate_script_installed(path);
     if !report.errors.is_empty() {
         render::validate_report(&path.display().to_string(), &report, false);
         return Outcome::Failure;
@@ -568,7 +591,7 @@ fn script_mode(path: &str, args: Vec<String>) -> Outcome {
     for line in render::worker_warning_lines(&report.warnings) {
         eprintln!("{line}");
     }
-    let config = match afkd_app::load(path, &providers) {
+    let config = match afkd_app::load_script(path, &providers) {
         Ok(config) => config,
         Err(err) => {
             render::config_fault(path, err, false);

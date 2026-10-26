@@ -1433,7 +1433,10 @@ mod tests {
         let conf = TempDir::new().unwrap();
         std::fs::write(conf.path().join("daemon.afkd"), src).unwrap();
         let env = |_: &str| None;
-        let load = afkd_lang::LoadOptions { installed: &[] };
+        let load = afkd_lang::LoadOptions {
+            installed: &[],
+            by_hand: false,
+        };
         let program = afkd_lang::load(&conf.path().join("daemon.afkd"), &load);
         let resolve = afkd_lang::ResolveOptions {
             installed: &[],

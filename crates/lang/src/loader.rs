@@ -30,6 +30,9 @@ pub struct V2Options<'a> {
     pub schemas: &'a dyn Schemas,
     /// The environment `env.get(name)` reads.
     pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// The entry file is run by hand (`afkd FILE`): a `main` proc makes it a script even
+    /// beside services (§3.7). Every daemon-side load leaves it false.
+    pub by_hand: bool,
 }
 
 /// Loads the v2 tree whose entry file is `entry` into the collecting load's outcome: the
@@ -67,7 +70,8 @@ pub struct V2Options<'a> {
 /// }
 /// "#).unwrap();
 /// let env = |_: &str| None;
-/// let outcome = load_v2(&entry, &V2Options { installed: &[], schemas: &NoPlugins, env: &env });
+/// let opts = V2Options { installed: &[], schemas: &NoPlugins, env: &env, by_hand: false };
+/// let outcome = load_v2(&entry, &opts);
 /// assert!(outcome.errors.is_empty());
 /// assert_eq!(outcome.config.unwrap().services.len(), 1);
 /// ```
@@ -95,6 +99,7 @@ pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
     }
     let load = LoadOptions {
         installed: opts.installed,
+        by_hand: opts.by_hand,
     };
     let program = crate::load(entry, &load);
     let resolve = ResolveOptions {

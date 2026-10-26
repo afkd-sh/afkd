@@ -82,6 +82,9 @@ impl InstalledPlugin {
 pub struct LoadOptions<'a> {
     /// The installed plugins that plugin imports are checked against.
     pub installed: &'a [InstalledPlugin],
+    /// The entry file is run by hand (`afkd FILE`): a `main` proc makes it a script even
+    /// beside services (§3.7). Every daemon-side load leaves it false.
+    pub by_hand: bool,
 }
 
 /// A file [`load`] read, as an index into [`Program::sources`].
@@ -351,7 +354,7 @@ pub fn load_from(files: Tree, entry: &Path, opts: &LoadOptions) -> Program {
     };
     let mut loader = Loader::new(files, root, opts);
     if loader.entry(entry) {
-        loader.script = is_script_file(&loader.tree[MAIN].files[0].parsed.file);
+        loader.script = is_script_file(&loader.tree[MAIN].files[0].parsed.file, opts.by_hand);
         if !loader.script {
             loader.root_files(entry.file_name());
         }
@@ -361,18 +364,23 @@ pub fn load_from(files: Tree, entry: &Path, opts: &LoadOptions) -> Program {
 }
 
 /// Whether `file`, read as an entry file, is a script (§3.7): its own top-level
-/// declarations hold a `main` proc and no service.
-fn is_script_file(file: &ast::File) -> bool {
-    let decls = || {
-        file.items.iter().filter_map(|item| match item {
-            Item::Decl(decl) => Some(decl),
-            Item::Daemon(_) => None,
-        })
-    };
-    decls().any(is_main)
-        && !decls().any(|decl| {
-            matches!(&decl.value, ast::DeclValue::Def(def) if def.kind == ast::DefKind::Service)
-        })
+/// declarations hold a `main` proc, and, unless it runs `by_hand`, no service.
+fn is_script_file(file: &ast::File, by_hand: bool) -> bool {
+    let mut decls = top_decls(file);
+    decls.clone().any(is_main) && (by_hand || !decls.any(is_service))
+}
+
+/// The top-level declarations of `file`, in source order.
+fn top_decls(file: &ast::File) -> impl Iterator<Item = &ast::Decl> + Clone {
+    file.items.iter().filter_map(|item| match item {
+        Item::Decl(decl) => Some(decl),
+        Item::Daemon(_) => None,
+    })
+}
+
+/// Whether `decl` is a service, `name :: service(kind) { ... }`.
+fn is_service(decl: &ast::Decl) -> bool {
+    matches!(&decl.value, ast::DeclValue::Def(def) if def.kind == ast::DefKind::Service)
 }
 
 /// Whether `decl` is a `main` proc, which makes its file a script (§3.7).
@@ -380,20 +388,26 @@ pub(crate) fn is_main(decl: &ast::Decl) -> bool {
     decl.name.name == MAIN && matches!(decl.value, ast::DeclValue::Proc(_))
 }
 
-/// Whether `path` is a script (§3.7): a readable `.afkd` file that declares a `main` proc
-/// and no service. It reads `path` alone.
+/// Whether `path` is a script however it is loaded (§3.7): a readable `.afkd` file that
+/// declares a `main` proc and no service. It reads `path` alone.
 pub fn is_script(path: &Path) -> bool {
-    read_entry(path).is_some_and(|file| is_script_file(&file))
+    read_entry(path).is_some_and(|file| is_script_file(&file, false))
 }
 
-/// Whether `path` is a readable `.afkd` file that declares a `main` proc at its top level:
-/// a script, or a file that also declares a service and must pick one (§3.7). It reads
-/// `path` alone.
+/// Whether `path` is a readable `.afkd` file that declares a `main` proc at its top level,
+/// so it runs as a script by hand, beside services or not (§3.7). It reads `path` alone.
 pub fn declares_main(path: &Path) -> bool {
-    read_entry(path).is_some_and(|file| {
-        file.items
-            .iter()
-            .any(|item| matches!(item, Item::Decl(decl) if is_main(decl)))
+    read_entry(path).is_some_and(|file| top_decls(&file).any(is_main))
+}
+
+/// The names of the services `path` declares at its top level, in source order; empty
+/// when it is not a readable `.afkd` file. It reads `path` alone.
+pub fn service_names(path: &Path) -> Vec<String> {
+    read_entry(path).map_or_else(Vec::new, |file| {
+        top_decls(&file)
+            .filter(|decl| is_service(decl))
+            .map(|decl| decl.name.name.clone())
+            .collect()
     })
 }
 

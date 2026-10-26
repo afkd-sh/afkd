@@ -42,6 +42,8 @@ struct Case {
     bare: Option<&'static str>,
     /// A `top.afkd` checked alone, in place of the tree.
     top: Option<&'static str>,
+    /// The entry file is run by hand, `afkd daemon.afkd` (§3.7).
+    by_hand: bool,
 }
 
 /// The case `name`, whose tree is `files`.
@@ -57,6 +59,7 @@ fn case(name: &'static str, expect: &'static str, files: &[(&str, &str)]) -> Cas
         installed: Vec::new(),
         bare: None,
         top: None,
+        by_hand: false,
     }
 }
 
@@ -86,6 +89,11 @@ impl Case {
 
     fn bare(mut self, why: &'static str) -> Self {
         self.bare = Some(why);
+        self
+    }
+
+    fn by_hand(mut self) -> Self {
+        self.by_hand = true;
         self
     }
 
@@ -137,6 +145,7 @@ impl Case {
             &dir.path().join(D),
             &LoadOptions {
                 installed: &installed,
+                by_hand: self.by_hand,
             },
         );
         let resolved = resolve(&program, &with_env(&installed, &env));
@@ -1876,11 +1885,6 @@ fn cases() -> Vec<Case> {
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
-            "check/main_and_a_service_is_neither",
-            "a file with a main proc and a service is neither a script nor a daemon config",
-            "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo hi\n  }\n}\n",
-        ),
-        main_case(
             "check/a_script_declares_no_queue",
             "a script cannot declare a queue",
             "heavy :: queue { capacity 1 }\n\nmain :: proc(args: list[string]) {\n}\n",
@@ -2335,6 +2339,12 @@ fn cases() -> Vec<Case> {
                 ("shared/q.afkd", "QUOTA :: 3\n"),
             ],
         ),
+        main_case(
+            "warn/a_scripts_service_is_skipped",
+            "tick is a service and is skipped when the file runs as a script",
+            "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n}\n\ntick :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本\n  }\n}\n",
+        )
+        .by_hand(),
         case(
             "warn/config_file_without_a_schema",
             "has no config schema",

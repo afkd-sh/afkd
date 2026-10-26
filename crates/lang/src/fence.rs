@@ -422,7 +422,10 @@ fn run(
     let program = load_from(
         Tree::Memory(files),
         Path::new(ENTRY_FILE),
-        &LoadOptions { installed },
+        &LoadOptions {
+            installed,
+            by_hand: false,
+        },
     );
     let resolved = resolve(&program, &ResolveOptions { installed, env });
     let opts = CheckOptions {

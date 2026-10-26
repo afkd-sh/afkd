@@ -505,6 +505,7 @@ mod tests {
                 installed: &[],
                 schemas: &NoPlugins,
                 env: &env,
+                by_hand: false,
             },
         );
         outcome

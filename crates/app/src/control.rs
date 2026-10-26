@@ -524,13 +524,35 @@ pub fn run_control(
         Some(target) => target,
         None => Target::Uds(socket_path()?),
     };
+    // In family order; the invocation fails if any copy failed.
+    let mut outcome = Outcome::Success;
+    for report in family_reports(verb, service, &mut target) {
+        if report.ok {
+            println!("{}", report.line);
+        } else {
+            eprintln!("{}", report.line);
+            outcome = Outcome::Failure;
+        }
+    }
+    Ok(outcome)
+}
+
+/// Send one operator verb to the daemon at `target` and read what it did: one report per
+/// addressed copy, in family order, or the one refusal, prefixed `afkd <invocation>: `,
+/// when nothing was sent.
+pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Target) -> Vec<Report> {
     let Sent {
         mut members,
         frames,
         ..
-    } = match send_family(verb, service, &mut target) {
+    } = match send_family(verb, service, target) {
         Ok(sent) => sent,
-        Err(message) => return Ok(refuse(verb, &message)),
+        Err(message) => {
+            return vec![Report::fail(format!(
+                "afkd {}: {message}",
+                verb.invocation()
+            ))]
+        }
     };
     let verdicts = drive_family(
         verb,
@@ -540,21 +562,10 @@ pub fn run_control(
         millis_or(std::env::var(SETTLE_WAIT_ENV).ok(), SETTLE_WAIT),
         None,
     );
-    // In family order; the invocation fails if any copy failed.
-    let reports = match verdicts {
+    match verdicts {
         Verdicts::Members(reports) => reports,
         Verdicts::Refused(report) | Verdicts::Whole(report) => vec![report],
-    };
-    let mut outcome = Outcome::Success;
-    for report in reports {
-        if report.ok {
-            println!("{}", report.line);
-        } else {
-            eprintln!("{}", report.line);
-            outcome = Outcome::Failure;
-        }
     }
-    Ok(outcome)
 }
 
 /// Send `verb` to the daemon at `target` for a script's `daemon.<verb>("name")` (lang-v2
@@ -694,12 +705,6 @@ fn send_family(verb: ControlVerb, service: &str, target: &mut Target) -> Result<
         frames: client::listen(reader, "afkd-control-read"),
         quitting: quitting_ms.is_some(),
     })
-}
-
-/// Print a diagnostic about the invocation, prefixed `afkd <invocation>: `, and fail.
-fn refuse(verb: ControlVerb, message: &str) -> Outcome {
-    eprintln!("afkd {}: {message}", verb.invocation());
-    Outcome::Failure
 }
 
 #[cfg(test)]

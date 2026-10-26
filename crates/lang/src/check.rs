@@ -241,6 +241,9 @@ struct Checker<'a> {
     binds_past: bool,
     /// Each struct's fields, once typed: [`Checker::struct_fields`].
     struct_fields: RefCell<HashMap<DeclKey, Rc<[StructField<'a>]>>>,
+    /// Package main's top-level `main` procs and the procs defined inside them: script
+    /// code in every load ([`Checker::script_code`]).
+    script_mains: HashSet<DeclKey>,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -558,6 +561,7 @@ impl<'a> Checker<'a> {
             binds: HashMap::new(),
             binds_past: false,
             struct_fields: RefCell::default(),
+            script_mains: HashSet::new(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -582,7 +586,48 @@ impl<'a> Checker<'a> {
             };
             checker.sites.insert(key(local.decl), site);
         }
+        let mains: Vec<(FileId, &ast::Decl)> = program
+            .packages
+            .get(MAIN)
+            .into_iter()
+            .flat_map(|package| &package.files)
+            .flat_map(|file| {
+                file.ast.items.iter().filter_map(move |item| match item {
+                    Item::Decl(decl) if is_main(decl) => Some((file.id, decl)),
+                    _ => None,
+                })
+            })
+            .collect();
+        let inside = |file: FileId, decl: &ast::Decl| {
+            mains.iter().any(|&(at, main)| {
+                at == file && main.span.start <= decl.span.start && decl.span.end <= main.span.end
+            })
+        };
+        checker.script_mains = mains.iter().map(|&(_, main)| key(main)).collect();
+        checker.script_mains.extend(
+            resolved
+                .locals
+                .defs
+                .values()
+                .filter(|local| inside(local.file, local.decl))
+                .map(|local| key(local.decl)),
+        );
         checker
+    }
+
+    /// Whether the code `sc` is in is script code, whose daemon calls name a service or
+    /// queue by a string (§3.7): package main's top-level `main` and what it defines are in
+    /// every load, a service's slots never are, and anything else is when the load is a
+    /// script. So a file with `main` and services checks the same run by hand or loaded by
+    /// the daemon.
+    fn script_code(&self, sc: &Scope<'a>) -> bool {
+        match sc.code {
+            Code::Proc { decl, .. } if self.script_mains.contains(&key(decl)) => true,
+            Code::Slot {
+                service: Some(_), ..
+            } => false,
+            _ => self.program.script,
+        }
     }
 
     fn push(&mut self, file: FileId, diagnostic: Diagnostic) {
@@ -775,8 +820,8 @@ impl<'a> Checker<'a> {
     }
 
     /// The entry file's rules as a script (§3.7): it declares no queue and no `daemon`
-    /// block, and its `main` takes one of two signatures. A daemon config's entry file
-    /// declares no `main`.
+    /// block, each service it declares is skipped with a warning, and its `main` takes one
+    /// of two signatures. In a daemon config, `main` is a proc nobody calls.
     fn script_rules(&mut self) {
         let Some(entry) = self
             .program
@@ -786,33 +831,13 @@ impl<'a> Checker<'a> {
         else {
             return;
         };
-        let decls = || {
-            entry.ast.items.iter().filter_map(|item| match item {
-                Item::Decl(decl) => Some(decl),
-                Item::Daemon(_) => None,
-            })
-        };
-        let Some(main) = decls().find(|decl| is_main(decl)) else {
+        let Some(main) = entry.ast.items.iter().find_map(|item| match item {
+            Item::Decl(decl) if is_main(decl) => Some(decl),
+            _ => None,
+        }) else {
             return;
         };
         if !self.program.script {
-            let Some(service) = decls().find(|decl| defines(decl, DefKind::Service)) else {
-                return;
-            };
-            let note = format!(
-                "{} is a service {}",
-                service.name.name,
-                self.at(entry.id, service.name.span)
-            );
-            self.push(
-                entry.id,
-                Diagnostic::error(
-                    main.name.span,
-                    "a file with a main proc and a service is neither a script nor a daemon config",
-                )
-                .note(note)
-                .hint("pick one: delete main to keep a daemon config, or the services to make a script"),
-            );
             return;
         }
         for item in &entry.ast.items {
@@ -822,12 +847,25 @@ impl<'a> Checker<'a> {
                     "a daemon block",
                 ),
                 Item::Decl(decl) if defines(decl, DefKind::Queue) => (decl.name.span, "a queue"),
+                Item::Decl(decl) if defines(decl, DefKind::Service) => {
+                    self.push(
+                        entry.id,
+                        Diagnostic::warning(
+                            decl.name.span,
+                            format!(
+                                "{} is a service and is skipped when the file runs as a script",
+                                decl.name.name
+                            ),
+                        ),
+                    );
+                    continue;
+                }
                 Item::Decl(_) => continue,
             };
             self.push(
                 entry.id,
                 Diagnostic::error(span, format!("a script cannot declare {what}")).hint(
-                    "a script runs once, outside the daemon: delete it, or give this file a service to make it a daemon config",
+                    "a script runs once, outside the daemon: delete it, or delete main to make this file a daemon config",
                 ),
             );
         }
@@ -4331,7 +4369,7 @@ impl<'a> Checker<'a> {
                     Some(_) => Words::Std,
                     None => Words::Resolver,
                 };
-                let sig = match self.program.script {
+                let sig = match self.script_code(sc) {
                     true => f.script_signature(),
                     false => f.signature(),
                 };

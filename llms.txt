@@ -54,8 +54,14 @@ afkd [PATH]                               supervise the config headlessly (the s
 afkd [PATH] --log-format json             the same run, one JSON object per log line
 afkd [PATH] --managed                     the same run, declared to be under a process manager
 afkd FILE [ARGS...]                       run a script once in the foreground, no daemon: a
-                                          .afkd file with a main proc and no service; every
-                                          later word reaches main's args verbatim
+                                          .afkd file with a main proc, any service in it
+                                          skipped with a warning; every later word reaches
+                                          main's args verbatim
+afkd --install FILE                       copy a .afkd file into the daemon's config folder,
+                                          validate the config with it there, reload a running
+                                          daemon and start the file's services; refuses, and
+                                          copies nothing, when it does not validate or a file
+                                          of that name is there
 afkd [@host[:port]] top                   attach the dashboard, locally or to the daemon the
                                           @target names; a local attach seeds each service's
                                           tree/peek/log from its latest persisted run
@@ -287,15 +293,18 @@ path, for an agent in a checkout, and by its web address, for one with network:
 - **The language overview**, `docs/language/overview.md`, web `https://afkd.sh/docs/overview`,
   tours the language one feature at a time.
 
-**Scripts.** A `.afkd` file with a `main` proc and no service is a script: `afkd FILE
+**Scripts.** A `.afkd` file with a `main` proc is a script when run by hand: `afkd FILE
 [ARGS...]`, or executing the file through its `#!/usr/bin/env afkd` line, runs `main` once
 in the foreground, in the current directory, with no daemon. It is loaded alone, so it
-imports std packages and installed plugins but no package, and declares no service, queue
-or `daemon` block. `main` takes `(run: core.Run, args: list[string])` or `(args:
-list[string])`. Each run gets a fresh scratch dir under the temp dir, removed on success and
-kept, its path printed, on failure. The exit code is 0 when `main` returns, 1 when the run
-fails or the file does not load, and 130 on Ctrl-C, after the running command is stopped and
-every `with` scope has torn down. `daemon.reload()` asks the local daemon over its socket.
+imports std packages and installed plugins but no package, and declares no queue or `daemon`
+block. A service in it is skipped, with a warning naming it; loaded by the daemon or
+`afkd validate`, the same file is a daemon config whose `main` is never called, and
+`afkd --install FILE` hands it to the daemon. `main` takes `(run: core.Run, args: list[string])`
+or `(args: list[string])`. Each run gets a fresh scratch dir under the temp dir, removed on
+success and kept, its path printed, on failure. The exit code is 0 when `main` returns, 1
+when the run fails or the file does not load, and 130 on Ctrl-C, after the running command
+is stopped and every `with` scope has torn down. `daemon.reload()` asks the local daemon
+over its socket.
 
 ```conf
 #!/usr/bin/env afkd

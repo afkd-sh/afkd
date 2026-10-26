@@ -218,6 +218,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
         &dir.join("daemon.afkd"),
         &LoadOptions {
             installed: &installed,
+            by_hand: false,
         },
     );
     let resolved = afkd_lang::resolve(

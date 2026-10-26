@@ -1016,7 +1016,10 @@ pub(crate) fn companion(dir: &Path, name: &str) -> InstalledPlugin {
 
 /// Loads `dir`'s `daemon.afkd`.
 pub(crate) fn load_dir(dir: &Path, installed: &[InstalledPlugin]) -> Program {
-    let opts = LoadOptions { installed };
+    let opts = LoadOptions {
+        installed,
+        by_hand: false,
+    };
     load(&dir.join("daemon.afkd"), &opts)
 }
 

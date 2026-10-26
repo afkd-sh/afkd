@@ -36,6 +36,7 @@ pub(crate) fn v2(files: &[(&str, &str)]) -> Config {
             installed: &[],
             schemas: &NoPlugins,
             env: &env,
+            by_hand: false,
         },
     );
     let faults: Vec<String> = outcome

@@ -135,9 +135,9 @@ pub use model::{
 pub use namespace::{fold_name, name_segment};
 pub use naming::Case;
 pub use package::{
-    declares_main, is_script, load, load_from, load_settings, FileDiagnostic, FileId, FileImports,
-    InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage, PackageImport, PackageOrigin,
-    PluginImport, PluginShape, Program, SettingsFile, StdImport, Tree,
+    declares_main, is_script, load, load_from, load_settings, service_names, FileDiagnostic,
+    FileId, FileImports, InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage, PackageImport,
+    PackageOrigin, PluginImport, PluginShape, Program, SettingsFile, StdImport, Tree,
 };
 pub use parser::{parse, parse_settings, type_words, Parsed, ParsedSettings, IMPORT_AS};
 pub use printer::{format, format_settings, FormatError};

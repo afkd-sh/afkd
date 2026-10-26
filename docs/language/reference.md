@@ -3585,7 +3585,7 @@ The directory-name errors are §1.5's and §1.6's.
 ### 12.2 The entry file and package main
 
 - `afkd`, `afkd validate` and `afkd doctor` load the entry file the command line names. Without one they load `daemon.afkd` in afkd's config directory: `$AFKD_HOME`, else `$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`.
-- An entry file that declares a `main` proc and no service is a script: it is loaded alone and run once (chapter 18).
+- An entry file run by hand that declares a `main` proc is a script: it is loaded alone and run once (chapter 18). Loaded by the daemon, one that also declares a service is a daemon config, and its `main` a proc nobody calls.
 - The entry file's name ends in `.afkd`. One that does not, a v1 `afkd.conf` among them, is refused before it is read, and afkd never reads an `afkd.conf` in place of `daemon.afkd`.
 - The entry file's directory is the **config root**. It is package `main`, whatever the directory is called, and every other `.afkd` file directly in it is a file of main too, except `top.afkd`, the client file (§15.2).
 - `main` cannot be imported, and no other directory is package main.
@@ -5000,11 +5000,14 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 
 ### 18.1 What a script is
 
-- An entry file is a script when its own top-level declarations hold a `main` proc and no service. `afkd FILE [ARGS...]` runs it once in the foreground. So does executing the file through a `#!/usr/bin/env afkd` first line (§1.1), since that runs `afkd FILE ARGS...`.
-- A file with services is a daemon config (§12.2). A file with both a `main` proc and a service is an error at `main`. It loads as a daemon config, so `afkd FILE`, `afkd validate` and the daemon all report it.
+- An entry file run by hand is a script when its own top-level declarations hold a `main` proc. `afkd FILE [ARGS...]` runs it once in the foreground. So does executing the file through a `#!/usr/bin/env afkd` first line (§1.1), since that runs `afkd FILE ARGS...`.
+- A file with services and no `main` is a daemon config (§12.2). A file with both is one or the other by how it is loaded:
+  - **Run by hand**, it is a script. Each service is skipped, with a warning at its name, and `main` runs. A service's own errors, such as an unknown kind or a missing setting, are still reported, since the file stays a valid daemon file.
+  - **Loaded by the daemon**, by `afkd validate` or by `afkd reload`, it is a daemon config, the entry `daemon.afkd` included. Its services load, and `main` is a proc nobody calls, with no warning.
+- `afkd --install FILE` copies a file into the daemon's config folder, beside `daemon.afkd`, validates the config with it there, and reloads a running daemon. It then starts the file's services, those written `autostart false` aside. It copies nothing when the config does not validate with the file or a file of that name is already there. The file joins package main, so two installed files that each declare `main` collide (§12.1).
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afkd` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
-- It declares constants, structs, enums, schemas, procs, agents and sandboxes. A queue or a `daemon` block is an error.
+- It declares constants, structs, enums, schemas, procs, agents and sandboxes. A queue or a `daemon` block is an error. A service is skipped, as above.
 - `afkd validate FILE` and `afkd doctor FILE` check a script by the same rules.
 
 ### 18.2 `main`
@@ -5035,7 +5038,8 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 ### 18.4 Daemon calls
 
 - Every `daemon` call asks the local daemon, over the control socket the CLI's verbs use.
-- **A service or lane is named by its identity.** A script declares no service or queue, so the service calls (§14.6) and the capacity calls (§14.7) take the name as a `string`: `daemon.stop("selfdev.develop")`, `daemon.set_capacity("heavy", 2)`. The daemon judges the name when the call runs, not the load, and a base name reaches every live copy, as `afkd stop` does.
+- **A service or lane is named by its identity.** A script runs none of the daemon's services and queues, so the service calls (§14.6) and the capacity calls (§14.7) take the name as a `string`: `daemon.stop("selfdev.develop")`, `daemon.set_capacity("heavy", 2)`. The daemon judges the name when the call runs, not the load, and a base name reaches every live copy, as `afkd stop` does.
+- **Which code names them.** Package main's top-level `main`, and any proc defined inside it, names them in every load, so a file with `main` and services checks the same by hand and in the daemon. A service's own code takes a declared service in every load, as in §14.6. Any other proc names them in a script and takes a declared service in a daemon config. A daemon config's service that calls `main` gets a `daemon.Error` back from such a call, since only a script names a service or queue by its identity.
 - **`wait`** left out or `nil` waits, as on another service, and the wait is read off what the daemon reports. `timeout` bounds it as in §14.6. A `run` the daemon takes while the service is busy is delivered, so it returns at once.
 - `daemon.reload()` returns `nil` once the daemon applied the reload. `daemon.quit()` returns `nil` once the daemon began to quit, and the daemon drains and exits as a SIGTERM makes it (§17.6).
 - **Each returns** what the same call returns in a daemon config (§14.6, §14.7), and a `daemon.Error` for what only a script meets. Its `message` starts with the call, and its `service` is the name a service call was given, empty for the others:
@@ -5061,7 +5065,10 @@ main :: proc(args: list[string]) {
 **Errors**
 
 - `` a script is a single file: it cannot import the package "<path>" ``, at an `import` of a package in a script, and `` a script is a single file: it cannot import the conf pack "<name>" `` at an import of a conf pack. Its directory is never listed, so neither error suggests one.
-- `a file with a main proc and a service is neither a script nor a daemon config`, at `main`, with a note naming the first service. Fix: `pick one: delete main to keep a daemon config, or the services to make a script`.
 - `a script cannot declare a queue` and `a script cannot declare a daemon block`, at the queue's name or at `daemon`.
 - `a script's main takes (run: core.Run, args: list[string]) or (args: list[string])`, at `main`, for any other signature.
 - `expected string, found int`, with the note `parameter s of daemon.stop takes a string`, for a service or lane given as anything but its name.
+
+**Warnings**
+
+- `<name> is a service and is skipped when the file runs as a script`, at each service's name, once per declared service, when a file with `main` and services runs by hand.

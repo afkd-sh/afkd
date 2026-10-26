@@ -15,7 +15,24 @@ pub(crate) fn strict(
     path: &Path,
     providers: &ProviderRegistry,
 ) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
-    let outcome = collecting(path, providers);
+    strict_as(path, providers, false)
+}
+
+/// [`strict`] for a file run by hand, `afkd FILE` (lang-v2 §3.7).
+pub(crate) fn strict_script(
+    path: &Path,
+    providers: &ProviderRegistry,
+) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+    strict_as(path, providers, true)
+}
+
+/// [`strict`], the entry file run by hand when `by_hand`.
+fn strict_as(
+    path: &Path,
+    providers: &ProviderRegistry,
+    by_hand: bool,
+) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+    let outcome = collect(path, providers, by_hand);
     match outcome.errors.into_iter().next() {
         Some(first) => Err(first.error),
         // A load carries a config exactly when it carries no error.
@@ -80,6 +97,17 @@ fn process_env(name: &str) -> Option<String> {
 
 /// The collecting load of the config at `path`, every fault rather than the first.
 pub(crate) fn collecting(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
+    collect(path, providers, false)
+}
+
+/// [`collecting`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script
+/// even beside services (lang-v2 §3.7).
+pub(crate) fn collecting_script(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
+    collect(path, providers, true)
+}
+
+/// [`collecting`], the entry file run by hand when `by_hand`.
+fn collect(path: &Path, providers: &ProviderRegistry, by_hand: bool) -> LoadOutcome {
     let installed = providers.plugins.lang_installed();
     let schemas = LangSchemas {
         plugins: providers.plugins.lang_schemas(),
@@ -92,6 +120,7 @@ pub(crate) fn collecting(path: &Path, providers: &ProviderRegistry) -> LoadOutco
             installed: &installed,
             schemas: &schemas,
             env: &process_env,
+            by_hand,
         },
     )
 }

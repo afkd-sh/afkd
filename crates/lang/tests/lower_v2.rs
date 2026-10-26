@@ -168,7 +168,10 @@ fn lower_installed(
     installed: &[InstalledPlugin],
     vars: &[(&str, &str)],
 ) -> Result<Config, String> {
-    let load = LoadOptions { installed };
+    let load = LoadOptions {
+        installed,
+        by_hand: false,
+    };
     let program = afkd_lang::load(&dir.join("daemon.afkd"), &load);
     let vars: BTreeMap<String, String> = vars
         .iter()

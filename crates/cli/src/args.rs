@@ -70,6 +70,9 @@ pub(crate) enum Route {
     Update(Option<String>),
     /// Remove an installed plugin's directory; `None` is a usage refusal.
     Uninstall(Option<String>),
+    /// `afkd --install FILE`: copy a `.afkd` file into the daemon's config folder, validate
+    /// the config with it there, and reload a running daemon. `None` is a usage refusal.
+    InstallFile(Option<String>),
     /// Remove everything afkd left on this machine, asking per item on a terminal.
     SelfUninstall {
         /// Whether `--yes` was given: remove every item but the configuration without asking.
@@ -232,6 +235,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     let mut log_format_seen: Option<String> = None;
     let mut json = false;
     let mut managed = false;
+    // `--install FILE`: whether it was given, and its file, `None` when it had none.
+    let mut install_seen = false;
+    let mut install_file: Option<String> = None;
     // Flags resolved once the command word is known, so they are position-free.
     let mut abandon_seen = false;
     let mut check_seen = false;
@@ -263,6 +269,18 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 }
             }
             Long("managed") => managed = true,
+            Long("install") => {
+                // A second `--install` is refused by name; a missing file is the usage
+                // refusal [`Route::InstallFile`] carries, with no `?` for the same reason as
+                // `--log-format`'s.
+                if install_seen {
+                    unrecognized.push("--install".to_string());
+                }
+                install_seen = true;
+                if let Ok(value) = parser.value() {
+                    install_file = Some(value.to_string_lossy().into_owned());
+                }
+            }
             Long("abandon") => abandon_seen = true,
             Long("check") => check_seen = true,
             Long("yes") => yes_seen = true,
@@ -345,6 +363,20 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             others.remove(at);
             unrecognized.extend(others);
             stdin_alone = Some("stdin is formatted alone: afkd fmt -");
+        }
+    }
+    // `--install FILE` stands alone: beside a command word it is refused by name, and the
+    // implicit run's flags and PATH beside it are refused instead. A target is refused for
+    // every command-less invocation below.
+    if install_seen {
+        if command.is_some() {
+            unrecognized.push("--install".to_string());
+        } else {
+            if managed {
+                unrecognized.push("--managed".to_string());
+            }
+            unrecognized.extend(log_format_seen.take());
+            unrecognized.extend(positional.take());
         }
     }
     // `--log-format` is valid for the implicit run and for `validate` and `doctor`, whose
@@ -444,6 +476,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         return Ok(Route::Version);
     }
     match command {
+        None if install_seen => Ok(Route::InstallFile(install_file)),
         None => Ok(Route::Run {
             path: positional,
             json,
@@ -673,6 +706,23 @@ mod tests {
             words: words.iter().map(|w| w.to_string()).collect(),
             hint: Some(hint.to_string()),
         }
+    }
+
+    #[test]
+    fn install_takes_one_file_and_nothing_else() {
+        // The file is the flag's value in both spellings, whatever it is named, and a
+        // missing one is the usage refusal.
+        for (argv, file) in [
+            (&["--install", "a.afkd"][..], Some("a.afkd")),
+            (&["--install=a.afkd"], Some("a.afkd")),
+            (&["--install", "./更新 tool.afkd"], Some("./更新 tool.afkd")),
+            (&["--install", "validate"], Some("validate")),
+            (&["--install"], None),
+        ] {
+            assert_eq!(route(argv), Route::InstallFile(owned(file)), "{argv:?}");
+        }
+        // Help still wins over a well-formed `--install`.
+        assert_eq!(route(&["--install", "a.afkd", "--help"]), Route::Help);
     }
 
     #[test]
@@ -1050,6 +1100,15 @@ mod tests {
             (&["fmt", "-", "a.afkd"], hinted(&["a.afkd"], STDIN)),
             (&["fmt", "a.afkd", "-", "b"], hinted(&["a.afkd", "b"], STDIN)),
             (&["fmt", "-", "-"], hinted(&["-"], STDIN)),
+            // `--install FILE` stands alone: beside a command word it is the offender, and
+            // beside it the run's flags, a PATH, a surplus or a target are.
+            (&["--install", "a.afkd", "extra"], refused(&["extra"])),
+            (&["validate", "--install", "a.afkd"], refused(&["--install"])),
+            (&["--install", "a.afkd", "status"], refused(&["--install"])),
+            (&["--install", "a.afkd", "--managed"], refused(&["--managed"])),
+            (&["--log-format", "json", "--install", "a.afkd"], refused(&["--log-format"])),
+            (&["@h", "--install", "a.afkd"], refused(&["@h"])),
+            (&["--install", "a.afkd", "--install", "b.afkd"], refused(&["--install"])),
         ];
         for (argv, want) in rows {
             assert_eq!(route(argv), want, "{argv:?}");

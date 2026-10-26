@@ -22,7 +22,8 @@ run; this page is the reference.
 | Invocation | Takes | What it does |
 |---|---|---|
 | `afkd [PATH]` | an optional config path | Supervises the services, headlessly. The default action, and the only mode that seeds a missing config. |
-| `afkd FILE [ARGS...]` | a script, then its arguments | Runs a script once, in the foreground, with no daemon: a `.afkd` file with a `main` proc and no service. |
+| `afkd FILE [ARGS...]` | a script, then its arguments | Runs a script once, in the foreground, with no daemon: a `.afkd` file with a `main` proc. Any service it declares is skipped, with a warning. |
+| `afkd --install FILE` | one `.afkd` file | Copies the file into the daemon's config folder, validates the config with it there, reloads a running daemon and starts the file's services. |
 | `afkd validate [PATH]` | an optional config path | Loads and constructs the config offline, then reports. No agents. With an `@host` target, asks that daemon whether the config on *its* disk still loads — the dry run a reload is not. |
 | `afkd doctor [PATH]` | an optional config path | `validate`, plus a host-readiness probe: can this box run what the config asks for? With an `@host` target, can *that* daemon's box still run *its* config? |
 | `afkd status` | nothing | Reports a daemon's liveness and per-service state — the local on-disk snapshot, or the daemon an `@host` target names. |
@@ -118,9 +119,12 @@ log, and one directory per run.
 
 ### `afkd FILE [ARGS...]` — run a script
 
-A script is a `.afkd` file that declares a `main` proc and no service. When the first
-word on the command line names one, afkd loads that file alone and runs its `main`
-once, in the foreground, in the current directory, then exits. There is no daemon, no
+A script is a `.afkd` file that declares a `main` proc. When the first word on the
+command line names one, afkd loads that file alone and runs its `main` once, in the
+foreground, in the current directory, then exits. A file that also declares services
+still runs this way: each service is skipped, with a warning naming it on stderr. Loaded
+by the daemon or by `afkd validate`, the same file is a daemon config, and its `main` is
+never called. There is no daemon, no
 lock and no config tree: the folder around the script is never read.
 
 ```afkd
@@ -173,6 +177,34 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 ```
 
 The language's rules for a script are its own chapter: [Scripts](language/reference.md#18-scripts).
+
+### `afkd --install FILE` — hand a file's services to the daemon
+
+Copies `FILE` into the daemon's config folder (`~/.config/afkd`), beside `daemon.afkd`,
+so its services run in the daemon by their own names. The option comes before the file,
+since every word after a script's path is the script's own.
+
+```text
+$ afkd --install update.afkd
+installed update.afkd as /home/you/.config/afkd/update.afkd
+Config reloaded · 1 added
+update: armed
+```
+
+- **Validated in place.** The config is validated with the file there, exactly as
+  `afkd validate` would. A config that does not validate prints that card, then
+  `afkd --install: the config does not validate with it, so it was not copied`, and the
+  file is taken back out.
+- **Never overwrites.** A file of that name already in the folder is refused, and so are
+  `daemon.afkd`, `top.afkd` and anything not named `.afkd`. Nothing is copied.
+- **Reload and start.** A running daemon reloads, then each of the file's services is
+  armed as `afkd start` arms it, so `afkd run update` works at once. A service written
+  `autostart false` stays stopped, with a line saying `afkd start` arms it. With no daemon
+  running, it says so: the services start with the daemon.
+- **One `main`.** The file joins package main, so a second installed file that declares
+  its own `main` does not validate beside the first.
+- **Exit codes.** `0` once the file is in place and the daemon took it; `1` for a refusal,
+  or when the reload or a start fails, which keeps the file; `2` with no file.
 
 ### `afkd validate [PATH]` — check a config offline
 
@@ -1325,6 +1357,7 @@ under follow), hidden when everything fits.
 |---|---|---|
 | `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `self-uninstall`, `trace`, or the bare run — it is unrecognised input. The five verbs that read and write this host's own plugins and skills trees, and `self-uninstall`, say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
 | `--log-format console\|json` | the bare run, `afkd validate` and `afkd doctor` | For the run, the format of afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate` and `doctor`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
+| `--install FILE` | alone | Copies a `.afkd` file into the daemon's config folder and hands it to a running daemon: [`afkd --install FILE`](#afkd---install-file--hand-a-files-services-to-the-daemon). Beside a command word, a config path, a target or another run option it is unrecognised input. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit and give each run a memory ceiling of its own. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
 | `--check` | `afkd fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
@@ -1444,7 +1477,7 @@ prints that transcript where you can see it.
 |---|---|
 | `0` | Success — a script whose `main` returned, a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, or a run that drained gracefully. |
 | `1` | Failure — a script that failed or did not load, the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a `self-uninstall` that left something it was asked to remove or could not stop the daemon, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names (`uninstall`), one whose new version your config would not load against (`update`), a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, or an unexpected fault escaped. |
-| `2` | Usage error — a script after an option, an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, or a `self-uninstall` off a terminal without `--yes`. |
+| `2` | Usage error — a script after an option, an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, an `--install` with no file, a config path beside a remote `doctor`'s target, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, `fmt -` beside a path, or a `self-uninstall` off a terminal without `--yes`. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain, or a script stopped by `Ctrl-C`. |
 

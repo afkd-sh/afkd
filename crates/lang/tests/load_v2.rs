@@ -30,6 +30,16 @@ fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
 
 /// `files` written under a fresh directory, loaded from the entry file `entry`.
 fn load_entry(files: &[(&str, &str)], entry: &str) -> (tempfile::TempDir, LoadOutcome) {
+    load_entry_as(files, entry, false)
+}
+
+/// `files` written under a fresh directory, loaded from the entry file `entry`, run by
+/// hand when `by_hand` (§3.7).
+fn load_entry_as(
+    files: &[(&str, &str)],
+    entry: &str,
+    by_hand: bool,
+) -> (tempfile::TempDir, LoadOutcome) {
     let dir = tempfile::tempdir().expect("a temp dir");
     for (rel, text) in files {
         let path = dir.path().join(rel);
@@ -43,6 +53,7 @@ fn load_entry(files: &[(&str, &str)], entry: &str) -> (tempfile::TempDir, LoadOu
             installed: &[],
             schemas: &NoPlugins,
             env: &env,
+            by_hand,
         },
     );
     (dir, outcome)
@@ -308,4 +319,146 @@ fn a_missing_entry_is_read_main_config() {
         ConfigError::ReadMainConfig { path } => assert_eq!(path, dir.path().join("daemon.afkd")),
         other => panic!("{other:?}"),
     }
+}
+
+/// Each error's and warning's headline, without its `file:line:col: severity: `.
+fn headlines(outcome: &LoadOutcome) -> (Vec<String>, Vec<String>) {
+    let message = |line: &str, severity: &str| {
+        let (_, message) = line
+            .split_once(&format!(": {severity}: "))
+            .unwrap_or_else(|| panic!("a {severity} headline: {line}"));
+        message.to_string()
+    };
+    let errors = outcome
+        .errors
+        .iter()
+        .map(|f| match &f.error {
+            ConfigError::Lang { rendered, .. } => {
+                message(rendered.lines().next().unwrap_or_default(), "error")
+            }
+            other => panic!("a v2 fault: {other:?}"),
+        })
+        .collect();
+    let warnings = outcome
+        .warnings
+        .iter()
+        .map(|w| message(&w.to_string(), "warning"))
+        .collect();
+    (errors, warnings)
+}
+
+/// A file with `main` and services: `tick` before `main`, a three-copy `pool` after it,
+/// and daemon calls in both kinds of code.
+const MIXED: &str = "import \"core\"; import \"core:manual\"\n\ntick :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: list[string]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances 3\n  description \"工作 — a pool of three, each its own copy\"\n  on_run(run: core.Run) {\n    $ echo pool\n  }\n}\n";
+
+/// The service names a config lowered.
+fn service_names(outcome: &LoadOutcome) -> Vec<String> {
+    let config = outcome.config.as_ref().expect("a clean tree lowers");
+    config.services.iter().map(|s| s.name.clone()).collect()
+}
+
+/// By hand, a file with `main` and services is a script (§3.7): each service is skipped
+/// with one warning, once for a pool of copies, `main` is lowered, and nothing beside the
+/// file is read, not even a sibling that would not parse.
+#[test]
+fn a_file_with_main_and_services_runs_by_hand_as_a_script() {
+    let (dir, outcome) = load_entry_as(
+        &[("m.afkd", MIXED), ("broken.afkd", "x :: {{{ 未完\n")],
+        "m.afkd",
+        true,
+    );
+    let (errors, warnings) = headlines(&outcome);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        warnings,
+        [
+            "tick is a service and is skipped when the file runs as a script",
+            "pool is a service and is skipped when the file runs as a script",
+        ]
+    );
+    assert_eq!(outcome.files, [dir.path().join("m.afkd")]);
+    let config = outcome.config.expect("a script lowers");
+    assert!(config.main.is_some(), "a script's main is lowered");
+}
+
+/// The same file loaded by the daemon, as an entry named anything or as `daemon.afkd`, is
+/// a daemon config (§3.7): its services load, its siblings are read, `main` is a proc
+/// nobody calls, and nothing is reported.
+#[test]
+fn a_file_with_main_and_services_loads_as_a_daemon_config() {
+    for entry in ["m.afkd", "daemon.afkd"] {
+        let (dir, outcome) = load_entry(&[(entry, MIXED), ("x.afkd", "LIMIT :: 3\n")], entry);
+        let (errors, warnings) = headlines(&outcome);
+        assert!(errors.is_empty(), "{entry}: {errors:?}");
+        assert!(warnings.is_empty(), "{entry}: {warnings:?}");
+        assert!(
+            outcome.files.contains(&dir.path().join("x.afkd")),
+            "{entry}"
+        );
+        assert_eq!(
+            service_names(&outcome),
+            ["tick", "pool.0", "pool.1", "pool.2"],
+            "{entry}"
+        );
+        assert!(outcome.config.expect("lowered").main.is_none(), "{entry}");
+    }
+}
+
+/// A service's own errors are the same by hand as loaded by the daemon, so the file
+/// stays a valid daemon file (§3.7).
+#[test]
+fn a_scripts_service_errors_are_the_daemons() {
+    let text = "import \"core\"; import \"core:interval\"\n\nmain :: proc(args: list[string]) {\n}\n\nodd :: service(nope) {\n}\n\nbeat :: service(interval) {\n  on_run(run: core.Run) {\n    $ echo 鼓動\n  }\n}\n";
+    let errors = |by_hand| {
+        let (_, outcome) = load_entry_as(&[("m.afkd", text)], "m.afkd", by_hand);
+        let mut errors = headlines(&outcome).0;
+        errors.sort();
+        errors
+    };
+    let daemon = errors(false);
+    assert!(
+        daemon.iter().any(|e| e.contains("nope")) && daemon.iter().any(|e| e.contains("every")),
+        "{daemon:?}"
+    );
+    assert_eq!(errors(true), daemon);
+}
+
+/// `main`'s daemon calls, and those of a proc it defines, name a service by a string and a
+/// service's take the declared service, in either load, so a file with both checks the same way twice. A plain proc
+/// follows the load: by hand, it names a service by a string.
+#[test]
+fn a_mixed_files_daemon_calls_check_the_same_both_ways() {
+    let text = "import \"core\"; import \"core:daemon\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = daemon.run(\"tick\")\n  _ = daemon.set_capacity(\"heavy\", 2)\n  poke :: proc() {\n    _ = daemon.restart(\"tick\")\n  }\n  poke()\n}\n\ntick :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.stop(other)\n  }\n}\n\nother :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 他\n  }\n}\n";
+    for by_hand in [false, true] {
+        let (_, outcome) = load_entry_as(&[("m.afkd", text)], "m.afkd", by_hand);
+        let (errors, _) = headlines(&outcome);
+        assert!(errors.is_empty(), "by hand {by_hand}: {errors:?}");
+    }
+    let plain = text.replace(
+        "\n\ntick ::",
+        "\n\nhalt :: proc() {\n  _ = daemon.stop(other)\n}\n\ntick ::",
+    );
+    let (_, outcome) = load_entry_as(&[("m.afkd", &plain)], "m.afkd", true);
+    let (errors, _) = headlines(&outcome);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("expected string"), "{errors:?}");
+}
+
+/// A queue or a `daemon` block in a file run by hand as a script is still an error, and
+/// loaded by the daemon it is not (§3.7).
+#[test]
+fn a_mixed_script_still_declares_no_queue_or_daemon_block() {
+    let text = format!("{MIXED}\nheavy :: queue {{ capacity 1 }}\n\ndaemon {{\n}}\n");
+    let (_, outcome) = load_entry_as(&[("m.afkd", &text)], "m.afkd", true);
+    assert_eq!(
+        headlines(&outcome).0,
+        [
+            "a script cannot declare a queue",
+            "a script cannot declare a daemon block"
+        ]
+    );
+    let (_, outcome) = load_entry(&[("m.afkd", &text)], "m.afkd");
+    let (errors, warnings) = headlines(&outcome);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
 }

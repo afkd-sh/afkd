@@ -5,9 +5,9 @@
 use afkd_app::afkd_lang::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
     BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
-    PluginUpdate, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport, Removal, RunsReport,
-    ServiceDescription, StatusReport, Survey, UninstallReport, UnpackReport, UpdateOutcome,
-    UpdateReport, ValidateCard, ValidationReport,
+    InstalledFile, PluginUpdate, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport,
+    Removal, RunsReport, ServiceDescription, StatusReport, Survey, UninstallReport, UnpackReport,
+    UpdateOutcome, UpdateReport, ValidateCard, ValidationReport,
 };
 use termcolor::{
     BufferedStandardStream, Color, ColorChoice, ColorSpec, StandardStream, WriteColor,
@@ -79,6 +79,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     writeln!(
         out,
         "  afkd FILE [ARGS...]      Run a script once, in the foreground (a file with a main proc)."
+    )?;
+    writeln!(
+        out,
+        "  afkd --install FILE      Copy FILE into the daemon's config, validate it and reload."
     )?;
     writeln!(
         out,
@@ -191,6 +195,10 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         (
             "--log-format",
             "console (default) or json: afkd's own log records, or validate/doctor diagnostics.",
+        ),
+        (
+            "--install FILE",
+            "Copy a .afkd file into the daemon's config, validate, reload and start its services.",
         ),
         // An OPTIONS row rather than a `stop --abandon SERVICE` command row, whose label
         // would overrun ITEM_WIDTH.
@@ -378,6 +386,18 @@ pub(crate) fn plugins_report(report: &PluginsReport) {
 /// The `afkd install` usage line, for a missing source; the caller exits 2.
 pub(crate) const INSTALL_USAGE: &str =
     "afkd: install needs a source: afkd install NAME|PATH|GIT_URL|TARBALL_URL";
+
+/// The `afkd --install` usage line, for a missing file; the caller exits 2.
+pub(crate) const INSTALL_FILE_USAGE: &str = "afkd: --install needs a file: afkd --install FILE";
+
+/// Print what `afkd --install` put in place: the config's warnings with it there on stderr,
+/// then where it went on stdout.
+pub(crate) fn file_installed(file: &str, installed: &InstalledFile) {
+    for warning in &installed.warnings {
+        eprintln!("{warning}");
+    }
+    println!("installed {file} as {}", installed.dest.display());
+}
 
 /// The `afkd uninstall` usage line, [`INSTALL_USAGE`]'s twin.
 pub(crate) const UNINSTALL_USAGE: &str =

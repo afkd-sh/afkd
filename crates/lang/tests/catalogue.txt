@@ -1650,22 +1650,16 @@ daemon.afkd:3:18: error: plugin kanban has no handle type "Crad"
 go :: proc(card: kanban.Crad) {
                  ^^^^^^^^^^^
   hint: did you mean "kanban.Card"?
-== check/main_and_a_service_is_neither ==
-daemon.afkd:3:1: error: a file with a main proc and a service is neither a script nor a daemon config
-main :: proc(args: list[string]) {
-^^^^
-  note: hello is a service (daemon.afkd:6)
-  hint: pick one: delete main to keep a daemon config, or the services to make a script
 == check/a_script_declares_no_queue ==
 daemon.afkd:1:1: error: a script cannot declare a queue
 heavy :: queue { capacity 1 }
 ^^^^^
-  hint: a script runs once, outside the daemon: delete it, or give this file a service to make it a daemon config
+  hint: a script runs once, outside the daemon: delete it, or delete main to make this file a daemon config
 == check/a_script_declares_no_daemon_block ==
 daemon.afkd:1:1: error: a script cannot declare a daemon block
 daemon {
 ^^^^^^
-  hint: a script runs once, outside the daemon: delete it, or give this file a service to make it a daemon config
+  hint: a script runs once, outside the daemon: delete it, or delete main to make this file a daemon config
 == check/a_scripts_main_has_one_of_two_signatures ==
 daemon.afkd:1:1: error: a script's main takes (run: core.Run, args: list[string]) or (args: list[string])
 main :: proc(args: list[int]) {
@@ -2097,6 +2091,10 @@ daemon.afkd:1:20: warning: "as shared" renames nothing: the import binds shared 
 import "shared" as shared
                    ^^^^^^
   hint: drop `as shared`
+== warn/a_scripts_service_is_skipped ==
+daemon.afkd:6:1: warning: tick is a service and is skipped when the file runs as a script
+tick :: service(manual) {
+^^^^
 == warn/config_file_without_a_schema ==
 plugins/@local/quiet.afkd:1:1: warning: plugin @local/quiet has no config schema, so this file is ignored
 volume 3

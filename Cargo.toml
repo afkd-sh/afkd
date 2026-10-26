@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.425"
+version = "0.2.426"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"

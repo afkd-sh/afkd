@@ -27,7 +27,7 @@ The guide shows how to do things and leaves the full rules out. Each section end
 11. [Packages](#11-packages): [more files, one package](#111-more-files-one-package), [a package of your own](#112-a-package-of-your-own), [what a package shares](#113-what-a-package-shares), [sharing between packages](#114-sharing-between-packages), [the whole config](#115-the-whole-config)
 12. [Plugins and a tracker pipeline](#12-plugins-and-a-tracker-pipeline): [installing a plugin](#121-installing-a-plugin), [importing it](#122-importing-it), [a tracker service](#123-a-tracker-service), [hooks and actions](#124-hooks-and-actions), [the pipeline](#125-the-pipeline), [the whole config](#126-the-whole-config)
 13. [Conventions and style](#13-conventions-and-style): [naming rules](#131-naming-rules-enforced), [naming procs and actions](#132-naming-procs-and-actions-style), [naming slots' parameters](#133-naming-slots-parameters), [laying out a package](#134-laying-out-a-package), [a struct, a map or a schema](#135-a-struct-a-map-or-a-schema), [`afkd fmt`](#136-afkd-fmt), [the whole config](#137-the-whole-config)
-14. [Scripts](#14-scripts): [writing a script](#141-writing-a-script), [running it](#142-running-it), [what a script holds](#143-what-a-script-holds)
+14. [Scripts](#14-scripts): [writing a script](#141-writing-a-script), [running it](#142-running-it), [what a script holds](#143-what-a-script-holds), [handing its services to the daemon](#144-handing-its-services-to-the-daemon)
 
 ## 1. A first service
 
@@ -3040,7 +3040,7 @@ Not every job needs a daemon. A script is one `.afkd` file run once in the termi
 
 ### 14.1 Writing a script
 
-A file with a `main` proc and no service is a script. Save this as `do_something.afkd`:
+A file with a `main` proc is a script when you run it. Save this as `do_something.afkd`:
 
 ```afkd
 #!/usr/bin/env afkd
@@ -3066,6 +3066,7 @@ main :: proc(run: core.Run, args: list[string]) {
 - `main` takes the run and the arguments, or only the arguments: `main :: proc(args: list[string])`.
 - `args` is every word after the file's path, as typed, flags included.
 - `run.scratch_dir` is a fresh directory for this run, as in a service. It is removed when `main` returns, and kept when the script fails.
+- The file may declare services too. Run by hand, it still runs as a script: each service is skipped, with a warning naming it. Loaded by the daemon, by `afkd validate` or by `afkd reload`, the same file is a daemon config: its services load, and `main` is a proc nobody calls.
 
 ### 14.2 Running it
 
@@ -3094,7 +3095,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 
 - A script is loaded alone. Other `.afkd` files beside it are never read, so scripts kept in one folder never collide.
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
-- It declares constants, structs, enums, procs, agents and sandboxes. A service, a queue or a `daemon` block belongs in a daemon config.
+- It declares constants, structs, enums, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, with a warning naming it, so a service's own errors are still reported.
 - `daemon.reload()` asks your running daemon to reload its config, and returns an error when none is running.
 - It drives the daemon's services and lanes by name: `daemon.stop("selfdev.develop")` waits until that service has drained, `daemon.set_capacity("heavy", 2)` widens a lane, and `daemon.start`, `daemon.restart`, `daemon.run` and `daemon.reset_capacity` work the same way. A name the daemon does not know comes back as the call's error. `daemon.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
 - It can ask you for input through the `io` package, `import "core:io"`: `io.read_line("branch to review: ")` shows its prompt on stderr and returns the line you type. Ctrl-D, or the end of a piped input, gives `nil`, so `echo feature/x | afkd review.afkd` answers it too. A service has no one to ask, so there it is always `nil`.
@@ -3124,6 +3125,46 @@ main :: proc(args: list[string]) {
   io.eprintln("done")
 }
 ```
+
+### 14.4 Handing its services to the daemon
+
+A file can hold a job you run by hand and the services that run it for you. Save this as `update.afkd`:
+
+```afkd
+#!/usr/bin/env afkd
+import "core"
+import "core:daemon"
+import "core:manual"
+
+update :: service(manual) {
+  on_run(run: core.Run) {
+    $ git -C ~/src/afkd pull --ff-only
+  }
+}
+
+main :: proc(args: list[string]) {
+  err := daemon.run("update")
+  if err != nil { fail("update: #{err.message}") }
+}
+```
+
+- `afkd update.afkd` runs `main`, which asks your daemon to run `update`. It first warns that `update` is skipped, since a script runs no service itself.
+- In `main`, the daemon's calls name a service by a string, `daemon.run("update")`, as in any script. In a service's code they take the service itself, as in a daemon config. This holds whichever way the file is loaded.
+
+`afkd --install update.afkd` hands the file to the daemon:
+
+```text
+$ afkd --install update.afkd
+installed update.afkd as /home/me/.config/afkd/update.afkd
+Config reloaded · 1 added
+update: armed
+```
+
+- It copies the file into the daemon's config folder (`~/.config/afkd`), beside `daemon.afkd`. It validates the config with the file there, as `afkd validate` does.
+- A running daemon then reloads and starts the file's services, so `afkd run update` runs it by its own name. With no daemon running, the services start with it.
+- A service written `autostart false` stays stopped, as it would at boot, until `afkd start` arms it.
+- It refuses, and copies nothing, when the config does not validate with the file or a file of that name is already there.
+- The file joins package main, so a second installed file with its own `main` does not validate beside the first: `"main" is declared twice`.
 
 Full rules: [Scripts](reference.md#18-scripts) in the language reference.
 

@@ -136,9 +136,11 @@ pub(crate) struct ErrorValue {
 }
 
 impl StdFn {
-    /// The signature a call in a script binds against (§3.7): a script declares no service
-    /// or queue, so the daemon calls that take one take its identity as a `string`, which
-    /// the daemon judges at run time. Every other function's is [`StdFn::signature`].
+    /// The signature a call in script code binds against (§3.7): package main's `main`, in
+    /// every load, and the rest of a script but its services' slots. A script runs outside
+    /// the daemon's services and queues, so the daemon calls that take one take its
+    /// identity as a `string`, which the daemon judges at run time. Every other function's
+    /// is [`StdFn::signature`].
     pub(crate) fn script_signature(&self) -> Signature {
         let mut sig = self.signature();
         if self.ns == Some("daemon") && SCRIPT_NAMED.contains(&self.name) {
