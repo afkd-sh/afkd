@@ -53,6 +53,7 @@ pub fn build<'p>(
         .packages
         .values()
         .flat_map(|package| package.names.values())
+        .chain(resolved.mains.values())
         .map(|declared| declared.identity.clone())
         .collect();
     let mut builder = Builder {
@@ -290,7 +291,7 @@ impl<'a> Builder<'a> {
         match item {
             Item::Decl(decl) => {
                 let resolved = self.resolved;
-                match resolved.packages[pkg].names.get(&decl.name.name) {
+                match resolved.declared(file.id, pkg, &decl.name.name) {
                     Some(declared) if ptr::eq(declared.decl, decl) => {
                         self.decl(pkg, file, decl, declared);
                     }
@@ -1206,7 +1207,7 @@ impl<'a> Builder<'a> {
                 let local = resolved.local(cx.file, decl).expect("checked above");
                 self.local(cx, span, local)
             }
-            Some(Target::Decl { pkg, .. }) => match resolved.packages[pkg].names.get(name) {
+            Some(Target::Decl { pkg, .. }) => match resolved.declared(cx.file, pkg, name) {
                 Some(declared) => self.declared(cx.file, span, declared),
                 None => self.not_a_value(cx.file, span),
             },
@@ -1506,7 +1507,7 @@ impl<'a> Builder<'a> {
                     name: f.name,
                 })
             }
-            (Target::Decl { pkg, .. }, []) => proc(resolved.packages[pkg].names.get(name)?),
+            (Target::Decl { pkg, .. }, []) => proc(resolved.declared(file, pkg, name)?),
             (Target::Package(pkg), [(member, _)]) => {
                 proc(resolved.packages[pkg].names.get(&member_key(member))?)
             }

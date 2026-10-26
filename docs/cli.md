@@ -201,8 +201,8 @@ update: armed
   armed as `afkd start` arms it, so `afkd run update` works at once. A service written
   `autostart false` stays stopped, with a line saying `afkd start` arms it. With no daemon
   running, it says so: the services start with the daemon.
-- **One `main`.** The file joins package main, so a second installed file that declares
-  its own `main` does not validate beside the first.
+- **Its own `main`.** The file joins package main, where each file's `main` is local to
+  it, so files that each declare one install side by side.
 - **Exit codes.** `0` once the file is in place and the daemon took it; `1` for a refusal,
   or when the reload or a start fails, which keeps the file; `2` with no file.
 

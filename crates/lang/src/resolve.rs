@@ -20,8 +20,8 @@ use crate::diag::{Diagnostic, Span};
 use crate::frames::{Folded, Frames, Named};
 use crate::naming;
 use crate::package::{
-    leaf, settle, FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin, PluginShape,
-    Program, MAIN,
+    is_main, leaf, settle, FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin,
+    PluginShape, Program, MAIN,
 };
 use crate::parser::{ITEM_TYPES, PRIMITIVE_TYPES};
 use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
@@ -131,8 +131,12 @@ pub(crate) fn process_env(name: &str) -> Option<String> {
 /// the diagnostics of resolution and evaluation.
 #[derive(Debug)]
 pub struct Resolved<'p> {
-    /// Every loaded package's top-level names, keyed by package.
+    /// Every loaded package's top-level names, keyed by package. Package main's `main`
+    /// procs are not among them but in [`Self::mains`].
     pub packages: BTreeMap<String, PackageNames<'p>>,
+    /// Package main's top-level `main` proc of each file that declares one, local to its
+    /// file (§3.7).
+    pub(crate) mains: BTreeMap<FileId, Declared<'p>>,
     /// The names each loaded file imports.
     pub files: BTreeMap<FileId, FileScope>,
     /// Every error, ordered by file, then by where it starts.
@@ -497,8 +501,11 @@ pub(crate) struct Resolver<'p, 'o> {
     names: HashMap<FileId, FileNames<'p>>,
     /// Each file's imports as [`Resolved::files`] keeps them, which every lookup reads.
     files: BTreeMap<FileId, FileScope>,
-    /// Each package's top-level names.
+    /// Each package's top-level names, but for package main's `main` procs.
     pub(crate) tables: HashMap<&'p str, BTreeMap<&'p str, Top<'p>>>,
+    /// Package main's top-level `main` proc of each file that declares one: local to its
+    /// file, so each file may declare its own and no other file can name it (§3.7).
+    mains: BTreeMap<FileId, Top<'p>>,
     /// Each package's top-level names by their ASCII lowercase, to the least of them:
     /// the name a later one differing only in case is reported against.
     folded: HashMap<&'p str, HashMap<String, &'p str>>,
@@ -537,6 +544,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             names: HashMap::new(),
             files: BTreeMap::new(),
             tables: HashMap::new(),
+            mains: BTreeMap::new(),
             folded: HashMap::new(),
             memo: Memo::default(),
             diags: Vec::new(),
@@ -898,6 +906,21 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 }
             }
         }
+        // Package main's `main` procs are not among its folded names. A name differing
+        // from `main` only in case is one mistake however many files declare a `main`, so
+        // it is reported once, at the first.
+        if let Some(main) = self.mains.values().next() {
+            let other = self.folded.get(MAIN).and_then(|folded| folded.get(MAIN));
+            if let Some(&other) = other.filter(|other| **other != MAIN) {
+                let (file, span) = (main.file, main.span);
+                let top = &self.tables[MAIN][other];
+                let note = format!(
+                    "\"{other}\" is declared here {}",
+                    self.at(top.file, top.span)
+                );
+                self.push(file, case_only(span, MAIN, other, note));
+            }
+        }
         // A top-level name must not also be a name imported in one of the package's
         // files, so a first segment never has two meanings (§3.5).
         for (pkg, package) in &program.packages {
@@ -916,14 +939,16 @@ impl<'p, 'o> Resolver<'p, 'o> {
                         let span = names.std.span_of(name)?;
                         Some((name.to_string(), span, "std package", std_rename(package)))
                     }))
-                    .filter(|(name, ..)| self.tables[pkg.as_str()].contains_key(name.as_str()))
+                    .filter(|(name, ..)| self.top(file.id, name).is_some())
                     .collect();
                 clashes.sort_by_key(|(_, span, ..)| span.start);
                 for (name, span, noun, rename) in clashes {
                     let hint = format!(
                         "rename the declaration, or import the {noun} under another name: {rename}"
                     );
-                    let top = &self.tables[pkg.as_str()][name.as_str()];
+                    let top = self
+                        .top(file.id, &name)
+                        .expect("the clash is a top-level name");
                     let note = format!("the declaration is here {}", self.at(top.file, top.span));
                     self.push(
                         file.id,
@@ -951,8 +976,18 @@ impl<'p, 'o> Resolver<'p, 'o> {
             self.reserved(file, ident.span, name);
             return;
         }
-        let table = self.tables.get_mut(pkg).expect("every package has a table");
-        if let Some(top) = table.get(name) {
+        // Package main's `main` proc is its file's own, but meets any other `main` the
+        // file sees: its own file's other one, or a package-wide `main` that is no proc.
+        let local_main = pkg == MAIN && is_main(decl);
+        let table = &self.tables[pkg];
+        let first = if local_main {
+            self.mains.get(&file).or_else(|| table.get(MAIN))
+        } else if pkg == MAIN && name == MAIN {
+            table.get(MAIN).or_else(|| self.mains.values().next())
+        } else {
+            table.get(name)
+        };
+        if let Some(top) = first {
             let (first_file, first_span) = (top.file, top.span);
             let note = format!("first declared here {}", self.at(first_file, first_span));
             self.push(
@@ -971,6 +1006,11 @@ impl<'p, 'o> Resolver<'p, 'o> {
             span: ident.span,
             decl,
         };
+        if local_main {
+            self.mains.insert(file, top);
+            return;
+        }
+        let table = self.tables.get_mut(pkg).expect("every package has a table");
         let least = self
             .folded
             .entry(pkg)
@@ -992,7 +1032,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
     /// What `name` names in `file`, locals aside: a local definition in scope, innermost
     /// first, then the package's top level, the file's imported packages, its plugins,
     /// its std packages, a std namespace whose package it does not import ([`StdFix`]),
-    /// the prelude.
+    /// the prelude. Package main's `main` is the file's own (§3.7).
     pub(crate) fn lookup(&self, file: FileId, name: &str) -> Option<Target<'p>> {
         if let Some(id) = self.local_def(name) {
             let site = &self.locals[id];
@@ -1002,13 +1042,32 @@ impl<'p, 'o> Resolver<'p, 'o> {
             });
         }
         let pkg = self.file_pkg[&file];
-        if let Some(top) = self.tables[pkg].get(name) {
+        if let Some(top) = self.top(file, name) {
             return Some(Target::Decl {
                 pkg,
                 decl: top.decl,
             });
         }
         self.files[&file].target(self.program, name)
+    }
+
+    /// The top-level name `name` of `file`'s package, as `file` sees it: package main's
+    /// `main` is the file's own, when it declares one (§3.7).
+    fn top(&self, file: FileId, name: &str) -> Option<&Top<'p>> {
+        let pkg = self.file_pkg[&file];
+        let main = (pkg == MAIN && name == MAIN).then(|| self.mains.get(&file));
+        main.flatten().or_else(|| self.tables[pkg].get(name))
+    }
+
+    /// The identity of `decl` when it is one of package main's `main` procs: `main` for
+    /// the first file's, then `main#2`, `main#3`, in load order, as hoisting tells two
+    /// apart (§4.4).
+    pub(crate) fn main_identity(&self, decl: &ast::Decl) -> Option<String> {
+        let n = self
+            .mains
+            .values()
+            .position(|top| std::ptr::eq(top.decl, decl))?;
+        Some(main_identity(n))
     }
 
     /// The local definition `name` names in the current scope, innermost first.
@@ -1071,13 +1130,21 @@ impl<'p> Resolved<'p> {
             .packages
             .iter()
             .find(|(_, p)| p.files.iter().any(|f| f.id == file))?;
-        if let Some(declared) = self.packages.get(pkg)?.names.get(name) {
+        if let Some(declared) = self.declared(file, pkg, name) {
             return Some(Target::Decl {
                 pkg,
                 decl: declared.decl,
             });
         }
         self.files.get(&file)?.target(program, name)
+    }
+
+    /// The top-level declaration `name` of package `pkg`, read in `file`: package main's
+    /// `main` is the file's own, when it declares one (§3.7).
+    pub(crate) fn declared(&self, file: FileId, pkg: &str, name: &str) -> Option<&Declared<'p>> {
+        let main = (pkg == MAIN && name == MAIN).then(|| self.mains.get(&file));
+        main.flatten()
+            .or_else(|| self.packages.get(pkg)?.names.get(name))
     }
 
     /// The local definition `decl`, of `file`, when it is one (§4.4).
@@ -1135,8 +1202,17 @@ impl<'p> Resolver<'p, '_> {
             let diag = sleep_moved(span, "(d)", &names.std);
             return self.push(file, diag);
         }
-        let mut diag = Diagnostic::error(span, format!("unknown name \"{name}\""));
         let pkg = self.file_pkg[&file];
+        // The file declares no `main` of its own, or `name` would have named it.
+        let main = (pkg == MAIN && name == MAIN).then(|| self.mains.values().next());
+        if let Some(main) = main.flatten() {
+            let note = format!("a main is declared here {}", self.at(main.file, main.span));
+            let diag = Diagnostic::error(span, "this file cannot name \"main\"")
+                .note(note)
+                .hint("main is local to its file: move what it runs into a proc of its own, and call that");
+            return self.push(file, diag);
+        }
+        let mut diag = Diagnostic::error(span, format!("unknown name \"{name}\""));
         if let Some((path, bound)) = names.renamed(name) {
             let read = member.map_or(bound.to_string(), |m| format!("{bound}.{m}"));
             diag = diag.hint(format!(
@@ -1182,7 +1258,9 @@ impl<'p> Resolver<'p, '_> {
             candidates.extend(
                 self.tables[pkg]
                     .iter()
-                    .map(|(top, t)| (*top, Origin::At(self.at(t.file, t.span)))),
+                    .map(|(top, t)| (*top, t))
+                    .chain(self.mains.get(&file).map(|t| (MAIN, t)))
+                    .map(|(top, t)| (top, Origin::At(self.at(t.file, t.span)))),
             );
             let mut imported: Vec<&str> = names
                 .packages
@@ -2386,7 +2464,7 @@ impl<'p> Resolver<'p, '_> {
             let at = self.at(site.file, site.decl.name.span);
             return Some(format!("the local definition {name} is here {at}"));
         }
-        if let Some(top) = self.tables[w.pkg].get(name) {
+        if let Some(top) = self.top(w.file, name) {
             let at = self.at(top.file, top.span);
             return Some(format!("the top-level {name} is here {at}"));
         }
@@ -2521,6 +2599,21 @@ impl<'p> Resolver<'p, '_> {
                 .collect();
             packages.insert(pkg.to_string(), PackageNames { names });
         }
+        let mains = self
+            .mains
+            .iter()
+            .enumerate()
+            .map(|(n, (&file, top))| {
+                let declared = Declared {
+                    identity: main_identity(n),
+                    file,
+                    decl: top.decl,
+                    value: None,
+                    size: Size::default(),
+                };
+                (file, declared)
+            })
+            .collect();
         let key = |site: &LocalSite<'p>| (site.file, site.decl.name.span.start);
         let defs = self
             .locals
@@ -2546,6 +2639,7 @@ impl<'p> Resolver<'p, '_> {
         settle(&mut self.diags);
         Resolved {
             packages,
+            mains,
             files: self.files,
             diagnostics: self.diags,
             locals: LocalDefs {
@@ -2594,6 +2688,14 @@ pub(crate) fn identity(pkg: &str, name: &str) -> String {
         name.to_string()
     } else {
         format!("{pkg}.{name}")
+    }
+}
+
+/// The identity of the `n`th of package main's `main` procs, from 0 in load order.
+fn main_identity(n: usize) -> String {
+    match n {
+        0 => MAIN.to_string(),
+        n => format!("{MAIN}#{}", n + 1),
     }
 }
 

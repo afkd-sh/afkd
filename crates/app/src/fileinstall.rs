@@ -323,18 +323,45 @@ mod tests {
         assert_eq!(kept, "// 既存\n");
     }
 
+    /// A second file with its own `main` installs beside the first: each file's `main` is
+    /// local to it (§3.7).
+    #[test]
+    fn a_second_file_with_its_own_main_installs_beside_the_first() {
+        let first = UPDATE
+            .replace("更新", "最初")
+            .replace("update", "first")
+            .replace("pool", "first_pool")
+            .replace("later", "first_later");
+        let (config, entry, _outside, file) = setup(
+            &[("daemon.afkd", DAEMON), ("first.afkd", &first)],
+            "update.afkd",
+            UPDATE,
+        );
+        let installed = install(&file, &entry).expect("it installs");
+        assert_eq!(fs::read(&installed.dest).unwrap(), UPDATE.as_bytes());
+        assert_eq!(installed.arm, ["update", "pool"]);
+        assert!(installed.warnings.is_empty(), "{:?}", installed.warnings);
+        assert_eq!(
+            listing(config.path()),
+            ["daemon.afkd", "first.afkd", "update.afkd"]
+        );
+    }
+
     /// A config that does not validate with the file takes it back out: a service of the
-    /// same name as the entry's, or a second `main` in package main.
+    /// same name as the entry's, or a reference to another file's `main`.
     #[test]
     fn a_config_that_does_not_validate_with_the_file_gets_nothing() {
         let duplicate = DAEMON.replace("echo 日本", "echo 重複");
-        let second_main = "main :: proc(args: list[string]) {\n}\n";
+        let first_main = "main :: proc(args: list[string]) {\n}\n";
+        let calls_main = DAEMON
+            .replace("hello", "rerun")
+            .replace("$ echo 日本", "main([\"再\"])");
         for (others, text, needle) in [
             (&[][..], duplicate.as_str(), "\"hello\" is declared twice"),
             (
-                &[("first.afkd", second_main)][..],
-                UPDATE,
-                "\"main\" is declared twice",
+                &[("first.afkd", first_main)][..],
+                calls_main.as_str(),
+                "cannot name \"main\"",
             ),
         ] {
             let mut files = vec![("daemon.afkd", DAEMON)];

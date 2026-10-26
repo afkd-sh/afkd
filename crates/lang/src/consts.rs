@@ -1083,7 +1083,10 @@ impl<'p> Resolver<'p, '_> {
             DeclValue::Proc(proc) if proc.params.iter().any(|p| p.named_only.is_some()) => None,
             DeclValue::Proc(_) => Some(Value::Proc(match self.local_id(cx.file, decl) {
                 Some(_) => ProcRef::Local(cx.file, decl.name.span.start),
-                None => ProcRef::Named(identity(pkg, &decl.name.name)),
+                None => ProcRef::Named(
+                    self.main_identity(decl)
+                        .unwrap_or_else(|| identity(pkg, &decl.name.name)),
+                ),
             })),
             DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
                 self.push(cx.file, type_not_value(span, written, &decl.value));

@@ -1414,3 +1414,89 @@ fn install_with_no_daemon_copies_and_the_daemon_runs_it() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(!home.join("main-ran").exists(), "the daemon called main");
 }
+
+/// A file to install as `<stem>.afkd`: `main` touches `<stem>-main-ran` and
+/// `<stem>_svc`'s run `<stem>-ran`, both in `home`. `main` sits on a line of its own
+/// choosing, after the service in `b`.
+fn with_main(home: &Path, stem: &str) -> String {
+    let main = format!(
+        "main :: proc(args: list[string]) {{\n  $ echo {stem} 主 #{{args[0]}}\n  $ touch {}\n}}\n",
+        home.join(format!("{stem}-main-ran")).display(),
+    );
+    let service = format!(
+        "{stem}_svc :: service(manual) {{\n  description \"{stem} — 各ファイルの main はそのファイルだけのもの\"\n  on_run(run: core.Run) {{\n    $ touch {}\n  }}\n}}\n",
+        home.join(format!("{stem}-ran")).display(),
+    );
+    let (first, second) = if stem == "b" {
+        (service, main)
+    } else {
+        (main, service)
+    };
+    format!("import \"core\"; import \"core:manual\"\n\n{first}\n{second}")
+}
+
+#[test]
+fn two_installed_files_each_with_main_run_side_by_side() {
+    let place = Place::new();
+    let home = place.home.path();
+    std::fs::create_dir_all(config_dir(home)).unwrap();
+    std::fs::write(daemon_afkd(home), NEUTRAL).unwrap();
+    let daemon = spawn_headless(home, &[]);
+    assert!(
+        wait_for(&socket_path(home), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    for stem in ["a", "b"] {
+        let file = place.write(&format!("{stem}.afkd"), &with_main(home, stem));
+        let out = place.run(&["--install", file.to_str().unwrap()]);
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{stem}: stdout=\n{stdout}\nstderr=\n{stderr}"
+        );
+        let dest = config_dir(home).join(format!("{stem}.afkd"));
+        assert!(
+            stdout.contains(&format!(
+                "installed {} as {}",
+                file.display(),
+                dest.display()
+            )),
+            "{stem}: {stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("{stem}_svc: armed")),
+            "{stem}: {stdout}"
+        );
+    }
+    for stem in ["a", "b"] {
+        let out = run_subcommand_args(home, &["run", &format!("{stem}_svc")]);
+        assert_eq!(out.status.code(), Some(0), "{stem}: {}", text(&out.stderr));
+        let ran = home.join(format!("{stem}-ran"));
+        assert!(wait_for(&ran, BUDGET), "{stem}_svc never ran");
+    }
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    for stem in ["a", "b"] {
+        let main_ran = home.join(format!("{stem}-main-ran"));
+        assert!(!main_ran.exists(), "the daemon called {stem}'s main");
+    }
+
+    // Each installed copy still runs by hand as a script, its own `main` alone.
+    for (stem, other) in [("a", "b"), ("b", "a")] {
+        let installed = config_dir(home).join(format!("{stem}.afkd"));
+        let out = place.run(&[installed.to_str().unwrap(), "引数 ✓"]);
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stem}: stderr=\n{stderr}");
+        assert_eq!(text(&out.stdout), format!("{stem} 主 引数 ✓\n"), "{stem}");
+        assert!(
+            stderr.contains(&skipped(&format!("{stem}_svc"))),
+            "{stem}: {stderr}"
+        );
+        let other_ran = home.join(format!("{other}-main-ran"));
+        assert!(!other_ran.exists(), "{stem} ran {other}'s main");
+        std::fs::remove_file(home.join(format!("{stem}-main-ran"))).expect("its main ran");
+    }
+}

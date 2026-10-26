@@ -2144,7 +2144,7 @@ Every `.afkd` file beside `daemon.afkd` belongs to the same package, `main`. So 
 
 - A file sees every top-level name of its package, whichever file declares it. `daemon.afkd` calls `run_check` and reads `CHECKS` without naming `checks.afkd`.
 - Imports are per file. `checks.afkd` takes a `core.Run` and calls `fs.write_file`, so it imports `core` and `fs` itself, though `daemon.afkd` imports both too.
-- A name is declared once per package, across all of its files. Declaring `REPO` in both files is an error.
+- A name is declared once per package, across all of its files. Declaring `REPO` in both files is an error. A script's `main` is the one exception: it is local to its file (§14.4).
 - Top-level names are visible in every order, so which file a name sits in, and where, never changes what loads.
 
 Full rules: [packages](reference.md#121-packages), [the entry file and package main](reference.md#122-the-entry-file-and-package-main).
@@ -3164,7 +3164,7 @@ update: armed
 - A running daemon then reloads and starts the file's services, so `afkd run update` runs it by its own name. With no daemon running, the services start with it.
 - A service written `autostart false` stays stopped, as it would at boot, until `afkd start` arms it.
 - It refuses, and copies nothing, when the config does not validate with the file or a file of that name is already there.
-- The file joins package main, so a second installed file with its own `main` does not validate beside the first: `"main" is declared twice`.
+- The file joins package main, and each file's `main` is its own, so a second installed file with its own `main` installs beside the first. No other file can call it.
 
 Full rules: [Scripts](reference.md#18-scripts) in the language reference.
 

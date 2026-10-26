@@ -462,3 +462,198 @@ fn a_mixed_script_still_declares_no_queue_or_daemon_block() {
     assert!(errors.is_empty(), "{errors:?}");
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+/// A daemon config's own file: one manual service, no `main`.
+const DAEMON: &str = "import \"core\"; import \"core:manual\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
+
+/// An installed script: `main` and a service of its own.
+const A_FILE: &str = "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\na_svc :: service(manual) {\n  description \"一つ目 — the first installed file, its run a long line of 日本語\"\n  on_run(run: core.Run) {\n    $ echo a\n  }\n}\n";
+
+/// Another installed script, its `main` further down and defining a proc it calls.
+const B_FILE: &str = "// 二つ目のスクリプト\n// installed beside a.afkd\nimport \"core\"; import \"core:manual\"\n\nb_svc :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo b\n  }\n}\n\nmain :: proc(args: list[string]) {\n  poke :: proc() {\n    $ echo \"突く\"\n  }\n  poke()\n}\n";
+
+/// The 1-based line of `text`'s first top-level `main ::`.
+fn main_line(text: &str) -> usize {
+    text.lines()
+        .position(|line| line.starts_with("main ::"))
+        .expect("a main")
+        + 1
+}
+
+/// The proc identities `workflow`'s code names: each called, or held as a value.
+fn named_procs(outcome: &LoadOutcome, workflow: &str) -> Vec<String> {
+    let config = outcome.config.as_ref().expect("a clean tree lowers");
+    let workflow = config
+        .workflows
+        .iter()
+        .find(|w| w.name == workflow)
+        .unwrap_or_else(|| panic!("no workflow {workflow}"));
+    let code = format!("{:?}", workflow.code);
+    ["main", "main#2"]
+        .into_iter()
+        .filter(|name| code.contains(&format!("\"{name}\"")))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Each file of package main may declare its own `main` (§3.7): a config of `daemon.afkd`
+/// and two installed files, each with `main` and a service, loads with nothing
+/// reported. Every service lowers, the daemon has no entry `main`, and each `main` is a
+/// workflow of its own.
+#[test]
+fn two_files_of_main_each_declare_their_own_main() {
+    let (_, outcome) = load(&[
+        ("daemon.afkd", DAEMON),
+        ("a.afkd", A_FILE),
+        ("b.afkd", B_FILE),
+    ]);
+    let (errors, warnings) = headlines(&outcome);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let mut services = service_names(&outcome);
+    services.sort();
+    assert_eq!(services, ["a_svc", "b_svc", "hello"]);
+    let config = outcome.config.as_ref().expect("lowered");
+    assert!(config.main.is_none(), "the daemon calls no main");
+    let mut names: Vec<(&str, usize)> = config
+        .workflows
+        .iter()
+        .map(|w| (w.name.as_str(), w.line))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            ("main", main_line(A_FILE)),
+            ("main#2", main_line(B_FILE)),
+            ("main#2::poke", main_line(B_FILE) + 1),
+        ]
+    );
+    assert_eq!(named_procs(&outcome, "main#2"), Vec::<String>::new());
+}
+
+/// A file's `main` is named only in its own file (§3.7): there it binds, as a call and as
+/// a constant's proc value, while another file of package main that names it is told it
+/// cannot. With no `main` anywhere, it is an unknown name.
+#[test]
+fn a_files_main_is_named_only_in_its_own_file() {
+    // Each file's code names its own `main`.
+    let a = format!(
+        "{A_FILE}\nrerun :: proc() {{\n  main([\"再\"])\n}}\n\nF :: main\n\nagain :: proc() {{\n  F([\"又\"])\n}}\n"
+    );
+    let b = format!("{B_FILE}\npoke2 :: proc() {{\n  main([])\n}}\n");
+    let (_, outcome) = load(&[("daemon.afkd", DAEMON), ("a.afkd", &a), ("b.afkd", &b)]);
+    let (errors, warnings) = headlines(&outcome);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(named_procs(&outcome, "rerun"), ["main"]);
+    assert_eq!(named_procs(&outcome, "again"), ["main"]);
+    assert_eq!(named_procs(&outcome, "poke2"), ["main#2"]);
+
+    // A file of package main that declares none cannot name another's.
+    let go = "go :: proc() {\n  main([\"行く\"])\n}\n";
+    let at_a = format!("(a.afkd:{})", main_line(A_FILE));
+    for (files, file) in [
+        (vec![("daemon.afkd", DAEMON), ("c.afkd", go)], "c.afkd:2:3"),
+        (
+            vec![("daemon.afkd", &*format!("{DAEMON}\n{go}"))],
+            "daemon.afkd:10:3",
+        ),
+    ] {
+        let mut files = files;
+        files.extend([("a.afkd", A_FILE), ("b.afkd", B_FILE)]);
+        let (_, outcome) = load(&files);
+        assert_eq!(
+            headlines(&outcome).0,
+            ["this file cannot name \"main\""],
+            "{file}"
+        );
+        let ConfigError::Lang { rendered, .. } = &outcome.errors[0].error else {
+            panic!("a v2 fault");
+        };
+        assert!(
+            rendered.starts_with(&format!("{file}: error: ")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("note: a main is declared here {at_a}")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "hint: main is local to its file: move what it runs into a proc of its own, and call that"
+            ),
+            "{rendered}"
+        );
+    }
+
+    let (_, outcome) = load(&[("daemon.afkd", DAEMON), ("c.afkd", go)]);
+    assert_eq!(headlines(&outcome).0, ["unknown name \"main\""]);
+}
+
+/// The one error `files` load with, `daemon.afkd` among them, as its file and headline.
+#[track_caller]
+fn one_error(files: &[(&str, &str)], file: &str, headline: &str) {
+    let mut files = files.to_vec();
+    if files.iter().all(|(f, _)| *f != "daemon.afkd") {
+        files.push(("daemon.afkd", DAEMON));
+    }
+    let names: Vec<&str> = files.iter().map(|(f, _)| *f).collect();
+    let (_, outcome) = load(&files);
+    assert_eq!(headlines(&outcome).0, [headline], "{names:?}");
+    let ConfigError::Lang { rendered, .. } = &outcome.errors[0].error else {
+        panic!("a v2 fault");
+    };
+    assert!(
+        rendered.starts_with(&format!("{file}:")),
+        "{names:?}: {rendered}"
+    );
+}
+
+/// Only package main's `main` procs are local to their files: any other name declared in
+/// two of its files, a `main` that is no proc, in either file order, and two `main`s in
+/// one file are each still declared twice, and a name differing from `main` only in case
+/// is reported once, however many files declare a `main`.
+#[test]
+fn other_duplicates_in_package_main_are_still_declared_twice() {
+    let twice = "\"main\" is declared twice in package main";
+    let case = "\"main\" and \"MAIN\" differ only in case";
+    let a_limit = format!("{A_FILE}\nLIMIT :: 1\n");
+    let b_limit = format!("{B_FILE}\nLIMIT :: 2\n");
+    let limit = "\"LIMIT\" is declared twice in package main";
+    one_error(
+        &[("a.afkd", &a_limit), ("b.afkd", &b_limit)],
+        "b.afkd",
+        limit,
+    );
+
+    let manual_main =
+        "main :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 主\n  }\n}\n";
+    let daemon_main = format!("{DAEMON}\n{manual_main}");
+    one_error(
+        &[("daemon.afkd", &daemon_main), ("a.afkd", A_FILE)],
+        "a.afkd",
+        twice,
+    );
+    let z_main = format!("import \"core\"; import \"core:manual\"\n\n{manual_main}");
+    one_error(&[("a.afkd", A_FILE), ("z.afkd", &z_main)], "z.afkd", twice);
+
+    let two_mains = format!("{A_FILE}\nmain :: proc() {{\n  $ echo 二度目\n}}\n");
+    one_error(&[("a.afkd", &two_mains)], "a.afkd", twice);
+
+    let daemon_case = format!("{DAEMON}\nMAIN :: 1\n");
+    one_error(
+        &[("daemon.afkd", &daemon_case), ("a.afkd", A_FILE)],
+        "a.afkd",
+        case,
+    );
+    one_error(
+        &[
+            ("daemon.afkd", &daemon_case),
+            ("a.afkd", A_FILE),
+            ("b.afkd", B_FILE),
+        ],
+        "a.afkd",
+        case,
+    );
+}

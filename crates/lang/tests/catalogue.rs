@@ -969,6 +969,17 @@ fn cases() -> Vec<Case> {
                 ("apps/b.afkd", "\nREPO :: \"/srv/b\"\n"),
             ],
         ),
+        case(
+            "resolve/main_of_another_file",
+            "cannot name \"main\"",
+            &[
+                (D, "go :: proc() {\n  main([\"再実行\"])\n}\n"),
+                (
+                    "a.afkd",
+                    "main :: proc(args: list[string]) {\n  $ echo \"起動\"\n}\n",
+                ),
+            ],
+        ),
         main_case(
             "resolve/unknown_name_near",
             "unknown name \"BUILDR\"",
@@ -2441,7 +2452,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 323;
+const SITES: usize = 324;
 
 #[test]
 fn the_catalogue_covers_every_site() {

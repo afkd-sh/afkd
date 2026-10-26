@@ -1836,7 +1836,7 @@ The top level of a file holds its imports (§12.4), then declarations and the `d
 
 - **Immutable.** A top-level name is never assigned (§4.4).
 - **Order-independent.** A declaration may use a name declared later in the file, or in another file of the package.
-- **Unique per package.** A name is declared once across all the files of its package, and two names that differ only in case are an error (§1.4). The same name in two packages is two declarations, `shared.develop` and `apps.develop`.
+- **Unique per package.** A name is declared once across all the files of its package, except that each file of package main may declare a `main` proc of its own (§12.1), and two names that differ only in case are an error (§1.4). The same name in two packages is two declarations, `shared.develop` and `apps.develop`.
 - **The kind is fixed.** The kind in parentheses after `agent` and `service` is a name written in the source, never computed: a compiled-in kind, under the name its import binds, or a plugin's.
 - **Named in its case** (§1.5): `UPPER_SNAKE` constants, `Ada_Case` types and schemas, `lower_snake` for the rest.
 - **The `daemon { … }` block** is the daemon's own settings, not a declaration: one per config, in package main (§15.1).
@@ -3577,8 +3577,8 @@ A config is a tree of packages rooted at one entry file. Every name in it resolv
 - A package is one directory. Its files are the `.afkd` files directly in it, and each subdirectory is a package of its own.
 - Its name is the directory's name, the last segment of its path: `clients/acme/` is package `acme`. The name is `lower_snake` (§1.5) and not a reserved word (§1.6). A directory whose name is not is an error at the import that names it.
 - No file names its package: a `package` line is an error (§1.1). So a file cannot drift from its folder, and a copy of it in another directory loads only through an import of that directory.
-- Every top-level name of a package is visible to every file of the package and, as `pkg.name`, to every file that imports it. There is no private name.
-- A name is declared once per package, across all of its files (§5.1). The same name in two packages is two declarations, `shared.deploy` and `acme.deploy`.
+- Every top-level name of a package is visible to every file of the package and, as `pkg.name`, to every file that imports it. There is one private name: a `main` proc of package main is local to its file (§18.1).
+- A name is declared once per package, across all of its files (§5.1), except that each file of package main may declare its own `main` proc, which no other file can name. The same name in two packages is two declarations, `shared.deploy` and `acme.deploy`.
 
 The directory-name errors are §1.5's and §1.6's.
 
@@ -3811,6 +3811,7 @@ A name that is not dotted resolves to the first of these that has it:
 - `unknown name "<name>"`, with a hint naming the import it lacks: `package shared is not imported in this file: add import "shared"`, or `no plugin named kanban is imported in this file: add import "@acme/kanban"`. For a package naming itself it is `apps is this file's own package: use its names without the package`.
 - `unknown name "<name>"`, for a namespace that does not exist, with the std function it may mean as its hint: `did you mean "daemon.stop()"?`.
 - `package shared has no name "<name>"` (§3.6).
+- `this file cannot name "main"`, for `main` read in a file of package main that declares none while another file does, with the note `a main is declared here (a.afkd:3)`. Hint: `main is local to its file: move what it runs into a proc of its own, and call that`.
 - `"<name>" is already declared` (§4.3).
 
 ### 12.7 Qualified identity
@@ -5004,7 +5005,7 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 - A file with services and no `main` is a daemon config (§12.2). A file with both is one or the other by how it is loaded:
   - **Run by hand**, it is a script. Each service is skipped, with a warning at its name, and `main` runs. A service's own errors, such as an unknown kind or a missing setting, are still reported, since the file stays a valid daemon file.
   - **Loaded by the daemon**, by `afkd validate` or by `afkd reload`, it is a daemon config, the entry `daemon.afkd` included. Its services load, and `main` is a proc nobody calls, with no warning.
-- `afkd --install FILE` copies a file into the daemon's config folder, beside `daemon.afkd`, validates the config with it there, and reloads a running daemon. It then starts the file's services, those written `autostart false` aside. It copies nothing when the config does not validate with the file or a file of that name is already there. The file joins package main, so two installed files that each declare `main` collide (§12.1).
+- `afkd --install FILE` copies a file into the daemon's config folder, beside `daemon.afkd`, validates the config with it there, and reloads a running daemon. It then starts the file's services, those written `autostart false` aside. It copies nothing when the config does not validate with the file or a file of that name is already there. The file joins package main, where each file's `main` is local to it, so any number of installed files may each declare one, and no other file can name it (§12.1).
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afkd` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
 - It imports std packages and installed plugins as any file does (§12.5, §13.1). Importing a package (§12.4) or a conf pack (§13.10) is an error.
 - It declares constants, structs, enums, schemas, procs, agents and sandboxes. A queue or a `daemon` block is an error. A service is skipped, as above.

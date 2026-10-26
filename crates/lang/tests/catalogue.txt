@@ -746,6 +746,12 @@ REPO :: "/srv/b"
 ^^^^
   note: first declared here (apps/a.afkd:1)
   hint: rename one of them, or delete one
+== resolve/main_of_another_file ==
+daemon.afkd:2:3: error: this file cannot name "main"
+  main(["再実行"])
+  ^^^^
+  note: a main is declared here (a.afkd:1)
+  hint: main is local to its file: move what it runs into a proc of its own, and call that
 == resolve/unknown_name_near ==
 daemon.afkd:2:6: error: unknown name "BUILDR"
 X :: BUILDR
