@@ -28,6 +28,35 @@ pub const MAX_DEPTH: usize = 256;
 /// more than a default 2 MiB thread has in a debug build.
 pub const LOAD_STACK: usize = 8 << 20;
 
+/// The primitive types (§5.1): the words a bare type names, and what each parses to.
+pub const PRIMITIVE_TYPES: [(&str, TypeKind); 5] = [
+    ("int", TypeKind::Int),
+    ("float", TypeKind::Float),
+    ("bool", TypeKind::Bool),
+    ("string", TypeKind::String),
+    ("duration", TypeKind::Duration),
+];
+
+/// How an item type builds its type around the type in its brackets.
+pub type BuildItemType = fn(Box<Type>) -> TypeKind;
+
+/// The types that take an item type in brackets (§5.1), `list[string]`, and what each
+/// builds around it.
+pub const ITEM_TYPES: [(&str, BuildItemType); 2] =
+    [("list", TypeKind::List), ("map", TypeKind::Map)];
+
+/// The word after an import's path that names what it binds (§3.4): `import "x" as y`.
+pub const IMPORT_AS: &str = "as";
+
+/// Every word a type is spelled with: the primitives, then the item types.
+pub fn type_words() -> Vec<&'static str> {
+    PRIMITIVE_TYPES
+        .iter()
+        .map(|(word, _)| *word)
+        .chain(ITEM_TYPES.iter().map(|(word, _)| *word))
+        .collect()
+}
+
 /// "nesting deeper than [`MAX_DEPTH`]" at `span`; the lexer reports a `#{…}` nested
 /// past it with the same error.
 pub(crate) fn nesting_too_deep(span: Span) -> Diagnostic {
@@ -833,7 +862,7 @@ impl<'s> Parser<'s> {
         } else {
             ImportKind::Package
         };
-        let alias = if matches!(self.peek_kind(), TokenKind::Ident(word) if word == "as") {
+        let alias = if matches!(self.peek_kind(), TokenKind::Ident(word) if word == IMPORT_AS) {
             self.bump();
             Some(self.ident("the name to import it as")?)
         } else {
@@ -1450,24 +1479,18 @@ impl<'s> Parser<'s> {
             TokenKind::Ident(word) => {
                 let word = word.clone();
                 let span = self.bump();
-                match word.as_str() {
-                    "int" => TypeKind::Int,
-                    "float" => TypeKind::Float,
-                    "bool" => TypeKind::Bool,
-                    "string" => TypeKind::String,
-                    "duration" => TypeKind::Duration,
-                    "list" | "map" => {
+                let primitive = PRIMITIVE_TYPES.iter().find(|(name, _)| *name == word);
+                let item_type = ITEM_TYPES.iter().find(|(name, _)| *name == word);
+                match (primitive, item_type) {
+                    (Some((_, kind)), _) => kind.clone(),
+                    (None, Some((_, build))) => {
                         let what = format!("`[` and the item type, as in `{word}[string]`");
                         self.expect(&TokenKind::LBracket, &what)?;
                         let item = Box::new(self.ty(owner)?);
                         self.expect(&TokenKind::RBracket, "`]`")?;
-                        if word == "list" {
-                            TypeKind::List(item)
-                        } else {
-                            TypeKind::Map(item)
-                        }
+                        build(item)
                     }
-                    _ => match lowercase_builtin(&word) {
+                    (None, None) => match lowercase_builtin(&word) {
                         Some(hint) => {
                             self.diags.push(
                                 Diagnostic::error(span, format!("unknown type `{word}`"))

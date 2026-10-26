@@ -23,6 +23,7 @@ use crate::package::{
     leaf, settle, FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin, PluginShape,
     Program, MAIN,
 };
+use crate::parser::{ITEM_TYPES, PRIMITIVE_TYPES};
 use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, shortened, snippet};
@@ -76,8 +77,12 @@ const RESERVED: [&str; 30] = [
     "fail",
 ];
 
-/// The primitive types, which a bare word in a type position may also name (§5.1).
-const PRIMITIVES: [&str; 5] = ["int", "float", "bool", "string", "duration"];
+/// Whether a bare word in a type position names a primitive type (§5.1).
+fn is_primitive(word: &str) -> bool {
+    PRIMITIVE_TYPES
+        .iter()
+        .any(|(primitive, _)| *primitive == word)
+}
 
 /// What an instance's header names, for a hint where it names something else (§5.11).
 const SCHEMA_HINT: &str =
@@ -1162,7 +1167,7 @@ impl<'p> Resolver<'p, '_> {
             });
         } else if let Some(hint) = member.and_then(|m| std_member_hint(m, &names.std)) {
             diag = diag.hint(hint);
-        } else if let Some(hint) = (member.is_none() && !PRIMITIVES.contains(&name))
+        } else if let Some(hint) = (member.is_none() && !is_primitive(name))
             .then(|| std_member_hint(name, &names.std))
             .flatten()
         {
@@ -1540,7 +1545,7 @@ impl<'p> Resolver<'p, '_> {
             // A primitive, `list` or `map`: a type that is not a struct.
             (_, [word], _)
                 if used == TypeUse::Literal
-                    && (PRIMITIVES.contains(word) || matches!(*word, "list" | "map")) =>
+                    && (is_primitive(word) || ITEM_TYPES.iter().any(|(item, _)| item == word)) =>
             {
                 self.push(
                     file,
@@ -1551,7 +1556,8 @@ impl<'p> Resolver<'p, '_> {
             }
             (_, [word], _) => {
                 let pkg = self.file_pkg[&file];
-                let mut candidates: Vec<&str> = PRIMITIVES.to_vec();
+                let mut candidates: Vec<&str> =
+                    PRIMITIVE_TYPES.iter().map(|(word, _)| *word).collect();
                 candidates.extend(self.type_names(pkg));
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),

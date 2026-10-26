@@ -2567,8 +2567,10 @@ mod tests {
         // tree reads it, so a new reserved word can ship without ever touching it and CI
         // stays green (the config just fails to highlight). This guard closes that gap: it
         // diffs the *union* of the language's own word tables — §2.5's reserved words
-        // (`afkd_lang::reserved_words`) and the compiled-in agent and trigger kinds
-        // (`afkd_lang::schema`) — against the *union* of literal words in the grammar's
+        // (`afkd_lang::reserved_words`), the compiled-in agent and trigger kinds
+        // (`afkd_lang::schema`), the std names, the words a type is spelled with
+        // (`afkd_lang::type_words`, the type parser's own tables) and the import's `as`
+        // (`afkd_lang::IMPORT_AS`, the word the import parser reads) — against the *union* of literal words in the grammar's
         // vocabulary rules, and reds on any drift in either direction. Add a reserved word
         // or a kind to the language without patching the JSON and this goes red; leave a
         // stale/renamed word in the JSON and it goes red too.
@@ -2595,12 +2597,20 @@ mod tests {
         // vocabulary: their groups are units, captures or escapes, never words. Everything
         // else is a vocabulary rule whose parenthesised alternations are keyword literals.
         // This by-name list is the one place the guard couples to the grammar's structure
-        // — stable, semantic names.
+        // — stable, semantic names. The `shell-*` rules read another language's text, so a
+        // literal alternation in one (`(if|then|fi)`) would be shell's words, not afkd's.
         const NON_VOCAB_RULES: &[&str] = &[
             "shebang",
             "block-comment",
             "line-comment",
             "shell-line",
+            "shell-escape",
+            "shell-comment",
+            "shell-string-double",
+            "shell-string-single",
+            "shell-variable",
+            "shell-operator",
+            "shell-option",
             "backtick-string",
             "string",
             "escape",
@@ -2692,8 +2702,9 @@ mod tests {
         // The authoritative vocabulary, derived from the language's own tables: every
         // reserved word, each of which the checker's own predicate must agree is one
         // (so the list cannot drift from what `is_reserved_word` refuses), the
-        // compiled-in kinds a `service(kind)` / `agent(kind)` names, and the names the
-        // std imports bind (`core`, `fs`, `daemon`, …), which are not reserved.
+        // compiled-in kinds a `service(kind)` / `agent(kind)` names, the names the std
+        // imports bind (`core`, `fs`, `daemon`, …), which are not reserved, and the type
+        // words and the import's `as`, which are not reserved either.
         let reserved = afkd_lang::reserved_words();
         assert!(!reserved.is_empty(), "the language reserves no words");
         let mut authoritative: std::collections::BTreeSet<String> =
@@ -2714,6 +2725,10 @@ mod tests {
         for name in afkd_lang::std_names() {
             authoritative.insert(name.to_string());
         }
+        for word in afkd_lang::type_words() {
+            authoritative.insert(word.to_string());
+        }
+        authoritative.insert(afkd_lang::IMPORT_AS.to_string());
 
         // The Proof direction: a reserved word or kind the grammar does not highlight.
         let missing: Vec<&String> = authoritative.difference(&grammar_words).collect();

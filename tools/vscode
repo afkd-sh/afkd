@@ -1,18 +1,34 @@
 #!/usr/bin/env bash
 set -eu
-# Install (or update) the afkd VS Code syntax-highlighting extension. The vsix is
-# a build artifact (gitignored), so it is packaged from source with vsce (needs
-# node/npx) when missing or when --build forces a rebuild.
+# Install (or update) the afkd VS Code syntax-highlighting extension. The vsix is a build
+# artifact (gitignored), afkd-<version>.vsix by the version in the extension's package.json,
+# so a vsix of an older version lying beside it is never the one installed. It is packaged
+# from source with vsce (needs node/npx on PATH; under nvm, run from a login shell) when it
+# is missing, when any file of the extension is newer than it, or when --build forces it, so
+# one ./tools/vscode always installs what is in the tree.
 # Override the editor CLI with $CODE (e.g. CODE=codium ./tools/vscode).
 
 dir="$(cd "$(dirname "$0")/vscode-afkd" && pwd)"
-vsix="$dir/afkd-0.1.0.vsix"
+version=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$dir/package.json")
+[ -n "$version" ] || { echo "tools/vscode: no version in $dir/package.json" >&2; exit 1; }
+vsix="$dir/afkd-$version.vsix"
 code_cli="${CODE:-code}"
 
 command -v "$code_cli" >/dev/null || { echo "no '$code_cli' on PATH; set \$CODE to your editor CLI" >&2; exit 1; }
 
-if [ "${1:-}" = "--build" ] || [ ! -f "$vsix" ]; then
+build=
+if [ "${1:-}" = "--build" ] || [ ! -f "$vsix" ] ||
+  [ -n "$(find "$dir" -type f ! -name '*.vsix' ! -path '*/node_modules/*' -newer "$vsix" -print -quit)" ]; then
+  build=1
+fi
+
+if [ -n "$build" ]; then
+  command -v npx >/dev/null || {
+    echo "tools/vscode: packaging the vsix needs node/npx on PATH (with nvm, run from a login shell)" >&2
+    exit 1
+  }
   ( cd "$dir" && npx --yes @vscode/vsce package )
+  [ -f "$vsix" ] || { echo "tools/vscode: vsce wrote no $vsix" >&2; exit 1; }
 fi
 
 "$code_cli" --install-extension "$vsix" --force

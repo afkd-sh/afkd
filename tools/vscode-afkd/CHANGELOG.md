@@ -1,11 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - `:=`, `<-` and the `$` that opens a command line take scopes of their own:
   `keyword.operator.assignment.afkd`, `keyword.operator.send.afkd` and
   `keyword.operator.shell.afkd`. The other operators stay `keyword.operator.afkd`. A theme
   that colours `keyword.operator` still colours all of them alike.
+- Enum values (`.blocked` where an operand starts, never the `.` of a field or the point in
+  `1.5`) are `variable.other.enummember.afkd`.
+- The primitive types `int`, `float`, `bool`, `string`, `duration`, and `list` / `map`
+  before `[`, are `support.type.primitive.afkd` wherever a type is written. `int` and `float`
+  before `(` stay the prelude's conversion functions, and a package's own proc after a `.`
+  (`json.string`) stays plain.
+- `..<` is `keyword.operator.afkd`, and `as` after an import's path is `keyword.other.afkd`.
+- `claude.`, `codex.` and `webhook.` are namespaces before a `.`, as `fs.` is, and stay kinds
+  inside `service(…)` and `agent(…)`.
+- A `$` command line is coloured as shell by rules of the grammar's own: the command word,
+  flags, `"…"` and `'…'` quotes, `$VAR` and `${…}`, `|` `&&` `;` `>` and the other operators,
+  and a `# comment`. A `#{...}` stays afkd interpolation anywhere in the line, inside shell
+  quotes and comments too, and the line paints the same whether or not a shell grammar is
+  loaded.
 
 ## 0.1.0
 

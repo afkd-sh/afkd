@@ -6,13 +6,15 @@ syntax and case only: a grammar cannot know whether `foo.bar` is a package proc 
 local's field.
 
 It paints `//` and nesting `/* */` comments, the §2.5 reserved words (keywords, definition
-kinds, the prelude), the std package names (`core`, `fs`, `git`, `env`, `daemon.`), the
-kind in `service(kind)` / `agent(kind)`
+kinds, the prelude), the std package names (`core`, `fs`, `git`, `env`, `daemon.`,
+`claude.`), the primitive types (`string`, `int`, `list[…]`, …), enum values (`.blocked`),
+the kind in `service(kind)` / `agent(kind)`
 (a plugin's dotted kind included), names by their case (`Ada_Case` types,
 `UPPER_SNAKE` constants, the name before `::`), integers, durations, `true`/`false`,
 `"..."` strings and N-backtick multi-line strings with `#{...}` interpolation (`##{` stays
-literal), `$` command lines and their `\` continuations, the operators `::` `:=` `<-` `??`
-`->`, and plugin imports `"@scope/name"`. Setting keys and slot names are not painted: a
+literal), `$` command lines and their `\` continuations as shell (command words, flags,
+quotes, `$VAR`s, operators and `# comment`s, with `#{...}` still afkd's), the operators `::`
+`:=` `<-` `??` `->` `..<`, plugin imports `"@scope/name"`, and an import's `as`. Setting keys and slot names are not painted: a
 key is a bare lower-case word like any call or local.
 
 ## Files
@@ -39,9 +41,11 @@ From the repo root:
 ```
 
 Then reload the editor: Command Palette → "Developer: Reload Window". The vsix is
-a gitignored build artifact, so the first run packages it with `vsce` (needs
-node/npx on PATH); later runs reuse it unless you pass `--build`. Use
-`CODE=codium ./tools/vscode` for other editors.
+a gitignored build artifact named by the version in `package.json`,
+`afkd-<version>.vsix`. A run packages it with `vsce` when it is missing or when any file
+of the extension is newer than it, and otherwise reuses it, so one `./tools/vscode`
+always installs what is in the tree. Packaging needs node/npx on PATH: where node comes
+from nvm, run it from a login shell. Use `CODE=codium ./tools/vscode` for other editors.
 
 Don't symlink the folder into `~/.vscode/extensions` — VS Code registers that as
 an "external source" extension and won't bind the grammar reliably. Install the
@@ -49,16 +53,22 @@ vsix.
 
 ## Repackage (maintainers)
 
-After editing the grammar, force a rebuild:
+An edit to the grammar or any other file of the extension repackages on the next
+`./tools/vscode` by itself. To force a rebuild anyway:
 
 ```sh
 ./tools/vscode --build   # npx @vscode/vsce package, then install
 ```
 
+Bump `version` in `package.json` with a release, releasing the CHANGELOG's section with
+it, so the editor installs the vsix as an update.
+
 ## Extending the grammar
 
 The vocabulary mirrors the language's own tables: §2.5's reserved words
 (`afkd_lang::reserved_words()`), the compiled-in kinds (`afkd_lang::schema::AGENT_KINDS`,
-`TRIGGER_KINDS`) and the names the std imports bind (`afkd_lang::std_names()`). `grammar_covers_the_full_dsl_vocabulary` in `crates/app` diffs them
+`TRIGGER_KINDS`), the names the std imports bind (`afkd_lang::std_names()`), the words a
+type is spelled with (`afkd_lang::type_words()`) and an import's `as`
+(`afkd_lang::IMPORT_AS`). `grammar_covers_the_full_dsl_vocabulary` in `crates/app` diffs them
 against the grammar's literal words both ways, so a reserved word or kind added to the
 language goes red until a rule in `afkd.tmLanguage.json` paints it.

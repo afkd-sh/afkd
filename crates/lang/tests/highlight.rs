@@ -40,8 +40,9 @@ fn assert_tiles(src: &str) {
 /// A realistic source with every construct the grammar paints, and the ones it trips on:
 /// a shebang, a nested block comment over lines, a plugin import, a declaration of a list,
 /// kinds, numbers and durations, a backtick prompt with wide glyphs and an interpolation holding a
-/// string, a `$` line with an interpolation, an escape and a continuation, and keywords used
-/// as words, and a schema and an instance of one.
+/// string, a `$` line with a flag, an interpolation, an escape and a continuation, keywords
+/// used as words, primitive types, an enum value and a range, and a schema and an instance
+/// of one.
 const SOURCE: &str = r##"#!/usr/bin/env afkd
 /* the nightly build — 夜間 /* nested */ still a comment
    over lines */
@@ -70,6 +71,7 @@ nightly :: service(kanban.board) {
     daemon.set_capacity(heavy, 2)
     with sandbox(repo_only) { sh("ls") }
     for i in 0..<len(hooks) { time.sleep(1s) }
+    if reply.verdict == .blocked { return false }
     seen := has_key({ k: 1 }, "日本") && !contains(hooks, "lint")
     x := self.name ?? "1.5"
     ratio := 0.92
@@ -93,7 +95,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("   over lines */", 0, Aside),
         ("import", 0, Structure),
         ("\"@acme/kanban\"", 0, Identity),
-        ("as", 0, Plain),
+        ("as", 0, Structure),
         ("board", 0, Plain),
         ("\"shared/agents\"", 0, String),
         ("RETRIES", 0, Identity),
@@ -101,7 +103,8 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("3", 0, Literal),
         ("Build_Report", 0, Identity),
         ("struct", 0, Structure),
-        ("bool", 0, Plain),
+        ("bool", 0, Identity),
+        ("int", 0, Identity),
         ("hooks", 0, Identity),
         ("\"lint\"", 0, String),
         ("builder", 0, Identity),
@@ -128,10 +131,14 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("\"notes.md\"", 0, String),
         ("\"none\"", 0, String),
         ("$", 0, Operator),
-        ("cargo build --release", 0, Deferred),
+        ("cargo", 0, Identity),
+        (" build ", 1, Deferred),
+        ("--release", 0, Literal),
         ("#{run.id}", 1, Deferred),
         ("##{", 0, String),
-        ("&& echo done", 0, Deferred),
+        ("&&", 0, Structure),
+        ("echo", 0, Identity),
+        (" done", 0, Deferred),
         ("if", 0, Structure),
         ("fail", 0, Identity),
         ("\"build failed: ", 0, String),
@@ -145,13 +152,15 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("sh", 1, Identity),
         ("for", 0, Structure),
         (" in ", 0, Structure),
-        ("..<", 0, Plain),
+        ("..<", 0, Structure),
         ("len", 0, Identity),
         ("has_key", 0, Identity),
         ("contains", 0, Identity),
         ("time", 0, Identity),
         ("sleep", 0, Plain),
         ("1s", 0, Literal),
+        (".blocked", 0, Literal),
+        ("false", 0, Literal),
         ("self", 0, Structure),
         ("??", 1, Structure),
         ("\"1.5\"", 0, String),
@@ -160,6 +169,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("true", 0, Literal),
         ("Target", 0, Identity),
         ("schema", 0, Structure),
+        ("string", 0, Identity),
         ("proc", 0, Structure),
         ("staging", 0, Identity),
         ("deploy.Target", 0, Identity),
@@ -285,22 +295,206 @@ fn io_is_a_namespace_only_before_a_dot() {
 #[test]
 fn a_dollar_value_paints_as_a_dollar_line() {
     // After `:=`, `=` and `return` the `$` is the operator and the rest of the line the
-    // shell's, a `//`, `}` and continuation included; the interpolation is deferred.
+    // shell's, a `//`, `}` and continuation included; the command word is a name, a flag a
+    // literal, and the interpolation is deferred.
     let src = "f :: proc() -> core.Process_Result {\n  status := $ git status // 日本 }\n  _ = $ docker stop #{name}\n  return $ cargo test \\\n    --workspace\n}\n";
     for (needle, nth, role) in [
         ("$", 0, Role::Operator),
-        (" git status // 日本 }", 0, Role::Deferred),
+        ("git", 0, Role::Identity),
+        (" status // 日本 }", 0, Role::Deferred),
         (":=", 0, Role::Operator),
         ("$", 1, Role::Operator),
-        ("docker stop ", 0, Role::Deferred),
+        ("docker", 0, Role::Identity),
+        (" stop ", 0, Role::Deferred),
         ("#{name}", 0, Role::Deferred),
         ("return", 0, Role::Structure),
         ("$", 2, Role::Operator),
-        (" cargo test \\\n    --workspace", 0, Role::Deferred),
+        ("cargo", 0, Role::Identity),
+        (" test \\\n    ", 0, Role::Deferred),
+        ("--workspace", 0, Role::Literal),
     ] {
         assert_eq!(role_of(src, needle, nth), role, "{needle:?} #{nth}");
     }
     assert_tiles(src);
+}
+
+/// Asserts each `(needle, nth, role)` of `cases` over `src`, reporting every miss at once,
+/// and that the pieces tile `src`.
+fn assert_roles(src: &str, cases: &[(&str, usize, Role)]) {
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|&(needle, nth, role)| {
+            let got = role_of(src, needle, nth);
+            (got != role).then(|| format!("{needle:?} #{nth} is {got:?}, not {role:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_tiles(src);
+}
+
+#[test]
+fn enum_values_are_literals_and_field_access_is_not() {
+    // A `.name` where an operand starts is a value, as `true` is; the `.` of a field, of a
+    // call's or an index's result, of a copy index and the point in a float are not.
+    use Role::*;
+    let src = "triage :: proc(verdict: Verdict) -> Verdict {\n  if verdict == .blocked {\n    return .blocked\n  }\n  board.move_to(card, \"In Progress\", at=.top)\n  ok := fs.is_file(path) && contains(stages, .canary)\n  r := 1.5 + svc.0.port + parse(x).y + seen[0].z + \"a\".len\n  for _ in 0..<3 { log(.rejected) } // 日本 ✓\n  return .approved\n}\n";
+    assert_roles(
+        src,
+        &[
+            (".blocked", 0, Literal),
+            (".blocked", 1, Literal),
+            (".top", 0, Literal),
+            (".canary", 0, Literal),
+            (".rejected", 0, Literal),
+            (".approved", 0, Literal),
+            ("fs", 0, Identity),
+            (".is_file", 0, Plain),
+            ("move_to", 0, Plain),
+            ("1.5", 0, Literal),
+            (".port", 0, Plain),
+            (".y", 0, Plain),
+            (".z", 0, Plain),
+            ("\"a\"", 0, String),
+            ("len", 0, Identity),
+            ("0", 2, Literal),
+            ("..<", 0, Structure),
+            ("3", 0, Literal),
+        ],
+    );
+}
+
+#[test]
+fn primitive_types_are_names_and_int_float_calls_stay_the_prelude() {
+    // A primitive type is a name wherever it is written; `int` and `float` before a `(` are
+    // the prelude's conversions, and a package's own proc after a `.` keeps the ink.
+    use Role::*;
+    let src = "prompt :: proc(name: string) -> string {\n  return name\n}\n\nratio :: proc(n: int, total: float, ok: bool, wait: duration) -> list[string]? {\n  seen: map[bool] = {}\n  a := int(x) + float (y) + strconv.int(x) + json.int\n  b := json.string(x) + json.bool(x) // ünï\n  list := 1\n  return nil\n}\n";
+    assert_roles(
+        src,
+        &[
+            ("string", 0, Identity),
+            ("string", 1, Identity),
+            ("int", 0, Identity),
+            ("float", 0, Identity),
+            ("bool", 0, Identity),
+            ("duration", 0, Identity),
+            ("list", 0, Identity),
+            ("string", 2, Identity),
+            ("map", 0, Identity),
+            ("bool", 1, Identity),
+            ("int", 1, Identity),
+            ("float", 1, Identity),
+            ("int", 2, Identity),
+            ("int", 3, Plain),
+            ("string", 3, Plain),
+            ("bool", 2, Plain),
+            ("list", 1, Plain),
+        ],
+    );
+}
+
+#[test]
+fn as_after_an_import_path_is_structure() {
+    // `as` after an import's path is the keyword, the path keeps its own colour, and the
+    // name it binds is plain, as is an `as` anywhere else.
+    use Role::*;
+    let src = "import \"core:fs\" as files\nimport \"@afkd/x\" as y\nimport \"shared\"\nimport \"@acme/kanban\"\nimport \"clients/acme\"   as   acme\nimport \"a\\\\b\" as c\nas := 1 // 日本\n";
+    assert_roles(
+        src,
+        &[
+            ("\"core:fs\"", 0, String),
+            ("as", 0, Structure),
+            ("files", 0, Plain),
+            ("\"@afkd/x\"", 0, Identity),
+            ("as", 1, Structure),
+            ("\"shared\"", 0, String),
+            ("\"@acme/kanban\"", 0, Identity),
+            ("as", 2, Structure),
+            ("acme", 2, Plain),
+            // A `\` in the path is past what the grammar's `[^"\\]*` reads.
+            ("as", 3, Plain),
+            ("as", 4, Plain),
+        ],
+    );
+}
+
+#[test]
+fn claude_codex_webhook_are_namespaces_before_a_dot() {
+    // The std packages that are also kinds name the package before a `.`, a kind inside
+    // `service(…)` and `agent(…)`, and a plain local anywhere else.
+    use Role::*;
+    let src = "coder :: agent(claude) {\n  model \"opus\"\n}\n\nhook :: service(webhook) {\n  on_request(req: webhook.Request) -> claude.Reply {\n    s := claude.session_open(coder)\n    r := codex.session_open(x)\n    claude := 1 // ✓\n  }\n}\n";
+    assert_roles(
+        src,
+        &[
+            ("claude", 0, Identity),
+            ("webhook", 0, Identity),
+            ("webhook", 1, Identity),
+            ("Request", 0, Identity),
+            ("claude", 1, Identity),
+            ("claude", 2, Identity),
+            ("session_open", 0, Plain),
+            ("codex", 0, Identity),
+            ("claude", 3, Plain),
+        ],
+    );
+}
+
+#[test]
+fn a_dollar_line_paints_its_shell() {
+    // The command words, operators, quotes, flags, variables and a `# comment` of a `$`
+    // line, with every `#{…}` afkd's: inside quotes and comments, after a `$`, and never a
+    // comment itself.
+    use Role::*;
+    let src = "run :: proc(dir: string, name: string) {\n  r := $ git -C #{dir} log -1 --format=\"Latest: %h (%cr)\" origin/main\n  $ echo \"#{name}\" | wc -c # count\n  $ curl x ; } 'a #{b} c' ${X:-#{y}} $HOME 2>&1 \\\n    && pnpm build \"--filter=ü $V \\\" x\" # tail #{z}\n  $ echo ##{x} a#b \\\"q\\\" $#{n} >> out.log; ls|wc -l\n}\n";
+    assert_roles(
+        src,
+        &[
+            ("git", 0, Identity),
+            ("-C", 0, Literal),
+            ("dir", 1, Deferred),
+            (" log ", 0, Deferred),
+            ("-1", 0, Literal),
+            ("--format=", 0, Literal),
+            ("\"Latest: %h (%cr)\"", 0, String),
+            (" origin/main", 0, Deferred),
+            ("echo", 0, Identity),
+            ("\"", 2, String),
+            ("#{name}", 0, Deferred),
+            ("|", 0, Structure),
+            ("wc", 0, Identity),
+            ("-c", 0, Literal),
+            ("# count", 0, Aside),
+            ("curl", 0, Identity),
+            (";", 0, Structure),
+            (" } ", 0, Deferred),
+            ("'a ", 0, String),
+            ("#{b}", 0, Deferred),
+            (" c'", 0, String),
+            ("${X:-", 0, Deferred),
+            ("#{y}", 0, Deferred),
+            ("$HOME", 0, Deferred),
+            ("2", 0, Deferred),
+            (">", 0, Structure),
+            ("&", 0, Structure),
+            ("1 \\\n    ", 0, Deferred),
+            ("&&", 0, Structure),
+            ("pnpm", 0, Identity),
+            ("\"--filter=ü ", 0, String),
+            ("$V", 0, Deferred),
+            ("\\\" x\"", 0, String),
+            ("# tail ", 0, Aside),
+            ("#{z}", 0, Deferred),
+            ("##{", 0, String),
+            ("x} a#b \\\"q\\\" $", 0, Deferred),
+            ("#{n}", 0, Deferred),
+            (">>", 0, Structure),
+            (";", 1, Structure),
+            ("ls", 0, Identity),
+            ("wc", 1, Identity),
+            ("-l", 0, Literal),
+        ],
+    );
 }
 
 #[test]
@@ -356,6 +550,13 @@ fn broken_source_still_tiles() {
         "名前 :: 🦀\n",
         "service(",
         "x[ :: 1\n",
+        "$ echo \"unclosed \\\n  'x",
+        "$ ${",
+        "$ #",
+        "$ a | ",
+        "$ ${a #{b",
+        "x := .",
+        "import \"a\" as",
     ] {
         assert_tiles(src);
     }
@@ -367,7 +568,7 @@ proptest! {
     /// Over a soup of the characters every construct turns on, the pieces tile the input.
     #[test]
     fn any_input_tiles(
-        src in "[a-zA-Z0-9 \t\r\n\"\\\\#{}()\\[\\]$`/*!<>:=.~|&?+;,é名🦀_-]{0,64}"
+        src in "[a-zA-Z0-9 \t\r\n\"'\\\\#{}()\\[\\]$`/*!<>:=.~|&?+;,é名🦀_-]{0,64}"
     ) {
         assert_tiles(&src);
     }
@@ -379,7 +580,8 @@ proptest! {
             prop::sample::select(vec![
                 "service", "agent", "(", ")", "::", "import", "\"@a/b\"", "daemon", ".",
                 "sandbox", "x", "Ab_Cd", "AB_1", "\n", " ", "`", "$ ", "#{", "}", "\"", "//",
-                "/*", "*/", "[", "]", "1s", "2.5", "true", "self",
+                "/*", "*/", "[", "]", "1s", "2.5", "true", "self", "as", "string", "list",
+                "..<", "'", "-x", "|", "&&", ";",
             ]),
             0..40,
         )

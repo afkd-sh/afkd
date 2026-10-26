@@ -139,7 +139,7 @@ pub use package::{
     InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage, PackageImport, PackageOrigin,
     PluginImport, PluginShape, Program, SettingsFile, StdImport, Tree,
 };
-pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
+pub use parser::{parse, parse_settings, type_words, Parsed, ParsedSettings, IMPORT_AS};
 pub use printer::{format, format_settings, FormatError};
 pub use report::{Finding, ImportEdge, LoadOutcome};
 pub use resolve::{
