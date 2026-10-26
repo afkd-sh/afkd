@@ -255,14 +255,12 @@ icon, the blank `Next Run`).
 The glyph *maps* are single functions, so a surface reads the vocabulary rather
 than hand-spelling it.
 
-A **multi-copy family**'s row adds one mark to the identity cell and one fact to the state
-cell, both plain text in the cell's own style: ` ×N` after the name counts its live copies
-(`develop ×3`, `family::COPIES_MARK`), and a busy family's badge carries its share between
-the label and the elapsed (`▶ Busy 2/3 4m 10s`, `family::busy_share`). The share is why a
-board holding a family widens the `State` column to 21 cells
-(`shell::FAMILY_STATE_COL_WIDTH`), taken out of `Service`. `×` (U+00D7) is East Asian Width
-*Ambiguous*, under the same best-effort single-width caveat `Badge::glyph` documents for
-`●`/`▶`.
+A **multi-copy family**'s row adds one mark to the identity cell, plain text in the cell's
+own style: ` ×N` after the name counts its live copies (`develop ×3`,
+`family::COPIES_MARK`). Its `State` cell is a single service's: the most urgent badge any
+copy wears and the longest time a copy has been in it (`family::fold_row`), with no count,
+so the column keeps its one width. `×` (U+00D7) is East Asian Width *Ambiguous*, under the
+same best-effort single-width caveat `Badge::glyph` documents for `●`/`▶`.
 
 ### Colour depth: two arms, one vocabulary
 

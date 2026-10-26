@@ -1276,11 +1276,11 @@ A service that runs as copies (`instances 3`, or an `instances auto` pool) is **
 named by its base and followed by its live copy count: `develop ×3`, never `develop.0`.
 The row wears its copies' most urgent state — `Crashed`, then `Busy`, `Queued`,
 `Checking`, `Starting`, `Stopping`, `Idle`, `Stopped` — so a crash is never hidden behind
-a busy copy, and a busy row says how many copies are running: `▶ Busy 2/3`. (A board
-holding such a row widens the `State` column by two cells for that share.) Its counters
-add up across the copies, its `i` page describes the service once with a breakdown
-(`3 copies: 2 busy, 1 idle`), and its `o` view and peek show every copy's runs and log
-lines together, in the order they arrived. Every key on the row reaches every live copy
+a busy copy, and its `State` cell reads as one service's would: that state and the
+longest time a copy has been in it (`▶ Busy 8m`). Its counters add up across the copies,
+its `i` page describes the service once with a breakdown (`3 copies: 2 busy, 1 idle`), and
+its `o` view and peek show every copy's runs and log lines together, in the order they
+arrived. Every key on the row reaches every live copy
 at once, as naming the base on the command line does — `s`, `x`, `t` and `r` send one
 command per copy, with no confirm for the one service — and no key reaches one copy
 alone; `afkd stop develop.1` still does that from the shell. As an `auto` pool mints and

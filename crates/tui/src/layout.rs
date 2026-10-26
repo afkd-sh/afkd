@@ -162,8 +162,6 @@ pub enum RowKind {
         /// Whether the service's definition drifted across a reload but is still running on
         /// the old recipe.
         stale: bool,
-        /// A busy family's `(busy, copies)` share, shown as `▶ Busy 2/3 4m 10s`.
-        busy: Option<(usize, usize)>,
         /// The state's elapsed, appended to the badge: a `Busy` run's age, or the dwell in
         /// `Starting`/`Stopping`; `None` for every other badge.
         elapsed: Option<String>,
@@ -659,9 +657,6 @@ pub struct ListView {
     /// The widest `Service` cell over the fully expanded tree, filter applied but not the
     /// busy lens, so neither a collapse nor a `b` can reflow the column.
     pub service_content_width: u16,
-    /// Whether a multi-copy family is on the board, which widens the `State` column for a
-    /// `▶ Busy 10/10 365d 23h` share. Read off the whole board, so no filter moves it.
-    pub families_on_board: bool,
     /// The selected index over `rows`, clamped; `None` only when `rows` is empty.
     pub selected: Option<usize>,
     /// The selection-aware footer, or the filter prompt while filtering.
@@ -898,7 +893,6 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
         load,
         rows,
         service_content_width,
-        families_on_board: model.has_families(),
         selected,
         footer,
     }
@@ -978,11 +972,6 @@ pub(crate) fn service_row(
         .map(|f| format!("{}{}", crate::family::COPIES_MARK, f.copies))
         .unwrap_or_default();
     let service = format!("{prefix}{name}{copies}");
-    let busy = card
-        .family
-        .as_ref()
-        .filter(|_| badge == Badge::Busy)
-        .map(|f| (f.busy, f.copies));
     Row {
         name_range: prefix.len()..prefix.len() + name.len(),
         service,
@@ -996,7 +985,6 @@ pub(crate) fn service_row(
             badge,
             orphan,
             stale,
-            busy,
             elapsed,
         },
     }
@@ -5374,7 +5362,7 @@ mod tests {
         // the same service. Over a rich busy top-level row (a wide-unicode name, a live `▶ Busy`
         // elapsed, a recent activity age), where the flat board's row carries no prefix at all,
         // and over both families of the family board, whose header pins the family's row card
-        // with the very count and busy share the list row shows.
+        // with the very count and longest elapsed the list row shows.
         let now = Instant::now();
         let mut m = DashboardModel::seed(
             "afkd.conf",
@@ -5413,12 +5401,57 @@ mod tests {
                 header.kind,
                 RowKind::Service {
                     badge: Badge::Busy,
-                    busy: Some(_),
                     elapsed: Some(_),
                     ..
                 }
             ));
             m.apply_intent(crate::model::UiIntent::TreeExit);
+        }
+    }
+
+    #[test]
+    fn a_family_states_cell_is_a_single_services_with_its_oldest_copy() {
+        // Family row ↔ single row **parity**, for every badge: a family whose two copies wear
+        // the badge, one since the seed and one since `+70s` (beside an idle copy when the
+        // badge outranks idle), folds to the very `State` a lone service in that badge since
+        // the seed renders — the same badge and the older copy's elapsed, or none — with no
+        // count of its own.
+        let started = Instant::now();
+        let now = started + Duration::from_secs(250);
+        let card = |name: &str, badge: Badge, since: Option<u64>| {
+            let mut c = CardModel::seed(name, "Every 1h", false);
+            c.badge = badge;
+            let at = since.map(|s| started + Duration::from_secs(s));
+            c.in_flight_since = at;
+            c.state_entered_at = at;
+            c
+        };
+        for badge in [
+            Badge::Crashed,
+            Badge::Busy,
+            Badge::Queued,
+            Badge::Checking,
+            Badge::Starting,
+            Badge::Stopping,
+            Badge::Idle,
+            Badge::Stopped,
+        ] {
+            let mut cards = vec![card("w.0", badge, Some(0)), card("w.1", badge, Some(70))];
+            if badge.urgency() < Badge::Idle.urgency() {
+                cards.push(card("w.2", Badge::Idle, None));
+            }
+            cards.push(card("solo", badge, Some(0)));
+            let m = DashboardModel::seed("daemon.afkd", started, cards);
+            let kind = |name: &str| {
+                let row_card = m.row_card(name).expect("the row card");
+                service_row(&m, row_card, "", NameStyle::Qualified, now).kind
+            };
+            assert_eq!(kind("w"), kind("solo"), "{badge:?}");
+            let timed = !matches!(badge, Badge::Crashed | Badge::Idle | Badge::Stopped);
+            assert!(
+                matches!(kind("w"), RowKind::Service { elapsed, .. } if elapsed.is_some() == timed),
+                "{badge:?}"
+            );
         }
     }
 

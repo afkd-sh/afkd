@@ -13,19 +13,12 @@ use crate::tracetree::TraceTree;
 /// What follows a family row's name before its copy count: `develop ×3`.
 pub(crate) const COPIES_MARK: &str = " ×";
 
-/// A busy family's share of its copies, appended to its `▶ Busy` badge: `2/3`.
-pub(crate) fn busy_share(busy: usize, copies: usize) -> String {
-    format!("{busy}/{copies}")
-}
-
 /// How a family's live copies split across states; `None` on every ordinary card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FamilyCount {
     /// How many copies are live. The bare anchor counts while it drains beside new copies
     /// after a reload from one to many.
     pub copies: usize,
-    /// How many of them are [`Busy`](Badge::Busy).
-    pub busy: usize,
     /// Each state some copy is in, with its count, most urgent first; zero counts left out.
     pub states: Vec<(Badge, usize)>,
 }
@@ -43,7 +36,6 @@ impl FamilyCount {
         }
         FamilyCount {
             copies: members.len(),
-            busy: members.iter().filter(|c| c.badge == Badge::Busy).count(),
             states,
         }
     }

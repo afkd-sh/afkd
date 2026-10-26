@@ -1450,12 +1450,6 @@ impl DashboardModel {
         self.member_of.get(service).map_or(service, String::as_str)
     }
 
-    /// Whether any family is on the board, which widens the `State` column. Read off the
-    /// whole board, so no filter moves the column.
-    pub(crate) fn has_families(&self) -> bool {
-        !self.families.is_empty()
-    }
-
     /// The per-copy cards behind row card `row`: the unit a key fans out over.
     fn copies_of<'a>(&'a self, row: &'a CardModel) -> Vec<&'a CardModel> {
         match self
@@ -9805,7 +9799,8 @@ mod tests {
         assert_eq!(service_row_names(&m), rows, "grouped");
         let develop = m.row_card("selfdev.develop").expect("the family row");
         let count = develop.family.as_ref().expect("a family count");
-        assert_eq!((count.copies, count.busy), (3, 2));
+        assert_eq!(count.copies, 3);
+        assert_eq!(count.states, [(Badge::Busy, 2), (Badge::Idle, 1)]);
         // The group header counts the family as one service.
         let members = m.visible_rows().into_iter().find_map(|row| match row {
             VisibleRow::Group {
@@ -9824,7 +9819,6 @@ mod tests {
         );
         assert_eq!(service_row_names(&single), ["selfdev.develop"]);
         assert!(single.cards[0].family.is_none());
-        assert!(!single.has_families());
     }
 
     #[test]
@@ -9866,11 +9860,11 @@ mod tests {
             fold(&[Badge::Busy, Badge::Crashed, Badge::Busy]).badge,
             Badge::Crashed
         );
-        // …and two of three busy is `Busy`, with its share.
+        // …and two of three busy is `Busy`, and its breakdown counts them.
         let busy = fold(&[Badge::Busy, Badge::Busy, Badge::Idle]);
         assert_eq!(busy.badge, Badge::Busy);
         let count = busy.family.expect("a family count");
-        assert_eq!((count.busy, count.copies), (2, 3));
+        assert_eq!(count.copies, 3);
         assert_eq!(count.states, [(Badge::Busy, 2), (Badge::Idle, 1)]);
     }
 
