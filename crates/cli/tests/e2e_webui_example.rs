@@ -90,7 +90,7 @@ fn skill_field_tables() -> Vec<Vec<String>> {
 /// `next_ms` on the board is `null` and the cadence column is untested.
 const SERVICES: &str = r#"import "core"; import "core:interval"; import "core:manual"
 never :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ touch never.txt
   }
 }
@@ -98,7 +98,7 @@ never :: service(manual) {
 cron :: service(interval) {
   every 1h
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -113,7 +113,7 @@ const OPS: &str = r#"import "core"; import "core:manual"
 monitor :: service(manual) {
   description "ウェブ — the wide one"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ touch ran.txt
     $ echo ライン one
   }

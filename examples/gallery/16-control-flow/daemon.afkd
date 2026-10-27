@@ -24,7 +24,7 @@ gated_release :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     // A dirty tree means uncommitted work: refuse rather than release it.
     if !sh("git diff --quiet").ok {
       fail("working tree is dirty; commit or stash before releasing")

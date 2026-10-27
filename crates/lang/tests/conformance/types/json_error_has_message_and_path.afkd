@@ -5,7 +5,7 @@
 import "core"; import "core:manual"; import "core:json"
 
 catalog :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     page := sh("printf '%s' '{\"items\":[{\"id\":7}]}'")
     ids, err := json.strings(page.stdout, "items[].id")
     if err != nil {

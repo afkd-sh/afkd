@@ -32,19 +32,19 @@ dev_server :: service(interval) {
   // every boot.
   autostart false
 
-  on_start() {
+  on_start proc() {
     server := sh("echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080", detached=true)
     if !server.ok { fail("server did not launch: #{server.error}") }
     time.sleep(2s)
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if fs.is_file(".server.pid") {
       $ curl -fsS http://localhost:8080/health
     }
   }
 
-  on_stop() {
+  on_stop proc() {
     $ kill -- -$(cat .server.pid)
     _ = fs.remove_file(".server.pid", force=true) // best effort: the server is gone
   }

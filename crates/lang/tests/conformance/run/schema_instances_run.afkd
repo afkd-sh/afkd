@@ -6,7 +6,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     deploy(staging)
     deploy(production)
     $ echo #{production.retries} #{staging.retries}
@@ -22,7 +22,7 @@ Target :: schema {
 
 staging :: Target {
   host "staging.example.com"
-  on_done() {
+  on_done proc() {
     $ echo notify staging
   }
 }

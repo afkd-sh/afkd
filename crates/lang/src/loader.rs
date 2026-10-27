@@ -74,7 +74,7 @@ impl std::fmt::Debug for V2Options<'_> {
 /// std::fs::write(&entry, r#"import "core"; import "core:manual"
 ///
 /// hello :: service(manual) {
-///   on_run(run: core.Run) {
+///   on_run proc(run: core.Run) {
 ///     $ echo hello
 ///   }
 /// }

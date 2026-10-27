@@ -179,7 +179,7 @@ import "@acme/kanban" as acme_board
 DONE :: kanban.done_list
 
 review :: service(kanban) {
-  on_run(run: core.Run, card: board.Card) {
+  on_run proc(run: core.Run, card: board.Card) {
     _ = kanban.move_to(card, "Done — 完了", at=.bottom)
   }
 }

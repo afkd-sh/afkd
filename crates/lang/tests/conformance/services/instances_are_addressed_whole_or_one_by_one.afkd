@@ -6,13 +6,13 @@ import "core"; import "core:daemon"; import "core:manual"
 
 develop :: service(manual) {
   instances 3
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "開発 $AFKD_INSTANCE of $AFKD_INSTANCE_COUNT"
   }
 }
 
 upkeep :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = daemon.stop(develop)
     _ = daemon.start(develop.1)
     for i in 0..<3 {

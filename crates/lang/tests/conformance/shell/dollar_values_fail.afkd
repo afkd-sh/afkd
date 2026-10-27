@@ -10,7 +10,7 @@ names :: proc() -> string {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     s := "日本"
     // error-next: expected string, found core.Process_Result // note: s is declared here (daemon.afkd:14)
     s = $ ls
@@ -23,7 +23,7 @@ site :: service(manual) {
 }
 
 lint :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     // error-next: a slot returns no value // hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
     return $ make lint
   }

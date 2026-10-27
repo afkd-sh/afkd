@@ -9,7 +9,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 ask :: proc(s: claude.Sesion) { } // error: unknown type "claude.Sesion" // hint: did you mean "claude.Session"?
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     a := claude.sesion_open(coder) // error: std package claude has no value "sesion_open" // hint: did you mean "claude.session_open"?
     b := claude.session_open // error: claude.session_open is a function // hint: call it: claude.session_open(…)
     c := claude.Session // error: claude.Session is a type, not a value // hint: write it where a type goes, as in p: claude.Session

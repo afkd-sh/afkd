@@ -20,5 +20,5 @@ H :: core.Run{ id: "r-1" } // error: a core.Run cannot be built from a literal /
 
 site :: service(daily) {
   at [ "09:00" ]
-  on_run(run: decimal) { } // error: unknown type "decimal" // hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
+  on_run proc(run: decimal) { } // error: unknown type "decimal" // hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
 }

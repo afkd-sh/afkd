@@ -8,7 +8,7 @@ sleep :: proc(d: duration) {
 }
 
 nightly :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     sleep(5s)
     $ echo "起きた — awake ✓"
   }

@@ -4,7 +4,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     done := 19
     total := 20
     ratio := float(done) / float(total)

@@ -14,7 +14,7 @@ Target :: schema {
 staging :: Target {
   host "staging.example.com"
   host "例え.example.com" // error: setting "host" is set twice // note: the first is here (daemon.afkd:15) // hint: remove one of them
-  pick(xs: list[string]) {
+  pick proc(xs: list[string]) {
     return xs[0]
   }
 }

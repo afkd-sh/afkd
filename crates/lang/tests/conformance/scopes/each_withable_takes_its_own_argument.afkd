@@ -10,7 +10,7 @@ jail :: sandbox {
 }
 
 ship :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "出荷 ✓"
     with env.vars(1) { // error: expected map[string], found int // note: parameter vars of env.vars takes a map[string]
       $ ./deploy.sh

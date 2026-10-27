@@ -4,7 +4,7 @@
 import "core"; import "core:manual"; import "core:json"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     deep := "1"
     for _ in 0..<129 {
       deep = "[" + deep + "]"

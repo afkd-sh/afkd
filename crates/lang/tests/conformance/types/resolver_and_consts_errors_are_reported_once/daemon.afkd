@@ -8,7 +8,7 @@ import "@test/kanban"
 
 retry :: proc(cmd: string, tries := 3) -> bool { return tries > 0 }
 some_proc :: proc() { }
-develop :: service(manual) { on_run(run: core.Run) { some_proc() } }
+develop :: service(manual) { on_run proc(run: core.Run) { some_proc() } }
 
 X :: retry(1, 2, 3, 4) // error: a constant must be known at load: a call is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 Y :: [ develop ] // error: a constant must be known at load: service "develop" is not // hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals

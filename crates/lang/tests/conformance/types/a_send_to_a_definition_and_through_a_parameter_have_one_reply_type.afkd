@@ -15,7 +15,7 @@ through :: proc(a: claude.Agent) -> int {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     prompt := `
       Straight to the definition — 定義へ直接.
       `

@@ -24,7 +24,7 @@ import "core:daily"
 nightly :: service(daily) {
   at [ "02:00" ]
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     notes, _ := fs.read_file("#{run.scratch_dir}/notes.md")
     $ echo #{notes}
   }
@@ -69,7 +69,7 @@ import "core:webhook" as hook
 deploy :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run(run: core.Run, request: hook.Request) {
+  on_run proc(run: core.Run, request: hook.Request) {
     $ echo #{request.path}
   }
 }
@@ -91,7 +91,7 @@ import "core:monthly" as mo
 beat :: service(every) {
   every 30m
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo alive — 生存確認 ✓
   }
 }
@@ -99,7 +99,7 @@ beat :: service(every) {
 nightly :: service(daily) {
   at "02:00"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make nightly
   }
 }
@@ -107,7 +107,7 @@ nightly :: service(daily) {
 chime :: service(hourly) {
   at ":15"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo #{run.id}
   }
 }
@@ -116,13 +116,13 @@ report :: service(mo) {
   day 28
   at  "09:00"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make report
   }
 }
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./deploy.sh
   }
 }
@@ -165,13 +165,13 @@ import "core:schedule"
 nightly :: service(daily) {
   at "02:00"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo 夜 — #{run.id}
   }
 }
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./deploy.sh
   }
 }
@@ -207,7 +207,7 @@ fn a_bare_hourly_service_does_not_lower() {
 chime :: service(hourly) {
   at ":15"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo 鐘
   }
 }
@@ -215,7 +215,7 @@ chime :: service(hourly) {
 again :: service(hourly) {
   at ":45"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo 鐘
   }
 }
@@ -232,7 +232,7 @@ fn poller(imports: &str, wait: &str) -> String {
         r##"import "core"; import "core:manual"{imports}
 
 poll :: service(manual) {{
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     {wait}(90s)
     $ test -f "#{{run.scratch_dir}}/準備完了 — ready ✓"
   }}
@@ -291,7 +291,7 @@ later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
 }}
 
 stopwatch :: service(manual) {{
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     start := {ns}.now()
     took := {ns}.since(start)
     unix := {ns}.to_unix(start)
@@ -356,7 +356,7 @@ fn tally(imports: &str, ns: &str) -> String {
         r##"import "core"; import "core:manual"{imports}
 
 tally :: service(manual) {{
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     n, _ := {ns}.parse_int(" 42\n")
     f, _ := {ns}.parse_float("日本 — 0.5 ✓")
     $ echo "#{{n}} #{{f}}"
@@ -433,7 +433,7 @@ fn catalog(imports: &str, ns: &str) -> String {
         r##"import "core"; import "core:manual"{imports}
 
 catalog :: service(manual) {{
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     page := sh("printf '%s' '{{\"items\":[{{\"id\":\"6ac7…\"}}],\"total\":690}}'")
     ids, _ := {ns}.strings(page.stdout, "items[].id")
     total, _ := {ns}.int(page.stdout, "total")
@@ -475,7 +475,7 @@ fn asker(imports: &str, ns: &str) -> String {
         r##"import "core"; import "core:manual"{imports}
 
 asker :: service(manual) {{
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     name := {ns}.read_line("名前 — branch to review: ")
     rest := {ns}.read_line()
     {ns}.print("got: ")

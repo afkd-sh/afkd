@@ -536,7 +536,7 @@ develop :: service(interval) {
   every     1h
   instances 3
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -545,7 +545,7 @@ bosse :: service(interval) {
   every     1h
   instances 10
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }

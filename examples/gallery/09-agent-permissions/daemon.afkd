@@ -40,7 +40,7 @@ implement_and_review :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     built := coder <- "Implement the next item in TODO.md. Keep changes minimal and tested."
     if !built.ok { fail("coder: #{built.error}") }
     reviewed := reviewer <- "Review the diff for correctness and clarity. Do not modify anything."

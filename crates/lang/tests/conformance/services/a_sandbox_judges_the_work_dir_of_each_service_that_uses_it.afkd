@@ -19,7 +19,7 @@ wide :: sandbox {
 blog :: service(manual) {
   work_dir "/srv/ブログ"
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日本"
   }
 }
@@ -27,7 +27,7 @@ blog :: service(manual) {
 sibling :: service(manual) {
   work_dir "/home/cid" // warning: work_dir "/home/cid" is not under a path the sandbox binds // note: sandbox "cage" is declared here (daemon.afkd:11) // hint: bind work_dir in read_write or read_only, or move it under a bound path
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日本"
   }
 }
@@ -35,7 +35,7 @@ sibling :: service(manual) {
 nested :: service(manual) {
   work_dir "/home/ci/repos/日本/"
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日本"
   }
 }
@@ -43,7 +43,7 @@ nested :: service(manual) {
 parent :: service(manual) {
   work_dir "/srv" // warning: work_dir "/srv" is not under a path the sandbox binds // note: sandbox "cage" is declared here (daemon.afkd:11) // hint: bind work_dir in read_write or read_only, or move it under a bound path
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日本"
   }
 }
@@ -51,7 +51,7 @@ parent :: service(manual) {
 store :: service(manual) {
   work_dir "/var/データ/x"
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日本"
   }
 }
@@ -59,7 +59,7 @@ store :: service(manual) {
 doubled :: service(manual) {
   work_dir "/home//ci" // warning: work_dir "/home//ci" is not under a path the sandbox binds // note: sandbox "cage" is declared here (daemon.afkd:11) // hint: bind work_dir in read_write or read_only, or move it under a bound path
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日本"
   }
 }
@@ -67,7 +67,7 @@ doubled :: service(manual) {
 scratch :: service(manual) {
   work_dir "/tmp/build"
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日本"
   }
 }
@@ -75,7 +75,7 @@ scratch :: service(manual) {
 elsewhere :: service(manual) {
   work_dir "/opt/app" // warning: work_dir "/opt/app" is not under a path the sandbox binds // note: sandbox "cage" is declared here (daemon.afkd:11) // hint: bind work_dir in read_write or read_only, or move it under a bound path
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日本"
   }
 }
@@ -83,7 +83,7 @@ elsewhere :: service(manual) {
 anywhere :: service(manual) {
   work_dir "/opt/app"
   sandbox  wide
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日本"
   }
 }

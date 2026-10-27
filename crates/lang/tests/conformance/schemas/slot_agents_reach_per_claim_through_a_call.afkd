@@ -16,7 +16,7 @@ Target :: schema {
 
 staging :: Target {
   host "staging.example.com"
-  on_done() {
+  on_done proc() {
     _ = groomer <- "groom the deploy of #{staging.host} — 日本"
   }
 }
@@ -27,7 +27,7 @@ deploy :: proc(t: Target) {
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     deploy(staging)
   }
 }

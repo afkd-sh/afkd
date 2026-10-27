@@ -12,13 +12,13 @@ heavy :: queue {
 
 web :: service(manual) {
   queue heavy
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo 起動
   }
 }
 
 upkeep :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     svc.start(web) // error: unknown name "svc" // hint: did you mean "daemon.start()"?
     svc.stop(web) // error: unknown name "svc" // hint: did you mean "daemon.stop()"?
     svc.restart(web) // error: unknown name "svc" // hint: did you mean "daemon.restart()"?

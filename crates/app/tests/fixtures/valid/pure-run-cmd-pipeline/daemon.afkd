@@ -13,7 +13,7 @@ nightly_pipeline :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./scripts/fetch.sh
     $ ./scripts/transform.sh
     $ ./scripts/load.sh

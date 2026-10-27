@@ -32,7 +32,7 @@ fn guarded_service(name: &str) -> String {
         r#"{name} :: service(interval) {{
   every 100ms
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     if sh("test ! -f {name}.marker").ok {{
       $ touch {name}.marker
     }}
@@ -51,7 +51,7 @@ fn counting_service(name: &str, file: &str) -> String {
         r#"{name} :: service(interval) {{
   every 100ms
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     $ echo ran >> {file}
   }}
 }}
@@ -264,7 +264,7 @@ fixer :: agent(claude) {}
 demo :: service(interval) {
   every 150ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     fixer <- "fix the bug"
     $ touch ran.marker
   }
@@ -687,7 +687,7 @@ fn a_daemon_quit_call_drains_and_exits_zero() {
 r :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f ran.marker").ok {
       $ touch ran.marker
       daemon.quit()
@@ -760,7 +760,7 @@ fn dropping_the_guard_takes_the_daemons_children_with_it() {
 worker :: service(interval) {
   every 200ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker
       $ echo $$ > child.pid; exec sleep 300

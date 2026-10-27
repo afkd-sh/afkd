@@ -1525,7 +1525,7 @@ mod tests {
         let imports = imports.join("; ");
         let body: String = body.lines().map(|l| format!("    {l}\n")).collect();
         format!(
-            "{imports}\n\nsite :: service(manual) {{\n  on_run(run: core.Run) {{\n{body}  }}\n}}\n"
+            "{imports}\n\nsite :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{body}  }}\n}}\n"
         )
     }
 
@@ -1678,7 +1678,7 @@ mod tests {
         format!(
             "import \"core\"; import \"core:daemon\"; import \"core:manual\"\n\n\
              heavy :: queue {{ capacity {capacity} }}\n\n\
-             site :: service(manual) {{\n  queue heavy\n\n  on_run(run: core.Run) {{\n    \
+             site :: service(manual) {{\n  queue heavy\n\n  on_run proc(run: core.Run) {{\n    \
              _ = daemon.set_capacity(heavy, 5)\n    \
              r := daemon.reset_capacity(heavy)\n    \
              if r != nil {{\n      fail(r.message)\n    }}\n  }}\n}}\n"

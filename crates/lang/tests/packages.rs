@@ -140,7 +140,7 @@ fn a_tree_without_package_lines_loads() {
     let dir = tree(&[
         (
             "daemon.afkd",
-            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"core\"; import \"core:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run(run: core.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
+            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"core\"; import \"core:manual\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run proc(run: core.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
         ),
         ("extra.afkd", "REPO :: \"/srv/afkd\"\n"),
         (
@@ -151,7 +151,7 @@ fn a_tree_without_package_lines_loads() {
         ("shared/drafts/wip.afkd", BROKEN),
         (
             "clients/acme/請求.afkd",
-            "import \"shared\"; import \"core\"; import \"core:manual\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run(run: core.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
+            "import \"shared\"; import \"core\"; import \"core:manual\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run proc(run: core.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
         ),
     ]);
     let program = load_tree(&dir, &[]);
@@ -824,7 +824,7 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
 fn a_script_is_told_from_a_daemon_config_by_its_own_declarations() {
     // §3.7: the entry file's own top-level declarations decide, read from the file alone.
     let script = "import \"core\"\n\nmain :: proc(run: core.Run, args: list[string]) {\n}\n";
-    let service = "import \"core\"; import \"core:manual\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
+    let service = "import \"core\"; import \"core:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
     let both = format!("{script}\n{}", service.replace("import \"core\"; ", ""));
     let dir = tree(&[
         ("s.afkd", script),

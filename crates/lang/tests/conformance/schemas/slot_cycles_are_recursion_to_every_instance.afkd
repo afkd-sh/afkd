@@ -15,7 +15,7 @@ deploy :: proc(t: Target) {
 
 staging :: Target {
   host "staging.example.com"
-  on_done() {
+  on_done proc() {
     deploy(production)
   }
 }

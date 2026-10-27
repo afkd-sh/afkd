@@ -8,13 +8,13 @@ lane :: queue
 
 misplaced :: service(manual) {
   sandbox lane // error: expected core.Sandbox, found core.Queue
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日本"
   }
 }
 
 scoped :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo start
     with sandbox(lane) { // error: expected core.Sandbox, found core.Queue
       $ make

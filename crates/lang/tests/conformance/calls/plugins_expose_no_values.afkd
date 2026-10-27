@@ -13,7 +13,7 @@ develop :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from kanban.me // error: plugin kanban has no value "me": plugins expose no values // hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     kanban.add_member(card, kanban.me) // warning: the kanban.Error? that kanban.add_member returns is never used // hint: check it, as in err := kanban.add_member(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.add_member(…) // error: plugin kanban has no value "me": plugins expose no values // hint: leave the argument out: member defaults to "me"
     kanban.add_member(card, (kanban.me)) // warning: the kanban.Error? that kanban.add_member returns is never used // hint: check it, as in err := kanban.add_member(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.add_member(…) // error: plugin kanban has no value "me": plugins expose no values // hint: leave the argument out: member defaults to "me"
     kanban.move_to(card, "In Progress — 進行中 ✓", at=(kanban.bottom)) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…) // error: plugin kanban has no value "bottom": plugins expose no values // hint: leave the argument out: at defaults to .top
@@ -21,14 +21,14 @@ develop :: service(kanban) {
     kanban.add_member(card) // warning: the kanban.Error? that kanban.add_member returns is never used // hint: check it, as in err := kanban.add_member(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.add_member(…)
     kanban.add_member(card, "me") // warning: the kanban.Error? that kanban.add_member returns is never used // hint: check it, as in err := kanban.add_member(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.add_member(…)
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
 
 nightly :: service(interval) {
   every 1h
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     // error-next: plugin kanban has no value "me": plugins expose no values // hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME") // error-next: plugin ghost has no value "me": plugins expose no values // hint: pass it in yourself: a constant of your own, or env.get("GHOST_ME")
     $ echo #{kanban.me} #{ghost.me}
     kanban.comment(card_of(run), "by #{kanban.me}\nsecond line ✓") // warning: the kanban.Error? that kanban.comment returns is never used // hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…) // error: plugin kanban has no value "me": plugins expose no values // hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")

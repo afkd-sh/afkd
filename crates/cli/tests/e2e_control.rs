@@ -37,7 +37,7 @@ const DEVELOP: &str = r#"import "core"; import "core:interval"
 develop :: service(interval) {
   every 1h
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -51,7 +51,7 @@ const WEDGED_THEN_MORE: &str = r#"import "core"; import "core:interval"
 develop :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f started.marker").ok {
       r := sh("touch started.marker; sleep 30")
       $ touch after.marker
@@ -221,11 +221,11 @@ develop :: service(interval) {
   every     1h
   autostart false
 
-  on_start() {
+  on_start proc() {
     $ test -f ready
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -617,7 +617,7 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
             "lunchbox",
             &format!(
                 "{DEVELOP}\nreview :: service(interval) {{\n  every 1h\n\n  \
-                 on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+                 on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
             ),
         )],
     );

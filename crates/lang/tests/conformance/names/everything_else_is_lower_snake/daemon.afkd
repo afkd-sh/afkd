@@ -22,13 +22,13 @@ Builder     :: agent(claude) { } // error: agent "Builder" is not lower_snake //
 repoJail    :: sandbox { network none } // error: sandbox "repoJail" is not lower_snake // hint: rename it to "repo_jail"
 HEAVY       :: queue // error: queue "HEAVY" is not lower_snake // hint: rename it to "heavy"
 nightlyDocs :: service(manual) { // error: service "nightlyDocs" is not lower_snake // hint: rename it to "nightly_docs"
-  on_run(Run: core.Run) { // error: parameter "Run" is not lower_snake // hint: rename it to "run"
+  on_run proc(Run: core.Run) { // error: parameter "Run" is not lower_snake // hint: rename it to "run"
     DoThing("nightly")
   }
 }
 review :: service(acmeKanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_run(_: core.Run, card: acmeKanban.Card) { }
+  on_run proc(_: core.Run, card: acmeKanban.Card) { }
 }
 
 Branch :: struct { branchName: string } // error: field "branchName" is not lower_snake // hint: rename it to "branch_name"

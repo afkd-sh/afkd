@@ -5,7 +5,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     chosen := staging.pick([ "a", "line one\nline 二" ])
     $ echo #{chosen}
     production.on_done("nothing runs")
@@ -25,14 +25,14 @@ Target :: schema {
 staging :: Target {
   host   "staging.example.com"
   notify "ops ✓"
-  pick(xs: list[string]) {
+  pick proc(xs: list[string]) {
     return xs[len(xs) - 1]
   }
 }
 
 production :: Target {
   host "例え.example.com"
-  pick(items: list[string]) {
+  pick proc(items: list[string]) {
     return items[0]
   }
 }

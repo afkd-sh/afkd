@@ -166,26 +166,26 @@ develop :: service(kanban) {
   max_attempts  2
   poll_interval 1m~3m
 
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     added := kanban.add_member(card)
     if added != nil { fail("kanban.add_member: #{added.message}") }
     moved := kanban.move_to(card, "In Progress", at=.top)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
   }
 
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     moved := kanban.move_to(card, "Review", at=.top)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
     commented := kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
     if commented != nil { fail("kanban.comment: #{commented.message}") }
   }
 
-  on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_park proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     commented := kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
     if commented != nil { fail("kanban.comment: #{commented.message}") }
   }
 
-  on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     moved := kanban.move_to(card, "Backlog", at=.bottom)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
     labelled := kanban.add_label(card, "Problem")
@@ -199,7 +199,7 @@ develop :: service(kanban) {
 
   env { GH_TOKEN: GH_TOKEN, PNPM_CONFIG_STORE_DIR: PNPM_STORE }
 
-  on_run(run: core.Run, card: kanban.Card) { task(run) }
+  on_run proc(run: core.Run, card: kanban.Card) { task(run) }
 }
 
 DISCUSS_PROMPT :: ``
@@ -247,5 +247,5 @@ discuss :: service(kanban) {
 
   env { GH_TOKEN: GH_TOKEN }
 
-  on_run(run: core.Run, card: kanban.Card) { discuss_task() }
+  on_run proc(run: core.Run, card: kanban.Card) { discuss_task() }
 }

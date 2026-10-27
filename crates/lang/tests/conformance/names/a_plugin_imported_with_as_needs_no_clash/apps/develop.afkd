@@ -6,13 +6,13 @@ develop :: service(board) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs — 募集中"
-  on_run(run: core.Run, card: board.Card) {
+  on_run proc(run: core.Run, card: board.Card) {
     _ = board.move_to(card, "Review — レビュー", at=.top)
   }
 }
 
 review :: service(kanban) { // error: unknown service kind "kanban" // hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
-  on_run(run: core.Run, card: board.Card) {
+  on_run proc(run: core.Run, card: board.Card) {
     _ = kanban.move_to(card, "Done", at=.bottom) // error: unknown name "kanban" // hint: this file imports "@test/kanban" as board: write board.move_to
   }
 }

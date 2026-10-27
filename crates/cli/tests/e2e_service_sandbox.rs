@@ -115,17 +115,17 @@ worker :: service(interval) {{
   work_dir "{work}"
   sandbox  confined
 
-  on_start() {{
+  on_start proc() {{
     $ touch on_start.ok; ( touch '{leak}/on_start.leak' ) 2>/dev/null || true
   }}
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     if sh("test ! -f on_run.ok").ok {{
       $ touch on_run.ok; ( touch '{leak}/on_run.leak' ) 2>/dev/null || true
     }}
   }}
 
-  on_stop() {{
+  on_stop proc() {{
     $ touch on_stop.ok; ( touch '{leak}/on_stop.leak' ) 2>/dev/null || true
   }}
 }}
@@ -201,9 +201,9 @@ fn bwrap_on_path() -> bool {
 ///
 /// Three services, driven together so one daemon covers both halves: `boxed_none` never
 /// runs, so *any* dir under it is lifecycle litter; `boxed_empty` runs an empty
-/// `on_run(run: core.Run) { }` on a fast interval, so its dirs exist (a run is still a run) but
-/// must be free of the sandbox narration; `driver` is the unsandboxed sentinel that proves the
-/// daemon actually booted and reached a run.
+/// `on_run proc(run: core.Run) { }` on a fast interval, so its dirs exist (a run is still a run)
+/// but must be free of the sandbox narration; `driver` is the unsandboxed sentinel that proves
+/// the daemon actually booted and reached a run.
 #[test]
 fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
     if !bwrap_on_path() {
@@ -220,14 +220,14 @@ locked :: sandbox {
 boxed_none :: service(manual) {
   sandbox locked
 
-  on_start() {
+  on_start proc() {
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 
-  on_stop() {
+  on_stop proc() {
   }
 }
 
@@ -235,14 +235,14 @@ boxed_empty :: service(interval) {
   every   100ms
   sandbox locked
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
   }
 }
 
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }
@@ -270,7 +270,7 @@ driver :: service(interval) {
             .unwrap_or_default(),
     );
 
-    // The runs of an empty `on_run(run: core.Run) { }` still mint their dirs (`run_once` is
+    // The runs of an empty `on_run proc(run: core.Run) { }` still mint their dirs (`run_once` is
     // untouched), but the body is empty all the way down: no `[sbox]` pair narrated into the
     // `run.log`, and no node opened — so the lazily-created `trace.jsonl` never appears.
     let logs = run_logs(dir.path(), "boxed_empty");
@@ -282,7 +282,7 @@ driver :: service(interval) {
         let body = std::fs::read_to_string(log).expect("read a run's run.log");
         assert!(
             !body.contains("[sbox]"),
-            "an empty `on_run(run: core.Run) {{ }}` under the property narrates no sandbox scope; {log:?} holds:\n{body}",
+            "an empty `on_run proc(run: core.Run) {{ }}` under the property narrates no sandbox scope; {log:?} holds:\n{body}",
         );
     }
     assert!(
@@ -316,7 +316,7 @@ hog :: service(interval) {
   every   100ms
   sandbox capped
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "決して — never"; touch hog.ran
   }
 }
@@ -324,7 +324,7 @@ hog :: service(interval) {
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }

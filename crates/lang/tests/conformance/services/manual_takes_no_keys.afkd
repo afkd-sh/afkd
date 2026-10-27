@@ -5,7 +5,7 @@ import "core"; import "core:manual"
 
 deploy :: service(manual) {
   every 1m // error: unknown setting "every" for service(manual) // hint: its settings are on_run, on_start, on_stop, work_dir
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./deploy.sh
   }
 }

@@ -6,7 +6,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     path := "x/a b;c'd"
     note := "line one\nline two 日本"
     empty := ""

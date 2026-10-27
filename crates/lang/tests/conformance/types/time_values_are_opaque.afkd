@@ -8,7 +8,7 @@
 import "core"; import "core:manual"; import "core:time"
 
 clock :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     t := time.now(1) // error: time.now takes 0 positional arguments // hint: remove the extra argument
     a := time.since(5) // error: expected time.Time, found int // note: parameter t of time.since takes a time.Time
     b := time.to_unix("日本 — ✓") // error: expected time.Time, found string // note: parameter t of time.to_unix takes a time.Time

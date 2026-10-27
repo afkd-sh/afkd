@@ -4,7 +4,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     m := { "web-ui": "日本 ✓" }
     $ echo before
     z := len(m["api-v2"] ?? fail())

@@ -5,7 +5,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo #{first_big([ 3, 12, 40 ])} #{first_big([ 1 ])}
     maybe(false)
     maybe(true)

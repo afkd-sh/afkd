@@ -14,19 +14,19 @@ Target :: schema {
 
 staging :: Target {
   host "staging.example.com"
-  pick(xs: list[string]) {
+  pick proc(xs: list[string]) {
     if len(xs) > 0 {
       return xs[0]
     }
   } // error: slot "pick" of "staging" can reach its end without returning string // hint: end every path with return or fail(…)
-  on_done() {
+  on_done proc() {
     return "done" // error: slot "on_done" declares no return type, so return takes no value // hint: declare it in the schema's slot type, as in name: proc() -> T
   }
 }
 
 production :: Target {
   host "example.com"
-  pick(xs: list[string]) {
+  pick proc(xs: list[string]) {
     return 1 // error: expected string, found int // note: pick returns string (daemon.afkd:29) // hint: write "1"
   }
 }

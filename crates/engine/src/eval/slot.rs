@@ -17,7 +17,7 @@ use super::value::{Handle, Val};
 /// The arguments `ctx`'s run passes its slot, in the order a slot's parameters name
 /// them: `run` when the slot is `passed_run`, the payload when the trigger stamped one,
 /// the outcome when the run is over. A slot names every one, though a forced run may
-/// pass no payload; the base `on_start()`/`on_stop()` name none.
+/// pass no payload; the base `on_start proc()`/`on_stop proc()` name none.
 pub(super) fn slot_args(ctx: &RunContext, passed_run: bool) -> Vec<Val> {
     let mut args = Vec::new();
     if passed_run {

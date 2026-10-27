@@ -5,7 +5,7 @@
 import "core"; import "core:manual"
 
 tally :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     n, _ := strconv.parse_int(" 42\n") // error: strconv is not imported in this file // hint: add import "core:strconv" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     f, _ := strconv.parse_float("日本 — 0.5 ✓")
     $ echo "#{n} #{f}"

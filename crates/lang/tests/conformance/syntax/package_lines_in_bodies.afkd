@@ -11,7 +11,7 @@ p :: proc() {
 // A definition body's setting line.
 s :: service(manual) {
   package main // error: a file's package is its directory; delete this line
-  on_run(run: core.Run) { }
+  on_run proc(run: core.Run) { }
 }
 
 // The first line of a nested body: the entry after it makes the braces a body. No
@@ -26,7 +26,7 @@ box :: sandbox { // error: sandbox "box" sets none of network, read_only and rea
 
 // …and of a nested code block, `;`-joined lines and all.
 t :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     package main; x := 1 // error: a file's package is its directory; delete this line
     y := x
   }

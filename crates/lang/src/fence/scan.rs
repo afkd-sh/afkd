@@ -222,7 +222,7 @@ pub fn frame_definitions(block: &str) -> String {
                     "start" | "stop" | "restart" | "run" if name != "self" => (
                         name,
                         format!(
-                            "{name} :: service(manual) {{\n  on_run(run: core.Run) {{ }}\n}}\n"
+                            "{name} :: service(manual) {{\n  on_run proc(run: core.Run) {{ }}\n}}\n"
                         ),
                     ),
                     _ => continue,

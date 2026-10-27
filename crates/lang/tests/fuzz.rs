@@ -904,7 +904,7 @@ impl<'a> Writer<'a> {
                     .out
                     .push_str(&format!("svc_{k} :: service(manual) {{\n")),
             }
-            self.out.push_str("  on_run(run: core.Run) {\n");
+            self.out.push_str("  on_run proc(run: core.Run) {\n");
             self.block(body, 2);
             self.out.push_str("  }\n}\n\n");
         }
@@ -1501,7 +1501,7 @@ fn the_seeds_hold_every_conformance_case_and_every_doc_fence() {
     // A `decl` or `steps` fence is seeded in its frame, its imports first.
     assert!(
         fences.iter().any(|fence| fence.starts_with("import ")
-            && fence.contains("doc :: service(manual) {\n  on_run(run: core.Run) {\n")),
+            && fence.contains("doc :: service(manual) {\n  on_run proc(run: core.Run) {\n")),
         "no fence is seeded in a steps frame"
     );
 }

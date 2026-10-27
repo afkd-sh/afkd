@@ -13,7 +13,7 @@ Target :: schema {
 
 staging :: Target {
   host "staging.example.com"
-  on_done() {
+  on_done proc() {
     $ ./notify.sh staging
   }
 }

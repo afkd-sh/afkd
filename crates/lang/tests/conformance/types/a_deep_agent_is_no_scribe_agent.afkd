@@ -19,7 +19,7 @@ ponder :: proc(a: scribe.Deep_Agent) -> bool {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     notes := draft(thinker, run.id) // error: expected scribe.Agent, found scribe.Deep_Agent // note: parameter a of draft is declared here (daemon.afkd:9)
     $ echo "#{notes.text} #{notes.score}"
   }

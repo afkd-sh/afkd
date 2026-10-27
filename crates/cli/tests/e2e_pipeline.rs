@@ -69,7 +69,7 @@ worker :: service(interval) {{
   every    100ms
   work_dir "{root}"
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
 {body}  }}
 }}
 "#,

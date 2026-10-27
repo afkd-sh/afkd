@@ -2,7 +2,7 @@ import "core"
 
 // No plugin import in this file: its kinds are not visible here.
 elsewhere :: service(kanban) { // error: unknown service kind "kanban" // hint: no plugin named kanban is imported in this file: add import "@acme/kanban" or import "@test/kanban"
-  on_run(run: core.Run, card: kanban.Card) { // error: unknown type "kanban.Card" // hint: no plugin named kanban is imported in this file: add import "@acme/kanban" or import "@test/kanban"
+  on_run proc(run: core.Run, card: kanban.Card) { // error: unknown type "kanban.Card" // hint: no plugin named kanban is imported in this file: add import "@acme/kanban" or import "@test/kanban"
     $ make
   }
 }

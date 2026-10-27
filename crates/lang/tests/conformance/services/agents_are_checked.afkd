@@ -54,7 +54,7 @@ report :: proc(outcome: core.Outcome) {
 
 ticker :: service(interval) {
   every 1s
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     ask()
     $ echo #{run.id} #{CARD}
     $ echo #{run.scratch_dir}
@@ -66,14 +66,14 @@ cards :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     $ echo claimed #{card.key}
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     note(run)
     ask()
   }
-  on_done(_: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(_: core.Run, card: kanban.Card, outcome: core.Outcome) {
     report(outcome)
     $ echo "done in #{outcome.duration}"
   }

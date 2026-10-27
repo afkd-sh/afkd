@@ -30,7 +30,7 @@ nightly_report :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./build-report.sh
   }
 }
@@ -100,8 +100,9 @@ their own: the steps they run take their place in the tree.
 
 A **proc** is a named, typed piece of code, called like a function —
 `lint_and_test()` — so several services can share one procedure. A service's own
-`on_start`, `on_run` and `on_stop` slots are code blocks of the same kind, run once
-when it starts, once per run, and once when it stops.
+`on_start`, `on_run` and `on_stop` slots are procs too, written in place as the
+setting's value, `on_run proc(run: core.Run) { … }`, and run once when it starts,
+once per run, and once when it stops.
 
 Steps nest, and a run is therefore a tree rather than a list. That is exactly what
 `afkd trace` prints — here for an `on_run` of a `$` line, a `parallel` of two `$`
@@ -243,7 +244,7 @@ weekly_bump :: service(daily) {
   at       "06:00"
   days     mon
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := git.fetch("origin", "main")
     if !r.ok { fail(r.error) }
     bump()

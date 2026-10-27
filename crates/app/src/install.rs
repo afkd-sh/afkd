@@ -1461,13 +1461,13 @@ deep :: proc(run: core.Run) {
 cards :: service(kanban) {
   board "https://kanban.example/b/42/看板"
 
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     deep(run)
   }
 }
 
 quiet :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     scribe <- "記録: note it"
   }
 }
@@ -1482,7 +1482,7 @@ scribe :: agent(claude) {
 }
 
 quiet :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     scribe <- "記録: note it"
   }
 }
@@ -1546,7 +1546,7 @@ quiet :: service(manual) {
         // Edges, not validity: a config broken elsewhere still imports what it imports —
         // and a host that has written no config at all is not nagged about one.
         let entry = "import \"core\"; import \"core:manual\"\n\nimport \"@local/notes\"\n\n\
-                     standup :: service(manual) {\n  on_run(run: core.Run) {\n    \
+                     standup :: service(manual) {\n  on_run proc(run: core.Run) {\n    \
                      undefined_proc(run)\n  }\n}\n";
         let mut all = V2_CONF_PACK.to_vec();
         all.push(("daemon.afkd", entry));

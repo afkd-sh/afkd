@@ -14,7 +14,7 @@ keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: a
 hook :: service(webhook) { // error: service kind webhook is not imported in this file // hint: add import "core:webhook" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run(run: afkd.Run, request: afkd.Webhook_Request) { // error: afkd.Webhook_Request is now webhook.Request // hint: write webhook.Request, and add import "core:webhook" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+  on_run proc(run: afkd.Run, request: afkd.Webhook_Request) { // error: afkd.Webhook_Request is now webhook.Request // hint: write webhook.Request, and add import "core:webhook" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     $ echo #{request.path}
   }
 }

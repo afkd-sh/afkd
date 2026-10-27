@@ -3,7 +3,7 @@
 import "core"; import "core:manual"
 
 s :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     // error-next: a `$` line needs a command // hint: write the command after `$`, as in `$ make test`
     $
   }

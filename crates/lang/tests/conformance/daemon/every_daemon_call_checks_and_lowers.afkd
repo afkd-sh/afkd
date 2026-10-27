@@ -12,13 +12,13 @@ heavy :: queue {
 
 web :: service(manual) {
   queue heavy
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo 起動
   }
 }
 
 upkeep :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := daemon.start(web)
     _ = daemon.stop(self)
     _ = daemon.restart(web, wait=true, timeout=5m)

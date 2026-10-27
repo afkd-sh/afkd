@@ -11,7 +11,7 @@ Target :: schema {
 
 staging :: Target {
   host "staging.example.com"
-  on_done() {
+  on_done proc() {
     staging.on_done() // error: recursive call: staging::on_done -> staging::on_done // hint: a proc cannot call itself, directly or through other procs
   }
 }

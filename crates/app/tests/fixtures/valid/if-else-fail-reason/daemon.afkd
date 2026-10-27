@@ -13,7 +13,7 @@ publish_or_fail :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test -f build/report.json").ok {
       $ ./scripts/publish.sh build/report.json
     } else {

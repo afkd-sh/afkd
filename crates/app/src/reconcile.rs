@@ -627,7 +627,7 @@ mod tests {
     /// A `service(interval)` named `name` whose `on_run` runs `cmd`, with `every 1s` and
     /// `settings` (each line ending in a newline).
     fn service(name: &str, settings: &str, cmd: &str) -> String {
-        format!("{name} :: service(interval) {{\n  every 1s\n{settings}  on_run(run: core.Run) {{\n    $ {cmd}\n  }}\n}}\n")
+        format!("{name} :: service(interval) {{\n  every 1s\n{settings}  on_run proc(run: core.Run) {{\n    $ {cmd}\n  }}\n}}\n")
     }
 
     /// The one-file program holding `services`, with the std imports they use.

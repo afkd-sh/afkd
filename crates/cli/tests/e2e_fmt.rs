@@ -39,7 +39,7 @@ build :: service(interval) {
     LABEL:      "媒体 ✓ ingest",
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./scripts/build.sh #{BRANCH}
     nightly <- `
       Fix the build on #{BRANCH} 🚀.
@@ -228,4 +228,27 @@ fn stdin_formats_to_stdout() {
     let (code, out, err) = afkd_stdin(root, &["-"], BROKEN);
     assert_eq!((code, out.as_str()), (Some(1), ""));
     assert!(err.starts_with("<stdin>:3:3: error: "), "{err}");
+}
+
+#[test]
+fn fmt_refuses_an_old_form_slot_and_leaves_the_file() {
+    // A slot written without its proc is an error, and `afkd fmt` names it with the hint
+    // that writes the proc in, rather than rewrite the file: every byte stays as written.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let old = "import \"core\"; import \"core:manual\"\n\n// 毎晩 ✓ 夜間ビルド\ngo :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本 🚀\n  }\n}\n";
+    write(root, "d/old.afkd", old);
+    let (code, out, err) = afkd(root, &["fmt", "d/old.afkd"]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "stderr=\n{err}");
+    assert!(
+        err.starts_with(
+            "d/old.afkd:5:9: error: slot \"on_run\" needs proc before its parameters\n"
+        ),
+        "{err}"
+    );
+    assert!(
+        err.contains("  hint: write on_run proc(run: core.Run) { … }\n"),
+        "{err}"
+    );
+    assert_eq!(read(root, "d/old.afkd"), old);
 }

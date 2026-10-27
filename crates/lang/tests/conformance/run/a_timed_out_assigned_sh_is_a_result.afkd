@@ -4,7 +4,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := sh("sleep 5", timeout=200ms)
     $ echo #{r.ok} #{r.code} #{r.error}
   }

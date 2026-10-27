@@ -31,7 +31,7 @@ build_release :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     // A `$` line stops at 10m, so the build and the upload write their own timeouts.
     with sandbox(repo_only) {
       built := sh("cargo build --release", timeout=30m)
@@ -50,11 +50,11 @@ audit_deps :: service(interval) {
   work_dir "/path/to/repo"
   sandbox  repo_only
 
-  on_start() {
+  on_start proc() {
     $ cargo fetch
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ cargo audit
   }
 }

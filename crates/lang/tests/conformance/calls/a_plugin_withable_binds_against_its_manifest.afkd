@@ -9,7 +9,7 @@ import "core:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     with locker.lock("deploy", wait=1m) {
       $ ./deploy.sh
     }

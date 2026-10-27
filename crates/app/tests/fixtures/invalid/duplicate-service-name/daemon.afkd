@@ -10,7 +10,7 @@ acme :: service(interval) {
   every    1h
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo first
   }
 }
@@ -19,7 +19,7 @@ acme :: service(interval) {
   every    2h
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo second
   }
 }

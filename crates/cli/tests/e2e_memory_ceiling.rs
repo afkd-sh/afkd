@@ -48,7 +48,7 @@ tight :: sandbox {{
 hog :: service(manual) {{
   work_dir "{work}"
   sandbox  tight
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     $ echo "膨張 — swelling"; head -c 300M /dev/zero | tail > /dev/null
   }}
 }}
@@ -56,7 +56,7 @@ hog :: service(manual) {{
 calm :: service(manual) {{
   work_dir "{work}"
   sandbox  tight
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     $ sleep 2; echo "穏やか — done"
   }}
 }}
@@ -64,14 +64,14 @@ calm :: service(manual) {{
 held :: service(manual) {{
   work_dir "{work}"
   sandbox  tight
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     $ sleep 30
   }}
 }}
 
 free :: service(manual) {{
   work_dir "{work}"
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     $ sleep 30
   }}
 }}

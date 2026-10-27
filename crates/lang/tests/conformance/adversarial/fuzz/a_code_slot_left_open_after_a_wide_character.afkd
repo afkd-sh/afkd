@@ -7,5 +7,5 @@ Target :: schema {
 }
 
 staging :: Target { // error: unclosed `{`
-  pick(xs: list[string]) { // error: unclosed `{`
+  pick proc(xs: list[string]) { // error: unclosed `{`
     $ echo 日本

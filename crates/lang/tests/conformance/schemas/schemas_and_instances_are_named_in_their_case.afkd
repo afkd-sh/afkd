@@ -15,7 +15,7 @@ deploy_target :: schema { host: string } // error: schema "deploy_target" is not
 
 Staging :: Target { // error: instance "Staging" is not lower_snake // hint: rename it to "staging"
   host "staging.example.com"
-  pick(xs: list[string]) {
+  pick proc(xs: list[string]) {
     return xs[0]
   }
 }

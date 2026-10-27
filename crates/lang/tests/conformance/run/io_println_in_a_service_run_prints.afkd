@@ -6,7 +6,7 @@
 import "core"; import "core:manual"; import "core:io"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     io.print("名前: ")
     $ echo between
     io.println("日本 ✓ $HOME `id` 'q' * ; ls")

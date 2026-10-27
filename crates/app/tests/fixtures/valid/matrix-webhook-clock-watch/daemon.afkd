@@ -34,7 +34,7 @@ doorbell :: service(webhook) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: core.Run, request: webhook.Request) {
+  on_run proc(run: core.Run, request: webhook.Request) {
     $ ./scripts/handle-delivery.sh
   }
 }
@@ -46,7 +46,7 @@ nightly_scan :: service(hourly) {
   work_dir "/home/user/Projects/acme"
   sandbox  scan_box
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./scripts/scan.sh
   }
 }
@@ -59,7 +59,7 @@ on_change :: service(fswatch) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     verify()
   }
 }

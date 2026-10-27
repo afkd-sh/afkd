@@ -28,7 +28,7 @@ default :: proc(a := 1 + , b: int) -> int { return b } // error: expected an exp
 unnamed :: proc(1, b: int) -> int { return b } // error: expected a parameter name, found `1`
 
 site :: service(manual) {
-  on_run(run: 1) { // error: expected a type, found `1`
+  on_run proc(run: 1) { // error: expected a type, found `1`
     $ echo hi
   }
 }

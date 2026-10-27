@@ -795,7 +795,7 @@ fn v1_forms_are_code_shaped() {
     // English, and the v2 slots, are not the v1 forms.
     for line in [
         "include the file in your config",
-        "on_start() {",
+        "on_start proc() {",
         "on_init {",
     ] {
         assert!(retired(line).is_empty(), "{line}");

@@ -12,7 +12,7 @@ open_with :: proc(key: string? = nil) -> claude.Session {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     fresh := claude.session_open(coder)
     none := claude.session_open(coder, nil)
     passed := open_with()

@@ -8,7 +8,7 @@ import "core:interval" as every
 beat :: service(interval) { // error: unknown service kind "interval" // hint: this file imports "core:interval" as every: write service(every)
   every 30m
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo alive
   }
 }

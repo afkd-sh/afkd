@@ -26,7 +26,7 @@ docs :: service(fswatch) {
     SITE:      "#{SITES.blog.host} ✓",
   }
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     for path in changes {
       $ echo #{path}
     }
@@ -38,7 +38,7 @@ blog :: service(fswatch) {
   ignore   [ ]
   work_dir SITES.blog.dir
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ make build
   }
 }

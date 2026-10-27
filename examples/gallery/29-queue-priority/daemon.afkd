@@ -53,7 +53,7 @@ reindexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := sh("./reindex.sh", timeout=45m)
     if !r.ok { fail("reindex: #{r.error}") }
   }
@@ -67,7 +67,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     r := sh("./build.sh", timeout=10m)
     if !r.ok { fail("build: #{r.error}") }
   }
@@ -81,7 +81,7 @@ hotfix :: service(manual) {
   queue    heavy
   priority high
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := sh("./ship-hotfix.sh", timeout=10m)
     if !r.ok { fail("hotfix: #{r.error}") }
   }

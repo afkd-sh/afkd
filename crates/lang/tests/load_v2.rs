@@ -72,9 +72,9 @@ fn refused(outcome: LoadOutcome) -> ConfigError {
 }
 
 const MAIN: &str =
-    "import \"core\"; import \"core:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
+    "import \"core\"; import \"core:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
 const TOOLS: &str =
-    "import \"core\"; import \"core:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run(run: core.Run) {\n    $ echo beat\n  }\n}\n";
+    "import \"core\"; import \"core:interval\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run proc(run: core.Run) {\n    $ echo beat\n  }\n}\n";
 
 #[test]
 fn a_clean_tree_lowers_and_lists_main_first() {
@@ -114,15 +114,15 @@ fn a_nested_package_lowers_under_its_last_segment() {
     let (dir, outcome) = load(&[
         (
             "daemon.afkd",
-            "import \"shared\"; import \"core\"; import \"core:manual\"\nimport \"clients/acme\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 監視\n  }\n}\n",
+            "import \"shared\"; import \"core\"; import \"core:manual\"\nimport \"clients/acme\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 監視\n  }\n}\n",
         ),
         (
             "shared/queues.afkd",
-            "import \"core\"; import \"core:manual\"\nx :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo shared\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\nx :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo shared\n  }\n}\n",
         ),
         (
             "clients/acme/請求.afkd",
-            "import \"core\"; import \"core:interval\"\ny :: service(interval) {\n  every 1h\n  description \"Acme — 請求書の送付\"\n  on_run(run: core.Run) {\n    $ echo acme\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\ny :: service(interval) {\n  every 1h\n  description \"Acme — 請求書の送付\"\n  on_run proc(run: core.Run) {\n    $ echo acme\n  }\n}\n",
         ),
     ]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
@@ -186,11 +186,11 @@ fn every_error_comes_back_in_file_order() {
     let (dir, outcome) = load(&[
         (
             "daemon.afkd",
-            "import \"core\"; import \"core:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    n := 1 + \"x\"\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    n := 1 + \"x\"\n  }\n}\n",
         ),
         (
             "tools/tools.afkd",
-            "import \"core\"; import \"core:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run(run: core.Run) {\n    $ echo beat\n  }\n}\n",
+            "import \"core\"; import \"core:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: core.Run) {\n    $ echo beat\n  }\n}\n",
         ),
     ]);
     assert!(outcome.config.is_none());
@@ -231,7 +231,7 @@ fn every_plugin_import_is_recorded_at_its_file_and_line_errors_or_not() {
     let (dir, outcome) = load(&[
         (
             "daemon.afkd",
-            "import \"core\"; import \"core:manual\"\n\nimport \"@local/notes\"\nimport \"tools\"\n\n// 日本語のコメント\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo hi\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\n\nimport \"@local/notes\"\nimport \"tools\"\n\n// 日本語のコメント\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo hi\n  }\n}\n",
         ),
         (
             "tools/tools.afkd",
@@ -265,7 +265,7 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
     // it still comes back with its file's source line and carets.
     let (dir, outcome) = load(&[(
         "daemon.afkd",
-        "import \"core\"; import \"core:manual\"\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+        "import \"core\"; import \"core:manual\"\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
     )]);
     assert!(outcome.config.is_none());
     let [finding] = outcome.errors.as_slice() else {
@@ -349,7 +349,7 @@ fn headlines(outcome: &LoadOutcome) -> (Vec<String>, Vec<String>) {
 
 /// A file with `main` and services: `tick` before `main`, a three-copy `pool` after it,
 /// and daemon calls in both kinds of code.
-const MIXED: &str = "import \"core\"; import \"core:manual\"\n\ntick :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: list[string]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances 3\n  description \"工作 — a pool of three, each its own copy\"\n  on_run(run: core.Run) {\n    $ echo pool\n  }\n}\n";
+const MIXED: &str = "import \"core\"; import \"core:manual\"\n\ntick :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本\n  }\n}\n\nmain :: proc(args: list[string]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\npool :: service(manual) {\n  instances 3\n  description \"工作 — a pool of three, each its own copy\"\n  on_run proc(run: core.Run) {\n    $ echo pool\n  }\n}\n";
 
 /// The service names a config lowered.
 fn service_names(outcome: &LoadOutcome) -> Vec<String> {
@@ -408,7 +408,7 @@ fn a_file_with_main_and_services_loads_as_a_daemon_config() {
 /// stays a valid daemon file (§3.7).
 #[test]
 fn a_scripts_service_errors_are_the_daemons() {
-    let text = "import \"core\"; import \"core:interval\"\n\nmain :: proc(args: list[string]) {\n}\n\nodd :: service(nope) {\n}\n\nbeat :: service(interval) {\n  on_run(run: core.Run) {\n    $ echo 鼓動\n  }\n}\n";
+    let text = "import \"core\"; import \"core:interval\"\n\nmain :: proc(args: list[string]) {\n}\n\nodd :: service(nope) {\n}\n\nbeat :: service(interval) {\n  on_run proc(run: core.Run) {\n    $ echo 鼓動\n  }\n}\n";
     let errors = |by_hand| {
         let (_, outcome) = load_entry_as(&[("m.afkd", text)], "m.afkd", by_hand);
         let mut errors = headlines(&outcome).0;
@@ -428,7 +428,7 @@ fn a_scripts_service_errors_are_the_daemons() {
 /// twice. A plain proc follows the load: by hand, it names a service by a string.
 #[test]
 fn a_mixed_files_daemon_calls_check_the_same_both_ways() {
-    let text = "import \"core\"; import \"core:daemon\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = daemon.run(\"tick\")\n  _ = daemon.set_capacity(\"heavy\", 2)\n  poke :: proc() {\n    _ = daemon.restart(\"tick\")\n  }\n  poke()\n}\n\ntick :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.stop(other)\n  }\n}\n\nother :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 他\n  }\n}\n";
+    let text = "import \"core\"; import \"core:daemon\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = daemon.run(\"tick\")\n  _ = daemon.set_capacity(\"heavy\", 2)\n  poke :: proc() {\n    _ = daemon.restart(\"tick\")\n  }\n  poke()\n}\n\ntick :: service(manual) {\n  on_run proc(run: core.Run) {\n    _ = daemon.stop(other)\n  }\n}\n\nother :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 他\n  }\n}\n";
     for by_hand in [false, true] {
         let (_, outcome) = load_entry_as(&[("m.afkd", text)], "m.afkd", by_hand);
         let (errors, _) = headlines(&outcome);
@@ -464,13 +464,13 @@ fn a_mixed_script_still_declares_no_queue_or_daemon_block() {
 }
 
 /// A daemon config's own file: one manual service, no `main`.
-const DAEMON: &str = "import \"core\"; import \"core:manual\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
+const DAEMON: &str = "import \"core\"; import \"core:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
 
 /// An installed script: `main` and a service of its own.
-const A_FILE: &str = "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\na_svc :: service(manual) {\n  description \"一つ目 — the first installed file, its run a long line of 日本語\"\n  on_run(run: core.Run) {\n    $ echo a\n  }\n}\n";
+const A_FILE: &str = "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n  for a in args {\n    $ echo \"引数 #{a}\"\n  }\n}\n\na_svc :: service(manual) {\n  description \"一つ目 — the first installed file, its run a long line of 日本語\"\n  on_run proc(run: core.Run) {\n    $ echo a\n  }\n}\n";
 
 /// Another installed script, its `main` further down and defining a proc it calls.
-const B_FILE: &str = "// 二つ目のスクリプト\n// installed beside a.afkd\nimport \"core\"; import \"core:manual\"\n\nb_svc :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo b\n  }\n}\n\nmain :: proc(args: list[string]) {\n  poke :: proc() {\n    $ echo \"突く\"\n  }\n  poke()\n}\n";
+const B_FILE: &str = "// 二つ目のスクリプト\n// installed beside a.afkd\nimport \"core\"; import \"core:manual\"\n\nb_svc :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo b\n  }\n}\n\nmain :: proc(args: list[string]) {\n  poke :: proc() {\n    $ echo \"突く\"\n  }\n  poke()\n}\n";
 
 /// The 1-based line of `text`'s first top-level `main ::`.
 fn main_line(text: &str) -> usize {
@@ -628,7 +628,7 @@ fn other_duplicates_in_package_main_are_still_declared_twice() {
     );
 
     let manual_main =
-        "main :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 主\n  }\n}\n";
+        "main :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 主\n  }\n}\n";
     let daemon_main = format!("{DAEMON}\n{manual_main}");
     one_error(
         &[("daemon.afkd", &daemon_main), ("a.afkd", A_FILE)],

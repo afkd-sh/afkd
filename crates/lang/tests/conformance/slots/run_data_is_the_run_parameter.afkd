@@ -11,7 +11,7 @@ note :: proc(run: core.Run, text: string) {
 
 develop :: service(manual) {
   instances 2
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     note(run, "日本 ✓ run #{run.id}")
     $ ls "$AFKD_SCRATCH_DIR" "#{run.scratch_dir}"
     $ echo "$AFKD_INSTANCE/$AFKD_INSTANCE_COUNT"

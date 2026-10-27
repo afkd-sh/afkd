@@ -6,7 +6,7 @@
 import "core"; import "core:manual"; import "core:env"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     m := { "web-ui": "ウェブ", blog: "" }
     key := "日本"
     a := m["shop"]

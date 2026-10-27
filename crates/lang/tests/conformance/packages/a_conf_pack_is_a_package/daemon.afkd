@@ -8,7 +8,7 @@ import "core"; import "core:daemon"; import "core:manual"
 import "@local/notes" as other
 
 digest :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = daemon.run(other.triage)
     $ echo #{other.GREETING}
   }

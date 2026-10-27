@@ -32,7 +32,7 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
 
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     ship("staging") // error: expected Target, found string // note: parameter target of ship is declared here (apps/misuse.afkd:12) // hint: write .staging
     ship(.stagng) // error: Target has no member "stagng" // hint: did you mean .staging?
     m := Http.get
@@ -55,7 +55,7 @@ develop :: service(kanban) {
     Target = t // error: cannot assign to enum "Target" // hint: an enum is a type
   }
 
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ make
   }
 }

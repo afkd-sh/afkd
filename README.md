@@ -95,7 +95,7 @@ weekly_bump :: service(daily) {
   at       "06:00"
   days     mon
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := git.fetch("origin", "main")
     if !r.ok { fail(r.error) }
     bump()
@@ -134,11 +134,11 @@ welcome :: service(interval) {
 
   work_dir "/tmp"
 
-  on_start() {
+  on_start proc() {
     $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/daemon.afkd) to define your own agents and services - see the commented examples in that file.'
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo 'afkd heartbeat: still running (default welcome service).'
   }
 }

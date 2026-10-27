@@ -434,9 +434,9 @@ pub enum SettingValue {
     },
     /// Statements in braces with no parameter list. Empty braces `{ }` read as an empty
     /// block too, so the checker takes an empty `Block` for an empty map or body where
-    /// its schema wants one; a code slot written this way lacks its parentheses.
+    /// its schema wants one; a code slot written this way lacks its proc.
     Block(Block),
-    /// A code slot: `on_run(run: core.Run, card: kanban.Card) { … }` (lang-v2 §12.6).
+    /// A code slot: `on_run proc(run: core.Run, card: kanban.Card) { … }` (lang-v2 §12.6).
     Slot(Slot),
     /// A nested settings body: `keys { global { quit "ctrl-q" } }`.
     Body(Body),
@@ -455,7 +455,7 @@ impl SettingValue {
     }
 }
 
-/// `(params) { statements }` after a code slot's key.
+/// `proc(params) { statements }` after a code slot's key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slot {
     /// The parameters, in order.
@@ -464,7 +464,7 @@ pub struct Slot {
     pub params_span: Span,
     /// The statements.
     pub body: Block,
-    /// From `(` to the body's `}`.
+    /// From `proc` to the body's `}`; from `(` in a slot written without its `proc`.
     pub span: Span,
 }
 

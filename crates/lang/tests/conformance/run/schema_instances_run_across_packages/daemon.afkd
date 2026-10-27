@@ -8,7 +8,7 @@ import "core"; import "core:manual"
 import "deploy"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     deploy.staging.on_done()
     ship(local_target)
     $ echo #{deploy.staging.host}
@@ -21,7 +21,7 @@ ship :: proc(t: deploy.Target) {
 
 local_target :: deploy.Target {
   host "local ✓"
-  on_done() {
+  on_done proc() {
     $ echo notify local
   }
 }

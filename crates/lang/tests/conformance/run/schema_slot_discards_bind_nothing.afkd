@@ -5,7 +5,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     one.pair(1, "ü 二")
     two.pair(1, "ü 二")
   }
@@ -16,13 +16,13 @@ Pairs :: schema {
 }
 
 one :: Pairs {
-  pair(_: int, b: string) {
+  pair proc(_: int, b: string) {
     $ echo #{b}
   }
 }
 
 two :: Pairs {
-  pair(_: int, _: string) {
+  pair proc(_: int, _: string) {
     $ echo none
   }
 }

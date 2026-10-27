@@ -31,7 +31,7 @@ worker :: service(daily) {
   at       [ "13:00" ]
   timezone "UTC"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -99,7 +99,7 @@ locked :: sandbox {
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo outside > outside.txt
       with env.vars({ K: "v" }) {
@@ -224,7 +224,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       with sandbox(locked) {{
         orchestrator()
@@ -332,7 +332,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       for _ in 0..<2 {{
         with sandbox(locked) {{
@@ -450,7 +450,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       parallel {{
         with sandbox(pol_a) {{

@@ -15,7 +15,7 @@ daemon_of :: proc(fs: string, env: map[string], time: int) -> string {
 }
 
 nightly :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo #{daemon_of("日本", { home: "/home/ünï" }, 3)}
     afkd.note("夜")
     git.sync()

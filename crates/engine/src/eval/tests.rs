@@ -271,7 +271,7 @@ fn service(body: &str, rest: &str) -> String {
     let imports: Vec<String> = imports.iter().map(|p| format!("import \"{p}\"")).collect();
     let imports = imports.join("; ");
     let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
-    format!("{imports}\n\nsite :: service(manual) {{\n  on_run(run: core.Run) {{\n{body}  }}\n}}\n{rest}")
+    format!("{imports}\n\nsite :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{body}  }}\n}}\n{rest}")
 }
 
 /// The text of the conformance suite's run case `run/<name>.afkd`, whose output the
@@ -763,7 +763,7 @@ fn proc_values_run_as_their_own_calls_from_every_position() {
 fn what_no_checked_program_reaches_faults_instead_of_panicking() {
     let hooks = kanban(
         "import \"@test/kanban\"",
-        "  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.ok}\n  }",
+        "  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.ok}\n  }",
     );
     let daemon = format!("{hooks}\ntidy :: proc(dir: string) {{\n  $ echo #{{dir}}\n}}\n");
     let h = Harness::files(&[("daemon.afkd", &daemon)]);
@@ -2540,7 +2540,7 @@ fn changes_reach_an_fswatch_slot() {
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     for c in changes {
       $ echo changed #{c}
     }
@@ -2623,7 +2623,7 @@ fn the_request_reaches_a_webhook_slot() {
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run(run: core.Run, request: webhook.Request) {
+  on_run proc(run: core.Run, request: webhook.Request) {
     event := request.headers["x-forge-event"] ?? "none"
     $ echo #{request.method} #{request.path} #{event} #{len(request.headers)}
     $ echo #{request.body}
@@ -2670,13 +2670,13 @@ hook :: service(webhook) {
 fn outcome_and_item_reach_the_hooks() {
     let hooks = kanban(
         "import \"@test/kanban\"",
-        r#"  on_claim(card: kanban.Card) {
+        r#"  on_claim proc(card: kanban.Card) {
     $ echo claimed #{card.id} #{card.key}
   }
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo done #{card.key} #{outcome.ok} #{outcome.duration} #{outcome.error}
   }
-  on_fail(_: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_fail proc(_: core.Run, card: kanban.Card, outcome: core.Outcome) {
     if !outcome.ok {
       $ echo failed #{card.key} after #{outcome.duration}: #{outcome.error}
     }
@@ -2721,12 +2721,12 @@ fn card_slots(line: &str) -> String {
     let slot = |head: &str, name: &str| format!("  {head} {{\n    $ echo {name} {line}\n  }}\n");
     [
         "import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {\n".to_string(),
-        slot("on_claim(card: kanban.Card)", "claim"),
-        "  on_run(run: core.Run, card: kanban.Card) {\n    for label in card.labels {\n      $ echo label #{label}\n    }\n".to_string(),
+        slot("on_claim proc(card: kanban.Card)", "claim"),
+        "  on_run proc(run: core.Run, card: kanban.Card) {\n    for label in card.labels {\n      $ echo label #{label}\n    }\n".to_string(),
         format!("    $ echo run {line}\n    $ echo ran\n  }}\n"),
-        slot("on_done(_: core.Run, card: kanban.Card, _: core.Outcome)", "done"),
-        slot("on_fail(_: core.Run, card: kanban.Card, _: core.Outcome)", "fail"),
-        slot("on_park(_: core.Run, card: kanban.Card, _: core.Outcome)", "park"),
+        slot("on_done proc(_: core.Run, card: kanban.Card, _: core.Outcome)", "done"),
+        slot("on_fail proc(_: core.Run, card: kanban.Card, _: core.Outcome)", "fail"),
+        slot("on_park proc(_: core.Run, card: kanban.Card, _: core.Outcome)", "park"),
         "}\n".to_string(),
     ]
     .concat()
@@ -3106,7 +3106,11 @@ fn session_none_per_claim_and_shared_key_by_service_and_agent() {
         1,
     )
     .replacen("service(manual)", "service(kanban)", 1)
-    .replacen("on_run(run: core.Run)", "on_run(run: core.Run, card: kanban.Card)", 1)
+    .replacen(
+        "on_run proc(run: core.Run)",
+        "on_run proc(run: core.Run, card: kanban.Card)",
+        1,
+    )
         + "\ncold :: agent(claude) {\n  session none\n}\n\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nkeeper :: agent(codex) {\n  session shared\n}\n";
     let h = Harness::files(&[("daemon.afkd", &src)]);
     let session = |name: &str| {
@@ -3180,7 +3184,7 @@ coder :: agent(claude) {
 }
 
 site :: service(kanban) {
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     chat := claude.session_open(coder)                 // a new conversation
     chat <- "read task.md and plan the change"
     chat <- `
@@ -3194,7 +3198,7 @@ site :: service(kanban) {
 
     coder <- "summarise the repo"                      // a plain send is unchanged
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -3592,7 +3596,7 @@ import "core:daily"
 site :: service(daily) {
   at [ "02:00" ]
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     notes, _ := fs.read_file("#{run.scratch_dir}/notes.md")
     $ echo #{notes}
   }
@@ -3970,7 +3974,7 @@ fn git_calls_run_their_command_line_and_read_its_end() {
 }
 
 /// `web`, another manual service beside `site`.
-const WEB: &str = "web :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
+const WEB: &str = "web :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n";
 
 /// Runs `h`'s `site` with a control handle, answering the one request it sends with
 /// `outcome` as the supervisor would: the run's signal, and the request's command
@@ -5109,14 +5113,14 @@ impl PluginActions for RecordingActions {
 /// `daemon.afkd` importing `@test/kanban` as `import` spells it, with service `site` of
 /// its `card` kind holding `hooks` and a trivial `on_run`.
 fn kanban(import: &str, hooks: &str) -> String {
-    format!("import \"core\"\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run(run: core.Run, card: kanban.Card) {{\n    $ true\n  }}\n}}\n")
+    format!("import \"core\"\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run proc(run: core.Run, card: kanban.Card) {{\n    $ true\n  }}\n}}\n")
 }
 
 /// `daemon.afkd` importing `@test/kanban`, with service `site` of its `card` kind whose
 /// `on_run` is `body`, then `rest`.
 fn kanban_run(body: &str, rest: &str) -> String {
     let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
-    format!("import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  on_run(run: core.Run, card: kanban.Card) {{\n{body}  }}\n}}\n{rest}")
+    format!("import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  on_run proc(run: core.Run, card: kanban.Card) {{\n{body}  }}\n}}\n{rest}")
 }
 
 impl Harness {
@@ -5139,7 +5143,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            r#"  on_claim(card: kanban.Card) {
+            r#"  on_claim proc(card: kanban.Card) {
     kanban.move_to("In Progress — 進行中 ✓", at=.top)
     kanban.add_member("afkd-bot ✓")
     r := kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2])
@@ -5284,7 +5288,7 @@ ping :: proc() {
 }
 
 digest :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     kanban.note("from on_run — 実行 ✓", labels=["on_run"])
     ping()
   }
@@ -5297,7 +5301,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim(card: kanban.Card) {\n    kanban.comment(\"claimed — 取得 ✓\")\n  }",
+            "  on_claim proc(card: kanban.Card) {\n    kanban.comment(\"claimed — 取得 ✓\")\n  }",
         ),
     )])
     .with_plugin_calls(RecordingCalls::default());
@@ -5333,7 +5337,7 @@ fn a_failed_per_call_action_is_an_error_and_unused_is_dropped() {
 import "@test/kanban"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := kanban.note("read ✓")
     if r != nil {
       $ echo #{r.message}

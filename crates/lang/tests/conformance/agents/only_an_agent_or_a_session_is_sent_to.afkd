@@ -7,7 +7,7 @@ coder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     maybe: claude.Session? = nil
     maybe <- "plan" // error: only an agent or a session can be sent to, found claude.Session? // hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
     "notes" <- "plan" // error: only an agent or a session can be sent to, found string // hint: send to an agent definition: <agent> <- prompt

@@ -16,8 +16,8 @@ nightly :: service(daily) {
   at   [ "02:00" ]
   days [ mon, tue, wed ]
   env { MODE: hihg } // error: unknown name "hihg" // hint: a string is quoted: "hihg"
-  on_run(run: core.Run) { }
-  on_stop() {
+  on_run proc(run: core.Run) { }
+  on_stop proc() {
     gate(hihg) // error: unknown name "hihg"
     level := hihg // error: unknown name "hihg"
     items := [ hihg ] // error: unknown name "hihg"

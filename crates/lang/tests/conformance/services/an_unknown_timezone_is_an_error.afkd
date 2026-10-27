@@ -8,7 +8,7 @@ import "core"; import "core:daily"; import "core:hourly"; import "core:monthly"
 typo :: service(daily) {
   at       "02:30"
   timezone "Europe/Olso" // error: unknown timezone "Europe/Olso" // hint: did you mean "Europe/Oslo"?
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "夜 ✓"
   }
 }
@@ -16,7 +16,7 @@ typo :: service(daily) {
 far :: service(hourly) {
   at       ":15"
   timezone "Mars/Olympus" // error: unknown timezone "Mars/Olympus" // hint: write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "火星 ✓"
   }
 }
@@ -25,7 +25,7 @@ unicode :: service(monthly) {
   day      last
   at       "18:00"
   timezone "Asia/東京" // error: unknown timezone "Asia/東京" // hint: write an IANA zone name
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "東京 ✓"
   }
 }
@@ -33,7 +33,7 @@ unicode :: service(monthly) {
 empty :: service(daily) {
   at       "02:30"
   timezone "" // error: unknown timezone "" // hint: or drop the setting to use the system's zone
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "空 ✓"
   }
 }
@@ -41,7 +41,7 @@ empty :: service(daily) {
 newline :: service(daily) {
   at       "02:30"
   timezone "Europe/Oslo\n" // error: unknown timezone "Europe/Oslo\n" // hint: did you mean "Europe/Oslo"?
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "改行 ✓"
   }
 }
@@ -49,14 +49,14 @@ newline :: service(daily) {
 lower :: service(daily) {
   at       "02:30"
   timezone "asia/tokyo"
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "東京 ✓"
   }
 }
 
 local :: service(daily) {
   at "02:30"
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "地元 ✓"
   }
 }

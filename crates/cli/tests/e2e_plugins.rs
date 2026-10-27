@@ -40,7 +40,7 @@ fn trigger_config(body: &str) -> String {
     format!(
         "import \"core\"\n\nimport \"@local/linear\"\n\n\
          cards :: service(linear) {{\n{body}\n\n  \
-         on_run(run: core.Run, issue: linear.Issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
+         on_run proc(run: core.Run, issue: linear.Issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
     )
 }
 
@@ -141,8 +141,8 @@ fn hook_config(hook: &str) -> String {
         "import \"core\"; import \"vendor:claude\"\n\nimport \"@local/linear\"\n\n\
          coder :: agent(claude) {{}}\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
-         on_run(run: core.Run, issue: linear.Issue) {{\n    coder <- \"triage #{{issue.key}}\"\n  }}\n\n  \
-         on_done(run: core.Run, issue: linear.Issue, outcome: core.Outcome) {{\n    {hook}\n  }}\n}}\n"
+         on_run proc(run: core.Run, issue: linear.Issue) {{\n    coder <- \"triage #{{issue.key}}\"\n  }}\n\n  \
+         on_done proc(run: core.Run, issue: linear.Issue, outcome: core.Outcome) {{\n    {hook}\n  }}\n}}\n"
     )
 }
 
@@ -320,7 +320,7 @@ cards :: service(interval) {{
   work_dir "{root}"
   every    200ms
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     if sh("test ! -f ran.marker").ok {{
       $ touch ran.marker
       r := reviewer <- ``

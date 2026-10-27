@@ -11,7 +11,7 @@ sync :: service(hourly) {
   timezone "Europe/Oslo"
   catch_up false
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "同期 ✓"
   }
 }

@@ -10,7 +10,7 @@ check :: proc(name: string) {
 
 site :: service(manual) {
   work_dir None // error: unknown name "None" // hint: afkd spells "no value" nil, and only a T? holds it
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make
   }
 }

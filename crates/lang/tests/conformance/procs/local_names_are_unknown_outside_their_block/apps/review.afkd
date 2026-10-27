@@ -17,7 +17,7 @@ other :: proc() {
 
 site :: service(interval) {
   every 30m
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     critic <- "from a slot" // error: unknown name "critic"
   }
 }

@@ -3,7 +3,7 @@
 import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := sh("cargo test")
     $ echo "#{r.ok} #{r.code} #{r.stdout} #{r.stderr} #{r.error} #{r.duration}"
     d := fs.make_dir("out/ünï 日本")

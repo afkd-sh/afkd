@@ -7,7 +7,7 @@
 import "core"; import "core:manual"; import "core:time"
 
 clock :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     start := time.now()
     unix := time.to_unix(start)
     near := sh("d=$(( $(date +%s) - #{unix} )); [ \"$d\" -ge 0 ] && [ \"$d\" -le 2 ]")

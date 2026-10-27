@@ -20,7 +20,7 @@ deploy :: service(interval) {
   work_dir "/path/to/repo"
   env      { DEPLOY_ENV: "staging", LOG_LEVEL: "info" }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     // A `$` line stops at 10m, so the build and the deploy write their own timeouts.
     built := sh("./scripts/build.sh", timeout=30m)
     if !built.ok { fail("build: #{built.error}") }

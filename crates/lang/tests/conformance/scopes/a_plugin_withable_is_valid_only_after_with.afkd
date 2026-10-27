@@ -7,7 +7,7 @@ import "core:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     lease := locker.lock("x") // error: a core.Scope is valid only directly after with // hint: enter it: with locker.lock("x") { … }
     locker.lock("y") // error: a core.Scope is valid only directly after with // hint: enter it: with locker.lock("y") { … }
     with (locker.lock("deploy — 配備")) {

@@ -18,7 +18,7 @@ price :: proc(r: claude.Reply) -> float {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     work(coder, ["plan the 日本語 docs", "build it"])
     reply := coder <- "go"
     $ echo "#{reply.cost} $#{price(reply)}"

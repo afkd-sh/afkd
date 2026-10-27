@@ -6,7 +6,7 @@ builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     a := builder
     r := a <- "go"
     $ echo #{r.cost}

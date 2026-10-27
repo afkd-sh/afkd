@@ -1,0 +1,61 @@
+// case: check
+// spec: 12.6, 5.11
+// Every slot is a setting whose value is a proc: a service's on_start, on_stop and
+// on_run, a plugin kind's hooks and a schema instance's slot, each written
+// `key proc(params) { … }`, with its parameter list on one line or over several.
+import "core"; import "core:manual"
+import "@test/kanban"
+
+warm :: service(manual) {
+  description "Warms the cache — 日本語 ✓"
+
+  on_start proc() {
+    $ mkdir -p cache/日本
+  }
+
+  on_run proc(run: core.Run) {
+    $ echo #{run.id} #{run.scratch_dir}
+  }
+
+  on_stop proc() {
+    $ rm -rf cache
+  }
+}
+
+cards :: service(kanban) {
+  board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
+
+  on_claim proc(card: kanban.Card) {
+    _ = kanban.move_to(card, "進行中 🚧", at=.top)
+  }
+
+  on_run proc(run: core.Run, card: kanban.Card) {
+    $ echo #{run.id} #{card.title}
+  }
+
+  on_done proc(
+    run: core.Run,
+    card: kanban.Card,
+    outcome: core.Outcome,
+  ) {
+    _ = kanban.comment(card, "#{run.id} landed in #{outcome.duration} ✓")
+  }
+
+  on_park proc(_: core.Run, card: kanban.Card, _: core.Outcome) {
+    _ = kanban.comment(card, "parked")
+  }
+
+  on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) { }
+}
+
+Target :: schema {
+  host: string,
+  pick: proc(xs: list[string]) -> string,
+}
+
+staging :: Target {
+  host "例え.example.com"
+  pick proc(xs: list[string]) {
+    return xs[0]
+  }
+}

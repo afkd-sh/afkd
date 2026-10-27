@@ -5,7 +5,7 @@
 import "core"; import "core:manual"; import "core:fs"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     go("gone 日本.txt", "x")
     $ echo after
   }

@@ -15,7 +15,7 @@ deploy :: proc(t: Target) {
 
 prod :: Target {
   host "例え.example.com"
-  on_done() {
+  on_done proc() {
     deploy(prod)
   }
 }

@@ -18,18 +18,18 @@ develop :: service(kanban) {
   poll_interval 1m~3m
   max_attempts  3
 
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     added := kanban.add_member(card)
     if added != nil { fail("kanban.add_member: #{added.message}") }
     moved := kanban.move_to(card, "In Progress", at=.top)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
   }
-  on_run(run: core.Run, card: kanban.Card) { task(run, card) }
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_run proc(run: core.Run, card: kanban.Card) { task(run, card) }
+  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     err := kanban.comment(card, "landed in #{outcome.duration} ✓")
     if err != nil { fail("kanban.comment: #{err.message}") }
   }
-  on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     last: kanban.Error? = nil
     last = kanban.comment(card, "失敗: #{outcome.error}")
     if last != nil { fail(last.message) }

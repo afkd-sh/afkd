@@ -24,7 +24,7 @@ pre_merge_checks :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     parallel {
       check("cargo test", 10m)
       check("cargo clippy", 5m)

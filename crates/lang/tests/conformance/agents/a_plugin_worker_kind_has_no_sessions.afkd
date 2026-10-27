@@ -8,7 +8,7 @@ writer :: agent(scribe) { model "scribe-2" }
 quick :: agent(kanban.fast) { }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     a := scribe.session_open(writer) // error: plugin scribe has no sessions // note: its worker kinds deep and scribe declare no session support // hint: send to the agent itself: <agent> <- prompt, which its session setting governs
     b := kanban.session_open(quick, "card ✓") // error: plugin kanban has no sessions // note: its worker kind fast declares no session support // hint: send to the agent itself: <agent> <- prompt, which its session setting governs
     c := claude.session_open(writer) // error: expected claude.Agent, found scribe.Agent // note: parameter agent of claude.session_open takes a claude.Agent

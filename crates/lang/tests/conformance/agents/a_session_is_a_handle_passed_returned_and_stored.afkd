@@ -24,7 +24,7 @@ critique :: proc(s: codex.Session) -> codex.Reply {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     chat := claude.session_open(coder)
     keyed := open(coder, "card-#{run.id}")
     both := [chat, keyed]

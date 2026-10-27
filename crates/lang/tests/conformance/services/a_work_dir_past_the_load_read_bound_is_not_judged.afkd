@@ -28,7 +28,7 @@ cage :: sandbox {
 before :: service(manual) {
   work_dir "/opt/app" // warning: work_dir "/opt/app" is not under a path the sandbox binds // note: sandbox "cage" is declared here (daemon.afkd:24) // hint: bind work_dir in read_write or read_only, or move it under a bound path
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo hi
   }
 }
@@ -41,7 +41,7 @@ over :: proc() -> int {
 after :: service(manual) {
   work_dir "/opt/app"
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo hi
   }
 }

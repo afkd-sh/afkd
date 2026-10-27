@@ -71,7 +71,10 @@ pub use package::{
     FileId, FileImports, InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage, PackageImport,
     PackageOrigin, PluginImport, PluginShape, Program, SettingsFile, StdImport, Tree,
 };
-pub use parser::{parse, parse_settings, type_words, Parsed, ParsedSettings, IMPORT_AS};
+pub use parser::{
+    parse, parse_settings, type_words, writes_a_slot_without_proc, Parsed, ParsedSettings,
+    IMPORT_AS,
+};
 pub use printer::{format, format_settings, FormatError};
 pub use report::{Finding, ImportEdge, LoadOutcome};
 pub use resolve::{

@@ -12,13 +12,13 @@ ship :: proc(t: deploy.Target) {
 
 local_target :: deploy.Target {
   host "localhost"
-  on_done() {
+  on_done proc() {
     $ ./notify.sh local
   }
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     deploy.staging.on_done()
     ship(local_target)
     ship(deploy.staging)

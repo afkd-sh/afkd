@@ -1533,9 +1533,9 @@ mod tests {
     /// The whole `on_run` signature a `service(<kind>)` writes (lang-v2 §12.6).
     fn on_run_head(kind: &str) -> &'static str {
         match kind {
-            "fswatch" => "on_run(run: core.Run, changes: list[string])",
-            "webhook" => "on_run(run: core.Run, request: webhook.Request)",
-            _ => "on_run(run: core.Run)",
+            "fswatch" => "on_run proc(run: core.Run, changes: list[string])",
+            "webhook" => "on_run proc(run: core.Run, request: webhook.Request)",
+            _ => "on_run proc(run: core.Run)",
         }
     }
 
@@ -1962,7 +1962,7 @@ mod tests {
                 keeper :: service(interval) {
                   every    1m~3m
                   work_dir "/repo"
-                  on_run(run: core.Run) {
+                  on_run proc(run: core.Run) {
                     $ true
                   }
                 }
@@ -1982,7 +1982,7 @@ mod tests {
                       work_dir "/repo"
                       {icon_line}
                       {description_line}
-                      on_run(run: core.Run) {{
+                      on_run proc(run: core.Run) {{
                         $ mongosh --quiet --eval 'db.serverStatus().uptime'
                       }}
                     }}
@@ -1992,7 +1992,7 @@ mod tests {
                       work_dir "/repo"
                       icon     "🧹"
                       queue    ops.heavy
-                      on_run(run: core.Run) {{
+                      on_run proc(run: core.Run) {{
                         $ true
                       }}
                     }}
@@ -2075,7 +2075,7 @@ mod tests {
              \x20 every    1m\n\
              \x20 queue    heavy\n\
              \x20 priority high\n\
-             \x20 on_run(run: core.Run) {{\n\
+             \x20 on_run proc(run: core.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\
              }}\n"
@@ -2126,7 +2126,7 @@ mod tests {
                   every    1s
                   work_dir "/repo"
                   queue    ops.heavy
-                  on_run(run: core.Run) {
+                  on_run proc(run: core.Run) {
                     $ true
                   }
                 }
@@ -2134,7 +2134,7 @@ mod tests {
                 unqueued :: service(interval) {
                   every    1s
                   work_dir "/repo"
-                  on_run(run: core.Run) {
+                  on_run proc(run: core.Run) {
                     $ true
                   }
                 }
@@ -2150,7 +2150,7 @@ mod tests {
                   every    1s
                   work_dir "/repo"
                   queue    heavy
-                  on_run(run: core.Run) {
+                  on_run proc(run: core.Run) {
                     $ true
                   }
                 }
@@ -2160,7 +2160,7 @@ mod tests {
                   work_dir "/repo"
                   queue    heavy
                   priority high
-                  on_run(run: core.Run) {
+                  on_run proc(run: core.Run) {
                     $ true
                   }
                 }
@@ -2319,7 +2319,7 @@ mod tests {
                 refine :: service(interval) {
                   every    1m~3m
                   work_dir "/repo"
-                  on_run(run: core.Run) {
+                  on_run proc(run: core.Run) {
                     $ true
                   }
                 }
@@ -2327,7 +2327,7 @@ mod tests {
                 sweep :: service(interval) {
                   every    45s
                   work_dir "/repo"
-                  on_run(run: core.Run) {
+                  on_run proc(run: core.Run) {
                     $ true
                   }
                 }
@@ -2477,7 +2477,7 @@ mod tests {
                     keeper :: service(interval) {{
                       every    1m~3m
                       work_dir "/repo"
-                      on_run(run: core.Run) {{
+                      on_run proc(run: core.Run) {{
                         $ true
                       }}
                     }}
@@ -2486,10 +2486,10 @@ mod tests {
                       every     45s
                       work_dir  "/repo"
                       autostart {autostart}
-                      on_start() {{
+                      on_start proc() {{
                         $ {init}
                       }}
-                      on_run(run: core.Run) {{
+                      on_run proc(run: core.Run) {{
                         $ mongosh --quiet --eval 'db.serverStatus().uptime'
                       }}
                     }}
@@ -2620,7 +2620,7 @@ mod tests {
              \x20 queue    heavy\n\
              \x20 priority high\n\
              \x20 sandbox  jail\n\
-             \x20 on_run(run: core.Run) {{\n\
+             \x20 on_run proc(run: core.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\
              }}\n"
@@ -3005,14 +3005,14 @@ mod tests {
             bosse :: service(interval) {{
               every     {every}
               instances auto
-              on_run(run: core.Run) {{
+              on_run proc(run: core.Run) {{
                 $ true
               }}
             }}
 
             zulu :: service(interval) {{
               every 9m
-              on_run(run: core.Run) {{
+              on_run proc(run: core.Run) {{
                 $ true
               }}
             }}
@@ -3502,10 +3502,10 @@ mod tests {
                   every    1m~3m
                   work_dir "/repo"
                   icon     "🛠️"
-                  on_start() {
+                  on_start proc() {
                     $ docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb -p 27017:27017 -d mongo:7 --replSet rs0
                   }
-                  on_run(run: core.Run) {
+                  on_run proc(run: core.Run) {
                     $ mongosh --quiet --eval 'db.serverStatus().uptime'
                   }
                 }

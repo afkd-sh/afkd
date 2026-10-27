@@ -31,7 +31,7 @@ pick :: proc(name: string, tries := TRIES, target: Target = .staging, hint: stri
 }
 
 pick_one :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     chosen := pick("Zoë", 2, .production, "ヒント")
     if sh("test -n '#{chosen}'").ok {
       $ echo #{chosen}

@@ -148,7 +148,7 @@ develop :: service(kanban) {{
   poll_interval 100ms
   max_attempts  1
 
-  on_run(run: core.Run, card: kanban.Card) {{
+  on_run proc(run: core.Run, card: kanban.Card) {{
     with kanban.lock(card) {{
       kanban.note("inside the lock — 鍵 ✓", labels=["in_lock"])
     }}
@@ -158,7 +158,7 @@ develop :: service(kanban) {{
 digest :: service(interval) {{
   every 200ms
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
     with kanban.hold("{HOLD}") {{

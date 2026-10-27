@@ -357,7 +357,7 @@ fn next_markers_hints_and_two_markers_on_a_line_claim_their_diagnostics() {
 import \"core\"; import \"core:manual\"
 
 s :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     // error-next: invalid identifier `名前` // hint: ASCII letters
     $ echo \"日本 🦀 #{名前}\"
     x := run & run @ run // error: unexpected `&` // hint: `&&` // error: unexpected character `@`
@@ -581,7 +581,7 @@ fn a_run_case_takes_warnings_but_no_error_and_no_env_line() {
     let site = |body: &str| {
         format!(
             "import \"core\"; import \"core:manual\"\n\nsite :: service(manual) {{\n  \
-             on_run(run: core.Run) {{\n    {body}\n  }}\n}}\n"
+             on_run proc(run: core.Run) {{\n    {body}\n  }}\n}}\n"
         )
     };
     // No marker, and a claimed warning: both read clean.

@@ -10,7 +10,7 @@ began :: proc(t: time.Time) -> int { // error: time is not imported in this file
 }
 
 poll :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     t := time.now()
     $ echo "開始 — #{t} ✓"
   }

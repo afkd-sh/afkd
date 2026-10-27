@@ -265,10 +265,15 @@ impl SlotSig {
         }
     }
 
-    /// `key(a: T, b: U)`, the slot's whole signature, as a hint writes it.
+    /// `key proc(a: T, b: U)`, the slot's whole signature, as a hint writes it.
     pub fn head(&self, key: &str) -> String {
+        format!("{key} {}", self.value())
+    }
+
+    /// `proc(a: T, b: U)`, the head of the slot's value.
+    pub fn value(&self) -> String {
         let params: Vec<String> = self.params.iter().map(SlotParam::shown).collect();
-        format!("{key}({})", params.join(", "))
+        format!("proc({})", params.join(", "))
     }
 
     /// `(a: T, b: U)`, or `none` for a slot passed nothing.
@@ -846,7 +851,7 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
             cx.push(
                 Diagnostic::error(
                     setting.key.span,
-                    format!("slot \"{name}\" needs parentheses"),
+                    format!("slot \"{name}\" needs proc and its parameters"),
                 )
                 .hint(format!("write {} {{ … }}", sig.head(name))),
             );
@@ -862,10 +867,10 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
         (_, value @ SettingValue::Slot(slot)) => {
             cx.push(
                 Diagnostic::error(
-                    slot.params_span,
-                    format!("\"{name}\" is not a code slot: only a slot takes parameters"),
+                    Span::new(slot.span.start, slot.params_span.end),
+                    format!("\"{name}\" is not a code slot: only a slot takes a proc"),
                 )
-                .hint(format!("drop the parameters: {name} …")),
+                .hint(format!("drop the proc and its parameters: {name} …")),
             );
             cx.untyped(value);
         }
@@ -1522,7 +1527,7 @@ fn example(ty: &ValueType) -> String {
         ValueType::Map(..) | ValueType::Tree(_) => "{ … }".into(),
         ValueType::Sandbox => "<sandbox>".into(),
         ValueType::Queue => "<queue>".into(),
-        ValueType::Slot(sig) => format!("{} {{ … }}", sig.head("")),
+        ValueType::Slot(sig) => format!("{} {{ … }}", sig.value()),
         ValueType::Typed(ty) => match ty.non_nil() {
             Type::Int => "1".into(),
             Type::Float => "1.5".into(),
@@ -2189,7 +2194,7 @@ mod tests {
             panic!("on_start is a slot");
         };
         assert_eq!((sig.timing, sig.shown()), (Timing::Base, "none".into()));
-        assert_eq!(sig.head("on_start"), "on_start()");
+        assert_eq!(sig.head("on_start"), "on_start proc()");
     }
 
     #[test]
@@ -2206,7 +2211,7 @@ mod tests {
         assert_eq!(hook_params(Timing::PreRun, None), []);
         assert_eq!(
             post.head("on_done"),
-            "on_done(run: core.Run, item: kanban.Card, outcome: core.Outcome)"
+            "on_done proc(run: core.Run, item: kanban.Card, outcome: core.Outcome)"
         );
         assert_eq!(run_params(None), [SlotParam::new("run", Type::Run)]);
     }

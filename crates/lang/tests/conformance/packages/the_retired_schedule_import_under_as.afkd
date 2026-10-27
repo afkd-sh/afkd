@@ -9,13 +9,13 @@ import "core:manual"
 nightly :: service(daily) {
   at "02:00"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo 夜 — #{run.id}
   }
 }
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./deploy.sh
   }
 }

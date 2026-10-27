@@ -371,7 +371,7 @@ fn site(body: &str, rest: &str) -> String {
     let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
     format!(
         "// case: run\nimport \"core\"; import \"core:manual\"\n\nsite :: service(manual) {{\n  \
-         on_run(run: core.Run) {{\n{body}  }}\n}}\n{rest}"
+         on_run proc(run: core.Run) {{\n{body}  }}\n}}\n{rest}"
     )
 }
 
@@ -416,7 +416,7 @@ fn a_run_case_that_cannot_run_is_reported() {
     assert_eq!(
         failures(&site(
             "$ true",
-            "\nother :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n"
+            "\nother :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n"
         )),
         [
             "tests/conformance/t/x.afkd:10: a run case declares one service(manual), and this is \
@@ -426,7 +426,7 @@ fn a_run_case_that_cannot_run_is_reported() {
     assert_eq!(
         failures(
             "// case: run\nimport \"core\"; import \"core:interval\"\n\nsite :: \
-                  service(interval) {\n  every 1h\n  on_run(run: core.Run) {\n    $ true\n  \
+                  service(interval) {\n  every 1h\n  on_run proc(run: core.Run) {\n    $ true\n  \
                   }\n}\n"
         ),
         ["tests/conformance/t/x.afkd:4: a run case's service is a service(manual)"]

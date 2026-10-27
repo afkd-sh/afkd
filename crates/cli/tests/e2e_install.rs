@@ -51,7 +51,7 @@ fn run_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, String, 
 /// A config that imports no plugin — the neutral background most of these tests want,
 /// since the in-use refusal is a separate leg with its own config.
 const NEUTRAL_CONFIG: &str =
-    "import \"core\"; import \"core:manual\"\n\nnoop :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
+    "import \"core\"; import \"core:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n";
 
 /// The shared `linear` manifest, re-badged for a second or third plugin.
 ///
@@ -377,7 +377,7 @@ cards :: service(linear) {
   team    "media"
   sandbox locked
 
-  on_run(run: core.Run, issue: linear.Issue) {
+  on_run proc(run: core.Run, issue: linear.Issue) {
     deep(run)
   }
 }
@@ -813,7 +813,7 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
             NEUTRAL_CONFIG.replacen("\n\n", "\n\nimport \"ops\"\n\n", 1),
             Some(
                 "import \"core\"; import \"core:manual\"\n\nimport \"@local/notes\"\n\n\
-                 standup :: service(manual) {\n  on_run(run: core.Run) {\n    \
+                 standup :: service(manual) {\n  on_run proc(run: core.Run) {\n    \
                  notes.scribe <- \"write up the standup\"\n  }\n}\n",
             ),
             package.as_path(),

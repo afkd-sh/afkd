@@ -8,7 +8,7 @@ import "core:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     with locker.lock(3) { // error: expected string, found int // note: parameter name of locker.lock takes a string // hint: write "3"
       $ ./deploy.sh
     }

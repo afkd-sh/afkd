@@ -12,7 +12,7 @@ builder :: service(fswatch) {
   queue    heavy
   priority high
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ ./build.sh
   }
 }
@@ -20,14 +20,14 @@ builder :: service(fswatch) {
 tidy :: service(manual) {
   queue    light
   priority low
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "整頓 ✓"
   }
 }
 
 lint :: service(manual) {
   queue heavy
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./lint.sh
   }
 }

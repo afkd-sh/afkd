@@ -6,7 +6,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     for v in ["$(touch pwned)", "`touch pwned`", "$HOME", "*", "'\"'\"'; touch pwned; '", "a\n$(touch pwned) 媒体"] {
       $ printf '[%s]\n' #{v}
     }

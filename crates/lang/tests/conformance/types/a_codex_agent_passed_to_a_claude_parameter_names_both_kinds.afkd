@@ -12,7 +12,7 @@ implement :: proc(a: claude.Agent, task: string) -> bool {
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 nightly :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     task := `
       Implement the next item in TODO.md — 次の項目を実装する.
       Scratch: #{run.scratch_dir}

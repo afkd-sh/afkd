@@ -61,7 +61,7 @@ builder :: agent(claude) {
 nightly :: service(kanban.board) {
   every 30m~45m
   queue heavy
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     reply := builder <- `
       Build #{run.id} — 日本語 ✓ and say "#{fs.read_file("notes.md") ?? "none"}"
       `
@@ -188,7 +188,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
 fn an_instance_header_names_its_schema_as_a_kind() {
     // `name :: Schema {` and `name :: pkg.Schema {` paint the schema's whole name as a
     // name, as `service(kind)` does its kind; a constant or a dotted value does not.
-    let src = "local :: deploy.Target { host \"ünï ✓\" }\nstaging :: Target {\n  on_done() {\n    $ echo 日本\n  }\n}\nREPO :: shared.repo\nlater :: deploy.Target\n";
+    let src = "local :: deploy.Target { host \"ünï ✓\" }\nstaging :: Target {\n  on_done proc() {\n    $ echo 日本\n  }\n}\nREPO :: shared.repo\nlater :: deploy.Target\n";
     assert_eq!(role_of(src, "local", 0), Role::Identity);
     assert_eq!(role_of(src, "deploy.Target", 0), Role::Identity);
     assert_eq!(role_of(src, "staging", 0), Role::Identity);
@@ -213,7 +213,7 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 fn only_binding_sending_and_the_shell_mark_are_the_operator() {
     // The three marks where a value moves take the operator role; every other operator
     // stays structure, on one line each so a multi-token mark cannot hide in a neighbour.
-    let src = "x :: service(manual) {\n  on_run(run: core.Run) {\n    n := 1 ?? 2 // 日本 ✓\n    a <- `\n      ship it\n    `\n    pick := sel? -> b\n    m ~ \"x\"\n    $ echo \"#{n}\"\n  }\n}\n";
+    let src = "x :: service(manual) {\n  on_run proc(run: core.Run) {\n    n := 1 ?? 2 // 日本 ✓\n    a <- `\n      ship it\n    `\n    pick := sel? -> b\n    m ~ \"x\"\n    $ echo \"#{n}\"\n  }\n}\n";
     for (needle, nth, role) in [
         ("::", 0, Role::Structure),
         (":=", 0, Role::Operator),
@@ -333,6 +333,24 @@ fn assert_roles(src: &str, cases: &[(&str, usize, Role)]) {
 }
 
 #[test]
+fn a_slots_proc_paints_as_it_does_in_a_declaration() {
+    // A slot is a setting whose value is a proc, and its `proc` is the keyword a
+    // declaration's is, however its parameter list is laid out.
+    use Role::*;
+    let src = "go :: proc(x: int) { }\n\nwarm :: service(manual) {\n  on_start proc() { }\n  on_run proc(run: core.Run) {\n    $ echo 日本 🚀\n  }\n  on_stop proc(\n  ) { }\n}\n";
+    assert_roles(
+        src,
+        &[
+            ("proc", 0, Structure),
+            ("proc", 1, Structure),
+            ("proc", 2, Structure),
+            ("proc", 3, Structure),
+            ("on_run", 0, Plain),
+        ],
+    );
+}
+
+#[test]
 fn enum_values_are_literals_and_field_access_is_not() {
     // A `.name` where an operand starts is a value, as `true` is; the `.` of a field, of a
     // call's or an index's result, of a copy index and the point in a float are not.
@@ -423,7 +441,7 @@ fn claude_codex_webhook_are_namespaces_before_a_dot() {
     // The std packages that are also kinds name the package before a `.`, a kind inside
     // `service(…)` and `agent(…)`, and a plain local anywhere else.
     use Role::*;
-    let src = "coder :: agent(claude) {\n  model \"opus\"\n}\n\nhook :: service(webhook) {\n  on_request(req: webhook.Request) -> claude.Reply {\n    s := claude.session_open(coder)\n    r := codex.session_open(x)\n    claude := 1 // ✓\n  }\n}\n";
+    let src = "coder :: agent(claude) {\n  model \"opus\"\n}\n\nhook :: service(webhook) {\n  on_request proc(req: webhook.Request) -> claude.Reply {\n    s := claude.session_open(coder)\n    r := codex.session_open(x)\n    claude := 1 // ✓\n  }\n}\n";
     assert_roles(
         src,
         &[

@@ -31,13 +31,13 @@ fn one_interrupt_runs_every_services_on_stop_once() {
 alpha :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f alpha.done").ok {
       $ touch alpha.done
     }
   }
 
-  on_stop() {
+  on_stop proc() {
     $ echo torn-alpha >> cleanup.txt
   }
 }
@@ -45,13 +45,13 @@ alpha :: service(interval) {
 beta :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f beta.done").ok {
       $ touch beta.done
     }
   }
 
-  on_stop() {
+  on_stop proc() {
     $ echo torn-beta >> cleanup.txt
   }
 }
@@ -127,11 +127,11 @@ fn a_waiting_stop_orders_the_targets_on_stop_before_the_next_step() {
         r#"import "core"; import "core:daemon"; import "core:interval"; import "core:manual"
 
 db :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 
-  on_stop() {
+  on_stop proc() {
     $ sleep 0.5; echo db-stopped >> order.log
   }
 }
@@ -139,7 +139,7 @@ db :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.stop(db)
@@ -203,11 +203,11 @@ bosse :: service(interval) {
 
   instances 4
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 
-  on_stop() {
+  on_stop proc() {
     $ echo parked-$AFKD_INSTANCE >> parked.log
   }
 }
@@ -215,7 +215,7 @@ bosse :: service(interval) {
 deploy :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.stop(bosse)
@@ -281,11 +281,11 @@ fn a_checked_wait_that_times_out_faults_the_run_and_the_daemon_survives() {
         r#"import "core"; import "core:daemon"; import "core:interval"; import "core:manual"
 
 db :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 
-  on_stop() {
+  on_stop proc() {
     $ sleep 3; touch db-done.marker
   }
 }
@@ -293,7 +293,7 @@ db :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       err := daemon.stop(db, wait=true, timeout=300ms)
@@ -343,32 +343,32 @@ probe :: service(interval) {
 
   keep_runs on_fail
 
-  on_start() {
+  on_start proc() {
     $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo probed
       $ touch done.marker
     }
   }
 
-  on_stop() {
+  on_stop proc() {
     $ true
   }
 }
 
 keeper :: service(manual) {
-  on_start() {
+  on_start proc() {
     $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 
-  on_stop() {
+  on_stop proc() {
     $ true
   }
 }

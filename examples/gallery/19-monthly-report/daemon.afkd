@@ -29,7 +29,7 @@ monthly_report :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     reply := reporter <- "Summarize last month's activity into a report."
     if !reply.ok { fail("reporter: #{reply.error}") }
   }
@@ -43,7 +43,7 @@ month_end_reconcile :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     reply := reporter <- "Reconcile the month's ledger and flag anything unbalanced."
     if !reply.ok { fail("reporter: #{reply.error}") }
   }
@@ -59,7 +59,7 @@ business_day_kickoff :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     reply := reporter <- "Draft the month's plan from last month's open items."
     if !reply.ok { fail("reporter: #{reply.error}") }
   }

@@ -3,7 +3,7 @@
 import "core"; import "core:manual"
 
 s :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     file := "日本.txt"
     // The inner name is not an identifier; everything else is the shell's text.
     // error-next: invalid identifier `名前` // hint: an identifier is ASCII letters, digits and `_`

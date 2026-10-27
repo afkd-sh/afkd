@@ -23,7 +23,7 @@ offline_build :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     with sandbox(offline) {
       $ cargo build --release --offline
     }

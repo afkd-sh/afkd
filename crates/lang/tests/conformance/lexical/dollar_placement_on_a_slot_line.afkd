@@ -6,5 +6,5 @@ import "core"; import "core:manual"
 // is left open.
 s :: service(manual) { // error: unclosed `{`
   // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
-  on_run(run: core.Run) { $ make }
+  on_run proc(run: core.Run) { $ make }
 }

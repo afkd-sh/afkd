@@ -15,7 +15,7 @@ develop :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     chat := claude.session_open(coder)                 // a new conversation
     _ = chat <- "read task.md and plan the change"
     _ = chat <- "now implement the plan"               // same conversation
@@ -26,7 +26,7 @@ develop :: service(kanban) {
 
     _ = coder <- "summarise the repo"                  // a plain send is unchanged
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ echo "#{card.key}"
   }
 }

@@ -156,7 +156,7 @@ ask :: proc(a: claude.Agent) {
 }
 
 reacher :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     wa()
     l := al
     _ = l <- "summarise\nthe thread"
@@ -166,7 +166,7 @@ reacher :: service(manual) {
 
 bystander :: service(manual) {
   sandbox sb
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     wb()
     _ = ab <- "triage"
   }
@@ -203,7 +203,7 @@ groom :: proc() {
 HOOKS :: [ groom ]
 
 nightly :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     for hook in HOOKS {
       hook()
     }
@@ -211,7 +211,7 @@ nightly :: service(manual) {
 }
 
 other :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = o <- "x"
   }
 }
@@ -230,19 +230,19 @@ Target :: schema {
 
 staging :: Target {
   host "staging.example.com"
-  on_done() {
+  on_done proc() {
     _ = s <- "groom the deploy of #{staging.host} — 日本"
   }
 }
 
 deployer :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     staging.on_done()
   }
 }
 
 other :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = o <- "x"
   }
 }
@@ -339,7 +339,7 @@ q :: proc() {
 }
 
 reacher :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     p()
   }
 }

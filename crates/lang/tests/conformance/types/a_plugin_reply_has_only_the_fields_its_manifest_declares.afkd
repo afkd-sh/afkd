@@ -10,7 +10,7 @@ writer :: agent(scribe) { model "scribe-2" }
 thinker :: agent(scribe.deep) { tier large }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := writer <- `
       Draft the release notes for #{run.id} — リリースノート ✓
         - keep it under 40 words

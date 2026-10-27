@@ -1,0 +1,6 @@
+import "core:manual"
+site :: service(manual) {
+  on_run { // error: slot "on_run" needs proc and its parameters // hint: write on_run proc(run: core.Run) { … }
+    $ make
+  }
+}

@@ -23,14 +23,14 @@ ingest :: service(interval) {
 
   // Idempotent setup: `parents=true` makes the whole tree and succeeds when it
   // already exists, so a restart runs `on_start` again safely.
-  on_start() {
+  on_start proc() {
     err := fs.make_dir("var/cache", parents=true)
     if err != nil { fail("cannot make var/cache: #{err.message}") }
   }
 
   // Gates the run on its preconditions: the inputs dir must exist AND be a directory,
   // and the config file must be present, before the ingest runs.
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if fs.is_dir("inputs") && fs.exists("config/ingest.toml") {
       $ ./scripts/ingest.sh inputs var/cache
     } else {

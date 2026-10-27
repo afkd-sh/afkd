@@ -25,7 +25,7 @@ likes :: proc() {
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     groomer :: agent(claude) {
       session per_claim // error: session per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (apps/likes.afkd:26), and service(daily) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger
     }

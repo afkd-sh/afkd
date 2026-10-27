@@ -6,7 +6,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 develop :: service(manual) {
   instances 2
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ notify "#{self.name} as #{develop.1.name}"
     r := sh("cargo test")
     code := r.code + r.exit // error: core.Process_Result has no field "exit" // hint: its fields are ok, code, stdout, stderr, error and duration

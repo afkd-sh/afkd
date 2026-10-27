@@ -11,7 +11,7 @@ ask :: proc(a: codex.Agent) -> string {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     b := builder <- "build it"
     $ echo "#{b.cost} #{b.turns} #{b.session} #{ask(reviewer)}"
     c := reviewer <- "review it"

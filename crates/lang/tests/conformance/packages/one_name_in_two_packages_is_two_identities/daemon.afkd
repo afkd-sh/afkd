@@ -8,7 +8,7 @@ import "a"
 import "b"
 
 develop :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = daemon.start(a.develop)
     _ = daemon.start(b.develop)
     $ echo "主: develop"

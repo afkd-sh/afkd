@@ -778,11 +778,11 @@ intake :: service(inbox) {
   dir           "#{HOME}/inbox/queue"
   poll_interval 5s
 
-  on_run(run: core.Run, item: inbox.Item) {
+  on_run proc(run: core.Run, item: inbox.Item) {
     $ cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM
   }
 
-  on_done(run: core.Run, item: inbox.Item, outcome: core.Outcome) {
+  on_done proc(run: core.Run, item: inbox.Item, outcome: core.Outcome) {
     archived := inbox.archive(item)
     if archived != nil { fail("inbox.archive: #{archived.message}") }
     _ = inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
@@ -964,7 +964,7 @@ nightly :: service(interval) {
   work_dir "#{HOME}/repo"
   every    1h
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     review := reviewer <- "review the デプロイ notes"
     if !review.ok {
       fail("the review did not finish: #{review.error}")
@@ -1106,7 +1106,7 @@ digest :: service(interval) {
   work_dir QUEUE
   every    1h
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     err := inbox.note("digest ran in #{run.id}", labels=[ "digest" ])
     if err != nil { fail("inbox.note: #{err.message}") }
   }

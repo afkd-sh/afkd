@@ -5,7 +5,7 @@
 import "core"; import "core:manual"; import "core:env"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     with env.vars({ CASE_A: "outer", CASE_B: "outer" }) {
       with env.vars({ CASE_B: "ünï 日本\nsecond line" }) {
         $ printf '[%s]\n' "$CASE_A" "$CASE_B"

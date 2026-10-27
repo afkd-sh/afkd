@@ -12,7 +12,7 @@ poll_digest :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./scripts/poll-feed.sh
     $ ./scripts/build-digest.sh
   }

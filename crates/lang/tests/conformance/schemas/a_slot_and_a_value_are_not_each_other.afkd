@@ -13,11 +13,11 @@ Target :: schema {
 }
 
 staging :: Target {
-  host() { // error: "host" is not a code slot: only a slot takes parameters // hint: drop the parameters: host …
+  host proc() { // error: "host" is not a code slot: only a slot takes a proc // hint: drop the proc and its parameters: host …
     $ echo staging
   }
-  on_done "./notify.sh" // error: on_done is a code slot // hint: write on_done() { statements }
-  pick { // error: slot "pick" needs parentheses // hint: write pick(xs: list[string]) { … }
+  on_done "./notify.sh" // error: on_done is a code slot // hint: write on_done proc() { statements }
+  pick { // error: slot "pick" needs proc and its parameters // hint: write pick proc(xs: list[string]) { … }
     return "x"
   }
 }

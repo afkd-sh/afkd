@@ -2156,7 +2156,7 @@ mod tests {
         let imports = crate::testconfig::kind_imports(kind);
         format!(
             "{imports}\n\n{name} :: service({kind}) {{\n  {settings}\n  \
-             work_dir \"/repo\"\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+             work_dir \"/repo\"\n  on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
         )
     }
 
@@ -2164,7 +2164,7 @@ mod tests {
     fn interval_at(work_dir: &str) -> Config {
         load_src(&format!(
             "import \"core\"; import \"core:interval\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
-             on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+             on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
         ))
     }
 
@@ -2183,7 +2183,7 @@ mod tests {
             s :: service(interval) {
               every    1s
               work_dir "/repo"
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 bot <- "x"
               }
             }
@@ -2232,7 +2232,7 @@ mod tests {
         //   - a package's service lands on the literal `pkg.name` segment.
         let manual = load_src(
             "import \"core\"; import \"core:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
-             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+             on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         let central = load_src(
             r#"import "core"; import "core:manual"
@@ -2243,14 +2243,14 @@ mod tests {
 
             alpha :: service(manual) {
               work_dir "/srv/shared"
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 $ true
               }
             }
 
             beta :: service(manual) {
               work_dir "/srv/shared"
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 $ true
               }
             }
@@ -2311,7 +2311,7 @@ mod tests {
                 (
                     "selfdev/selfdev.afkd",
                     "import \"core\"; import \"core:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
-                     on_run(run: core.Run) {\n    $ true\n  }\n}\n"
+                     on_run proc(run: core.Run) {\n    $ true\n  }\n}\n"
                         .to_string(),
                 ),
             ])
@@ -2382,13 +2382,13 @@ mod tests {
 
                 develop :: service(manual) {
                   instances 3
-                  on_run(run: core.Run) {
+                  on_run proc(run: core.Run) {
                     $ true
                   }
                 }
 
                 discuss :: service(manual) {
-                  on_run(run: core.Run) {
+                  on_run proc(run: core.Run) {
                     $ true
                   }
                 }
@@ -2443,7 +2443,7 @@ mod tests {
                 "deploy/deploy.afkd",
                 format!(
                     "import \"core\"; import \"core:interval\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
-                     on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+                     on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
                 ),
             ),
         ])
@@ -2461,7 +2461,7 @@ mod tests {
 
             work :: service(manual) {
               work_dir "/repo"
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 $ a
                 $ b
               }
@@ -2469,7 +2469,7 @@ mod tests {
 
             tick :: service(interval) {
               every 5s
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 $ true
               }
             }
@@ -2537,7 +2537,7 @@ mod tests {
         let pool_warnings = |decl: &str, settings: &str| {
             let config = load_src(&format!(
                 "import \"core\"; import \"core:interval\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
-                 {settings}\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
+                 {settings}\n  on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
             ));
             let (_findings, warnings) = collect_wiring_errors(
                 &ProviderRegistry::builtin(),
@@ -2943,7 +2943,7 @@ mod tests {
 
             direct :: service(interval) {
               every 1s
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 $ echo before
                 with sandbox(jail) {
                   $ echo OK > ok.txt
@@ -2952,19 +2952,19 @@ mod tests {
             }
             via_proc :: service(interval) {
               every 1s
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 outer()
               }
             }
             via_param :: service(interval) {
               every 1s
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 boxed(other)
               }
             }
             in_else :: service(interval) {
               every 1s
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 if sh("true").ok {
                   $ true
                 } else {
@@ -2976,10 +2976,10 @@ mod tests {
             }
             in_on_stop :: service(interval) {
               every 1s
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 $ true
               }
-              on_stop() {
+              on_stop proc() {
                 with sandbox(jail) {
                   $ echo torn >> cleanup.txt
                 }
@@ -2987,7 +2987,7 @@ mod tests {
             }
             in_parallel_for :: service(interval) {
               every 1s
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 parallel for x in [ "a", "b" ] {
                   with sandbox(jail) {
                     $ true
@@ -2997,7 +2997,7 @@ mod tests {
             }
             unconfined :: service(interval) {
               every 1s
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 $ echo "no sandbox here"
               }
             }
@@ -3086,20 +3086,20 @@ mod tests {
                 "import \"core\"; import \"core:interval\"\n\n\
                  repo_only :: sandbox {{ network none; read_write [ \"/repo\" ] }}\n\n\
                  a :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  {setting}\n  \
-                 on_run(run: core.Run) {{\n    {body}\n  }}\n}}\n"
+                 on_run proc(run: core.Run) {{\n    {body}\n  }}\n}}\n"
             )
         };
         let agent = |vendor: &str, settings: &str| {
             format!(
                 "import \"core\"; import \"core:interval\"; import \"vendor:{vendor}\"\n\n\
                  coder :: agent({vendor}) {{ {settings} }}\n\n\
-                 tick :: service(interval) {{\n  every 1s\n  on_run(run: core.Run) {{\n    \
+                 tick :: service(interval) {{\n  every 1s\n  on_run proc(run: core.Run) {{\n    \
                  coder <- \"hi\"\n  }}\n}}\n"
             )
         };
         let two_on_one = format!(
             "{}\nb :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  sandbox repo_only\n  \
-             on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n",
+             on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n",
             sandboxed("sandbox repo_only", "$ true")
         );
         type Names = &'static [&'static str];
@@ -3220,7 +3220,7 @@ mod tests {
             s :: service(interval) {{
               every    1s
               work_dir "{}"
-              on_run(run: core.Run) {{
+              on_run proc(run: core.Run) {{
                 a <- "x"
               }}
             }}
@@ -3253,7 +3253,7 @@ mod tests {
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
-             \x20 on_run(run: core.Run) {{\n\
+             \x20 on_run proc(run: core.Run) {{\n\
              \x20   bot <- \"x\"\n\
              \x20 }}\n\
              }}\n",
@@ -3381,7 +3381,7 @@ mod tests {
             s :: service(interval) {{
               every    1s
               work_dir "{}"
-              on_run(run: core.Run) {{
+              on_run proc(run: core.Run) {{
                 a <- "x"
               }}
             }}
@@ -3942,7 +3942,7 @@ from . import helper
         let unqueued = match unqueued {
             true => {
                 "unqueued :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
-                     on_run(run: core.Run) {\n    $ true\n  }\n}\n"
+                     on_run proc(run: core.Run) {\n    $ true\n  }\n}\n"
             }
             false => "",
         };
@@ -3959,7 +3959,7 @@ from . import helper
                       work_dir "/repo"
                       queue    ops.heavy
                       priority low
-                      on_run(run: core.Run) {{
+                      on_run proc(run: core.Run) {{
                         $ true
                       }}
                     }}
@@ -3968,7 +3968,7 @@ from . import helper
                       every    1s
                       work_dir "/repo"
                       queue    ops.heavy
-                      on_run(run: core.Run) {{
+                      on_run proc(run: core.Run) {{
                         $ true
                       }}
                     }}
@@ -3987,7 +3987,7 @@ from . import helper
                       work_dir "/repo"
                       queue    heavy
                       priority high
-                      on_run(run: core.Run) {{
+                      on_run proc(run: core.Run) {{
                         $ true
                       }}
                     }}
@@ -4230,7 +4230,7 @@ from . import helper
               every    1s
               work_dir "/repo"
               sandbox  repo_only
-              on_run(run: core.Run) {
+              on_run proc(run: core.Run) {
                 $ true
               }
             }

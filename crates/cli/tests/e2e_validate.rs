@@ -172,9 +172,9 @@ fn every_shipped_example_passes_the_real_validate_binary() {
 /// spelled once.
 fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     let on_run = match kind {
-        "fswatch" => "on_run(run: core.Run, changes: list[string])",
-        "linear" => "on_run(run: core.Run, issue: linear.Issue)",
-        _ => "on_run(run: core.Run)",
+        "fswatch" => "on_run proc(run: core.Run, changes: list[string])",
+        "linear" => "on_run proc(run: core.Run, issue: linear.Issue)",
+        _ => "on_run proc(run: core.Run)",
     };
     format!("{name} :: service({kind}) {{\n{settings}\n  {on_run} {{\n{body}  }}\n}}\n")
 }

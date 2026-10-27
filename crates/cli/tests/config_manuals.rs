@@ -718,18 +718,18 @@ fn denial_unit(shape: Shape) -> Unit {
     };
     match shape {
         Shape::Complete => Unit::Fence(fence(
-            "doc :: service(manual) {\n  on_run(run: core.Run) {\n    frobnicate()\n  }\n}\n",
+            "doc :: service(manual) {\n  on_run proc(run: core.Run) {\n    frobnicate()\n  }\n}\n",
             None,
         )),
         Shape::Decl => Unit::Fence(fence(
-            "doc :: service(manual) {\n  frobnicate true\n  on_run(run: core.Run) { }\n}\n",
+            "doc :: service(manual) {\n  frobnicate true\n  on_run proc(run: core.Run) { }\n}\n",
             None,
         )),
         Shape::Steps => Unit::Fence(fence("frobnicate()\n", None)),
         Shape::File => Unit::Tree(vec![
             fence("import \"tools\"\n", Some(ENTRY_FILE)),
             fence(
-                "nightly :: service(manual) {\n  on_run(run: core.Run) {\n    frobnicate()\n  }\n}\n",
+                "nightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    frobnicate()\n  }\n}\n",
                 Some("tools/tools.afkd"),
             ),
         ]),
@@ -1929,6 +1929,20 @@ fn no_repo_afkd_file_or_fence_has_code_that_never_runs() {
 }
 
 #[test]
+fn no_repo_afkd_file_or_fence_writes_a_slot_without_proc() {
+    // No fence, example, gallery lesson or fixture writes a slot as `key(params) { … }`:
+    // a slot is a setting whose value is a proc (lang-v2 §12.6), so what a reader copies
+    // loads.
+    let old = found_in_repo(afkd_lang::writes_a_slot_without_proc);
+    assert!(
+        old.is_empty(),
+        "{} slot(s) are written without proc: write key proc(params) {{ … }}:\n\n{}",
+        old.len(),
+        old.join("\n")
+    );
+}
+
+#[test]
 fn every_conf_fence_is_in_afkd_fmt_style() {
     // The formatting leg of the snippet gate: every validated fence of every snippet page
     // is exactly what `afkd fmt` prints for it, formatted in the frame its shape is checked
@@ -2170,12 +2184,12 @@ import "@acme/kanban"
 develop :: service(kanban) {
 {settings}
 
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     err := kanban.move_to(card, "In Progress — 進行中", at=.top)
     if err != nil { fail(err.message) }
   }
 
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ echo "#{card.title}" > "#{run.scratch_dir}/task.md"
   }
 }
@@ -2413,21 +2427,21 @@ watchdog :: service(interval) {
   sandbox  repo_only
   queue    heavy
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     ship_task(run)
     dest := Target{ heavy: "媒体", path: REPO }
     $ echo #{dest.path}
     daemon.stop(self)
     daemon.restart(api_server)       // …but this one is declared BELOW: the violation
   }
-  on_stop() {
+  on_stop proc() {
     fs.remove_dir("/srv/web/cache", recursive=true, force=true)
   }
 }
 
 api_server :: service(interval) {
   every 30s
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ curl -fsS http://localhost:8080/health
   }
 }
@@ -2577,7 +2591,8 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
 
     // The same kind of reference inside a complete fence gets nothing — the fence stands
     // alone.
-    let complete = "doc :: service(manual) {\n  on_run(run: core.Run) {\n    ghost <- \"p\"\n  \
+    let complete =
+        "doc :: service(manual) {\n  on_run proc(run: core.Run) {\n    ghost <- \"p\"\n  \
                     }\n}\n";
     let text = wrapped(Shape::Complete, complete);
     assert_eq!(
@@ -2608,7 +2623,7 @@ GREETING :: "héllo — 世界 ✓"
 ingest_from_a_very_long_service_name_that_runs_well_past_eighty_columns :: service(interval) {
   every 1h
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo #{GREETING}
   }
 }
@@ -2622,8 +2637,8 @@ name :: service(<kind>) { <settings and slots> }
 
 <!-- validate: decl each -->
 ```conf
-nightly :: service(interval) { every 24h; catch_up true; on_run(run: core.Run) { } }
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: core.Run) { } }
+nightly :: service(interval) { every 24h; catch_up true; on_run proc(run: core.Run) { } }
+sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run proc(run: core.Run) { } }
 ```
 
 ```conf
@@ -2787,7 +2802,7 @@ fn the_fence_scanner_refuses_every_malformed_page() {
     // as fragments it rejects for the wrong reason.
     rows.push((
         "Prose.\n\n<!-- validate: decl each -->\n```conf\nnightly :: service(interval) {\n  \
-         every 1h; on_run(run: core.Run) { }\n}\n```\n"
+         every 1h; on_run proc(run: core.Run) { }\n}\n```\n"
             .to_string(),
         "page.md:4:",
         "line 1 of an `each` fence is not brace-balanced",
@@ -2951,7 +2966,7 @@ import "core:interval"
 
 nightly :: service(interval) {
   every 24h
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo tools ran
   }
 }
@@ -3003,7 +3018,7 @@ const UNFORMATTED_PAGE: &str = r#"# Out of style
 nightly :: service(interval) {
   every 24h // once a day — 毎晩
   catch_up   true // a missed night is made up ✓
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "résumé"
   }
 }
@@ -3013,7 +3028,7 @@ nightly :: service(interval) {
 ```conf
 TASK :: "Implement task.md — ünïcode and all"
 LIMIT ::   3
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: core.Run) { } }
+sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run proc(run: core.Run) { } }
 ```
 
 ```conf
@@ -4596,7 +4611,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     let good = dir_with_config(
         "import \"core\"\nimport \"core:interval\"\n\n\
          nightly :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
-         on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+         on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
     );
     let out = run_subcommand(good.path(), "validate");
     assert!(
@@ -4618,7 +4633,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 1 — a config that does not construct, and a daemon that is not there.
     let bad = dir_with_config(
         "broken :: service(interval) {\n  every     1h\n  autostart mabye\n\n  \
-         on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+         on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
     );
     record(
         run_subcommand(bad.path(), "validate").status.code(),
@@ -4649,7 +4664,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
         "import \"core\"\nimport \"core:interval\"\nimport \"vendor:claude\"\n\n\
          reviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
-         on_run(run: core.Run) {\n    reviewer <- \"review\"\n  }\n}\n",
+         on_run proc(run: core.Run) {\n    reviewer <- \"review\"\n  }\n}\n",
     );
     let empty_path = tempfile::TempDir::new().expect("tempdir");
     let out = run_subcommand_with_env(
@@ -4676,7 +4691,7 @@ import "core:interval"
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker; sleep 30
     }

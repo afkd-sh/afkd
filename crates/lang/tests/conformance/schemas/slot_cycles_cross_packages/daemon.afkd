@@ -7,7 +7,7 @@ import "deploy"
 
 local_target :: deploy.Target {
   host "localhost"
-  on_done() {
+  on_done proc() {
     deploy.ship(local_target) // error: recursive call: local_target::on_done -> deploy.ship -> local_target::on_done // hint: a proc cannot call itself, directly or through other procs
   }
 }

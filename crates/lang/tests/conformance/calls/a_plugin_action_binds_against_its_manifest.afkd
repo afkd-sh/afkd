@@ -11,7 +11,7 @@ develop :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "In Progress — 進行中 ✓", at=.top) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
     kanban.move_to(card, "Doing", at="bottom") // error: expected enum { top, bottom }, found string // note: parameter at of kanban.move_to takes an enum { top, bottom } // hint: write .bottom // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
     kanban.archive(card, "anything", at=whatever) // error: plugin kanban has no action "archive" // hint: its actions are add_label, add_member, comment or move_to
@@ -25,7 +25,7 @@ develop :: service(kanban) {
     // error-next: cannot read .message of a kanban.Error?, which may be nil // hint: check it first: if r != nil { … r.message … }
     $ echo #{r == nil} #{r.message}
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     kanban.move_to(run, "x") // error: expected kanban.Card, found core.Run // note: parameter card of kanban.move_to takes a kanban.Card // note: "run" is a core.Run, declared here (daemon.afkd:28) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
     $ make
   }
@@ -33,10 +33,10 @@ develop :: service(kanban) {
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_merged(run: core.Run, pr: kanban.Pull_Request, outcome: core.Outcome) {
+  on_merged proc(run: core.Run, pr: kanban.Pull_Request, outcome: core.Outcome) {
     kanban.move_to(pr, "Review — 査読") // error: expected kanban.Card, found kanban.Pull_Request // note: parameter card of kanban.move_to takes a kanban.Card // note: "pr" is a kanban.Pull_Request, declared here (daemon.afkd:36) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
   }
-  on_run(run: core.Run, pr: kanban.Pull_Request) {
+  on_run proc(run: core.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }

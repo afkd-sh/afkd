@@ -6,7 +6,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     p := "a b;c"
     r := $ printf '[%s]\n' #{p} "it's // the shell's" && exit 2
     _ = $ false

@@ -43,9 +43,9 @@ pub const PLACEHOLDER: &str = "REPLACE_ME";
 /// What `env.get("HOME")` reads in a check; every other name is unset, as on a reader's machine.
 pub const DOC_HOME: &str = "/home/you";
 
-/// The text before a `steps` block in its frame: a service whose `on_run(run)` slot the
+/// The text before a `steps` block in its frame: a service whose `on_run` slot the
 /// block's statements are.
-const STEPS_OPEN: &str = "doc :: service(manual) {\n  on_run(run: core.Run) {\n";
+const STEPS_OPEN: &str = "doc :: service(manual) {\n  on_run proc(run: core.Run) {\n";
 
 /// The text after a `steps` block in its frame.
 const STEPS_CLOSE: &str = "\n  }\n}\n";
@@ -137,7 +137,7 @@ pub fn tree_path_fault(path: &str) -> Option<&'static str> {
 
 /// The exact text a block of one shape is checked as, and where the block sits in it. A
 /// `decl` block follows the frame's imports and the definitions it references, and a
-/// `steps` block sits in a service's `on_run(run)` slot; every frame line is its own
+/// `steps` block sits in a service's `on_run` slot; every frame line is its own
 /// line, so a one-line block never fails for a `;` the frame caused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {

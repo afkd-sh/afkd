@@ -56,12 +56,12 @@ welcome :: service(interval) {
 
   // `on_start` runs ONCE at startup, before the trigger arms. A line starting with
   // `$` runs the rest of the line as a shell command.
-  on_start() {
+  on_start proc() {
     $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/daemon.afkd) to define your own agents and services - see the commented examples in that file.'
   }
 
   // `on_run` runs once per run: here, the hourly heartbeat.
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo 'afkd heartbeat: still running (default welcome service).'
   }
 }
@@ -151,9 +151,9 @@ welcome :: service(interval) {
 
 // ===========================================================================
 // SERVICES - a service binds a trigger + up to three code slots: `on_start` (once
-// at start), `on_run` (each run) and `on_stop` (once at stop). Every slot is written
-// with parentheses and writes its whole signature: every parameter its trigger kind
-// passes, typed, such as `on_run(run: core.Run)` for the run itself. The trigger kind is named in the header and its
+// at start), `on_run` (each run) and `on_stop` (once at stop). Every slot is a setting
+// whose value is a proc and writes its whole signature: every parameter its trigger kind
+// passes, typed, such as `on_run proc(run: core.Run)` for the run itself. The trigger kind is named in the header and its
 // settings sit flat in the block. One service per trigger kind follows, as a complete
 // reference.
 // ===========================================================================
@@ -166,20 +166,20 @@ welcome :: service(interval) {
 //   autostart false                  // boot parked; start it with `s` in `afkd top`
 //
 //   // Once when the service starts, before the trigger arms: setup the runs assume.
-//   on_start() {
+//   on_start proc() {
 //     fs.make_dir(".afkd/cache", parents=true)
 //     if fs.is_file(".env") {
 //       $ ./scripts/load-secrets.sh
 //     }
 //   }
 //
-//   on_run(run: core.Run) {
+//   on_run proc(run: core.Run) {
 //     ship_task("docs/TODO.md")
 //   }
 //
 //   // Once when the service stops - on every exit path, including a failed
 //   // `on_start`, so it is written to tolerate a half-finished setup.
-//   on_stop() {
+//   on_stop proc() {
 //     fs.remove_dir(".afkd/cache", recursive=true, force=true)
 //   }
 // }
@@ -192,7 +192,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: core.Run) {
+//   on_run proc(run: core.Run) {
 //     reviewer <- "Summarize what changed since the last run and flag anything urgent."
 //   }
 // }
@@ -205,7 +205,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: core.Run) {
+//   on_run proc(run: core.Run) {
 //     $ ./scripts/check-inbox.sh
 //   }
 // }
@@ -218,7 +218,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: core.Run) {
+//   on_run proc(run: core.Run) {
 //     $ ./scripts/reconcile.sh
 //   }
 // }
@@ -236,7 +236,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: core.Run, changes: list[string]) {
+//   on_run proc(run: core.Run, changes: list[string]) {
 //     $ make docs
 //   }
 // }
@@ -249,7 +249,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: core.Run, request: webhook.Request) {
+//   on_run proc(run: core.Run, request: webhook.Request) {
 //     $ ./scripts/deploy.sh
 //   }
 // }
@@ -260,7 +260,7 @@ welcome :: service(interval) {
 // deploy :: service(manual) {
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: core.Run) {
+//   on_run proc(run: core.Run) {
 //     $ ./scripts/deploy.sh
 //   }
 // }

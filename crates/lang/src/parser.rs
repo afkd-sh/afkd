@@ -13,7 +13,7 @@ use crate::ast::{
     Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::collection;
-use crate::diag::{Diagnostic, Span};
+use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
@@ -63,6 +63,20 @@ pub(crate) fn nesting_too_deep(span: Span) -> Diagnostic {
     Diagnostic::error(span, format!("nesting deeper than {MAX_DEPTH}")).hint(format!(
         "brackets, blocks, bodies, operator chains and interpolations nest at most {MAX_DEPTH} deep"
     ))
+}
+
+/// How the error for a slot written without its `proc` ends, which
+/// [`writes_a_slot_without_proc`] reads.
+const SLOT_WITHOUT_PROC: &str = "needs proc before its parameters";
+
+/// How the error for a slot's `proc` with no parameter list ends.
+const SLOT_WITHOUT_PARENS: &str = "needs parentheses after proc";
+
+/// Whether `diagnostic` is the error for a slot written without its `proc`,
+/// `on_run(run: core.Run) { … }` (§10.3). The repo's own files and examples must give
+/// none.
+pub fn writes_a_slot_without_proc(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Error && diagnostic.message.ends_with(SLOT_WITHOUT_PROC)
 }
 
 /// What [`parse`] returns: the tree, and every lexical and syntax error, in source
@@ -1308,7 +1322,7 @@ impl<'s> Parser<'s> {
                 .collect();
             self.diags.push(
                 Diagnostic::error(value.span, "a slot field has no default").hint(format!(
-                    "leave it out of an instance to do nothing, or write it there: `{}({}) {{ … }}`",
+                    "leave it out of an instance to do nothing, or write it there: `{} proc({}) {{ … }}`",
                     name.name,
                     params.join(", ")
                 )),
@@ -1630,9 +1644,11 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `key value`, `key lo~hi`, `key { … }` or `key(params) { … }`. `key lo to hi`, the
-    /// old jitter range, is an error whose hint writes `lo~hi`: a value followed by a name
-    /// on its line is otherwise never valid, so the name `to` stays free everywhere else.
+    /// `key value`, `key lo~hi`, `key { … }` or `key proc(params) { … }`. `key lo to hi`,
+    /// the old jitter range, is an error whose hint writes `lo~hi`: a value followed by a
+    /// name on its line is otherwise never valid, so the name `to` stays free everywhere
+    /// else. A slot written without its `proc`, `key(params) { … }`, is an error whose
+    /// hint writes it in.
     fn setting(&mut self) -> PResult<Setting> {
         if self.at_kw(Keyword::Package) {
             return Err(self.package_line());
@@ -1640,7 +1656,10 @@ impl<'s> Parser<'s> {
         let key = self.ident("a setting")?;
         let value = match self.peek_kind() {
             TokenKind::LBrace => self.brace_value()?,
-            TokenKind::LParen if self.at_slot() => SettingValue::Slot(self.slot()?),
+            TokenKind::Kw(Keyword::Proc) => SettingValue::Slot(self.slot(&key)?),
+            TokenKind::LParen if self.at_slot() => {
+                SettingValue::Slot(self.slot_without_proc(&key)?)
+            }
             TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof => {
                 self.diags.push(
                     Diagnostic::error(key.span, format!("setting `{}` has no value", key.name))
@@ -1793,8 +1812,8 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// Whether the `(` after a setting's key opens a slot's parameter list rather than
-    /// a parenthesized value (see the module docs).
+    /// Whether the `(` after a setting's key opens a slot's parameter list written
+    /// without its `proc`, `key(params) {`, rather than a parenthesized value.
     fn at_slot(&self) -> bool {
         match (self.nth(1), self.nth(2)) {
             (TokenKind::RParen, _) => true,
@@ -1803,8 +1822,60 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `(params) { … }`, at its `(`. A parameter list missing its `)` ends at the `{`.
-    fn slot(&mut self) -> PResult<Slot> {
+    /// `proc(params) { … }`, the value of the slot `key`, at its `proc`. A `proc` with
+    /// no parameter list before its block is reported, and the block is still read as
+    /// the slot's, so its statements are not misread as settings.
+    fn slot(&mut self, key: &Ident) -> PResult<Slot> {
+        let proc = self.bump();
+        if self.at(&TokenKind::LParen) {
+            return self.slot_after(proc.start);
+        }
+        let hint = format!(
+            "write its parameters after proc, as in {} proc(…) {{ … }}",
+            key.name
+        );
+        if !self.at(&TokenKind::LBrace) {
+            return Err(self.expected_hint("`(`", hint));
+        }
+        self.diags.push(
+            Diagnostic::error(proc, format!("slot \"{}\" {SLOT_WITHOUT_PARENS}", key.name))
+                .hint(hint),
+        );
+        let body = self.block()?;
+        Ok(Slot {
+            params: Vec::new(),
+            params_span: proc,
+            body,
+            span: self.since(proc.start),
+        })
+    }
+
+    /// `(params) { … }` after the slot `key`, at its `(`: the slot written without its
+    /// `proc`. It is read as a slot, so its block is still checked, and reported.
+    fn slot_without_proc(&mut self, key: &Ident) -> PResult<Slot> {
+        let slot = self.slot_after(self.peek().span.start)?;
+        let params: Vec<&str> = slot
+            .params
+            .iter()
+            .map(|p| &self.src[p.span.start..p.span.end])
+            .collect();
+        self.diags.push(
+            Diagnostic::error(
+                slot.params_span,
+                format!("slot \"{}\" {SLOT_WITHOUT_PROC}", key.name),
+            )
+            .hint(format!(
+                "write {} proc({}) {{ … }}",
+                key.name,
+                params.join(", ")
+            )),
+        );
+        Ok(slot)
+    }
+
+    /// `(params) { … }`, at its `(`, of a slot whose value starts at `start`. A
+    /// parameter list missing its `)` ends at the `{`.
+    fn slot_after(&mut self, start: usize) -> PResult<Slot> {
         let closed = self.after_brackets(self.index(0)) == Some(&TokenKind::LBrace);
         let open = self.bump();
         let params = if closed {
@@ -1826,7 +1897,7 @@ impl<'s> Parser<'s> {
             params,
             params_span,
             body,
-            span: self.since(open.start),
+            span: self.since(start),
         })
     }
 

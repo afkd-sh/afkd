@@ -205,7 +205,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
 
     // A complete block is a file a reader copies: it brings its own imports, and one
     // that lacks them is an error.
-    let complete = "nightly :: service(daily) {\n  at [ \"02:00\" ]\n\n  on_run(run: core.Run) {\n    $ echo 夜\n  }\n}\n";
+    let complete = "nightly :: service(daily) {\n  at [ \"02:00\" ]\n\n  on_run proc(run: core.Run) {\n    $ echo 夜\n  }\n}\n";
     let found = block(Shape::Complete, complete);
     let missing: Vec<&Found> = found
         .iter()
@@ -223,7 +223,7 @@ fn a_tree_diagnostic_keeps_its_own_file() {
         ("daemon.afkd".into(), "import \"tools\"\n".into()),
         (
             "tools/tools.afkd".into(),
-            "// ツール\nimport \"core\"\nimport \"core:manual\"\n\nnightly :: service(manual) {\n  on_run(run: core.Run) {\n    frobnicate()\n  }\n}\n"
+            "// ツール\nimport \"core\"\nimport \"core:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    frobnicate()\n  }\n}\n"
                 .into(),
         ),
     ]);
@@ -349,7 +349,7 @@ fn env_home_reads_the_doc_home_and_nothing_else_is_set() {
     // Unset, `HOME` falls back to a relative path, which `work_dir` refuses.
     let home = "import \"core\"\nimport \"core:env\"\nimport \"core:manual\"\n\n\
                 HOME :: env.get(\"HOME\") ?? \".\"\n\n\
-                work :: service(manual) {\n  work_dir \"#{HOME}/src\"\n  on_run(run: core.Run) { }\n}\n";
+                work :: service(manual) {\n  work_dir \"#{HOME}/src\"\n  on_run proc(run: core.Run) { }\n}\n";
     let found = block(Shape::Complete, home);
     assert!(found.is_empty(), "{}", rendered(&found));
     let other = home.replace("env.get(\"HOME\")", "env.get(\"AFKD_DOC_UNSET\")");
@@ -596,13 +596,13 @@ fn a_steps_block_out_of_style_comes_back_canonical_without_its_frame() {
 fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
     // `coder` is a name the check's frame brings; the formatted block holds none of it,
     // and its imports are sorted above its own service only.
-    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run(run: core.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n";
+    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run proc(run: core.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n";
     assert!(Frame::new(Shape::Decl, block)
         .text
         .contains("coder :: agent"));
     assert_eq!(
         format_block(Shape::Decl, block).unwrap(),
-        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run(run: core.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n"
+        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run proc(run: core.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n"
     );
 }
 
@@ -643,11 +643,11 @@ fn a_steps_block_that_does_not_parse_is_a_syntax_error_and_a_blank_one_is_empty(
 #[test]
 fn a_steps_frame_is_the_service_slot_the_formatter_cuts_out() {
     // The check's frame and the formatter's share one text: a block with no names to
-    // bring sits right inside the `on_run(run)` slot.
+    // bring sits right inside the `on_run` slot.
     assert_eq!(
         Frame::new(Shape::Steps, "x := 1\n").text,
         format!(
-            "{FRAME_IMPORTS}\ndoc :: service(manual) {{\n  on_run(run: core.Run) {{\nx := 1\n  }}\n}}\n"
+            "{FRAME_IMPORTS}\ndoc :: service(manual) {{\n  on_run proc(run: core.Run) {{\nx := 1\n  }}\n}}\n"
         )
     );
 }

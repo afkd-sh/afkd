@@ -14,11 +14,11 @@ Target :: schema {
 
 staging :: Target {
   host "staging.example.com"
-  on_done() {
+  on_done proc() {
     // error-next: self is valid only in a service's own slots // hint: a proc takes the service as a parameter, such as s: core.Service, and the slot passes self
     $ echo #{self.name}
   }
-  pick(xs: list[string]) {
+  pick proc(xs: list[string]) {
     return xs[0]
   }
 }

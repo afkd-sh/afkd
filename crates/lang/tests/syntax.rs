@@ -59,7 +59,7 @@ jail   :: sandbox {
 open   :: sandbox
 coder  :: agent(claude) { model "opus"; effort high }
 board  :: service(kanban.pr) {
-  on_run(run: core.Run, pr: kanban.Pull_Request) { task(run, pr) }
+  on_run proc(run: core.Run, pr: kanban.Pull_Request) { task(run, pr) }
 }
 ship   :: sandbox(jail)
 retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool {
@@ -141,7 +141,7 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
   }
   extra { paths [ "/x" ] + TRUST }
   unset { }
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make
   }
 }
@@ -207,7 +207,7 @@ fn a_tilde_is_a_named_only_marker_in_params_and_a_jitter_range_in_a_setting() {
 }
 poll :: service(interval) {
   every 4m~7m
-  on_run() {
+  on_run proc() {
     wait("make — 構築", at=5m)
   }
 }
@@ -233,17 +233,17 @@ fn to_is_an_ordinary_name() {
 
 #[test]
 fn a_slot_parses_its_parameters_bare_or_typed() {
-    // §12.6: `key(params) { … }`, each parameter with a written type, a qualified one
+    // §12.6: `key proc(params) { … }`, each parameter with a written type, a qualified one
     // included; `_` skips one. The parser also reads a bare or missing one, which the
     // checker reports with the kind's signature. A key followed by a parenthesized value
     // is still a value.
     let src = r##"s :: service(kanban) {
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "進行中 🚧", at=.top)
   }
-  on_done(_, card, outcome: core.Outcome) { kanban.comment(card, "#{outcome.duration}") }
-  on_run() { }
-  on_fail(
+  on_done proc(_, card, outcome: core.Outcome) { kanban.comment(card, "#{outcome.duration}") }
+  on_run proc() { }
+  on_fail proc(
     run: core.Run,
     card,
     outcome,
@@ -285,15 +285,15 @@ t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card]
     let text = |span: Span| &src[span.start..span.end];
     assert_eq!(text(slot.params_span), "(card: kanban.Card)");
     assert_eq!(text(slot.params[0].span), "card: kanban.Card");
-    assert!(text(slot.span).starts_with("(card: kanban.Card) {\n"));
+    assert!(text(slot.span).starts_with("proc(card: kanban.Card) {\n"));
     assert!(text(slot.span).ends_with("🚧\", at=.top)\n  }"));
 }
 
 #[test]
 fn code_slot_or_body_after_an_index() {
     // `key { IDENT [ … ] … }` looks past the `]`: a call, send, field or assignment
-    // through the index is a code block, as in slots written without their
-    // parentheses, which the checker reports ...
+    // through the index is a code block, as in slots written without their proc,
+    // which the checker reports ...
     let src = r##"ci :: service(interval) {
   every 1h
   on_run { builds[REPO]() }

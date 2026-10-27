@@ -21,7 +21,7 @@ ponder :: proc(a: scribe.Deep_Agent) -> bool {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     notes := draft(writer, run.id)
     _ = ponder(thinker)
     $ echo "#{notes.text} #{notes.score}"

@@ -178,7 +178,7 @@ digest :: service(interval) {{
   work_dir "{work}"
   env      {{ KANBAN_PROBE: "{PROBE}" }}
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     if fs.is_file("{sentinel}") {{ return }}
     $ touch '{sentinel}'
     kanban.note("from on_run — #{{run.id}}", labels=["on_run"])
@@ -191,7 +191,7 @@ develop :: service(kanban) {{
   poll_interval 100ms
   max_attempts  1
 
-  on_run(run: core.Run, card: kanban.Card) {{
+  on_run proc(run: core.Run, card: kanban.Card) {{
     kanban.note("from the trigger — #{{card.key}}", labels=["trigger"])
   }}
 }}

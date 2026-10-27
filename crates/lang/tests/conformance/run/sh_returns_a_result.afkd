@@ -6,7 +6,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := sh("printf '%s\\n' 'first line' \"日本語 ✓ it's\"; echo 'warn: ünïcode' >&2; exit 3")
     $ printf '<%s>\n' #{r.ok} #{r.code} #{r.stdout} #{r.stderr} #{r.error}
     k := sh("kill -TERM $$")

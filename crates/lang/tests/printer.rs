@@ -227,26 +227,26 @@ nightly :: service(daily) {
   at "02:30"
   work_dir REPO
   description "夜間ビルド 🌙"
-  on_start() { fs.make_dir("cache", parents=true) }
-  on_run(run: core.Run) {
+  on_start proc() { fs.make_dir("cache", parents=true) }
+  on_run proc(run: core.Run) {
     ship(run)
   }
-  on_stop() { fs.remove_dir("cache", recursive=true, force=true) }
+  on_stop proc() { fs.remove_dir("cache", recursive=true, force=true) }
 }
 
 develop :: service(kanban) {
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
   }
   // back for review: 再確認 ✅
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     kanban.comment(card, "landed in #{outcome.duration} 🚀")
   }
   pick_from "Up for Grabs"
   min_age 1m
 
   max_attempts 2
-  on_run(run: core.Run, card: kanban.Card) { ship(run) }
+  on_run proc(run: core.Run, card: kanban.Card) { ship(run) }
 }
 "##;
     let spread_out = r##"REPO :: "/srv/リポジトリ"
@@ -258,28 +258,28 @@ nightly :: service(daily) {
 
 
 
-  on_start() { fs.make_dir("cache", parents=true) }
+  on_start proc() { fs.make_dir("cache", parents=true) }
 
 
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     ship(run)
   }
 
 
 
-  on_stop() { fs.remove_dir("cache", recursive=true, force=true) }
+  on_stop proc() { fs.remove_dir("cache", recursive=true, force=true) }
 }
 
 develop :: service(kanban) {
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
   }
 
 
 
   // back for review: 再確認 ✅
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     kanban.comment(card, "landed in #{outcome.duration} 🚀")
   }
 
@@ -294,7 +294,7 @@ develop :: service(kanban) {
 
 
 
-  on_run(run: core.Run, card: kanban.Card) { ship(run) }
+  on_run proc(run: core.Run, card: kanban.Card) { ship(run) }
 }
 "##;
     let after = r##"REPO :: "/srv/リポジトリ"
@@ -304,22 +304,22 @@ nightly :: service(daily) {
   work_dir    REPO
   description "夜間ビルド 🌙"
 
-  on_start() { fs.make_dir("cache", parents=true) }
+  on_start proc() { fs.make_dir("cache", parents=true) }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     ship(run)
   }
 
-  on_stop() { fs.remove_dir("cache", recursive=true, force=true) }
+  on_stop proc() { fs.remove_dir("cache", recursive=true, force=true) }
 }
 
 develop :: service(kanban) {
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
   }
 
   // back for review: 再確認 ✅
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     kanban.comment(card, "landed in #{outcome.duration} 🚀")
   }
 
@@ -328,7 +328,7 @@ develop :: service(kanban) {
 
   max_attempts 2
 
-  on_run(run: core.Run, card: kanban.Card) { ship(run) }
+  on_run proc(run: core.Run, card: kanban.Card) { ship(run) }
 }
 "##;
     assert_format_keeps_values(back_to_back, after);
@@ -578,6 +578,52 @@ fn a_jitter_range_written_with_to_is_refused() {
 }
 
 #[test]
+fn a_slot_prints_as_a_proc() {
+    // A slot is a setting whose value is a proc (lang-v2 §12.6): however it is spaced,
+    // it prints `key proc(params) {`, its parameter list broken one to a line when it
+    // runs past the width.
+    assert_format_keeps_values(
+        "go :: service(manual) {\n  on_run   proc( run : core.Run ){\n    $ echo 日本 🚀\n  }\n  on_start proc ( ) { fs.make_dir(\"キャッシュ\", parents=true) }\n}\n",
+        "go :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本 🚀\n  }\n\n  on_start proc() { fs.make_dir(\"キャッシュ\", parents=true) }\n}\n",
+    );
+    assert_format_keeps_values(
+        "cards :: service(kanban) {\n  on_done proc(_: core.Run, card: kanban.Card_With_A_Very_Long_Name_To_Break, outcome: core.Outcome) {\n    kanban.comment(card, \"landed ✓ — 着地\")\n  }\n}\n",
+        "cards :: service(kanban) {\n  on_done proc(\n    _: core.Run,\n    card: kanban.Card_With_A_Very_Long_Name_To_Break,\n    outcome: core.Outcome,\n  ) {\n    kanban.comment(card, \"landed ✓ — 着地\")\n  }\n}\n",
+    );
+}
+
+#[test]
+fn an_old_form_slot_is_refused_not_rewritten() {
+    // A slot written without its proc is an error (lang-v2 §12.6), and `afkd fmt` leaves
+    // the file as written rather than add the proc behind the author's back.
+    let src = "go :: service(manual) {\n  // 毎晩 ✓\n  on_run(run: core.Run) {\n    $ echo 日本 🚀\n  }\n}\n";
+    let Err(FormatError::Syntax(diagnostics)) = format(src) else {
+        panic!("a slot without its proc formats");
+    };
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("one diagnostic, not {diagnostics:?}");
+    };
+    assert_eq!(diagnostic.severity, Severity::Error);
+    assert_eq!(
+        diagnostic.message,
+        "slot \"on_run\" needs proc before its parameters"
+    );
+    assert!(afkd_lang::writes_a_slot_without_proc(diagnostic));
+    assert_eq!(
+        &src[diagnostic.span.start..diagnostic.span.end],
+        "(run: core.Run)"
+    );
+    assert_eq!(
+        diagnostic.labels,
+        [Label {
+            kind: LabelKind::Hint,
+            message: "write on_run proc(run: core.Run) { … }".into(),
+            at: None,
+        }]
+    );
+}
+
+#[test]
 fn a_queue_written_with_slots_is_refused_not_rewritten() {
     // `slots N` is an error naming `capacity` (lang-v2 §11.1), and `afkd fmt` leaves the
     // file as written rather than rename the key behind the author's back.
@@ -709,7 +755,7 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   // on its own line
   timeout 30m // d
   tags "nightly" // e
-  on_run(run: core.Run) { task(run) } // f
+  on_run proc(run: core.Run) { task(run) } // f
   keep_runs on_fail // g
   description "the nightly build" // h
   env {
@@ -727,7 +773,7 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   timeout 30m       // d
   tags    "nightly" // e
 
-  on_run(run: core.Run) { task(run) } // f
+  on_run proc(run: core.Run) { task(run) } // f
 
   keep_runs   on_fail             // g
   description "the nightly build" // h
@@ -1039,7 +1085,7 @@ fn nested_lists_wrap_outer_first() {
 #[test]
 fn a_one_line_block_stays_on_one_line() {
     let before = r##"watch :: service(webhook) {
-  on_run(run: core.Run) {   task(run)   }
+  on_run proc(run: core.Run) {   task(run)   }
 }
 
 retry :: proc(ok: bool) {
@@ -1051,7 +1097,7 @@ retry :: proc(ok: bool) {
 heavy :: queue {capacity 2}
 "##;
     let after = r##"watch :: service(webhook) {
-  on_run(run: core.Run) { task(run) }
+  on_run proc(run: core.Run) { task(run) }
 }
 
 retry :: proc(ok: bool) {
@@ -1157,11 +1203,11 @@ Pair :: schema {a: int,b: proc(x: int)->string}
 staging :: Target {
   host "staging.example.com" // 日本 ✓
   retries 5
-  on_done() {
+  on_done proc() {
     $ ./notify.sh "stäging"
   }
   notify "ops"
-  pick(xs: list[string], _: int) {
+  pick proc(xs: list[string], _: int) {
     return xs[0], 1
   }
 }
@@ -1183,13 +1229,13 @@ staging :: Target {
   host    "staging.example.com" // 日本 ✓
   retries 5
 
-  on_done() {
+  on_done proc() {
     $ ./notify.sh "stäging"
   }
 
   notify "ops"
 
-  pick(xs: list[string], _: int) {
+  pick proc(xs: list[string], _: int) {
     return xs[0], 1
   }
 }
@@ -1404,7 +1450,7 @@ retry :: proc(cmd: string, tries: int = TRIES, ~pause: duration = 5s, ~tags: lis
 }
 
 nightly :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if retry("cargo test", 5, pause=1s) { return }
     ok := retry("cargo build")
     if !ok { fail("cargo build failed") }
@@ -1675,10 +1721,10 @@ fn a_comment_inside_the_call_keeps_the_call() {
 fn a_one_line_block_holding_the_call_expands() {
     let before = r##"nightly :: service(daily) {
   at [ "02:30" ]
-  on_run(run: core.Run) { _ = sh("make") }
+  on_run proc(run: core.Run) { _ = sh("make") }
 }
 
-watch :: service(manual) { on_run(run: core.Run) { _ = sh("make watch") } }
+watch :: service(manual) { on_run proc(run: core.Run) { _ = sh("make watch") } }
 
 ship :: proc(ok: bool) -> core.Process_Result? {
   if ok { return sh("make") }
@@ -1690,13 +1736,13 @@ ship :: proc(ok: bool) -> core.Process_Result? {
     let after = r##"nightly :: service(daily) {
   at "02:30"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = $ make
   }
 }
 
 watch :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = $ make watch
   }
 }

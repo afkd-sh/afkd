@@ -8,5 +8,5 @@ s :: service(manual) {
     package main // error: found `package`
     A: "1",
   }
-  on_run(run: core.Run) { }
+  on_run proc(run: core.Run) { }
 }

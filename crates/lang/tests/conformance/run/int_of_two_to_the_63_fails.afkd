@@ -4,7 +4,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     f := 9223372036854775808.0
     $ echo #{int(f)}
   }

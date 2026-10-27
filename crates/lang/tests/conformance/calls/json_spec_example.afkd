@@ -12,7 +12,7 @@ KEY :: env.get("CATALOG_KEY") ?? ""
 researcher :: agent(claude) { }
 
 catalog :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     page := sh("curl -fsS -H 'Authorization: Bearer #{KEY}' '#{BASE}?missing=true&limit=50'")
     if !page.ok { fail("catalog: #{page.error}") }
     ids, err := json.strings(page.stdout, "items[].id")

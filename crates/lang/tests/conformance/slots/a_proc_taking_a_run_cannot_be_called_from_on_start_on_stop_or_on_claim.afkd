@@ -17,15 +17,15 @@ claimed :: proc(card: kanban.Card, run: core.Run) {
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_start() {
-    plan(run, "start") // error: proc "plan" takes a core.Run, and on_start has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run
+  on_start proc() {
+    plan(run, "start") // error: proc "plan" takes a core.Run, and on_start has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: core.Run) { … }, and a proc takes it as run: core.Run
   }
-  on_stop() {
+  on_stop proc() {
     with git.worktree("origin/master") {
-      outer(run) // error: proc "outer" takes a core.Run, and on_stop has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run
+      outer(run) // error: proc "outer" takes a core.Run, and on_stop has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run // error: unknown name "run" // hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: core.Run) { … }, and a proc takes it as run: core.Run
     }
   }
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     plan(run, "run")
     outer(run)
   }
@@ -33,11 +33,11 @@ nightly :: service(daily) {
 
 cards :: service(kanban) {
   board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "進行中 🚧", at=.top) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
     claimed(card, card) // error: proc "claimed" takes a core.Run, and on_claim has no run // note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6) // hint: call it from a run slot, such as on_run
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     claimed(card, run)
   }
 }

@@ -16,7 +16,7 @@ HOOKS :: [ groom ]
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     for h in HOOKS {
       h()
     }

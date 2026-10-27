@@ -108,7 +108,7 @@ fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
 develop :: service(interval) {{
   every 1h
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     $ {RUN_CMD}
   }}
 }}

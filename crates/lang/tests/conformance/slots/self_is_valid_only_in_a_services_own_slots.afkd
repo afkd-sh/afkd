@@ -16,7 +16,7 @@ nightly :: service(daily) {
   at          [ "09:00" ]
   description "#{self.name} — nightly" // error: self is valid only in a service's own slots // hint: name the service instead
   env         { NAME: self.name } // error: self is valid only in a service's own slots // hint: name the service instead
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     report(self)
     daemon.stop(self) // warning: the daemon.Error? that daemon.stop returns is never used // hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…)
   }

@@ -21,10 +21,10 @@ build :: service(manual) {
   work_dir "#{REPO}/crates"
   sandbox  repo_jail
 
-  on_start() {
+  on_start proc() {
     $ echo "準備 ✓"
   }
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ cargo build
     with sandbox(offline) {
       $ cargo test --offline

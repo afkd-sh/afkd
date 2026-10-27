@@ -12,7 +12,7 @@ acme :: service(interval) {
   work_dir "/home/user/Projects/acme"
   env      { "1bad": "value" }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo hi
   }
 }

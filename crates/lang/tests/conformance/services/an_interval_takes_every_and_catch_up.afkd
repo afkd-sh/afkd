@@ -6,7 +6,7 @@ import "core"; import "core:interval"
 heartbeat :: service(interval) {
   every 30m
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo still alive
   }
 }
@@ -15,7 +15,7 @@ poll :: service(interval) {
   every    1m~3m
   catch_up true
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "ポーリング ✓"
   }
 }

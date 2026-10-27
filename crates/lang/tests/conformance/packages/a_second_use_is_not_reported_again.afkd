@@ -9,7 +9,7 @@ check :: proc(run: core.Run, path: string) -> bool { // error: core is not impor
 nightly :: service(daily) { // error: service kind daily is not imported in this file // hint: add import "core:daily" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   at [ "02:00" ]
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = check(run, "メモ — notes.md")
   }
 }
@@ -17,7 +17,7 @@ nightly :: service(daily) { // error: service kind daily is not imported in this
 weekly :: service(hourly) { // error: service kind hourly is not imported in this file // hint: add import "core:hourly" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   at [ ":15" ]
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = check(run, "週報.md")
   }
 }

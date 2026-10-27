@@ -18,7 +18,7 @@ poll_inbox :: service(hourly) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./scripts/check-inbox.sh
   }
 }

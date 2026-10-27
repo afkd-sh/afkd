@@ -23,7 +23,7 @@ summarize_logs :: service(fswatch) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     summarizer <- "Summarize the new log entries and flag any errors or warnings."
   }
 }

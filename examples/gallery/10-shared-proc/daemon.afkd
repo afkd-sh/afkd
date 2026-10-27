@@ -25,7 +25,7 @@ nightly_check :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     lint_and_test()
   }
 }
@@ -38,7 +38,7 @@ check_on_change :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     lint_and_test()
   }
 }

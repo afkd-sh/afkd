@@ -5,7 +5,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     report(sh("false"))
     passed := check(sh("exit 101", timeout=30m))
     n, r := lint()

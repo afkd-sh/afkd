@@ -113,7 +113,7 @@ const LUNCHBOX: &str = r#"import "core"; import "core:interval"; import "core:ma
 develop :: service(interval) {
   every 1h
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ sleep 0.05
   }
 }
@@ -121,7 +121,7 @@ develop :: service(interval) {
 parked :: service(manual) {
   autostart false
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }

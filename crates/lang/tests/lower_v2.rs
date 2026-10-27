@@ -453,7 +453,7 @@ fn package_identities_name_the_model() {
     );
     write(
         "apps/develop.afkd",
-        "import \"core\"; import \"core:manual\"\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
+        "import \"core\"; import \"core:manual\"\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run proc(run: core.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
     let config =
         lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
@@ -513,7 +513,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
 
 site :: service(interval) {
   every 30m
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     ok := review(run, "rename ünï — 日本")
     $ echo #{ok}
   }
@@ -564,7 +564,7 @@ groom :: service(kanban) {
   pick_from     "Discussion"
   poll_interval 1m~3m
 
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -595,7 +595,7 @@ fn a_jitter_range_lowers_the_same_with_or_without_spaces() {
     // alike.
     let src = |every: &str| {
         format!(
-            "import \"core\"; import \"core:interval\"\n\nbrownout :: service(interval) {{\n  every {every}\n  on_run(run: core.Run) {{\n    $ echo \"降格 — #{{run.id}}\"\n  }}\n}}\n"
+            "import \"core\"; import \"core:interval\"\n\nbrownout :: service(interval) {{\n  every {every}\n  on_run proc(run: core.Run) {{\n    $ echo \"降格 — #{{run.id}}\"\n  }}\n}}\n"
         )
     };
     let tilde = v2(&src("4m~7m"), &[]);
@@ -617,16 +617,16 @@ fn trigger_hook_slots_lower_to_the_services_hooks() {
 import "@test/kanban"
 
 groom :: service(kanban) {
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     kanban.comment(card, "landed — 着地 ✓ #{outcome.duration}")
   }
   board     "https://kanban.example/b/42/看板"
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "In Progress — 進行中", at=.top)
     $ echo "claimed #{card.key}"
   }
   pick_from "Discussion"
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -698,14 +698,14 @@ tidy :: proc() {
 groom :: service(kanban) {
   board     "https://kanban.example/b/42/看板"
   pick_from "Discussion"
-  on_start() {
+  on_start proc() {
   }
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ echo "grooming #{card.key} — 整理 ✓"
   }
-  on_stop() {
+  on_stop proc() {
     // 夜間 — nothing to tidy ✓
     // a second line, still no statement
   }
@@ -736,10 +736,10 @@ import "@test/kanban"
 groom :: service(kanban) {
   board     "b"
   pick_from "Discussion"
-  on_merged(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_merged proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ true
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -762,7 +762,7 @@ fn text_the_late_binder_would_misread_is_an_error() {
 
 odd :: service(manual) {
   env { NOTE: "keep @{run:name} literal" }
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -778,7 +778,7 @@ odd :: service(manual) {
 
 #[test]
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
-    let body = "import \"core\"; import \"core:fs\"; import \"core:manual\"\n\ns :: service(manual) {\n  on_run(run: core.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let body = "import \"core\"; import \"core:fs\"; import \"core:manual\"\n\ns :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(&body.replace("\n", "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");
@@ -947,7 +947,7 @@ fn a_scripts_main_lowers_as_a_run_slot() {
 
     // A daemon config has no `main` slot, even beside a proc of another name.
     let config = v2(
-        "import \"core\"; import \"core:manual\"\n\nhelper :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    helper([\"a\"])\n  }\n}\n",
+        "import \"core\"; import \"core:manual\"\n\nhelper :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    helper([\"a\"])\n  }\n}\n",
         &[],
     );
     assert_eq!(config.main, None);

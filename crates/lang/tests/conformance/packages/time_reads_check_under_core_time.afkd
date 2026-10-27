@@ -16,7 +16,7 @@ elapsed :: proc(t: time.Time) -> duration {
 }
 
 clock :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     t := time.now()
     later := time.now()
     stamp := Stamp{began: t, ended: later}

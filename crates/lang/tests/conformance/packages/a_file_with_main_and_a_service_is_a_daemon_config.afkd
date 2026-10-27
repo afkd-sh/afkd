@@ -10,13 +10,13 @@ main :: proc(args: list[string]) {
 }
 
 hello :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = daemon.stop(other)
   }
 }
 
 other :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo 日本
   }
 }

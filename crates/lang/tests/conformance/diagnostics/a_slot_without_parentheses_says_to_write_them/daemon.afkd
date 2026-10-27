@@ -1,4 +1,0 @@
-// case: fail
-// spec: 18.2
-// A slot without parentheses says to write them.
-import "apps"

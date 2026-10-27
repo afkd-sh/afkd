@@ -63,7 +63,7 @@ reads :: proc(m: map[string], ports: map[int], cfg: Cfg, cm: map[string], line: 
 hook :: service(webhook) {
   secret   "0123456789abcdef0123456789abcdef"
   work_dir SITES.blog.dir
-  on_run(run: core.Run, request: webhook.Request) {
+  on_run proc(run: core.Run, request: webhook.Request) {
     host := request.headers.host ?? "" // error: a map key is read with brackets // hint: write request.headers["host"]
     $ echo #{host}
   }

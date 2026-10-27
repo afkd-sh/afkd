@@ -3,7 +3,7 @@
 //! rules, as a statement or as the `core.Process_Result` value of a `:=`, `=` or
 //! `return`.
 
-use afkd_lang::{lex, Segment, TokenKind};
+use afkd_lang::{lex, Keyword, Segment, TokenKind};
 
 mod support;
 
@@ -36,16 +36,17 @@ fn shell_lines(src: &str) -> Vec<Vec<String>> {
 
 #[test]
 fn comments_separators_and_braces_on_a_dollar_line_are_the_shells() {
-    let src = "on_run(run) {\n  $ echo a // b; c } /* d\n}\n";
+    let src = "on_run proc(run) {\n  $ echo a // b; c } /* d\n}\n";
     assert_eq!(shell_lines(src), [["echo a // b; c } /* d"]]);
     // The `}` on the `$` line closes nothing: the block ends at the next line's.
     use TokenKind::*;
     let kinds = support::kinds(src);
-    assert!(matches!(kinds[6], Shell(_)), "{kinds:?}");
+    assert!(matches!(kinds[7], Shell(_)), "{kinds:?}");
     assert_eq!(
-        kinds[..6],
+        kinds[..7],
         [
             Ident("on_run".into()),
+            Kw(Keyword::Proc),
             LParen,
             Ident("run".into()),
             RParen,
@@ -53,13 +54,13 @@ fn comments_separators_and_braces_on_a_dollar_line_are_the_shells() {
             Newline
         ]
     );
-    assert_eq!(kinds[7..], [Newline, RBrace, Newline, Eof]);
+    assert_eq!(kinds[8..], [Newline, RBrace, Newline, Eof]);
 }
 
 #[test]
 fn the_specs_on_start_example() {
     // §7.11's example, its file removal swapped for an `ls` of the same shape.
-    let src = "on_start() {
+    let src = "on_start proc() {
   $ git fetch origin master
   $ git reset --hard
   $ ls -l #{path} $AFKD_SCRATCH_DIR/*.ok
@@ -157,16 +158,17 @@ fn a_dollar_value_lexes_as_the_statement_form_does() {
         "false",
     ];
     for command in commands {
-        let statement = shell_lines(&format!("on_run() {{\n  $ {command}\n}}\n"));
+        let statement = shell_lines(&format!("on_run proc() {{\n  $ {command}\n}}\n"));
         for head in ["x :=", "_ =", "m.k =", "rs[0] =", "return"] {
             for eol in ["\n", "\r\n"] {
-                let src = format!("on_run() {{\n  {head} $ {command}\n}}\n").replace('\n', eol);
+                let src =
+                    format!("on_run proc() {{\n  {head} $ {command}\n}}\n").replace('\n', eol);
                 let value = shell_lines(&src);
                 let statement = match eol {
                     "\n" => statement.clone(),
-                    _ => {
-                        shell_lines(&format!("on_run() {{\n  $ {command}\n}}\n").replace('\n', eol))
-                    }
+                    _ => shell_lines(
+                        &format!("on_run proc() {{\n  $ {command}\n}}\n").replace('\n', eol),
+                    ),
                 };
                 assert_eq!(value, statement, "{src:?}");
             }

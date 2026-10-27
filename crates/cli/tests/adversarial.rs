@@ -241,7 +241,7 @@ fn adversary(case: cases::Case) -> Result<Adversary, String> {
 /// The `on_run` of a manual service around `body`'s lines, which start on line 5.
 fn on_run(body: &str) -> String {
     format!(
-        "import \"core\"; import \"core:manual\"\n\nsite :: service(manual) {{\n  on_run(run: core.Run) {{\n{body}  }}\n}}\n"
+        "import \"core\"; import \"core:manual\"\n\nsite :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{body}  }}\n}}\n"
     )
 }
 
@@ -500,7 +500,7 @@ fn expansion() -> Vec<Adversary> {
         for i in 0..1_000 {
             text.push_str(&format!(
                 "w{i} :: service(fswatch) {{\n  paths \"src\"\n  ignore S0\n  work_dir \"/srv/w\"\n  \
-                 on_run(run: core.Run, changes: list[string]) {{\n    $ echo hi\n  }}\n}}\n"
+                 on_run proc(run: core.Run, changes: list[string]) {{\n    $ echo hi\n  }}\n}}\n"
             ));
         }
         let spent: usize = (1..16).map(|j| 2 * ((1 << j) + 1)).sum();
@@ -517,7 +517,7 @@ fn expansion() -> Vec<Adversary> {
         for i in 0..1_000 {
             text.push_str(&format!(
                 "w{i} :: service(interval) {{\n  every 1h\n  sandbox jail\n  work_dir \"/srv/w\"\n  \
-                 on_run(run: core.Run) {{\n    $ echo hi\n  }}\n}}\n"
+                 on_run proc(run: core.Run) {{\n    $ echo hi\n  }}\n}}\n"
             ));
         }
         let unbound = "work_dir \"/srv/w\" is not under a path the sandbox binds";
@@ -897,7 +897,7 @@ fn size() -> Vec<Adversary> {
                 (0..6_000)
                     .map(|i| format!(
                         "w{i} :: service(interval) {{\n  every 1h\n  \
-                         on_run(run: core.Run) {{\n    $ echo hi\n  }}\n}}\n"
+                         on_run proc(run: core.Run) {{\n    $ echo hi\n  }}\n}}\n"
                     ))
                     .collect::<String>()
             )),

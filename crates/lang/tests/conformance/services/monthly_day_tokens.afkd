@@ -7,7 +7,7 @@ import "core"; import "core:monthly"
 zero :: service(monthly) {
   day 0 // error: day must be 1 to 31 or last, first_mon
   at  "18:00"
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "零"
   }
 }
@@ -15,7 +15,7 @@ zero :: service(monthly) {
 funday :: service(monthly) {
   day first_funday // error: day has no value "first_funday" // hint: write one of its words, such as day last
   at  "18:00"
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "楽日"
   }
 }

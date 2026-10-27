@@ -16,7 +16,7 @@ deploy :: service(interval) {
   work_dir "/home/user/Projects/acme"
   env      { DEPLOY_ENV: "staging", API_BASE: "https://staging.example.com" }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./scripts/deploy.sh
     with env.vars({ DEPLOY_ENV: "prod", LOG_LEVEL: "warn" }) {
       $ ./scripts/smoke-test.sh

@@ -6,7 +6,7 @@
 import "core"; import "core:manual"; import "core:io"
 
 asker :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     io.print() // error: missing argument text of io.print
     io.println(42) // error: expected string, found int // note: parameter text of io.println takes a string
     x := io.println("a") // error: io.println returns nothing, so it is a statement only

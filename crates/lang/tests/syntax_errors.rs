@@ -104,7 +104,7 @@ fn a_package_line_in_any_line_position_leaves_the_rest_parsed() {
     assert_eq!(support::tree(src), "p :: proc()\n  x := 1\n");
 
     // A definition body's setting line.
-    let src = "s :: service(manual) {\n  package main\n  on_run(run: core.Run) { }\n}\n";
+    let src = "s :: service(manual) {\n  package main\n  on_run proc(run: core.Run) { }\n}\n";
     let Item::Decl(decl) = &parse(src).file.items[0] else {
         panic!("a declaration");
     };
@@ -144,7 +144,7 @@ fn a_top_level_for_is_skipped_and_the_file_goes_on() {
 for repo, dir in REPOS {
   hooks[repo] :: service(webhook) {
     secret "s"
-    on_run(run: core.Run) {
+    on_run proc(run: core.Run) {
       $ echo #{dir}
     }
   }
@@ -228,7 +228,7 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
 #[test]
 fn an_unclosed_slot_parameter_list_ends_at_the_brace_and_its_block_is_read() {
     let unclosed =
-        "x :: service(daily) {\n  at [ \"09:00\" ]\n  on_run(run {\n    task(run)\n  }\n}\n";
+        "x :: service(daily) {\n  at [ \"09:00\" ]\n  on_run proc(run {\n    task(run)\n  }\n}\n";
     let Item::Decl(decl) = &parse(unclosed).file.items[0] else {
         panic!("a declaration");
     };
@@ -268,7 +268,7 @@ fn a_settings_list_ending_in_a_comma_keeps_its_item_and_the_settings_after_it() 
   paths    "docs",
   debounce 500ms
   match    "**/*.md",
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ make docs
   }
 }

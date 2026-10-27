@@ -2793,7 +2793,7 @@ pub(crate) fn and_list(items: &[&str]) -> String {
 /// `unknown name "run"` at `span`, in code or in what is read at load (§14.7).
 pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
     let hint = if in_code {
-        "there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run"
+        "there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: core.Run) { … }, and a proc takes it as run: core.Run"
     } else {
         "settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR"
     };

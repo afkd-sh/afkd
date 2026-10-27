@@ -44,5 +44,5 @@ roadmap :: service(interval) {
   work_dir REPO
   sandbox  repo_only
 
-  on_run(run: core.Run) { task(run) }
+  on_run proc(run: core.Run) { task(run) }
 }

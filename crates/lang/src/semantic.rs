@@ -199,15 +199,15 @@ svc :: service(interval) {
   instances 3
   env       { TOKEN: "t", LOG: "1" }
 
-  on_start() {
+  on_start proc() {
     $ mkdir -p /tmp/x
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     helper()
   }
 
-  on_stop() {
+  on_stop proc() {
     $ rm -rf /tmp/x
   }
 }
@@ -216,7 +216,7 @@ nightly :: service(daily) {
   at       "09:00"
   work_dir "/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo nightly
   }
 }
@@ -226,14 +226,14 @@ watch :: service(fswatch) {
   debounce 500ms
   work_dir "/repo"
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ make docs
   }
 }
 "#;
 
     /// The imported package of [`KITCHEN_SINK`]: a service whose group is its package.
-    const WORKERS: &str = "import \"core\"\nimport \"core:interval\"\n\nbeat :: service(interval) {\n  every 1h\n\n  on_run(run: core.Run) {\n    $ echo 監視\n  }\n}\n";
+    const WORKERS: &str = "import \"core\"\nimport \"core:interval\"\n\nbeat :: service(interval) {\n  every 1h\n\n  on_run proc(run: core.Run) {\n    $ echo 監視\n  }\n}\n";
 
     fn kitchen_sink() -> Config {
         testload::v2(&[
@@ -314,7 +314,7 @@ watch :: service(fswatch) {
         assert_eq!(once, twice);
     }
 
-    const ONE_SERVICE: &str = "import \"core\"\nimport \"core:interval\"\n\na :: service(interval) {\n  every 1m\n\n  on_run(run: core.Run) {\n    $ echo x\n  }\n}\n";
+    const ONE_SERVICE: &str = "import \"core\"\nimport \"core:interval\"\n\na :: service(interval) {\n  every 1m\n\n  on_run proc(run: core.Run) {\n    $ echo x\n  }\n}\n";
 
     /// The whole point: a comment inserted above a definition moves every line below
     /// it, so the derived `PartialEq` says "different" while `semantically_eq` says

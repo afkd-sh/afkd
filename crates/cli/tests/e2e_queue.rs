@@ -40,7 +40,7 @@ fn ops(capacity: u32) -> String {
 fn holder(body: &str) -> String {
     format!(
         "import \"ops\"; import \"core\"; import \"core:manual\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
-         on_run(run: core.Run) {{\n{body}  }}\n}}\n"
+         on_run proc(run: core.Run) {{\n{body}  }}\n}}\n"
     )
 }
 
@@ -144,7 +144,7 @@ fn queue_widen_admits_the_waiting_run_and_records_the_change() {
 waiter :: service(manual) {
   queue ops.heavy
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ touch admitted.marker
   }
 }
@@ -337,7 +337,7 @@ media_ingest :: service(interval) {
   queue       ops.heavy
   description "媒体 — ingest"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ touch ran.marker
   }
 }

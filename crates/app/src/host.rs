@@ -3488,7 +3488,7 @@ mod tests {
     fn stop_edge(stashed: &[&str]) -> StopEdge {
         let config = crate::testconfig::load_src(
             "import \"core\"; import \"core:interval\"\n\nrutin :: service(interval) {\n  \
-             every 1h\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+             every 1h\n\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         let def = crate::reconcile::effective_def(&config, &config.services[0]);
         let defs = stashed
@@ -5161,7 +5161,7 @@ mod tests {
     fn probeless_config() -> (tempfile::TempDir, PathBuf) {
         crate::testconfig::write_tree(&[(
             "daemon.afkd",
-            "import \"core\"; import \"core:manual\"\n\nnoop :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
         )])
     }
 

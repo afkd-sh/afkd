@@ -143,9 +143,9 @@ X :: 1 @ 2
        ^
   hint: delete it
 == parser/settings_file_holds_no_code ==
-plugins/@test/notes.afkd:1:7: error: a settings file holds no code
-notify() {
-      ^^^^
+plugins/@test/notes.afkd:1:8: error: a settings file holds no code
+notify proc() {
+       ^^^^^^^^
   hint: code lives in the config tree's services; this file takes `key value` settings
 == parser/settings_file_has_no_imports ==
 plugins/@test/notes.afkd:1:1: error: a settings file has no imports
@@ -172,6 +172,16 @@ daemon.afkd:3:9: error: a jitter range is written lo~hi, not lo to hi
   every 4m to 7m
         ^^^^^^^^
   hint: write 4m~7m
+== parser/slot_without_proc ==
+daemon.afkd:3:9: error: slot "on_run" needs proc before its parameters
+  on_run(run: core.Run) {
+        ^^^^^^^^^^^^^^^
+  hint: write on_run proc(run: core.Run) { … }
+== parser/slot_proc_without_parentheses ==
+daemon.afkd:3:12: error: slot "on_start" needs parentheses after proc
+  on_start proc {
+           ^^^^
+  hint: write its parameters after proc, as in on_start proc(…) { … }
 == parser/single_pipe ==
 daemon.afkd:2:14: error: unexpected `|`
   ready := a | b
@@ -270,7 +280,7 @@ Target :: schema { on_done: proc()? }
 daemon.afkd:1:50: error: a slot field has no default
 Target :: schema { on_done: proc(note: string) = "./notify.sh ✓" }
                                                  ^^^^^^^^^^^^^^^
-  hint: leave it out of an instance to do nothing, or write it there: `on_done(note: string) { … }`
+  hint: leave it out of an instance to do nothing, or write it there: `on_done proc(note: string) { … }`
 == parser/slot_type_parameter_without_type ==
 daemon.afkd:1:31: error: parameter `xs` of a slot type needs a type
 Target :: schema { pick: proc(xs) -> string }
@@ -911,7 +921,7 @@ X :: Repo
 daemon.afkd:2:12: error: unknown name "run"
   $ echo #{run.id}
            ^^^
-  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: core.Run) { … }, and a proc takes it as run: core.Run
 == resolve/run_at_load ==
 daemon.afkd:1:6: error: unknown name "run"
 X :: run.id
@@ -1698,21 +1708,21 @@ daemon.afkd:3:3: error: unknown setting "tools" for agent(codex)
   ^^^^^
   note: tools is a setting of claude
   hint: remove it, or declare agent(claude)
-== settings/slot_needs_parentheses ==
-daemon.afkd:3:3: error: slot "on_run" needs parentheses
+== settings/slot_needs_proc ==
+daemon.afkd:3:3: error: slot "on_run" needs proc and its parameters
   on_run {
   ^^^^^^
-  hint: write on_run(run: core.Run) { … }
+  hint: write on_run proc(run: core.Run) { … }
 == settings/value_for_a_slot ==
 daemon.afkd:3:10: error: on_run is a code slot
   on_run "make"
          ^^^^^^
-  hint: write on_run(run: core.Run) { statements }
+  hint: write on_run proc(run: core.Run) { statements }
 == settings/parameters_on_a_value ==
-daemon.afkd:3:6: error: "env" is not a code slot: only a slot takes parameters
-  env(run) {
-     ^^^^^
-  hint: drop the parameters: env …
+daemon.afkd:3:7: error: "env" is not a code slot: only a slot takes a proc
+  env proc(run) {
+      ^^^^^^^^^
+  hint: drop the proc and its parameters: env …
 == settings/block_for_a_value ==
 daemon.afkd:3:13: error: autostart takes a value, not a { … } block
   autostart {
@@ -1933,36 +1943,36 @@ site :: service(kanban.prs) {
                 ^^^^^^^^^^
   hint: did you mean "kanban.pr"?
 == settings/slot_gives_no_parameters ==
-daemon.afkd:3:12: error: too many parameters: on_start gives none
-  on_start(run: core.Run) {
-           ^^^^^^^^^^^^^
+daemon.afkd:3:17: error: too many parameters: on_start gives none
+  on_start proc(run: core.Run) {
+                ^^^^^^^^^^^^^
   note: on_start and on_stop are not part of a run
-  hint: write on_start()
+  hint: write on_start proc()
 == settings/slot_too_many_parameters ==
-daemon.afkd:3:25: error: too many parameters: on_run under service(manual) gives (run: core.Run)
-  on_run(run: core.Run, item: string) {
-                        ^^^^^^^^^^^^
-  hint: write on_run(run: core.Run)
+daemon.afkd:3:30: error: too many parameters: on_run under service(manual) gives (run: core.Run)
+  on_run proc(run: core.Run, item: string) {
+                             ^^^^^^^^^^^^
+  hint: write on_run proc(run: core.Run)
 == settings/slot_parameter_without_a_type ==
-daemon.afkd:3:10: error: parameter "run" of on_run under service(manual) has no type
-  on_run(run) {
-         ^^^
-  hint: write on_run(run: core.Run)
+daemon.afkd:3:15: error: parameter "run" of on_run under service(manual) has no type
+  on_run proc(run) {
+              ^^^
+  hint: write on_run proc(run: core.Run)
 == settings/slot_parameter_type ==
-daemon.afkd:3:15: error: parameter "run" of on_run is core.Run under service(manual), not string
-  on_run(run: string) {
-              ^^^^^^
-  hint: write on_run(run: core.Run)
+daemon.afkd:3:20: error: parameter "run" of on_run is core.Run under service(manual), not string
+  on_run proc(run: string) {
+                   ^^^^^^
+  hint: write on_run proc(run: core.Run)
 == settings/slot_missing_parameters ==
-daemon.afkd:8:9: error: on_run under service(kanban) is missing parameter "card"
-  on_run(run: core.Run) {
-        ^^^^^^^^^^^^^^^
-  hint: write on_run(run: core.Run, card: kanban.Card)
+daemon.afkd:8:14: error: on_run under service(kanban) is missing parameter "card"
+  on_run proc(run: core.Run) {
+             ^^^^^^^^^^^^^^^
+  hint: write on_run proc(run: core.Run, card: kanban.Card)
 == settings/slot_run_before_the_run ==
-daemon.afkd:8:12: error: on_claim under service(kanban) takes no run: it runs before any run exists
-  on_claim(run: core.Run, card: kanban.Card) {
-           ^^^^^^^^^^^^^
-  hint: write on_claim(card: kanban.Card)
+daemon.afkd:8:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
+  on_claim proc(run: core.Run, card: kanban.Card) {
+                ^^^^^^^^^^^^^
+  hint: write on_claim proc(card: kanban.Card)
 == settings/session_per_claim ==
 daemon.afkd:3:11: error: session per_claim needs a trigger that claims work
   session per_claim

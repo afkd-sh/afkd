@@ -333,7 +333,7 @@ fix_flaky :: service(interval) {
 
   work_dir REPO
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ git fetch origin main
     with sandbox(repo_only) {
       reply := fixer <- "Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md."
@@ -363,7 +363,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ ./build.sh
   }
 }
@@ -374,7 +374,7 @@ reindexer :: service(interval) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./reindex.sh
   }
 }
@@ -462,7 +462,7 @@ reindexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./reindex.sh
   }
 }
@@ -472,7 +472,7 @@ hotfix :: service(manual) {
   queue    heavy
   priority high
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./ship-hotfix.sh
   }
 }
@@ -621,11 +621,11 @@ nightly :: service(daily) {
   description "Ships the widgets to production every weekday night"
   env         { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
-  on_start() { fs.make_dir("cache/tmp", parents=true) }
+  on_start proc() { fs.make_dir("cache/tmp", parents=true) }
 
-  on_run(run: core.Run) { ship(.production) }
+  on_run proc(run: core.Run) { ship(.production) }
 
-  on_stop() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
+  on_stop proc() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
 ```
 
@@ -676,11 +676,11 @@ repaints the card with no restart asked for.
 
 ### Lifecycle
 
-- `on_start()` runs once when the service starts (at boot, on `s`, on a restart). If it
-  faults, no run happens and `on_stop()` still runs.
-- `on_run(…)` runs once per run. Runs of one service never overlap: an event that arrives
+- `on_start proc()` runs once when the service starts (at boot, on `s`, on a restart). If it
+  faults, no run happens and `on_stop proc()` still runs.
+- `on_run proc(…)` runs once per run. Runs of one service never overlap: an event that arrives
   during a run coalesces into one pending run.
-- `on_stop()` runs once when the service stops: after a clean stop, a faulted run or a
+- `on_stop proc()` runs once when the service stops: after a clean stop, a faulted run or a
   faulted `on_start`. It does not run after each run, and it has to tolerate an `on_start`
   that never finished. A daemon quit stops the services in bands by their typical run time,
   slowest first, waiting for each band before the next, so a service in a later band keeps
@@ -690,9 +690,9 @@ repaints the card with no restart asked for.
 
 **A foreground command that never returns holds the graceful drain until its timeout**
 (10m unless its `sh` call writes another), since afkd waits for the current step before
-stopping. A long-running process starts in `on_start()` with
+stopping. A long-running process starts in `on_start proc()` with
 `sh(cmd, detached=true)`, which returns once the process is spawned, and is killed in
-`on_stop()`. A detached command narrates one `[ BG ]` line and no completion — you read "did
+`on_stop proc()`. A detached command narrates one `[ BG ]` line and no completion — you read "did
 it launch?", never "did it finish?" — has no timeout, and `detached=true` beside a `timeout`
 is an error.
 
@@ -704,19 +704,19 @@ vite :: service(interval) {
   work_dir  "/srv/app"
   autostart false
 
-  on_start() {
+  on_start proc() {
     server := sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
     if !server.ok { fail("vite did not launch: #{server.error}") }
     time.sleep(2s)
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
       fail("vite stopped answering")
     }
   }
 
-  on_stop() {
+  on_stop proc() {
     $ kill -- -$(cat .vite.pid)
     _ = fs.remove_file(".vite.pid", force=true) // best effort: vite is gone
   }
@@ -781,7 +781,7 @@ keys reach every copy.
 
 ### Slots and payloads
 
-A service's slots have two owners. The base service owns `on_start()` and `on_stop()`,
+A service's slots have two owners. The base service owns `on_start proc()` and `on_stop proc()`,
 identical in every service and passed nothing, since they are not part of any run. The
 trigger kind owns everything about runs: which run slots exist (`on_run`, and for a tracker
 its hooks) and what each is passed.
@@ -796,13 +796,13 @@ its hooks) and what each is passed.
 | a tracker plugin                                 | `on_done`, `on_park`, `on_fail` | the same, then `outcome: core.Outcome`      |
 | a tracker plugin                                 | `on_claim`              | `card: trello.Card` (no run: none exists yet)      |
 
-- Every slot is written with parentheses — `on_start() { … }`, `on_run(run: core.Run) { … }` — and a
-  slot without them is an error.
+- Every slot is a setting whose value is a proc — `on_start proc() { … }`, `on_run proc(run: core.Run) { … }` — and a
+  slot written without `proc`, `on_run(run: core.Run) { … }`, or without its parentheses is an error.
 - A slot writes its whole signature, like a proc: every parameter the kind passes, in the
-  kind's order, each with exactly the kind's type — `on_run(run: core.Run, card: trello.Card)`.
+  kind's order, each with exactly the kind's type — `on_run proc(run: core.Run, card: trello.Card)`.
   Names are free, and a parameter the slot does not read is simply unused. A missing type,
   a missing or extra parameter, or another type is an error whose hint writes the signature
-  to copy: `write on_run(run: core.Run, changes: list[string])`.
+  to copy: `write on_run proc(run: core.Run, changes: list[string])`.
 - Every run slot is passed the run first, a `core.Run`: `run.id` is the run's directory
   name under `runs/<identity>/` — what `afkd runs` lists — and `run.scratch_dir` its
   scratch directory. There is no ambient run: code that needs run data takes it from this
@@ -819,7 +819,7 @@ the shell or read by the agent, never by afkd: write `run.scratch_dir` in code a
 design :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     reply := architect <- "Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語."
     if !reply.ok { fail("architect: #{reply.error}") }
     if !fs.is_file("#{run.scratch_dir}/design.md") {
@@ -846,7 +846,7 @@ deploy :: service(interval) {
   work_dir "/path/to/repo"
   env      { DEPLOY_ENV: "staging" }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./deploy.sh --check
     with env.vars({ DEPLOY_ENV: "production" }) {
       $ ./deploy.sh
@@ -910,7 +910,7 @@ Runs when a fixed duration elapses.
 
 `every` is the **gap between** runs, not a rate: the next wait begins when a run finishes,
 so runs never overlap. The **first run is after one full period**, not at startup — running
-at startup is `on_start()`'s job. A run asked for by hand counts: the `t` key, `afkd run` or
+at startup is `on_start proc()`'s job. A run asked for by hand counts: the `t` key, `afkd run` or
 `daemon.run(…)` starts a fresh period (a fresh jitter draw for a range) from that run, so
 running an `every 24h` service by hand postpones its next run by a whole new day.
 
@@ -919,7 +919,7 @@ running an `every 24h` service by hand postpones its next run by a whole new day
 heartbeat :: service(interval) {
   every 30m~40m
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo still alive
   }
 }
@@ -945,7 +945,7 @@ sweep :: service(hourly) {
   days     mon, tue, wed, thu, fri
   timezone "Europe/Lisbon"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./sweep.sh
   }
 }
@@ -976,7 +976,7 @@ reports :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./digest.sh
   }
 }
@@ -1020,7 +1020,7 @@ reconcile :: service(monthly) {
   at       "18:00"
   timezone "Asia/Kolkata"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./reconcile.sh
   }
 }
@@ -1051,7 +1051,7 @@ the service starts, not at load, and a path that cannot be watched then **crashe
 service with the reason on its own card rather than leaving it idle forever; fix it and
 restart it with `r`.
 
-`on_run(run: core.Run, changes: list[string])` is passed the path of every event that passed `events`, `match` and
+`on_run proc(run: core.Run, changes: list[string])` is passed the path of every event that passed `events`, `match` and
 `ignore` in the window that started the run — relative to `work_dir` when under it, else
 absolute, each once, sorted. A run asked for by hand gets an empty list.
 
@@ -1066,7 +1066,7 @@ rebuild_docs :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     for path in changes {
       $ ./render.sh #{path}
     }
@@ -1100,7 +1100,7 @@ sharing a `listen` share one server, routed by secret. An address that cannot be
 the services behind it crashed with the reason, and starting one again retries the bind; a
 request that is never finished is dropped after a couple of seconds.
 
-`on_run(run: core.Run, request: webhook.Request)` is passed the request that rang, as a `webhook.Request`: its
+`on_run proc(run: core.Run, request: webhook.Request)` is passed the request that rang, as a `webhook.Request`: its
 `method`; its `path` with the secret replaced (`/hook/***`, then `?` and the query string when
 one was sent), so the secret never reaches a run; its `headers` by lower-cased name, a header
 sent twice joined with `", "`; and its `body`, the `Content-Length` bytes as text. A body over
@@ -1118,7 +1118,7 @@ deploy :: service(webhook) {
 
   work_dir "/srv/app"
 
-  on_run(run: core.Run, request: webhook.Request) {
+  on_run proc(run: core.Run, request: webhook.Request) {
     if request.method != "POST" {
       return
     }
@@ -1138,7 +1138,7 @@ ask".
 release :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./release.sh
   }
 }
@@ -1162,26 +1162,26 @@ housekeeping :: service(interval) {
   every    24h
   catch_up true
 
-  on_run(run: core.Run) { }
+  on_run proc(run: core.Run) { }
 }
 nightly_report :: service(daily) {
   at       "02:00"
   catch_up true
 
-  on_run(run: core.Run) { }
+  on_run proc(run: core.Run) { }
 }
 sweep :: service(hourly) {
   at       ":15"
   catch_up true
 
-  on_run(run: core.Run) { }
+  on_run proc(run: core.Run) { }
 }
 invoices :: service(monthly) {
   day      1
   at       "06:00"
   catch_up true
 
-  on_run(run: core.Run) { }
+  on_run proc(run: core.Run) { }
 }
 ```
 
@@ -1272,22 +1272,22 @@ develop :: service(trello) {
 
   work_dir "/path/to/widgets"
 
-  on_claim(card: trello.Card) {
+  on_claim proc(card: trello.Card) {
     added := trello.add_member(card)
     if added != nil { fail("trello.add_member: #{added.message}") }
     moved := trello.move_to(card, "In Progress", at=.top)
     if moved != nil { fail("trello.move_to: #{moved.message}") }
   }
 
-  on_run(run: core.Run, card: trello.Card) { task(run, card) }
+  on_run proc(run: core.Run, card: trello.Card) { task(run, card) }
 
-  on_done(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+  on_done proc(run: core.Run, card: trello.Card, outcome: core.Outcome) {
     moved := trello.move_to(card, "Review", at=.top)
     if moved != nil { fail("trello.move_to: #{moved.message}") }
     _ = trello.comment(card, "landed in #{outcome.duration}")
   }
 
-  on_fail(run: core.Run, card: trello.Card, outcome: core.Outcome) {
+  on_fail proc(run: core.Run, card: trello.Card, outcome: core.Outcome) {
     _ = trello.move_to(card, "Backlog", at=.bottom)
     _ = trello.comment(card, "failed: #{outcome.error}")
   }
@@ -1760,9 +1760,9 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
 | procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call or a send |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
-| services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without parentheses or with more parameters than its kind passes, `self` outside a service's slots |
+| services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without `proc` or its parentheses or with more parameters than its kind passes, `self` outside a service's slots |
 | agents | a key invalid for the kind, `session per_claim` under a trigger that claims nothing, a reply field the kind lacks |
-| calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `daemon.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a handle of the wrong type, a proc taking a `core.Run` called from `on_start()` or `on_stop()` |
+| calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `daemon.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a handle of the wrong type, a proc taking a `core.Run` called from `on_start proc()` or `on_stop proc()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
 | daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, `password none`, an empty password, a password that is `nil` at load or falls back to `nil`, a `nil`, `none` or empty password in `top.afkd` (`afkd top`'s check, not `afkd validate`'s), a missing required plugin config key, an uninstalled or unimported plugin |
 

@@ -14,7 +14,7 @@ backup_verify :: service(daily) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./scripts/verify-backup.sh
   }
 }

@@ -5,7 +5,7 @@
 import "core"; import "core:manual"; import "core:env"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     show()
     with env.vars({ GREETING: "日本 ✓\nZoë" }) {
       show()

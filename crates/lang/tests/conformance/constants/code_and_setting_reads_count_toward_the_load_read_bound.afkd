@@ -35,7 +35,7 @@ tick :: service(interval) {
   every     1h
   instances ONE
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo hi
   }
 }

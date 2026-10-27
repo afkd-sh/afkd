@@ -21,7 +21,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
 
 site :: service(interval) {
   every 30m
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     ok := review(run, "rename ünï — 日本")
     $ echo #{ok}
   }

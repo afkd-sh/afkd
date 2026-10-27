@@ -23,7 +23,7 @@ translate_content :: service(fswatch) {
 
   work_dir "/home/user/Projects/site"
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     translator <- "Translate the newly added article into the configured locales."
   }
 }

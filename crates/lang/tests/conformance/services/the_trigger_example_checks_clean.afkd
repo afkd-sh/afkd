@@ -11,7 +11,7 @@ import "core:webhook" as hook
 nightly :: service(daily) {
   at "02:00"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make nightly
   }
 }
@@ -22,7 +22,7 @@ twice :: service(daily) {
   timezone "Asia/Tokyo"
   catch_up true
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "日報 ✓"
   }
 }
@@ -31,13 +31,13 @@ ring :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
   listen "127.0.0.1:8787"
 
-  on_run(run: core.Run, request: hook.Request) {
+  on_run proc(run: core.Run, request: hook.Request) {
     $ echo #{request.method} #{request.path} #{request.body}
   }
 }
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./deploy.sh
   }
 }

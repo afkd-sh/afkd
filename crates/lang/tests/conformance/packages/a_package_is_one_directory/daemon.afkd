@@ -12,7 +12,7 @@ import "clients/acme"
 import "shared"
 
 report :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ printf '%s %s %s\n' #{acme.GREETING} #{shared.REGION} #{FROM_MAIN}
   }
 }

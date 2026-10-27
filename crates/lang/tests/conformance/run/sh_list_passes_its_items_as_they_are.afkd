@@ -5,7 +5,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     name := "my box"
     r := sh([ "printf", "<%s>\n", "stop", name ])
     _ = sh([ "printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓", "" ])

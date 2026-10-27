@@ -48,7 +48,7 @@ poster :: agent(claude) {
 develop :: service(interval) {
   every 1h
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     poster <- "post it"
   }
 }
@@ -249,7 +249,7 @@ tight :: sandbox {
 
 hog :: service(manual) {
   sandbox tight
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "膨張 — swelling"; head -c 300M /dev/zero | tail > /dev/null
   }
 }

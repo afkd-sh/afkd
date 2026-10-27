@@ -52,7 +52,7 @@ tally :: proc(runs: list[Ran], made: map[fs.Error?]) -> int {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     passed := check(sh("cargo test", timeout=30m))
     n, r := fetch()
     made := { cache: r }

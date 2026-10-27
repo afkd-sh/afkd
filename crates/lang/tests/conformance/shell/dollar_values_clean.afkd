@@ -13,7 +13,7 @@ ship :: proc(name: string) -> core.Process_Result {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := ship("web 日本")
     $ echo #{r.code} #{r.stdout}
   }

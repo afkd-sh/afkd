@@ -8,7 +8,7 @@ reconcile :: service(monthly) {
   at       "18:00"
   timezone "UTC"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./reconcile.sh
   }
 }
@@ -18,7 +18,7 @@ review :: service(monthly) {
   at       "09:00", "16:00"
   catch_up true
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "月次 ✓"
   }
 }

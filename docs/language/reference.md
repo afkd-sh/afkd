@@ -80,7 +80,7 @@ import "core"
 import "core:manual"
 
 greet :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo こんにちは from #{run.id}
   }
 }
@@ -129,7 +129,7 @@ TAG   :: "build #{BUILD} — ビルド" // `#` opens interpolation and nothing e
 nightly :: service(daily) {
   at "02:30"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo #{TAG} # the shell's comment // still the shell's text
   }
 }
@@ -162,7 +162,7 @@ docs :: service(fswatch) {
         "README.md",
         "日本語/メモ.md"
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     if len(changes) > 20 { fail("too many changes at once: #{len(changes)}") }
     for check in CHECKS {
       r := sh(check, timeout=20m)
@@ -345,7 +345,7 @@ import "core:interval"
 poll :: service(interval) {
   every 4m30s~7m
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./sync-inbox.sh
   }
 }
@@ -590,7 +590,7 @@ release :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Ready — 出荷待ち"
 
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     target := pick(contains(card.labels, "urgent"))
     ship(target)
     shipped := [ Target.staging, .production ]
@@ -921,7 +921,7 @@ triage :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Inbox — 受信箱"
 
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     if contains(card.labels, "bug") {
       note(card, "Triaged as a bug: #{card.title}")
     }
@@ -1649,7 +1649,7 @@ ship :: proc(name: string) -> core.Process_Result {
 }
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     path := "builds/café menu; v2"
     $ rm -f #{path} $AFKD_SCRATCH_DIR/*.ok
     $ cd web && \
@@ -1738,7 +1738,7 @@ repo_jail :: sandbox {
 }
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     with git.worktree("origin/master") {
       $ cargo build --release
       with sandbox(repo_jail) {
@@ -1860,7 +1860,7 @@ nightly :: service(daily) {
   at       "02:30"
   work_dir REPO
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if review(run) == .rejected { fail("the nightly diff was rejected — 却下") }
   }
 }
@@ -1945,7 +1945,7 @@ body       = '{' { setting } '}'
 setting    = identifier ( expr [ '~' expr ]               (a value, or a jitter range, §1.7)
                         | expr ',' expr { ',' expr }      (a list without brackets)
                         | slot )                          (§10.3)
-slot       = '(' [ slot_param { ',' slot_param } [ ',' ] ] ')' block
+slot       = 'proc' '(' [ slot_param { ',' slot_param } [ ',' ] ] ')' block
 slot_param = name ':' type
 ```
 
@@ -1964,7 +1964,7 @@ The bodies of a queue, a sandbox, an agent, a service and a schema instance are 
   - Only a setting drops them. In code and in a constant, a list literal keeps its brackets.
 - **Maps.** A key whose value is a map takes a map literal, `env { GH_TOKEN: TOKEN }`, whose braces are the map's and whose entries need commas. An entry's value is any value the map's item type takes, a bare word included.
 - **Dotted map reads.** A setting's value may read a constant map's key with a dot as well as with brackets, `work_dir SITES.blog.dir`, in an interpolation too. Code reads a key with brackets only (§3.6).
-- **Slots.** A key that the schema makes a code slot takes a parameter list and a block: `on_start() { … }`, `on_run(run: core.Run) { … }` (§10.3).
+- **Slots.** A key that the schema makes a code slot takes a proc, `proc`, a parameter list and a block: `on_start proc() { … }`, `on_run proc(run: core.Run) { … }` (§10.3).
 - **Each key once.** An unknown key, and a key written twice, are errors. A required key left out is an error at the definition's name.
 - `afkd fmt` lines up the values of consecutive one-line settings, and sets each slot apart with a blank line.
 
@@ -1989,7 +1989,7 @@ docs :: service(fswatch) {
   description "Rebuilds #{SITES["web-ui"]["dir"]} when the docs change — ドキュメント"
   env         { GH_TOKEN: TOKEN, LOG_LEVEL: "info" }
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ ./build-docs.sh #{len(changes)}
   }
 }
@@ -1999,7 +1999,7 @@ docs :: service(fswatch) {
 
 - `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `agent(codex)`, `queue`, `sandbox` or `instance of Target`. Hint: `did you mean "days"?`, or `its settings are capacity` when nothing is near. A key of the other agent kind gets the note `tools is a setting of claude`, hint `remove it, or declare agent(claude)`.
 - `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
-- `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run(run: core.Run) { … }`.
+- `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run: core.Run) { … }`.
 - `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afkd:2)`.
 - `<key> has no value "<word>"`, with the note `priority takes low, normal or high`. Hint: `did you mean "high"?`, or `write one of its words, such as priority low`.
 - `<key> takes a bare word`, for a value that is not one. Hint: `write one of low, normal or high`.
@@ -2011,7 +2011,7 @@ docs :: service(fswatch) {
 - `"<name>" is not an environment variable name`, for a map key of `env`, with the note `a name is letters, digits and _, not starting with a digit`. Hint: `write GH_TOKEN`.
 - `<key> takes no jitter range`. Hint: `write one duration`. The range's own errors are §1.7's.
 - `<key> takes a value, not a { … } block`. Hint: `write autostart true`.
-- `"<key>" is not a code slot: only a slot takes parameters`. Hint: `drop the parameters: env …`.
+- `"<key>" is not a code slot: only a slot takes a proc`. Hint: `drop the proc and its parameters: env …`.
 - `` the list after `<key>` ends in `,`, but no item follows `` (§1.3).
 - `` setting `<key>` has no value ``. Hint: ``write `<key> value` or `<key> { ... }` ``.
 - `a jitter range is written lo~hi, not lo to hi` (§1.7).
@@ -2054,7 +2054,7 @@ Target :: schema {
 - `a schema declares at least one field`. Hint: ``write its fields: `Name :: schema { field: type, … }` ``.
 - `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
 - ``schema field `<field>` needs a type``, for `retries := 3`. Hint: ``write `retries: T = default` ``.
-- `a slot field has no default`. Hint: ``leave it out of an instance to do nothing, or write it there: `on_done(note: string) { … }` ``, with the slot's parameters.
+- `a slot field has no default`. Hint: ``leave it out of an instance to do nothing, or write it there: `on_done proc(note: string) { … }` ``, with the slot's parameters.
 - `a slot field is never optional`. Hint: `a slot that returns nothing may be left out of an instance already`.
 - ``parameter `<name>` of a slot type needs a type``. Hint: ``write `xs: T` ``.
 - `a schema is declared at the top level, not inside a proc or slot`. Hint: `move "Target" to the top level of the file`.
@@ -2074,7 +2074,7 @@ An instance fills in a schema with a settings body, as an agent or a service fil
 - `name :: Schema { … }`, at the top level only. An instance's name is `lower_snake`. The schema is one of the file's package, `Target`, or of a package it imports, `deploy.Target`.
 - The body follows every rule of §5.3. A field of a config's enum takes its member bare, `stage stable`, and so does an item of a list of it or an entry of a map of it. A field of a schema's type takes an instance by name, and a list field takes a lone item as a list of one.
 - A field with no default that is not a `T?` must be written. A defaulted field left out takes its default, and a `T?` left out is `nil`, which may also be written.
-- A slot is written as a service's slot is (§10.3), with the schema's whole signature: `on_done() { … }`, `pick(hosts: list[string]) { … }`. Every parameter is written in order with the schema's type, the names are free, and `_` skips one. The return type is the schema's and is not written again.
+- A slot is written as a service's slot is (§10.3), with the schema's whole signature: `on_done proc() { … }`, `pick proc(hosts: list[string]) { … }`. Every parameter is written in order with the schema's type, the names are free, and `_` skips one. The return type is the schema's and is not written again.
 - A slot that returns nothing may be left out, and calling it then does nothing. A slot that returns a value must be written, and returns one on every path.
 
 **Using one.**
@@ -2106,11 +2106,11 @@ staging :: Target {
   host  "staging.example.com"
   stage canary
 
-  on_done() {
+  on_done proc() {
     $ ./notify.sh "staging is live — ステージング"
   }
 
-  pick(hosts: list[string]) {
+  pick proc(hosts: list[string]) {
     if len(hosts) == 0 { fail("no staging host") }
     return hosts[0]
   }
@@ -2122,7 +2122,7 @@ production :: Target {
   stage   stable
   notify  "#ops"
 
-  pick(_: list[string]) {
+  pick proc(_: list[string]) {
     return "example.com"
   }
 }
@@ -2130,7 +2130,7 @@ production :: Target {
 TARGETS :: [ staging, production ]
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     for t in TARGETS {
       host := t.pick([ t.host ])
       r := sh([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], timeout=30m)
@@ -2146,11 +2146,11 @@ deploy :: service(manual) {
 
 **Errors**
 
-- `missing required setting "<field>" for instance of <Schema>`, at the instance's name. Hint: `add host "…"`, or for a slot that returns a value `add pick(xs: list[string]) { … }`.
+- `missing required setting "<field>" for instance of <Schema>`, at the instance's name. Hint: `add host "…"`, or for a slot that returns a value `add pick proc(xs: list[string]) { … }`.
 - `unknown setting "<key>" for instance of <Schema>`. Hint: `did you mean "retries"?`.
-- `pick is missing parameter "xs"`, `parameter "xs" of pick is list[string], not map[string]` and `too many parameters: on_done takes none`, for a slot written with another signature. Hint: `write pick(xs: list[string])`, or `write on_done()`.
-- `slot "<slot>" needs parentheses`. Hint: `write pick(xs: list[string]) { … }`.
-- `<slot> is a code slot`, for a value where a slot goes. Hint: `write on_done() { statements }`.
+- `pick is missing parameter "xs"`, `parameter "xs" of pick is list[string], not map[string]` and `too many parameters: on_done takes none`, for a slot written with another signature. Hint: `write pick proc(xs: list[string])`, or `write on_done proc()`.
+- `slot "<slot>" needs proc and its parameters`. Hint: `write pick proc(xs: list[string]) { … }`.
+- `<slot> is a code slot`, for a value where a slot goes. Hint: `write on_done proc() { statements }`.
 - `slot "<slot>" of "<instance>" can reach its end without returning <type>`. Hint: `end every path with return or fail(…)`.
 - `slot "<slot>" declares no return type, so return takes no value`. Hint: `declare it in the schema's slot type, as in name: proc() -> T`.
 - `"Repo" is a struct, not a schema`. Hint: `a struct's value is a literal: NAME :: Repo{ … }`. For an enum it is `"Stage" is an enum, not a schema`, hint `an enum's value is a member: NAME :: Stage.canary`, and for another type `"core.Run" is not a schema`, hint `an instance fills in a schema, declared with Name :: schema { field: type, … }`.
@@ -2180,7 +2180,7 @@ import "core:manual"
 import "vendor:claude"
 
 ship :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     diff := $ git diff origin/master
     if !review(run, diff.stdout) { fail("the diff was not approved") }
   }
@@ -2445,7 +2445,7 @@ publish :: proc(dir: string) {
 
 - `self is valid only in a service's own slots`, in a proc. Hint: `a proc takes the service as a parameter, such as s: core.Service, and the slot passes self` (§10.7).
 - `proc "<name>" takes a core.Run, and on_start has no run` (§10.3).
-- `unknown name "run"`, for run data a proc did not take as a parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run`.
+- `unknown name "run"`, for run data a proc did not take as a parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: core.Run) { … }, and a proc takes it as run: core.Run`.
 
 ## 7. Agents and replies
 
@@ -2663,7 +2663,7 @@ develop :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     plan := coder <- "Plan #{card.title}"
     if !plan.ok { fail(plan.error) }
 
@@ -2786,7 +2786,7 @@ ship :: service(manual) {
   work_dir "/srv/app"
   sandbox  repo_jail
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ cargo build --release
     with sandbox(no_network) {
       $ cargo test --offline
@@ -2861,7 +2861,7 @@ builder :: service(fswatch) {
   queue    heavy
   priority high
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ ./build.sh #{len(changes)}
   }
 }
@@ -2871,7 +2871,7 @@ indexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./reindex.sh --lang ja
   }
 }
@@ -2945,16 +2945,16 @@ nightly :: service(daily) {
   description "Builds and tests the workspace every weeknight — 毎晩"
   env         { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
-  on_start() {
+  on_start proc() {
     err := fs.make_dir("cache/tmp", parents=true)
     if err != nil { fail(err.message) }
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ cargo test --workspace
   }
 
-  on_stop() {
+  on_stop proc() {
     _ = fs.remove_dir("cache/tmp", recursive=true, force=true)
   }
 }
@@ -2964,7 +2964,7 @@ nightly :: service(daily) {
 
 - `` expected `(` and the service kind, as in `service(interval)`, found `{` `` (§5.1).
 - `unknown service kind "<kind>"`. Hint: `did you mean "manual"?`, or `compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual; a plugin adds its kinds where it is imported`. A kind's import missing is §11.1's error.
-- `missing required setting "on_run" for service(<kind>)`. Hint: `add on_run(run: core.Run) { … }`, with the kind's parameters.
+- `missing required setting "on_run" for service(<kind>)`. Hint: `add on_run proc(run: core.Run) { … }`, with the kind's parameters.
 - `a service is declared at the top level, not inside a proc or slot`. Hint: `move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there`.
 - `unknown setting "<key>" for service(<kind>)`. Hint: `did you mean "days"?`, or a list of the service's and the kind's keys.
 - `service "<name>" is not lower_snake` (§1.5).
@@ -3013,19 +3013,19 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 
 ### 10.3 Slots
 
-A slot is a setting whose value is code: a parameter list and a block. A service's slots have two owners:
+A slot is a setting whose value is a proc: `proc`, a parameter list and a block, written after the slot's key as `on_run proc(run: core.Run) { … }`. A service's slots have two owners:
 
-- **The base service** owns `on_start()` and `on_stop()`, the same in every service. They are passed nothing, since they are not part of any run.
+- **The base service** owns `on_start proc()` and `on_stop proc()`, the same in every service. They are passed nothing, since they are not part of any run.
 - **The trigger kind** owns everything about runs: which run slots it has, `on_run` always and a plugin's hooks, and what each is passed (§11.1, §11.9).
 
 The rules:
 
-- **Parentheses always.** Every slot is written with its parameter list, `on_start() { … }`. A slot without one is an error.
+- **A proc always.** Every slot is a setting whose value is a proc, `on_start proc() { … }`, its parameter list always written. A slot written without `proc`, `on_run(run: core.Run) { … }`, or without its parentheses is an error, and `afkd fmt` leaves such a file as it is.
 - **The whole signature.** A slot names every parameter its kind passes, in the kind's order, each with exactly the kind's type. The names are free, `_` skips one, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is an error whose hint writes the whole signature.
 - **The run first.** `on_run`, and each hook that runs after the run, is passed the run first, a `core.Run`: `run.id` is the run directory's name, which `afkd runs` lists, and `run.scratch_dir` the run's scratch directory. There is no ambient run: code that needs run data takes it from this parameter, and a proc takes it as an argument.
 - **No run before the run.** A hook that runs before the run, such as a tracker's `on_claim`, is passed the claimed item and no run, since none exists yet. `on_start`, `on_stop` and such a hook have no run, so calling a proc that takes a `core.Run` from them is an error.
 - **Commands see the run too.** Every command a run slot starts has `$AFKD_SCRATCH_DIR` in its environment, and every sandbox binds that directory (§8.1).
-- **Slots are not procs.** A slot returns no value, and `return` ends it early (§4.8). Nothing calls a slot, and no proc is assigned to one.
+- **Nothing calls a slot.** A slot returns no value, and `return` ends it early (§4.8). Nothing calls a slot, and its value is written in place: a named proc is not assigned to one.
 
 <!-- validate: steps -->
 ```afkd
@@ -3038,33 +3038,35 @@ $ ./summarise.sh "$AFKD_SCRATCH_DIR"
 An `fswatch` service's `on_run` written with the wrong type:
 
 ```text
-daemon.afkd:7:34: error: parameter "changes" of on_run is list[string] under service(fswatch), not list[int]
-  on_run(run: core.Run, changes: list[int]) {
-                                 ^^^^^^^^^
-  hint: write on_run(run: core.Run, changes: list[string])
+daemon.afkd:7:39: error: parameter "changes" of on_run is list[string] under service(fswatch), not list[int]
+  on_run proc(run: core.Run, changes: list[int]) {
+                                      ^^^^^^^^^
+  hint: write on_run proc(run: core.Run, changes: list[string])
 ```
 
 **Errors**
 
-- `slot "<slot>" needs parentheses`. Hint: `write on_run(run: core.Run) { … }`, or `write on_start() { … }`.
-- `<slot> is a code slot`, for a value where a slot goes. Hint: `write on_run(run: core.Run) { statements }`.
-- `parameter "<name>" of <slot> is <type> under service(<kind>), not <type>`. Hint: `write on_run(run: core.Run)`, the whole signature.
+- `slot "<slot>" needs proc before its parameters`, for `on_run(run: core.Run) { … }`. Hint: `write on_run proc(run: core.Run) { … }`, the parameters as written.
+- `slot "<slot>" needs parentheses after proc`, for `on_start proc { … }`. Hint: `write its parameters after proc, as in on_start proc(…) { … }`.
+- `slot "<slot>" needs proc and its parameters`, for a bare block, `on_run { … }`. Hint: `write on_run proc(run: core.Run) { … }`, or `write on_start proc() { … }`.
+- `<slot> is a code slot`, for a value where a slot goes. Hint: `write on_run proc(run: core.Run) { statements }`.
+- `parameter "<name>" of <slot> is <type> under service(<kind>), not <type>`. Hint: `write on_run proc(run: core.Run)`, the whole signature.
 - `parameter "<name>" of <slot> under service(<kind>) has no type`. Hint: the whole signature.
 - `<slot> under service(<kind>) is missing parameter "card"`, or `parameters "card" and "outcome"`. Hint: the whole signature.
-- `too many parameters: on_run under service(manual) gives (run: core.Run)`. Hint: `write on_run(run: core.Run)`. For a base slot it is `too many parameters: on_start gives none`, with the note `on_start and on_stop are not part of a run`, hint `write on_start()`.
-- `on_claim under service(kanban) takes no run: it runs before any run exists`. Hint: `write on_claim(card: kanban.Card)`.
+- `too many parameters: on_run under service(manual) gives (run: core.Run)`. Hint: `write on_run proc(run: core.Run)`. For a base slot it is `too many parameters: on_start gives none`, with the note `on_start and on_stop are not part of a run`, hint `write on_start proc()`.
+- `on_claim under service(kanban) takes no run: it runs before any run exists`. Hint: `write on_claim proc(card: kanban.Card)`.
 - `proc "<name>" takes a core.Run, and on_start has no run`, with the note `on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)`. Hint: `call it from a run slot, such as on_run`.
-- `unknown name "run"`, in a slot that has no `run` parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run`.
+- `unknown name "run"`, in a slot that has no `run` parameter. Hint: `there is no run namespace: run data is a run slot's first parameter, as in on_run proc(run: core.Run) { … }, and a proc takes it as run: core.Run`.
 - `a slot returns no value` (§4.8).
 - `unknown setting "on_tick" for service(interval)`, for a slot the kind does not have (§10.1).
 
 ### 10.4 Lifecycle
 
-- **`on_start()`** runs once when the service starts: at boot, when it is started, and on a restart. If it faults, no run happens, `on_stop()` still runs, and the service stops.
-- **`on_run(…)`** runs once per run. Runs of one service never overlap: a trigger event that arrives during a run coalesces into one pending run.
-- **`on_stop()`** runs once when the service stops, whatever stops it: a stop, a restart, a quit, `stop_on_fail` after a faulted run, or a faulted `on_start`. It does not run after each run, so it is written to tolerate an `on_start` that never finished.
+- **`on_start proc()`** runs once when the service starts: at boot, when it is started, and on a restart. If it faults, no run happens, `on_stop proc()` still runs, and the service stops.
+- **`on_run proc(…)`** runs once per run. Runs of one service never overlap: a trigger event that arrives during a run coalesces into one pending run.
+- **`on_stop proc()`** runs once when the service stops, whatever stops it: a stop, a restart, a quit, `stop_on_fail` after a faulted run, or a faulted `on_start`. It does not run after each run, so it is written to tolerate an `on_start` that never finished.
 - **Ending a slot.** A bare `return` ends a slot early with success, and `fail(…)` ends it with a fault (§4.9).
-- **Commands that never return.** A stop waits for the running step, so a foreground command that never returns holds the stop until its timeout ends it, 10 minutes unless its `sh(…)` sets another. A long-running process starts in `on_start()` with `sh(cmd, detached=true)`, which returns once the process is spawned, and is stopped in `on_stop()`.
+- **Commands that never return.** A stop waits for the running step, so a foreground command that never returns holds the stop until its timeout ends it, 10 minutes unless its `sh(…)` sets another. A long-running process starts in `on_start proc()` with `sh(cmd, detached=true)`, which returns once the process is spawned, and is stopped in `on_stop proc()`.
 - How a quit, a stop and a restart drain a run in flight is §17.6's.
 
 ```afkd
@@ -3078,19 +3080,19 @@ preview :: service(interval) {
 
   work_dir "/srv/app"
 
-  on_start() {
+  on_start proc() {
     server := sh("echo $$ > .preview.pid; exec ./serve --port 5173", detached=true)
     if !server.ok { fail("the preview server did not launch: #{server.error}") }
     time.sleep(2s)
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
       fail("the preview server stopped answering — 応答なし")
     }
   }
 
-  on_stop() {
+  on_stop proc() {
     $ kill -- -$(cat .preview.pid)
     _ = fs.remove_file(".preview.pid", force=true)
   }
@@ -3151,11 +3153,11 @@ develop :: service(kanban) {
   token     "REPLACE_ME"
   pick_from "Up for Grabs"
 
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ ./work-on.sh #{card.key}
   }
 
-  on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     report(self, card, outcome)
     _ = daemon.stop(self)
   }
@@ -3233,7 +3235,7 @@ heartbeat :: service(interval) {
   every    30m
   catch_up true
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ curl -fsS https://afkd.sh/ -o /dev/null
   }
 }
@@ -3241,7 +3243,7 @@ heartbeat :: service(interval) {
 inbox_sync :: service(interval) {
   every 4m~6m
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./sync-inbox.sh --folder 受信箱
   }
 }
@@ -3278,7 +3280,7 @@ standup :: service(daily) {
   timezone "Asia/Tokyo"
   catch_up true
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./post-standup.sh --channel 朝会
   }
 }
@@ -3311,7 +3313,7 @@ office_sync :: service(hourly) {
   days     mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./sync-calendar.sh --office Østfold
   }
 }
@@ -3351,7 +3353,7 @@ reconcile :: service(monthly) {
   at       "18:00"
   timezone "UTC"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./reconcile.sh --ledger 経理
   }
 }
@@ -3379,7 +3381,7 @@ reconcile :: service(monthly) {
 - A relative path in `paths` is read against the service's `work_dir`, and a path that starts with `~` is an error: write the home directory out.
 - The depth a watch reaches is its globs': `match "**/*.md"` counts Markdown files at any depth.
 - **Debounce.** Each change that counts starts the quiet window again, and the service runs once after `debounce` of quiet, so a burst of saves is one run.
-- **`changes`.** `on_run(run: core.Run, changes: list[string])` is passed the path of every change that counted in the window that started the run: relative to `work_dir` when it is under it, else absolute, each once, sorted. A run started by hand is passed an empty list, and a window it interrupted keeps its paths for its own run.
+- **`changes`.** `on_run proc(run: core.Run, changes: list[string])` is passed the path of every change that counted in the window that started the run: relative to `work_dir` when it is under it, else absolute, each once, sorted. A run started by hand is passed an empty list, and a window it interrupted keeps its paths for its own run.
 
 ```afkd
 import "core"
@@ -3397,7 +3399,7 @@ notes :: service(fswatch) {
 
   work_dir "/srv/site"
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     if len(changes) == 0 { return }
     for path in changes {
       $ ./render.sh #{path}
@@ -3423,7 +3425,7 @@ notes :: service(fswatch) {
 - **The secret is the credential.** A request to `/hook/<secret>` runs the service whose secret it names, and any other path is answered `404`. A secret under 32 characters is a warning.
 - **Shared servers.** Services with the same `listen` share one server, and each request is routed by its secret.
 - **One pending request.** A request that arrives while a run is in flight replaces any that is still waiting, so the next run gets the latest.
-- **`request`.** `on_run(run: core.Run, request: webhook.Request)` is passed the request that rang. A run started by hand is passed an empty one.
+- **`request`.** `on_run proc(run: core.Run, request: webhook.Request)` is passed the request that rang. A run started by hand is passed an empty one.
 
 | Field | Type | Holds |
 | --- | --- | --- |
@@ -3444,7 +3446,7 @@ deploy :: service(webhook) {
   secret env.get("DEPLOY_HOOK_SECRET") ?? "0123456789abcdef0123456789abcdef"
   listen "127.0.0.1:8787"
 
-  on_run(run: core.Run, request: webhook.Request) {
+  on_run proc(run: core.Run, request: webhook.Request) {
     event := request.headers["x-github-event"] ?? "none"
     if request.method != "POST" || event != "push" { return }
     $ ./deploy.sh --event #{event} --payload #{request.body}
@@ -3470,7 +3472,7 @@ import "core:manual"
 release :: service(manual) {
   work_dir "/srv/app"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./release.sh --notes "リリースノート — release notes"
   }
 }
@@ -3522,27 +3524,27 @@ develop :: service(kanban) {
   poll_interval 1m~3m
   max_attempts  2
 
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     added := kanban.add_member(card)
     if added != nil { fail("kanban.add_member: #{added.message}") }
     moved := kanban.move_to(card, "In Progress", at=.top)
     if moved != nil { fail("kanban.move_to: #{moved.message}") }
   }
 
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ ./work-on.sh #{card.key} #{card.title} #{run.scratch_dir}
   }
 
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     err := kanban.comment(card, "Landed in #{outcome.duration} — 完了")
     if err != nil { fail("kanban.comment: #{err.message}") }
   }
 
-  on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_park proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     _ = kanban.add_label(card, "waiting on a reply")
   }
 
-  on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     err := kanban.comment(card, "Failed in #{run.id}: #{outcome.error}")
     if err != nil { fail("kanban.comment: #{err.message}") }
   }
@@ -3616,7 +3618,7 @@ nightly :: service(daily) {
   queue    shared.heavy
   env      { REGION: acme_client.REGION }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ cargo test --workspace
   }
 }
@@ -3646,7 +3648,7 @@ REGION :: "東京 — Tokyo"
 deploy :: service(manual) {
   queue shared.heavy
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./deploy.sh --region #{REGION}
   }
 }
@@ -3769,7 +3771,7 @@ fs :: proc(path: string) -> bool {
 triage :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run(run: rt.Run, request: hook.Request) {
+  on_run proc(run: rt.Run, request: hook.Request) {
     if !fs("#{run.scratch_dir}/ready — 準備") { return }
     count, err := strconv.parse_int(request.headers["x-retry-count"] ?? "0")
     if err != nil || count > 3 { return }
@@ -3884,7 +3886,7 @@ A provider's manifest declares, with types, everything a config can name of it:
 | handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
 | its error type | `<leaf>.Error` | `kanban.Error` | §2.9 |
 | skills | a skill name under the install name | `@local/inbox/triage` | §7.2 |
-| hooks | slots of a service of its trigger kind | `on_claim(card: kanban.Card) { … }` | §11.9 |
+| hooks | slots of a service of its trigger kind | `on_claim proc(card: kanban.Card) { … }` | §11.9 |
 
 The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../plugins.md#manifest-v2):
 
@@ -3961,7 +3963,7 @@ digest :: service(interval) {
 
   work_dir QUEUE
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     err := inbox.note("digest ran in #{run.id} — 要約", labels=[ "digest", "日次" ])
     if err != nil { fail("inbox.note: #{err.message}") }
   }
@@ -4231,7 +4233,7 @@ import "core:manual"
 release_notes :: service(manual) {
   work_dir "/srv/afkd"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     fetched := git.fetch("origin", "release/2.0")
     if !fetched.ok { fail("git fetch: #{fetched.error}") }
     merged, err := git.is_merged("feat/日本語", into="origin/release/2.0")
@@ -4281,7 +4283,7 @@ sync :: service(interval) {
 
   work_dir "#{HOME}/sites"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     token := TOKEN ?? fail("GH_TOKEN is unset")
     hook := env.get("HOOK_BLOG") ?? ""
     with env.vars({ GH_TOKEN: token, LANG: "ja_JP.UTF-8" }) {
@@ -4878,7 +4880,7 @@ deploy :: service(manual) {
   work_dir "/srv/app"
   env      { DEPLOY_ENV: "staging", REGION: "大阪" }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     with git.worktree("origin/master") {
       with env.vars({ REGION: "東京" }) {
         $ ./deploy.sh --env "$DEPLOY_ENV" --region "$REGION" --notes "$AFKD_SCRATCH_DIR/notes.md"
@@ -4917,7 +4919,7 @@ import "core:time"
 watcher :: service(interval) {
   every 1m
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     for _ in 0..<10 {
       if sh("curl -fsS http://localhost:5173/", timeout=10s).ok { return }
       time.sleep(30s)
@@ -4926,7 +4928,7 @@ watcher :: service(interval) {
     _ = daemon.stop(self)
   }
 
-  on_stop() {
+  on_stop proc() {
     $ ./notify.sh "watcher stopped"
   }
 }

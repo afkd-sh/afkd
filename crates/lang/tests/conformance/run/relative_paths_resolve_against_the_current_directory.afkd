@@ -6,7 +6,7 @@
 import "core"; import "core:fs"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     err := fs.make_dir("ノート", parents=true)
     if err != nil { fail(err.message) }
     err = fs.write_file("ノート/note.txt", "日本 ✓\nsecond line\n")

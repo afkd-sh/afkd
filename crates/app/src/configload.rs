@@ -175,7 +175,7 @@ mod tests {
         move |name| vars.get(name).cloned()
     }
 
-    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"core\"\nimport \"core:manual\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
+    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"core\"\nimport \"core:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n";
 
     /// An entry that is not a `.afkd` file — a v1 `afkd.conf`, or a `.conf` holding v2
     /// text, since the rule is the name — is refused by both loads with one
@@ -244,7 +244,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"tools\"\n"),
             (
                 "tools/tools.afkd",
-                "import \"core\"; import \"core:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run(run: core.Run) {\n    sya()\n  }\n}\n",
+                "import \"core\"; import \"core:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: core.Run) {\n    sya()\n  }\n}\n",
             ),
         ]);
         let outcome = collecting(&broken, &providers);
@@ -405,10 +405,10 @@ develop :: service(kanban) {
   review_lst   "Ready — 準備"
   discuss_with nobody
   settle       10s~20s
-  on_claim(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_claim proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "claimed #{card.title}"
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -422,7 +422,7 @@ import "@acme/absent"
 
 stray :: service(kanban.pr) {
   repo "acme/web"
-  on_run(run: core.Run, pr: kanban.Pull_Request) {
+  on_run proc(run: core.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }
@@ -452,10 +452,10 @@ board/cards.afkd:8:16: error: settle takes no jitter range
   settle       10s~20s
                ^^^^^^^
   hint: write one duration
-board/cards.afkd:9:12: error: on_claim under service(kanban) takes no run: it runs before any run exists
-  on_claim(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-           ^^^^^^^^^^^^^
-  hint: write on_claim(card: kanban.Card)
+board/cards.afkd:9:17: error: on_claim under service(kanban) takes no run: it runs before any run exists
+  on_claim proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+                ^^^^^^^^^^^^^
+  hint: write on_claim proc(card: kanban.Card)
 board/elsewhere.afkd:3:8: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
        ^^^^^^^^^^^^^^
@@ -464,9 +464,9 @@ board/elsewhere.afkd:5:18: error: unknown service kind "kanban.pr"
 stray :: service(kanban.pr) {
                  ^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
-board/elsewhere.afkd:7:29: error: unknown type "kanban.Pull_Request"
-  on_run(run: core.Run, pr: kanban.Pull_Request) {
-                            ^^^^^^^^^^^^^^^^^^^
+board/elsewhere.afkd:7:34: error: unknown type "kanban.Pull_Request"
+  on_run proc(run: core.Run, pr: kanban.Pull_Request) {
+                                 ^^^^^^^^^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
 plugins/@examples/web_ui.afkd:1:6: error: expected int, found string
 port "8080"
@@ -496,20 +496,20 @@ develop :: service(kanban) {
   board        "Sprint — 監視"
   discuss_with anyone
   min_age      1m~3m
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     $ echo claimed
   }
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "done in #{outcome.duration}"
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_run(run: core.Run, pr: kanban.Pull_Request) {
+  on_run proc(run: core.Run, pr: kanban.Pull_Request) {
     $ make review
   }
 }
@@ -561,19 +561,19 @@ develop :: service(kanban) {
   board   "Sprint — 監視"
   env     { HOOK_TAG: "hook ✓ 日本" }
   sandbox jail
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     $ echo "claimed $HOOK_TAG"
   }
-  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "done $HOOK_TAG"
   }
-  on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_park proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "parked $HOOK_TAG"
   }
-  on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
+  on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "failed $HOOK_TAG"
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ make
   }
 }

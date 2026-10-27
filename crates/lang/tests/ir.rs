@@ -258,7 +258,7 @@ b :: agent(claude) {
 m :: service(monthly) {
   day [ 1, first_mon, last ]
   at  [ "09:00" ]
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -319,7 +319,7 @@ import "@test/kanban"
 
 develop :: service(manual) {
   instances 2
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -330,11 +330,11 @@ groom :: service(kanban) {
   token     "t"
   pick_from "Discussion"
 
-  on_claim(card: kanban.Card) {
+  on_claim proc(card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
     kanban.move_to(card, "In Progress", at=.bottom)
   }
-  on_run(_: core.Run, card: kanban.Card) {
+  on_run proc(_: core.Run, card: kanban.Card) {
     label := env.get("AFKD_LABEL") ?? "ラベル"
     other := env.get("AFKD_OTHER") ?? "d"
     empty := env.get("AFKD_EMPTY") ?? "d"
@@ -543,7 +543,7 @@ import "clients/acme" as acme_client
 
 hello :: service(manual) {
   queue acme_client.lane
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     acme_client.deploy("main 日本 — #{acme_client.REGION}")
   }
 }
@@ -563,7 +563,7 @@ deploy :: proc(target: string) {
 
 beat :: service(manual) {
   queue lane
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     deploy("beat")
   }
 }
@@ -724,7 +724,7 @@ notify :: proc(repo: string, p := env.get("AFKD_U") ?? "x") {
 
 site :: service(manual) {
   env { GREETING: env.get("AFKD_A") ?? "d", EMPTY: env.get("AFKD_E") ?? "d" }
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     notify("ウェブ")
   }
 }
@@ -767,17 +767,17 @@ SITES :: { blog: { dir: "/srv/ブログ 📝 — 日本" }, "web-ui": { dir: "/s
 
 dotted :: service(manual) {
   work_dir SITES.blog.dir
-  on_run(run: core.Run) { }
+  on_run proc(run: core.Run) { }
 }
 
 bracketed :: service(manual) {
   work_dir SITES["blog"]["dir"]
-  on_run(run: core.Run) { }
+  on_run proc(run: core.Run) { }
 }
 
 interpolated :: service(manual) {
   work_dir "#{SITES.blog.dir}/x"
-  on_run(run: core.Run) { }
+  on_run proc(run: core.Run) { }
 }
 "##,
         &[],
@@ -807,12 +807,12 @@ w :: service(fswatch) {
   paths    [ "src" ]
   work_dir "#{BASE}/日本"
   sandbox  jail
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     for c in changes {
       $ echo #{run.id} #{c} → 本番
     }
   }
-  on_stop() {
+  on_stop proc() {
     $ true
   }
 }
@@ -890,7 +890,7 @@ b :: agent(claude) {
 
 site :: service(manual) {
   work_dir env.get("SITE_DIR") ?? fail("SITE_DIR is unset — 日本")
-  on_run(run: core.Run) { }
+  on_run proc(run: core.Run) { }
 }
 "#,
     );
@@ -919,7 +919,7 @@ AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main" }
 
 site :: service(manual) {
   work_dir AFKD_REPO.path
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := Repo{ path: AFKD_REPO.path, branch: "next" }
     $ echo #{r.branch}
   }
@@ -955,7 +955,7 @@ split :: proc(s: string) -> (string, string) {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     head, _ := split("a b")
     m := { k: "" }
     _, m["k"] = split(head)
@@ -1015,7 +1015,7 @@ fn compound_durations_build_in_settings_calls_and_jitter() {
 
 brownout :: service(interval) {
   every 4m30s~7m
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     _ = sh("make", timeout=1m30s)
   }
 }
@@ -1127,7 +1127,7 @@ fn constant_reads_fold_and_optional_reads_do_not() {
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     name := "shop"
     s := SITES
     a := SITES["blog"]["dir"]
@@ -1190,7 +1190,7 @@ fn a_parenthesized_package_constant_read_folds() {
             r#"import "core"; import "core:manual"; import "apps"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     a := apps.SITES["blog"]["dir"]
     b := (apps.SITES)["blog"]["dir"]
     $ echo #{a} #{b}
@@ -1255,7 +1255,7 @@ tests :: proc() -> core.Process_Result {
 }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     x := "日本 a;b"
     r := $ echo #{x} → 本番 // the shell's
     _ = $ false
@@ -1297,7 +1297,7 @@ fn a_fail_in_an_expression_lowers_to_a_fail_expression() {
         r#"import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     m := { "web-ui": "日本 ✓" }
     x := m["web-ui"] ?? fail("missing — 決して")
     (fail())
@@ -1377,7 +1377,7 @@ docs :: service(fswatch) {
   events modify
   match  "**/*.md"
   sandbox jail
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ make docs
   }
 }
@@ -1385,7 +1385,7 @@ docs :: service(fswatch) {
 mid :: service(monthly) {
   day 15
   at  "02:00"
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make
   }
 }
@@ -1393,7 +1393,7 @@ mid :: service(monthly) {
 end :: service(monthly) {
   day last, 1
   at  "23:30", "06:00"
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make
   }
 }

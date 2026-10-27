@@ -515,7 +515,7 @@ impl<'s> Printer<'s> {
             SettingValue::Slot(slot) => {
                 let params = slot.params.iter().map(|p| self.slot_param(p)).collect();
                 Code::alone(Doc::Concat(vec![
-                    Doc::text(key),
+                    Doc::text(format!("{key} proc")),
                     comma_group("(", ")", "()", params, false),
                     Doc::text(" "),
                     self.block(&slot.body),

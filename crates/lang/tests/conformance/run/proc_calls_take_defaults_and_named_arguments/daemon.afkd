@@ -7,7 +7,7 @@ import "core"; import "core:manual"
 import "lib"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     tidy("web")
     tidy("docs ✓", 3, verbose=true)
     lib.tidy()

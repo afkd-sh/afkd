@@ -1,7 +1,7 @@
 import "core"; import "core:daily"
 nightly :: service(daily) {
   att [ "03:00" ] // error: unknown setting "att" for service(daily) // hint: did you mean "at"?
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make
   }
 }

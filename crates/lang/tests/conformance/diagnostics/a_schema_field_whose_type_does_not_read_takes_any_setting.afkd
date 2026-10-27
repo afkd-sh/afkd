@@ -18,7 +18,7 @@ worded :: Target {
 }
 
 slotted :: Target {
-  host(x: int) { return }
+  host proc(x: int) { return }
 }
 
 blocked :: Target {
@@ -36,7 +36,7 @@ jittered :: Target {
 }
 
 read :: Target {
-  host(x: int) {
+  host proc(x: int) {
     if nope { // error: unknown name "nope"
       return
     }
@@ -50,7 +50,7 @@ left_out :: Target {
 Hook :: schema { run: proc(x: int) -> in t } // error: expected a type, found `in`
 
 hooked :: Hook {
-  run(x: int) { return }
+  run proc(x: int) { return }
 }
 
 unhooked :: Hook {
@@ -59,7 +59,7 @@ unhooked :: Hook {
 Plain :: schema { host: string, port: int }
 
 mirror :: Plain { // error: missing required setting "port" for instance of Plain
-  host() { // error: "host" is not a code slot: only a slot takes parameters
+  host proc() { // error: "host" is not a code slot: only a slot takes a proc
     $ echo staging
   }
 }

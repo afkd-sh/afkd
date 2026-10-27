@@ -8,7 +8,7 @@ import "core:manual"
 import "tools"
 
 hello :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo hello from main
   }
 }

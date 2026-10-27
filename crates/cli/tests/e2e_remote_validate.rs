@@ -52,7 +52,7 @@ const CLEAN_ROOT: &str = r#"idle :: queue {
 }
 
 noop :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -65,7 +65,7 @@ deploy :: service(interval) {
   every       1h
   description "München — 部署"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -80,7 +80,7 @@ deploy :: service(interval) {
   every       1h
   description "München — 部署"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     nonexistent_agent_name <- "x"
   }
 }

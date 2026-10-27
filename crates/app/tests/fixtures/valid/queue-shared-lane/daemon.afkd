@@ -18,15 +18,15 @@ reindexer :: service(interval) {
   work_dir "/home/user/Projects/acme"
   queue    heavy
 
-  on_start() {
+  on_start proc() {
     $ ./scripts/warm-index.sh
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./scripts/reindex.sh
   }
 
-  on_stop() {
+  on_stop proc() {
     $ ./scripts/drop-index-lock.sh
   }
 }
@@ -38,7 +38,7 @@ builder :: service(fswatch) {
   work_dir "/home/user/Projects/acme"
   queue    heavy
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ ./scripts/build.sh
   }
 }

@@ -35,14 +35,14 @@ nightly :: service(daily) {
     RUST_BACKTRACE: "1",
   }
 
-  on_start() {
+  on_start proc() {
     err := fs.make_dir("cache/tmp", parents=true)
     if err != nil { fail(err.message) }
   }
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./ship.sh production
   }
-  on_stop() {
+  on_stop proc() {
     err := fs.remove_dir("cache/tmp", recursive=true, force=true)
     if err != nil { fail(err.message) }
   }

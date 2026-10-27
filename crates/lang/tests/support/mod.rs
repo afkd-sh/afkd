@@ -38,7 +38,7 @@ rebuild_docs :: service(fswatch) {
   match    [ "**/*.md" ]
   ignore   [ "**/node_modules/**", "*.tmp" ]
   debounce 500ms
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ make docs
   }
 }
@@ -54,7 +54,7 @@ rebuild_docs :: service(fswatch) {
   ignore   "**/node_modules/**",
            "*.tmp"
   debounce 500ms
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ make docs
   }
 }
@@ -71,7 +71,7 @@ rebuild_docs :: service(fswatch) {
   ignore   "**/node_modules/**", "*.tmp"
   debounce 500ms
 
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ make docs
   }
 }

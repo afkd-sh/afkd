@@ -1571,7 +1571,7 @@ settings = ["port"]
         std::fs::write(
             tmp.path().join("notes").join("20_services.afkd"),
             "import \"core\"; import \"core:manual\"\n\nminutes :: service(manual) {\n  description \"会議ノート\"\n\n  \
-             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+             on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
         )
         .expect("fragment");
         let (plugins, faults) = load(tmp.path());

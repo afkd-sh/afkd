@@ -9,49 +9,49 @@ GAP :: 0s
 
 zero :: service(interval) {
   every 0s // error: every must be longer than 0s // hint: write a duration above 0s, such as 30m
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 zero_ms :: service(interval) {
   every 0ms // error: every must be longer than 0s
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 from_zero :: service(interval) {
   every 0s~1s // error: every must be longer than 0s // hint: write a duration above 0s
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 constant :: service(interval) {
   every GAP // error: every must be longer than 0s
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 flat :: service(interval) {
   every 0s~0s // error: a jitter range needs two different durations
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 tight :: service(interval) {
   every 1ms
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "休み無し ✓"
   }
 }
 
 tight_range :: service(interval) {
   every 1ms~5s
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "休み無し ✓"
   }
 }

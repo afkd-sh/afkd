@@ -10,14 +10,14 @@ wide   :: queue { capacity 3 }
 
 short_hook :: service(webhook) {
   secret "deploy-hook" // warning: webhook secret is shorter than 32 characters // note: the secret is the only credential the trigger has
-  on_run(run: core.Run, request: webhook.Request) {
+  on_run proc(run: core.Run, request: webhook.Request) {
     $ make
   }
 }
 
 long_hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run(run: core.Run, request: webhook.Request) {
+  on_run proc(run: core.Run, request: webhook.Request) {
     $ make
   }
 }
@@ -25,7 +25,7 @@ long_hook :: service(webhook) {
 pool :: service(interval) {
   every     5m
   instances auto // warning: instances auto behind service(interval) adds runs, not capacity // note: an auto pool grows with claimed work, and service(interval) claims nothing
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make
   }
 }
@@ -34,7 +34,7 @@ narrow :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     single
   instances auto // warning: instances auto on a lane of capacity 1 never grows // note: queue "single" (daemon.afkd:8) admits one run at a time // hint: give the lane more capacity, or drop instances auto
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -43,7 +43,7 @@ held :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     paused
   instances auto
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -52,7 +52,7 @@ roomy :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     wide
   instances auto
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run proc(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -60,7 +60,7 @@ roomy :: service(kanban) {
 month_end :: service(monthly) {
   day [ 1, 28, 29, 31, fifth_mon, fifth_weekday, last, last_fri ] // warning: day 29 never runs in a month shorter than 29 days // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month // warning: day 31 never runs in a month shorter than 31 days // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month // warning: fifth_mon never runs in a month with only four Mondays // note: such a month is skipped, not shifted to its last day // hint: use last or a last_<weekday> token for the end of every month
   at  [ "18:00" ]
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make
   }
 }
@@ -77,7 +77,7 @@ cage :: sandbox {
 outside :: service(manual) {
   work_dir "/srv/elsewhere" // warning: work_dir "/srv/elsewhere" is not under a path the sandbox binds // note: sandbox "cage" is declared here (daemon.afkd:73) // hint: bind work_dir in read_write or read_only, or move it under a bound path
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make
   }
 }
@@ -85,7 +85,7 @@ outside :: service(manual) {
 inside :: service(manual) {
   work_dir "#{HOME}/src/app"
   sandbox  cage
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ make
   }
 }

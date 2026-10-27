@@ -48,7 +48,7 @@ api_server :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ curl -fsS http://localhost:8080/health
   }
 }
@@ -59,7 +59,7 @@ background_worker :: service(interval) {
   work_dir "/path/to/repo"
   queue    build // a member of the lane the release narrows
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     // A drain can outlast a `$` line's 10m, so it writes its own bound.
     drained := sh("./scripts/drain-queue.sh", timeout=1h)
     if !drained.ok { fail("drain: #{drained.error}") }
@@ -70,7 +70,7 @@ background_worker :: service(interval) {
 release :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     // Each call returns a `daemon.Error?`; a refused one is checked, so it stops the
     // release there.
     // Drain in-flight jobs first: one can outlast the 10m default, so wait up to an hour.

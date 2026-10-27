@@ -7,7 +7,7 @@ import "core:manual"
 import "@test/locker"
 
 deploy :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     with locker.lock("deploy — 配備", wat=1m) { // error: locker.lock has no parameter "wat" // hint: did you mean "wait"?
       $ ./deploy.sh
     }

@@ -226,7 +226,7 @@ fn services(repo: &Path, markers: &Path, every: &str) -> String {
   every {every}
   work_dir "{repo}"{extra}
 
-  on_run(run: core.Run) {{
+  on_run proc(run: core.Run) {{
     if sh("test ! -f {pid}").ok {{
       with git.worktree("HEAD") {{
         $ sh -c 'echo $$ > {pid}; exec sleep 20'

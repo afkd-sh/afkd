@@ -5,7 +5,7 @@ import "@acme/kanban" as acme_board
 DONE :: kanban.done_list // error: unknown name "kanban" // hint: this file imports "@test/kanban" as board: write board.done_list
 
 review :: service(kanban) { // error: unknown service kind "kanban" // hint: this file imports "@test/kanban" as board: write service(board)
-  on_run(run: core.Run, card: board.Card) {
+  on_run proc(run: core.Run, card: board.Card) {
     _ = kanban.move_to(card, "Done — 完了", at=.bottom) // error: unknown name "kanban" // hint: this file imports "@test/kanban" as board: write board.move_to
   }
 }

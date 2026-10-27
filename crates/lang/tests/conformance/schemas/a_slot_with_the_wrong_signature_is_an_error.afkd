@@ -14,17 +14,17 @@ Target :: schema {
 
 staging :: Target {
   host "staging.example.com"
-  on_done(code: int) { // error: too many parameters: on_done takes none // hint: write on_done()
+  on_done proc(code: int) { // error: too many parameters: on_done takes none // hint: write on_done proc()
     $ echo #{code}
   }
-  pick(xs: map[string]) { // error: parameter "xs" of pick is list[string], not map[string] // hint: write pick(xs: list[string])
+  pick proc(xs: map[string]) { // error: parameter "xs" of pick is list[string], not map[string] // hint: write pick proc(xs: list[string])
     return "x"
   }
 }
 
 production :: Target {
   host "example.com"
-  pick() { // error: pick is missing parameter "xs" // hint: write pick(xs: list[string])
+  pick proc() { // error: pick is missing parameter "xs" // hint: write pick proc(xs: list[string])
     return "y"
   }
 }

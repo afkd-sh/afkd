@@ -39,7 +39,7 @@ docs_audit :: service(interval) {
   work_dir "#{ROOT}/docs" // the same ROOT, interpolated with a suffix
   sandbox  repo_only
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     reply := reviewer <- "Scan the docs for anything stale and list the fixes."
     if !reply.ok { fail("reviewer: #{reply.error}") }
   }

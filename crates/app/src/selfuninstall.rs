@@ -2062,7 +2062,7 @@ mod tests {
     fn a_pool_service_names_every_copys_segment() {
         let config = crate::testconfig::load_src(
             "import \"core\"; import \"core:manual\"\n\n\
-             develop :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
+             develop :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         let segments = service_segments(&config);
         assert!(segments.contains_key("develop"), "{segments:?}");

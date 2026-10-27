@@ -13,7 +13,7 @@ Target :: schema {
 
 staging :: Target {
   host "staging.example.com"
-  pick(xs: list[string]) {
+  pick proc(xs: list[string]) {
     return xs[0]
   }
 }

@@ -4,7 +4,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     parallel(max=1) for n in [ 3, 1, 2 ] {
       $ echo #{n}
     }

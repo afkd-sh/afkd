@@ -118,7 +118,7 @@ Target :: schema {
 staging :: Target {
   host "staging.example.com"
 
-  on_done() {
+  on_done proc() {
     $ ./notify.sh staging
   }
 }
@@ -154,7 +154,7 @@ fn instances_build_slot_procs() {
     // Each written slot is a proc of its own under `<instance>::<slot>`, with its
     // parameters as the instance writes them; a slot left out builds none.
     let src = format!(
-        "{}\nreviewed :: Target {{\n  host \"review ✓.example.com\"\n  on_done() {{\n    log :: proc(line: string) {{\n      $ echo #{{line}}\n    }}\n    log(\"done — 完了\")\n  }}\n}}\n",
+        "{}\nreviewed :: Target {{\n  host \"review ✓.example.com\"\n  on_done proc() {{\n    log :: proc(line: string) {{\n      $ echo #{{line}}\n    }}\n    log(\"done — 完了\")\n  }}\n}}\n",
         case_source(EXAMPLE)
     );
     let ir = ir_of(&[("daemon.afkd", &src)]);

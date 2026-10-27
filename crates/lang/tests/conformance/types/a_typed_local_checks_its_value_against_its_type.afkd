@@ -5,7 +5,7 @@ import "core"; import "core:manual"; import "vendor:claude"
 builder :: agent(claude) { model "opus" }
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     ratio: float = 1 // error: expected float, found int // note: local ratio is declared here (daemon.afkd:9) // hint: write 1.0
     home: string? = nil
     dir := home ?? "/srv/ホーム"

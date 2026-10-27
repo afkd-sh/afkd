@@ -33,7 +33,7 @@ no_swap :: sandbox {
 
 build :: service(manual) {
   sandbox no_swap
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "メモリ ✓"
   }
 }

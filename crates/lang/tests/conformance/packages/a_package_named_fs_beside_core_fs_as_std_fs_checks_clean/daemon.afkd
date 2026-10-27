@@ -10,7 +10,7 @@ import "fs"
 tidy :: service(daily) {
   at [ "03:00" ]
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     fs.archive("#{run.scratch_dir}/ログ")
     text, err := std_fs.read_file("#{run.scratch_dir}/notes.md")
     if err != nil {

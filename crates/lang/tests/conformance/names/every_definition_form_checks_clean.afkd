@@ -41,7 +41,7 @@ describe :: proc(t: Target, n: Note) -> string {
 publish :: service(manual) {
   queue   heavy
   sandbox jail
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     r := writer <- describe(staging, Note{ title: "日本 ✓", tries: 2 })
     if !r.ok { fail(r.error) }
   }
@@ -49,7 +49,7 @@ publish :: service(manual) {
 
 tidy :: service(manual) {
   queue light
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "整頓"
   }
 }

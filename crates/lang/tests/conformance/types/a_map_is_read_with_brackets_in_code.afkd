@@ -34,7 +34,7 @@ roots :: proc(m: map[string], repo: string) {
 
 site :: service(manual) {
   work_dir SITES["blog"]["dir"]
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     need(SITES["web-ui"]["dir"])
   }
 }

@@ -4,7 +4,7 @@ main :: proc(args: list[string]) {
 }
 
 hello :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo hi
   }
 }

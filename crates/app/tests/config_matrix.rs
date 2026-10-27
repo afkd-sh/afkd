@@ -55,7 +55,7 @@ doorbell :: service(webhook) {
   secret "a-long-enough-webhook-id-000000000"; listen "127.0.0.1:8789"
   work_dir "/repo"
   sandbox  locked
-  on_run(run: core.Run, request: webhook.Request) {
+  on_run proc(run: core.Run, request: webhook.Request) {
     $ true
   }
 }
@@ -63,7 +63,7 @@ doorbell :: service(webhook) {
 ticker :: service(interval) {
   every 5s
   work_dir "/a"
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -72,7 +72,7 @@ by_daily :: service(daily) {
   at   [ "09:00" ]
   days [ sat, sun ]
   work_dir "/b"
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -80,7 +80,7 @@ by_daily :: service(daily) {
 by_hourly :: service(hourly) {
   at [ ":15" ]
   work_dir "/c"
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -88,14 +88,14 @@ by_hourly :: service(hourly) {
 watcher :: service(fswatch) {
   paths [ "src" ]; events [ create, modify, delete ]
   work_dir "/repo"
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     $ true
   }
 }
 
 rootless :: service(interval) {
   every 1s
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -148,7 +148,7 @@ import "extra"
 
 main_svc :: service(interval) {
   every 1s
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -160,7 +160,7 @@ main_svc :: service(interval) {
 included_svc :: service(interval) {
   every 2s
   work_dir "/inc"
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
@@ -190,14 +190,14 @@ fn plan_run_describes_every_service_and_refuses_a_proc_only_config() {
 
 one :: service(interval) {
   every 1s
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }
 
 two :: service(interval) {
   every 1s
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ true
   }
 }

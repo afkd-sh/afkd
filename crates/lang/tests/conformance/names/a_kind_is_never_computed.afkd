@@ -12,7 +12,7 @@ writer :: agent(KIND) { // error: unknown agent kind "KIND"
 }
 
 tidy :: service(TRIGGER) { // error: unknown service kind "TRIGGER" // hint: compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo "整頓"
   }
 }

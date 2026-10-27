@@ -88,7 +88,7 @@ acme :: service(interval) {
 
   // An issue tracker (a card on a board becomes a run) is a plugin: install it,
   // import it, and name its kind in the header in place of `interval`.
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     ship_task()
   }
 }
@@ -101,7 +101,7 @@ nightly_docs :: service(interval) {
 
   // `on_start` runs ONCE when the service starts, before the trigger arms: setup
   // the runs assume is done (make a directory, load secrets, warm a tool).
-  on_start() {
+  on_start proc() {
     err := fs.make_dir("cache", parents=true)
     if err != nil { fail("cannot make cache: #{err.message}") }
     if fs.is_file(".env") {
@@ -109,7 +109,7 @@ nightly_docs :: service(interval) {
     }
   }
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     reply := agents.codexer <- "Scan the docs/ folder for anything stale and list the fixes."
     if !reply.ok { fail("codexer: #{reply.error}") }
   }
@@ -118,7 +118,7 @@ nightly_docs :: service(interval) {
   // failed `on_start`, so it tolerates a half-finished setup: with `force=true`
   // both removals succeed when the target is absent, and `_ =` drops any other failure
   // on purpose.
-  on_stop() {
+  on_stop proc() {
     _ = fs.remove_file("cache/.lock", force=true)
     _ = fs.remove_dir("cache/tmp", recursive=true, force=true)
   }
@@ -134,7 +134,7 @@ standup_prep :: service(daily) {
 
   work_dir REPO
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     reply := agents.reviewer <- "Summarize what changed since the last run and flag anything urgent."
     if !reply.ok { fail("reviewer: #{reply.error}") }
   }
@@ -151,7 +151,7 @@ poll_inbox :: service(hourly) {
 
   work_dir REPO
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ ./scripts/check-inbox.sh
   }
 }
@@ -171,7 +171,7 @@ rebuild_docs :: service(fswatch) {
   work_dir REPO
 
   // `changes` is the list of paths that started this run.
-  on_run(run: core.Run, changes: list[string]) {
+  on_run proc(run: core.Run, changes: list[string]) {
     docs := sh("make docs", timeout=30m)
     if !docs.ok { fail("make docs: #{docs.error}") }
   }

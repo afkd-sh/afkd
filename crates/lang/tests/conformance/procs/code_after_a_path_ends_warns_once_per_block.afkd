@@ -62,7 +62,7 @@ in_a_loop :: proc(xs: list[string]) {
 }
 
 plain :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if run.id == "" {
       return
       // warning-next: code after return never runs // note: return ends the slot here (daemon.afkd:67)

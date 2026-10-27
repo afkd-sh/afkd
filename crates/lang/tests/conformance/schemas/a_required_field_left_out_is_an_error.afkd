@@ -12,7 +12,7 @@ Target :: schema {
   pick:    proc(xs: list[string]) -> string,
 }
 
-staging :: Target { // error: missing required setting "host" for instance of Target // hint: add host "…" // error: missing required setting "pick" for instance of Target // hint: add pick(xs: list[string]) { … }
+staging :: Target { // error: missing required setting "host" for instance of Target // hint: add host "…" // error: missing required setting "pick" for instance of Target // hint: add pick proc(xs: list[string]) { … }
   retries 5
   notify  "ops — 運用"
 }

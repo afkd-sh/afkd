@@ -32,7 +32,7 @@ const CONFIG: &str = r#"import "core"; import "core:interval"
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }

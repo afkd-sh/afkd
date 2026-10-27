@@ -24,7 +24,7 @@ reviewer :: agent(codex) {
 }
 
 develop :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     built := builder <- "implement task.md — 日本 ✓"
     if !built.ok { fail("builder: #{built.error}") }
     reviewed := reviewer <- "review the diff"

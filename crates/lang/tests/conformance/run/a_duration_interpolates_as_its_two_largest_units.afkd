@@ -6,7 +6,7 @@
 import "core"; import "core:manual"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     t := "took #{24h + 14h + 22m} #{48h + 5m} #{3h + 5m + 40s} #{1m + 30s + 900ms} #{59s + 600ms} #{1h + 59m + 31s} #{30s + 400ms} #{150ms} #{0s} #{59s + 400ms} #{59m + 59s + 500ms} #{23h + 59m + 30s} #{30s - 2m} ✓"
     $ echo #{t}
     $ echo #{24h + 14h + 22m} #{48h + 5m} #{3h + 5m + 40s} #{1m + 30s + 900ms} #{59s + 600ms} #{1h + 59m + 31s} #{30s + 400ms} #{150ms} #{0s} #{59s + 400ms} #{59m + 59s + 500ms} #{23h + 59m + 30s} #{30s - 2m}

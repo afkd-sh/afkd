@@ -5,7 +5,7 @@
 import "core"; import "core:manual"; import "core:io"
 
 site :: service(manual) {
-  on_run(run: core.Run) {
+  on_run proc(run: core.Run) {
     $ echo #{io.read_line("名前 — branch to review: ") == nil}
     $ echo #{io.read_line() ?? "none"}
     $ echo goes on
