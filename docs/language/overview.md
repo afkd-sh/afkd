@@ -1375,7 +1375,7 @@ Full rules: [sending a prompt](../lang-v2.md#93-sending-a-prompt--).
 
 ### Sessions
 
-`session none`, the default, starts every send cold. `session shared` keeps one conversation for the agent in each service that uses it. `session per_claim` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work. `reply.session` is the conversation's id, empty on a cold start.
+`session fresh`, the default, starts every send cold. `session shared` keeps one conversation for the agent in each service that uses it. `session per_claim` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work. `reply.session` is the conversation's id, empty on a cold start.
 
 ```afkd
 import "core"
@@ -1500,7 +1500,7 @@ import "core"
 import "core:manual"
 
 offline :: sandbox {
-  network    none
+  network    off
   read_write "/srv/app"
   read_only  "/usr/", "/opt/cargo/"
 }

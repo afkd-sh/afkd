@@ -47,7 +47,7 @@ fn a_realistic_config_validates_and_plans_every_service_in_order() {
 import "core:interval"; import "core:webhook"
 
 locked :: sandbox {
-  network   none
+  network   off
   read_only [ "/etc/ssl", "/repo" ]
 }
 

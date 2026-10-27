@@ -241,7 +241,7 @@ fn doctor_flags_a_memory_sandbox_it_cannot_vouch_for() {
     let main = r#"import "core"; import "core:manual"
 
 tight :: sandbox {
-  network   none
+  network   off
   read_only "/usr", "/etc"
   memory    "64M"
   swap      "16M"

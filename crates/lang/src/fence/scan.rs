@@ -207,10 +207,10 @@ pub fn frame_definitions(block: &str) -> String {
             (name, "<-") => (name, format!("{name} :: agent(claude) {{ }}\n")),
             ("sandbox", "(") if plain(index + 2) => {
                 let name = text(index + 2);
-                (name, format!("{name} :: sandbox {{ network none }}\n"))
+                (name, format!("{name} :: sandbox {{ network off }}\n"))
             }
             ("sandbox", name) if setting() && plain(index + 1) => {
-                (name, format!("{name} :: sandbox {{ network none }}\n"))
+                (name, format!("{name} :: sandbox {{ network off }}\n"))
             }
             ("queue", name) if setting() && plain(index + 1) => {
                 (name, format!("{name} :: queue\n"))

@@ -1256,7 +1256,7 @@ impl Harness {
 fn a_stop_tears_scopes_down_innermost_first() {
     let h = Harness::new(
         "with sandbox(box) {\n  with git.worktree(\"main\") {\n    $ halt\n    $ echo never\n  }\n}\n$ echo after",
-        "box :: sandbox {\n  network none\n}\n",
+        "box :: sandbox {\n  network off\n}\n",
     );
     let stop = StopToken::new();
     let commands = StopsOnFirstRun {
@@ -1287,7 +1287,7 @@ fn a_stop_tears_scopes_down_innermost_first() {
 fn nested_sandboxes_stack_outer_to_inner_for_the_meet() {
     let h = Harness::new(
         "with sandbox(outer) {\n  $ echo a\n  with sandbox(inner) {\n    $ echo b\n  }\n  $ echo c\n}\n$ echo d",
-        "outer :: sandbox {\n  network host\n}\n\ninner :: sandbox {\n  network none\n}\n",
+        "outer :: sandbox {\n  network host\n}\n\ninner :: sandbox {\n  network off\n}\n",
     );
     assert_eq!(h.run(), Signal::Proceed);
     let (outer, inner) = (h.policy("outer"), h.policy("inner"));
@@ -1315,7 +1315,7 @@ fn nested_sandboxes_stack_outer_to_inner_for_the_meet() {
 fn a_sandbox_scope_confines_sends_too() {
     let h = Harness::new(
         "with sandbox(box) {\n  builder <- \"fix the ünï 日本 test\"\n}\n$ echo after",
-        &format!("box :: sandbox {{\n  network none\n}}\n{AGENTS}"),
+        &format!("box :: sandbox {{\n  network off\n}}\n{AGENTS}"),
     );
     h.worker.push(RunOutcome::finished());
     assert_eq!(h.run(), Signal::Proceed);
@@ -1852,7 +1852,7 @@ impl Harness {
 #[test]
 fn an_empty_body_proceeds_and_records_nothing() {
     // A slot not written, confined or not: no node, no line, no usage.
-    let h = Harness::new("$ echo unused", "jail :: sandbox {\n  network none\n}\n");
+    let h = Harness::new("$ echo unused", "jail :: sandbox {\n  network off\n}\n");
     let sink = crate::testutil::RecordingSink::shared();
     let ctx = h.ctx().with_narration(Some(crate::log::CapturedOutput {
         sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
@@ -1877,7 +1877,7 @@ fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
     // leave`, and the node closes failed with the send's usage.
     let h = Harness::new(
         "builder <- \"fix the ünï 日本 test\"\n$ echo 'after — 後'\nfail(\"boom — 失敗\")",
-        &format!("jail :: sandbox {{\n  network none\n}}\n{AGENTS}"),
+        &format!("jail :: sandbox {{\n  network off\n}}\n{AGENTS}"),
     );
     h.worker.push(finished(Some(2), Some(0.25), "done ✓", None));
     let body = h.slot(&h.service("site").on_trigger).confined(Some("jail"));
@@ -2825,7 +2825,7 @@ fn a_field_its_plugin_did_not_send_fails_the_run_naming_it() {
 fn a_sandbox_omitting_scratch_still_binds_it() {
     let src = service(
         "$ echo unconfined\nwith sandbox(jail) {\n  $ touch #{run.scratch_dir}/x\n}",
-        "jail :: sandbox {\n  read_only [ \"/usr/\" ]\n  network none\n}\n",
+        "jail :: sandbox {\n  read_only [ \"/usr/\" ]\n  network off\n}\n",
     );
     let h = Harness::files(&[("daemon.afkd", &src)]);
     let mut ctx = h.ctx();
@@ -3092,10 +3092,10 @@ fn a_failed_send_never_fails_the_run() {
 
 /// §9.4's three modes, as the key each agent's worker keeps its conversation under and
 /// the `(service, agent, claim)` triple the claude and codex workers fold it with
-/// (`plan_session`, whose own tests pin the folding per mode): `none` has no key, a cold
+/// (`plan_session`, whose own tests pin the folding per mode): `fresh` has no key, a cold
 /// start every send; `per_claim` is the claim's thread; `shared` is one constant key.
 #[test]
-fn session_none_per_claim_and_shared_key_by_service_and_agent() {
+fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
     let src = service(
         "a := cold <- \"one\"\nb := groomer <- \"two\"\nc := keeper <- \"three\"\n$ echo #{a.ok} #{b.ok} #{c.ok}",
         "",
@@ -3111,7 +3111,7 @@ fn session_none_per_claim_and_shared_key_by_service_and_agent() {
         "on_run proc(run: core.Run, card: kanban.Card)",
         1,
     )
-        + "\ncold :: agent(claude) {\n  session none\n}\n\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nkeeper :: agent(codex) {\n  session shared\n}\n";
+        + "\ncold :: agent(claude) {\n  session fresh\n}\n\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nkeeper :: agent(codex) {\n  session shared\n}\n";
     let h = Harness::files(&[("daemon.afkd", &src)]);
     let session = |name: &str| {
         let agent = h.config.agents.iter().find(|a| a.name == name).unwrap();

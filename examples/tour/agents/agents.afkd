@@ -50,5 +50,5 @@ codexer :: agent(codex) {
   timeout 20m
   model   "gpt-5.1-codex"
   effort  high   // minimal, low, medium, high or xhigh
-  session shared // one durable conversation for this agent (default: none)
+  session shared // one durable conversation for this agent (default: fresh)
 }

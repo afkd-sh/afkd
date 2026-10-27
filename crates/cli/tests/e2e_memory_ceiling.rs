@@ -38,7 +38,7 @@ fn config(work: &Path) -> String {
         r#"import "core"; import "core:manual"
 
 tight :: sandbox {{
-  network    none
+  network    off
   read_only  "/usr", "/etc"
   read_write "{work}"
   memory     "64M"

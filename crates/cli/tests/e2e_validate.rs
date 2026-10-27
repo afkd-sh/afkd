@@ -1,6 +1,7 @@
 //! End-to-end `afkd validate` tests: every shipped example passes the real binary, the
 //! package-tree listing names every file checked, `validate` stays static (no `top.afkd`
-//! read, no run artifacts), and a §18.1 warning prints exactly once on a valid config.
+//! read, no run artifacts), a §18.1 warning prints exactly once on a valid config, and
+//! `none` is no setting's word while `password nil` stays valid.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -214,6 +215,52 @@ fn validate_never_reads_top_afkd() {
         stderr.contains("error: password takes a string or nil, not none"),
         "{stderr}"
     );
+}
+
+#[test]
+fn none_is_no_settings_word_and_password_nil_stays() {
+    // lang-v2 §9.4, §10.1, §17.1: `nil` is the one spelling of an absent value, so a sandbox
+    // with no network is `network off`, an agent that starts a new conversation every send
+    // is `session fresh`, and a written `none` for either is an error whose hint names the
+    // word to write. `password nil` stays valid.
+    let config = |network: &str, session: &str| {
+        let jail = format!(
+            "jail :: sandbox {{\n  network    {network}\n  read_write \"/srv/リポジトリ\"\n}}\n"
+        );
+        let cold =
+            format!("cold :: agent(claude) {{\n  model   \"opus\"\n  session {session}\n}}\n");
+        let notes = service(
+            "notes",
+            "manual",
+            "",
+            "    with sandbox(jail) {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    \
+             r := cold <- \"summarise the notes — 日本語 ✓\\nthen list the risks\"\n    \
+             if !r.ok { fail(r.error) }\n",
+        );
+        let daemon = "daemon {\n  listen   \"0.0.0.0:8788\"\n  password nil\n}\n";
+        main(&format!("{daemon}\n{jail}\n{cold}\n{notes}"))
+    };
+
+    let dir = dir_with_config(&config("none", "none"));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    for line in [
+        "error: network has no value \"none\"",
+        "hint: write network off",
+        "note: network takes off, loopback or host",
+        "error: session has no value \"none\"",
+        "hint: write session fresh",
+        "note: session takes fresh, per_claim or shared",
+    ] {
+        assert!(stderr.contains(line), "{line}:\n{stderr}");
+    }
+    assert_eq!(stderr.matches("error: ").count(), 2, "{stderr}");
+
+    let dir = dir_with_config(&config("off", "fresh"));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("error: "), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
 }
 
 /// A `service(monthly)` named `name` on the `day` list `days`, at nine.

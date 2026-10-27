@@ -33,7 +33,7 @@ import "agents"
 REPO :: "/home/user/Projects/acme"
 
 // ---- A reusable confinement policy --------------------------------------------
-// A sandbox names WHAT to confine, never HOW: `network none|loopback|host` and the
+// A sandbox names WHAT to confine, never HOW: `network off|loopback|host` and the
 // `read_only`/`read_write` paths, enforced by the platform backend. Paths MUST be
 // absolute. Every sandbox also binds the run's own scratch dir read-write, so it is
 // never listed.

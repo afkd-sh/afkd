@@ -113,13 +113,13 @@ welcome :: service(interval) {
 // ===========================================================================
 // SANDBOX - a reusable confinement policy.
 // ===========================================================================
-// A sandbox names WHAT to confine, never HOW: `network none|loopback|host` and the
+// A sandbox names WHAT to confine, never HOW: `network off|loopback|host` and the
 // `read_only`/`read_write` paths, enforced by the platform backend. Paths MUST be
 // absolute. Every sandbox binds the run's own scratch directory ($AFKD_SCRATCH_DIR)
 // read-write on its own, so it is never listed.
 //
 // repo_only :: sandbox {
-//   network    none                        // no network at all
+//   network    off                         // no network at all
 //   read_write "/REPLACE_ME/project"        // the working tree is writable
 //   read_only  "/usr", "/etc/ssl"           // toolchain + TLS roots, read-only
 // }

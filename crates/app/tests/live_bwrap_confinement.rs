@@ -11,7 +11,7 @@
 //!   needed: without `/dev/null`, stdio redirection fails);
 //! - **filesystem**: it can write inside a declared `read_write` dir, and CANNOT
 //!   write a path that was not granted; it can read a declared `read_only` path;
-//! - **network `none`**: a connectivity attempt fails (the net namespace is empty);
+//! - **network `off`**: a connectivity attempt fails (the net namespace is empty);
 //! - **process teardown**: a job the step backgrounded is gone once the step
 //!   returns — the always-on `--unshare-pid` means the whole tree dies with the
 //!   sandbox, not just the one process `--die-with-parent` reaches.
@@ -112,7 +112,7 @@ fn user_namespaces_work() -> bool {
         Err(_) => return false,
     };
     let stack = stack_of(vec![
-        ("network", scalar("none")),
+        ("network", scalar("off")),
         ("read_only", list(&["/usr", "/etc/ssl"])),
     ]);
     let groups = ChildProcessGroups::with_confiner(Box::new(BwrapConfiner));
@@ -183,7 +183,7 @@ fn confined_process_execs_and_filesystem_is_enforced() {
     let outside = tempfile::TempDir::new().expect("outside dir");
 
     let stack = stack_of(vec![
-        ("network", scalar("none")),
+        ("network", scalar("off")),
         // The shipped default RO roots (`/usr` + `/etc/ssl`) are enough to exec
         // /bin/sh + its libs: the backend reconstructs the host's usrmerge symlinks
         // (`/bin -> usr/bin`, `/lib64 -> usr/lib`, …) over the bound `/usr`. No
@@ -274,7 +274,7 @@ fn a_granted_device_node_is_openable_in_the_sandbox() {
     let work = tempfile::TempDir::new().expect("workdir");
 
     let stack = stack_of(vec![
-        ("network", scalar("none")),
+        ("network", scalar("off")),
         // `/usr` + `/etc/ssl`: the RO roots every case here needs to exec /bin/sh.
         ("read_only", list(&["/usr", "/etc/ssl"])),
         // The device grant under test.
@@ -372,7 +372,7 @@ fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
         let scratch = tempfile::TempDir::new().expect("scratch dir");
         let ungranted = tempfile::TempDir::new().expect("ungranted dir");
         let mut policy = vec![
-            ("network", scalar("none")),
+            ("network", scalar("off")),
             ("read_only", list(&["/usr", "/etc/ssl"])),
         ];
         if named {
@@ -517,11 +517,11 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
         "the worktree must contribute a backing store"
     );
 
-    // The confined spawn under network none, with the host RO tree to exec git/sh,
+    // The confined spawn under network off, with the host RO tree to exec git/sh,
     // plus the worktree working tree (cwd, structural RW) and the backing store
     // (granted RW, with hooks/config carved RO).
     let stack = stack_of(vec![
-        ("network", scalar("none")),
+        ("network", scalar("off")),
         ("read_only", list(&["/usr", "/etc"])),
     ]);
     let common_hooks = store
@@ -652,7 +652,7 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
     );
 
     let stack = stack_of(vec![
-        ("network", scalar("none")),
+        ("network", scalar("off")),
         ("read_only", list(&["/usr", "/etc"])),
     ]);
 
@@ -743,7 +743,7 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
     wts.teardown(wt);
 }
 
-/// `network none` must isolate the net namespace: no connectivity, because the
+/// `network off` must isolate the net namespace: no connectivity, because the
 /// namespace is fresh and empty (only loopback). We read `/proc/net/dev` from the
 /// `--proc` mount the backend always provides — a **private** procfs, because the
 /// backend also always unshares the pid namespace (without that, bubblewrap
@@ -755,18 +755,18 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
 /// non-loopback interface is direct, host-independent proof the net namespace was
 /// unshared and there is no path to the network.
 #[test]
-fn network_none_isolates_the_net_namespace() {
+fn network_off_isolates_the_net_namespace() {
     if !can_run_live() {
         return;
     }
     let work = tempfile::TempDir::new().expect("workdir");
     let stack = stack_of(vec![
-        ("network", scalar("none")),
+        ("network", scalar("off")),
         ("read_only", list(&["/usr", "/etc/ssl"])),
     ]);
 
     // `/proc/net/dev` (from the --proc mount, private by virtue of the always-on pid
-    // unshare) lists exactly the net namespace's interfaces: with `network none` it
+    // unshare) lists exactly the net namespace's interfaces: with `network off` it
     // is `lo` only. We print each interface name
     // (the leading token before `:`) and flag any non-loopback one as a leak.
     let script = r#"
@@ -788,10 +788,10 @@ fn network_none_isolates_the_net_namespace() {
         stdout.contains("IFACE=lo"),
         "the namespace's own loopback must be present: {stdout}"
     );
-    // `network none` ⇒ only loopback in the namespace; no host NIC reachable.
+    // `network off` ⇒ only loopback in the namespace; no host NIC reachable.
     assert!(
         !stdout.contains("NONLO="),
-        "network none must expose no non-loopback interface (net namespace not \
+        "network off must expose no non-loopback interface (net namespace not \
          unshared?); stdout=\n{stdout}"
     );
 }

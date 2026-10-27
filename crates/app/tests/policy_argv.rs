@@ -68,7 +68,7 @@ fn no_dirs() -> SpawnDirs {
 
 #[test]
 fn the_always_present_prefix_leads_every_argv() {
-    let argv = argv(&stack(&[("network", scalar("none"))]), &no_dirs());
+    let argv = argv(&stack(&[("network", scalar("off"))]), &no_dirs());
     assert_eq!(argv[0], "bwrap");
     assert!(
         argv.contains(&"--die-with-parent".to_string()),
@@ -96,10 +96,10 @@ fn the_always_present_prefix_leads_every_argv() {
 
 #[test]
 fn each_network_mode_maps_to_its_namespace_flag() {
-    // `none` unshares the net namespace; `loopback`'s relay plumbing is deferred, so for v1
+    // `off` unshares the net namespace; `loopback`'s relay plumbing is deferred, so for v1
     // it is namespace isolation too, the same flag (ADR-0011 §4.1); `host` leaves the host
     // network in place.
-    for (mode, unshares) in [("none", true), ("loopback", true), ("host", false)] {
+    for (mode, unshares) in [("off", true), ("loopback", true), ("host", false)] {
         let argv = argv(&stack(&[("network", scalar(mode))]), &no_dirs());
         assert_eq!(
             argv.contains(&"--unshare-net".to_string()),
@@ -180,7 +180,7 @@ fn the_scratch_dir_is_bound_only_when_the_policy_names_it() {
     // working dir is still forced read-write. Same fixture; only the policy differs.
     for (grant, named) in [("@{run:scratch_dir}", true), ("/repo", false)] {
         let argv = argv(
-            &stack(&[("network", scalar("none")), ("read_write", scalar(grant))]),
+            &stack(&[("network", scalar("off")), ("read_write", scalar(grant))]),
             &run_cmd_dirs(),
         );
         assert_eq!(

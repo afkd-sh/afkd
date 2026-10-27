@@ -365,7 +365,7 @@ fn holding_config() -> String {
 import "@local/linear"
 
 locked :: sandbox {
-  network none
+  network off
 }
 
 deep :: proc(run: core.Run) {

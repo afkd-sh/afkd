@@ -16,7 +16,7 @@ repo_jail :: sandbox {
 }
 
 probe :: sandbox {
-  network none
+  network off
   memory  TIGHT
   swap    "0"
 }

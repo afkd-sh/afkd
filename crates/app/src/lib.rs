@@ -2924,7 +2924,7 @@ mod tests {
         let cfg = load_src(
             r#"import "core"; import "core:interval"
 
-            jail :: sandbox { network none; read_write [ "/tmp" ]; read_only [ "/usr" ] }
+            jail :: sandbox { network off; read_write [ "/tmp" ]; read_only [ "/usr" ] }
             other :: sandbox { network host }
 
             inner :: proc() {
@@ -3084,7 +3084,7 @@ mod tests {
         let sandboxed = |setting: &str, body: &str| {
             format!(
                 "import \"core\"; import \"core:interval\"\n\n\
-                 repo_only :: sandbox {{ network none; read_write [ \"/repo\" ] }}\n\n\
+                 repo_only :: sandbox {{ network off; read_write [ \"/repo\" ] }}\n\n\
                  a :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  {setting}\n  \
                  on_run proc(run: core.Run) {{\n    {body}\n  }}\n}}\n"
             )
@@ -4224,7 +4224,7 @@ from . import helper
         // available on this host, since selection probes it.
         let sandboxed = r#"import "core"; import "core:interval"
 
-            repo_only :: sandbox { network none; read_write [ "/repo" ] }
+            repo_only :: sandbox { network off; read_write [ "/repo" ] }
 
             s :: service(interval) {
               every    1s

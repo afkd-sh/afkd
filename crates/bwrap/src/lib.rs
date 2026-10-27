@@ -65,7 +65,7 @@ impl Confiner for BwrapConfiner {
         ];
 
         // `Loopback`'s relay is deferred, so for now it is the same isolation as `None`.
-        if matches!(policy.network, NetworkMode::None | NetworkMode::Loopback) {
+        if matches!(policy.network, NetworkMode::Off | NetworkMode::Loopback) {
             argv.push("--unshare-net".to_string());
         }
 
@@ -295,12 +295,12 @@ mod tests {
         let cases: &[Case] = &[
             (
                 "the full documented order",
-                NetworkMode::None,
+                NetworkMode::Off,
                 &[("/data", Rw), ("/dev/dri", Rw), ("/usr", Ro)],
                 true,
                 &["--bind", "--dev-bind", "--ro-bind"],
             ),
-            // v1: loopback is an isolated namespace, the same flag as none (relays
+            // v1: loopback is an isolated namespace, the same flag as off (relays
             // deferred, ADR-0008 §12).
             ("loopback", NetworkMode::Loopback, &[], true, &[]),
             (
@@ -312,7 +312,7 @@ mod tests {
             ),
             (
                 "an empty grant binds no host path",
-                NetworkMode::None,
+                NetworkMode::Off,
                 &[],
                 true,
                 &[],
@@ -321,7 +321,7 @@ mod tests {
             // after it, so the later bind wins.
             (
                 "a wholesale /dev grant",
-                NetworkMode::None,
+                NetworkMode::Off,
                 &[("/dev", Rw)],
                 true,
                 &["--dev-bind"],
@@ -338,14 +338,14 @@ mod tests {
             // Containment is component-wise, not a string prefix.
             (
                 "a /dev-prefixed sibling",
-                NetworkMode::None,
+                NetworkMode::Off,
                 &[("/dev-tools", Rw), ("/development", Rw)],
                 true,
                 &["--bind", "--bind"],
             ),
             (
                 "spaces and unicode in a path",
-                NetworkMode::None,
+                NetworkMode::Off,
                 &[(awkward, Rw), ("/usr", Ro)],
                 true,
                 &["--bind", "--ro-bind"],
@@ -354,7 +354,7 @@ mod tests {
             // inside the read-write store only if the parent is bound first.
             (
                 "carve-outs after their read-write parent",
-                NetworkMode::None,
+                NetworkMode::Off,
                 &[
                     ("/repo/.git", Rw),
                     ("/repo/.git/config", Ro),
@@ -491,7 +491,7 @@ mod tests {
         // the predicate yields nothing so we assert nothing.
         let fs = fs_map(&[("/etc/ssl", FsMode::ReadOnly), ("/usr", FsMode::ReadOnly)]);
         let policy = ResolvedPolicy {
-            network: NetworkMode::None,
+            network: NetworkMode::Off,
             fs: fs.iter().map(|(p, m)| (p.clone(), *m)).collect(),
             memory: None,
             swap: None,

@@ -13,7 +13,7 @@ Job :: struct {
 }
 
 quiet :: sandbox {
-  network none
+  network off
 }
 
 greet :: proc(job: Job) {

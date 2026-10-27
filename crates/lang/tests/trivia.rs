@@ -135,7 +135,7 @@ Repo :: struct {
 jail :: sandbox {
   // no network for agents
   // (they fetch through git)
-  network none
+  network off
 }
 
 tidy :: proc(
@@ -169,8 +169,8 @@ blank=1 "Repo :: struct {"
 leading "path: string" <- "// where it is checked out" blank=0
 leading "branch: string" <- "/* its branch */" blank=0
 blank=1 "jail :: sandbox {"
-leading "network none" <- "// no network for agents" blank=0
-leading "network none" <- "// (they fetch through git)" blank=0
+leading "network off" <- "// no network for agents" blank=0
+leading "network off" <- "// (they fetch through git)" blank=0
 blank=1 "tidy :: proc("
 leading "run: core.Run" <- "// the run to tidy" blank=0
 leading "$ git reset --hard" <- "// start clean" blank=0
@@ -221,7 +221,7 @@ trailing "if m.a > 0 {" <- "// after the if" blank=0
 fn a_comment_before_a_closing_brace_ends_the_block() {
     let src = "\
 jail :: sandbox {
-  network none
+  network off
   // more settings to come
 }
 open :: sandbox {

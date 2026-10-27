@@ -695,7 +695,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
         let root = home.path().display();
         let scratch = format!(
             r#"scratch :: sandbox {{
-  network    none
+  network    off
   read_write [ "{root}/out" ]
   read_only  [ "/usr", "/etc" ]
 }}
@@ -807,7 +807,7 @@ fn doctor_probes_a_with_sandbox_scope_exactly_as_the_sandbox_setting() {
                 r#"import "core"; import "core:interval"
 
 scratch :: sandbox {{
-  network    none
+  network    off
   read_write [ "{root}/out" ]
   read_only  [ "/usr", "/etc" ]
 }}

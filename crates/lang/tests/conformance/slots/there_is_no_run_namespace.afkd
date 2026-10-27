@@ -15,7 +15,7 @@ keep :: proc(run: core.Run) {
 }
 
 bot :: agent(claude) {
-  session run.claim // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR // error: session takes a bare word // hint: write one of none, per_claim or shared
+  session run.claim // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR // error: session takes a bare word // hint: write one of fresh, per_claim or shared
 }
 
 jail :: sandbox {

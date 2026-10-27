@@ -24,7 +24,7 @@ MODEL :: "opus"
 TRUST :: [ "/usr", "/etc/ssl" ]
 
 repo_only :: sandbox {
-  network    none
+  network    off
   read_write ROOT                           // a constant as the whole list item
   read_only  TRUST + [ "/etc/resolv.conf" ] // TRUST plus one more path
 }

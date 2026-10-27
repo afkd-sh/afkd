@@ -367,7 +367,7 @@ fn words(words: &[&str]) -> BTreeSet<String> {
 ///
 /// Most rows are read live off the v2 schemas, so the inventory moves with them. Rows are a
 /// **union**, so a word that is a key in two places (`timeout`, `sandbox`, `at`) is one
-/// requirement, and a word that is both a key and a value (`host`, `none`) is harmless.
+/// requirement, and a word that is both a key and a value (`host`) is harmless.
 fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
     let names = |schema: &schema::Schema| -> BTreeSet<String> {
         schema.names().into_iter().map(str::to_string).collect()
@@ -534,7 +534,7 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
 }
 
 /// The words a manual may name without an allowlist entry, and need not: every bare enum
-/// word the live schemas accept as a value (`effort high`, `network none`, a monthly `day`
+/// word the live schemas accept as a value (`effort high`, `network off`, a monthly `day`
 /// token — sixty-odd of those in prose would be noise, not a reference), the fields every
 /// handle carries, the parameters the compiled-in kinds pass their slots (`run`,
 /// `changes`, `request`, `outcome`), and the case everything but a type or a constant is
@@ -595,9 +595,6 @@ fn language_words() -> BTreeSet<String> {
 /// is only as strong as this list is small, so each group is deliberate and names what
 /// justifies it. An example name — a service, a lane, a package — never belongs here: the
 /// prose names it inside a longer span (`develop.0`, `shared.heavy`) instead.
-///
-/// Note `none` is absent: it is already a schema enum word, and membership is tested
-/// against the union.
 const NON_KEY_TOKENS: &[&str] = &[
     // The fields of the built-in types (lang-v2 §5.4, §5.10; `crates/lang/src/types.rs`
     // `PROCESS_RESULT_FIELDS`, `RUN_FIELDS`, `WEBHOOK_FIELDS` and the reply fields), which
@@ -626,6 +623,9 @@ const NON_KEY_TOKENS: &[&str] = &[
     // The binary itself, `afkd`, which the prose names bare; it names nothing in the
     // language since the runtime's types moved to `import "core"` (§3.4).
     "afkd",
+    // `password`'s refused bare word (lang-v2 §17.1, §17.2), which the manuals name where they
+    // list the password errors; no schema takes it as a word.
+    "none",
     // The ordinal half of a `monthly` day token and its class word (lang-v2 §13.4); the
     // composed tokens (`first_mon`, `last_weekday`) are schema words, and `first` and
     // `last` are keymap actions.
@@ -2403,7 +2403,7 @@ scribe :: agent(claude) {
 }
 
 repo_only :: sandbox {
-  network    none
+  network    off
   read_write [ REPO ]
 }
 
@@ -2451,7 +2451,7 @@ nightwatch :: agent(claude) {
 }
 
 scratch_only :: sandbox {
-  network    none
+  network    off
   read_write [ "/tmp/scratch" ]
 }
 
@@ -2566,7 +2566,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
         defined,
         [
             "reviewer :: agent(claude) { }",
-            "repo_only :: sandbox { network none }",
+            "repo_only :: sandbox { network off }",
             "heavy :: queue",
             "cleanup_pass :: service(manual) {",
             // …then the service the frame holds the steps in.

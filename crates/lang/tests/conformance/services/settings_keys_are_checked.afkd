@@ -7,7 +7,7 @@ SCRATCH :: "/srv/afkd/cache"
 CLAIMED :: "/tmp/claimed"
 
 jail :: sandbox {
-  network    loopbak // error: network has no value "loopbak" // hint: did you mean "loopback"? // note: network takes none, loopback or host
+  network    loopbak // error: network has no value "loopbak" // hint: did you mean "loopback"? // note: network takes off, loopback or host
   read_write [ REPO, run.scratch_dir, SCRATCH, "srv/relative", CLAIMED ] // warning: the run's scratch dir is bound automatically // hint: remove it: every sandbox binds the run's scratch dir read-write // error: read_write takes an absolute path, not "srv/relative" // hint: start it with /; a relative path, "." included, is an error here
   read_only  "/usr/"
 }

@@ -1011,7 +1011,7 @@ mod tests {
         let adapter = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups));
         let ro = tmp.path().join("ro");
         let ctx = ctx(tmp.path()).with_sandbox(SandboxStack(vec![
-            policy("network", "none"),
+            policy("network", "off"),
             policy("read_only", &ro.to_string_lossy()),
         ]));
         let end = adapter
@@ -1021,7 +1021,7 @@ mod tests {
 
         let seen = seen.lock().unwrap_or_else(|p| p.into_inner());
         let composed = seen.last().expect("the confiner composed a policy");
-        assert_eq!(composed.network, NetworkMode::None);
+        assert_eq!(composed.network, NetworkMode::Off);
         assert!(
             composed.fs.contains(&(ro, FsMode::ReadOnly)),
             "{:?}",
@@ -1041,7 +1041,7 @@ mod tests {
         let providers = registry(tmp.path(), &answering(&marker, r#"{"ok":true}"#));
         let groups = ChildProcessGroups::new();
         assert!(!groups.has_confiner(), "the fixture installs no backend");
-        let ctx = ctx(tmp.path()).with_sandbox(SandboxStack(vec![policy("network", "none")]));
+        let ctx = ctx(tmp.path()).with_sandbox(SandboxStack(vec![policy("network", "off")]));
         let end = PluginCallAdapter::new(&providers, no_settings(), Arc::clone(&groups))
             .call("@acme/kanban", "note", vec![(None, text("x"))], &ctx)
             .expect("a result");

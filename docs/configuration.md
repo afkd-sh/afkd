@@ -89,7 +89,7 @@ Three keys are afkd's and every kind has them; the rest belong to the kind:
 |-------------------|----------------|-------------------------------------------------------|-------------------------|
 | `timeout`         | all            | `duration`                                            | `1h`                    |
 | `skills`          | all            | `list[string]`, resolved as [Skills](#skills) says    | `[ ]`                   |
-| `session`         | all            | `none`, `per_claim` or `shared` ([Sessions](#sessions)) | `none`                |
+| `session`         | all            | `fresh`, `per_claim` or `shared` ([Sessions](#sessions)) | `fresh`              |
 | `model`           | claude, codex  | `string`, forwarded verbatim                          | the vendor's            |
 | `effort`          | claude         | `low`, `medium`, `high`, `xhigh`, `max`               | the vendor's            |
 | `effort`          | codex          | `minimal`, `low`, `medium`, `high`, `xhigh`           | the vendor's            |
@@ -216,7 +216,7 @@ ask :: proc(a: claude.Agent, prompt: string) -> string {
 
 ### Sessions
 
-`session none`, the default, makes every send a cold start. `session per_claim` gives each
+`session fresh`, the default, makes every send a cold start. `session per_claim` gives each
 claimed card, issue or merge request its own conversation, resumed whenever that item comes
 back — valid only under a claim-bearing trigger, so an agent with it used by a service
 whose trigger claims nothing is an error. `session shared` keeps one conversation for this
@@ -272,7 +272,7 @@ Bubblewrap (`bwrap`) on Linux.
 
 | Key          | Type                                   | Default                      |
 |--------------|----------------------------------------|------------------------------|
-| `network`    | `none`, `loopback` or `host`           | `none`                       |
+| `network`    | `off`, `loopback` or `host`            | `off`                        |
 | `read_only`  | `list[string]` of absolute paths       | nothing bound read-only      |
 | `read_write` | `list[string]` of absolute paths       | nothing bound read-write     |
 | `memory`     | a size string, such as `"8G"`          | half of afkd's own memory limit, or of the machine's RAM |
@@ -319,7 +319,7 @@ REPO :: "/path/to/repo"
 
 // The run's scratch dir needs no entry: every sandbox binds it.
 repo_only :: sandbox {
-  network    none
+  network    off
   read_write REPO
   read_only  "/usr/", "/etc/ssl/"
 }

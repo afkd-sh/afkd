@@ -92,7 +92,7 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
         r#"import "core"; import "core:env"; import "core:git"; import "core:interval"
 
 locked :: sandbox {
-  network   none
+  network   off
   read_only [ "/usr", "/etc" ]
 }
 
@@ -202,7 +202,7 @@ fn with_sandbox_confines_commands_two_proc_levels_deep() {
         r#"import "core"; import "core:interval"
 
 locked :: sandbox {{
-  network   none
+  network   off
   read_only [ "/usr", "/etc" ]
 }}
 
@@ -323,7 +323,7 @@ fn for_wraps_sandbox_each_iteration() {
         r#"import "core"; import "core:interval"
 
 locked :: sandbox {{
-  network   none
+  network   off
   read_only [ "/usr", "/etc" ]
 }}
 
@@ -434,13 +434,13 @@ fn parallel_branches_are_sandboxes_two_distinct_policies() {
         r#"import "core"; import "core:interval"
 
 pol_a :: sandbox {{
-  network    none
+  network    off
   read_only  [ "/usr", "/etc" ]
   read_write [ "{zone_a}" ]
 }}
 
 pol_b :: sandbox {{
-  network    none
+  network    off
   read_only  [ "/usr", "/etc" ]
   read_write [ "{zone_b}" ]
 }}

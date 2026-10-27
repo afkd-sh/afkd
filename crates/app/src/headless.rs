@@ -2613,7 +2613,7 @@ mod tests {
     fn confined_lane_src(declaration: &str) -> String {
         format!(
             "import \"core\"; import \"core:interval\"\n\n\
-             jail :: sandbox {{ network none; read_write [ \"/repo\" ] }}\n\n\
+             jail :: sandbox {{ network off; read_write [ \"/repo\" ] }}\n\n\
              {declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\

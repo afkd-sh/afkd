@@ -370,13 +370,13 @@ mod tests {
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::ResolvedPolicy;
 
-    /// A single-element stack setting `network none` — composes to a real policy.
+    /// A single-element stack setting `network off` — composes to a real policy.
     fn sandboxed_stack() -> SandboxStack {
         SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
             SettingsEntry {
                 key: "network".into(),
                 line: 1,
-                value: Some(SettingsValue::Scalar("none".into())),
+                value: Some(SettingsValue::Scalar("off".into())),
                 block: None,
             },
         ]))])
@@ -392,7 +392,7 @@ mod tests {
             SettingsEntry {
                 key: "network".into(),
                 line: 2,
-                value: Some(SettingsValue::Scalar("none".into())),
+                value: Some(SettingsValue::Scalar("off".into())),
                 block: None,
             },
             SettingsEntry {
@@ -678,7 +678,7 @@ mod tests {
         }
     }
 
-    /// A `network none` stack whose second level sets `memory "64M"`.
+    /// A `network off` stack whose second level sets `memory "64M"`.
     fn memory_stack() -> SandboxStack {
         let mut stack = sandboxed_stack();
         stack

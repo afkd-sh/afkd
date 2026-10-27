@@ -171,7 +171,7 @@ pub struct Setting {
 pub enum SettingValue {
     /// A value known at load. Never an enum word.
     Value(Value),
-    /// A bare enum word the key takes (§5.2): `effort high`, `network none`.
+    /// A bare enum word the key takes (§5.2): `effort high`, `network off`.
     Word(String),
     /// A list whose items take enum words, each item a word or a value:
     /// `day 1, first_mon`.

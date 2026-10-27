@@ -1954,7 +1954,7 @@ The bodies of a queue, a sandbox, an agent, a service and a schema instance are 
 - **One per line.** A setting is `key value`, one per line, or separated by `;` (§1.3).
 - **Typed keys.** Every key has a type its body's schema gives it: §7.2's for an agent, §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
 - **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `string`, an interpolated string, a list or map literal, or the name of a definition where the key takes one, such as `sandbox repo_jail`.
-- **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `effort high`, `network none`, `keep_runs on_fail`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
+- **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `effort high`, `network off`, `keep_runs on_fail`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
 - **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `tools "Bash", "Edit", "Read"`, `days mon, wed, fri`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
@@ -2503,7 +2503,7 @@ quick :: agent(claude)
 | --- | --- | --- | --- | --- |
 | `timeout` | every kind | `duration` | `1h` | the deadline of one send; above `0s` |
 | `skills` | every kind | `list[string]` | `[ ]` | skill names, resolved as below |
-| `session` | every kind | `none`, `per_claim` or `shared` | `none` | which conversation a plain send continues (§7.5) |
+| `session` | every kind | `fresh`, `per_claim` or `shared` | `fresh` | which conversation a plain send continues (§7.5) |
 | `model` | `claude`, `codex` | `string` | the vendor's | passed to the vendor as written |
 | `effort` | `claude` | `low`, `medium`, `high`, `xhigh` or `max` | the vendor's | |
 | `effort` | `codex` | `minimal`, `low`, `medium`, `high` or `xhigh` | the vendor's | |
@@ -2630,7 +2630,7 @@ The `session` setting says which conversation a plain send continues:
 
 | `session` | A plain send |
 | --- | --- |
-| `none` | starts cold, every time |
+| `fresh` | starts a new conversation, every time |
 | `per_claim` | continues the conversation of the claimed item the run works on, resumed whenever that item comes back |
 | `shared` | continues one conversation of this agent in this service |
 
@@ -2687,7 +2687,8 @@ review :: proc(chat: claude.Session) {
 **Errors**
 
 - `session per_claim needs a trigger that claims work`, at the setting, with the note `agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing`. Hint: `drop session per_claim, or use the agent only under a claiming trigger`.
-- `session has no value "<word>"`, with the note `session takes none, per_claim or shared` (§5.3).
+- `session has no value "<word>"`, with the note `session takes fresh, per_claim or shared` (§5.3).
+- `session has no value "none"`, with the note `session takes fresh, per_claim or shared`. Hint: `write session fresh`.
 - `expected claude.Agent, found codex.Agent`, with the note `parameter agent of claude.session_open takes a claude.Agent`.
 - `expected string?, found int`, with the note `parameter key of claude.session_open takes a string?`.
 - `plugin echoer has no sessions`, with the note `its worker kind echoer declares no session support`. Hint: `send to the agent itself: <agent> <- prompt, which its session setting governs`.
@@ -2708,7 +2709,7 @@ A sandbox is a named confinement policy for the commands and agents that run ins
 
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `network` | `none`, `loopback` or `host` | `none` | `none` has no network at all, `loopback` a loopback of its own, isolated from the host's, and `host` the host's network |
+| `network` | `off`, `loopback` or `host` | `off` | `off` has no network at all, `loopback` a loopback of its own, isolated from the host's, and `host` the host's network |
 | `read_only` | `list[string]` of absolute paths | `[ ]` | bound read-only |
 | `read_write` | `list[string]` of absolute paths | `[ ]` | bound read-write |
 | `memory` | a size string, such as `"8G"` | half of afkd's own memory limit, or of the machine's RAM | a ceiling on each command and agent |
@@ -2734,7 +2735,7 @@ repo_jail :: sandbox {
 }
 
 offline :: sandbox {
-  network none
+  network off
 }
 
 gpu :: sandbox {
@@ -2742,7 +2743,7 @@ gpu :: sandbox {
 }
 
 build_jail :: sandbox {
-  network    none
+  network    off
   read_write REPO
   read_only  "/usr/", "/etc/"
   memory     "8G"
@@ -2754,7 +2755,8 @@ build_jail :: sandbox {
 
 - `sandbox "<name>" sets none of network, read_only and read_write`. Hint: `set at least one of them`.
 - `read_only takes an absolute path, not "./相対"`, and the same for `read_write`. Hint: `start it with /; a relative path, "." included, is an error here`.
-- `network has no value "loopbak"`, with the note `network takes none, loopback or host`. Hint: `did you mean "loopback"?`.
+- `network has no value "loopbak"`, with the note `network takes off, loopback or host`. Hint: `did you mean "loopback"?`.
+- `network has no value "none"`, with the note `network takes off, loopback or host`. Hint: `write network off`.
 - `memory takes a size such as "8G", not "8 GB"`, and the same for `swap`. Hint: `write a whole number and one of K, M, G or T, counted in 1024s`.
 - `memory must be more than 0`. Hint: `a step with no memory cannot start; leave memory out for the default`.
 - Warning: `the run's scratch dir is bound automatically`, for a listed `run.scratch_dir`. Hint: `remove it: every sandbox binds the run's scratch dir read-write`.
@@ -2779,7 +2781,7 @@ repo_jail :: sandbox {
 }
 
 no_network :: sandbox {
-  network none
+  network off
 }
 
 ship :: service(manual) {

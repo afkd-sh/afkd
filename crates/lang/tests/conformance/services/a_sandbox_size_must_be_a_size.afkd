@@ -6,27 +6,27 @@
 import "core"; import "core:manual"
 
 spaced :: sandbox {
-  network none
+  network off
   memory  "8 GB" // error: memory takes a size such as "8G", not "8 GB" // hint: write a whole number and one of K, M, G or T, counted in 1024s
 }
 
 lowercase :: sandbox {
-  network none
+  network off
   swap    "8g" // error: swap takes a size such as "8G", not "8g"
 }
 
 fractional :: sandbox {
-  network none
+  network off
   memory  "1.5G" // error: memory takes a size such as "8G", not "1.5G"
 }
 
 starved :: sandbox {
-  network none
+  network off
   memory  "0" // error: memory must be more than 0 // hint: a step with no memory cannot start; leave memory out for the default
 }
 
 no_swap :: sandbox {
-  network none
+  network off
   memory  "256M"
   swap    "0"
 }

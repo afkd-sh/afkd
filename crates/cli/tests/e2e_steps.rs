@@ -77,7 +77,7 @@ ticker :: service(interval) {
         r#"import "core"; import "core:interval"
 
 jail :: sandbox {
-  network    none
+  network    off
   read_write [ "/tmp" ]
   read_only  [ "/usr" ]
 }
@@ -147,7 +147,7 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
         r#"import "core"; import "core:env"; import "core:interval"
 
 locked :: sandbox {
-  network   none
+  network   off
   read_only [ "/usr", "/etc" ]
 }
 

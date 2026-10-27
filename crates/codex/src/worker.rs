@@ -540,13 +540,13 @@ mod tests {
         }
     }
 
-    /// A single-element stack setting `network none` — composes to a real policy.
+    /// A single-element stack setting `network off` — composes to a real policy.
     fn sandboxed_stack() -> SandboxStack {
         SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
             SettingsEntry {
                 key: "network".into(),
                 line: 1,
-                value: Some(SettingsValue::Scalar("none".into())),
+                value: Some(SettingsValue::Scalar("off".into())),
                 block: None,
             },
         ]))])
@@ -601,7 +601,7 @@ mod tests {
             marker.exists(),
             "the launcher ran ahead of the worker program"
         );
-        // ...and the port saw the COMPOSED policy: `network none`, with the structural
+        // ...and the port saw the COMPOSED policy: `network off`, with the structural
         // working dir + granted dir folded into `fs` as read-write (§4.3) — proof
         // `compose` ran before `confine`. A retried launch composes once per attempt,
         // so inspect the LAST recorded policy rather than requiring exactly one.
@@ -609,7 +609,7 @@ mod tests {
         let rp = recorded
             .last()
             .expect("the confiner composed at least one policy");
-        assert_eq!(rp.network, afkd_sandbox::NetworkMode::None);
+        assert_eq!(rp.network, afkd_sandbox::NetworkMode::Off);
         assert!(rp
             .fs
             .contains(&(dir.path().to_path_buf(), FsMode::ReadWrite)));

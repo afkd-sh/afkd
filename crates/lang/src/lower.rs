@@ -893,7 +893,7 @@ fn bind_scratch(policy: SettingsTree, line: usize) -> SettingsTree {
 }
 
 /// An agent's settings with `session`'s word as the key the worker keeps its
-/// conversation under (§9.4): no key for `none`, the claim's thread for `per_claim`,
+/// conversation under (§9.4): no key for `fresh`, the claim's thread for `per_claim`,
 /// and `shared` as it is.
 fn session_key(settings: SettingsTree) -> SettingsTree {
     let entries = settings
@@ -905,7 +905,7 @@ fn session_key(settings: SettingsTree) -> SettingsTree {
                 _ => return Some(entry.clone()),
             };
             let key = match word {
-                "none" => return None,
+                "fresh" => return None,
                 "per_claim" => CLAIM_SESSION,
                 other => other,
             };
@@ -1038,13 +1038,13 @@ mod tests {
     fn every_sandbox_binds_the_scratch_dir_once() {
         // Appended to what was written, one path or several…
         let one = bind_scratch(
-            tree_of(&[("network", &["none"]), ("read_write", &["/srv/リポ"])]),
+            tree_of(&[("network", &["off"]), ("read_write", &["/srv/リポ"])]),
             9,
         );
         assert_eq!(
             one,
             tree_of(&[
-                ("network", &["none"]),
+                ("network", &["off"]),
                 ("read_write", &["/srv/リポ", SCRATCH_BIND]),
             ])
         );
@@ -1064,10 +1064,10 @@ mod tests {
                 .opt_scalar("session")
                 .map(str::to_string)
         };
-        assert_eq!(session("none"), None);
+        assert_eq!(session("fresh"), None);
         assert_eq!(session("per_claim").as_deref(), Some(CLAIM_SESSION));
         assert_eq!(session("shared").as_deref(), Some("shared"));
-        let kept = session_key(tree_of(&[("model", &["opus"]), ("session", &["none"])]));
+        let kept = session_key(tree_of(&[("model", &["opus"]), ("session", &["fresh"])]));
         assert_eq!(kept, tree_of(&[("model", &["opus"])]));
     }
 

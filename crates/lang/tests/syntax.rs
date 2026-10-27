@@ -54,7 +54,7 @@ HOOK   :: env.get("HOOK_API") ?? "dev-hook"
 heavy  :: queue { capacity 2 }
 light  :: queue                 // 1 slot
 jail   :: sandbox {
-  network none
+  network off
 }
 open   :: sandbox
 coder  :: agent(claude) { model "opus"; effort high }
@@ -89,7 +89,7 @@ heavy :: queue
   capacity 2
 light :: queue
 jail :: sandbox
-  network none
+  network off
 open :: sandbox
 coder :: agent(claude)
   model "opus"

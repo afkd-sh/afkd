@@ -347,7 +347,7 @@ its block.
 |-------------------|---------------|---------------------------------------------|--------------|
 | `timeout`         | all           | `duration`                                  | `1h`         |
 | `skills`          | all           | `list[string]` (Skills, below)              | `[ ]`        |
-| `session`         | all           | `none`, `per_claim` or `shared`             | `none`       |
+| `session`         | all           | `fresh`, `per_claim` or `shared`            | `fresh`      |
 | `model`           | claude, codex | `string`, forwarded verbatim                | the vendor's |
 | `effort`          | claude        | `low`, `medium`, `high`, `xhigh`, `max`     | the vendor's |
 | `effort`          | codex         | `minimal`, `low`, `medium`, `high`, `xhigh` | the vendor's |
@@ -375,7 +375,7 @@ US dollars, `0.0` when unreported) for claude — `claude.Reply` or `codex.Reply
 lacks is a load error, and passing a codex agent where a `claude.Agent` is wanted is one
 naming both kinds.
 
-**Sessions.** `session none`, the default, makes every send a cold start. `per_claim`
+**Sessions.** `session fresh`, the default, makes every send a cold start. `per_claim`
 gives each claimed card, issue or merge request its own conversation, resumed whenever
 that item comes back — valid only under a claim-bearing trigger, so an agent with it used
 by a service whose trigger claims nothing is an error. `shared` keeps one conversation
@@ -493,7 +493,7 @@ A **sandbox** is a named OS confinement policy, enforced by the platform backend
 
 | Key          | Value                            | Default                         |
 |--------------|----------------------------------|---------------------------------|
-| `network`    | `none`, `loopback` or `host`     | `none`                          |
+| `network`    | `off`, `loopback` or `host`      | `off`                           |
 | `read_only`  | `list[string]` of absolute paths | nothing bound read-only         |
 | `read_write` | `list[string]` of absolute paths | nothing bound read-write        |
 | `memory`     | a size string, such as `"8G"`    | half of afkd's limit, or of RAM |
@@ -539,7 +539,7 @@ repo_only :: sandbox {
 }
 
 offline :: sandbox {
-  network   none
+  network   off
   read_only REPO
 }
 

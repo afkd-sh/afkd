@@ -168,7 +168,7 @@ unconfined; that is what `afkd doctor` is checking when it prints a
 
 ```conf
 repo_only :: sandbox {
-  network    none
+  network    off
   read_only  "/usr/", "/etc/"
   read_write "/srv/project"
 }

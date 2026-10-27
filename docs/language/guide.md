@@ -1212,13 +1212,13 @@ The checks run code from the repository: its build scripts, its tests and the pa
 REPO :: "/home/you/src/app"
 
 build_jail :: sandbox {
-  network    none
+  network    off
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }
 ```
 
-- `network` is `none`, no network at all; `loopback`, a loopback of its own; or `host`, the host's network.
+- `network` is `off`, no network at all; `loopback`, a loopback of its own; or `host`, the host's network.
 - `read_write` and `read_only` list what a confined command can see, each an absolute path. Here that is the repository and cargo's cache, read-write, and the system and the Rust toolchain, read-only.
 - The run's directory, `run.scratch_dir`, is always bound read-write, so it is never listed.
 - A sandbox's name is `lower_snake`.
@@ -1259,7 +1259,7 @@ The run's log, from a `manual` service named `peek` whose `work_dir` is `REPO`:
 ```
 
 - **Files.** A path outside the binds is not there at all, not merely read-only, so `ls` finds no `.ssh`. Nothing a confined command writes outside the binds reaches the host.
-- **The network.** Under `network none` there is no network, not even a name server, so `curl` cannot resolve the host.
+- **The network.** Under `network off` there is no network, not even a name server, so `curl` cannot resolve the host.
 - **Processes.** Each confined command runs in a process namespace of its own, so nothing it starts outlives it.
 
 `[sbox] enter` and `[sbox] leave` mark the block's edges. A command whose result is kept in a local is logged as `sh:` rather than `run_cmd:`, and its failure does not fail the run, which is why the `echo` runs.
@@ -1275,7 +1275,7 @@ The `sandbox` setting confines every slot of a service, with all its commands an
 REPO :: "/home/you/src/app"
 
 build_jail :: sandbox {
-  network    none
+  network    off
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }
@@ -1317,7 +1317,7 @@ if fs.is_file("#{run.scratch_dir}/tests.failed") {
 }
 ```
 
-- **Everything called inside the block is confined:** its commands, the procs it calls and the agents it sends to. An agent's command-line tool reaches its vendor over the network, which `network none` takes away, so the send to `fixer` stays outside. That is also why `nightly` does not take the `sandbox` setting.
+- **Everything called inside the block is confined:** its commands, the procs it calls and the agents it sends to. An agent's command-line tool reaches its vendor over the network, which `network off` takes away, so the send to `fixer` stays outside. That is also why `nightly` does not take the `sandbox` setting.
 - **A file carries the outcome out.** The run's directory is bound in every sandbox, so a command inside can leave a file there, and `fs.is_file` reads it after the block.
 - **Nesting tightens.** An inner `with sandbox(…)` meets the outer one: the narrower network, and only the paths both bind. It never widens it.
 
@@ -1355,7 +1355,7 @@ CHECKS :: [
 ]
 
 build_jail :: sandbox {
-  network    none
+  network    off
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }
@@ -1527,7 +1527,7 @@ CHECKS :: [
 ]
 
 build_jail :: sandbox {
-  network    none
+  network    off
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }
@@ -1762,7 +1762,7 @@ CHECKS :: [
 ]
 
 build_jail :: sandbox {
-  network    none
+  network    off
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }
@@ -2034,7 +2034,7 @@ CHECKS :: [
 ]
 
 build_jail :: sandbox {
-  network    none
+  network    off
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }
@@ -2259,7 +2259,7 @@ CHECKS :: [
 ]
 
 build_jail :: sandbox {
-  network    none
+  network    off
   read_write REPO, "/home/you/.cargo"
   read_only  "/usr/", "/etc/", "/home/you/.rustup"
 }

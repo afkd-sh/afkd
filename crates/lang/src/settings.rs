@@ -720,7 +720,7 @@ mod tests {
             SettingsEntry {
                 key: "network".into(),
                 line: 4,
-                value: Some(SettingsValue::Scalar("none".into())),
+                value: Some(SettingsValue::Scalar("off".into())),
                 block: None,
             },
             SettingsEntry {
@@ -757,7 +757,7 @@ mod tests {
         // An absent key is still empty, and a key with a single occurrence reads
         // exactly as it always did — no repeat, no change.
         assert!(t.list("read_only").is_empty());
-        assert_eq!(t.list("network"), vec!["none".to_string()]);
+        assert_eq!(t.list("network"), vec!["off".to_string()]);
         // The scalar side of a folded key stays first-wins.
         assert_eq!(t.line_of("read_write"), 3);
     }
@@ -824,7 +824,7 @@ mod tests {
     fn policy_body(second_network_line: usize) -> SettingsTree {
         SettingsTree::from_entries(vec![
             entry_at("read_only", 2, scalar_value("/usr/lib/afkd/skills")),
-            entry_at("network", 3, scalar_value("none")),
+            entry_at("network", 3, scalar_value("off")),
             entry_at("read_write", 4, scalar_value("@{run:scratch_dir}")),
             entry_at("read_write", 5, scalar_value("/home/dev/Ünïcødé 空間/📦")),
             entry_at("network", second_network_line, scalar_value("host")),
@@ -856,7 +856,7 @@ mod tests {
         // `network` loads, and *every* occurrence of the repeated grant is read.
         let t = SettingsTree::from_entries(vec![
             entry_at("read_only", 2, scalar_value("/usr/lib/afkd/skills")),
-            entry_at("network", 3, scalar_value("none")),
+            entry_at("network", 3, scalar_value("off")),
             entry_at("read_write", 4, scalar_value("@{run:scratch_dir}")),
             entry_at("read_write", 5, scalar_value("/home/dev/Ünïcødé 空間/📦")),
         ]);
@@ -901,7 +901,7 @@ mod tests {
         // anywhere preempts a duplicate anywhere — including a repeat that appears
         // EARLIER in the block than the typo.
         let mut entries = policy_body(6).entries().to_vec();
-        entries.push(entry_at("netwrok", 7, scalar_value("none")));
+        entries.push(entry_at("netwrok", 7, scalar_value("off")));
         let err = SettingsTree::from_entries(entries)
             .reject_unknown(
                 &["network", "read_only", "read_write"],

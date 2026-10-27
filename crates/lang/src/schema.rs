@@ -456,8 +456,8 @@ pub fn queue() -> Schema {
 pub fn sandbox() -> Schema {
     let paths = || ValueType::list(ValueType::Str(StrRule::Absolute));
     Schema::new(vec![
-        Key::new("network", ValueType::words(&["none", "loopback", "host"]))
-            .default(str_value("none")),
+        Key::new("network", ValueType::words(&["off", "loopback", "host"]))
+            .default(str_value("off")),
         Key::new("read_only", paths()).default(Value::List(Vec::new())),
         Key::new("read_write", paths()).default(Value::List(Vec::new())),
         Key::new("memory", ValueType::Str(StrRule::Size { zero: false })),
@@ -472,9 +472,9 @@ pub fn worker_common() -> Schema {
         Key::new("skills", ValueType::list(ValueType::string())).default(Value::List(Vec::new())),
         Key::new(
             "session",
-            ValueType::words(&["none", "per_claim", "shared"]),
+            ValueType::words(&["fresh", "per_claim", "shared"]),
         )
-        .default(str_value("none")),
+        .default(str_value("fresh")),
     ])
 }
 
@@ -1123,6 +1123,9 @@ fn scalar<'a, C: SettingsCx<'a>>(
 
 const LEAVE_OUT: &str = "leave password out to be prompted for it";
 const NIL_NOTE: &str = "only password nil, written as the value, binds unauthenticated, so no environment variable can open the endpoint";
+/// The word each key takes for "nothing", where a written `none` is pointed: an absent
+/// value is spelled `nil` (§5.7), so no setting takes `none`.
+const NONE_WORDS: [(&str, &str); 2] = [("session", "fresh"), ("network", "off")];
 
 /// A `password`'s value (§17.1, §17.2): a non-empty string, or, where `open`, `nil`
 /// written as the value. A bare `none` is the old spelling of that `nil`. A `string?`
@@ -1486,9 +1489,9 @@ fn quoted_word<'a, C: SettingsCx<'a>>(cx: &mut C, expr: &Expr, words: &[String])
     true
 }
 
-/// `key has no value "word"` at `span`, where one of `words` is wanted: the nearest of
-/// them, or the first written out after `write`, with the note `takes` saying what `key`
-/// takes.
+/// `key has no value "word"` at `span`, where one of `words` is wanted: the word `key`
+/// takes for nothing when `word` is `none`, else the nearest of them, or the first written
+/// out after `write`, with the note `takes` saying what `key` takes.
 pub(crate) fn word_error(
     span: Span,
     key: &str,
@@ -1498,10 +1501,14 @@ pub(crate) fn word_error(
     write: &str,
 ) -> Diagnostic {
     let candidates: Vec<&str> = words.iter().map(String::as_str).collect();
-    let hint = match (nearest(word, &candidates), words.first()) {
-        (Some(near), _) => format!("did you mean \"{near}\"?"),
-        (None, Some(first)) => format!("write one of its words, such as {write} {first}"),
-        (None, None) => format!("{key} takes no bare word"),
+    let nothing = NONE_WORDS
+        .iter()
+        .find(|(name, fresh)| word == "none" && *name == key && candidates.contains(fresh));
+    let hint = match (nothing, nearest(word, &candidates), words.first()) {
+        (Some((_, fresh)), ..) => format!("write {write} {fresh}"),
+        (None, Some(near), _) => format!("did you mean \"{near}\"?"),
+        (None, None, Some(first)) => format!("write one of its words, such as {write} {first}"),
+        (None, None, None) => format!("{key} takes no bare word"),
     };
     Diagnostic::error(span, format!("{key} has no value \"{word}\""))
         .hint(hint)
@@ -2168,7 +2175,39 @@ mod tests {
         assert_eq!(&claude.names()[..3], ["timeout", "skills", "session"]);
         assert_eq!(
             claude.key("session").unwrap().ty,
-            ValueType::words(&["none", "per_claim", "shared"])
+            ValueType::words(&["fresh", "per_claim", "shared"])
+        );
+    }
+
+    #[test]
+    fn nothing_is_fresh_or_off_and_none_is_pointed_there() {
+        let default = |schema: Schema, key: &str| schema.key(key).unwrap().default.clone();
+        assert_eq!(
+            default(worker_common(), "session"),
+            Some(str_value("fresh"))
+        );
+        assert_eq!(default(sandbox(), "network"), Some(str_value("off")));
+        let hint = |key: &str, word: &str, words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            let diag = word_error(Span::default(), key, word, &words, String::new(), key);
+            diag.labels[0].message.clone()
+        };
+        assert_eq!(
+            hint("session", "none", &["fresh", "per_claim", "shared"]),
+            "write session fresh"
+        );
+        assert_eq!(
+            hint("network", "none", &["off", "loopback", "host"]),
+            "write network off"
+        );
+        // A key of the same name whose words hold no such word gets the generic hint.
+        assert_eq!(
+            hint("network", "none", &["wired", "wireless"]),
+            "write one of its words, such as network wired"
+        );
+        assert_eq!(
+            hint("session", "nope", &["fresh", "per_claim", "shared"]),
+            "write one of its words, such as session fresh"
         );
     }
 

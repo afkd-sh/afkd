@@ -14,7 +14,7 @@ repo_jail :: sandbox {
 }
 
 offline :: sandbox {
-  network none
+  network off
 }
 
 build :: service(manual) {

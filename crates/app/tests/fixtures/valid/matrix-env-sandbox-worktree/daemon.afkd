@@ -6,7 +6,7 @@
 //@ services: 1
 //@ triggers: interval
 //@ sandboxes: build_box
-//@ sandbox-net: build_box none
+//@ sandbox-net: build_box off
 //@ sandbox-rw: build_box /home/user/Projects/acme
 //@ env: CARGO_TERM_COLOR RUSTFLAGS
 
@@ -16,7 +16,7 @@ import "core:git"
 import "core:interval"
 
 build_box :: sandbox {
-  network    none
+  network    off
   read_write "/home/user/Projects/acme"
 }
 

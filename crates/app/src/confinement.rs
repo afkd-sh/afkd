@@ -148,7 +148,7 @@ mod tests {
         let cfg = load_src(
             r#"import "core"; import "core:interval"
 
-repo_only :: sandbox { network none; read_write [ "/repo" ] }
+repo_only :: sandbox { network off; read_write [ "/repo" ] }
 
 s :: service(interval) {
   every 1h

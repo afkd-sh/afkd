@@ -2,7 +2,7 @@
 // spec: 15.1, 7.8, 15
 import "core:env"; import "core:git"
 
-jail :: sandbox { network none }
+jail :: sandbox { network off }
 
 scoped :: proc() {
   with 3 { // error: with takes a core.Scope, found int // hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)

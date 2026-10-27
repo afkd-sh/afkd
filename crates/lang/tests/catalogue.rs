@@ -1348,7 +1348,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/every_slot_in_one_scope",
             "runs inside the same",
-            "import \"core\"; import \"core:manual\"\njail :: sandbox { network none }\n\nsite :: service(manual) {\n  on_run proc(run: core.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
+            "import \"core\"; import \"core:manual\"\njail :: sandbox { network off }\n\nsite :: service(manual) {\n  on_run proc(run: core.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
         ),
         main_case(
             "check/named_only_proc_not_a_value",
@@ -2036,12 +2036,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/size_not_a_size",
             "memory takes a size such as \"8G\", not \"8 GB\"",
-            "jail :: sandbox {\n  network none\n  memory  \"8 GB\"\n}\n",
+            "jail :: sandbox {\n  network off\n  memory  \"8 GB\"\n}\n",
         ),
         main_case(
             "settings/size_zero_memory",
             "memory must be more than 0",
-            "jail :: sandbox {\n  network none\n  memory  \"0\"\n}\n",
+            "jail :: sandbox {\n  network off\n  memory  \"0\"\n}\n",
         ),
         main_case(
             "settings/home_path",

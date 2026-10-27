@@ -16,7 +16,7 @@ heavy :: queue { capacity 2 }
 light :: queue
 
 jail :: sandbox {
-  network   none
+  network   off
   read_only "/usr", "/etc/ssl"
 }
 

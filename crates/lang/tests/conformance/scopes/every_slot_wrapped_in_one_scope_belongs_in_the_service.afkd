@@ -3,7 +3,7 @@
 import "core"; import "core:env"; import "core:manual"
 import "@test/kanban"
 
-jail  :: sandbox { network none }
+jail  :: sandbox { network off }
 cage  :: sandbox { network host }
 
 wrapped :: service(manual) { // error: every slot of service "wrapped" runs inside the same sandbox(jail) // hint: use the service's sandbox setting, which applies the sandbox to every slot

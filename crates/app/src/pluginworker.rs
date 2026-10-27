@@ -866,9 +866,9 @@ role = "worker"
         let groups = ChildProcessGroups::with_confiner(Box::new(Recorder(Arc::clone(&seen))));
         let worker = PluginWorker::new(&decl, BTreeMap::new(), groups);
 
-        // A single-element stack setting `network none` — composes to a real policy.
+        // A single-element stack setting `network off` — composes to a real policy.
         let stack = SandboxStack(vec![SandboxPolicy::new(SettingsTree::from_entries(vec![
-            entry("network", Some(SettingsValue::Scalar("none".into())), None),
+            entry("network", Some(SettingsValue::Scalar("off".into())), None),
         ]))]);
         let task = WorkerTask {
             sandbox: stack,
@@ -883,7 +883,7 @@ role = "worker"
         let composed = seen.last().expect("the confiner composed a policy");
         assert_eq!(
             composed.network,
-            NetworkMode::None,
+            NetworkMode::Off,
             "the task's own policy reached the chokepoint"
         );
         // ...composed with the spec's structural dirs (ADR-0011 §4.3): the working dir

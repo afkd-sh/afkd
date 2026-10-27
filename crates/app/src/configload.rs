@@ -554,7 +554,7 @@ import "@acme/kanban"
 
 jail :: sandbox {
   read_only [ "/usr/", "/etc/" ]
-  network   none
+  network   off
 }
 
 develop :: service(kanban) {

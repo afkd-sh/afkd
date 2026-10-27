@@ -493,7 +493,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
     effort high
   }
   jail :: sandbox {
-    network none
+    network off
     read_only "/srv/日本"
   }
   helper :: proc(text: string) {

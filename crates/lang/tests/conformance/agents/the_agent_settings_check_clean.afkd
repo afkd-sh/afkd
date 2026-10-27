@@ -20,7 +20,7 @@ reviewer :: agent(codex) {
   timeout 20m
   model   "gpt-5.1-codex"
   effort  minimal
-  session none
+  session fresh
 }
 
 develop :: service(manual) {

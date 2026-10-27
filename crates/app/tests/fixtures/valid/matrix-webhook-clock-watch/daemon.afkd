@@ -6,7 +6,7 @@
 //@ services: 3
 //@ triggers: webhook hourly fswatch
 //@ sandboxes: scan_box
-//@ sandbox-net: scan_box none
+//@ sandbox-net: scan_box off
 //@ sandbox-rw: scan_box /home/user/Projects/acme
 //@ sandbox-ro: scan_box /usr
 //@ procs: verify
@@ -17,7 +17,7 @@ import "core:hourly"
 import "core:webhook"
 
 scan_box :: sandbox {
-  network    none
+  network    off
   read_write "/home/user/Projects/acme"
   read_only  "/usr"
 }

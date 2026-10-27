@@ -12,7 +12,7 @@ shared_bot :: agent(claude) {
 }
 
 quiet :: agent(claude) {
-  session none
+  session fresh
 }
 
 odd :: agent(claude) {

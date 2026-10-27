@@ -49,19 +49,19 @@ const REPEATABLE_KEYS: &[&str] = &[KEY_READ_ONLY, KEY_READ_WRITE];
 
 /// The `network` values accepted, in privilege order, each with the mode it names.
 const NETWORK_MODES: [(&str, NetworkMode); 3] = [
-    ("none", NetworkMode::None),
+    ("off", NetworkMode::Off),
     ("loopback", NetworkMode::Loopback),
     ("host", NetworkMode::Host),
 ];
 
-/// The network privilege of a composed policy, a total order `None < Loopback < Host`.
+/// The network privilege of a composed policy, a total order `Off < Loopback < Host`.
 /// The derived [`Ord`] is the privilege order, so the meet is [`Ord::min`] and the variant
 /// order must not change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum NetworkMode {
     /// No network at all: the most restrictive mode and the default when no level sets it.
     #[default]
-    None,
+    Off,
     /// An isolated loopback namespace only.
     Loopback,
     /// Full host network.
@@ -388,13 +388,13 @@ fn resolve_level_fs(read_only: &[String], read_write: &[String]) -> Vec<(PathBuf
 }
 
 /// The network meet: the min over the levels that set the axis, else
-/// [`NetworkMode::None`].
+/// [`NetworkMode::Off`].
 fn meet_network(levels: &[LevelPolicy]) -> NetworkMode {
     levels
         .iter()
         .filter_map(|l| l.network)
         .min()
-        .unwrap_or(NetworkMode::None)
+        .unwrap_or(NetworkMode::Off)
 }
 
 /// A ceiling's meet: the min over the levels that set it, else `None`, so a nested
@@ -600,9 +600,9 @@ mod tests {
             // §4.1: the min over the levels that set the axis.
             (
                 "host meets none",
-                vec![net("host"), net("none")],
+                vec![net("host"), net("off")],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![],
             ),
             (
@@ -623,7 +623,7 @@ mod tests {
                 "network unset everywhere is the secure default",
                 vec![rw("/a"), rw("/a")],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/a", Rw)],
             ),
             // §4.2: the pointwise meet of the per-level access functions.
@@ -647,21 +647,21 @@ mod tests {
                 "narrowing to a subtree drops the parent",
                 vec![rw("/a"), rw("/a/b")],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/a/b", Rw)],
             ),
             (
                 "a level silent on fs inherits",
-                vec![rw("/a"), net("none")],
+                vec![rw("/a"), net("off")],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/a", Rw)],
             ),
             (
                 "disjoint grants meet to empty",
                 vec![rw("/a"), rw("/b")],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![],
             ),
             (
@@ -671,21 +671,21 @@ mod tests {
                     ("read_only", scalar("/a/b"), 2),
                 ])],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/a", Rw), ("/a/b", Ro)],
             ),
             (
                 "across levels the most specific prefix clamps the subtree",
                 vec![rw("/a"), ro("/a/b")],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/a/b", Ro)],
             ),
             (
                 "three levels compose pointwise",
                 vec![rw("/a"), rw("/a"), ro("/a/b")],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/a/b", Ro)],
             ),
             (
@@ -695,7 +695,7 @@ mod tests {
                     ("read_only", scalar("/c"), 2),
                 ])],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/a", Rw), ("/b", Rw), ("/c", Ro)],
             ),
             // The fs grants are declaration lists, so a repeated line adds to them.
@@ -703,12 +703,12 @@ mod tests {
                 "a repeated read_write adds every grant",
                 vec![attach(vec![
                     ("read_only", scalar("/usr/lib/afkd/skills"), 2),
-                    ("network", scalar("none"), 3),
+                    ("network", scalar("off"), 3),
                     ("read_write", scalar("/srv/afkd/runs"), 4),
                     ("read_write", scalar("/home/dev/Ünïcødé 空間/📦"), 5),
                 ])],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![
                     ("/home/dev/Ünïcødé 空間/📦", Rw),
                     ("/srv/afkd/runs", Rw),
@@ -722,7 +722,7 @@ mod tests {
                     ("read_write", Some(scalar("/srv/déploiement")), 3),
                 ])],
                 none(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/srv/déploiement", Rw)],
             ),
             // §4.3: the structural dirs are forced read-write after the meet, never
@@ -736,39 +736,39 @@ mod tests {
             ),
             (
                 "the working dir and the backing store union are forced read-write",
-                vec![net("none")],
+                vec![net("off")],
                 dirs(Some("/work"), &["/scratch", "/store"], &[], &[]),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/scratch", Rw), ("/store", Rw), ("/work", Rw)],
             ),
             (
                 "a structural dir the meet made none",
                 vec![rw("/a"), rw("/b")],
                 work(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/work", Rw)],
             ),
             (
                 "a structural dir the meet made read-only",
                 vec![ro("/work"), ro("/work")],
                 work(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/work", Rw)],
             ),
             // ADR-0015 §6: read-only islands inside the read-write store, after their
             // parent in canonical order so a later-bind-wins backend renders them so.
             (
                 "carve-outs are read-only inside their read-write parent",
-                vec![net("none")],
+                vec![net("off")],
                 dirs(None, &["/store"], &["/store/locked", "/store/sealed"], &[]),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/store", Rw), ("/store/locked", Ro), ("/store/sealed", Ro)],
             ),
             (
                 "a policy naming a carve-out read-write cannot widen it",
                 vec![attach(vec![("read_write", list(&["/store/locked"]), 1)])],
                 dirs(None, &["/store"], &["/store/locked"], &[]),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/store", Rw), ("/store/locked", Ro)],
             ),
             // §4.3: a deferred `@{run:KEY}` path binds against the run context per level,
@@ -777,7 +777,7 @@ mod tests {
                 "a deferred scratch ref resolves to the run's dir",
                 vec![rw("@{run:scratch_dir}")],
                 dirs(None, &[], &[], &[("scratch_dir", scratch)]),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![(scratch, Rw)],
             ),
             (
@@ -792,7 +792,7 @@ mod tests {
                     &[],
                     &[("scratch_dir", "/runs/svc/RUN_ID"), ("name", "RUN_ID")],
                 ),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![
                     ("/runs/svc/RUN_ID/RUN_ID", Rw),
                     ("/runs/svc/RUN_ID/cache", Ro),
@@ -802,7 +802,7 @@ mod tests {
                 "a plain path is untouched under a context",
                 vec![rw("/repo")],
                 dirs(None, &[], &[], &[("scratch_dir", "/runs/svc/RUN_ID")]),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/repo", Rw)],
             ),
             (
@@ -814,7 +814,7 @@ mod tests {
                     ("read_write", scalar("@{run:scratch_dir}"), 4),
                 ])],
                 dirs(None, &[], &[], &[("scratch_dir", scratch)]),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![
                     ("/etc/ssl", Ro),
                     (scratch, Rw),
@@ -828,21 +828,21 @@ mod tests {
                 "a run path under a concrete parent grant keeps its mode",
                 vec![rw(runs), rw("@{run:scratch_dir}")],
                 in_runs(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![(run_dir, Rw)],
             ),
             (
                 "a run path meets the same dir named by its value",
                 vec![rw("@{run:scratch_dir}"), rw(run_dir)],
                 in_runs(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![(run_dir, Rw)],
             ),
             (
                 "a run path read-only under its parent's read-write clamps it",
                 vec![rw(runs), ro("@{run:scratch_dir}/cache")],
                 in_runs(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![("/var/lib/afkd/runs/build/RUN_ID/cache", Ro)],
             ),
             (
@@ -852,7 +852,7 @@ mod tests {
                     ("read_write", scalar(run_dir), 2),
                 ])],
                 in_runs(),
-                NetworkMode::None,
+                NetworkMode::Off,
                 vec![(run_dir, Rw)],
             ),
         ];
@@ -869,6 +869,14 @@ mod tests {
                 assert_eq!(composed.as_ref(), Some(&expected), "{label}");
             }
         }
+    }
+
+    #[test]
+    fn off_is_no_network_and_the_default() {
+        assert_eq!(NetworkMode::default(), NetworkMode::Off);
+        assert_eq!(NetworkMode::parse("off", 1), Ok(NetworkMode::Off));
+        assert_eq!(NetworkMode::parse("loopback", 1), Ok(NetworkMode::Loopback));
+        assert!(NetworkMode::parse("none", 1).is_err());
     }
 
     #[test]
@@ -972,7 +980,7 @@ mod tests {
             ),
             (
                 "an unknown key, with a hint",
-                attach(vec![("netwrok", scalar("none"), 7)]),
+                attach(vec![("netwrok", scalar("off"), 7)]),
                 SpawnDirs::default(),
                 "invalid sandbox policy (line 7): unknown setting `netwrok`; did you mean \
                  `network`?",
@@ -985,7 +993,7 @@ mod tests {
                 "a repeated network",
                 attach(vec![
                     ("read_only", scalar("/usr/lib/afkd/skills"), 2),
-                    ("network", scalar("none"), 3),
+                    ("network", scalar("off"), 3),
                     ("read_write", scalar("@{run:scratch_dir}"), 4),
                     ("network", scalar("host"), 6),
                 ]),
@@ -1000,14 +1008,24 @@ mod tests {
                 attach(vec![("network", scalar("vpn"), 4)]),
                 SpawnDirs::default(),
                 "invalid sandbox policy (line 4): unknown `network` mode `vpn` (expected one \
-                 of none, loopback, host)",
+                 of off, loopback, host)",
                 4,
+                true,
+            ),
+            // No network is `off`: `none` names no mode.
+            (
+                "a network none",
+                attach(vec![("network", scalar("none"), 5)]),
+                SpawnDirs::default(),
+                "invalid sandbox policy (line 5): unknown `network` mode `none` (expected one \
+                 of off, loopback, host)",
+                5,
                 true,
             ),
             (
                 "a memory that is not a size",
                 attach(vec![
-                    ("network", scalar("none"), 1),
+                    ("network", scalar("off"), 1),
                     ("memory", scalar("8 GB"), 2),
                 ]),
                 SpawnDirs::default(),
@@ -1054,7 +1072,7 @@ mod tests {
             (
                 "the sole read_write line",
                 vec![attach(vec![
-                    ("network", scalar("none"), 1),
+                    ("network", scalar("off"), 1),
                     ("read_write", scalar("@{run:scratch_dir}"), 2),
                 ])],
                 true,
@@ -1089,7 +1107,7 @@ mod tests {
             (
                 "only the inner level names one",
                 vec![
-                    attach(vec![("network", scalar("none"), 1)]),
+                    attach(vec![("network", scalar("off"), 1)]),
                     attach(vec![("read_write", scalar("@{run:scratch_dir}"), 2)]),
                 ],
                 true,
@@ -1107,7 +1125,7 @@ mod tests {
             (
                 "literals only",
                 vec![attach(vec![
-                    ("network", scalar("none"), 1),
+                    ("network", scalar("off"), 1),
                     ("read_write", scalar("/srv/repo"), 2),
                     (
                         "read_only",

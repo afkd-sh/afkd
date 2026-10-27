@@ -1,0 +1,31 @@
+// case: fail
+// spec: 9.1, 9.4, 10.1
+// No setting takes none: a sandbox's no network is off, an agent's cold start is fresh,
+// and the hint names that word.
+import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+
+jail :: sandbox {
+  network    none // error: network has no value "none" // hint: write network off // note: network takes off, loopback or host
+  read_write "/srv/リポジトリ"
+}
+
+cold :: agent(claude) {
+  model   "opus"
+  session none // error: session has no value "none" // hint: write session fresh // note: session takes fresh, per_claim or shared
+}
+
+dotted :: agent(codex) {
+  session .none // error: session has no value "none" // hint: write session fresh // note: session takes fresh, per_claim or shared // note: a setting's word is written bare, without the leading dot
+}
+
+develop :: service(manual) {
+  on_run proc(run: core.Run) {
+    with sandbox(jail) {
+      $ make
+    }
+    planned := cold <- "plan the build — 日本語 ✓\nthen list the risks"
+    if !planned.ok { fail(planned.error) }
+    reviewed := dotted <- "review it"
+    if !reviewed.ok { fail(reviewed.error) }
+  }
+}
