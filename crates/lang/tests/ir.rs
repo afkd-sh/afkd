@@ -98,8 +98,9 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     let stmts = &task.code.body.stmts;
     assert_eq!(stmts.len(), 3);
 
-    // for _ in 0..<3 { built := builder <- …; if !built.ok { fail(…) }; critiqued := critic <- …;
-    // if !critiqued.ok { fail(…) }; if fs.is_file("#{run.scratch_dir}/…") { break } }
+    // for _ in 0..<3 { built := builder <- …; if built.error != nil { fail(…) };
+    // critiqued := critic <- …; if critiqued.error != nil { fail(…) };
+    // if fs.is_file("#{run.scratch_dir}/…") { break } }
     let StmtKind::For(repeat) = &stmts[0].kind else {
         panic!("a for: {:?}", stmts[0]);
     };

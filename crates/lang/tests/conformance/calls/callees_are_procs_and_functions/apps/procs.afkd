@@ -2,7 +2,7 @@ import "core:time"
 
 retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd).ok { return true }
+    if sh(cmd).error == nil { return true }
     time.sleep(pause)
   }
   return false

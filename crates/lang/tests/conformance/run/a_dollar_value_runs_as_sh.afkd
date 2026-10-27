@@ -11,7 +11,9 @@ site :: service(manual) {
     r := $ printf '[%s]\n' #{p} "it's // the shell's" && exit 2
     _ = $ false
     t := tests()
-    $ printf '<%s>\n' #{r.code} #{r.error} #{r.stdout} #{r.ok} #{t.ok} #{t.stdout}
+    if r.error != nil {
+      $ printf '<%s>\n' #{r.code} #{r.error.message} #{r.stdout} #{t.error == nil} #{t.stdout}
+    }
   }
 }
 

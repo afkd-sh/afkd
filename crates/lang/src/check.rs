@@ -36,9 +36,9 @@ use crate::schema::{
 use crate::stdlib::{self, ErrorValue, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
-    builtin_field, kind_text, reply_field, show_types, with_article as a, worker_type, AgentKind,
-    EnumType, ErrorOf, ParamTy, Presence, ProcSig, ReplyField, SigParam, Signature, Type,
-    AGENT_TYPES, CORE_REPLY, REPLY_FIELDS,
+    builtin_field, failure_field, kind_text, reply_field, show_types, with_article as a,
+    worker_type, AgentKind, EnumType, ErrorOf, ParamTy, Presence, ProcSig, ReplyField, SigParam,
+    Signature, Type, AGENT_TYPES, CORE_REPLY, REPLY_FIELDS,
 };
 
 pub(crate) use settings::{find_kind, FoundKind};
@@ -313,7 +313,8 @@ impl<'a> Named<'a> for Local<'a> {
 }
 
 /// A `T?` local known not to be `nil` (§5.7), by a condition the walk is under or an
-/// `if x == nil { return }` before it.
+/// `if x == nil { return }` before it; or the `error` of a local process result, reply or
+/// outcome, known the same way, whose fields are read-only.
 #[derive(Clone)]
 struct Narrowed<'a> {
     name: &'a str,
@@ -321,6 +322,8 @@ struct Narrowed<'a> {
     at: Span,
     /// Cleared by an assignment to the local, from there on.
     live: bool,
+    /// The local's field that is not `nil`, `error`; `None` for the local itself.
+    field: Option<&'a str>,
 }
 
 /// Where the walk is: the file, the scope stack, and the context.
@@ -378,10 +381,19 @@ impl<'a> Scope<'a> {
         let narrowed = self
             .narrowed
             .iter()
-            .any(|n| n.live && n.name == local.name && n.at == local.span);
+            .any(|n| n.live && n.name == local.name && n.at == local.span && n.field.is_none());
         Some(match &local.ty {
             Type::Optional(inner) if narrowed => (**inner).clone(),
             ty => ty.clone(),
+        })
+    }
+
+    /// Whether field `field` of local `name` is known not to be `nil` here.
+    fn field_narrowed(&self, name: &str, field: &str) -> bool {
+        self.local(name).is_some_and(|local| {
+            self.narrowed.iter().any(|n| {
+                n.live && n.name == local.name && n.at == local.span && n.field == Some(field)
+            })
         })
     }
 
@@ -2551,8 +2563,8 @@ impl<'a> Checker<'a> {
         }
         let shown = self.text(sc.file, cond.span);
         let hint = match &ty {
-            Type::ProcessResult | Type::Reply(_) => {
-                format!("test whether it succeeded: {shown}.ok")
+            Type::ProcessResult | Type::Reply(_) | Type::Outcome => {
+                format!("test whether it failed: {shown}.error != nil")
             }
             Type::String => format!("compare it: {shown} != \"\""),
             Type::Int => format!("compare it: {shown} > 0"),
@@ -3624,8 +3636,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The locals `cond` proves are not `nil` when it is true, and when it is false
-    /// (§5.7): `x != nil` and `x == nil` of a `T?` local or parameter, through `&&`, `||`,
-    /// `!` and parentheses.
+    /// (§5.7): `x != nil` and `x == nil` of a `T?` local or parameter, or `r.error != nil`
+    /// and `r.error == nil` of a local process result, reply or outcome `r`, through `&&`,
+    /// `||`, `!` and parentheses.
     fn nil_facts(sc: &Scope<'a>, cond: &Expr) -> (Vec<Narrowed<'a>>, Vec<Narrowed<'a>>) {
         match &strip_parens(cond).kind {
             ExprKind::Binary {
@@ -3647,9 +3660,29 @@ impl<'a> Checker<'a> {
                             name: local.name,
                             at: local.span,
                             live: true,
+                            field: None,
                         })
                         .into_iter()
                         .collect(),
+                    ExprKind::Field {
+                        base,
+                        member: Member::Name(field),
+                    } if field.name == "error" => match &strip_parens(base).kind {
+                        ExprKind::Name(name)
+                            if sc.local_read(name).is_some_and(|ty| failure_field(&ty)) =>
+                        {
+                            sc.local(name)
+                                .map(|local| Narrowed {
+                                    name: local.name,
+                                    at: local.span,
+                                    live: true,
+                                    field: Some("error"),
+                                })
+                                .into_iter()
+                                .collect()
+                        }
+                        _ => Vec::new(),
+                    },
                     _ => Vec::new(),
                 };
                 if *op == BinaryOp::Ne {
@@ -3799,6 +3832,19 @@ impl<'a> Checker<'a> {
         );
     }
 
+    /// `.ok` read off `base` at `base_span`, a process result, a reply or an outcome `ty`
+    /// (§5.4, §9.3, §13.8), whose failure is its `error`, nil when it worked.
+    fn retired_ok_field(&mut self, sc: &Scope<'a>, base_span: Span, ty: &Type, field: &Ident) {
+        let x = snippet(self.text(sc.file, base_span));
+        self.push(
+            sc.file,
+            Diagnostic::error(field.span, format!("{ty} has no field \"ok\"")).hint(format!(
+                "a failure is its error, nil when it worked: test {x}.error != nil, or \
+                 {x}.error == nil for a success"
+            )),
+        );
+    }
+
     /// Whether `expr` is a literal key path off a constant (§5.7): the IR builder reads
     /// its keys at load and reports a missing one, so its map reads are never nil.
     fn constant_path(sc: &Scope<'a>, expr: &Expr) -> bool {
@@ -3867,16 +3913,38 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         };
+        // The base of the second member as a nil check names it, when the first reads
+        // `error` off a local process result, reply or outcome `r`, which narrows as a
+        // local does (§5.7).
+        let error_base = match (local, members.first()) {
+            (Some(r), Some(&(Member::Name(m), _)))
+                if m.name == "error" && failure_field(&head.ty) =>
+            {
+                Some(format!("{r}.error"))
+            }
+            _ => None,
+        };
+        let bare = |i: usize| match i {
+            0 => local,
+            1 => error_base.as_deref(),
+            _ => None,
+        };
         let mut ty = head.ty;
         for (i, &(member, base)) in members.iter().enumerate().skip(head.used) {
             if let (Type::Error(_), Member::Name(name)) = (ty.non_nil(), member) {
                 if matches!(name.name.as_str(), "ok" | "error") {
-                    self.retired_error_field(sc, base, local.filter(|_| i == 0), &ty, name);
+                    self.retired_error_field(sc, base, bare(i), &ty, name);
+                    return Type::Unknown;
+                }
+            }
+            if let (true, Member::Name(name)) = (failure_field(&ty), member) {
+                if name.name == "ok" {
+                    self.retired_ok_field(sc, base, &ty, name);
                     return Type::Unknown;
                 }
             }
             if ty.is_optional() {
-                self.nil_member(sc, base, local.filter(|_| i == 0), &ty, member);
+                self.nil_member(sc, base, bare(i), &ty, member);
                 return Type::Unknown;
             }
             if let (Type::Schema { pkg, name: schema }, Member::Name(name)) = (&ty, member) {
@@ -3897,7 +3965,14 @@ impl<'a> Checker<'a> {
                     return Type::Unknown;
                 }
             }
-            let (next, key) = self.member(sc, &ty, member);
+            let (mut next, key) = self.member(sc, &ty, member);
+            // `r.error` under a check that it is not nil, of a local `r` whose fields
+            // are read-only (§5.7).
+            if let (0, Some(r), Member::Name(name)) = (i, local, member) {
+                if name.name == "error" && failure_field(&ty) && sc.field_narrowed(r, "error") {
+                    next = next.non_nil().clone();
+                }
+            }
             if let (true, Member::Name(name)) = (key && sc.site != Site::Setting, member) {
                 let dot = (Span::new(base.end, name.span.end), name.name.clone());
                 sc.key_dots
@@ -6072,7 +6147,7 @@ fn literal_bool(expr: &Expr) -> Option<bool> {
 }
 
 /// The hint for a call or send, written back as `form`, whose `ty` value is never used
-/// (§7.9): a result or reply is checked through `.ok`, an error against `nil`.
+/// (§7.9): a result's or reply's error, and an error, are checked against `nil`.
 fn unused_hint(ty: &Type, form: &str) -> String {
     let error = match ty {
         Type::Optional(inner) => matches!(**inner, Type::Error(_)),
@@ -6080,7 +6155,7 @@ fn unused_hint(ty: &Type, form: &str) -> String {
     };
     if matches!(ty, Type::ProcessResult | Type::Reply(_)) {
         format!(
-            "check it, as in r := {form} then if !r.ok {{ fail(r.error) }}, or drop it with _ = {form}"
+            "check it, as in r := {form} then if r.error != nil {{ fail(r.error.message) }}, or drop it with _ = {form}"
         )
     } else if error {
         format!(

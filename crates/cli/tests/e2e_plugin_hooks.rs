@@ -188,15 +188,19 @@ develop :: service(kanban) {{
     $ test "$KANBAN_FATE" != fail
   }}
   on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
-    err := kanban.comment(card, "landed ✓ — 着地 #{{card.key}} ok=#{{outcome.ok}}")
+    err := kanban.comment(card, "landed ✓ — 着地 #{{card.key}} ok=#{{outcome.error == nil}}")
     if err != nil {{ fail("@acme/kanban.comment: #{{err.message}}") }}
   }}
   on_fail proc(_: core.Run, card: kanban.Card, outcome: core.Outcome) {{
-    err := kanban.comment(card, "failed — 失敗 #{{card.key}} ok=#{{outcome.ok}}: #{{outcome.error}}")
+    why := ""
+    if outcome.error != nil {{ why = outcome.error.message }}
+    err := kanban.comment(card, "failed — 失敗 #{{card.key}} ok=#{{outcome.error == nil}}: #{{why}}")
     if err != nil {{ fail("@acme/kanban.comment: #{{err.message}}") }}
   }}
   on_park proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
-    err := kanban.comment(card, "parked ✓ #{{card.key}} ok=#{{outcome.ok}} error=#{{outcome.error}}")
+    why := ""
+    if outcome.error != nil {{ why = outcome.error.message }}
+    err := kanban.comment(card, "parked ✓ #{{card.key}} ok=#{{outcome.error == nil}} error=#{{why}}")
     if err != nil {{ fail("@acme/kanban.comment: #{{err.message}}") }}
   }}
 }}
@@ -597,7 +601,7 @@ fn run_to_end_tail(home: &Path) -> String {
 /// `done.marker` in the plugin).
 fn on_done_hook(home: &Path) -> String {
     format!(
-        "  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n",
+        "  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n",
         on_done = at(home, "on_done.txt"),
     )
 }
@@ -609,7 +613,7 @@ fn on_done_hook(home: &Path) -> String {
 /// which can land between the plugin's reply and its touch.
 fn on_fail_hook(home: &Path) -> String {
     format!(
-        "  on_fail proc(_: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo #{{outcome.error}} > '{on_fail}'\n    kanban.move_to(card, \"Backlog\", at=.bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
+        "  on_fail proc(_: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    if outcome.error != nil {{\n      $ echo #{{outcome.error.message}} > '{on_fail}'\n    }}\n    kanban.move_to(card, \"Backlog\", at=.bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
         on_fail = at(home, "on_fail.txt"),
         done = at(home, "on_fail.done"),
     )
@@ -891,7 +895,7 @@ fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
 fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         let hooks = format!(
-            "  on_claim proc(card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=.top)\n  }}\n  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=.top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
+            "  on_claim proc(card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=.top)\n  }}\n  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.error == nil}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=.top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
             on_done = at(home, "on_done.txt"),
             on_stop = on_stop_hook(home),
         );

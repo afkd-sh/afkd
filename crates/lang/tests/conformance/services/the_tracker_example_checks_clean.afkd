@@ -31,7 +31,9 @@ develop :: service(kanban) {
   }
   on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     last: kanban.Error? = nil
-    last = kanban.comment(card, "失敗: #{outcome.error}")
+    if outcome.error != nil {
+      last = kanban.comment(card, "失敗: #{outcome.error.message}")
+    }
     if last != nil { fail(last.message) }
   }
 }

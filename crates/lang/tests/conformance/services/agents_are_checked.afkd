@@ -18,7 +18,7 @@ zero :: agent(claude) {
 }
 
 sessioned :: agent(claude) {
-  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "sessioned" is used by service "ticker" (daemon.afkd:55), and service(interval) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger
+  session per_claim // error: session per_claim needs a trigger that claims work // note: agent "sessioned" is used by service "ticker" (daemon.afkd:58), and service(interval) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger
 }
 
 fast :: agent(kanban.fast) {
@@ -37,11 +37,11 @@ use_fast :: proc(a: kanban.Fast_Agent) -> string {
 }
 
 use_slow :: proc(a: kanban.Fast_Agent) {
-  a <- "go" // warning: the kanban.Fast_Reply that a <- … returns is never used // hint: check it, as in r := a <- … then if !r.ok { fail(r.error) }, or drop it with _ = a <- …
+  a <- "go" // warning: the kanban.Fast_Reply that a <- … returns is never used // hint: check it, as in r := a <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = a <- …
 }
 
 ask :: proc() {
-  sessioned <- "summarise the card" // warning: the claude.Reply that sessioned <- … returns is never used // hint: check it, as in r := sessioned <- … then if !r.ok { fail(r.error) }, or drop it with _ = sessioned <- …
+  sessioned <- "summarise the card" // warning: the claude.Reply that sessioned <- … returns is never used // hint: check it, as in r := sessioned <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = sessioned <- …
 }
 
 note :: proc(run: core.Run) {
@@ -49,7 +49,10 @@ note :: proc(run: core.Run) {
 }
 
 report :: proc(outcome: core.Outcome) {
-  $ echo "ok #{outcome.ok} after #{outcome.duration}: #{outcome.error}"
+  $ echo "ok #{outcome.error == nil} after #{outcome.duration}"
+  if outcome.error != nil {
+    $ echo "failed: #{outcome.error.message}"
+  }
 }
 
 ticker :: service(interval) {

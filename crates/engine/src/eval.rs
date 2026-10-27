@@ -742,11 +742,10 @@ impl Evaluator<'_, '_> {
         ctx.trace
             .closed(id, status, millis(outcome.elapsed), out, None, None, None);
         CallResult {
-            ok: status == NodeStatus::Ok,
             code,
             stdout: outcome.stdout,
             stderr: outcome.stderr,
-            error,
+            error: (status != NodeStatus::Ok).then_some(error),
             duration_ms: ms(outcome.elapsed),
         }
     }

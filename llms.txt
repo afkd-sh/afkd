@@ -321,7 +321,7 @@ main :: proc(run: core.Run, args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
-    if !r.ok { fail("reviewer: #{r.error}") }
+    if r.error != nil { fail("reviewer: #{r.error.message}") }
     $ echo #{r.text} > #{run.scratch_dir}/review.md
   }
 }
@@ -366,9 +366,10 @@ works before afkd learns its name, and codex models are never warned about.
 **Sends.** `agent <- prompt` runs the agent once with a `string` prompt; it binds loosest,
 so the right side is a whole expression, and `fs.read_file("p.md")` reads a prompt file,
 with its error, at run time. A send never fails the run by itself (reference §4.13): check
-its reply's `.ok`, or drop it with `_ =`. There are no call-site overrides: a different
-timeout or model for one send is a second agent. Its value is the
-kind's reply: `ok`, `text` (the final message), `duration` and `error` for every kind, plus
+its reply's `.error` against `nil`, or drop it with `_ =`. There are no call-site
+overrides: a different timeout or model for one send is a second agent. Its value is the
+kind's reply: `text` (the final message), `duration` and `error` (`nil` when the agent
+finished, else a `claude.Error` or `codex.Error` with its `message`) for every kind, plus
 `turns` and `session` (the conversation id) for claude and codex and `cost` (a `float` of
 US dollars, `0.0` when unreported) for claude — `claude.Reply` or `codex.Reply`, through a
 `claude.Agent` parameter as much as straight to the definition. Reading a field the type
@@ -447,9 +448,9 @@ nightly_review :: service(daily) {
       Review everything that landed today.
       Flag anything that looks unsafe; answer "clean" if nothing does.
       `
-    if reply.ok && reply.text != "clean" {
+    if reply.error == nil && reply.text != "clean" {
       fixed := nightly_codex <- "Fix what the review found: #{reply.text}"
-      if !fixed.ok { fail("nightly_codex: #{fixed.error}") }
+      if fixed.error != nil { fail("nightly_codex: #{fixed.error.message}") }
     }
   }
 }
@@ -557,7 +558,7 @@ fix_flaky :: service(interval) {
   on_run proc(run: core.Run) {
     for _ in 0..<3 {
       _ = fixer <- "Make `cargo test` pass. Keep changes minimal."
-      if sh("cargo test", timeout=20m).ok {
+      if sh("cargo test", timeout=20m).error == nil {
         break
       }
     }
@@ -820,13 +821,13 @@ Target :: enum { staging, production }
 
 ship :: proc(run: core.Run, target: Target) {
   reply := architect <- "Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md."
-  if !reply.ok { fail("architect: #{reply.error}") }
+  if reply.error != nil { fail("architect: #{reply.error.message}") }
   if !fs.is_file("#{run.scratch_dir}/notes.md") {
     fail("no release notes in run #{run.id}")
   }
   with env.vars({ DEPLOY_ENV: "#{target}" }) {
     r := sh("./deploy.sh", timeout=15m)
-    if !r.ok { fail("deploy #{target}: #{r.error}") }
+    if r.error != nil { fail("deploy #{target}: #{r.error.message}") }
   }
 }
 
@@ -1095,7 +1096,7 @@ coder :: agent(claude) {
 
 task :: proc(run: core.Run, card: trello.Card) {
   reply := coder <- "Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}."
-  if !reply.ok { fail("coder: #{reply.error}") }
+  if reply.error != nil { fail("coder: #{reply.error.message}") }
   $ cargo test
 }
 
@@ -1126,7 +1127,9 @@ develop :: service(trello) {
 
   on_fail proc(run: core.Run, card: trello.Card, outcome: core.Outcome) {
     _ = trello.move_to(card, "Backlog", at=.bottom)
-    _ = trello.comment(card, "failed: #{outcome.error}")
+    if outcome.error != nil {
+      _ = trello.comment(card, "failed: #{outcome.error.message}")
+    }
   }
 }
 ```
@@ -1474,8 +1477,8 @@ backup :: service(daily) {
       fail("cannot make the backup dir: #{made.message}")
     }
     r := sh("./backup.sh", timeout=30m)
-    if !r.ok {
-      fail("backup did not finish: #{r.error}")
+    if r.error != nil {
+      fail("backup did not finish: #{r.error.message}")
     }
     _ = fs.remove_file("/srv/data/.lock", force=true)
   }
@@ -1498,12 +1501,12 @@ vite :: service(interval) {
 
   on_start proc() {
     server := sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
-    if !server.ok { fail("vite did not launch: #{server.error}") }
+    if server.error != nil { fail("vite did not launch: #{server.error.message}") }
     time.sleep(2s)
   }
 
   on_run proc(run: core.Run) {
-    if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
+    if sh("curl -fsS http://localhost:5173/", timeout=10s).error != nil {
       fail("vite stopped answering")
     }
   }
@@ -1588,12 +1591,12 @@ task :: proc(run: core.Run) {
       Implement the next item in TODO.md, and send a Telegram message when done.
       Build and test as you go.
       `
-    if !built.ok { fail("builder: #{built.error}") }
+    if built.error != nil { fail("builder: #{built.error.message}") }
     critiqued := critic <- `
       Review the working tree against the task.
       Write review.ok to $AFKD_SCRATCH_DIR only if it is sound.
       `
-    if !critiqued.ok { fail("critic: #{critiqued.error}") }
+    if critiqued.error != nil { fail("critic: #{critiqued.error.message}") }
     if fs.is_file("#{run.scratch_dir}/review.ok") { break }
   }
   if !fs.is_file("#{run.scratch_dir}/review.ok") {

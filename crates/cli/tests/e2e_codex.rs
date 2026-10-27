@@ -85,7 +85,7 @@ worker :: service(interval) {{
   work_dir "{root}"
 
   on_run proc(run: core.Run) {{
-    if sh("test ! -f done.marker").ok {{
+    if sh("test ! -f done.marker").error == nil {{
       codexer <- "post the reply"
       $ touch done.marker
     }}

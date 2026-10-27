@@ -14,7 +14,7 @@ publish_or_fail :: service(interval) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: core.Run) {
-    if sh("test -f build/report.json").ok {
+    if sh("test -f build/report.json").error == nil {
       $ ./scripts/publish.sh build/report.json
     } else {
       fail("no report to publish")

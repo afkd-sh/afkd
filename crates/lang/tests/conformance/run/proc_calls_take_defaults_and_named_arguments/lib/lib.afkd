@@ -1,7 +1,7 @@
 tidy :: proc() {
   $ echo lib
   r := sh("exit 2 # make lint")
-  if !r.ok {
+  if r.error != nil {
     $ echo lint #{r.code}
   }
 }

@@ -75,10 +75,9 @@ impl Evaluator<'_, '_> {
                 ..
             } => {
                 return Ok(Val::Reply(Box::new(Reply {
-                    ok: true,
                     text,
                     duration_ms,
-                    error: String::new(),
+                    error: None,
                     cost: dollars(cost),
                     turns: i64::from(turns.unwrap_or(0)),
                     session: session.unwrap_or_default(),
@@ -96,10 +95,9 @@ impl Evaluator<'_, '_> {
             | AgentEnd::NotRun(error) => error,
         };
         Ok(Val::Reply(Box::new(Reply {
-            ok: false,
             text: String::new(),
             duration_ms,
-            error,
+            error: Some(error),
             cost: dollars(None),
             turns: 0,
             session: String::new(),

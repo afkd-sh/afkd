@@ -256,13 +256,13 @@ fn the_complete_example_reads_as_written() {
         r##"gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict
   for _ in 0..<3
     built := (builder <- prompt(build))
-    if (!built.ok)
-      fail("builder: #{built.error}")
+    if (built.error != nil)
+      fail("builder: #{built.error.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
       return .blocked
     critiqued := (critic <- prompt(critique))
-    if (!critiqued.ok)
-      fail("critic: #{critiqued.error}")
+    if (critiqued.error != nil)
+      fail("critic: #{critiqued.error.message}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
       return .approved
   return .rejected
@@ -273,8 +273,8 @@ fn the_complete_example_reads_as_written() {
         excerpt(SELFDEV, "prep"),
         r##"prep :: proc()
   fetched := git.fetch("origin", "master")
-  if (!fetched.ok)
-    fail("git fetch: #{fetched.error}")
+  if (fetched.error != nil)
+    fail("git fetch: #{fetched.error.message}")
   $ git reset --hard
   $ git checkout -B master origin/master
   $ rm -f $AFKD_SCRATCH_DIR/plan.md $AFKD_SCRATCH_DIR/*.ok \\\n      $AFKD_SCRATCH_DIR/*.blocked $AFKD_SCRATCH_DIR/*-feedback.md
@@ -284,12 +284,12 @@ fn the_complete_example_reads_as_written() {
         excerpt(SELFDEV, "discuss_task"),
         r##"discuss_task :: proc()
   fetched := git.fetch("origin", "master")
-  if (!fetched.ok)
-    fail("git fetch: #{fetched.error}")
+  if (fetched.error != nil)
+    fail("git fetch: #{fetched.error.message}")
   with git.worktree("origin/master")
     reply := (discusser <- DISCUSS_PROMPT)
-    if (!reply.ok)
-      fail("discusser: #{reply.error}")
+    if (reply.error != nil)
+      fail("discusser: #{reply.error.message}")
 "##
     );
     // Slots name their parameters; the item is passed to each action explicitly.
@@ -390,11 +390,11 @@ fn the_before_and_after_example_parses_clean() {
         r##"task :: proc(run: core.Run)
   for _ in 0..<3
     built := (builder <- "Implement the next item in TODO.md.")
-    if (!built.ok)
-      fail("builder: #{built.error}")
+    if (built.error != nil)
+      fail("builder: #{built.error.message}")
     critiqued := (critic <- "Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")
-    if (!critiqued.ok)
-      fail("critic: #{critiqued.error}")
+    if (critiqued.error != nil)
+      fail("critic: #{critiqued.error.message}")
     if fs.is_file("#{run.scratch_dir}/review.ok")
       break
   if (!fs.is_file("#{run.scratch_dir}/review.ok"))

@@ -10,7 +10,7 @@ site :: service(manual) {
     by := { lint: sh("exit 2") }
     l := by["lint"]
     if l != nil {
-      $ echo #{rs[0].code} #{ran.result.error} #{l.ok}
+      $ echo #{rs[0].code} #{ran.result.code} #{l.error == nil}
     }
   }
 }

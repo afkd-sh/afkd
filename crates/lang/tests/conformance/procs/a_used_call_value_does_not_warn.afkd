@@ -21,8 +21,8 @@ uses :: proc(p: string, card: kanban.Card) -> core.Process_Result {
   reply := critic <- `
     Review the tree. 日本語でも可。
     `
-  if sh("make check").ok {
-    $ echo #{r.ok} #{err == nil} #{reply.ok}
+  if sh("make check").error == nil {
+    $ echo #{r.error == nil} #{err == nil} #{reply.error == nil}
   }
   if fs.make_dir(p) != nil {
     report(sh("make clean"))

@@ -14,9 +14,9 @@ lint_and_test :: proc() {
   // A `$` line stops at 10m: the slower steps write their own timeouts, checked so a
   // failure still fails the run.
   clippy := sh("cargo clippy -- -D warnings", timeout=30m)
-  if !clippy.ok { fail("cargo clippy: #{clippy.error}") }
+  if clippy.error != nil { fail("cargo clippy: #{clippy.error.message}") }
   tests := sh("cargo test", timeout=30m)
-  if !tests.ok { fail("cargo test: #{tests.error}") }
+  if tests.error != nil { fail("cargo test: #{tests.error.message}") }
 }
 
 // Nightly full run on a wall-clock schedule.

@@ -1,11 +1,13 @@
 // case: run
 // spec: 14.1, 5.4
-// A timed-out `sh` hands back a result: not ok, code -1, and an error naming its bound.
+// A timed-out `sh` hands back a result: code -1, and an error naming its bound.
 import "core"; import "core:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
     r := sh("sleep 5", timeout=200ms)
-    $ echo #{r.ok} #{r.code} #{r.error}
+    if r.error != nil {
+      $ echo #{r.code} #{r.error.message} #{r.error.code}
+    }
   }
 }

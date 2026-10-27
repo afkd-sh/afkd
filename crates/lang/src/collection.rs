@@ -579,6 +579,7 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
         return match ty {
             "Agent" => Some(Type::Agent(AgentKind::Vendor(kind))),
             "Session" => Some(Type::Session(AgentKind::Vendor(kind))),
+            "Error" => Some(Type::Error(ErrorOf::Std(kind))),
             _ => Some(Type::Reply(AgentKind::Vendor(kind))),
         };
     }

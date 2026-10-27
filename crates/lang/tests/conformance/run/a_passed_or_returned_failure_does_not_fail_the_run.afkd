@@ -14,14 +14,16 @@ site :: service(manual) {
 }
 
 report :: proc(r: core.Process_Result) {
-  $ echo report: #{r.code} #{r.error}
+  if r.error != nil {
+    $ echo report: #{r.code} #{r.error.message}
+  }
 }
 
 check :: proc(r: core.Process_Result) -> bool {
-  if !r.ok {
-    $ echo "tests failed: #{r.error}"
+  if r.error != nil {
+    $ echo "tests failed: #{r.error.message}"
   }
-  return r.ok
+  return r.error == nil
 }
 
 lint :: proc() -> (int, core.Process_Result) {

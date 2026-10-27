@@ -84,11 +84,15 @@ impl Evaluator<'_, '_> {
             Expr::Field { base, name } => match self.eval(frame, base, ctx)? {
                 Val::Map(mut entries) => entries.remove(name).unwrap_or(Val::Nil),
                 Val::Result(result) => match name.as_str() {
-                    "ok" => Val::Bool(result.ok),
                     "code" => Val::Int(result.code),
                     "stdout" => Val::Str(result.stdout),
                     "stderr" => Val::Str(result.stderr),
-                    "error" => Val::Str(result.error),
+                    "error" => match result.error {
+                        Some(message) => {
+                            Val::Error(Box::new(CallError::new(message).with_code(result.code)))
+                        }
+                        None => Val::Nil,
+                    },
                     "duration" => Val::Duration(result.duration_ms),
                     _ => return Err(frame.fault(format!("a call's result has no field {name}"))),
                 },
@@ -97,10 +101,12 @@ impl Evaluator<'_, '_> {
                     None => return Err(frame.fault(format!("an error has no field {name}"))),
                 },
                 Val::Reply(mut reply) => match name.as_str() {
-                    "ok" => Val::Bool(reply.ok),
                     "text" => Val::Str(reply.text),
                     "duration" => Val::Duration(reply.duration_ms),
-                    "error" => Val::Str(reply.error),
+                    "error" => match reply.error {
+                        Some(message) => Val::Error(Box::new(CallError::new(message))),
+                        None => Val::Nil,
+                    },
                     // A plugin kind's own field before the compiled-in kinds' extras, so
                     // a manifest's `turns` is the plugin's and not afkd's zero.
                     _ => match reply.fields.remove(name) {

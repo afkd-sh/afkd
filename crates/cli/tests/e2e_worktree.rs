@@ -38,7 +38,7 @@ worker :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").ok {
+    if sh("test ! -f done.marker").error == nil {
       $ echo outside > outside.txt
       with git.worktree("HEAD") {
         $ echo leaked > leaked.txt

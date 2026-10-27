@@ -9,8 +9,8 @@
 //!
 //! The remote report's `runs` count must not move between the barrier and the assertion,
 //! and a repeating trigger cannot give that: `runs` increments on *every completed run*,
-//! and the guarded-`on_run` idiom (`if sh("test ! -f …marker").ok`) only makes the run's
-//! **work** one-shot, not the count. Between the barrier clearing and the daemon serving the
+//! and the guarded-`on_run` idiom (`if sh("test ! -f …marker").error == nil`) only makes the
+//! run's **work** one-shot, not the count. Between the barrier clearing and the daemon serving the
 //! document there is an `afkd` spawn, a config load, a TCP connect, the handshake and the
 //! whole backfill burst — hundreds of milliseconds, several more runs on a short interval.
 //! So the fixture arms an `every 1h` interval (which settles idle and never runs on its

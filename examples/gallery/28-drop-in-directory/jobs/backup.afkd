@@ -11,6 +11,6 @@ nightly_backup :: service(daily) {
 
   on_run proc(run: core.Run) {
     backup := sh("./scripts/backup.sh", timeout=1h) // past a `$` line's 10m
-    if !backup.ok { fail("backup: #{backup.error}") }
+    if backup.error != nil { fail("backup: #{backup.error.message}") }
   }
 }

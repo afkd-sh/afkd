@@ -14,7 +14,7 @@ health_check :: service(hourly) {
   work_dir "/home/user/Projects/acme"
 
   on_run proc(run: core.Run) {
-    if sh("./scripts/health.sh").ok {
+    if sh("./scripts/health.sh").error == nil {
       $ ./scripts/record-ok.sh
     }
     $ ./scripts/notify.sh

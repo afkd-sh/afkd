@@ -693,7 +693,7 @@ review :: proc(diff: string) -> bool {
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
     r := critic <- "is this safe? #{diff}" // asked each time
-    if r.ok { return true }
+    if r.error == nil { return true }
   }
   return false
 }
@@ -718,7 +718,7 @@ review :: proc(diff: string) -> bool {
   { DEPTH :: 2 }
   for _ in 0..<MAX_TRIES {
     r := critic <- "is this safe? #{diff}" // asked each time
-    if r.ok { return true }
+    if r.error == nil { return true }
   }
   return false
 }
@@ -1302,7 +1302,7 @@ ship :: proc(target: Target, locales: list[Locale]) -> Target {
 fn the_specs_retry_signature_writes_both_defaults_inferred() {
     let before = r##"retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd).ok { return true }
+    if sh(cmd).error == nil { return true }
     time.sleep(pause)
   }
   return false
@@ -1310,7 +1310,7 @@ fn the_specs_retry_signature_writes_both_defaults_inferred() {
 "##;
     let after = r##"retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd).ok { return true }
+    if sh(cmd).error == nil { return true }
     time.sleep(pause)
   }
   return false
@@ -1443,7 +1443,7 @@ Repo :: struct {
 
 retry :: proc(cmd: string, tries: int = TRIES, ~pause: duration = 5s, ~tags: list[string] = [ "ci", "夜間" ], ~repo: Repo = Repo{ path: "." }, ~labels: map[string] = { lang: "ja" }, ~verbose: bool = !false, ~ratio: float = 0.5, ~home: string = env.get("HOME") ?? "/root") -> bool {
   for _ in 0..<tries {
-    if sh(cmd).ok { return true }
+    if sh(cmd).error == nil { return true }
     time.sleep(pause)
   }
   return len(tags) > 0 && repo.path == "." && labels["lang"] == "ja" && verbose && ratio < 1.0 && home != ""
@@ -1527,7 +1527,7 @@ ship :: proc() -> core.Process_Result {
   m := { k: r }
   m["k"] = sh("make check")
   health := sh("curl -fsS http://localhost:8080/health")
-  if !health.ok {
+  if health.error != nil {
     return health
   }
   return sh("cargo build --release")
@@ -1542,7 +1542,7 @@ ship :: proc() -> core.Process_Result {
   m := { k: r }
   m["k"] = $ make check
   health := $ curl -fsS http://localhost:8080/health
-  if !health.ok {
+  if health.error != nil {
     return health
   }
   return $ cargo build --release
@@ -1560,10 +1560,10 @@ ship :: proc() -> core.Process_Result {
 #[test]
 fn sh_inside_an_expression_stays_a_call() {
     let canonical = r##"probe :: proc() -> int {
-  if sh("test -f v2.flag").ok {
+  if sh("test -f v2.flag").error == nil {
     report(sh("git status --porcelain"))
   }
-  ok := !sh("cargo check").ok
+  ok := sh("cargo check").error != nil
   code := sh("make").code
   rs := [ sh("make a"), sh("make b") ]
   head, tail := split(sh("ls").stdout)
@@ -1669,7 +1669,7 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
 
   _ = sh("make install") /* as root */
   r := sh("make test") // the suite, 日本
-  if !r.ok {
+  if r.error != nil {
     _ = sh("make clean")   // start over
   }
 }
@@ -1685,7 +1685,7 @@ fn a_trailing_comment_moves_above_the_dollar_line() {
   _ = $ make install
   // the suite, 日本
   r := $ make test
-  if !r.ok {
+  if r.error != nil {
     // start over
     _ = $ make clean
   }
@@ -2355,8 +2355,8 @@ implement :: proc(a: claude.Agent, task: string) -> bool {
     Review the diff — 差分を確認.
     #{task}
     `
-  if reply.ok { last: string? = nil }
-  return reply.ok && len(notes) > 0 && prompt != ""
+  if reply.error == nil { last: string? = nil }
+  return reply.error == nil && len(notes) > 0 && prompt != ""
 }
 "##,
         r##"import "vendor:claude"
@@ -2368,8 +2368,8 @@ implement :: proc(a: claude.Agent, task: string) -> bool {
     Review the diff — 差分を確認.
     #{task}
     `
-  if reply.ok { last: string? = nil }
-  return reply.ok && len(notes) > 0 && prompt != ""
+  if reply.error == nil { last: string? = nil }
+  return reply.error == nil && len(notes) > 0 && prompt != ""
 }
 "##,
     );

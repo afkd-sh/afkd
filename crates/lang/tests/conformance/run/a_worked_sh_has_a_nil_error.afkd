@@ -1,0 +1,19 @@
+// case: run
+// spec: 14.1, 5.4, 5.7
+// A command that worked hands back a nil error. One that failed hands back a
+// `core.Process_Error` whose message names the status and whose code repeats the
+// result's, readable once the error is checked, for the rest of the block after a
+// `== nil` check that leaves it.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    worked := sh("printf '%s\\n' 'ünï 日本 ✓'")
+    $ echo #{worked.error == nil} #{worked.code}
+    d := $ exit 7
+    if d.error == nil {
+      fail("exit 7 worked")
+    }
+    $ echo #{d.error.message} / #{d.error.code} / #{d.code}
+  }
+}

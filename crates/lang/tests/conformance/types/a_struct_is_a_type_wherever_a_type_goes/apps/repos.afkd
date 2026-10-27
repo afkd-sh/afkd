@@ -33,7 +33,7 @@ nightly :: proc(repo: Repo, ~dry: bool = false) -> Repo {
   for check in repo.checks {
     if !dry {
       r := sh(check)
-      if !r.ok { fail("#{check}: #{r.error}") }
+      if r.error != nil { fail("#{check}: #{r.error.message}") }
     }
   }
   copy := repo

@@ -12,10 +12,10 @@ Ran :: struct {
 }
 
 check :: proc(r: core.Process_Result) -> bool {
-  if !r.ok {
-    $ notify "tests failed: #{r.error}"
+  if r.error != nil {
+    $ notify "tests failed: #{r.error.message}"
   }
-  return r.ok
+  return r.error == nil
 }
 
 fetch :: proc() -> (int, fs.Error?) {
@@ -40,7 +40,7 @@ settle :: proc(r: fs.Error? = nil) -> string {
 tally :: proc(runs: list[Ran], made: map[fs.Error?]) -> int {
   n := 0
   for ran in runs {
-    if ran.result.ok && len(ran.replies) > 0 {
+    if ran.result.error == nil && len(ran.replies) > 0 {
       n += ran.replies[0].turns
     }
     last := ran.last

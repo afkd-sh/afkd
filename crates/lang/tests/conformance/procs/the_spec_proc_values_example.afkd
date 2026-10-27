@@ -27,9 +27,9 @@ run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
 }
 
 lint :: proc(dir: string) -> bool {
-  return sh("make lint").ok
+  return sh("make lint").error == nil
 }
 
 run_tests :: proc(dir: string) -> bool {
-  return sh("cargo test").ok
+  return sh("cargo test").error == nil
 }

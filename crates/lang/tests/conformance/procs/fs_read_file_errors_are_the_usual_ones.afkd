@@ -30,7 +30,7 @@ go :: proc(p: string) {
   fs.read_file(p) // warning: the 2 values that fs.read_file returns are never used // hint: use them: text, err := fs.read_file(…), or drop them with _ = fs.read_file(…)
   $ echo #{a} #{b} #{c} #{s}
   x := fs.read_file(p) // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
-  builder <- fs.read_file("#{NOTES}/プロンプト ✓.md") // warning: the claude.Reply that builder <- … returns is never used // hint: check it, as in r := builder <- … then if !r.ok { fail(r.error) }, or drop it with _ = builder <- … // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
+  builder <- fs.read_file("#{NOTES}/プロンプト ✓.md") // warning: the claude.Reply that builder <- … returns is never used // hint: check it, as in r := builder <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = builder <- … // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
   n := wc(fs.read_file(p)) // error: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
   // error-next: fs.read_file returns 2 values, where one value is expected // hint: destructure them first, one name per value: text, err := fs.read_file(…)
   $ echo #{fs.read_file(p)} #{x} #{n}

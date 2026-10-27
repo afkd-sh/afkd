@@ -1456,7 +1456,7 @@ worker :: service(interval) {
   every 200ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f started.marker").ok {
+    if sh("test ! -f started.marker").error == nil {
       $ touch started.marker; sleep 1
       $ touch finished.marker
     }
@@ -1501,7 +1501,7 @@ worker :: service(interval) {
   every 200ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f started.marker").ok {
+    if sh("test ! -f started.marker").error == nil {
       $ touch started.marker
       $ echo $$ > child.pid; exec sleep 30
     }

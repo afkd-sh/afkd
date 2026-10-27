@@ -55,7 +55,7 @@ reindexer :: service(interval) {
 
   on_run proc(run: core.Run) {
     r := sh("./reindex.sh", timeout=45m)
-    if !r.ok { fail("reindex: #{r.error}") }
+    if r.error != nil { fail("reindex: #{r.error.message}") }
   }
 }
 
@@ -69,7 +69,7 @@ builder :: service(fswatch) {
 
   on_run proc(run: core.Run, changes: list[string]) {
     r := sh("./build.sh", timeout=10m)
-    if !r.ok { fail("build: #{r.error}") }
+    if r.error != nil { fail("build: #{r.error.message}") }
   }
 }
 
@@ -83,6 +83,6 @@ hotfix :: service(manual) {
 
   on_run proc(run: core.Run) {
     r := sh("./ship-hotfix.sh", timeout=10m)
-    if !r.ok { fail("hotfix: #{r.error}") }
+    if r.error != nil { fail("hotfix: #{r.error.message}") }
   }
 }

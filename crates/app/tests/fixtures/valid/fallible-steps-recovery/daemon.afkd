@@ -1,5 +1,5 @@
 // Fallible filesystem steps with a guarded recovery: a forced delete that no-ops on
-// absence, plus an `if sh(…).ok` recovery branch.
+// absence, plus an `if sh(…).error == nil` recovery branch.
 //@ family: structural
 //@ expect: ok
 //@ services: 1
@@ -20,7 +20,7 @@ nightly_job :: service(interval) {
 
   on_run proc(run: core.Run) {
     $ ./scripts/build-report.sh cache
-    if sh("test -f cache/report.json").ok {
+    if sh("test -f cache/report.json").error == nil {
       $ ./scripts/publish.sh cache/report.json
     }
   }

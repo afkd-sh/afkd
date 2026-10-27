@@ -17,7 +17,7 @@ draft :: proc(a: scribe.Agent, task: string) -> scribe.Reply {
 
 ponder :: proc(a: scribe.Deep_Agent) -> bool {
   r: scribe.Deep_Reply = a <- "think it over ✓"
-  return r.ok
+  return r.error == nil
 }
 
 site :: service(manual) {

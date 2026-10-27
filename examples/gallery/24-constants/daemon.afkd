@@ -41,6 +41,6 @@ docs_audit :: service(interval) {
 
   on_run proc(run: core.Run) {
     reply := reviewer <- "Scan the docs for anything stale and list the fixes."
-    if !reply.ok { fail("reviewer: #{reply.error}") }
+    if reply.error != nil { fail("reviewer: #{reply.error.message}") }
   }
 }

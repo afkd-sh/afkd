@@ -63,7 +63,7 @@ const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:
 const STEPS: &str = "// 再確認 — review, then report ✓\n\
                      reply := reviewer <- `\n  差分を確認して: #{run.id}\n  `\n\
                      $ echo \"résumé\" #{reply.text}\n\
-                     if !reply.ok {\n  fail(\"échec : #{repyl.error}\")\n}\n";
+                     if reply.error != nil {\n  fail(\"échec : #{repyl.error}\")\n}\n";
 
 #[test]
 fn a_steps_error_reads_against_the_block_not_the_frame() {
@@ -563,7 +563,7 @@ fn the_shape_words_round_trip() {
 const CANONICAL_STEPS: &str = "// 再確認 — review, then report ✓\n\
                                reply := reviewer <- `\n  差分を確認して: #{run.id} 🚀\n  `\n\
                                $ cargo test --workspace \\\n    --no-fail-fast\n\
-                               if !reply.ok {\n  fail(\"échec : #{reply.error}\") // 失敗 ✗\n}\n";
+                               if reply.error != nil {\n  fail(\"échec : #{reply.error.message}\") // 失敗 ✗\n}\n";
 
 #[test]
 fn a_canonical_steps_block_formats_to_itself_without_its_frame() {
@@ -575,7 +575,7 @@ fn a_canonical_steps_block_formats_to_itself_without_its_frame() {
 #[test]
 fn a_steps_block_out_of_style_comes_back_canonical_without_its_frame() {
     let misindented = CANONICAL_STEPS
-        .replace("if !reply.ok {", "  if !reply.ok{")
+        .replace("if reply.error != nil {", "  if reply.error != nil{")
         .replace("  fail(", "      fail(");
     assert_ne!(misindented, CANONICAL_STEPS);
     assert_eq!(

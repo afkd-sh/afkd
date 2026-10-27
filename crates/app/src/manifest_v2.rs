@@ -835,7 +835,15 @@ name = "lock"
                 kanban,
                 Provider,
                 no("declares reply field `text` on kind `fast`, which every reply has; a \
-                    worker kind declares only the fields beyond ok, text, duration, error"),
+                    worker kind declares only the fields beyond text, duration, error"),
+            ),
+            // No reply has `ok`: a failure is the reply's error.
+            (
+                kind("fast", "worker", "[[kind.reply]]\nname = \"ok\"\ntype = \"bool\"\n"),
+                kanban,
+                Provider,
+                no("declares reply field `ok` on kind `fast`, which no reply has: a failed send \
+                    is its error, nil when it worked"),
             ),
             // Slots start `on_` and run `"pre"` or `"post"` the run, or are `on_run`.
             (

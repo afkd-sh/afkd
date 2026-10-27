@@ -167,15 +167,16 @@ overrides afkd's choice.
 so the right side is a whole expression. `fs.read_file(path)` reads a prompt file at run time,
 handing back its text and an error; checking the error and calling `fail` stops the run on a
 missing file.
-A send never fails the run by itself: a failed or timed-out agent is a reply whose `.ok` is
-`false`, so check it, `if !reply.ok { fail(reply.error) }`, or drop it with `_ =`. There are
+A send never fails the run by itself: a failed or timed-out agent is a reply whose `.error`
+is not `nil`, so check it, `if reply.error != nil { fail(reply.error.message) }`, or drop it
+with `_ =`. There are
 no call-site overrides — a
 different timeout or model for one send means declaring a second agent.
 
 <!-- validate: steps -->
 ```conf
 built := coder <- "Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}."
-if !built.ok { fail("coder: #{built.error}") }
+if built.error != nil { fail("coder: #{built.error.message}") }
 prompt, err := fs.read_file("docs/agents/40-commit.md")
 if err != nil { fail("cannot read #{err.path}: #{err.message}") }
 _ = builder <- prompt // a failed reply ignored on purpose
@@ -183,7 +184,7 @@ reply := critic <- `
   Is this diff safe to ship? Answer yes or no, then one line why.
   Quote nothing longer than a line — 引用は一行まで.
   `
-if reply.ok && reply.text == "yes" {
+if reply.error == nil && reply.text == "yes" {
   $ git push origin HEAD
 }
 ```
@@ -192,10 +193,9 @@ The value is the kind's reply type:
 
 | Field      | Kinds          | Type       | Meaning                                         |
 |------------|----------------|------------|-------------------------------------------------|
-| `ok`       | all            | `bool`     | finished without an error or a timeout          |
 | `text`     | all            | `string`   | the agent's final message                       |
 | `duration` | all            | `duration` | the wall time of the send                       |
-| `error`    | all            | `string`   | why it failed; empty when it did not            |
+| `error`    | all            | `E?`       | `nil` when it finished; else why, in `message`  |
 | `cost`     | claude         | `float`    | the US dollars claude reported; `0.0` if none   |
 | `turns`    | claude, codex  | `int`      | the agent's turns                               |
 | `session`  | claude, codex  | `string`   | the conversation id, empty on a cold start      |
@@ -236,9 +236,9 @@ opens one as a value, with the proc of the agent kind's package:
 plan_and_build :: proc(coder: claude.Agent, key: string) {
   chat := claude.session_open(coder)        // a new conversation, for this run
   planned := chat <- "read task.md and plan the change"
-  if !planned.ok { fail(planned.error) }
+  if planned.error != nil { fail(planned.error.message) }
   built := chat <- "now implement the plan" // the same conversation
-  if !built.ok { fail(built.error) }
+  if built.error != nil { fail(built.error.message) }
   review(chat)
 
   notes := claude.session_open(coder, key) // resumed across runs under this key
@@ -247,7 +247,7 @@ plan_and_build :: proc(coder: claude.Agent, key: string) {
 
 review :: proc(chat: claude.Session) {
   r := chat <- "list the risks in what you just wrote"
-  if !r.ok { fail(r.error) }
+  if r.error != nil { fail(r.error.message) }
 }
 ```
 
@@ -337,7 +337,7 @@ fix_flaky :: service(interval) {
     $ git fetch origin main
     with sandbox(repo_only) {
       reply := fixer <- "Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md."
-      if !reply.ok { fail("fixer: #{reply.error}") }
+      if reply.error != nil { fail("fixer: #{reply.error.message}") }
     }
   }
 }
@@ -604,7 +604,7 @@ Target :: enum { staging, production }
 ship :: proc(target: Target) {
   with env.vars({ DEPLOY_ENV: "#{target}" }) {
     r := sh("./deploy.sh", timeout=15m)
-    if !r.ok { fail("deploy #{target}: #{r.error}") }
+    if r.error != nil { fail("deploy #{target}: #{r.error.message}") }
   }
 }
 
@@ -706,12 +706,12 @@ vite :: service(interval) {
 
   on_start proc() {
     server := sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
-    if !server.ok { fail("vite did not launch: #{server.error}") }
+    if server.error != nil { fail("vite did not launch: #{server.error.message}") }
     time.sleep(2s)
   }
 
   on_run proc(run: core.Run) {
-    if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
+    if sh("curl -fsS http://localhost:5173/", timeout=10s).error != nil {
       fail("vite stopped answering")
     }
   }
@@ -821,7 +821,7 @@ design :: service(manual) {
 
   on_run proc(run: core.Run) {
     reply := architect <- "Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語."
-    if !reply.ok { fail("architect: #{reply.error}") }
+    if reply.error != nil { fail("architect: #{reply.error.message}") }
     if !fs.is_file("#{run.scratch_dir}/design.md") {
       fail("the architect wrote no design in run #{run.id}")
     }
@@ -1072,7 +1072,7 @@ rebuild_docs :: service(fswatch) {
       $ ./render.sh #{path}
     }
     r := sh("make docs", timeout=10m)
-    if !r.ok { fail("make docs: #{r.error}") }
+    if r.error != nil { fail("make docs: #{r.error.message}") }
   }
 }
 ```
@@ -1259,7 +1259,7 @@ coder :: agent(claude) {
 
 task :: proc(run: core.Run, card: trello.Card) {
   reply := coder <- "Implement the card in $AFKD_SCRATCH_DIR/task.md: #{card.title}."
-  if !reply.ok { fail("coder: #{reply.error}") }
+  if reply.error != nil { fail("coder: #{reply.error.message}") }
   $ cargo test
 }
 
@@ -1290,14 +1290,16 @@ develop :: service(trello) {
 
   on_fail proc(run: core.Run, card: trello.Card, outcome: core.Outcome) {
     _ = trello.move_to(card, "Backlog", at=.bottom)
-    _ = trello.comment(card, "failed: #{outcome.error}")
+    if outcome.error != nil {
+      _ = trello.comment(card, "failed: #{outcome.error.message}")
+    }
   }
 }
 ```
 
 The item a claiming kind passes is its handle. `on_done`, `on_park` and `on_fail` run in the
 finished run's directory, so their `run` is that run, and they are passed its `core.Outcome`
-last: `ok` (true in `on_done` and `on_park`), `duration` and `error`. `on_claim` runs before
+last: `duration`, and `error` (`nil` in `on_done` and `on_park`, the fault in `on_fail`). `on_claim` runs before
 the run exists, so it is passed only the card; calling a proc that takes a `core.Run` from it
 is an error, as from `on_start`. Cost and turns belong to each agent send's reply, not to the
 outcome.

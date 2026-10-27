@@ -166,7 +166,7 @@ docs :: service(fswatch) {
     if len(changes) > 20 { fail("too many changes at once: #{len(changes)}") }
     for check in CHECKS {
       r := sh(check, timeout=20m)
-      if !r.ok { fail("#{check}: #{r.error}") }
+      if r.error != nil { fail("#{check}: #{r.error.message}") }
     }
   }
 }
@@ -485,7 +485,7 @@ qualified_name = identifier [ '.' identifier ]
 
 - `unknown type "<name>"`. Its hint names the nearest type, as in `did you mean "string"?`, or else lists what a type can be: `the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card`.
 - `` unknown type `queue` ``, and the same for `sandbox`, `scope` and `service`. Hint: ``built-in types live in core: write `core.Queue` ``. For `agent` and `reply` the hint names the kind's own type, ``an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent` ``.
-- `unknown type "afkd.<name>"`. Hint: `the core types are core.Run, core.Outcome, core.Scope, core.Service, core.Sandbox, core.Queue, core.Process_Result`, or the nearest of them.
+- `unknown type "afkd.<name>"`. Hint: `the core types are core.Run, core.Outcome, core.Scope, core.Service, core.Sandbox, core.Queue, core.Process_Result, core.Process_Error, core.Error`, or the nearest of them.
 
 ### 2.2 Primitive types
 
@@ -650,10 +650,10 @@ AFKD_REPO :: Repo{ path: "/srv/afkd", branch: MASTER, checks: [ "cargo test --wo
 
 nightly :: proc(repo: Repo) {
   fetched := git.fetch("origin", repo.branch)
-  if !fetched.ok { fail("git fetch: #{fetched.error}") }
+  if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
   for check in repo.checks {
     r := sh(check, timeout=30m)
-    if !r.ok { fail("#{check}: #{r.error}") }
+    if r.error != nil { fail("#{check}: #{r.error.message}") }
   }
 }
 
@@ -687,7 +687,7 @@ nightly_branch :: proc() -> Repo {
 - **Fitting.** A `T` fits where a `T?` is expected; a `T?` does not fit where a `T` is. `nil` is a value only where a `T?` is expected (§1.7), so `x := nil` is an error: `nil` gives a local no type.
 - **Using.** Reading a field of a `T?`, indexing or iterating it, calling it, passing it for a `T`, interpolating it, and using it as an operand or a condition are errors. Check it first, or give a fallback with `??` (§3.5).
 - **Narrowing.** Inside `if x != nil { … }`, `x` is a `T`. So it is in the `else` of `if x == nil`, and in the rest of a block after `if x == nil { return }` or `{ fail(…) }` with no `else`. The condition may combine checks with `&&`, `||`, `!` and parentheses: `x` is narrowed on the right of `x != nil && …`, and after `if a == nil || b == nil { return }`.
-- Only a local or a parameter narrows, never a field path such as `a.b`: copy it into a local first. An `=` to the local, or a destructuring that assigns it, ends the narrowing from there on, and a `for` whose body assigns it anywhere has it un-narrowed in the whole loop. `x += 1` keeps it, and so does writing a field through it, `x.f = v`.
+- Only a local or a parameter narrows, never a field path such as `a.b`: copy it into a local first. The one exception is the `error` of a local or parameter that is a `core.Process_Result`, a reply or a `core.Outcome`, whose fields are read-only: `r.error` narrows as `x` does, so `if r.error != nil { fail(r.error.message) }` checks. A call's `sh(…).error` and an item's `rs[0].error` do not. An `=` to the local, or a destructuring that assigns it, ends the narrowing from there on, and a `for` whose body assigns it anywhere has it un-narrowed in the whole loop. `x += 1` keeps it, and so does writing a field through it, `x.f = v`.
 - **Reads that may be nil.** A map read `m["k"]` or `m[k]` is a `T?` for a map of `T`. `env.get(name)` is a `string?`: an unset variable is `nil`, and an empty one is `""`.
 - **Reads that are not.** A key path of literal keys off a constant, `SITES["blog"]["dir"]`, is a plain `T`: its keys are checked at load, so a missing one is a load error. Parentheses do not change that. A computed key, a key held in a name, and a read off a local, a parameter or a literal are `T?`.
 - **Comparing.** A `T?` compares with `nil`, with a `T` and with another `T?`. `x == nil` with a plain `T` is an error, and so is `nil == nil`.
@@ -759,11 +759,11 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: string) -> bool {
-  return sh([ "make", "-C", dir, "lint" ]).ok
+  return sh([ "make", "-C", dir, "lint" ]).error == nil
 }
 
 run_tests :: proc(d: string) -> bool {
-  return sh([ "cargo", "test", "--manifest-path", "#{d}/Cargo.toml" ], timeout=30m).ok
+  return sh([ "cargo", "test", "--manifest-path", "#{d}/Cargo.toml" ], timeout=30m).error == nil
 }
 
 run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
@@ -794,8 +794,8 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 | Type | Fields | Comes from |
 | --- | --- | --- |
 | `core.Run` | `id`, `scratch_dir` | a run's slots (§10.3) |
-| `core.Outcome` | `ok`, `duration`, `error` | a tracker's `on_done`, `on_park` and `on_fail` hooks (§11.9) |
-| `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, and a `$` command used as a value (§4.10) |
+| `core.Outcome` | `duration`, `error` | a tracker's `on_done`, `on_park` and `on_fail` hooks (§11.9) |
+| `core.Process_Result` | `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, and a `$` command used as a value (§4.10) |
 | `core.Service` | `name` | `self` and a reference to a service |
 | `core.Sandbox` | none | a reference to a sandbox |
 | `core.Queue` | none | a reference to a queue |
@@ -803,23 +803,23 @@ The runtime's own values have types in `import "core"`, a webhook's request in `
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook service's `on_run` |
 | `time.Time` | none | `time.now` (§14.8) |
 | `claude.Agent`, `codex.Agent` | none | a reference to an agent of the kind |
-| `claude.Reply` | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent (§7.4) |
-| `codex.Reply` | `ok`, `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
+| `claude.Reply` | `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent (§7.4) |
+| `codex.Reply` | `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
 | `claude.Session`, `codex.Session` | none | `claude.session_open`, `codex.session_open` |
-| `<leaf>.Agent`, `<leaf>.Reply` | the reply: `ok`, `text`, `duration`, `error`, and the fields the plugin declares | an agent of a plugin's main worker kind; `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for its other kinds |
+| `<leaf>.Agent`, `<leaf>.Reply` | the reply: `text`, `duration`, `error`, and the fields the plugin declares | an agent of a plugin's main worker kind; `<leaf>.<Kind>_Agent` and `<leaf>.<Kind>_Reply` for its other kinds |
 
 A `core.Process_Result` tells how a program ran:
 
-- `ok` is whether it exited 0.
 - `code` is the exit status: `127` for a program that does not exist and `126` for a file that is not executable, as the shell reports them, and `-1` when there is none, after a timeout or a signal.
 - `stdout` and `stderr` are the program's output, empty when the call did not capture it.
-- `error` says why the call failed, such as `exit status 1` or `timed out after 10m`, and is empty when `ok`.
+- `error` is a `core.Process_Error`, `nil` when the program exited 0 (§2.9). Its `message` says why the call failed, such as `exit status 1` or `timed out after 10m`, and its `code` repeats the result's.
 - `duration` is the call's wall time.
 
 The other rules:
 
 - Every type in the table but `core.Scope` is an ordinary type: a parameter, a return value, a struct field, a list or map item, a `T?` and a local may each be one, and it is copied like every value. `core.Scope` is never any of them.
 - No literal builds one: these values come from slot parameters, calls and sends. Their fields are read-only.
+- A result, a reply and an outcome have no `ok`: a failure is the value's `error`, `nil` when it worked, so `r.error != nil` tests a failure and `r.error == nil` a success.
 - There is no subtyping: a `codex.Reply` does not fit a `claude.Reply`, nor a `codex.Agent` a `claude.Agent`. There is no kind-neutral agent or reply type, so a parameter that takes an agent names its kind.
 - `afkd` names nothing: it is free as a name, and `afkd.Run` is an unknown type.
 
@@ -832,10 +832,10 @@ Ran :: struct {
 }
 
 check :: proc(r: core.Process_Result) -> bool {
-  if !r.ok {
-    $ ./notify.sh #{r.error}
+  if r.error != nil {
+    $ ./notify.sh #{r.error.message}
   }
-  return r.ok
+  return r.error == nil
 }
 
 spent :: proc(ran: Ran) -> float {
@@ -852,7 +852,8 @@ spent :: proc(ran: Ran) -> float {
 - `core.Scope cannot be a parameter or return type`, and `core.Scope cannot be a struct field's type`. Hint: `a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }`.
 - `a core.Run cannot be built from a literal`. Hint: `built-in values come from slot parameters, calls and sends`.
 - `fields of core.Process_Result are read-only`. Hint: `copy it into a local with :=`.
-- `core.Process_Result has no field "<field>"`. Hint: `its fields are ok, code, stdout, stderr, error and duration`.
+- `core.Process_Result has no field "ok"`, and so for a reply and a `core.Outcome`. Hint, with the value as written: `a failure is its error, nil when it worked: test r.error != nil, or r.error == nil for a success`.
+- `core.Process_Result has no field "<field>"`. Hint: `its fields are code, stdout, stderr, error and duration`.
 - `codex.Reply has no field "cost"`, with the note `cost is a field of claude.Reply`. Hint: `read it from a claude.Reply`.
 - `expected claude.Agent, found codex.Agent`.
 - `unknown type "core.Agent"`. Hint: `an agent's type names its kind: claude.Agent from import "vendor:claude", codex.Agent from import "vendor:codex", or a plugin worker kind's <leaf>.Agent`.
@@ -861,7 +862,7 @@ spent :: proc(ran: Ran) -> float {
 
 ### 2.9 Error types
 
-A call that can fail returns its failure as a value: its package's error type, `E?`, last, after its value if it has one. It is `nil` when the call worked. A program's exit status is data rather than a failure, so a call that runs a program returns a `core.Process_Result` instead (§2.8).
+A call that can fail returns its failure as a value: its package's error type, `E?`, last, after its value if it has one. It is `nil` when the call worked. A call that runs a program returns a `core.Process_Result` instead, whose exit status is data, and a send returns a reply (§2.8). Each carries its failure as its `error`, an `E?` of its own domain, and so does a tracker hook's `core.Outcome`.
 
 | Type | Fields | Returned by |
 | --- | --- | --- |
@@ -870,10 +871,13 @@ A call that can fail returns its failure as a value: its package's error type, `
 | `daemon.Error` | `message`, `service` | every `daemon.*` call |
 | `strconv.Error` | `message` | `strconv.parse_int` and `strconv.parse_float`, beside the number |
 | `json.Error` | `message`, `path` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings` and `json.ints`, beside the value |
-| `<leaf>.Error` | `message` | every action of a plugin, such as `kanban.Error` |
+| `<leaf>.Error` | `message` | every action of a plugin, such as `kanban.Error`; and the `error` of a reply from the plugin's worker kinds |
+| `core.Process_Error` | `message`, `code` | the `error` of a `core.Process_Result` |
+| `core.Error` | `message` | the `error` of a `core.Outcome` |
+| `claude.Error`, `codex.Error` | `message` | the `error` of a `claude.Reply`, a `codex.Reply` |
 
-- `message` is why the call failed, in words. `path` is the path as the call was given it: a file's for `fs`, the JSON path for `json`. `service` names the service a `daemon` call named, and is `""` for a call that names none.
-- An error is tested against `nil`, which narrows it (§2.6). It has no `ok` and no `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
+- `message` is why the call failed, in words. `path` is the path as the call was given it: a file's for `fs`, the JSON path for `json`. `service` names the service a `daemon` call named, and is `""` for a call that names none. `code` is the program's exit status, as the result's is.
+- An error is tested against `nil`, which narrows it (§2.6), and so does a result's, a reply's or an outcome's `error` read off a local. It has no `ok` and no `duration`, it never compares with another error, it does not interpolate (write `#{err.message}`), and no literal builds one.
 - An error type is an ordinary type, as §2.8's are: a parameter, a return value, a field, a `T?`.
 - When a failure ends the run, and when it does not, is §4.13.
 
@@ -962,7 +966,7 @@ items: list[string] = [ ]
 seen: map[int] = { }
 maybe: string? = nil
 reply: claude.Reply = reviewer <- "Review the diff — 差分を確認して"
-if !reply.ok { fail(reply.error) }
+if reply.error != nil { fail(reply.error.message) }
 $ echo #{tries} #{ratio} #{len(items)} #{len(seen)} #{maybe ?? "none"}
 ```
 
@@ -1122,14 +1126,14 @@ if "release/1.9" < "release/2.0" && 90m == 1h30m && -0.0 == 0.0 {
 ```afkd
 name := env.get("RELEASE_NAME") ?? ""
 notes := [ "fix the café menu", "日本語の翻訳" ]
-if name != "" && len(notes) > 0 || sh("test -f RELEASE.md").ok {
+if name != "" && len(notes) > 0 || sh("test -f RELEASE.md").error == nil {
   $ echo releasing #{name}
 }
 ```
 
 **Errors**
 
-- `a condition is a bool, found <type>`. The hint says how to make one: `compare it: name != ""`, `compare it: len(xs) > 0`, `test its length: len(xs) > 0` for a list, `test whether it succeeded: sh("cargo test").ok` for a result or a reply, `compare it with nil: moved != nil` for an error, and `flag may be nil: give a fallback, flag ?? false` for a `bool?`.
+- `a condition is a bool, found <type>`. The hint says how to make one: `compare it: name != ""`, `compare it: len(xs) > 0`, `test its length: len(xs) > 0` for a list, `test whether it failed: sh("cargo test").error != nil` for a result, a reply or an outcome, `compare it with nil: moved != nil` for an error, and `flag may be nil: give a fallback, flag ?? false` for a `bool?`.
 
 ### 3.5 Fallback
 
@@ -1226,7 +1230,7 @@ arg  = expr | identifier '=' expr
 ```afkd
 retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd, timeout=20m).ok { return true }
+    if sh(cmd, timeout=20m).error == nil { return true }
     time.sleep(pause)
   }
   return false
@@ -1308,7 +1312,7 @@ expr_stmt = call | send
 ```
 
 - An expression standing alone as a statement is a call or a send. Anything else, such as `x + 1` or a string, is an error.
-- A call or a send standing alone never uses its value, so it is a warning, whatever the value is, unless the call returns nothing. The hint suits the value's type: a result or a reply says to check `.ok`, an error says to check it against `nil`, a multi-value call writes the destructuring, and any other value says to use it. Every hint offers `_ = …`, which drops the value on purpose and silences the warning.
+- A call or a send standing alone never uses its value, so it is a warning, whatever the value is, unless the call returns nothing. The hint suits the value's type: a result or a reply says to check its `error` against `nil`, an error says to check it against `nil`, a multi-value call writes the destructuring, and any other value says to use it. Every hint offers `_ = …`, which drops the value on purpose and silences the warning.
 - A call that returns nothing, such as `delete_key` or a proc with no `-> T`, never warns. A withable alone is §4.12's error instead.
 
 <!-- validate: steps -->
@@ -1317,7 +1321,7 @@ cache := { stale: "v1", fresh: "v2 — 新" }
 delete_key(cache, "stale")
 _ = $ make lint
 r := sh("cargo test --workspace", timeout=30m)
-if !r.ok { fail("tests: #{r.error}") }
+if r.error != nil { fail("tests: #{r.error.message}") }
 _ = reviewer <- "Review the diff in #{run.scratch_dir}"
 ```
 
@@ -1327,13 +1331,13 @@ Without its `_ =`, the last line is the warning:
 daemon.afkd:9:5: warning: the claude.Reply that reviewer <- … returns is never used
     reviewer <- "Review the diff in #{run.scratch_dir}"
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: check it, as in r := reviewer <- … then if !r.ok { fail(r.error) }, or drop it with _ = reviewer <- …
+  hint: check it, as in r := reviewer <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = reviewer <- …
 ```
 
 **Errors**
 
 - `an expression statement must be a call or a send`. Hint: `assign it to a local with :=, or remove it`.
-- Warning: `the <type> that <callee> returns is never used`. Hint: `check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)` for a result or reply, `check it, as in err := fs.make_dir(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.make_dir(…)` for an error, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
+- Warning: `the <type> that <callee> returns is never used`. Hint: `check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)` for a result or reply, `check it, as in err := fs.make_dir(…) then if err != nil { fail(err.message) }, or drop it with _ = fs.make_dir(…)` for an error, and `use it, as in a condition or an assignment, or drop it with _ = len(…)` for anything else.
 - Warning: `the 2 values that git.is_merged returns are never used`. Hint: `use them: merged, err := git.is_merged(…), or drop them with _ = git.is_merged(…)`.
 
 ### 4.3 Locals
@@ -1360,7 +1364,7 @@ reply: claude.Reply = critic <- "Is the plan sound? Answer yes or no."
 plan, err := fs.read_file("#{run.scratch_dir}/plan.md")
 readme, _ := fs.read_file("README.md")
 if err != nil { fail(err.message) }
-$ echo #{verdict} #{attempts} #{reply.ok} #{len(plan)} #{len(readme)}
+$ echo #{verdict} #{attempts} #{reply.error == nil} #{len(plan)} #{len(readme)}
 ```
 
 **Errors**
@@ -1520,7 +1524,7 @@ The sites print in the order `blog`, `web-ui`, `日本`.
 <!-- validate: steps -->
 ```afkd
 for attempt in 0..<5 {
-  if sh("curl -fsS https://afkd.sh/").ok {
+  if sh("curl -fsS https://afkd.sh/").error == nil {
     break
   }
   $ echo attempt #{attempt} failed — retrying
@@ -1656,9 +1660,9 @@ deploy :: service(manual) {
       pnpm install --frozen-lockfile && \
       pnpm build
     r := ship("web — ウェブ")
-    if !r.ok { fail("tests: #{r.error}") }
+    if r.error != nil { fail("tests: #{r.error.message}") }
     migrated := sh([ "./migrate.sh", path ], timeout=1h)
-    if !migrated.ok { fail("migrate: #{migrated.error}") }
+    if migrated.error != nil { fail("migrate: #{migrated.error.message}") }
   }
 }
 ```
@@ -1701,7 +1705,7 @@ parallel {
 sites := [ "blog", "web-ui", "日本語サイト" ]
 parallel(max=2) for site in sites {
   r := sh([ "./deploy.sh", site ], timeout=15m)
-  if !r.ok { fail("#{site}: #{r.error}") }
+  if r.error != nil { fail("#{site}: #{r.error.message}") }
 }
 ```
 
@@ -1744,7 +1748,7 @@ deploy :: service(manual) {
       with sandbox(repo_jail) {
         with env.vars({ DEPLOY_ENV: "staging", REGION: "東京" }) {
           r := sh("./deploy.sh", timeout=15m)
-          if !r.ok { fail("deploy: #{r.error}") }
+          if r.error != nil { fail("deploy: #{r.error.message}") }
         }
       }
     }
@@ -1766,8 +1770,8 @@ deploy :: service(manual) {
 
 | Use | On failure |
 | --- | --- |
-| Read: `if sh("cargo test").ok { … }`, `if fs.make_dir(p) != nil { … }` | `.ok` is `false`, or the error is not `nil`; the run goes on |
-| Assigned: `r := sh("cargo test")`, `r := $ cargo test`, `err := fs.make_dir(p)` | read `r.ok`, `r.code` and `r.error`, or `err.message` once `err != nil` |
+| Read: `if sh("cargo test").error == nil { … }`, `if fs.make_dir(p) != nil { … }` | the error is not `nil`; the run goes on |
+| Assigned: `r := sh("cargo test")`, `r := $ cargo test`, `err := fs.make_dir(p)` | read `r.code`, and `r.error.message` once `r.error != nil`, or `err.message` once `err != nil` |
 | Dropped: `_ = $ make lint`, `_ = daemon.stop(develop)` | the value and its failure are dropped |
 | Passed, returned or stored: `report(sh("cargo test"))`, `return $ cargo test`, `[ sh("make") ]` | the receiver decides |
 | On its own: `sh("make lint")`, `builder <- task`, `daemon.stop(develop)` | the value and its failure are dropped, and the load warns (§4.2) |
@@ -1786,11 +1790,11 @@ A timed-out call is a failed result like any other: only a `$` line on its own t
 <!-- validate: steps -->
 ```afkd
 r := sh("make lint", timeout=20m)
-if !r.ok { fail("lint: #{r.error}") }
+if r.error != nil { fail("lint: #{r.error.message}") }
 err := fs.make_dir("cache/日本", parents=true)
 if err != nil { fail(err.message) }
 reply := builder <- "Implement task.md — 実装して"
-if !reply.ok { fail("builder: #{reply.error}") }
+if reply.error != nil { fail("builder: #{reply.error.message}") }
 merged, git_err := git.is_merged("HEAD", into="origin/master")
 if git_err != nil { fail("cannot tell: #{git_err.message}") }
 _ = daemon.stop(develop, timeout=2h)
@@ -1867,7 +1871,7 @@ nightly :: service(daily) {
 
 review :: proc(run: core.Run) -> Verdict {
   reply := reviewer <- "Review the diff in #{run.scratch_dir}. Answer approved or rejected."
-  if reply.ok && reply.text == "approved" { return .approved }
+  if reply.error == nil && reply.text == "approved" { return .approved }
   return .rejected
 }
 ```
@@ -2134,7 +2138,7 @@ deploy :: service(manual) {
     for t in TARGETS {
       host := t.pick([ t.host ])
       r := sh([ "./deploy.sh", host, "#{t.retries}", "#{t.stage}" ], timeout=30m)
-      if !r.ok { fail("#{t.host}: #{r.error}") }
+      if r.error != nil { fail("#{t.host}: #{r.error.message}") }
       t.on_done()
       $ echo #{t.notify ?? "no channel"}
     }
@@ -2196,7 +2200,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
 
   ask :: proc(question: string) -> Verdict {
     reply := critic <- question
-    if reply.ok && reply.text == "yes" { return .yes }
+    if reply.error == nil && reply.text == "yes" { return .yes }
     return .no
   }
 
@@ -2250,7 +2254,7 @@ prompt :: proc(name: string) -> string {
 gate :: proc(run: core.Run, phase: string) -> Verdict {
   for _ in 0..<3 {
     built := builder <- prompt("#{phase}-build.md")
-    if !built.ok { fail("builder: #{built.error}") }
+    if built.error != nil { fail("builder: #{built.error.message}") }
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
@@ -2292,7 +2296,7 @@ Target :: enum { staging, production }
 
 retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd, timeout=20m).ok { return true }
+    if sh(cmd, timeout=20m).error == nil { return true }
     time.sleep(pause)
   }
   return false
@@ -2300,7 +2304,7 @@ retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
 
 ship :: proc(name: string, target: Target = .staging, ~into: string, ~notes: list[string] = [ ]) {
   r := sh([ "./ship.sh", name, "#{target}", into ] + notes, timeout=30m)
-  if !r.ok { fail("ship #{name}: #{r.error}") }
+  if r.error != nil { fail("ship #{name}: #{r.error.message}") }
 }
 
 nightly :: proc() {
@@ -2342,9 +2346,9 @@ build_all :: proc() -> int {
   failed := 0
   for root in ROOTS {
     r := build(root)
-    if !r.ok {
+    if r.error != nil {
       failed += 1
-      $ echo "#{root}: #{r.error}"
+      $ echo "#{root}: #{r.error.message}"
     }
   }
   return failed
@@ -2380,11 +2384,11 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: string) -> bool {
-  return sh([ "make", "-C", dir, "lint" ]).ok
+  return sh([ "make", "-C", dir, "lint" ]).error == nil
 }
 
 run_tests :: proc(dir: string) -> bool {
-  return sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=30m).ok
+  return sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=30m).error == nil
 }
 
 retry_with :: proc(step: proc(dir: string) -> bool, dir: string, tries := 3) -> bool {
@@ -2429,14 +2433,14 @@ A proc has no context of its own: it runs in the one its caller set up.
 <!-- validate: decl -->
 ```afkd
 report :: proc(s: core.Service, run: core.Run, outcome: core.Outcome) {
-  if outcome.ok { return }
-  $ ./notify.sh "#{s.name} failed in #{outcome.duration}: #{outcome.error}" #{run.scratch_dir}
+  if outcome.error == nil { return }
+  $ ./notify.sh "#{s.name} failed in #{outcome.duration}: #{outcome.error.message}" #{run.scratch_dir}
 }
 
 publish :: proc(dir: string) {
   with sandbox(repo_jail) {
     r := sh([ "./publish.sh", dir ], timeout=15m)
-    if !r.ok { fail("publish #{dir}: #{r.error}") }
+    if r.error != nil { fail("publish #{dir}: #{r.error.message}") }
   }
 }
 ```
@@ -2552,7 +2556,7 @@ send = or_expr '<-' expr                                  (§3.1)
 
 - `<-` binds loosest of all operators (§3.1): its right side is a whole expression, so `critic <- "Review " + diff` sends the joined string.
 - The left side is an agent, as a definition or as a parameter, local or field of its agent type, or a session (§7.5).
-- **A send never fails the run by itself** (§4.13). A failed or timed-out agent is a reply whose `ok` is `false`: check it, `if !reply.ok { fail(reply.error) }`, or drop it on purpose with `_ =`. A send alone as a statement is a warning (§4.2).
+- **A send never fails the run by itself** (§4.13). A failed or timed-out agent is a reply whose `error` is not `nil`: check it, `if reply.error != nil { fail(reply.error.message) }`, or drop it on purpose with `_ =`. A send alone as a statement is a warning (§4.2).
 - **No call-site options.** A send takes only the prompt. A different timeout, model or effort for one send is a second agent.
 - A prompt read from a file is `fs.read_file(path)`'s text, destructured with its error (§2.9).
 - A send runs in its caller's context: the current directory, the `env` overlays and the sandbox around it (§6.5). The agent starts in that directory.
@@ -2560,7 +2564,7 @@ send = or_expr '<-' expr                                  (§3.1)
 <!-- validate: steps -->
 ```afkd
 built := builder <- "Implement task.md, try 1 of 3 — 実装して"
-if !built.ok { fail("builder: #{built.error}") }
+if built.error != nil { fail("builder: #{built.error.message}") }
 plan, err := fs.read_file("#{run.scratch_dir}/plan.md")
 if err != nil { fail(err.message) }
 reply := critic <- ``
@@ -2568,7 +2572,7 @@ reply := critic <- ``
 
   #{plan}
   ``
-if reply.ok && reply.text == "yes" {
+if reply.error == nil && reply.text == "yes" {
   $ echo approved in #{reply.duration}
 }
 _ = builder <- "Summarise what changed for the changelog"
@@ -2588,41 +2592,42 @@ A send gives its agent kind's reply type: `claude.Reply` for a claude agent, `co
 
 | Field | Kinds | Type | Holds |
 | --- | --- | --- | --- |
-| `ok` | every kind | `bool` | the agent finished without an error or a timeout |
 | `text` | every kind | `string` | the agent's final message |
 | `duration` | every kind | `duration` | the send's wall time |
-| `error` | every kind | `string` | why the send failed; empty when `ok` |
+| `error` | every kind | `claude.Error?`, `codex.Error?`, `<leaf>.Error?` | why the send failed, in its `message`; `nil` when the agent finished without an error or a timeout |
 | `cost` | `claude` | `float` | the US dollars claude reported for the send; `0.0` when it reported none |
 | `turns` | `claude`, `codex` | `int` | the agent's turns |
 | `session` | `claude`, `codex` | `string` | the conversation's id; empty on a cold start |
 | the manifest's fields | a plugin kind | as declared | what the plugin's `[[kind.reply]]` tables add |
 
 - A reply is an ordinary value (§2.8): stored, passed, returned, and copied like every value. Its fields are read-only, and it never compares.
-- Reading a compiled-in kind's field another kind has is an error that names the kind it belongs to. On a plugin kind's reply, a field beyond the four every kind has is one its manifest declares, of its declared type: reading any other is an error, `cost`, `turns` and `session` included.
+- Reading a compiled-in kind's field another kind has is an error that names the kind it belongs to. On a plugin kind's reply, a field beyond the three every kind has is one its manifest declares, of its declared type: reading any other is an error, `cost`, `turns` and `session` included.
+- A reply has no `ok`: a failed send is its `error`, of the kind's own error type (§2.9), tested against `nil` and narrowed by it on a local (§2.6).
 - Cost and turns belong to each send's reply; a run's outcome carries neither (§11.9).
 
 <!-- validate: decl -->
 ```afkd
 review :: proc(a: claude.Agent, diff: string) -> float {
   reply: claude.Reply = a <- "Review this diff — 差分を確認して:\n#{diff}"
-  if !reply.ok { fail("#{reply.error} after #{reply.turns} turns") }
+  if reply.error != nil { fail("#{reply.error.message} after #{reply.turns} turns") }
   $ echo #{reply.text} #{reply.session}
   return reply.cost
 }
 
 second_opinion :: proc(a: codex.Agent, diff: string) -> bool {
   reply := a <- "Is this diff correct? Answer yes or no.\n#{diff}"
-  return reply.ok && reply.text == "yes"
+  return reply.error == nil && reply.text == "yes"
 }
 ```
 
 **Errors**
 
 - `codex.Reply has no field "cost"`, with the note `cost is a field of claude.Reply`. Hint: `read it from a claude.Reply`.
-- `claude.Reply has no field "<field>"`. Hint: `did you mean "text"?`, or `its fields are ok, text, duration, error, cost, turns and session`.
-- `echoer.Reply has no field "<field>"`, for a field the plugin's manifest does not declare. Hint: `did you mean "words"?`, or `its fields are ok, text, duration, error and words`.
+- `claude.Reply has no field "<field>"`. Hint: `did you mean "text"?`, or `its fields are text, duration, error, cost, turns and session`.
+- `echoer.Reply has no field "<field>"`, for a field the plugin's manifest does not declare. Hint: `did you mean "words"?`, or `its fields are text, duration, error and words`.
 - `expected claude.Agent, found codex.Agent`, for an agent of another kind (§2.8).
 - `fields of claude.Reply are read-only` (§2.8).
+- `claude.Reply has no field "ok"`. Hint: `a failure is its error, nil when it worked: test reply.error != nil, or reply.error == nil for a success` (§2.8).
 
 ### 7.5 Sessions
 
@@ -2665,7 +2670,7 @@ develop :: service(kanban) {
 
   on_run proc(run: core.Run, card: kanban.Card) {
     plan := coder <- "Plan #{card.title}"
-    if !plan.ok { fail(plan.error) }
+    if plan.error != nil { fail(plan.error.message) }
 
     chat := claude.session_open(coder)
     _ = chat <- "Read task.md and list the risks"
@@ -2678,7 +2683,7 @@ develop :: service(kanban) {
 
 review :: proc(chat: claude.Session) {
   r := chat <- "Now write the tests for those risks"
-  if !r.ok { fail(r.error) }
+  if r.error != nil { fail(r.error.message) }
 }
 ```
 
@@ -3084,12 +3089,12 @@ preview :: service(interval) {
 
   on_start proc() {
     server := sh("echo $$ > .preview.pid; exec ./serve --port 5173", detached=true)
-    if !server.ok { fail("the preview server did not launch: #{server.error}") }
+    if server.error != nil { fail("the preview server did not launch: #{server.error.message}") }
     time.sleep(2s)
   }
 
   on_run proc(run: core.Run) {
-    if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
+    if sh("curl -fsS http://localhost:5173/", timeout=10s).error != nil {
       fail("the preview server stopped answering — 応答なし")
     }
   }
@@ -3166,7 +3171,9 @@ develop :: service(kanban) {
 }
 
 report :: proc(s: core.Service, card: kanban.Card, outcome: core.Outcome) {
-  $ ./notify.sh "#{s.name} failed on #{card.title}: #{outcome.error}"
+  if outcome.error != nil {
+    $ ./notify.sh "#{s.name} failed on #{card.title}: #{outcome.error.message}"
+  }
 }
 ```
 
@@ -3508,7 +3515,7 @@ A claimed item's new comments are always read back into its run when the plugin 
 | `on_fail` | after a run that failed | the same |
 
 - **The item.** The claimed item is passed as the plugin's handle (§2.10). It reads `id`, the plugin's own id for the item, `key`, the key afkd holds its claim under, and the fields its handle type declares, as the plugin sent them when it handed the item over. They are not fetched again for the post-run hooks. Reading a declared field the plugin did not send fails the run, as in `@acme/kanban sent no title for this card`.
-- **The outcome.** A post-run hook is passed the deciding attempt's `core.Outcome`: `ok`, `true` in `on_done` and `on_park` and `false` in `on_fail`; `duration`, the attempt's; and `error`, its fault, `failed` when it failed with no reason, and `""` when `ok`. Cost and turns are on each send's reply (§7.4), not on the outcome.
+- **The outcome.** A post-run hook is passed the deciding attempt's `core.Outcome`: `duration`, the attempt's; and `error`, a `core.Error?`, `nil` in `on_done` and `on_park`, and in `on_fail` an error whose `message` is the fault, `failed` when it failed with no reason. Cost and turns are on each send's reply (§7.4), not on the outcome.
 - **Where hooks run.** A post-run hook runs in the deciding attempt's directory, so its `run` is that attempt's. `on_claim` runs before any run exists, so it is passed no run.
 - **afkd runs the hook, the plugin does each action.** afkd runs a hook's statements in order, as any slot's. Each action call in it, `kanban.move_to(…)`, is one request to the plugin, which runs it with its own credentials. afkd never retries an action: a retry is the plugin's to make. The claim itself is the plugin's, and is not configured: taking it, releasing it, and the attempts `max_attempts` allows.
 - **A failing `on_claim`** gives the claim back and fails the run: `on_run` never starts.
@@ -3547,7 +3554,8 @@ develop :: service(kanban) {
   }
 
   on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-    err := kanban.comment(card, "Failed in #{run.id}: #{outcome.error}")
+    if outcome.error == nil { return }
+    err := kanban.comment(card, "Failed in #{run.id}: #{outcome.error.message}")
     if err != nil { fail("kanban.comment: #{err.message}") }
   }
 }
@@ -3728,7 +3736,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 
 | Import | Binds | Provides | Section |
 | --- | --- | --- | --- |
-| `import "core"` | `core` | the runtime's types: `core.Run`, `core.Outcome`, `core.Scope`, `core.Service`, `core.Sandbox`, `core.Queue`, `core.Process_Result` | §2.8 |
+| `import "core"` | `core` | the runtime's types: `core.Run`, `core.Outcome`, `core.Scope`, `core.Service`, `core.Sandbox`, `core.Queue`, `core.Process_Result`, `core.Process_Error`, `core.Error` | §2.8, §2.9 |
 | `import "core:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` | §14.3 |
 | `import "core:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error` | §14.4 |
 | `import "core:env"` | `env` | `env.get`, `env.vars` | §14.5 |
@@ -3744,8 +3752,8 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:manual"` | `manual` | the service kind `manual` | §11.8 |
 | `import "core:fswatch"` | `fswatch` | the service kind `fswatch` | §11.6 |
 | `import "core:webhook"` | `webhook` | the service kind `webhook`, `webhook.Request` | §11.7 |
-| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.session_open` | §7, §14.13 |
-| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.session_open` | §7, §14.13 |
+| `import "vendor:claude"` | `claude` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error`, `claude.session_open` | §7, §14.13 |
+| `import "vendor:codex"` | `codex` | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error`, `codex.session_open` | §7, §14.13 |
 
 - **Under one name, in one file.** A std import binds its name in that file only: the table's, or its `as` name. `import "core:fs" as std_fs` gives `std_fs.read_file` and `std_fs.Error`, `import "core:interval" as periodic` gives `service(periodic)`, `import "core:webhook" as hook` gives `service(hook)` and `hook.Request`, and `import "vendor:claude" as claude_agent` gives `agent(claude_agent)` and `claude_agent.Reply`.
 - **No std name is reserved.** In a file that does not bind it, a std package's name is free: a package of the config named `claude`, or a proc named `fs` beside `import "core:fs" as std_fs`. Within a file, a std import's name equal to a package's, a plugin's or another std import's is an error at the std import, whose hint renames one of the two.
@@ -3779,7 +3787,7 @@ triage :: service(hook) {
     count, err := strconv.parse_int(request.headers["x-retry-count"] ?? "0")
     if err != nil || count > 3 { return }
     reply: claude_agent.Reply = reviewer <- request.body
-    if !reply.ok { fail(reply.error) }
+    if reply.error != nil { fail(reply.error.message) }
   }
 }
 ```
@@ -3887,7 +3895,7 @@ A provider's manifest declares, with types, everything a config can name of it:
 | actions | `<leaf>.<action>(args)`, returning `<leaf>.Error?` | `kanban.move_to(card, "Review", at=.top)` | §13.5 |
 | withables | `with <leaf>.<name>(args) { … }` | `with kanban.lock(card) { … }` | §13.8 |
 | handle types | `<leaf>.<Type>` | `kanban.Card` | §13.7 |
-| its error type | `<leaf>.Error` | `kanban.Error` | §2.9 |
+| its error type | `<leaf>.Error`, which its actions return and its worker kinds' replies carry | `kanban.Error` | §2.9 |
 | skills | a skill name under the install name | `@local/inbox/triage` | §7.2 |
 | hooks | slots of a service of its trigger kind | `on_claim proc(card: kanban.Card) { … }` | §11.9 |
 
@@ -3898,7 +3906,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 | `[[kind]]` | a kind: its `name`, its `role`, `trigger` or `worker`, `main = true` on at most one kind, and `claims = true` on a trigger that claims one item per run |
 | `[[kind.setting]]` | a setting of the kind's services or agents, with its type, and its words, jitter, default or `required` |
 | `[[kind.slot]]` | a trigger kind's run slot, when it runs and what it is passed |
-| `[[kind.reply]]` | a worker kind's reply field beyond the four every reply has |
+| `[[kind.reply]]` | a worker kind's reply field beyond the three every reply has, and never `ok` |
 | `[[action]]` | an action and its parameters |
 | `[[withable]]` | a withable and its parameters |
 | `[[handle]]` | a handle type and its fields |
@@ -3925,7 +3933,7 @@ counter :: agent(echoer) {
 
 count_words :: proc(text: string) -> int {
   reply: echoer.Reply = counter <- text
-  if !reply.ok { fail("echoer: #{reply.error}") }
+  if reply.error != nil { fail("echoer: #{reply.error.message}") }
   return reply.words
 }
 ```
@@ -4138,9 +4146,9 @@ The prelude is built in. Everything else is a std package of the `core` or `vend
 
 - **A string** goes to `/bin/sh -c` as written, so pipes, `&&`, redirects, globs and `$VARS` work. `#{…}` in it is ordinary interpolation and is not quoted; quoting is what a `$` line does (§4.10).
 - **A list** is a program and its arguments: `/bin/sh -c '"$@"' /bin/sh <item> …`. The first item is looked up as the string form looks a program up, on the `PATH`, as a builtin or a function, and each item reaches the program as exactly one argument, byte for byte: a `$`, a `*`, a `;`, a space or `FOO=bar` in one is literal. Items are strings, so a number is written `"#{n}"`. The run's log and tree show a list as its items joined by spaces, each shell-quoted where it needs it.
-- **A missing program** gives `ok` `false`, `code` `127`, `error` `exit status 127`, and the shell's `not found` line in `stderr`, in either form.
-- **`timeout`** bounds the call, 10 minutes unless written. When it runs out, the process group gets SIGTERM, then SIGKILL 10 seconds later, and the result is `ok` `false`, `code` `-1` and `error` `timed out after 10m`, in the timeout's own spelling. There is no unbounded call: a long command writes its bound, `timeout=4h`.
-- **`detached=true`** returns as soon as the command is spawned, `ok` with `code` `0`, and the command is never awaited, so it takes no `timeout`.
+- **A missing program** gives `code` `127`, an `error` whose `message` is `exit status 127`, and the shell's `not found` line in `stderr`, in either form.
+- **`timeout`** bounds the call, 10 minutes unless written. When it runs out, the process group gets SIGTERM, then SIGKILL 10 seconds later, and the result has `code` `-1` and an `error` whose `message` is `timed out after 10m`, in the timeout's own spelling. There is no unbounded call: a long command writes its bound, `timeout=4h`.
+- **`detached=true`** returns as soon as the command is spawned, with `code` `0` and a `nil` `error`, and the command is never awaited, so it takes no `timeout`.
 - **`capture=false`** streams the output to the run's log only and leaves `stdout` and `stderr` empty. Otherwise all of the output is captured, with no cap, and it reaches the log too.
 - **`cwd`** resolves against the current directory, and **`env`** overlays variables on those already in effect (§17.4), for this call only.
 - A literal empty list, `sh([ ])`, is a load error, and a list that is empty when the call runs fails the run.
@@ -4151,10 +4159,10 @@ The prelude is built in. Everything else is a std package of the `core` or `vend
 ```afkd
 name := "café menu; v2 — メニュー"
 copied := sh([ "cp", "-r", "drafts/#{name}", "#{run.scratch_dir}/#{name}" ], timeout=2m)
-if !copied.ok { fail("cp: #{copied.error}\n#{copied.stderr}") }
+if copied.error != nil { fail("cp: #{copied.error.message}\n#{copied.stderr}") }
 count := sh("ls drafts | wc -l", capture=true, cwd="site")
 served := sh("./serve --port 5173", detached=true, env={ PORT: "5173", LANG: "ja_JP.UTF-8" })
-if !served.ok { fail("the server did not launch: #{served.error}") }
+if served.error != nil { fail("the server did not launch: #{served.error.message}") }
 $ echo #{count.stdout} #{len(name)} #{contains([ "a", "b" ], "b")}
 ```
 
@@ -4238,7 +4246,7 @@ release_notes :: service(manual) {
 
   on_run proc(run: core.Run) {
     fetched := git.fetch("origin", "release/2.0")
-    if !fetched.ok { fail("git fetch: #{fetched.error}") }
+    if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
     merged, err := git.is_merged("feat/日本語", into="origin/release/2.0")
     if err != nil { fail("cannot tell: #{err.message}") }
     if !merged { return }
@@ -4402,8 +4410,8 @@ for round in 0..<12 {
     break
   }
   reply := writer <- "Draft section #{round + 1} of the café guide — カフェ ✓"
-  if !reply.ok {
-    fail("writer: #{reply.error}")
+  if reply.error != nil {
+    fail("writer: #{reply.error.message}")
   }
 }
 $ echo took #{time.since(start)}, #{10m - time.since(start)} to spare
@@ -4515,7 +4523,7 @@ Over the text `t` of `{"items":[{"id":"6ac7…","seats":5},{"id":"b2","seats":nu
 <!-- validate: steps -->
 ```afkd
 page := $ curl -fsS 'https://catalog.example.com/api/rows?missing=true'
-if !page.ok { fail("catalog: #{page.error}") }
+if page.error != nil { fail("catalog: #{page.error.message}") }
 ids, err := json.strings(page.stdout, "items[].id")
 if err != nil { fail("catalog: #{err.path}: #{err.message}") }
 total, _ := json.int(page.stdout, "total")
@@ -4626,8 +4634,8 @@ Each compiled-in service kind is a package of its own, which binds the kind's na
 
 | Package | Kind | Types | Function |
 | --- | --- | --- | --- |
-| `vendor:claude` | `claude` | `claude.Agent`, `claude.Reply`, `claude.Session` | `claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session` |
-| `vendor:codex` | `codex` | `codex.Agent`, `codex.Reply`, `codex.Session` | `codex.session_open(agent: codex.Agent, key: string? = nil) -> codex.Session` |
+| `vendor:claude` | `claude` | `claude.Agent`, `claude.Reply`, `claude.Session`, `claude.Error` | `claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session` |
+| `vendor:codex` | `codex` | `codex.Agent`, `codex.Reply`, `codex.Session`, `codex.Error` | `codex.session_open(agent: codex.Agent, key: string? = nil) -> codex.Session` |
 
 - An agent of the kind is declared `agent(claude)`, under the name the file binds the package as (§7.1). Its settings are §7.2's, its replies §7.4's.
 - `session_open` opens or resumes a conversation with an agent of the package's kind (§7.5). With no key, or a `nil` one, it opens a conversation that lasts the run, and an empty key fails the run.
@@ -4836,7 +4844,7 @@ There is no ambient run. A run's data arrives as its slots' parameters (§10.3),
 | Datum | Reaches | Holds |
 | --- | --- | --- |
 | `run: core.Run` | `on_run`, and each hook that runs after the run (§11.9) | `run.id`, the run directory's name that `afkd runs` lists, and `run.scratch_dir`, the run's scratch directory |
-| `outcome: core.Outcome` | each hook that runs after the run | the deciding attempt's `ok`, `duration` and `error` (§11.9) |
+| `outcome: core.Outcome` | each hook that runs after the run | the deciding attempt's `duration` and `error` (§11.9) |
 | the trigger's payload | as its kind passes it | `changes`, `request`, or a plugin's claimed item (§11.6, §11.7, §11.9) |
 | `$AFKD_SCRATCH_DIR` | every command and agent a run slot starts | the run's scratch directory, as `run.scratch_dir` holds it |
 | `$AFKD_INSTANCE` | every command of an instance copy (§10.6) | the copy's index |
@@ -4888,7 +4896,7 @@ deploy :: service(manual) {
       with env.vars({ REGION: "東京" }) {
         $ ./deploy.sh --env "$DEPLOY_ENV" --region "$REGION" --notes "$AFKD_SCRATCH_DIR/notes.md"
         r := sh("./smoke-test.sh", timeout=5m, env={ REGION: "東京-1" })
-        if !r.ok { fail("smoke test: #{r.error}") }
+        if r.error != nil { fail("smoke test: #{r.error.message}") }
       }
     }
   }
@@ -4910,7 +4918,7 @@ deploy :: service(manual) {
 - **Deferred actions.** `daemon.stop(self)`, `daemon.restart(self)` and `daemon.run(self)` are queued, and sent when the slot's code ends, whether it ended well or not (§14.6). A proc has no service of its own, so a call in a proc on the service that runs it is sent when the slot that called the proc ends.
 - **Stops drain.** A stop or a restart of a service during a run, from `afkd stop`, the dashboard or `daemon.stop`, and a quit of the daemon, let the run finish. The step that is running is not signalled and runs to its end, and so does every statement after it. A `time.sleep`, and a `daemon.*` call's wait, return at once. No further attempt, poll or claim starts. The run decides its own outcome, and a tracker's hooks run as they would have. Then `on_stop` runs to its end, and the service stops, or starts again after a restart.
 - **Cutting a run.** Only `afkd stop --abandon`, on a service that is already stopping, and a second interrupt during a quit cut a run short. An abandon kills the run's process groups, and the run fails with `stopped` at its next statement.
-- **Timeouts.** A command's timeout signals that command only: SIGTERM to its process group, then SIGKILL 10 seconds later. Whether that fails the run is §4.13's rule: a `$` line on its own does, and a call's result only says so. A send that runs past its agent's `timeout` is a reply whose `ok` is `false` (§7.3).
+- **Timeouts.** A command's timeout signals that command only: SIGTERM to its process group, then SIGKILL 10 seconds later. Whether that fails the run is §4.13's rule: a `$` line on its own does, and a call's result only says so. A send that runs past its agent's `timeout` is a reply whose `error` is not `nil` (§7.3).
 - **Parallel branches.** The first branch to fail cancels the others: no further branch starts, each running one fails with `stopped` at its next statement, and their commands and agents get SIGTERM, then SIGKILL 10 seconds later (§4.11).
 
 ```afkd
@@ -4924,7 +4932,7 @@ watcher :: service(interval) {
 
   on_run proc(run: core.Run) {
     for _ in 0..<10 {
-      if sh("curl -fsS http://localhost:5173/", timeout=10s).ok { return }
+      if sh("curl -fsS http://localhost:5173/", timeout=10s).error == nil { return }
       time.sleep(30s)
     }
     $ ./page-oncall.sh "the preview server is down — プレビュー停止"
@@ -4994,7 +5002,7 @@ main :: proc(run: core.Run, args: list[string]) {
   if len(args) == 0 { fail("usage: do_something.afkd <branch>") }
   with git.worktree(args[0]) {
     r := reviewer <- "Review this branch and summarise the risks."
-    if !r.ok { fail("reviewer: #{r.error}") }
+    if r.error != nil { fail("reviewer: #{r.error.message}") }
     $ echo #{r.text} > #{run.scratch_dir}/review.md
   }
 }

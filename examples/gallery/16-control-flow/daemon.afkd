@@ -1,7 +1,7 @@
 // 16 — Control flow: if / && / || / ! / else / fail()
 //
-// An `if` takes a `bool`. A command's result is not one; its `.ok` is, and reading it
-// never fails the run, whatever the command's exit status:
+// An `if` takes a `bool`. A command's result is not one; `.error == nil` is, and reading
+// it never fails the run, whatever the command's exit status:
 //   if <cond> { ... }       run the block when the condition HOLDS.
 //   a && b   /   a || b     conjunction / disjunction, both SHORT-CIRCUITING.
 //   !<cond>                 inverts it.
@@ -26,16 +26,17 @@ gated_release :: service(interval) {
 
   on_run proc(run: core.Run) {
     // A dirty tree means uncommitted work: refuse rather than release it.
-    if !sh("git diff --quiet").ok {
+    if sh("git diff --quiet").error != nil {
       fail("working tree is dirty; commit or stash before releasing")
     }
 
     // `||` short-circuits: the network build runs only if the offline one failed.
     // A condition's commands may have side effects; that is the point of this form.
-    if sh("cargo build --offline", timeout=30m).ok || sh("cargo build", timeout=30m).ok {
+    offline := sh("cargo build --offline", timeout=30m)
+    if offline.error == nil || sh("cargo build", timeout=30m).error == nil {
       // `&&` short-circuits too: the suite runs, and only a green suite on a repo
       // without the opt-out marker reaches the release script.
-      if sh("cargo test", timeout=30m).ok && !fs.is_file(".skip-release") {
+      if sh("cargo test", timeout=30m).error == nil && !fs.is_file(".skip-release") {
         // `??` falls back only on nil, so the `fail` runs only when the variable is
         // unset, and `channel` is a plain `string`, never a `string?`.
         channel := env.get("RELEASE_CHANNEL") ?? fail(
@@ -43,7 +44,7 @@ gated_release :: service(interval) {
         )
         // The channel is data, so it is one item of the list: never shell syntax.
         released := sh([ "./scripts/release.sh", channel ], timeout=30m)
-        if !released.ok { fail("release: #{released.error}") }
+        if released.error != nil { fail("release: #{released.error.message}") }
       } else {
         // `fail()` with no reason ends the run when the cause is obvious.
         fail()

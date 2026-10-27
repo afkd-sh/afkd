@@ -16,7 +16,7 @@ import "core:interval"
 // Runs `cmd` bounded by `limit`, and fails when it does not succeed.
 check :: proc(cmd: string, limit: duration) {
   r := sh(cmd, timeout=limit)
-  if !r.ok { fail("#{cmd}: #{r.error}") }
+  if r.error != nil { fail("#{cmd}: #{r.error.message}") }
 }
 
 pre_merge_checks :: service(interval) {

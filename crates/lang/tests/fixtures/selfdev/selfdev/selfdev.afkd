@@ -86,7 +86,7 @@ repo_jail :: sandbox {
 // Fresh marker state each run, and a tree that starts where master is.
 prep :: proc() {
   fetched := git.fetch("origin", "master")
-  if !fetched.ok { fail("git fetch: #{fetched.error}") }
+  if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
   $ git reset --hard
   $ git checkout -B master origin/master
   $ rm -f $AFKD_SCRATCH_DIR/plan.md $AFKD_SCRATCH_DIR/*.ok \
@@ -107,11 +107,11 @@ prompt :: proc(name: string) -> string {
 gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
     built := builder <- prompt(build)
-    if !built.ok { fail("builder: #{built.error}") }
+    if built.error != nil { fail("builder: #{built.error.message}") }
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
 
     critiqued := critic <- prompt(critique)
-    if !critiqued.ok { fail("critic: #{critiqued.error}") }
+    if critiqued.error != nil { fail("critic: #{critiqued.error.message}") }
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
   return .rejected
@@ -138,13 +138,13 @@ implement :: proc(run: core.Run) {
 // Commits the approved work, then checks the fact rather than the agent's word.
 commit :: proc(run: core.Run) {
   committed := builder <- prompt("40-commit.md")
-  if !committed.ok { fail("builder: #{committed.error}") }
+  if committed.error != nil { fail("builder: #{committed.error.message}") }
   if fs.is_file("#{run.scratch_dir}/commit.blocked") {
     fail("commit blocked: approval stale, real change needed - see card comment")
   }
 
   fetched := git.fetch("origin", "master")
-  if !fetched.ok { fail("git fetch: #{fetched.error}") }
+  if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
   merged, err := git.is_merged("HEAD", into="origin/master")
   if err != nil { fail("cannot tell whether HEAD reached origin/master: #{err.message}") }
   if !merged { fail("the commit never reached origin/master - the push did not land") }
@@ -222,10 +222,10 @@ discusser :: agent(claude) {
 // Fetches refs in the shared checkout, read inside a throwaway worktree.
 discuss_task :: proc() {
   fetched := git.fetch("origin", "master")
-  if !fetched.ok { fail("git fetch: #{fetched.error}") }
+  if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
   with git.worktree("origin/master") {
     reply := discusser <- DISCUSS_PROMPT
-    if !reply.ok { fail("discusser: #{reply.error}") }
+    if reply.error != nil { fail("discusser: #{reply.error.message}") }
   }
 }
 

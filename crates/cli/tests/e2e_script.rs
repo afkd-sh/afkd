@@ -395,7 +395,7 @@ fn an_agent_reply_streams_to_stderr_not_stdout() {
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let script = place.write(
         "review.afkd",
-        "import \"vendor:claude\"\n\nreviewer :: agent(claude) {\n}\n\nmain :: proc(args: list[string]) {\n  r := reviewer <- \"go\"\n  $ echo done #{r.ok}\n}\n",
+        "import \"vendor:claude\"\n\nreviewer :: agent(claude) {\n}\n\nmain :: proc(args: list[string]) {\n  r := reviewer <- \"go\"\n  $ echo done #{r.error == nil}\n}\n",
     );
     let path = format!(
         "{}:{}",

@@ -19,7 +19,7 @@ cards :: service(kanban) {
     }
     card.id = "x" // error: fields of kanban.Card are read-only // hint: copy it into a local with :=
     r := sh("make")
-    r.ok = false // error: fields of core.Process_Result are read-only // hint: copy it into a local with :=
+    r.code = 1 // error: fields of core.Process_Result are read-only // hint: copy it into a local with :=
     run.id = "r-2" // error: fields of core.Run are read-only // hint: copy it into a local with :=
     m := { title: "t" }
     m["title"] = "new"

@@ -763,7 +763,7 @@ fn proc_values_run_as_their_own_calls_from_every_position() {
 fn what_no_checked_program_reaches_faults_instead_of_panicking() {
     let hooks = kanban(
         "import \"@test/kanban\"",
-        "  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.ok}\n  }",
+        "  on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.error == nil}\n  }",
     );
     let daemon = format!("{hooks}\ntidy :: proc(dir: string) {{\n  $ echo #{{dir}}\n}}\n");
     let h = Harness::files(&[("daemon.afkd", &daemon)]);
@@ -846,7 +846,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
     assert_eq!(
         h.run_hook("on_done", &h.ctx().with_post_run(post_run)),
         h.fault(
-            "$ echo #{outcome.ok}",
+            "$ echo #{outcome.error == nil}",
             "slot parameter outcome is not passed to this run"
         )
     );
@@ -1109,7 +1109,7 @@ fn every_scope_tears_down_however_its_block_ends() {
             signal: |h| h.fault("$ false", "command failed: false (exit status 1)"),
         },
         WayOut {
-            body: "with SCOPE {\n  r := sh(\"cargo test\", timeout=1s)\n  if !r.ok { fail(r.error) }\n  $ echo never\n}",
+            body: "with SCOPE {\n  r := sh(\"cargo test\", timeout=1s)\n  if r.error != nil { fail(r.error.message) }\n  $ echo never\n}",
             rest: "",
             script: |commands| {
                 commands.push_shell(ShellOutcome {
@@ -1118,7 +1118,7 @@ fn every_scope_tears_down_however_its_block_ends() {
                 })
             },
             stops: false,
-            signal: |h| h.fault("if !r.ok", "timed out after 1s"),
+            signal: |h| h.fault("if r.error != nil", "timed out after 1s"),
         },
         WayOut {
             body: "with SCOPE {\n  kanban.frobnicate()\n  $ echo never\n}",
@@ -2101,7 +2101,7 @@ fn a_timed_out_sh_closes_its_node_killed() {
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'false' '-1' 'timed out after 200ms'"]
+        ["echo '-1' 'timed out after 200ms' '-1'"]
     );
     assert_eq!(h.closed("sleep 5").0, NodeStatus::Killed);
 }
@@ -2132,7 +2132,7 @@ fn sh_returns_a_result() {
     assert_eq!(h.closed("kill -TERM $$").0, NodeStatus::Killed);
 
     let h = Harness::new(
-        "r := sh(\"cargo test\")\nf := sh(\"x\")\n$ echo #{r.duration} #{f.code} #{f.error} #{f.stdout}",
+        "r := sh(\"cargo test\")\nf := sh(\"x\")\nif r.error == nil && f.error != nil {\n  $ echo #{r.duration} #{f.code} #{f.error.message} #{f.error.code} #{f.stdout}\n}",
         "",
     );
     h.commands.push_shell(ShellOutcome {
@@ -2146,7 +2146,7 @@ fn sh_returns_a_result() {
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo '2s' '-1' 'could not launch /bin/sh: No such file or directory' ''"]
+        ["echo '2s' '-1' 'could not launch /bin/sh: No such file or directory' '-1' ''"]
     );
     assert_eq!(h.closed("x").0, NodeStatus::Failed);
 
@@ -2304,7 +2304,9 @@ $ cargo build --release"#,
         r#"a := sh([ "sleep", "900" ])
 b := $ sleep 900
 c := git.fetch("origin", "master")
-$ echo #{a.ok} #{a.code} #{a.error} / #{b.error} / #{c.ok} #{c.code} #{c.error}"#,
+if a.error != nil && b.error != nil && c.error != nil {
+  $ echo #{a.code} #{a.error.message} / #{b.error.message} / #{c.code} #{c.error.message}
+}"#,
         "",
     );
     for _ in 0..3 {
@@ -2316,7 +2318,7 @@ $ echo #{a.ok} #{a.code} #{a.error} / #{b.error} / #{c.ok} #{c.code} #{c.error}"
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'false' '-1' 'timed out after 10m' / 'timed out after 10m' / 'false' '-1' 'timed out after 10m'"]
+        ["echo '-1' 'timed out after 10m' / 'timed out after 10m' / '-1' 'timed out after 10m'"]
     );
     assert_eq!(h.closed("sleep 900").0, NodeStatus::Killed);
 }
@@ -2674,11 +2676,11 @@ fn outcome_and_item_reach_the_hooks() {
     $ echo claimed #{card.id} #{card.key}
   }
   on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-    $ echo done #{card.key} #{outcome.ok} #{outcome.duration} #{outcome.error}
+    $ echo done #{card.key} #{outcome.error == nil} #{outcome.duration}
   }
   on_fail proc(_: core.Run, card: kanban.Card, outcome: core.Outcome) {
-    if !outcome.ok {
-      $ echo failed #{card.key} after #{outcome.duration}: #{outcome.error}
+    if outcome.error != nil {
+      $ echo failed #{card.key} after #{outcome.duration}: #{outcome.error.message}
     }
   }"#,
     );
@@ -2709,7 +2711,7 @@ fn outcome_and_item_reach_the_hooks() {
         h.commands.seen(),
         [
             "echo claimed '7 ✓' 'card:7 ✓'".to_string(),
-            "echo done 'card:7 ✓' 'true' '1m30s' ''".to_string(),
+            "echo done 'card:7 ✓' 'true' '1m30s'".to_string(),
             format!("echo failed 'card:7 ✓' after '1s': {}", shell_quote(error)),
         ]
     );
@@ -2884,7 +2886,7 @@ fn finished(
 #[test]
 fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     let h = Harness::new(
-        "attempt := 2\nr := builder <- \"implement task.md\\ntry #{attempt} — it's ünï 日本\"\n$ echo #{r.ok}",
+        "attempt := 2\nr := builder <- \"implement task.md\\ntry #{attempt} — it's ünï 日本\"\n$ echo #{r.error == nil}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -2914,7 +2916,7 @@ review :: proc(run: core.Run, diff: string) -> bool {
 
   for _ in 0..<MAX_TRIES {
     r := critic <- "is this diff safe to ship? #{diff}"
-    if r.ok && r.text == "yes" { return true }
+    if r.error == nil && r.text == "yes" { return true }
   }
   return false
 }
@@ -2980,7 +2982,7 @@ fn reply_text_and_duration_read_the_send() {
 #[test]
 fn reply_error_says_why_the_agent_did_not_finish() {
     let h = Harness::new(
-        "for _ in 0..<6 {\n  r := builder <- \"go\"\n  $ echo #{r.ok} #{r.error}\n}",
+        "for _ in 0..<6 {\n  r := builder <- \"go\"\n  if r.error == nil {\n    $ echo worked\n  } else {\n    $ echo #{r.error.message}\n  }\n}",
         AGENTS,
     );
     h.worker.push(RunOutcome::finished());
@@ -2993,13 +2995,13 @@ fn reply_error_says_why_the_agent_did_not_finish() {
     assert_eq!(
         h.commands.seen(),
         [
-            "echo 'true' ''",
+            "echo worked",
             // The agent's own `timeout`, in the language's spelling.
-            "echo 'false' 'timed out after 20m'",
-            "echo 'false' 'no reply'",
-            "echo 'false' 'stopped at its turn limit'",
-            "echo 'false' 'ended with 2 background tasks running'",
-            "echo 'false' 'mock worker has no scripted outcome left for this task'",
+            "echo 'timed out after 20m'",
+            "echo 'no reply'",
+            "echo 'stopped at its turn limit'",
+            "echo 'ended with 2 background tasks running'",
+            "echo 'mock worker has no scripted outcome left for this task'",
         ]
     );
     assert_eq!(h.worker.tasks().len(), 6);
@@ -3053,24 +3055,24 @@ fn a_failed_send_never_fails_the_run() {
             check: |h| assert_eq!(h.closed("builder").0, NodeStatus::Failed),
         },
         Row {
-            body: "r := builder <- \"fix it\"\nif !r.ok {\n  $ echo #{r.error}\n}",
+            body: "r := builder <- \"fix it\"\nif r.error != nil {\n  $ echo #{r.error.message}\n}",
             rest: AGENTS,
             replies: &[|| RunOutcome::CutShort],
             seen: &["echo 'timed out after 20m'"],
             check: |_| {},
         },
         Row {
-            body: "if (builder <- \"fix it\").ok {\n  $ echo yes\n} else {\n  $ echo no\n}",
+            body: "if (builder <- \"fix it\").error == nil {\n  $ echo yes\n} else {\n  $ echo no\n}",
             rest: AGENTS,
             replies: &[|| RunOutcome::Unfinished],
             seen: &["echo no"],
             check: |_| {},
         },
         Row {
-            body: "chat := codex.session_open(reviewer, \"review ✓\")\nr := chat <- \"assigned\"\n$ echo #{r.ok} #{r.error}\nchat <- \"unused\"\n$ echo after",
+            body: "chat := codex.session_open(reviewer, \"review ✓\")\nr := chat <- \"assigned\"\nif r.error != nil {\n  $ echo failed #{r.error.message}\n}\nchat <- \"unused\"\n$ echo after",
             rest: CODERS,
             replies: &[|| RunOutcome::Unfinished, || RunOutcome::NoReply],
-            seen: &["echo 'false' 'stopped at its turn limit'", "echo after"],
+            seen: &["echo failed 'stopped at its turn limit'", "echo after"],
             check: |h| {
                 assert_eq!(
                     session_keys(h),
@@ -3097,7 +3099,7 @@ fn a_failed_send_never_fails_the_run() {
 #[test]
 fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
     let src = service(
-        "a := cold <- \"one\"\nb := groomer <- \"two\"\nc := keeper <- \"three\"\n$ echo #{a.ok} #{b.ok} #{c.ok}",
+        "a := cold <- \"one\"\nb := groomer <- \"two\"\nc := keeper <- \"three\"\n$ echo #{a.error == nil} #{b.error == nil} #{c.error == nil}",
         "",
     )
     .replacen(
@@ -3205,7 +3207,7 @@ site :: service(kanban) {
 
 review :: proc(chat: claude.Session) {
   r := chat <- "list the risks in what you just wrote"
-  if !r.ok { fail(r.error) }
+  if r.error != nil { fail(r.error.message) }
 }
 "##;
     let h = Harness::files(&[("daemon.afkd", src)]);
@@ -3557,7 +3559,7 @@ fn a_plugin_replys_declared_fields_read_as_reported_or_at_zero() {
     );
 
     let program = scorer_program(
-        "r := scorer <- \"score it\"\n$ echo #{r.ok} #{r.error} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)}",
+        "r := scorer <- \"score it\"\nif r.error != nil {\n  $ echo #{r.error.message} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)}\n}",
     );
     let ends: [(Result<RunOutcome, WorkerError>, &str); 3] = [
         (Ok(RunOutcome::NoReply), "no reply"),
@@ -3580,7 +3582,7 @@ fn a_plugin_replys_declared_fields_read_as_reported_or_at_zero() {
         assert_eq!(h.run(), Signal::Proceed, "{error}");
         assert_eq!(
             h.commands.seen(),
-            [format!("echo 'false' '{error}' '' '0' '0' '0'")]
+            [format!("echo '{error}' '' '0' '0' '0'")]
         );
     }
 }
@@ -3896,7 +3898,7 @@ const NOTES_TEXT: &str = "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail
 #[test]
 fn git_calls_run_their_command_line_and_read_its_end() {
     let h = Harness::new(
-        "r := git.fetch(\"origin\", \"feat/ünï it's\")\n$ echo #{r.ok} #{r.code}\ngit.fetch(\"origin\", \"feat/ünï it's\")\n$ echo after",
+        "r := git.fetch(\"origin\", \"feat/ünï it's\")\n$ echo #{r.error == nil} #{r.code}\ngit.fetch(\"origin\", \"feat/ünï it's\")\n$ echo after",
         "",
     );
     h.commands.push_shell(ShellOutcome::ok());

@@ -33,7 +33,7 @@ fn guarded_service(name: &str) -> String {
   every 100ms
 
   on_run proc(run: core.Run) {{
-    if sh("test ! -f {name}.marker").ok {{
+    if sh("test ! -f {name}.marker").error == nil {{
       $ touch {name}.marker
     }}
   }}
@@ -688,7 +688,7 @@ r :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f ran.marker").ok {
+    if sh("test ! -f ran.marker").error == nil {
       $ touch ran.marker
       daemon.quit()
     }
@@ -761,7 +761,7 @@ worker :: service(interval) {
   every 200ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f started.marker").ok {
+    if sh("test ! -f started.marker").error == nil {
       $ touch started.marker
       $ echo $$ > child.pid; exec sleep 300
     }

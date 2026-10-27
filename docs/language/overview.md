@@ -83,9 +83,9 @@ nightly :: service(daily) {
 
   on_run proc(run: core.Run) {
     r := sh("cargo test", timeout=30m)
-    if !r.ok {
+    if r.error != nil {
       fix := fixer <- "Fix the tests:\n#{r.stderr}"
-      if !fix.ok { fail("fixer: #{fix.error}") }
+      if fix.error != nil { fail("fixer: #{fix.error.message}") }
       $ git commit -am "fix tests"
       $ git push
     }
@@ -227,9 +227,9 @@ coder :: agent(claude) {
 develop :: service(manual) {
   on_run proc(run: core.Run) {
     built := coder <- TASK
-    if !built.ok { fail("coder: #{built.error}") }
+    if built.error != nil { fail("coder: #{built.error.message}") }
     reviewed := coder <- REVIEW
-    if !reviewed.ok { fail("coder: #{reviewed.error}") }
+    if reviewed.error != nil { fail("coder: #{reviewed.error.message}") }
   }
 }
 ```
@@ -300,7 +300,7 @@ ci :: service(manual) {
   on_run proc(run: core.Run) {
     for check in CHECKS {
       r := sh(check, timeout=10m)
-      if !r.ok { fail("#{check}: #{r.error}") }
+      if r.error != nil { fail("#{check}: #{r.error.message}") }
     }
     $ ls #{SITES["blog"]} #{SITES["web-ui"]}
   }
@@ -328,7 +328,7 @@ deploy :: service(manual) {
     attempt := 1
     target := TARGET
     for _ in 0..<TRIES {
-      if sh([ "./deploy", target ]).ok {
+      if sh([ "./deploy", target ]).error == nil {
         return
       }
       attempt += 1
@@ -354,7 +354,7 @@ RETRIES :: 3
 
 retry :: proc(cmd: string, tries := RETRIES, ~pause := 5s) -> bool {
   for _ in 0..<tries {
-    if sh(cmd).ok {
+    if sh(cmd).error == nil {
       return true
     }
     time.sleep(pause)
@@ -476,7 +476,7 @@ judge :: proc(passed: bool) -> Verdict {
 release :: service(manual) {
   on_run proc(run: core.Run) {
     ship(.staging)
-    if judge(sh("cargo test").ok) == .approved {
+    if judge(sh("cargo test").error == nil) == .approved {
       ship(Target.production)
     }
   }
@@ -507,7 +507,7 @@ verify :: proc(repo: Repo) {
   $ git -C #{repo.path} checkout #{repo.branch}
   for check in repo.checks {
     r := sh(check, timeout=30m)
-    if !r.ok { fail("#{check}: #{r.error}") }
+    if r.error != nil { fail("#{check}: #{r.error.message}") }
   }
 }
 
@@ -645,9 +645,9 @@ What the runtime itself hands you has a type in `import "core"`, a webhook's req
 | Type | Fields | Comes from |
 | --- | --- | --- |
 | `core.Run` | `id`, `scratch_dir` | the first parameter of every run slot |
-| `core.Outcome` | `ok`, `duration`, `error` | the finishing slots of tracker kinds |
-| `claude.Reply` | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent |
-| `codex.Reply` | `ok`, `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
+| `core.Outcome` | `duration`, `error` | the finishing slots of tracker kinds |
+| `claude.Reply` | `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent |
+| `codex.Reply` | `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
 | `core.Scope` | none | the calls `with` enters |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook's `on_run` |
 | `core.Service` | `name` | `self`, and a service's name |
@@ -660,12 +660,15 @@ What a call returns is a type of its own: `sh` returns a `core.Process_Result`, 
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
-| `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, a `$` command used as a value |
+| `core.Process_Result` | `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, a `$` command used as a value |
 | `fs.Error?` | `message`, `path` | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, and `fs.read_file`'s second value |
 | `daemon.Error?` | `message`, `service` | every `daemon` call |
 | `git.Error?` | `message` | `git.is_merged`'s second value |
 | `strconv.Error?` | `message` | `strconv.parse_int`'s and `strconv.parse_float`'s second value |
 | `json.Error?` | `message`, `path` | the second value of `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings` and `json.ints` |
+| `core.Process_Error?` | `message`, `code` | a `core.Process_Result`'s `error` |
+| `claude.Error?`, `codex.Error?` | `message` | a reply's `error` |
+| `core.Error?` | `message` | a `core.Outcome`'s `error` |
 | `kanban.Error?` | `message` | every action of a plugin, here `kanban`'s |
 
 `core.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results, errors and replies included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `ask` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
@@ -788,7 +791,7 @@ fetch :: service(manual) {
   on_run proc(run: core.Run) {
     got := false
     for mirror in MIRRORS {
-      if sh([ "curl", "-fsSO", "#{mirror}/release.tar.gz" ]).ok {
+      if sh([ "curl", "-fsSO", "#{mirror}/release.tar.gz" ]).error == nil {
         got = true
         break
       }
@@ -856,7 +859,7 @@ notify :: proc(channel: string, text: string, urgent := false) {
 backup :: service(manual) {
   on_run proc(run: core.Run) {
     notify("ops", "backup started")
-    if !sh("./backup").ok {
+    if sh("./backup").error != nil {
       notify("ops", "backup failed", true)
       fail("backup failed")
     }
@@ -881,7 +884,7 @@ notify :: proc(channel: string, text: string, urgent := false, ~via: string, ~re
 release :: service(manual) {
   on_run proc(run: core.Run) {
     notify("ops", "release started", via="slack")
-    if !sh("./smoke-test", timeout=10m).ok {
+    if sh("./smoke-test", timeout=10m).error != nil {
       notify("ops", "smoke test failed", true, via="pager", retries=5)
       fail("smoke test failed")
     }
@@ -904,7 +907,7 @@ CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
 count_failures :: proc(checks: list[string]) -> int {
   failed := 0
   for check in checks {
-    if !sh(check, timeout=20m).ok {
+    if sh(check, timeout=20m).error != nil {
       failed += 1
     }
   }
@@ -977,11 +980,11 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: string) -> bool {
-  return sh([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]).ok
+  return sh([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]).error == nil
 }
 
 run_tests :: proc(dir: string) -> bool {
-  return sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=20m).ok
+  return sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=20m).error == nil
 }
 
 retry_with :: proc(step: proc(dir: string) -> bool, dir: string, tries := 3) -> bool {
@@ -1053,7 +1056,7 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 ### Checking a failure
 
-No call fails the run by itself. A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file`, the `strconv` parses and the `json` getters return their value and then their error. Wherever the call stands, the run carries on, and the failure is yours to handle: a result's `.ok` is `false` and its `.error` says why, an error is not `nil` and its `.message` says why. To stop the run on one, check it with `if` and call `fail`. To ignore one on purpose, drop the value with `_ =`.
+No call fails the run by itself. A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked; `fs.read_file`, the `strconv` parses and the `json` getters return their value and then their error. Wherever the call stands, the run carries on, and the failure is yours to handle: a result's or a reply's `.error` is not `nil` and its `.message` says why, and so is an error and its `.message`. To stop the run on one, check it with `if` and call `fail`. To ignore one on purpose, drop the value with `_ =`.
 
 A call whose value is never used, standing alone as a statement, is a load warning whose hint writes the check and the `_ =`. Only a `$` line on its own fails the run when its command fails, besides `fail` itself, a proc that failed, and run-time faults such as an index out of range.
 
@@ -1064,10 +1067,10 @@ import "core:git"
 import "core:manual"
 
 check :: proc(r: core.Process_Result) -> bool {
-  if !r.ok {
-    $ notify "tests failed: #{r.error}"
+  if r.error != nil {
+    $ notify "tests failed: #{r.error.message}"
   }
-  return r.ok
+  return r.error == nil
 }
 
 publish :: service(manual) {
@@ -1075,11 +1078,11 @@ publish :: service(manual) {
     $ cargo build --release
 
     fetched := git.fetch("origin", "main")
-    if !fetched.ok {
-      fail("git fetch: #{fetched.error}")
+    if fetched.error != nil {
+      fail("git fetch: #{fetched.error.message}")
     }
 
-    if !sh("docker stop old-web").ok {
+    if sh("docker stop old-web").error != nil {
       $ echo no old container to stop
     }
 
@@ -1204,10 +1207,10 @@ ci :: service(manual) {
   on_run proc(run: core.Run) {
     for check in CHECKS {
       r := sh(check, timeout=20m)
-      if !r.ok { fail("#{check}: #{r.error}") }
+      if r.error != nil { fail("#{check}: #{r.error.message}") }
     }
     build := sh("pnpm build", cwd="web", env={ NODE_ENV: "production" }, timeout=10m)
-    if !build.ok { fail("pnpm build: #{build.error}") }
+    if build.error != nil { fail("pnpm build: #{build.error.message}") }
     _ = sh("./serve-preview --port 4321", detached=true)
     for name in [ "preview old", "cache;stale" ] {
       _ = sh([ "docker", "rm", "-f", name ], timeout=1m)
@@ -1220,7 +1223,7 @@ Full rules: [prelude](../lang-v2.md#141-prelude).
 
 ### Command results
 
-`sh` returns a `core.Process_Result`: `ok`, `code`, `stdout`, `stderr`, `error` and `duration`. It never fails the run by itself: check the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout (`error` is `timed out after 10m`), `127` when the program does not exist, and `capture=false` leaves `stdout` and `stderr` empty.
+`sh` returns a `core.Process_Result`: `code`, `stdout`, `stderr`, `error` and `duration`, its `error` a `core.Process_Error` that is `nil` when the program exited 0. It never fails the run by itself: check the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout (`error.message` is `timed out after 10m`), `127` when the program does not exist, and `capture=false` leaves `stdout` and `stderr` empty.
 
 ```afkd
 import "core"
@@ -1231,8 +1234,8 @@ tidy_check :: service(manual) {
 
   on_run proc(run: core.Run) {
     r := sh("git status --porcelain", timeout=30s)
-    if !r.ok {
-      fail("git status exited #{r.code} after #{r.duration}: #{r.error}\n#{r.stderr}")
+    if r.error != nil {
+      fail("git status exited #{r.code} after #{r.duration}: #{r.error.message}\n#{r.stderr}")
     }
     if len(r.stdout) == 0 {
       $ echo the tree is clean
@@ -1280,9 +1283,9 @@ develop :: service(manual) {
 
   on_run proc(run: core.Run) {
     built := builder <- "Implement the task in TODO.md and run the tests."
-    if !built.ok { fail("builder: #{built.error}") }
+    if built.error != nil { fail("builder: #{built.error.message}") }
     reviewed := reviewer <- "Review the last commit and list anything unsafe."
-    if !reviewed.ok { fail("reviewer: #{reviewed.error}") }
+    if reviewed.error != nil { fail("reviewer: #{reviewed.error.message}") }
   }
 }
 ```
@@ -1291,7 +1294,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 
 ### Sending a prompt
 
-`agent <- prompt` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. `<-` binds loosest, so the whole right side is the prompt. A send never fails the run by itself: a failed or timed-out send is a reply whose `.ok` is `false`, so check it with `if !reply.ok { fail(reply.error) }`, or drop it with `_ =`. A send takes no options: a different timeout or model means a second agent.
+`agent <- prompt` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. `<-` binds loosest, so the whole right side is the prompt. A send never fails the run by itself: a failed or timed-out send is a reply whose `.error` is not `nil`, so check it with `if reply.error != nil { fail(reply.error.message) }`, or drop it with `_ =`. A send takes no options: a different timeout or model means a second agent.
 
 ```afkd
 import "core"
@@ -1310,7 +1313,7 @@ develop :: service(manual) {
 
   on_run proc(run: core.Run) {
     for attempt in 1..<4 {
-      if sh("cargo test", timeout=20m).ok {
+      if sh("cargo test", timeout=20m).error == nil {
         break
       }
       _ = coder <- "The tests fail. Implement task.md, try #{attempt} of 3."
@@ -1319,16 +1322,16 @@ develop :: service(manual) {
       Write a commit message for the staged diff.
       Keep the subject under 72 characters.
       `
-    if !message.ok {
-      fail("coder: #{message.error}")
+    if message.error != nil {
+      fail("coder: #{message.error.message}")
     }
     review, err := fs.read_file("#{PROMPTS}/review.md")
     if err != nil {
       fail("cannot read #{err.path}: #{err.message}")
     }
     reviewed := coder <- review
-    if !reviewed.ok {
-      fail("coder: #{reviewed.error}")
+    if reviewed.error != nil {
+      fail("coder: #{reviewed.error.message}")
     }
   }
 }
@@ -1338,7 +1341,7 @@ Full rules: [sending a prompt](../lang-v2.md#93-sending-a-prompt--).
 
 ### Replies
 
-An assigned send is a reply. Every kind has `ok`, `text`, `duration` and `error`; a claude reply adds `cost`, `turns` and `session`, and a codex reply adds `turns` and `session`. Reading a field the kind lacks is a load error. A send through a parameter has its kind's reply too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the core types](#the-core-types).
+An assigned send is a reply. Every kind has `text`, `duration` and `error`, the error `nil` when the agent finished; a claude reply adds `cost`, `turns` and `session`, and a codex reply adds `turns` and `session`. Reading a field the kind lacks is a load error. A send through a parameter has its kind's reply too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the core types](#the-core-types).
 
 ```afkd
 import "core"
@@ -1358,8 +1361,8 @@ review :: service(manual) {
       Is the diff in #{run.scratch_dir}/change.diff safe to ship?
       Answer with exactly yes or no.
       `
-    if !reply.ok {
-      fail("the critic did not answer: #{reply.error}")
+    if reply.error != nil {
+      fail("the critic did not answer: #{reply.error.message}")
     }
     $ echo #{reply.cost} #{reply.turns} #{reply.duration} \
       >> #{run.scratch_dir}/critic.log
@@ -1401,7 +1404,7 @@ develop :: service(kanban) {
 
   on_run proc(run: core.Run, card: kanban.Card) {
     reply := worker <- "Work on the card \"#{card.title}\". Pick up where you left off."
-    if !reply.ok { fail("worker: #{reply.error}") }
+    if reply.error != nil { fail("worker: #{reply.error.message}") }
   }
 }
 
@@ -1426,8 +1429,8 @@ pairing :: agent(claude) {
 
 review :: proc(chat: claude.Session) {
   r := chat <- "List the risks in what you just wrote."
-  if !r.ok {
-    fail(r.error)
+  if r.error != nil {
+    fail(r.error.message)
   }
 }
 
@@ -1435,9 +1438,9 @@ change :: service(manual) {
   on_run proc(run: core.Run) {
     chat := claude.session_open(pairing)
     planned := chat <- "Read task.md and plan the change."
-    if !planned.ok { fail(planned.error) }
+    if planned.error != nil { fail(planned.error.message) }
     built := chat <- "Now implement the plan."
-    if !built.ok { fail(built.error) }
+    if built.error != nil { fail(built.error.message) }
     review(chat)
 
     notes := claude.session_open(pairing, "release-notes")
@@ -1481,9 +1484,9 @@ nightly :: service(daily) {
 
   on_run proc(run: core.Run) {
     r := sh("cargo test --offline", timeout=30m)
-    if !r.ok {
+    if r.error != nil {
       fixed := fixer <- "Fix the failing tests:\n#{r.stderr}"
-      if !fixed.ok { fail("fixer: #{fixed.error}") }
+      if fixed.error != nil { fail("fixer: #{fixed.error.message}") }
     }
   }
 }
@@ -1543,11 +1546,11 @@ review_master :: service(manual) {
 
   on_run proc(run: core.Run) {
     fetched := git.fetch("origin", "master")
-    if !fetched.ok { fail("git fetch: #{fetched.error}") }
+    if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
     with git.worktree("origin/master") {
       $ cargo test
       reply := reviewer <- "Review the newest commit in this checkout."
-      if !reply.ok { fail("reviewer: #{reply.error}") }
+      if reply.error != nil { fail("reviewer: #{reply.error.message}") }
     }
     $ git status --short
   }
@@ -1611,14 +1614,14 @@ release_check :: service(manual) {
 
   on_run proc(run: core.Run) {
     fetched := git.fetch("origin", "release")
-    if !fetched.ok { fail("git fetch: #{fetched.error}") }
+    if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
     with sandbox(repo_jail) {
       with env.vars({ RUST_BACKTRACE: "1" }) {
         with git.worktree("origin/release") {
           if fs.is_file("SKIP_CHECKS") {
             return
           }
-          if !sh("cargo test --release", timeout=45m).ok {
+          if sh("cargo test --release", timeout=45m).error != nil {
             fail("the release branch fails its tests")
           }
           $ cargo bench --no-run
@@ -1659,8 +1662,8 @@ ci :: service(manual) {
       {
         r := sh("cargo test --workspace", timeout=30m)
         $ echo tests took #{r.duration} >> #{log_file}
-        if !r.ok {
-          fail("cargo test: #{r.error}")
+        if r.error != nil {
+          fail("cargo test: #{r.error.message}")
         }
       }
     }
@@ -1690,7 +1693,7 @@ backup :: service(daily) {
         [ "rsync", "-a", "--delete", "#{path}/", "backup.internal:/backups/#{name}/" ],
         timeout=1h,
       )
-      if !r.ok { fail("backup #{name}: #{r.error}") }
+      if r.error != nil { fail("backup #{name}: #{r.error.message}") }
     }
   }
 }
@@ -1717,7 +1720,7 @@ rollout :: service(manual) {
       $ ./smoke api
     }
     parallel(max=3) for host in HOSTS {
-      if !sh([ "./deploy", host ], timeout=15m).ok {
+      if sh([ "./deploy", host ], timeout=15m).error != nil {
         $ ./page-ops #{host} "deploy failed, carrying on"
       }
     }
@@ -1754,7 +1757,7 @@ preview :: service(interval) {
     err := fs.make_dir(CACHE, parents=true)
     if err != nil { fail("cannot make #{CACHE}: #{err.message}") }
     server := sh([ "./serve-preview", "--port", "4321", "--root", CACHE ], detached=true)
-    if !server.ok { fail("preview server: #{server.error}") }
+    if server.error != nil { fail("preview server: #{server.error.message}") }
   }
 
   on_run proc(run: core.Run) {
@@ -1855,7 +1858,7 @@ mirror :: service(interval) {
 
   on_run proc(run: core.Run) {
     fetched := git.fetch("origin", "master")
-    if !fetched.ok { fail("git fetch: #{fetched.error}") }
+    if fetched.error != nil { fail("git fetch: #{fetched.error.message}") }
     $ git reset --hard origin/master
   }
 }
@@ -2080,7 +2083,7 @@ work :: proc(run: core.Run, card: kanban.Card) {
     fail("cannot read #{err.path}: #{err.message}")
   }
   reply := coder <- task
-  if !reply.ok { fail("coder: #{reply.error}") }
+  if reply.error != nil { fail("coder: #{reply.error.message}") }
   $ cargo test --workspace
   $ echo #{card.id} #{card.key} >> #{run.scratch_dir}/claimed.txt
 }
@@ -2107,7 +2110,7 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins).
 
 ### Hooks
 
-A tracker kind adds code slots around the run. `on_claim proc(card: kanban.Card)` runs before it and is passed the card alone; if it fails, the claim is released and the run fails without starting. `on_done`, `on_park` and `on_fail` run after it and get its `outcome` last: `ok`, `duration` and `error`. `on_park` is a run that ended waiting on a human's reply. A failing `on_done`, `on_park` or `on_fail` is logged and never changes the outcome.
+A tracker kind adds code slots around the run. `on_claim proc(card: kanban.Card)` runs before it and is passed the card alone; if it fails, the claim is released and the run fails without starting. `on_done`, `on_park` and `on_fail` run after it and get its `outcome` last: `duration`, and `error`, a `core.Error` in `on_fail` and `nil` in the other two. `on_park` is a run that ended waiting on a human's reply. A failing `on_done`, `on_park` or `on_fail` is logged and never changes the outcome.
 
 ```afkd
 import "core"
@@ -2144,7 +2147,9 @@ develop :: service(kanban) {
 
   on_fail proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     _ = kanban.move_to(card, "Backlog", at=.bottom)
-    _ = kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error}")
+    if outcome.error != nil {
+      _ = kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error.message}")
+    }
   }
 }
 ```
@@ -2173,12 +2178,12 @@ develop :: service(kanban) {
 
   on_run proc(run: core.Run, card: kanban.Card) {
     tests := sh("cargo test --workspace", timeout=30m)
-    if !tests.ok {
+    if tests.error != nil {
       r := kanban.add_label(card, "needs-help")
       if r != nil {
         $ echo could not label #{card.key}: #{r.message} >> #{run.scratch_dir}/notes.txt
       }
-      fail("the tests fail: #{tests.error}")
+      fail("the tests fail: #{tests.error.message}")
     }
     _ = report(card, "Tests pass for #{card.key}, run #{run.id}.")
     err := kanban.move_to(card, "Review", at=.bottom)
@@ -2299,7 +2304,7 @@ web :: service(manual) {
 
   on_start proc() {
     server := sh("./serve --port 8080", detached=true)
-    if !server.ok { fail("server: #{server.error}") }
+    if server.error != nil { fail("server: #{server.error.message}") }
   }
 
   on_run proc(run: core.Run) {
@@ -2342,7 +2347,7 @@ watchdog :: service(interval) {
       _ = daemon.stop(self)
       return
     }
-    if !sh("curl -fsS http://127.0.0.1:8080/health", timeout=10s).ok {
+    if sh("curl -fsS http://127.0.0.1:8080/health", timeout=10s).error != nil {
       _ = daemon.restart(web)
     }
   }
@@ -2415,7 +2420,7 @@ config_watch :: service(fswatch) {
 
   on_run proc(run: core.Run, changes: list[string]) {
     check := sh("afkd validate", timeout=1m)
-    if !check.ok {
+    if check.error != nil {
       fail("#{len(changes)} changed file(s), and the config does not load:\n#{check.stdout}")
     }
     err := daemon.reload()

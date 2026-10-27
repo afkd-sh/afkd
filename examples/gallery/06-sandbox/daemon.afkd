@@ -35,10 +35,10 @@ build_release :: service(interval) {
     // A `$` line stops at 10m, so the build and the upload write their own timeouts.
     with sandbox(repo_only) {
       built := sh("cargo build --release", timeout=30m)
-      if !built.ok { fail("cargo build: #{built.error}") }
+      if built.error != nil { fail("cargo build: #{built.error.message}") }
     }
     uploaded := sh("./scripts/upload-release.sh", timeout=30m)
-    if !uploaded.ok { fail("upload: #{uploaded.error}") }
+    if uploaded.error != nil { fail("upload: #{uploaded.error.message}") }
   }
 }
 

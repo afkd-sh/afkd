@@ -1106,6 +1106,11 @@ daemon.afkd:4:11: error: fs.Error? has no field "ok"
   if made.ok {
           ^^
   hint: a call that can fail returns its error, nil when it worked: test made == nil, and read made.message once made != nil
+== check/ok_on_a_result ==
+daemon.afkd:4:16: error: core.Process_Result has no field "ok"
+  return built.ok
+               ^^
+  hint: a failure is its error, nil when it worked: test built.error != nil, or built.error == nil for a success
 == check/default_not_known_at_load ==
 daemon.afkd:1:22: error: a default is a load-time value: literals and constants
 stamp :: proc(~at := sh("date")) {
@@ -2091,7 +2096,7 @@ daemon.afkd:3:12: warning: password nil binds the TCP endpoint unauthenticated
 daemon.afkd:3:3: warning: the core.Process_Result that git.fetch returns is never used
   git.fetch("origin", "日本/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: check it, as in r := git.fetch(…) then if !r.ok { fail(r.error) }, or drop it with _ = git.fetch(…)
+  hint: check it, as in r := git.fetch(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = git.fetch(…)
 == warn/sh_duplicates_std ==
 daemon.afkd:2:10: warning: this sh command duplicates fs.make_dir
   _ = sh("mkdir -p /srv/キャッシュ")

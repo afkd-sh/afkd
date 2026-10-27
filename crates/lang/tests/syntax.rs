@@ -364,7 +364,7 @@ fn every_statement_form() {
     `
   coder <- "implement task.md, try #{attempt + 1} of #{tries}"
   $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
-  return reply.ok && reply.text == "yes""##;
+  return reply.error == nil && reply.text == "yes""##;
     assert_body(
         body,
         r##"verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
@@ -398,7 +398,7 @@ with sandbox(repo_jail)
 reply := (critic <- `Is this diff safe to ship? Answer yes or no.`)
 (coder <- "implement task.md, try #{(attempt + 1)} of #{tries}")
 $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
-return (reply.ok && (reply.text == "yes"))"##,
+return ((reply.error == nil) && (reply.text == "yes"))"##,
     );
 }
 
@@ -524,7 +524,7 @@ fn precedence_follows_the_table() {
     assert_expr("(a + b) * c", "(((a + b)) * c)");
     // Postfix binds tightest, in any run.
     assert_expr("develop.1", "develop.1");
-    assert_expr("sh(\"x\", timeout=5m).ok", "sh(\"x\", timeout=5m).ok");
+    assert_expr("sh(\"x\", timeout=5m).error", "sh(\"x\", timeout=5m).error");
     assert_expr("m[k].f(x)[0]", "m[k].f(x)[0]");
     assert_expr(
         "TRUST + [ \"/etc/resolv.conf\" ]",
@@ -549,8 +549,8 @@ fn literals_and_interpolation() {
     // `.` then a number after an expression is a copy index, never a float.
     assert_expr("svc.0.name", "svc.0.name");
     assert_expr(
-        "\"try #{attempt + 1} of #{sh(\"n\").ok}, ##{x}\"",
-        "\"try #{(attempt + 1)} of #{sh(\"n\").ok}, #{x}\"",
+        "\"try #{attempt + 1} of #{sh(\"n\").code}, ##{x}\"",
+        "\"try #{(attempt + 1)} of #{sh(\"n\").code}, #{x}\"",
     );
     // Map literals span lines freely, a multi-line value included.
     assert_expr(
@@ -601,7 +601,7 @@ fn every_node_keeps_its_span() {
     let src = r##"import "@test/kanban" as board
 retry :: proc(cmd: string, ~pause: duration = 5s) -> bool {
   r := sh("cargo test #{cmd}", timeout=10m)
-  return r.ok || r.stdout == "名前 🦀"
+  return r.error == nil || r.stdout == "名前 🦀"
 }
 develop :: service(kanban) {
   every 1m~3m
@@ -655,7 +655,7 @@ develop :: service(kanban) {
     let [ret] = values.as_slice() else {
         panic!("a return")
     };
-    assert_eq!(text(ret.span), "r.ok || r.stdout == \"名前 🦀\"");
+    assert_eq!(text(ret.span), "r.error == nil || r.stdout == \"名前 🦀\"");
     let ExprKind::Binary { op_span, rhs, .. } = &ret.kind else {
         panic!("a binary")
     };

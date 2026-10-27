@@ -6,7 +6,7 @@ coder :: agent(claude) { model "opus"; effort high }
 
 implement :: proc(a: claude.Agent, task: string) -> bool {
   reply: claude.Reply = a <- task
-  return reply.ok
+  return reply.error == nil
 }
 
 reviewer :: agent(codex) { model "gpt-5.1-codex" }

@@ -6,8 +6,8 @@
 // worktree and its branch are removed when the block ends, however it ends.
 //
 // The classic shape: retry up to N times, breaking out as soon as a check passes.
-// `sh("<cmd>")` runs the shell command, and reading its `.ok` takes the branch on
-// exit 0 without failing the run when the command fails. It stops at 10m unless it
+// `sh("<cmd>")` runs the shell command, and testing its `.error == nil` takes the branch
+// on exit 0 without failing the run when the command fails. It stops at 10m unless it
 // writes a `timeout`, as the suite here does.
 
 import "core"
@@ -31,9 +31,9 @@ fix_flaky :: service(interval) {
     with git.worktree("origin/main") {
       for _ in 0..<3 {
         reply := fixer <- "Make `cargo test` pass. Keep changes minimal."
-        if !reply.ok { fail("fixer: #{reply.error}") }
+        if reply.error != nil { fail("fixer: #{reply.error.message}") }
         // stop the loop once the suite is green
-        if sh("cargo test", timeout=30m).ok {
+        if sh("cargo test", timeout=30m).error == nil {
           break
         }
       }

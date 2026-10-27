@@ -545,6 +545,12 @@ fn read_kind(decl: &KindDecl, handles: &Handles) -> Result<(KindSchema, bool), S
                 CORE_REPLY.join(", ")
             ));
         }
+        if field.name == "ok" {
+            return Err(format!(
+                "declares reply field `ok`{owner}, which no reply has: a failed send is its \
+                 error, nil when it worked"
+            ));
+        }
         let ty = value_type(&field.ty, None, false, "").map_err(|problem| {
             format!(
                 "declares reply field `{}`{owner} with {problem}",

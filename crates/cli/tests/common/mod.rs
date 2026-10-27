@@ -30,7 +30,7 @@
 //!
 //! ```text
 //! on_run proc(run: core.Run) {
-//!   if sh("test ! -f done.marker").ok {
+//!   if sh("test ! -f done.marker").error == nil {
 //!     …work…
 //!     $ touch done.marker
 //!   }
@@ -1600,7 +1600,7 @@ worker :: service(interval) {{
   sandbox  locked
 
   on_run proc(run: core.Run) {{
-    if sh("test ! -f done.marker").ok {{
+    if sh("test ! -f done.marker").error == nil {{
       $ touch done.marker
     }}
   }}

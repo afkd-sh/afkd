@@ -8,5 +8,5 @@ stop :: proc(name: string, argv: list[string]) -> bool {
   _ = sh(["printf", "[%s]\n", "a b", "$HOME", ";ls", "--name=#{name}"], detached=true)
   _ = sh((["make", "lint — 日本"]), timeout=30m)
   _ = sh("pnpm build 2>&1 | tee build.log", timeout=30m)
-  return r.ok
+  return r.error == nil
 }

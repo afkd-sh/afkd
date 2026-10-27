@@ -355,7 +355,7 @@ cards :: service(interval) {{
   every    200ms
 
   on_run proc(run: core.Run) {{
-    if sh("test ! -f ran.marker").ok {{
+    if sh("test ! -f ran.marker").error == nil {{
       $ touch ran.marker
       r := reviewer <- ``
         review the デプロイ notes

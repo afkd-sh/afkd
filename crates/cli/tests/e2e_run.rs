@@ -33,7 +33,7 @@ worker :: service(daily) {
   timezone "UTC"
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").ok {
+    if sh("test ! -f done.marker").error == nil {
       $ echo ran > result.txt
       $ touch done.marker
     }
@@ -64,7 +64,7 @@ daily_wed :: service(daily) {
   timezone "UTC"
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").ok {
+    if sh("test ! -f done.marker").error == nil {
       $ echo 水曜 ✓ > daily-wed.txt
       $ sleep 1
       $ touch done.marker
@@ -170,7 +170,7 @@ worker :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").ok {
+    if sh("test ! -f done.marker").error == nil {
       $ echo outside > outside.txt
       with env.vars({ K: "v" }) {
         with git.worktree("HEAD") {
@@ -295,7 +295,7 @@ worker :: service(interval) {{
   work_dir "{work}"
 
   on_run proc(run: core.Run) {{
-    if sh("test ! -f done.marker").ok {{
+    if sh("test ! -f done.marker").error == nil {{
       with sandbox(locked) {{
         orchestrator()
       }}
@@ -403,7 +403,7 @@ worker :: service(interval) {{
   work_dir "{work}"
 
   on_run proc(run: core.Run) {{
-    if sh("test ! -f done.marker").ok {{
+    if sh("test ! -f done.marker").error == nil {{
       for _ in 0..<2 {{
         with sandbox(locked) {{
           $ echo x >> count.txt; ( touch '{leak}/x.leak' ) 2>/dev/null || true
@@ -521,7 +521,7 @@ worker :: service(interval) {{
   work_dir "{work}"
 
   on_run proc(run: core.Run) {{
-    if sh("test ! -f done.marker").ok {{
+    if sh("test ! -f done.marker").error == nil {{
       parallel {{
         with sandbox(pol_a) {{
           $ touch '{zone_a}/own_a.ok'; ( touch '{zone_b}/cross_a.leak' ) 2>/dev/null || true

@@ -34,7 +34,7 @@ dev_server :: service(interval) {
 
   on_start proc() {
     server := sh("echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080", detached=true)
-    if !server.ok { fail("server did not launch: #{server.error}") }
+    if server.error != nil { fail("server did not launch: #{server.error.message}") }
     time.sleep(2s)
   }
 

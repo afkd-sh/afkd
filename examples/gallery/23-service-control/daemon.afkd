@@ -62,7 +62,7 @@ background_worker :: service(interval) {
   on_run proc(run: core.Run) {
     // A drain can outlast a `$` line's 10m, so it writes its own bound.
     drained := sh("./scripts/drain-queue.sh", timeout=1h)
-    if !drained.ok { fail("drain: #{drained.error}") }
+    if drained.error != nil { fail("drain: #{drained.error.message}") }
   }
 }
 
@@ -79,7 +79,7 @@ release :: service(manual) {
     err = daemon.set_capacity(build, 1)   // hold the shared lane down for the swap
     if err != nil { fail("daemon.set_capacity: #{err.message}") }
     swapped := sh("./scripts/swap-release.sh", timeout=30m)
-    if !swapped.ok { fail("swap: #{swapped.error}") }
+    if swapped.error != nil { fail("swap: #{swapped.error.message}") }
     err = daemon.reset_capacity(build)    // and put its declared capacity back
     if err != nil { fail("daemon.reset_capacity: #{err.message}") }
     err = daemon.restart(api_server)      // bounce onto the new release

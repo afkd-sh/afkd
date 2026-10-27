@@ -138,8 +138,8 @@ welcome :: service(interval) {
 //     with git.worktree("origin/main") {
 //       for _ in 0..<3 {
 //         coder <- "Implement the plan in plan.md. Keep changes minimal and tested."
-//         // `sh` returns a `core.Process_Result`; reading `.ok` never fails the run.
-//         if sh("cargo test").ok {
+//         // `sh` returns a `core.Process_Result`; reading its `error` never fails the run.
+//         if sh("cargo test").error == nil {
 //           break
 //         }
 //       }

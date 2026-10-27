@@ -218,8 +218,7 @@ main = true
 A config that imports this plugin declares `reviewer :: agent(echoer)` and names the
 kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
 a parameter that takes such an agent, and `echoer.Reply`, what a send to one returns, whose
-`words` field the `[[kind.reply]]` table above adds to `ok`, `text`, `duration` and
-`error`. Each worker kind has its own pair: a second, non-main kind `deep` would be
+`words` field the `[[kind.reply]]` table above adds to `text`, `duration` and `error`. Each worker kind has its own pair: a second, non-main kind `deep` would be
 `agent(echoer.deep)`, with `echoer.Deep_Agent` and `echoer.Deep_Reply`. A proc that takes
 an `echoer.Agent` takes no claude or other kind's agent (lang-v2 §9.3).
 
@@ -414,7 +413,7 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 | `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so its slots are passed the item's handle and afkd's claim keys (`every`, `max_attempts`) apply |
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo~hi` range), `required = true` or a `default` |
 | `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
-| `[[kind.reply]]` | a worker's reply field beyond `ok`, `text`, `duration` and `error`: `name` and `type` |
+| `[[kind.reply]]` | a worker's reply field beyond `text`, `duration` and `error`, and never `ok`: `name` and `type` |
 | `[[action]]` | `name`, and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
 | `[[withable]]` | `name`, and its `[[withable.param]]`s, as an action's |
 | `[config]` | a companion's or a provider's config file: its `[[config.setting]]`s, a kind setting's keys |
@@ -910,9 +909,10 @@ A `finished` envelope also carries the reply the config reads:
   of the wrong type is a malformed envelope; a member you did not declare is ignored.
 
 Both are read only beside `"outcome":"finished"`. The reply's other core fields are
-afkd's, as they are for `claude` and `codex`: `ok` is whether the run finished,
-`duration` the span afkd measured, and `error` afkd's own words for why it did not — so a
-reason of yours belongs on stderr, where the service log keeps it.
+afkd's, as they are for `claude` and `codex`: `duration` is the span afkd measured, and
+`error` is `nil` when the run finished, else an `echoer.Error` whose `message` is afkd's own
+words for why it did not — so a reason of yours belongs on stderr, where the service log
+keeps it.
 
 **The timeout and the process-group kill are afkd's.** The engine races your run against
 the agent's `timeout` and, on expiry, ends your whole process group and records
@@ -966,8 +966,8 @@ nightly :: service(interval) {
 
   on_run proc(run: core.Run) {
     review := reviewer <- "review the デプロイ notes"
-    if !review.ok {
-      fail("the review did not finish: #{review.error}")
+    if review.error != nil {
+      fail("the review did not finish: #{review.error.message}")
     }
     $ echo #{review.words} words: #{review.text}
   }

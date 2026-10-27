@@ -28,7 +28,7 @@ cards :: service(kanban) {
     kanban.move_to(item, "進行中 🚧", at=.top) // warning: the kanban.Error? that kanban.move_to returns is never used // hint: check it, as in err := kanban.move_to(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.move_to(…)
   }
   on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-    kanban.comment(card, "landed in #{outcome.duration}: #{outcome.ok}") // warning: the kanban.Error? that kanban.comment returns is never used // hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
+    kanban.comment(card, "landed in #{outcome.duration}: #{outcome.error == nil}") // warning: the kanban.Error? that kanban.comment returns is never used // hint: check it, as in err := kanban.comment(…) then if err != nil { fail(err.message) }, or drop it with _ = kanban.comment(…)
     if card == card {
       // error-next: cannot interpolate a kanban.Card // hint: interpolate one of its fields: #{card.<field>}
       $ echo #{card}

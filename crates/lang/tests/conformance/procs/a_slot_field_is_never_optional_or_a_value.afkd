@@ -16,7 +16,7 @@ lint :: proc() -> bool {
 }
 
 run_tests :: proc() -> bool {
-  return sh("cargo test").ok
+  return sh("cargo test").error == nil
 }
 
 staging :: Target {

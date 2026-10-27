@@ -166,6 +166,8 @@ impl Type {
             "Sandbox" => Type::Sandbox,
             "Queue" => Type::Queue,
             "Process_Result" => Type::ProcessResult,
+            "Process_Error" => Type::Error(ErrorOf::Process),
+            "Error" => Type::Error(ErrorOf::Std("core")),
             _ => return None,
         })
     }
@@ -374,6 +376,17 @@ impl AgentKind {
             } => format!("{}.{}", leaf(install), worker_type(kind, *main, suffix)),
         }
     }
+
+    /// Whose error a reply of the kind carries (§9.3): the vendor's `claude.Error`, or the
+    /// plugin's one `<leaf>.Error`, which its actions return too.
+    pub fn error(&self) -> ErrorOf {
+        match self {
+            AgentKind::Vendor(kind) => ErrorOf::Std(kind),
+            AgentKind::Plugin { install, .. } => ErrorOf::Plugin {
+                install: install.clone(),
+            },
+        }
+    }
 }
 
 /// The name a plugin's worker kind `kind` gives its type `suffix` (`Agent` or `Reply`),
@@ -391,15 +404,19 @@ pub(crate) fn worker_type(kind: &str, main: bool, suffix: &str) -> String {
 /// a send to one returns.
 pub(crate) const AGENT_TYPES: [&str; 2] = ["Agent", "Reply"];
 
-/// The types a vendor package gives its kind: [`AGENT_TYPES`], and a conversation with
-/// an agent of it (§9.5), which no plugin worker kind has.
-pub(crate) const VENDOR_TYPES: [&str; 3] = ["Agent", "Reply", "Session"];
+/// The types a vendor package gives its kind: [`AGENT_TYPES`], a conversation with an
+/// agent of it (§9.5), which no plugin worker kind has, and the error a failed send's
+/// reply carries.
+pub(crate) const VENDOR_TYPES: [&str; 4] = ["Agent", "Reply", "Session", "Error"];
 
 /// Whose error type a [`Type::Error`] is (§5.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorOf {
-    /// A std package's `<name>.Error`: `fs`, `git`, `daemon`, `strconv` or `json`.
+    /// A package's `<name>.Error`: std's `fs`, `git`, `daemon`, `strconv` or `json`, an
+    /// outcome's `core`, or a vendor reply's `claude` or `codex`.
     Std(&'static str),
+    /// `core.Process_Error`, what a failed process's result carries.
+    Process,
     /// A plugin's `<leaf>.Error`, which afkd provides for every imported provider.
     Plugin {
         /// The plugin's install name, `@scope/name`.
@@ -412,6 +429,7 @@ impl fmt::Display for ErrorOf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ErrorOf::Std(ns) => f.write_str(ns),
+            ErrorOf::Process => f.write_str("core"),
             ErrorOf::Plugin { install } => f.write_str(leaf(install)),
         }
     }
@@ -468,6 +486,7 @@ impl fmt::Display for Type {
             Type::Time => f.write_str("time.Time"),
             Type::Handle { install, name } => write!(f, "{}.{name}", leaf(install)),
             Type::Struct { name, .. } | Type::Schema { name, .. } => f.write_str(name),
+            Type::Error(ErrorOf::Process) => f.write_str("core.Process_Error"),
             Type::Error(of) => write!(f, "{of}.Error"),
             Type::ProcessResult => f.write_str("core.Process_Result"),
             Type::Reply(kind) => f.write_str(&kind.type_name("Reply")),
@@ -505,7 +524,7 @@ pub(crate) fn kind_text(kind: &ast::QName) -> String {
 }
 
 /// The runtime types, `core.<name>` (§5.1), as [`Type::core`] maps them.
-pub(crate) const CORE_TYPES: [&str; 7] = [
+pub(crate) const CORE_TYPES: [&str; 9] = [
     "Run",
     "Outcome",
     "Scope",
@@ -513,11 +532,16 @@ pub(crate) const CORE_TYPES: [&str; 7] = [
     "Sandbox",
     "Queue",
     "Process_Result",
+    "Process_Error",
+    "Error",
 ];
 
 /// The fields of a `core.Process_Result` (§5.4).
-pub(crate) const PROCESS_RESULT_FIELDS: [&str; 6] =
-    ["ok", "code", "stdout", "stderr", "error", "duration"];
+pub(crate) const PROCESS_RESULT_FIELDS: [&str; 5] =
+    ["code", "stdout", "stderr", "error", "duration"];
+
+/// The fields of a `core.Process_Error` (§5.4).
+pub(crate) const PROCESS_ERROR_FIELDS: [&str; 2] = ["message", "code"];
 
 /// The fields of an `fs.Error` and a `json.Error` (§5.4).
 pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
@@ -525,14 +549,15 @@ pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
 /// The fields of a `daemon.Error` (§5.4).
 pub(crate) const DAEMON_ERROR_FIELDS: [&str; 2] = ["message", "service"];
 
-/// The fields of a `git.Error`, a `strconv.Error` and a plugin's `<leaf>.Error` (§5.4).
+/// The fields of a `git.Error`, a `strconv.Error`, a `core.Error`, a vendor's
+/// `claude.Error` and a plugin's `<leaf>.Error` (§5.4).
 pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
 
 /// The fields of a `core.Run` (§14.7).
 pub(crate) const RUN_FIELDS: [&str; 2] = ["id", "scratch_dir"];
 
 /// The fields of a `core.Outcome` (§13.8).
-pub(crate) const OUTCOME_FIELDS: [&str; 3] = ["ok", "duration", "error"];
+pub(crate) const OUTCOME_FIELDS: [&str; 2] = ["duration", "error"];
 
 /// The fields of a `webhook.Request` (§13.6).
 pub(crate) const WEBHOOK_FIELDS: [&str; 4] = ["method", "path", "body", "headers"];
@@ -546,19 +571,27 @@ pub(crate) fn builtin_field(
     Some(match ty {
         Type::ProcessResult => (
             match name {
-                "ok" => Some(Type::Bool),
                 "code" => Some(Type::Int),
-                "stdout" | "stderr" | "error" => Some(Type::String),
+                "stdout" | "stderr" => Some(Type::String),
+                "error" => Some(Type::optional(Type::Error(ErrorOf::Process))),
                 "duration" => Some(Type::Duration),
                 _ => None,
             },
             &PROCESS_RESULT_FIELDS,
         ),
+        Type::Error(ErrorOf::Process) => (
+            match name {
+                "message" => Some(Type::String),
+                "code" => Some(Type::Int),
+                _ => None,
+            },
+            &PROCESS_ERROR_FIELDS,
+        ),
         Type::Error(of) => {
             let fields: &[&str] = match of {
                 ErrorOf::Std("fs" | "json") => &FS_ERROR_FIELDS,
                 ErrorOf::Std("daemon") => &DAEMON_ERROR_FIELDS,
-                ErrorOf::Std(_) | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
+                ErrorOf::Std(_) | ErrorOf::Process | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
             };
             (fields.contains(&name).then_some(Type::String), fields)
         }
@@ -568,9 +601,8 @@ pub(crate) fn builtin_field(
         ),
         Type::Outcome => (
             match name {
-                "ok" => Some(Type::Bool),
                 "duration" => Some(Type::Duration),
-                "error" => Some(Type::String),
+                "error" => Some(Type::optional(Type::Error(ErrorOf::Std("core")))),
                 _ => None,
             },
             &OUTCOME_FIELDS,
@@ -587,6 +619,12 @@ pub(crate) fn builtin_field(
     })
 }
 
+/// Whether a value of `ty` reports a failure as its `error`, nil when it worked, and has
+/// no `ok` (§5.4, §9.3, §13.8): a process result, a reply or an outcome.
+pub(crate) fn failure_field(ty: &Type) -> bool {
+    matches!(ty, Type::ProcessResult | Type::Reply(_) | Type::Outcome)
+}
+
 /// A reply field as a kind reads it (§9.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReplyField {
@@ -594,7 +632,7 @@ pub(crate) enum ReplyField {
     Found(Type),
     /// Only the named reply types have it: `claude.Reply`.
     NotForKind(String),
-    /// A plugin kind's field other than the four every reply has: its manifest's
+    /// A plugin kind's field other than the three every reply has: its manifest's
     /// `[[kind.reply]]` types it, or the kind has no such field.
     Manifest,
     /// No kind has it.
@@ -602,18 +640,17 @@ pub(crate) enum ReplyField {
 }
 
 /// A worker reply's core fields, which every kind has (§9.3).
-pub(crate) const CORE_REPLY: [&str; 4] = ["ok", "text", "duration", "error"];
+pub(crate) const CORE_REPLY: [&str; 3] = ["text", "duration", "error"];
 
 /// The fields of a reply of every kind, then those of some.
-pub(crate) const REPLY_FIELDS: [&str; 7] = [
-    "ok", "text", "duration", "error", "cost", "turns", "session",
-];
+pub(crate) const REPLY_FIELDS: [&str; 6] =
+    ["text", "duration", "error", "cost", "turns", "session"];
 
 /// Field `name` of the reply of an agent of `kind`.
 pub(crate) fn reply_field(kind: &AgentKind, name: &str) -> ReplyField {
     let (ty, kinds): (Type, &[&str]) = match name {
-        "ok" => (Type::Bool, &[]),
-        "text" | "error" => (Type::String, &[]),
+        "text" => (Type::String, &[]),
+        "error" => (Type::optional(Type::Error(kind.error())), &[]),
         "duration" => (Type::Duration, &[]),
         "cost" => (Type::Float, &["claude"]),
         "turns" => (Type::Int, &["claude", "codex"]),
@@ -1151,8 +1188,79 @@ mod tests {
         assert_eq!(reply_field(&fast(), "cost"), ReplyField::Manifest);
         assert_eq!(reply_field(&fast(), "score"), ReplyField::Manifest);
         assert_eq!(reply_field(&fast(), "verdikt"), ReplyField::Manifest);
-        assert_eq!(reply_field(&fast(), "ok"), ReplyField::Found(Type::Bool));
         assert_eq!(reply_field(&CLAUDE, "txt"), ReplyField::Missing);
+        // No reply has `ok`: a vendor's is missing, and a plugin's would be its
+        // manifest's, which may not declare it.
+        assert_eq!(reply_field(&CLAUDE, "ok"), ReplyField::Missing);
+        assert_eq!(reply_field(&fast(), "ok"), ReplyField::Manifest);
+    }
+
+    #[test]
+    fn a_failure_is_an_error_of_the_values_own_domain() {
+        let error = |of| Some(Type::optional(Type::Error(of)));
+        assert_eq!(
+            builtin_field(&Type::ProcessResult, "error").map(|(ty, _)| ty),
+            Some(error(ErrorOf::Process))
+        );
+        assert_eq!(
+            builtin_field(&Type::Outcome, "error").map(|(ty, _)| ty),
+            Some(error(ErrorOf::Std("core")))
+        );
+        for ty in [Type::ProcessResult, Type::Outcome] {
+            assert_eq!(
+                builtin_field(&ty, "ok").map(|(ty, _)| ty),
+                Some(None),
+                "{ty}"
+            );
+            assert!(failure_field(&ty), "{ty}");
+        }
+        assert_eq!(
+            reply_field(&CLAUDE, "error"),
+            ReplyField::Found(Type::optional(Type::Error(ErrorOf::Std("claude"))))
+        );
+        assert_eq!(
+            reply_field(&CODEX, "error"),
+            ReplyField::Found(Type::optional(Type::Error(ErrorOf::Std("codex"))))
+        );
+        assert_eq!(
+            reply_field(&fast(), "error"),
+            ReplyField::Found(Type::optional(Type::Error(ErrorOf::Plugin {
+                install: "@test/kanban".into()
+            })))
+        );
+        assert!(failure_field(&Type::Reply(fast())));
+        assert!(!failure_field(&Type::Error(ErrorOf::Process)));
+        assert!(!failure_field(&Type::optional(Type::ProcessResult)));
+        // A process's error carries its exit status; every other one only its message.
+        let process = Type::Error(ErrorOf::Process);
+        assert_eq!(
+            builtin_field(&process, "code"),
+            Some((Some(Type::Int), &PROCESS_ERROR_FIELDS[..]))
+        );
+        assert_eq!(
+            builtin_field(&process, "message").map(|(ty, _)| ty),
+            Some(Some(Type::String))
+        );
+        assert_eq!(
+            builtin_field(&Type::Error(ErrorOf::Std("core")), "code"),
+            Some((None, &ERROR_FIELDS[..]))
+        );
+        assert_eq!(
+            builtin_field(&Type::Error(ErrorOf::Std("claude")), "message").map(|(ty, _)| ty),
+            Some(Some(Type::String))
+        );
+        assert_eq!(process.to_string(), "core.Process_Error");
+        assert_eq!(Type::Error(ErrorOf::Std("core")).to_string(), "core.Error");
+        assert_eq!(
+            Type::Error(ErrorOf::Std("claude")).to_string(),
+            "claude.Error"
+        );
+        assert_eq!(
+            with_article(&Type::optional(process.clone())),
+            "a core.Process_Error?"
+        );
+        assert!(!process.fits(&Type::Error(ErrorOf::Std("core"))));
+        assert!(!process.comparable() && !process.interpolates());
     }
 
     #[test]

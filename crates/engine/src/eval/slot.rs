@@ -12,7 +12,7 @@ use crate::action::PostRun;
 use crate::context::RunContext;
 use crate::payload::{Item, Payload, WebhookRequest};
 
-use super::value::{Handle, Val};
+use super::value::{CallError, Handle, Val};
 
 /// The arguments `ctx`'s run passes its slot, in the order a slot's parameters name
 /// them: `run` when the slot is `passed_run`, the payload when the trigger stamped one,
@@ -96,12 +96,17 @@ fn noun(name: &str) -> String {
     name.to_lowercase().replace('_', " ")
 }
 
-/// A `core.Outcome`.
+/// A `core.Outcome`: its `error` a `core.Error` holding the run's fault, `nil` when the
+/// run worked.
 fn outcome(post_run: &PostRun) -> Val {
+    let error = if post_run.ok {
+        Val::Nil
+    } else {
+        Val::Error(Box::new(CallError::new(post_run.error.clone())))
+    };
     record([
-        ("ok", Val::Bool(post_run.ok)),
         ("duration", Val::Duration(super::ms(post_run.duration))),
-        ("error", Val::Str(post_run.error.clone())),
+        ("error", error),
     ])
 }
 

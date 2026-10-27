@@ -79,10 +79,10 @@ bump :: proc() {
       Bump each dependency: read its
       migration guide, then migrate.
     `
-    if !got.ok { fail(got.error) }
+    if got.error != nil { fail(got.error.message) }
     // no changes: the run ends here
     r := $ git commit -am deps
-    if !r.ok { return }
+    if r.error != nil { return }
     // don't take the agent's word
     $ cargo test
     $ git push origin HEAD
@@ -97,7 +97,7 @@ weekly_bump :: service(daily) {
 
   on_run proc(run: core.Run) {
     r := git.fetch("origin", "main")
-    if !r.ok { fail(r.error) }
+    if r.error != nil { fail(r.error.message) }
     bump()
   }
 }

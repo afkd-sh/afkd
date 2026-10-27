@@ -1,0 +1,44 @@
+// case: check
+// spec: 5.4, 5.10, 9.3
+// A failure's error types, `core.Process_Error`, `core.Error`, `claude.Error` and
+// `codex.Error`, are ordinary types: a parameter's, a return's, a struct field's and a
+// list item's, each `T?` where it may be nil.
+import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+
+writer :: agent(claude) { }
+reviewer :: agent(codex) { }
+
+Failures :: struct {
+  build: core.Process_Error?,
+  run: core.Error?,
+  review: claude.Error?,
+  second: codex.Error?,
+}
+
+why :: proc(e: core.Process_Error) -> string {
+  return "#{e.message} (exit #{e.code})"
+}
+
+first :: proc(errors: list[core.Process_Error?]) -> core.Process_Error? {
+  for e in errors {
+    if e != nil { return e }
+  }
+  return nil
+}
+
+noted :: proc(outcome: core.Outcome) -> core.Error? {
+  return outcome.error
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    built := sh("cargo build — 日本 ✓")
+    tested := $ cargo test
+    reply := writer <- "summarise"
+    second := reviewer <- "review"
+    failures := Failures{ build: built.error, run: nil, review: reply.error, second: second.error }
+    e := first([ built.error, tested.error ])
+    if e != nil { fail(why(e)) }
+    if failures.review != nil || failures.second != nil { fail("an agent failed") }
+  }
+}

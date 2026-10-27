@@ -25,11 +25,11 @@ run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
 }
 
 lint :: proc(dir: string) -> bool {
-  return sh("cd #{dir} && make lint").ok
+  return sh("cd #{dir} && make lint").error == nil
 }
 
 run_tests :: proc(dir: string) -> bool {
-  return sh("cd #{dir} && cargo test").ok
+  return sh("cd #{dir} && cargo test").error == nil
 }
 
 report :: proc(name: string) {

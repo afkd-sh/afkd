@@ -23,11 +23,11 @@ deploy :: service(interval) {
   on_run proc(run: core.Run) {
     // A `$` line stops at 10m, so the build and the deploy write their own timeouts.
     built := sh("./scripts/build.sh", timeout=30m)
-    if !built.ok { fail("build: #{built.error}") }
+    if built.error != nil { fail("build: #{built.error.message}") }
 
     with env.vars({ DEPLOY_ENV: "production" }) {
       deployed := sh("./scripts/deploy.sh", timeout=30m)
-      if !deployed.ok { fail("deploy: #{deployed.error}") }
+      if deployed.error != nil { fail("deploy: #{deployed.error.message}") }
     }
   }
 }

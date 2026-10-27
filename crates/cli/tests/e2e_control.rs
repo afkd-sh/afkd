@@ -52,7 +52,7 @@ develop :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f started.marker").ok {
+    if sh("test ! -f started.marker").error == nil {
       r := sh("touch started.marker; sleep 30")
       $ touch after.marker
     }

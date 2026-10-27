@@ -1,15 +1,20 @@
 // case: run
 // spec: 14.1, 5.4
-// `sh` hands back what the command did: not ok, its exit code, its stdout and stderr
-// verbatim, and an error naming the status; a command killed by a signal reads code -1
-// and the signal's name. Its stdout is printed as it runs, its stderr is not.
+// `sh` hands back what the command did: its exit code, its stdout and stderr verbatim,
+// and an error naming the status and repeating the code; a command killed by a signal
+// reads code -1 and the signal's name. Its stdout is printed as it runs, its stderr is not.
 import "core"; import "core:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
     r := sh("printf '%s\\n' 'first line' \"日本語 ✓ it's\"; echo 'warn: ünïcode' >&2; exit 3")
-    $ printf '<%s>\n' #{r.ok} #{r.code} #{r.stdout} #{r.stderr} #{r.error}
+    $ printf '<%s>\n' #{r.error == nil} #{r.code} #{r.stdout} #{r.stderr}
+    if r.error != nil {
+      $ printf '<%s>\n' #{r.error.message} #{r.error.code}
+    }
     k := sh("kill -TERM $$")
-    $ echo #{k.ok} #{k.code} #{k.error}
+    if k.error != nil {
+      $ echo #{k.code} #{k.error.message} #{k.error.code}
+    }
   }
 }

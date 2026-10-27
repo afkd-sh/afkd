@@ -20,12 +20,12 @@ site :: service(manual) {
     verdict: string = r.verdict
     $ echo #{count} #{len(tags)} #{verdict} #{r.text}
     _ = r.verdikt // error: scribe.Reply has no field "verdikt" // hint: did you mean "verdict"?
-    _ = r.turns // error: scribe.Reply has no field "turns" // hint: its fields are ok, text, duration, error, score, tags and verdict
-    _ = r.cost // error: scribe.Reply has no field "cost" // hint: its fields are ok, text, duration, error, score, tags and verdict
+    _ = r.turns // error: scribe.Reply has no field "turns" // hint: its fields are text, duration, error, score, tags and verdict
+    _ = r.cost // error: scribe.Reply has no field "cost" // hint: its fields are text, duration, error, score, tags and verdict
     bad := r.score + "x" // error: cannot apply + to int and string // hint: write "#{r.score}x"
     wrong: string = r.tags // error: expected string, found list[string]
     $ echo #{bad} #{wrong}
     d := thinker <- "think it over ✓"
-    _ = d.score // error: scribe.Deep_Reply has no field "score" // hint: its fields are ok, text, duration and error
+    _ = d.score // error: scribe.Deep_Reply has no field "score" // hint: its fields are text, duration and error
   }
 }

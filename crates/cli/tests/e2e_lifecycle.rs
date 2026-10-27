@@ -32,7 +32,7 @@ alpha :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f alpha.done").ok {
+    if sh("test ! -f alpha.done").error == nil {
       $ touch alpha.done
     }
   }
@@ -46,7 +46,7 @@ beta :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f beta.done").ok {
+    if sh("test ! -f beta.done").error == nil {
       $ touch beta.done
     }
   }
@@ -140,7 +140,7 @@ driver :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f driven.marker").ok {
+    if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
       daemon.stop(db)
       $ echo driver-after >> order.log
@@ -216,7 +216,7 @@ deploy :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f driven.marker").ok {
+    if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
       daemon.stop(bosse)
       $ echo after >> parked.log
@@ -294,7 +294,7 @@ driver :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f driven.marker").ok {
+    if sh("test ! -f driven.marker").error == nil {
       $ touch driven.marker
       err := daemon.stop(db, wait=true, timeout=300ms)
       if err != nil { fail("daemon.stop: #{err.message}") }
@@ -348,7 +348,7 @@ probe :: service(interval) {
   }
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").ok {
+    if sh("test ! -f done.marker").error == nil {
       $ echo probed
       $ touch done.marker
     }

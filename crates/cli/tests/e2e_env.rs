@@ -26,7 +26,7 @@ worker :: service(interval) {
   env   { GREETING: env.get("AFKD_E2E_UNSET_9D2B") ?? "fallback" }
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").ok {
+    if sh("test ! -f done.marker").error == nil {
       e := env.get("AFKD_E2E_EMPTY")
       prefix := "AFKD_E2E_"
       u := env.get("#{prefix}UNSET_9D2B")

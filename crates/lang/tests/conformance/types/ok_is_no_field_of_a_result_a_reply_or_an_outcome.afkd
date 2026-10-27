@@ -1,0 +1,60 @@
+// case: fail
+// spec: 5.4, 5.10, 9.3, 13.8
+// A process result, a reply and an outcome have no `ok`: a failure is the value's
+// `error`, nil when it worked. Reading `ok` is an error whose hint writes the test, the
+// value's own text in it, and a manifest can never give a reply one.
+import "core"; import "core:git"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+
+import "@test/kanban"
+
+writer :: agent(claude) { }
+reviewer :: agent(codex) { }
+
+built :: proc() -> bool {
+  r := sh("cargo build — 日本")
+  if r.error != nil { fail(r.error.message) }
+  return r.ok // error: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test r.error != nil, or r.error == nil for a success
+}
+
+called :: proc() {
+  if !sh("exit 1").ok { fail("exit 1") } // error: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test sh("exit 1").error != nil, or sh("exit 1").error == nil for a success
+}
+
+fetched :: proc() -> bool {
+  d := $ git diff --quiet
+  f := git.fetch("origin", "master")
+  // error-next: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test d.error != nil, or d.error == nil for a success
+  return d.ok && f.error == nil
+}
+
+fetched_too :: proc() -> bool {
+  f := git.fetch("origin", "ünï")
+  return f.ok // error: core.Process_Result has no field "ok" // hint: a failure is its error, nil when it worked: test f.error != nil, or f.error == nil for a success
+}
+
+asked :: proc(fast: kanban.Fast_Agent) {
+  w := writer <- "summarise the diff ✓"
+  if w.ok { return } // error: claude.Reply has no field "ok" // hint: a failure is its error, nil when it worked: test w.error != nil, or w.error == nil for a success
+  c := reviewer <- "review it"
+  if c.ok { return } // error: codex.Reply has no field "ok" // hint: a failure is its error, nil when it worked: test c.error != nil, or c.error == nil for a success
+  k := fast <- "triage — トリアージ"
+  if k.ok { return } // error: kanban.Fast_Reply has no field "ok" // hint: a failure is its error, nil when it worked: test k.error != nil, or k.error == nil for a success
+  if (writer <- "again").ok { return } // error: claude.Reply has no field "ok" // hint: a failure is its error, nil when it worked: test (writer <- "again").error != nil, or (writer <- "again").error == nil for a success
+  if k.error != nil { fail(k.error.message) }
+}
+
+landed :: proc(outcome: core.Outcome) -> bool {
+  if outcome.error != nil {
+    $ echo "failed: #{outcome.error.message}"
+  }
+  return outcome.ok // error: core.Outcome has no field "ok" // hint: a failure is its error, nil when it worked: test outcome.error != nil, or outcome.error == nil for a success
+}
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    _ = built()
+    called()
+    _ = fetched()
+    _ = fetched_too()
+  }
+}

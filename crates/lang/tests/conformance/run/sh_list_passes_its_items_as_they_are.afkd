@@ -9,6 +9,6 @@ site :: service(manual) {
     name := "my box"
     r := sh([ "printf", "<%s>\n", "stop", name ])
     _ = sh([ "printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓", "" ])
-    $ echo #{r.ok}
+    $ echo #{r.error == nil}
   }
 }

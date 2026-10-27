@@ -15,5 +15,5 @@ ship :: proc(model: string, paths: list[string]) {
     return model // error: local proc "helper" cannot capture parameter "model" // hint: add a parameter to "helper" and pass model in
   }
   REGION_NAME :: env.get("REGION") ?? "eu-north"
-  writer <- "ship #{LABEL} to #{REGION_NAME}: #{helper()}" // warning: the claude.Reply that writer <- … returns is never used // hint: check it, as in r := writer <- … then if !r.ok { fail(r.error) }, or drop it with _ = writer <- …
+  writer <- "ship #{LABEL} to #{REGION_NAME}: #{helper()}" // warning: the claude.Reply that writer <- … returns is never used // hint: check it, as in r := writer <- … then if r.error != nil { fail(r.error.message) }, or drop it with _ = writer <- …
 }

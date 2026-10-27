@@ -236,7 +236,7 @@ fn none_is_no_settings_word_and_password_nil_stays() {
             "",
             "    with sandbox(jail) {\n      $ echo \"夜間メモ — notes ✓\"\n    }\n    \
              r := cold <- \"summarise the notes — 日本語 ✓\\nthen list the risks\"\n    \
-             if !r.ok { fail(r.error) }\n",
+             if r.error != nil { fail(r.error.message) }\n",
         );
         let daemon = "daemon {\n  listen   \"0.0.0.0:8788\"\n  password nil\n}\n";
         main(&format!("{daemon}\n{jail}\n{cold}\n{notes}"))

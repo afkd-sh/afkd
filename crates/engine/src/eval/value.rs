@@ -56,20 +56,21 @@ pub(crate) enum Val {
 /// A `core.Process_Result` (§5.4).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallResult {
-    pub(crate) ok: bool,
     pub(crate) code: i64,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
-    pub(crate) error: String,
+    /// Why it failed, a `core.Process_Error`'s `message`; `None` when it worked.
+    pub(crate) error: Option<String>,
     pub(crate) duration_ms: i64,
 }
 
 /// A package's error (§5.4): `fs.Error`, `daemon.Error`, `git.Error`, `strconv.Error`,
-/// `json.Error` or a plugin's `<leaf>.Error`, which the checker tells apart.
+/// `json.Error`, a plugin's `<leaf>.Error`, or what a failed process's result, reply or
+/// outcome carries, which the checker tells apart.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {
     /// Always `message`; `path` for an `fs.Error` and a `json.Error`, `service` for a
-    /// `daemon.Error`.
+    /// `daemon.Error`, `code` for a `core.Process_Error`.
     pub(crate) fields: BTreeMap<String, Val>,
 }
 
@@ -86,15 +87,21 @@ impl CallError {
         self.fields.insert(field.to_string(), Val::Str(value));
         self
     }
+
+    /// This error with its `code` set to `code`: a `core.Process_Error`'s exit status.
+    pub(crate) fn with_code(mut self, code: i64) -> Self {
+        self.fields.insert("code".to_string(), Val::Int(code));
+        self
+    }
 }
 
 /// A reply of any kind (§9.3).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Reply {
-    pub(crate) ok: bool,
     pub(crate) text: String,
     pub(crate) duration_ms: i64,
-    pub(crate) error: String,
+    /// Why the send failed, its kind's error's `message`; `None` when it worked.
+    pub(crate) error: Option<String>,
     /// The US dollars claude reported for the send, unrounded; `0.0` when unreported
     /// or failed.
     pub(crate) cost: Float,

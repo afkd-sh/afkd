@@ -24,8 +24,8 @@ develop :: service(manual) {
       $ make
     }
     planned := cold <- "plan the build — 日本語 ✓\nthen list the risks"
-    if !planned.ok { fail(planned.error) }
+    if planned.error != nil { fail(planned.error.message) }
     reviewed := dotted <- "review it"
-    if !reviewed.ok { fail(reviewed.error) }
+    if reviewed.error != nil { fail(reviewed.error.message) }
   }
 }

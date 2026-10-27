@@ -25,7 +25,7 @@ pick :: proc(name: string, tries := TRIES, target: Target = .staging, hint: stri
   }
   if name != "" && target == .production && pause > 1s {
     reply: claude.Reply = coder <- label
-    if !reply.ok { fail(reply.error) }
+    if reply.error != nil { fail(reply.error.message) }
   }
   return maybe ?? label
 }
@@ -33,7 +33,7 @@ pick :: proc(name: string, tries := TRIES, target: Target = .staging, hint: stri
 pick_one :: service(manual) {
   on_run proc(run: core.Run) {
     chosen := pick("Zoë", 2, .production, "ヒント")
-    if sh("test -n '#{chosen}'").ok {
+    if sh("test -n '#{chosen}'").error == nil {
       $ echo #{chosen}
     }
   }

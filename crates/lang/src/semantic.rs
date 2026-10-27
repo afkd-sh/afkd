@@ -187,7 +187,7 @@ coder :: agent(claude) {
 
 helper :: proc() {
   reply := coder <- "go — 日本語で"
-  if !reply.ok { fail("coder: #{reply.error}") }
+  if reply.error != nil { fail("coder: #{reply.error.message}") }
 }
 
 svc :: service(interval) {

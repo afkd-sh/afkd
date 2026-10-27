@@ -64,7 +64,7 @@ ticker :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").ok {
+    if sh("test ! -f done.marker").error == nil {
       $ touch done.marker
     }
   }
@@ -155,7 +155,7 @@ worker :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").ok {
+    if sh("test ! -f done.marker").error == nil {
       with env.vars({ K: "v" }) {
         with sandbox(locked) {
           $ printf '%s' "$K" > out

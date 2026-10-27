@@ -18,7 +18,7 @@ beat :: service(interval) {
     $ echo run: #{run.id}
     $ touch #{run.scratch_dir}/scratch.flag
     probe := $ test -f v2.flag
-    if probe.ok {
+    if probe.error == nil {
       $ echo branch: seen
       $ touch done.marker
     } else {

@@ -607,10 +607,10 @@ fn write_reason(err: &io::Error) -> String {
 /// exit status and git's stderr.
 fn is_merged(result: &CallResult) -> Val {
     Val::Values(match result.code {
-        _ if result.ok => vec![Val::Bool(true), Val::Nil],
+        _ if result.error.is_none() => vec![Val::Bool(true), Val::Nil],
         1 => vec![Val::Bool(false), Val::Nil],
         _ => {
-            let mut message = result.error.clone();
+            let mut message = result.error.clone().unwrap_or_default();
             let stderr = result.stderr.trim();
             if !stderr.is_empty() {
                 message.push_str(": ");

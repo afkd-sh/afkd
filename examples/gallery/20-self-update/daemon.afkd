@@ -36,11 +36,12 @@ afkd_selfupdate :: service(interval) {
   on_run proc(run: core.Run) {
     // Only pull when the tracked branch actually moved: compare local HEAD against
     // the remote tip first, so a no-op poll never pulls, installs, or restarts.
-    if sh("test \"$(git rev-parse HEAD)\" != \"$(git ls-remote origin master | cut -f1)\"").ok {
+    moved := $ test "$(git rev-parse HEAD)" != "$(git ls-remote origin master | cut -f1)"
+    if moved.error == nil {
       $ git pull --ff-only
       // A cold install outlasts a `$` line's 10m, so it writes its own bound.
       installed := sh("cargo xtask install", timeout=1h)
-      if !installed.ok { fail("install: #{installed.error}") }
+      if installed.error != nil { fail("install: #{installed.error.message}") }
     }
   }
 }

@@ -12,5 +12,5 @@ collect :: proc(xs: list[string], ~seen: map[int] = { }, ~extra := [ ]) { // err
   m := env.vars({ }) // error: a core.Scope is valid only directly after with // hint: enter it: with env.vars({ }) { … }
   y := xs + [ ]
   z := [ ] + [ ] // error: cannot infer the item type of an empty list // hint: write it where its type is known, such as an argument or an assignment to a typed local
-  sh("true", env={ }) // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if !r.ok { fail(r.error) }, or drop it with _ = sh(…)
+  sh("true", env={ }) // warning: the core.Process_Result that sh returns is never used // hint: check it, as in r := sh(…) then if r.error != nil { fail(r.error.message) }, or drop it with _ = sh(…)
 }

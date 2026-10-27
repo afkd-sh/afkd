@@ -597,11 +597,13 @@ fn language_words() -> BTreeSet<String> {
 /// prose names it inside a longer span (`develop.0`, `shared.heavy`) instead.
 const NON_KEY_TOKENS: &[&str] = &[
     // The fields of the built-in types (lang-v2 §5.4, §5.10; `crates/lang/src/types.rs`
-    // `PROCESS_RESULT_FIELDS`, `RUN_FIELDS`, `WEBHOOK_FIELDS` and the reply fields), which
-    // the lang crate keeps private. `id`, `duration`, `session` and `service` need no row:
+    // `PROCESS_RESULT_FIELDS`, `ERROR_FIELDS`, `RUN_FIELDS`, `WEBHOOK_FIELDS` and the reply
+    // fields), which the lang crate keeps private, and `ok`, which the manuals name as the
+    // field no result, reply or outcome has. `id`, `duration`, `session` and `service` need no row:
     // they are a handle's field, a primitive type, an agent key and a definition kind.
     "ok",
     "error",
+    "message",
     "method",
     "path",
     "body",
@@ -2554,7 +2556,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
                    daemon.stop(self)\n\
                    daemon.run(shared.nightly)\n\
                    reply := reviewer <- \"again, #{run.id}\"\n\
-                   if !reply.ok { fail(\"no review\") }\n";
+                   if reply.error != nil { fail(\"no review\") }\n";
     let text = wrapped(Shape::Steps, partial);
     // One definition per distinct name, no duplicate for the repeated agent — and the
     // prompt's, the comment's and the command's prose never became a definition.
@@ -3087,7 +3089,7 @@ const FRAGMENTS_PAGE: &str = r#"# Fragments
 reply := reviewer <- `
   差分を確認して ✓
   `
-if !reply.ok{ fail("échec") }
+if reply.error != nil{ fail("échec") }
 ```
 
 ```afkd fragment
@@ -3122,7 +3124,7 @@ fn a_fragment_fence_is_formatted_in_the_first_frame_that_parses() {
     assert_eq!((rewrite.first, rewrite.lines), (4, 4));
     assert_eq!(
         rewrite.text,
-        "reply := reviewer <- `\n  差分を確認して ✓\n  `\nif !reply.ok { fail(\"échec\") }\n"
+        "reply := reviewer <- `\n  差分を確認して ✓\n  `\nif reply.error != nil { fail(\"échec\") }\n"
     );
     assert!(
         unparsed.message.starts_with("fragments.md:20: ")
@@ -4692,7 +4694,7 @@ worker :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f started.marker").ok {
+    if sh("test ! -f started.marker").error == nil {
       $ touch started.marker; sleep 30
     }
   }

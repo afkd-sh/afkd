@@ -1,0 +1,119 @@
+// case: fail
+// spec: 5.4, 5.7, 5.10, 9.3
+// A process result's, a reply's and an outcome's `error` is a typed error of its own
+// domain, nil when it worked: tested against nil, never interpolated, never compared.
+// The `error` of a local or parameter narrows as the local would; a field path's, a
+// call's and an item's does not.
+import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+
+import "@test/kanban"
+
+writer :: agent(claude) { }
+reviewer :: agent(codex) { }
+
+Ran :: struct { result: core.Process_Result }
+
+typed :: proc(fast: kanban.Fast_Agent, outcome: core.Outcome) {
+  r := sh("cargo test — 日本")
+  reply := writer <- "summarise ✓"
+  codex_reply := reviewer <- "review"
+  k := fast <- "triage"
+  e: core.Process_Error? = r.error
+  c: claude.Error? = reply.error
+  x: codex.Error? = codex_reply.error
+  f: kanban.Error? = k.error
+  o: core.Error? = outcome.error
+  w: claude.Error? = r.error // error: expected claude.Error?, found core.Process_Error? // note: local w is declared here (daemon.afkd:26)
+  _ = r.err // error: core.Process_Result has no field "err" // hint: did you mean "error"?
+  if e != nil && c != nil && x != nil && f != nil && o != nil && w != nil { fail(e.message) }
+}
+
+unchecked :: proc() {
+  r := sh("make")
+  // error-next: cannot interpolate a core.Process_Error? // hint: r.error is nil when the call worked: check it first, then read a field: if r.error != nil { … #{r.error.message} … }
+  $ echo "#{r.error}"
+  // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
+  $ echo #{r.error.message}
+  s := sh("make lint")
+  if r.error == s.error { return } // error: core.Process_Error? values cannot be compared
+}
+
+checked :: proc() {
+  r := sh("exit 3")
+  if r.error != nil {
+    $ echo "#{r.error.message} #{r.error.code}"
+  }
+  reply := writer <- "go"
+  if reply.error != nil { fail(reply.error.message) }
+  if r.error == nil {
+    $ echo worked
+  } else {
+    $ echo #{r.error.message}
+  }
+  if r.error != nil && r.error.code > 1 { fail("exit #{r.error.code}") }
+}
+
+after_a_return :: proc(outcome: core.Outcome) {
+  r := sh("exit 3")
+  if r.error == nil { return }
+  $ echo "#{r.error.message} #{r.error.code}"
+  if outcome.error == nil { fail("the run worked") }
+  $ echo #{outcome.error.message}
+}
+
+after_a_fail :: proc() {
+  r := sh("exit 3")
+  if r.error != nil { fail(r.error.message) }
+  // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
+  $ echo #{r.error.message}
+}
+
+through_an_optional :: proc(p: core.Process_Result?) {
+  if p != nil {
+    if p.error != nil { fail(p.error.message) }
+  }
+}
+
+assigned :: proc() {
+  r := sh("exit 3")
+  if r.error != nil {
+    r = sh("true")
+    // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: check it first: if r.error != nil { … r.error.message … }
+    $ echo #{r.error.message}
+  }
+}
+
+codex_fields :: proc() {
+  reply := reviewer <- "review"
+  if reply.error != nil {
+    // error-next: codex.Error has no field "code" // hint: its fields are message
+    $ echo #{reply.error.code}
+  }
+}
+
+not_narrowed :: proc(ran: Ran, rs: list[core.Process_Result]) {
+  if ran.result.error != nil {
+    // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: copy it into a local and check that: x := ran.result.error, then if x != nil { … }
+    $ echo #{ran.result.error.message}
+  }
+  if sh("make").error != nil {
+    // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: copy it into a local and check that: x := sh("make").error, then if x != nil { … }
+    $ echo #{sh("make").error.message}
+  }
+  if rs[0].error != nil {
+    // error-next: cannot read .message of a core.Process_Error?, which may be nil // hint: copy it into a local and check that: x := rs[0].error, then if x != nil { … }
+    $ echo #{rs[0].error.message}
+  }
+}
+
+misspelled :: proc(e: core.Proces_Error) { } // error: unknown type "core.Proces_Error" // hint: did you mean "core.Process_Error"?
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    unchecked()
+    checked()
+    after_a_fail()
+    assigned()
+    codex_fields()
+  }
+}

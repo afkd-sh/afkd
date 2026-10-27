@@ -2965,7 +2965,7 @@ mod tests {
             in_else :: service(interval) {
               every 1s
               on_run proc(run: core.Run) {
-                if sh("true").ok {
+                if sh("true").error == nil {
                   $ true
                 } else {
                   with sandbox(jail) {

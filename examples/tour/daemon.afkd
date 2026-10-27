@@ -53,24 +53,24 @@ ship_task :: proc() {
     Read the task description, explore the repository, and write a concise
     implementation plan to plan.md. Do not write code yet.
     `
-  if !planned.ok { fail("planner: #{planned.error}") }
+  if planned.error != nil { fail("planner: #{planned.error.message}") }
 
   // 2) Implement inside a throwaway worktree cut from origin/main, up to 3 tries.
   // `with` runs a block inside a scope and always tears it down after.
   with git.worktree("origin/main") {
     for _ in 0..<3 {
       built := agents.coder <- "Implement the plan in plan.md. Keep changes minimal and tested."
-      if !built.ok { fail("coder: #{built.error}") }
+      if built.error != nil { fail("coder: #{built.error.message}") }
       // `sh` returns a result and never fails the run by itself. Stop once the tests
       // pass. Like a `$` line it stops at 10m, unless it writes a longer timeout.
-      if sh("cargo test", timeout=30m).ok {
+      if sh("cargo test", timeout=30m).error == nil {
         break
       }
     }
 
     // 3) Review before handing the work off, with the read-only reviewer.
     reviewed := agents.reviewer <- "Review the diff for correctness and clarity. Be strict: do not modify anything."
-    if !reviewed.ok { fail("reviewer: #{reviewed.error}") }
+    if reviewed.error != nil { fail("reviewer: #{reviewed.error.message}") }
   }
 }
 
@@ -111,7 +111,7 @@ nightly_docs :: service(interval) {
 
   on_run proc(run: core.Run) {
     reply := agents.codexer <- "Scan the docs/ folder for anything stale and list the fixes."
-    if !reply.ok { fail("codexer: #{reply.error}") }
+    if reply.error != nil { fail("codexer: #{reply.error.message}") }
   }
 
   // `on_stop` runs ONCE when the service stops, on every exit path, including a
@@ -136,7 +136,7 @@ standup_prep :: service(daily) {
 
   on_run proc(run: core.Run) {
     reply := agents.reviewer <- "Summarize what changed since the last run and flag anything urgent."
-    if !reply.ok { fail("reviewer: #{reply.error}") }
+    if reply.error != nil { fail("reviewer: #{reply.error.message}") }
   }
 }
 
@@ -173,6 +173,6 @@ rebuild_docs :: service(fswatch) {
   // `changes` is the list of paths that started this run.
   on_run proc(run: core.Run, changes: list[string]) {
     docs := sh("make docs", timeout=30m)
-    if !docs.ok { fail("make docs: #{docs.error}") }
+    if docs.error != nil { fail("make docs: #{docs.error.message}") }
   }
 }

@@ -152,7 +152,7 @@ fn run_pipeline(
 /// The sentinel-guarded body that sends to the agent, writes `after.txt`, then touches the
 /// completion marker. The marker is touched **after** the send returns, so once it exists
 /// the agent (and thus the skill's message POST) has completed. Only the first run does work.
-const SEND_BODY: &str = r#"    if sh("test ! -f done.marker").ok {
+const SEND_BODY: &str = r#"    if sh("test ! -f done.marker").error == nil {
       poster <- "post the reply"
       $ echo proceeded > after.txt
       $ touch done.marker

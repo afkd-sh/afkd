@@ -22,6 +22,6 @@ nightly_review :: service(daily) {
 
   on_run proc(run: core.Run) {
     reply := shared.reviewer <- "Review yesterday's merged commits and flag anything risky."
-    if !reply.ok { fail("reviewer: #{reply.error}") }
+    if reply.error != nil { fail("reviewer: #{reply.error.message}") }
   }
 }

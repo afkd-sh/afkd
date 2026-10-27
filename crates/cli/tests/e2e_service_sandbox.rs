@@ -120,7 +120,7 @@ worker :: service(interval) {{
   }}
 
   on_run proc(run: core.Run) {{
-    if sh("test ! -f on_run.ok").ok {{
+    if sh("test ! -f on_run.ok").error == nil {{
       $ touch on_run.ok; ( touch '{leak}/on_run.leak' ) 2>/dev/null || true
     }}
   }}
@@ -243,7 +243,7 @@ driver :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").ok {
+    if sh("test ! -f done.marker").error == nil {
       $ touch done.marker
     }
   }
@@ -325,7 +325,7 @@ driver :: service(interval) {
   every 100ms
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").ok {
+    if sh("test ! -f done.marker").error == nil {
       $ touch done.marker
     }
   }

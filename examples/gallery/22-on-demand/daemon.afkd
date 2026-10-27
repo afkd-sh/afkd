@@ -24,6 +24,6 @@ reindex_search :: service(manual) {
 
   on_run proc(run: core.Run) {
     reply := maintainer <- "Rebuild the search index from scratch and report the new document count."
-    if !reply.ok { fail("maintainer: #{reply.error}") }
+    if reply.error != nil { fail("maintainer: #{reply.error.message}") }
   }
 }
