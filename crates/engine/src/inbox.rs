@@ -15,7 +15,7 @@ use crate::sync::lock;
 pub struct Inbox(Option<Arc<Mutex<VecDeque<String>>>>);
 
 impl std::fmt::Debug for Inbox {
-    /// Print only whether a queue is attached, keeping the queued text out of logs.
+    /// Prints only whether a queue is attached, keeping the queued text out of logs.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Inbox")
             .field(&if self.is_attached() {
@@ -28,7 +28,7 @@ impl std::fmt::Debug for Inbox {
 }
 
 impl PartialEq for Inbox {
-    /// Compare by identity, only so [`WorkerTask`](crate::worker::WorkerTask)'s derived `Eq`
+    /// Compares by identity, only so [`WorkerTask`](crate::worker::WorkerTask)'s derived `Eq`
     /// compiles.
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -59,7 +59,7 @@ impl Inbox {
         self.0.is_some()
     }
 
-    /// Queue one message, ignoring a blank one: delivering an empty turn costs a round-trip
+    /// Queues one message, ignoring a blank one: delivering an empty turn costs a round-trip
     /// for nothing.
     pub fn push(&self, message: impl Into<String>) {
         let message = message.into();
@@ -71,7 +71,7 @@ impl Inbox {
         }
     }
 
-    /// Take every message queued since the last call, oldest first.
+    /// Takes every message queued since the last call, oldest first.
     pub fn drain(&self) -> Vec<String> {
         self.0
             .as_ref()

@@ -102,7 +102,7 @@ pub enum InstallFileError {
     Home(#[from] DefaultConfigPathError),
 }
 
-/// Copy `file` into the default config folder and validate the config with it there, the
+/// Copies `file` into the default config folder and validates the config with it there, the
 /// whole `afkd validate` pass; [`install_file_live`] hands it to a running daemon.
 pub fn install_file(file: &Path) -> Result<InstalledFile, InstallFileError> {
     let entry = default_config_path()?;
@@ -201,7 +201,7 @@ fn install_file_into(
     })
 }
 
-/// Hand an installed file to the daemon, when one runs: reload it, then arm each of the
+/// Hands an installed file to the daemon, when one runs: reloads it, then arms each of the
 /// file's services that starts with the daemon, since a reload parks the services it adds.
 /// Prints as `afkd reload` and `afkd start` do. A refused reload or start keeps the file
 /// and fails.

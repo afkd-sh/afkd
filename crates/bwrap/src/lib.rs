@@ -28,7 +28,7 @@ const BWRAP: &str = "bwrap";
 pub struct BwrapConfiner;
 
 impl Confiner for BwrapConfiner {
-    /// Translate the already composed `policy` into its `bwrap` argv prefix:
+    /// Translates the already composed `policy` into its `bwrap` argv prefix:
     ///
     /// | composed input | `bwrap` argv |
     /// |---|---|
@@ -96,7 +96,7 @@ impl Confiner for BwrapConfiner {
     }
 }
 
-/// Probe the host's top level once and collect the `(target, link)` pairs to recreate
+/// Probes the host's top level once and collects the `(target, link)` pairs to recreate
 /// with `bwrap --symlink`: the thin, fail-tolerant shell around [`usrmerge_symlink`].
 /// Every error is skipped, since a missing convenience link must never fail a spawn or
 /// alter a bind.
@@ -240,7 +240,7 @@ mod tests {
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
-    /// Build a [`ResolvedPolicy`] from a network mode and `(path, mode)` fs entries.
+    /// Builds a [`ResolvedPolicy`] from a network mode and `(path, mode)` fs entries.
     fn resolved(network: NetworkMode, fs: &[(&str, FsMode)]) -> ResolvedPolicy {
         ResolvedPolicy {
             network,

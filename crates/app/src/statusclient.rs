@@ -27,7 +27,7 @@ pub enum StatusAnswer {
     Unanswered(String),
 }
 
-/// Read one daemon's status: the local snapshot for the local socket, else the document the
+/// Reads one daemon's status: the local snapshot for the local socket, else the document the
 /// named daemon serves. Infallible: neither arm needs the socket path, and a home that does
 /// not resolve reads as "not running".
 pub fn query_status(target: Option<String>) -> StatusAnswer {
@@ -59,7 +59,7 @@ fn local() -> StatusAnswer {
     ))
 }
 
-/// Render a served status document. `now_ms` is the daemon's clock, so every age lands in its
+/// Renders a served status document. `now_ms` is the daemon's clock, so every age lands in its
 /// domain; liveness comes from the document's own `pid`, since a daemon that answered is
 /// running. A garbled document degrades to a truthful-shaped report, never a panic.
 fn report_from_document(json: &str, now_ms: u64, endpoint: &str) -> StatusReport {
@@ -70,7 +70,7 @@ fn report_from_document(json: &str, now_ms: u64, endpoint: &str) -> StatusReport
     render_status(Some(json), Some(pid), now_ms, Some(endpoint))
 }
 
-/// Read frames until the answer: `Ok((document, daemon clock))`, or `Err(text)` for a refusal
+/// Reads frames until the answer: `Ok((document, daemon clock))`, or `Err(text)` for a refusal
 /// or an expired deadline. Everything else is ignored.
 fn drive(
     frames: &mpsc::Receiver<Frame>,
@@ -199,7 +199,10 @@ mod tests {
         // only then the tail. Every one of those names the daemon, and none of them is a
         // report. The answer's document and the daemon's clock cross verbatim; the daemon's
         // two refusals — no status handle, and a document over the frame cap — reach the
-        // operator as their own text and resolve at once rather than burning the wait.
+        // operator as their own text and resolve at once rather than burning the wait. A
+        // daemon that says plenty and answers nothing (what an **older** daemon does) or
+        // closes the connection did not answer, naming the endpoint — never
+        // a report about the services.
         let noise = vec![
             Frame::Meta(Meta::Snapshot {
                 services: vec![ServiceState {

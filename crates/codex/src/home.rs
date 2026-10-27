@@ -45,8 +45,8 @@ pub(crate) fn codex_home(task: &WorkerTask) -> Option<PathBuf> {
     })
 }
 
-/// Materialize `home` before the spawn: create it, write the [`CONFIG_FILE`] marker, and
-/// link the host's saved login in. Best-effort: the caller logs a failure and the CLI
+/// Materializes `home` before the spawn: creates it, writes the [`CONFIG_FILE`] marker, and
+/// links the host's saved login in. Best-effort: the caller logs a failure and the CLI
 /// reports any auth problem itself. A symlink, never a copy, since codex refreshes a
 /// ChatGPT-plan token in place and a copy would strand the refresh in thrown-away scratch.
 pub(crate) fn prepare(home: &Path) -> std::io::Result<()> {

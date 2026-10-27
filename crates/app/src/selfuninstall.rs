@@ -91,7 +91,7 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// Resolve everything from the environment and the config of record: the only
+    /// Resolves everything from the environment and the config of record: the only
     /// environment read here.
     fn from_env() -> Result<Self, DefaultConfigPathError> {
         let unset = |family| DefaultConfigPathError::HomeUnset { family };
@@ -120,7 +120,7 @@ impl Layout {
         Ok(layout)
     }
 
-    /// Take what the config names: each service's temp and `runs_dir` trees and its
+    /// Takes what the config names: each service's temp and `runs_dir` trees and its
     /// `work_dir`.
     fn read_config(&mut self, config: &Config) {
         let segments = service_segments(config);
@@ -219,7 +219,7 @@ pub struct Item {
 /// How an item is removed.
 #[derive(Debug, Clone)]
 enum Plan {
-    /// Remove each path, then each of `then_rmdir` once empty, then reload the user manager
+    /// Removes each path, then each of `then_rmdir` once empty, then reloads the user manager
     /// when `systemd_reload`.
     Paths {
         paths: Vec<PathBuf>,
@@ -344,7 +344,7 @@ pub enum StopRefusal {
     },
 }
 
-/// Survey everything afkd left on this machine, changing nothing.
+/// Surveys everything afkd left on this machine, changing nothing.
 pub fn survey_self_uninstall() -> Result<Survey, DefaultConfigPathError> {
     Ok(survey_at(Layout::from_env()?))
 }
@@ -688,7 +688,7 @@ fn is_dirty(path: &Path) -> bool {
     git(path, ["status", "--porcelain"]).map_or(true, |out| !out.trim().is_empty())
 }
 
-/// Remove a repository's afkd worktrees and branches, then tidy the emptied namespaces,
+/// Removes a repository's afkd worktrees and branches, then tidies the emptied namespaces,
 /// judged against the repo as it is now: the stop's drain may already have torn a run down,
 /// and what is gone is neither removed again nor reported as kept.
 fn remove_repo(plan: &RepoPlan) -> Removal {
@@ -766,7 +766,7 @@ fn only_directories(dir: &Path) -> bool {
     })
 }
 
-/// Remove every directory under and including `dir` that is left empty, deepest first.
+/// Removes every directory under and including `dir` that is left empty, deepest first.
 /// Anything holding a file stays, and so does every directory above it.
 fn prune_empty_dirs(dir: &Path) {
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -1059,8 +1059,8 @@ enum LockHolder {
     Unknown,
 }
 
-/// Probe `<state dir>/lock` the way `afkd status` does — open it without creating it and
-/// try the `flock` — but keep "held, pid unreadable" apart from "free".
+/// Probes `<state dir>/lock` the way `afkd status` does — opens it without creating it and
+/// tries the `flock` — but keeps "held, pid unreadable" apart from "free".
 fn lock_holder(state_dir: &Path) -> LockHolder {
     let lock = state_dir.join(paths::RUN_LOCK_FILENAME);
     let file = match File::open(&lock) {
@@ -1080,7 +1080,7 @@ fn lock_holder(state_dir: &Path) -> LockHolder {
     }
 }
 
-/// Stop the daemon supervising this home, if any, and wait for its drain to release the run
+/// Stops the daemon supervising this home, if any, and waits for its drain to release the run
 /// lock: `SIGTERM`, or `systemctl --user stop` when a surveyed user unit runs it, so
 /// `Restart=always` does not bring it back. Never forced: still running after the wait is a
 /// refusal.
@@ -1152,7 +1152,7 @@ fn unit_main_pid(unit: &OsStr) -> Option<u32> {
         .filter(|pid| *pid != 0)
 }
 
-/// Remove one surveyed item. Every fault becomes a `skipped` entry; nothing panics and
+/// Removes one surveyed item. Every fault becomes a `skipped` entry; nothing panics and
 /// nothing is forced.
 pub fn remove_item(item: &Item) -> Removal {
     match &item.plan {
@@ -1190,7 +1190,7 @@ pub fn sweep_state_dir(survey: &Survey, history_done: bool, runtime_done: bool) 
     Some(removal)
 }
 
-/// Tell the user manager its units changed, when `systemctl` is there to tell. A failure
+/// Tells the user manager its units changed, when `systemctl` is there to tell. A failure
 /// is a note: the unit files are already gone.
 fn reload_user_manager() -> Option<String> {
     match systemctl([OsStr::new("--user"), OsStr::new("daemon-reload")]) {
@@ -1199,8 +1199,8 @@ fn reload_user_manager() -> Option<String> {
     }
 }
 
-/// Run `git -C <dir> <args>` with no terminal to prompt on and English messages, and
-/// capture its stdout — or the first line it complained with.
+/// Runs `git -C <dir> <args>` with no terminal to prompt on and English messages, and
+/// captures its stdout — or the first line it complained with.
 fn git<I, S>(dir: &Path, args: I) -> Result<String, String>
 where
     I: IntoIterator<Item = S>,
@@ -1224,7 +1224,7 @@ where
     Err(complaint(&output.stderr).unwrap_or_else(|| format!("git failed ({})", output.status)))
 }
 
-/// Run `systemctl <args>`. `Err(None)` when there is no `systemctl` to run.
+/// Runs `systemctl <args>`. `Err(None)` when there is no `systemctl` to run.
 fn systemctl<I, S>(args: I) -> Result<String, Option<String>>
 where
     I: IntoIterator<Item = S>,
@@ -1266,7 +1266,7 @@ fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     entries
 }
 
-/// Remove `path` — a directory recursively, anything else (a symlink included) as a
+/// Removes `path` — a directory recursively, anything else (a symlink included) as a
 /// file. `Ok(false)` when it is already gone.
 fn remove_path(path: &Path) -> std::io::Result<bool> {
     let meta = match path.symlink_metadata() {
@@ -1340,7 +1340,7 @@ mod tests {
             .is_ok_and(|out| out.status.success())
     }
 
-    /// Run git in `dir`, with an identity for the commits, and insist it succeeded.
+    /// Runs git in `dir`, with an identity for the commits, and insists it succeeded.
     fn run_git(dir: &Path, args: &[&str]) -> String {
         let mut all = vec![
             "-c",
@@ -1360,7 +1360,7 @@ mod tests {
         dir.canonicalize().expect("canonical repo")
     }
 
-    /// Cut a worktree at `<repo>/<rel>` on a new `branch`, as a run would.
+    /// Cuts a worktree at `<repo>/<rel>` on a new `branch`, as a run would.
     fn worktree(repo: &Path, rel: &str, branch: &str) -> PathBuf {
         let path = repo.join(rel);
         let spelled = path.display().to_string();
@@ -1379,7 +1379,7 @@ mod tests {
         )
     }
 
-    /// Write a `run.log` holding `lines` at `<base>/<rel>/run.log`.
+    /// Writes a `run.log` holding `lines` at `<base>/<rel>/run.log`.
     fn run_log(base: &Path, rel: &str, lines: &[String]) {
         let dir = base.join(rel);
         std::fs::create_dir_all(&dir).expect("mk run dir");

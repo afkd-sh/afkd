@@ -39,7 +39,7 @@ const ITEM_COMPLETED: &str = r#"{"type":"item.completed","item":{"id":"item_3","
 /// would escape, so the loopback's body needle reads it verbatim.
 const MESSAGE: &str = "codex-pipeline-reply-from-the-stub-agent";
 
-/// Write an executable `codex` stub into a fresh tempdir and return the dir (kept
+/// Writes an executable `codex` stub into a fresh tempdir and returns the dir (kept
 /// alive by the caller). `body` is appended after the `--version` answer, which every
 /// stub owes the readiness probe.
 fn stub_codex_dir(body: &str) -> tempfile::TempDir {
@@ -151,6 +151,10 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
         "the codex agent reached its staged skill, which POSTed the message"
     );
 
+    // The log surface: the decoded agent message reaches `run.log` (one physical line
+    // each, never a raw `{"type":` frame), and the `[OK]` line carries the token total
+    // and the exec's one turn, with NO `$` cost — codex reports none, and the line
+    // must still read cleanly.
     let logs: Vec<String> = run_logs(dir.path(), "worker")
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())

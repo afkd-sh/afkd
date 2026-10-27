@@ -1676,6 +1676,7 @@ mod tests {
         const H: i64 = 60 * M;
         const D: i64 = 24 * H;
         let rows = [
+            // Each row in whole milliseconds.
             (D + 14 * H + 22 * M, "1d14h"),
             (2 * D + 5 * M, "2d"),
             (3 * H + 5 * M + 40 * S, "3h6m"),

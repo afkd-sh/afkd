@@ -296,7 +296,7 @@ pub enum PluginVerbError {
     },
 }
 
-/// Install the plugin at `source`, a bare name, a path, a git URL or a `.tar.gz` URL, into
+/// Installs the plugin at `source`, a bare name, a path, a git URL or a `.tar.gz` URL, into
 /// `<config dir>/plugins`. Never an upgrade. Everything runs in staging: fetch, manifest
 /// peek, recorded source and validation, and one `rename(2)` places it. Nothing is built.
 /// `progress` sees each step.
@@ -349,7 +349,7 @@ pub fn install_plugin(
     })
 }
 
-/// Re-fetch each installed plugin's recorded source and advance it: `name`, or every plugin
+/// Re-fetches each installed plugin's recorded source and advances it: `name`, or every plugin
 /// in listing order. Nothing aborts the list: a held plugin whose new version breaks the
 /// config is refused and a failed one left as it was, each placement atomic on its own. Only
 /// no anchor or an unknown name is `Err`.
@@ -387,7 +387,7 @@ pub fn update_plugins(
     Ok(UpdateReport { plugins, warnings })
 }
 
-/// Advance one installed plugin, or say why not: the sweep's unit of work.
+/// Advances one installed plugin, or say why not: the sweep's unit of work.
 fn advance_one(
     entry: &InstalledPlugin,
     plugins_root: &Path,
@@ -488,7 +488,7 @@ fn staged_load_errors(entry_file: &Path, plugins_root: &Path, named: &Path) -> V
         .collect()
 }
 
-/// Remove the installed plugin `name`'s directory and nothing else, by `rename(2)` into
+/// Removes the installed plugin `name`'s directory and nothing else, by `rename(2)` into
 /// staging. Refused while the config of record names one of its kinds, includes files from
 /// its directory, or, for a conf pack, imports it, naming the service or file and line.
 pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> {
@@ -539,7 +539,7 @@ pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> 
         let _ = fs::remove_dir(scope);
     }
 
-    // `~/.local/bin` is not looked in: afkd no longer writes there.
+    // `~/.local/bin` is not looked in: afkd never writes there.
     Ok(UninstallReport {
         name: entry.name,
         warnings,
@@ -669,7 +669,7 @@ struct Requested {
 }
 
 impl Requested {
-    /// Decide what `word` names. `progress` hears `Resolving` only if the index is asked.
+    /// Decides what `word` names. `progress` hears `Resolving` only if the index is asked.
     fn from_word(word: &str, progress: &dyn Fn(InstallProgress)) -> Result<Self, PluginVerbError> {
         let word = word.trim();
         let direct = PluginSource::classify(word);
@@ -688,7 +688,7 @@ impl Requested {
         }
     }
 
-    /// Resolve a bare `name` through the published index.
+    /// Resolves a bare `name` through the published index.
     fn through_the_index(
         name: &str,
         progress: &dyn Fn(InstallProgress),
@@ -709,7 +709,7 @@ impl Requested {
         })
     }
 
-    /// Re-word a fetch failure when the index chose the source, so a listed name whose host
+    /// Re-words a fetch failure when the index chose the source, so a listed name whose host
     /// is down never reads as "no such plugin". Other faults already say so themselves.
     fn blame(&self, err: PluginVerbError) -> PluginVerbError {
         match err {
@@ -723,7 +723,7 @@ impl Requested {
     }
 }
 
-/// Fetch `source` into staging and read its manifest: early and cheap, so an already
+/// Fetches `source` into staging and reads its manifest: early and cheap, so an already
 /// installed plugin is refused before any swap. `asked_for` is the plugin as the operator
 /// named it, for a fault that has no manifest to read a name from.
 fn fetch_and_peek(
@@ -757,7 +757,7 @@ fn fetch_and_peek(
     Ok((root, facts))
 }
 
-/// Name the staged tree `place`, record its source and validate it. The tree is placed as it
+/// Names the staged tree `place`, records its source and validates it. The tree is placed as it
 /// arrived: nothing in it is run or compiled on this host.
 fn prepare(
     root: &Path,
@@ -776,7 +776,7 @@ fn prepare(
     Ok(staged)
 }
 
-/// Hold the staged plugin to discovery's own [`Plugins::load_from`](crate::plugins::Plugins):
+/// Holds the staged plugin to discovery's own [`Plugins::load_from`](crate::plugins::Plugins):
 /// a manifest that installs is one that resolves, because the same code said so.
 fn validate_staged(
     named: &Path,
@@ -820,7 +820,7 @@ fn validate_staged(
     Ok(())
 }
 
-/// Rewrite the staged manifest's `source` value, those bytes and no others, to the resolved
+/// Rewrites the staged manifest's `source` value, those bytes and no others, to the resolved
 /// source. A splice: `toml` here has no writer, and a round-trip would lose comments, key
 /// order and unknown fields.
 fn record_source(
@@ -876,7 +876,7 @@ pub(crate) enum Bounded {
     TimedOut,
 }
 
-/// Spawn `spec` through the chokepoint and wait at most `budget`, ending the whole group on
+/// Spawns `spec` through the chokepoint and waits at most `budget`, ending the whole group on
 /// expiry: the clone's bound. On expiry the group is killed outright, not laddered: a clone
 /// that has already outlived its budget is handed no grace on top.
 pub(crate) fn wait_bounded(
@@ -905,7 +905,7 @@ pub(crate) fn wait_bounded(
     result
 }
 
-/// Fold `.` and `..` out of a path without touching the filesystem.
+/// Folds `.` and `..` out of a path without touching the filesystem.
 fn lexically_normal(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
@@ -1191,7 +1191,7 @@ role = "worker"
         )
     }
 
-    /// Plant a plugin source tree at `<root>/<dir>`: a manifest and a `+x` `exec`, which is
+    /// Plants a plugin source tree at `<root>/<dir>`: a manifest and a `+x` `exec`, which is
     /// what a scripting plugin's whole checkout looks like.
     fn plant_source(root: &Path, dir: &str, manifest: &str) -> PathBuf {
         let home = root.join(dir);
@@ -1203,8 +1203,8 @@ role = "worker"
         home
     }
 
-    /// Drive the whole staged half of an install over a local fixture — fetch, peek,
-    /// prepare — and report the staging root so a test can assert it was cleared.
+    /// Drives the whole staged half of an install over a local fixture — fetches, peeks,
+    /// prepares — and reports the staging root so a test can assert it was cleared.
     ///
     /// No environment is touched: every anchor is a path this fixture owns, which is what
     /// keeps these runnable beside the rest of the crate's parallel tests.
@@ -1226,7 +1226,7 @@ role = "worker"
         (stage, out)
     }
 
-    /// Drop `stage` and report the root it cleared, so an assertion about the clearance
+    /// Drops `stage` and reports the root it cleared, so an assertion about the clearance
     /// reads as one line.
     fn cleared(stage: StagingDir) -> PathBuf {
         let root = stage.root.clone();
@@ -1406,7 +1406,7 @@ role = "worker"
         drop(stage);
     }
 
-    /// Write every `(relative path, body)` in `files` under a fresh root that doubles as
+    /// Writes every `(relative path, body)` in `files` under a fresh root that doubles as
     /// the config directory, and the registry discovery builds over its `plugins/` — the
     /// path `config_of_record` takes on a real host.
     fn v2_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, ProviderRegistry) {
@@ -1648,7 +1648,7 @@ quiet :: service(manual) {
         );
     }
 
-    /// Plant a proto 2 `kanban` source tree at `<root>/<dir>`, its manifest declaring
+    /// Plants a proto 2 `kanban` source tree at `<root>/<dir>`, its manifest declaring
     /// `name` with `edit` applied — how a test makes one rule the thing under test.
     fn plant_kanban(
         root: &Path,
@@ -1667,7 +1667,7 @@ quiet :: service(manual) {
             .collect()
     }
 
-    /// Hand-place a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,
+    /// Hand-places a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,
     /// its recorded source a checkout at 0.2.0 declaring `upstream`, its manifest with `edit`
     /// applied — what `update` meets on a host that installed it before `@local`, or since.
     fn placed_for_update(
@@ -1762,8 +1762,8 @@ quiet :: service(manual) {
         }
     }
 
-    /// Place `@acme/kanban` 0.1.0 under [`KANBAN_HOLDING_CONFIG`], its source a 0.2.0 with
-    /// `edit` applied, and run the sweep's unit of work on it as `update` would: the placed
+    /// Places `@acme/kanban` 0.1.0 under [`KANBAN_HOLDING_CONFIG`], its source a 0.2.0 with
+    /// `edit` applied, and runs the sweep's unit of work on it as `update` would: the placed
     /// manifest's bytes beforehand, and the outcome.
     fn update_held_kanban(
         root: &Path,

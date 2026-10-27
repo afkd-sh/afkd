@@ -17,114 +17,114 @@ pub(crate) mod act {
     use super::Action;
     use afkd_lang::Scope;
 
-    /// Quit the dashboard (`q`).
+    /// Quits the dashboard (`q`).
     pub(crate) const QUIT: Action = (Scope::Global, "quit");
-    /// Reload the config (`Ctrl+R`).
+    /// Reloads the config (`Ctrl+R`).
     pub(crate) const RELOAD: Action = (Scope::Global, "reload");
-    /// Toggle the `?` help overlay.
+    /// Toggles the `?` help overlay.
     pub(crate) const HELP: Action = (Scope::Global, "help");
 
-    /// Start the selected service.
+    /// Starts the selected service.
     pub(crate) const LIST_START: Action = (Scope::Overview, "service_start");
-    /// Stop the selected service (and, twice, force-stop it).
+    /// Stops the selected service (and, twice, force-stops it).
     pub(crate) const LIST_STOP: Action = (Scope::Overview, "service_stop");
-    /// Run the selected idle service now.
+    /// Runs the selected idle service now.
     pub(crate) const LIST_RUN: Action = (Scope::Overview, "service_run");
-    /// Restart the selected service.
+    /// Restarts the selected service.
     pub(crate) const LIST_RESTART: Action = (Scope::Overview, "service_restart");
-    /// Peek the selected service's activity (and toggle a group).
+    /// Peeks the selected service's activity (and toggles a group).
     pub(crate) const LIST_PEEK: Action = (Scope::Overview, "service_peek");
-    /// Open the run (output) view.
+    /// Opens the run (output) view.
     pub(crate) const LIST_OUTPUT: Action = (Scope::Overview, "show_output");
-    /// Open the info view.
+    /// Opens the info view.
     pub(crate) const LIST_INFO: Action = (Scope::Overview, "show_info");
-    /// Collapse the selected group.
+    /// Collapses the selected group.
     pub(crate) const LIST_GROUP_COLLAPSE: Action = (Scope::Overview, "group_collapse");
-    /// Expand the selected group.
+    /// Expands the selected group.
     pub(crate) const LIST_GROUP_EXPAND: Action = (Scope::Overview, "group_expand");
-    /// Collapse every group.
+    /// Collapses every group.
     pub(crate) const LIST_COLLAPSE_ALL: Action = (Scope::Overview, "group_collapse_all");
-    /// Expand every group.
+    /// Expands every group.
     pub(crate) const LIST_EXPAND_ALL: Action = (Scope::Overview, "group_expand_all");
-    /// Flip the overview between the flat, fully-qualified list and the grouped tree.
+    /// Flips the overview between the flat, fully-qualified list and the grouped tree.
     pub(crate) const LIST_VIEW: Action = (Scope::Overview, "view");
-    /// Move the list selection up.
+    /// Moves the list selection up.
     pub(crate) const LIST_UP: Action = (Scope::Overview, "up");
-    /// Move the list selection down.
+    /// Moves the list selection down.
     pub(crate) const LIST_DOWN: Action = (Scope::Overview, "down");
-    /// Jump to the first row.
+    /// Jumps to the first row.
     pub(crate) const LIST_FIRST: Action = (Scope::Overview, "first");
-    /// Jump to the last row.
+    /// Jumps to the last row.
     pub(crate) const LIST_LAST: Action = (Scope::Overview, "last");
-    /// Begin filter typing.
+    /// Begins filter typing.
     pub(crate) const LIST_FILTER: Action = (Scope::Overview, "filter");
-    /// Clear an active filter.
+    /// Clears an active filter.
     pub(crate) const LIST_FILTER_CLEAR: Action = (Scope::Overview, "filter_clear");
     /// Lens the overview to the services that are working or crashed.
     pub(crate) const LIST_FILTER_BUSY: Action = (Scope::Overview, "filter_busy");
-    /// Widen the selected service's queue lane by one.
+    /// Widens the selected service's queue lane by one.
     pub(crate) const LIST_QUEUE_WIDEN: Action = (Scope::Overview, "queue_widen");
-    /// Narrow the selected service's queue lane by one.
+    /// Narrows the selected service's queue lane by one.
     pub(crate) const LIST_QUEUE_NARROW: Action = (Scope::Overview, "queue_narrow");
 
-    /// Narrow the lane under the cursor by one, from its own `Queues` row.
+    /// Narrows the lane under the cursor by one, from its own `Queues` row.
     pub(crate) const QUEUE_ROW_NARROW: Action = (Scope::Queues, "narrow");
-    /// Widen the lane under the cursor by one, from its own `Queues` row.
+    /// Widens the lane under the cursor by one, from its own `Queues` row.
     pub(crate) const QUEUE_ROW_WIDEN: Action = (Scope::Queues, "widen");
 
-    /// Swap which of the run view's panes is shown.
+    /// Swaps which of the run view's panes is shown.
     pub(crate) const RUN_FOCUS_NEXT: Action = (Scope::Output, "focus_next");
-    /// Scope the log to the tree cursor's node / back to all.
+    /// Scopes the log to the tree cursor's node / back to all.
     pub(crate) const RUN_SCOPE: Action = (Scope::Output, "scope");
-    /// Leave the run view.
+    /// Leaves the run view.
     pub(crate) const RUN_BACK: Action = (Scope::Output, "back");
 
-    /// Move the tree cursor up.
+    /// Moves the tree cursor up.
     pub(crate) const TREE_UP: Action = (Scope::OutputTree, "up");
-    /// Move the tree cursor down.
+    /// Moves the tree cursor down.
     pub(crate) const TREE_DOWN: Action = (Scope::OutputTree, "down");
-    /// Toggle the tree node under the cursor.
+    /// Toggles the tree node under the cursor.
     pub(crate) const TREE_TOGGLE: Action = (Scope::OutputTree, "toggle");
-    /// Collapse the tree node / step to its parent.
+    /// Collapses the tree node / step to its parent.
     pub(crate) const TREE_COLLAPSE: Action = (Scope::OutputTree, "collapse");
-    /// Expand the tree node / step to its child.
+    /// Expands the tree node / step to its child.
     pub(crate) const TREE_EXPAND: Action = (Scope::OutputTree, "expand");
-    /// Jump to the top of the tree.
+    /// Jumps to the top of the tree.
     pub(crate) const TREE_FIRST: Action = (Scope::OutputTree, "first");
-    /// Toggle tree follow.
+    /// Toggles tree follow.
     pub(crate) const TREE_FOLLOW: Action = (Scope::OutputTree, "follow");
-    /// Jump to the tree's live frontier.
+    /// Jumps to the tree's live frontier.
     pub(crate) const TREE_FRONTIER: Action = (Scope::OutputTree, "follow_frontier");
-    /// Expand every tree node.
+    /// Expands every tree node.
     pub(crate) const TREE_EXPAND_ALL: Action = (Scope::OutputTree, "expand_all");
-    /// Collapse every tree node.
+    /// Collapses every tree node.
     pub(crate) const TREE_COLLAPSE_ALL: Action = (Scope::OutputTree, "collapse_all");
 
-    /// Scroll the log one line up.
+    /// Scrolls the log one line up.
     pub(crate) const LOG_UP: Action = (Scope::OutputLog, "up");
-    /// Scroll the log one line down.
+    /// Scrolls the log one line down.
     pub(crate) const LOG_DOWN: Action = (Scope::OutputLog, "down");
-    /// Scroll the log a half page up.
+    /// Scrolls the log a half page up.
     pub(crate) const LOG_HALF_UP: Action = (Scope::OutputLog, "half_up");
-    /// Scroll the log a half page down.
+    /// Scrolls the log a half page down.
     pub(crate) const LOG_HALF_DOWN: Action = (Scope::OutputLog, "half_down");
-    /// Page the log up.
+    /// Pages the log up.
     pub(crate) const LOG_PAGE_UP: Action = (Scope::OutputLog, "page_up");
-    /// Page the log down.
+    /// Pages the log down.
     pub(crate) const LOG_PAGE_DOWN: Action = (Scope::OutputLog, "page_down");
-    /// Jump to the top of the log.
+    /// Jumps to the top of the log.
     pub(crate) const LOG_TOP: Action = (Scope::OutputLog, "top");
-    /// Jump to the bottom of the log.
+    /// Jumps to the bottom of the log.
     pub(crate) const LOG_BOTTOM: Action = (Scope::OutputLog, "bottom");
-    /// Toggle log follow.
+    /// Toggles log follow.
     pub(crate) const LOG_FOLLOW: Action = (Scope::OutputLog, "follow");
 
-    /// Leave the info view.
+    /// Leaves the info view.
     pub(crate) const INFO_BACK: Action = (Scope::Info, "back");
 
-    /// Accept the confirm modal.
+    /// Accepts the confirm modal.
     pub(crate) const CONFIRM_ACCEPT: Action = (Scope::Confirm, "accept");
-    /// Cancel the confirm modal.
+    /// Cancels the confirm modal.
     pub(crate) const CONFIRM_CANCEL: Action = (Scope::Confirm, "cancel");
 
     /// Every action the render surfaces name, for the tests that check each is bound.
@@ -380,7 +380,7 @@ pub(crate) mod testkit {
     /// what the `{action} [ "{key}" ]` line [`total_rebind_source`] emits requires.
     pub(crate) const POOL: &str = "abcdefghijklmnpqstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
-    /// Build a lowered keymap from a client file holding `src` — the seam the rebind tests
+    /// Builds a lowered keymap from a client file holding `src` — the seam the rebind tests
     /// drive display (and, in `shell`, dispatch) through. `src` is written as a `top.afkd`
     /// and read through [`afkd_lang::load_top`], exactly as `afkd top` reads one (lang-v2
     /// §17.2). A file with no `keys { }` block yields [`Keymap::default`].
@@ -394,7 +394,7 @@ pub(crate) mod testkit {
     }
 
     /// The stock keymap as a `'static` [`Keys`] — what a surface test renders against when
-    /// it asserts today's default glyphs.
+    /// it asserts the stock glyphs.
     pub(crate) fn stock() -> Keys<'static> {
         static STOCK: OnceLock<Keymap> = OnceLock::new();
         Keys::from(STOCK.get_or_init(Keymap::default))
@@ -543,7 +543,7 @@ mod tests {
         );
     }
 
-    /// The composers over the stock keymap reproduce today's cells: one glyph for a
+    /// The composers over the stock keymap reproduce the stock cells: one glyph for a
     /// multi-bound action, every glyph when the cell teaches both, and the paired shapes
     /// (including `Ctrl+U/D`'s elided second prefix — elided only when the prefix is shared).
     #[test]

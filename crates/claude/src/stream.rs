@@ -94,7 +94,7 @@ struct ContentPiece {
     text: Option<String>,
 }
 
-/// Render one `stream-json` event `line` to zero, one or many readable lines, without
+/// Renders one `stream-json` event `line` to zero, one or many readable lines, without
 /// trailing newlines. Noise frames render nothing, since they only burn the TUI ring;
 /// only a line that is not JSON survives raw.
 pub(crate) fn decode_event(line: &str) -> Vec<String> {
@@ -105,7 +105,7 @@ pub(crate) fn decode_event(line: &str) -> Vec<String> {
     }
 }
 
-/// Render one parsed [`Frame`] to its readable lines, shared by [`decode_event`] and
+/// Renders one parsed [`Frame`] to its readable lines, shared by [`decode_event`] and
 /// [`StreamState::feed`] so both walk a frame alike.
 fn render_frame(frame: &Frame) -> Vec<String> {
     match frame {
@@ -116,7 +116,7 @@ fn render_frame(frame: &Frame) -> Vec<String> {
     }
 }
 
-/// Render one content block, or `None` for a block that should stay silent.
+/// Renders one content block, or `None` for a block that should stay silent.
 fn render_block(block: &Block) -> Option<String> {
     match block {
         Block::Text { text } => Some(text.clone()),
@@ -130,7 +130,7 @@ fn render_block(block: &Block) -> Option<String> {
     }
 }
 
-/// Project a `tool_use` argument per tool, each reading its most informative input key;
+/// Projects a `tool_use` argument per tool, each reading its most informative input key;
 /// anything else falls through to [`default_arg`], so the render is never a JSON dump.
 fn tool_arg(name: &str, input: &Value) -> String {
     let str_field = |key: &str| input.get(key).and_then(Value::as_str);
@@ -168,7 +168,7 @@ fn default_arg(input: &Value) -> String {
         .map_or_else(|| "…".to_string(), ToString::to_string)
 }
 
-/// Flatten a `tool_result` content into its rendered text: the string itself, or
+/// Flattens a `tool_result` content into its rendered text: the string itself, or
 /// the `text` of each array piece concatenated.
 fn flatten_result(content: &ToolResultContent) -> String {
     match content {
@@ -227,7 +227,7 @@ impl StreamState {
         }
     }
 
-    /// Feed one `line`, stamped `now`, returning the same rendered lines [`decode_event`]
+    /// Feeds one `line`, stamped `now`, returning the same rendered lines [`decode_event`]
     /// would and the trace events this line correlated.
     pub(crate) fn feed(&mut self, line: &str, now: StampTime) -> (Vec<String>, Vec<TraceEvent>) {
         let trimmed = line.trim_end_matches(['\n', '\r']);
@@ -237,7 +237,7 @@ impl StreamState {
         }
     }
 
-    /// Walk a frame's blocks, opening a node per `tool_use`, parented on its `Task` or the
+    /// Walks a frame's blocks, opening a node per `tool_use`, parented on its `Task` or the
     /// agent, and closing the matching one per `tool_result`; an unknown id is ignored.
     fn correlate(&mut self, frame: &Frame, now: StampTime) -> Vec<TraceEvent> {
         let (message, parent_tool_use_id) = match frame {
@@ -409,7 +409,7 @@ pub(crate) fn pending_background_tasks(stdout: &str) -> usize {
 /// The needle [`pending_background_tasks`] prefilters on.
 const TASK_SUBTYPE_KEY: &str = "\"subtype\":\"task_";
 
-/// Encode one user message in the CLI's `stream-json` input framing, one JSON line read
+/// Encodes one user message in the CLI's `stream-json` input framing, one JSON line read
 /// off stdin. Built through `serde_json`, so arbitrary human text is escaped; the trailing
 /// newline is part of the value.
 pub(crate) fn user_message(text: &str) -> String {
@@ -448,7 +448,7 @@ pub(crate) mod task_fixtures {
     /// The second turn's success result (the Monitor run's last).
     pub(crate) const RESULT_2: &str = r#"{"type":"result","subtype":"success","is_error":false,"terminal_reason":"completed","num_turns":3}"#;
 
-    /// Join fixture lines into one JSONL stdout.
+    /// Joins fixture lines into one JSONL stdout.
     pub(crate) fn jsonl(lines: &[&str]) -> String {
         lines.join("\n")
     }

@@ -88,9 +88,7 @@ pub struct Interpreter<'a> {
 }
 
 impl<'a> Interpreter<'a> {
-    /// Build an interpreter over the given seams and registries.
-    ///
-    /// Build an interpreter over the given seams and registries, one positional per seam.
+    /// Builds an interpreter over the given seams and registries, one positional per seam.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         worker: &'a (dyn Worker + Sync),
@@ -211,11 +209,11 @@ impl Fault {
 
 /// How a statement ended, a fault aside.
 enum Ctl {
-    /// Carry on with the next statement.
+    /// Carries on with the next statement.
     Next,
-    /// Leave the innermost `for`.
+    /// Leaves the innermost `for`.
     Break,
-    /// Leave the proc or slot, with the proc's value if it returns one.
+    /// Leaves the proc or slot, with the proc's value if it returns one.
     Return(Option<Val>),
 }
 

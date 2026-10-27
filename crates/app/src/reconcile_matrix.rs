@@ -57,7 +57,7 @@ fn all_running(old: &Config) -> HashSet<String> {
     old.services.iter().map(|s| s.name.clone()).collect()
 }
 
-/// Reconcile `old` → `new` at **one** run state and return `(changed, stale)`, both sorted.
+/// Reconciles `old` → `new` at **one** run state and returns `(changed, stale)`, both sorted.
 ///
 /// The primitive the whole matrix is built from. It carries the two things no fixture may
 /// break, whatever the run state: the adopted corner stays empty (it has its own tests),
@@ -87,7 +87,7 @@ fn drift_at(old: &Config, new: &Config, running: &HashSet<String>) -> (Vec<Strin
     (changed, stale)
 }
 
-/// Reconcile `old` → `new` at **both** run states and return `(changed, stale)` — the
+/// Reconciles `old` → `new` at **both** run states and returns `(changed, stale)` — the
 /// latter as seen with everything running.
 ///
 /// This is where Axis 5 is crossed with every other axis, without a test explosion. The
@@ -180,7 +180,7 @@ fn drift_v2(old: &str, new: &str) -> Vec<String> {
     drift_between(&old, &new)
 }
 
-/// Assert `edit` drifts exactly `expected`, from the v2 program `src`.
+/// Asserts `edit` drifts exactly `expected`, from the v2 program `src`.
 fn drifts(src: &str, edit: &str, replacement: &str, expected: &[&str]) {
     assert!(src.contains(edit), "fixture no longer contains `{edit}`");
     assert_eq!(

@@ -1978,7 +1978,7 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
             message: "boom — 失敗",
             ran: &["echo before"],
         },
-        // The card's `nested`: the fault is the run's first node.
+        // Nested: the fault is the run's first node.
         Row {
             body: "x := \"a\"\nif x != \"\" {\n  fail(\"boom in if\")\n}\n$ echo not reached",
             rest: "",
@@ -2903,6 +2903,7 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
 }
 
+/// The lang-v2 §4.4 example: `review` declares its agent and its bound locally.
 const REVIEW: &str = r#"
 review :: proc(run: core.Run, diff: string) -> bool {
   critic :: agent(claude) {
@@ -3165,8 +3166,9 @@ fn run_ctx(run: &str) -> RunContext {
     RunContext::new("/work", format!("/scratch/{run}"), RunToken::new(run)).with_service("site")
 }
 
-/// Each task carries its conversation's key and the plain one none, so the agent's
-/// setting decides it as before.
+/// The lang-v2 §9.5 example over `@test/kanban`: two sends on `chat`, a third through
+/// `review`, one on `memory` keyed by the card, and a plain send. Each task carries its
+/// conversation's key and the plain one none, so the agent's setting decides it.
 #[test]
 fn a_session_continues_its_conversation_and_a_plain_send_is_unaffected() {
     let src = r##"import "core"
@@ -3187,7 +3189,7 @@ site :: service(kanban) {
       `
     review(chat)
 
-    memory := claude.session_open(coder, card.key)     // resumes this card's conversation across runs
+    memory := claude.session_open(coder, card.key)     // resume the card's conversation across runs
     memory <- "the reviewer asked for changes, apply them"
 
     coder <- "summarise the repo"                      // a plain send is unchanged
@@ -3342,7 +3344,7 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
 
 #[test]
 fn sends_on_one_conversation_run_one_at_a_time() {
-    // Sends on one conversation take turns, even from `parallel` branches: on one session
+    // Two sends on one conversation take turns, even from `parallel` branches: on one session
     // value, and on two handles opened on one key. (A third handle, the same key for
     // another agent, is another conversation.)
     let critic = format!("{CODERS}\ncritic :: agent(claude) {{\n  timeout 5m\n}}\n");

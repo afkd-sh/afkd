@@ -58,7 +58,7 @@ pub(crate) struct DaemonLog {
 }
 
 impl DaemonLog {
-    /// Rotate `daemon.log` to `daemon.log.old`, open a fresh one, and tee every record to it
+    /// Rotates `daemon.log` to `daemon.log.old`, opens a fresh one, and tees every record to it
     /// and the journal. A file fault leaves the journal branch alone.
     pub(crate) fn start(home: &Path, format: LogFormat, clock: Arc<dyn LogClock>) -> Self {
         let file =
@@ -91,7 +91,7 @@ impl DaemonLog {
         Self { sink: None }
     }
 
-    /// Rotate the current log to `.old` and open a fresh one, or `None` on any fault.
+    /// Rotates the current log to `.old` and opens a fresh one, or `None` on any fault.
     fn open(home: &Path) -> Option<Box<dyn Write + Send>> {
         // Created best-effort, so a first start still logs.
         let _ = fs::create_dir_all(home);
@@ -103,7 +103,7 @@ impl DaemonLog {
             .map(|f| Box::new(f) as Box<dyn Write + Send>)
     }
 
-    /// Write `msg` as one line through the sink, which supplies the framing.
+    /// Writes `msg` as one line through the sink, which supplies the framing.
     fn event(&self, msg: &str) {
         if let Some(sink) = &self.sink {
             sink.write_line(LogStream::Stdout, format!("{msg}\n").as_bytes());
@@ -228,7 +228,7 @@ impl DaemonLog {
     }
 }
 
-/// Comma-join `names`, or `(none)`, greppable in both forms.
+/// Comma-joins `names`, or `(none)`, greppable in both forms.
 fn join_or_none(names: &[&str]) -> String {
     if names.is_empty() {
         "(none)".to_string()

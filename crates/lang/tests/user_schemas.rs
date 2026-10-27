@@ -13,6 +13,8 @@ use afkd_lang::ir::Program;
 use afkd_lang::{format, resolve, Value};
 use support::{assert_text, build_ir, case_source, config_dir, env_of, load_dir, tree, with_env};
 
+/// The lang-v2 §5.11 example with a proc that ships every instance: the case that checks it
+/// clean.
 const EXAMPLE: &str = include_str!("conformance/schemas/the_card_example_validates.afkd");
 
 /// The IR of a tree of `files`, which must build clean.
@@ -65,7 +67,7 @@ fn instances(files: &[(&str, &str)], vars: &[(&str, &str)], pkg: &str) -> String
 }
 
 #[test]
-fn the_card_example_prints_folds_and_formats() {
+fn the_schema_example_prints_folds_and_formats() {
     let src = case_source(EXAMPLE);
     assert_text(
         &tree(src),

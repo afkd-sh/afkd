@@ -17,7 +17,7 @@ use afkd_lang::fold_name;
 /// The process-wide claim journal; unset on the `validate` and `doctor` builds.
 static CLAIM_JOURNAL: OnceLock<Arc<dyn ClaimJournal>> = OnceLock::new();
 
-/// Install the process claim journal; a second install is ignored.
+/// Installs the process claim journal; a second install is ignored.
 pub(crate) fn set_claim_journal(journal: Arc<dyn ClaimJournal>) {
     let _ = CLAIM_JOURNAL.set(journal);
 }
@@ -44,7 +44,7 @@ struct Inner {
 }
 
 impl FileClaimJournal {
-    /// Load the journal at `path`, freezing the loaded set as the victims. A missing or
+    /// Loads the journal at `path`, freezing the loaded set as the victims. A missing or
     /// garbled file is an empty journal, never a fault.
     pub fn load(path: PathBuf) -> Self {
         let live = std::fs::read_to_string(&path)
@@ -58,7 +58,7 @@ impl FileClaimJournal {
         }
     }
 
-    /// Persist the live set atomically and best-effort, pretty for an operator's `cat`.
+    /// Persists the live set atomically and best-effort, pretty for an operator's `cat`.
     fn flush(&self, live: &BTreeMap<String, BTreeSet<String>>) {
         crate::atomic::write_pretty_json(&self.path, live);
     }
@@ -127,7 +127,7 @@ impl ClaimJournal for FileClaimJournal {
     }
 }
 
-/// Parse a journal map; `None` on any structural fault, treated as empty.
+/// Parses a journal map; `None` on any structural fault, treated as empty.
 fn parse(s: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
     let value: serde_json::Value = serde_json::from_str(s).ok()?;
     let obj = value.as_object()?;

@@ -66,7 +66,7 @@ pub enum LogSeam {
 }
 
 impl LogSeam {
-    /// Arm the guard with the lines a backfill just pushed, oldest first; only the newest
+    /// Arms the guard with the lines a backfill just pushed, oldest first; only the newest
     /// [`SEAM_GUARD_LINES`] are remembered, and an empty `texts` stays disarmed.
     pub fn arm(&mut self, texts: Vec<String>) {
         let skip = texts.len().saturating_sub(SEAM_GUARD_LINES);

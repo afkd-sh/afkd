@@ -1,3 +1,6 @@
+// case: run
+// spec: 5.10, 6.2
+// A quota check over its budget: the ratio's text is the reason.
 import "core"; import "core:manual"
 
 site :: service(manual) {

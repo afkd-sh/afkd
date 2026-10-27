@@ -76,7 +76,7 @@ const AGENT_MESSAGE: &str = "agent_message";
 /// The item type carrying the model's private reasoning, rendered nowhere.
 const REASONING: &str = "reasoning";
 
-/// Render one `--json` event `line` to zero, one or many readable lines, without trailing
+/// Renders one `--json` event `line` to zero, one or many readable lines, without trailing
 /// newlines. A started item narrates itself; a completed one adds `tool result: …` only
 /// when it carries output. The agent's message renders verbatim, reasoning and the
 /// housekeeping frames nothing; only a line that is not JSON survives raw.
@@ -88,7 +88,7 @@ pub(crate) fn decode_event(line: &str) -> Vec<String> {
     }
 }
 
-/// Render one parsed [`Frame`] to its readable lines, shared by [`decode_event`] and
+/// Renders one parsed [`Frame`] to its readable lines, shared by [`decode_event`] and
 /// [`StreamState::feed`].
 fn render_frame(frame: &Frame) -> Vec<String> {
     match frame {
@@ -114,7 +114,7 @@ fn render_frame(frame: &Frame) -> Vec<String> {
     }
 }
 
-/// Project an item's argument per item type, each reading its most informative key;
+/// Projects an item's argument per item type, each reading its most informative key;
 /// anything else falls through to [`default_arg`], so the render is never a JSON dump.
 fn tool_arg(item: &Item) -> String {
     let str_field = |key: &str| item.fields.get(key).and_then(Value::as_str);
@@ -173,7 +173,7 @@ impl StreamState {
         }
     }
 
-    /// Feed one event `line`, stamped `now`, returning the same rendered lines
+    /// Feeds one event `line`, stamped `now`, returning the same rendered lines
     /// [`decode_event`] would and the trace events this line correlated.
     pub(crate) fn feed(&mut self, line: &str, now: StampTime) -> (Vec<String>, Vec<TraceEvent>) {
         let trimmed = line.trim_end_matches(['\n', '\r']);
@@ -183,7 +183,7 @@ impl StreamState {
         }
     }
 
-    /// Open a node per started tool item and close it on completion; a completion never
+    /// Opens a node per started tool item and closes it on completion; a completion never
     /// opened here is ignored.
     fn correlate(&mut self, frame: &Frame, now: StampTime) -> Vec<TraceEvent> {
         match frame {

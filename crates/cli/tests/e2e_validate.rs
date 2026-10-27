@@ -279,7 +279,7 @@ fn instances_auto_without_claims_is_a_warning_and_stays_valid() {
 
 #[test]
 fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
-    // ADR-0054: a `fifth_mon` overshoot is a NUDGE, not a fault — a
+    // ADR-0054, the load half: a `fifth_mon` overshoot is a NUDGE, not a fault — a
     // warning naming the token and the month-independent skip, and the config is still
     // valid (exit 0, `✓ … valid`). The sibling of the `day 31` case above.
     let dir = dir_with_config(&monthly("sweep", "fifth_mon"));
@@ -308,8 +308,8 @@ fn noop(name: &str) -> String {
 fn a_package_tree_names_every_file_it_checked() {
     // The verdict names the entry, but the check covered the whole package tree. Every
     // file is named under a `Checked N files under <dir>:` header — the entry's own
-    // directory, said ONCE — so an edit to a package the entry does not reach can no
-    // longer hide behind a `✓ valid`, without 26 repetitions of the same prefix. The
+    // directory, said ONCE — so an edit to a package the entry does not reach cannot
+    // hide behind a `✓ valid`, without 26 repetitions of the same prefix. The
     // nested package keeps its directories, so two same-named files stay distinct.
     //
     // Written against a real `read_dir` (which on ext4 hands entries back in hash order):
@@ -363,7 +363,11 @@ fn a_package_tree_names_every_file_it_checked() {
 #[test]
 fn validate_is_static_and_creates_no_run_artifacts() {
     // ADR-0050 §4 (as amended) / ADR-0068: the per-run file-log tee AND the JSONL trace
-    // sink both ride the run path only.
+    // sink both ride the run path only. The `validate` build constructs each service's
+    // trigger to read its warnings and drops it without ever running, so it stays
+    // `run_log: None` / `trace_sink: None` — and, more broadly, static: a successful
+    // `validate` over a real service must leave no `<state dir>/runs` behind (so neither
+    // `run.log` nor `trace.jsonl`).
     let dir = dir_with_config(&main(&service(
         "worker",
         "interval",

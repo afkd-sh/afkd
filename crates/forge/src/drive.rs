@@ -52,19 +52,19 @@ impl Diagnostics {
         &self.report
     }
 
-    /// Surface one diagnostic: a sink line plus a non-run `service_error` signal.
+    /// Surfaces one diagnostic: a sink line plus a non-run `service_error` signal.
     pub fn diagnose(&self, msg: &str) {
         self.sink
             .write_line(LogStream::Stderr, format!("{msg}\n").as_bytes());
         self.report.service_error(msg);
     }
 
-    /// Surface an upstream error as `afkd: {err}`.
+    /// Surfaces an upstream error as `afkd: {err}`.
     pub fn err(&self, err: &dyn std::fmt::Display) {
         self.diagnose(&format!("afkd: {err}"));
     }
 
-    /// Surface one of the units half's success lines, such as a claim won, on stdout and
+    /// Surfaces one of the units half's success lines, such as a claim won, on stdout and
     /// with no `service_error`, so it never marks the card non-idle.
     pub fn narrate(&self, line: &str) {
         self.sink
@@ -157,16 +157,16 @@ pub trait ForgeUnits: Send + Sync {
     /// The units half's own word for itself, for the one diagnostic that names it.
     const VENDOR: &'static str;
 
-    /// Build the units half for `cfg`, talking to its upstream through `client`.
+    /// Builds the units half for `cfg`, talking to its upstream through `client`.
     fn new(client: Self::Client, cfg: &Self::Config) -> Self;
 
     /// The slice of `cfg` the spine itself drives on.
     fn spine(cfg: &Self::Config) -> SpineSettings;
 
-    /// Resolve the claim identity, lazily at drive start so the factory stays network-free.
+    /// Resolves the claim identity, lazily at drive start so the factory stays network-free.
     fn resolve_me(&self) -> Result<Self::Identity, Self::Error>;
 
-    /// Find the next eligible unit and claim it, or `None`: the units half's whole intake,
+    /// Finds the next eligible unit and claims it, or `None`: the units half's whole intake,
     /// including its own claim transition. `clock` and `stop` are the beat's, for a claim
     /// that must settle (post a marker, wait, re-read) and re-check `stop` before it commits.
     /// A failure is a [`ClaimFault`].
@@ -178,11 +178,11 @@ pub trait ForgeUnits: Send + Sync {
         stop: &StopToken,
     ) -> Result<Option<Self::Unit>, ClaimFault<Self::Error>>;
 
-    /// Release one stale claim named by its journal key. `None` drops the entry unreleased;
+    /// Releases one stale claim named by its journal key. `None` drops the entry unreleased;
     /// `Some(false)` leaves it to retry on the next arm.
     fn release_stale(&self, key: &str, me: &Self::Identity, diag: &Diagnostics) -> Option<bool>;
 
-    /// Refresh this unit's claim so a rival reads it as still live, every `renew_interval`
+    /// Refreshes this unit's claim so a rival reads it as still live, every `renew_interval`
     /// while the run holds it; best-effort. `renewal` counts from 1 across the whole run and
     /// rides into the marker's body, which must change or the upstream need not move its
     /// last-touched stamp. The default does nothing.
@@ -221,7 +221,7 @@ pub trait ForgeUnits: Send + Sync {
     /// which names the item's source and marks its text as data; the rest verbatim.
     fn scratch_layout(&self, unit: &Self::Unit) -> Vec<(PathBuf, String)>;
 
-    /// Open a watch on one claimed unit for an attempt's run: a live view reporting what has
+    /// Opens a watch on one claimed unit for an attempt's run: a live view reporting what has
     /// been said on the unit since the last look, for the agent to read. The default yields
     /// none. Called after the attempt's scratch is written, so it never re-delivers the
     /// brief.
@@ -240,7 +240,7 @@ pub trait ForgeUnits: Send + Sync {
         None
     }
 
-    /// Reclassify one finished attempt, given its scratch dir; a half with a clarification
+    /// Reclassifies one finished attempt, given its scratch dir; a half with a clarification
     /// gate reads its own marker there.
     fn classify(&self, _unit: &Self::Unit, _scratch: &Path, facts: &RunFacts) -> UnitOutcome {
         UnitOutcome::from_facts(facts)
@@ -298,7 +298,7 @@ pub trait ForgeUnits: Send + Sync {
     ) {
     }
 
-    /// Give back a claim no attempt ran under. `true` clears the journal entry; `false` holds
+    /// Gives back a claim no attempt ran under. `true` clears the journal entry; `false` holds
     /// it abandoned so the reaper retries. The default releases it as the reaper would.
     fn release_unrun(&self, unit: &Self::Unit, me: &Self::Identity, diag: &Diagnostics) -> bool {
         self.release_stale(&self.unit_key(unit), me, diag) != Some(false)
@@ -377,7 +377,7 @@ pub struct UnitTrigger<U: ForgeUnits> {
 }
 
 impl<U: ForgeUnits> UnitTrigger<U> {
-    /// Build a trigger for `cfg`, talking to the upstream through `client`; `working_dir` is
+    /// Builds a trigger for `cfg`, talking to the upstream through `client`; `working_dir` is
     /// the service root and `scratch_root` where attempt scratch directories are created.
     pub fn new(
         client: U::Client,
@@ -410,52 +410,52 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         }
     }
 
-    /// Route this trigger's own diagnostics into `sink`.
+    /// Routes this trigger's own diagnostics into `sink`.
     pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.diag.sink = sink;
         self
     }
 
-    /// Raise this trigger's own diagnostics as `service_error` signals on `report`.
+    /// Raises this trigger's own diagnostics as `service_error` signals on `report`.
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.diag.report = report;
         self
     }
 
-    /// Set the civil-time clock per-attempt run ids are minted against, shared with the log
+    /// Sets the civil-time clock per-attempt run ids are minted against, shared with the log
     /// stamps so a dir name and its stamps read one instant.
     pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
         self.naming_clock = clock;
         self
     }
 
-    /// Set how often the run re-asserts its claim; a test injects milliseconds, since the
+    /// Sets how often the run re-asserts its claim; a test injects milliseconds, since the
     /// wait is the stop token's own and no fake clock can shorten it.
     pub fn with_renew_interval(mut self, interval: Duration) -> Self {
         self.renew_interval = interval;
         self
     }
 
-    /// Set the per-service file-log tee each attempt's `run.log` is installed into.
+    /// Sets the per-service file-log tee each attempt's `run.log` is installed into.
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
         self
     }
 
-    /// Set the per-service trace sink each attempt's `trace.jsonl` is armed on.
+    /// Sets the per-service trace sink each attempt's `trace.jsonl` is armed on.
     pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
         self.trace_sink = trace_sink;
         self
     }
 
-    /// Opt the attempts out of the persistent runs tree (`persist_runs false`): each is
+    /// Opts the attempts out of the persistent runs tree (`persist_runs false`): each is
     /// minted under the temp base, then deleted when clean or moved onto `scratch_root`.
     pub fn with_ephemeral_scratch(mut self, ephemeral: Option<(PathBuf, DisposeRunDir)>) -> Self {
         self.ephemeral = ephemeral;
         self
     }
 
-    /// Hold every claim while the filesystem under `scratch_root` has less than
+    /// Holds every claim while the filesystem under `scratch_root` has less than
     /// [`MIN_FREE_BYTES`] free. Keyless triggers are not gated, since a pruning service is
     /// exactly what must keep running on a full disk.
     pub fn with_space_probe(mut self, probe: Option<SpaceProbe>) -> Self {
@@ -463,14 +463,14 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         self
     }
 
-    /// Bind the claim journal, so the trigger records its claims and releases a crashed
+    /// Binds the claim journal, so the trigger records its claims and releases a crashed
     /// previous run's leftovers.
     pub fn with_claim_journal(mut self, tracker: Option<ClaimTracker>) -> Self {
         self.claim_journal = tracker;
         self
     }
 
-    /// Join the `queue NAME` lane, held for the whole beat: poll, claim, attempts and the
+    /// Joins the `queue NAME` lane, held for the whole beat: poll, claim, attempts and the
     /// terminal lifecycle.
     pub fn with_queue(mut self, lane: Option<Lane>) -> Self {
         self.queue = lane;
@@ -544,8 +544,8 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         true
     }
 
-    /// Release a crashed previous run's leftover claims on the remote so each unit is retried
-    /// from the top, then clear the entries. Runs at the top of every beat, so a lifecycle
+    /// Releases a crashed previous run's leftover claims on the remote so each unit is retried
+    /// from the top, then clears the entries. Runs at the top of every beat, so a lifecycle
     /// this process still owes lands before it claims anything new. `pub` as a test seam.
     pub fn reap_stale_claims(&self, me: &U::Identity) {
         let Some(tracker) = &self.claim_journal else {
@@ -566,7 +566,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         }
     }
 
-    /// Run one unit, keeping its claim alive for the run, and return whether the beat did
+    /// Runs one unit, keeping its claim alive for the run, and returns whether the beat did
     /// work. A caught panic becomes a diagnostic so the poll loop keeps going; it is caught
     /// inside a [`RecoveryScope`](afkd_engine::recover::RecoveryScope) so a front-end's panic
     /// hook stands down.
@@ -617,7 +617,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         did_work
     }
 
-    /// Re-assert the unit's claim every `renew_interval` until `stop` flips, starting after
+    /// Re-asserts the unit's claim every `renew_interval` until `stop` flips, starting after
     /// the first interval since the marker is fresh. The wait is the stop token's, since a
     /// `dyn Clock` is not `Sync`. A panicking units-half hook is caught here: a scoped
     /// thread's panic would otherwise resume past `run_unit`'s recovery and down the service.
@@ -641,7 +641,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         }
     }
 
-    /// Clear or hold the unit's journal entry now the run is over: delivered releases it;
+    /// Clears or holds the unit's journal entry now the run is over: delivered releases it;
     /// undelivered holds it abandoned so this process's reaper retries the outstanding half.
     /// A second undelivered verdict for the same unit releases it and tells the operator,
     /// since retrying would re-run the whole agent every poll.
@@ -748,7 +748,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         ))
     }
 
-    /// Run the unit's rounds, up to `max_attempts` attempts each, stopping at the first
+    /// Runs the unit's rounds, up to `max_attempts` attempts each, stopping at the first
     /// terminal outcome that is not a retryable fault; a park never burns the remaining
     /// attempts. Returns the deciding attempt's outcome and facts.
     ///
@@ -806,8 +806,8 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         }
     }
 
-    /// Mint a fresh attempt scratch from the units half's layout, run the service once
-    /// against it, sweep the watch one last time, and classify. The third value is what the
+    /// Mints a fresh attempt scratch from the units half's layout, runs the service once
+    /// against it, sweeps the watch one last time, and classifies. The third value is what the
     /// sweep found unheard. Under `persist_runs false` the dir lives in temp and is disposed
     /// right after `classify`, its last reader; a panicking attempt stays in temp. `pub` as a
     /// test seam.
@@ -893,7 +893,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         (outcome, facts, unheard)
     }
 
-    /// Create the attempt's run directory `<root>/<name>` and write the units half's layout
+    /// Creates the attempt's run directory `<root>/<name>` and writes the units half's layout
     /// into it, stopping at the first error, which is diagnosed and surfaces later as a
     /// fault. The one chokepoint every units half crosses, so the [`TASK_FILE`] frame is
     /// applied here and no plugin can route around it.
@@ -937,7 +937,7 @@ struct LiveWatch<'a> {
 }
 
 impl LiveWatch<'_> {
-    /// Take the watch for the run-end sweep, unpublishing the poke handle first; `Drop` is
+    /// Takes the watch for the run-end sweep, unpublishing the poke handle first; `Drop` is
     /// idempotent over this.
     fn take(&mut self) -> Option<crate::watch::Watch> {
         *lock(self.published) = None;
@@ -965,7 +965,7 @@ struct CheckWindow<'a> {
 }
 
 impl<'a> CheckWindow<'a> {
-    /// Announce the open and take the guard that will announce the close.
+    /// Announces the open and takes the guard that will announce the close.
     fn open(report: &'a ReportHandle) -> Self {
         report.check_started();
         Self { report }
@@ -1802,10 +1802,10 @@ mod tests {
 
     // --- Rounds: the run-end sweep (`crate::watch`) ---
 
-    /// A comment that lands after the watch's last tick is found by the run-end sweep,
-    /// earns the unit a second round of the *same* run with the text already in that
-    /// round's brief, and only then does the terminal lifecycle run — once, last,
-    /// carrying the last round's facts.
+    /// A comment that lands after the watch's last tick is found by the
+    /// run-end sweep, earns the unit a second round of the *same* run with the text
+    /// already in that round's brief, and only then does the terminal lifecycle run —
+    /// once, last, carrying the last round's facts.
     #[test]
     fn a_sweep_that_finds_something_runs_another_round_before_finish() {
         let h = Harness::with(Script::shared(), watching(1));
@@ -1858,9 +1858,9 @@ mod tests {
         );
     }
 
-    /// A unit being actively chatted at cannot run forever: the rounds are capped, and
-    /// hitting the cap leaves a line naming the unit whose last comment went unanswered
-    /// rather than silence.
+    /// A unit being actively chatted at cannot run forever: the rounds are
+    /// capped, and hitting the cap leaves a line naming the unit whose last comment went
+    /// unanswered rather than silence.
     #[test]
     fn the_round_cap_bounds_the_rounds_and_names_the_unit() {
         let h = Harness::with(Script::shared(), watching(1));
@@ -1909,8 +1909,8 @@ mod tests {
         );
     }
 
-    /// A unit that spent its attempt budget earns no round, however much was said while it
-    /// was failing — and the units half's per-attempt mark still renders the
+    /// A unit that spent its attempt budget earns no round, however much was
+    /// said while it was failing — and the units half's per-attempt mark still renders the
     /// *within-round* index, never an `n` past `max`.
     #[test]
     fn a_failed_outcome_earns_no_round() {
@@ -1943,8 +1943,8 @@ mod tests {
         assert_eq!(finished[0].1, UnitOutcome::Failed);
     }
 
-    /// Shutdown is not the time for another agent or another upstream read — whether
-    /// it is a service stop or a drain that only winds the service down.
+    /// Shutdown is not the time for another agent or another upstream read —
+    /// whether it is a service stop or a drain that only winds the service down.
     #[test]
     fn a_stopped_run_earns_no_round_and_no_sweep() {
         for flip in [StopToken::stop, StopToken::wind_down] {
@@ -1961,8 +1961,8 @@ mod tests {
         }
     }
 
-    /// The overwhelming majority: nothing was said, so the run is one round and one
-    /// terminal lifecycle, for one extra comment read.
+    /// The overwhelming majority: nothing was said, so the run is one round
+    /// and one terminal lifecycle, for one extra comment read.
     #[test]
     fn a_quiet_unit_runs_one_round_and_one_terminal_lifecycle() {
         let h = Harness::with(Script::shared(), watching(1));
@@ -1979,8 +1979,8 @@ mod tests {
         assert_eq!(h.script.sweeps(), 1, "one extra comment read per run");
     }
 
-    /// A spine that asks for no watch is left exactly as it was: no upstream read and no
-    /// round, however loudly the unit is spoken to.
+    /// A spine that asks for no watch is left exactly as it was: no upstream read
+    /// and no round, however loudly the unit is spoken to.
     #[test]
     fn without_a_watch_interval_nothing_sweeps_and_nothing_repeats() {
         let h = Harness::with(Script::shared(), ScriptCfg::default());
@@ -2374,10 +2374,10 @@ mod tests {
     /// The fault a cut attempt ends with, as the evaluator words one.
     const CUT: &str = "daemon.afkd:117: stopped — 看板 card A8B5dQJy";
 
-    /// An attempt that fails while the service winds down — a drain or a service stop, or an
-    /// abandon cutting it at its next statement — is the deciding one: its mark is posted,
-    /// no other attempt starts, and the unit goes straight to `finish(Failed)` and its
-    /// `on_fail`, with the one attempt it actually ran.
+    /// **The spine half.** An attempt that fails while the service winds down —
+    /// a drain or a service stop, or an abandon cutting it at its next statement — is the
+    /// deciding one: its mark is posted, no other attempt starts, and the unit goes
+    /// straight to `finish(Failed)` and its `on_fail`, with the one attempt it actually ran.
     #[test]
     fn a_failed_attempt_on_a_wound_down_service_starts_no_other() {
         for flip in [StopToken::wind_down, StopToken::stop] {
@@ -2415,11 +2415,11 @@ mod tests {
         }
     }
 
-    /// `on_claim`, `on_done`, `on_park` and `on_fail` run under a live stop — neither
-    /// wound down nor cancelled — whatever has happened to the service's: a stop
-    /// landing mid-attempt for the post-run hooks, and a stop already flipped before
-    /// the run for `on_claim`. So none of them faults `stopped` at its first
-    /// statement.
+    /// **The graceful half.** `on_claim`, `on_done`, `on_park` and `on_fail` run
+    /// under a live stop — neither wound down nor cancelled — whatever has happened to
+    /// the service's: a stop landing mid-attempt for the post-run hooks, and a stop
+    /// already flipped before the run for `on_claim`. So none of them faults `stopped`
+    /// at its first statement.
     #[test]
     fn hooks_run_under_a_live_stop_whatever_the_service_stop() {
         let fault = Signal::Fault(CUT.into());
@@ -2792,7 +2792,7 @@ mod tests {
         let reason = "label “afkd/claimed” cannot be created on acme/widgets: 403 forbidden";
         let ticks = || FakeClock::interrupting([Tick::Elapsed, Tick::Elapsed]);
 
-        // (a) transient — today's behaviour, unchanged: swallowed into the service's
+        // (a) transient: swallowed into the service's
         // diagnostics with its stage, retried on the next beat, and the drive still drains.
         let script = Script::shared();
         script.poll_error.store(true, Ordering::SeqCst);
@@ -2850,7 +2850,7 @@ mod tests {
         assert_eq!(runner.seen().len(), 1, "a forced run polls and runs a unit");
     }
 
-    /// Drive one beat over `runner` and report the waits the clock recorded: the first
+    /// Drives one beat over `runner` and reports the waits the clock recorded: the first
     /// is the arm-time zero (a poller checks the moment it arms), the second is what the
     /// beat's disposition asked for.
     fn cadence(script: Arc<Script>, runner: &(dyn StepsRunner + Sync)) -> Vec<Duration> {
@@ -2913,7 +2913,7 @@ mod tests {
             .collect()
     }
 
-    /// Spin (in small sips) until `cond` holds, up to a generous deadline; `true` if it
+    /// Spins (in small sips) until `cond` holds, up to a generous deadline; `true` if it
     /// held, `false` once the deadline passed.
     ///
     /// The **non-panicking** half of [`wait_until`], for a wait inside a `thread::scope`
@@ -3444,12 +3444,12 @@ mod tests {
         fn finished(&self) -> Vec<String> {
             lock(&self.finished).clone()
         }
-        /// Record one hook call and wake whoever waits for the first.
+        /// Records one hook call and wakes whoever waits for the first.
         fn called(&self) {
             *lock(&self.calls) += 1;
             self.renewed.notify_all();
         }
-        /// Block until the hook has been called at least once, or [`RENEW_DEADLINE`]
+        /// Blocks until the hook has been called at least once, or [`RENEW_DEADLINE`]
         /// passes. Returning on the deadline rather than panicking is deliberate: the
         /// caller is the *runner*, which runs inside `run_unit`'s `catch_unwind`, so a
         /// panic here would be swallowed into a diagnostic instead of failing the test.
@@ -3572,7 +3572,7 @@ mod tests {
     /// on an assertion instead of hanging.
     struct RenewingRunner {
         log: Arc<RenewLog>,
-        /// Panic once that first renewal has landed — a run dying with a live
+        /// Panics once that first renewal has landed — a run dying with a live
         /// renewal thread beside it, which is the case a scope must still join.
         panic_after: bool,
         seen: Mutex<Vec<PathBuf>>,
@@ -3636,9 +3636,9 @@ mod tests {
     /// that blocks for a moment provably outlives it.
     const FAST_RENEW: Duration = Duration::from_millis(5);
 
-    /// A run whose runner outlasts the interval edits its marker at least once: by the
-    /// claim's own comment id, with a body that still reads as a claim, under a
-    /// counter that starts at 1 and only goes up — and never after the run.
+    /// A run whose runner outlasts the interval edits its marker at least
+    /// once: by the claim's own comment id, with a body that still reads as a claim,
+    /// under a counter that starts at 1 and only goes up — and never after the run.
     #[test]
     fn a_runner_outlasting_the_interval_renews_its_marker() {
         let log = RenewLog::shared();
@@ -3737,10 +3737,11 @@ mod tests {
         assert_eq!(log.calls(), settled, "the renewal outlived the run");
     }
 
-    /// A renewal the units half could not deliver is best-effort: the attempt, the outcome
-    /// and the terminal lifecycle are what they are without it. Asserted as a *parity*
-    /// between the two runs rather than against a hand-written expectation — and
-    /// deliberately not on the diagnostic, which the double writes itself.
+    /// **The spine half.** A renewal the units half could not deliver is best-effort:
+    /// the attempt, the outcome and the terminal lifecycle are what they are without
+    /// it. Asserted as a *parity* between the two runs rather than against a
+    /// hand-written expectation — and deliberately not on the diagnostic, which the
+    /// double writes itself.
     #[test]
     fn a_failing_renewal_does_not_touch_the_outcome() {
         let run = |failing: bool| {
@@ -3767,14 +3768,14 @@ mod tests {
         );
     }
 
-    /// A run that panics mid-run still stops and joins the renewal thread. The test
-    /// completing at all is the "does not hang" half; the frozen call count after it
-    /// returns is the "still stopped" one.
+    /// A run that panics mid-run still stops and joins the renewal thread.
+    /// The test completing at all is the "does not hang" half; the frozen call count
+    /// after it returns is the "still stopped" one.
     #[test]
     fn a_panicking_run_stops_its_renewal() {
         let log = RenewLog::shared();
         let h = RenewHarness::new(&log, FAST_RENEW);
-        // Panics only once a renewal has landed, so the thread is provably live at the
+        // The runner panics only once a renewal has landed, so the thread is provably live at the
         // moment the run dies.
         let runner = RenewingRunner::new(&log, true);
 

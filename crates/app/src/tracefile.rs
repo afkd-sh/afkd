@@ -50,7 +50,7 @@ impl fmt::Display for TraceReadError {
 
 impl std::error::Error for TraceReadError {}
 
-/// Resolve, read, fold and render a finished run's tree from its `trace.jsonl`. Malformed
+/// Resolves, reads, folds and renders a finished run's tree from its `trace.jsonl`. Malformed
 /// lines are dropped and the rest render.
 pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, TraceReadError> {
     let path = resolve_target(arg, state_dir().as_deref())?;
@@ -70,7 +70,7 @@ pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, TraceRea
     Ok(render_offline(&tree, pane_w, max_at))
 }
 
-/// Read a whole `trace.jsonl` into its events, dropping malformed lines. Best-effort: a
+/// Reads a whole `trace.jsonl` into its events, dropping malformed lines. Best-effort: a
 /// missing or unreadable file yields nothing.
 pub(crate) fn read_trace_events(path: &Path) -> Vec<TraceEvent> {
     events_from_body(&std::fs::read_to_string(path).unwrap_or_default())
@@ -88,7 +88,7 @@ pub(crate) enum RunSpan {
     Ended { ok: bool, elapsed_ms: u64 },
 }
 
-/// Read a `trace.jsonl` into its events and its [`RunSpan`] in one pass. The last run record
+/// Reads a `trace.jsonl` into its events and its [`RunSpan`] in one pass. The last run record
 /// wins.
 pub(crate) fn read_trace_and_span(path: &Path) -> (Vec<TraceEvent>, RunSpan) {
     let body = std::fs::read_to_string(path).unwrap_or_default();
@@ -117,12 +117,12 @@ pub(crate) fn read_trace_and_span(path: &Path) -> (Vec<TraceEvent>, RunSpan) {
     (events, span)
 }
 
-/// Parse every line of a `trace.jsonl` body into events, dropping the malformed ones.
+/// Parses every line of a `trace.jsonl` body into events, dropping the malformed ones.
 fn events_from_body(body: &str) -> Vec<TraceEvent> {
     body.lines().filter_map(trace_line_to_engine).collect()
 }
 
-/// Resolve `arg` to a `trace.jsonl`: an existing file directly, a directory's
+/// Resolves `arg` to a `trace.jsonl`: an existing file directly, a directory's
 /// `trace.jsonl`, else a `<service>/<run>` under the default `runs/`, since `trace` loads no
 /// config. The service part is folded as the writer named its directory, so any spelling of
 /// the identity reaches its corpus.
@@ -207,7 +207,7 @@ enum JsonlOut {
     Diff { added: u64, removed: u64 },
 }
 
-/// Parse one `trace.jsonl` line into an event, or `None` for a malformed one. An unknown
+/// Parses one `trace.jsonl` line into an event, or `None` for a malformed one. An unknown
 /// `kind` folds to `Cmd` and an unknown `status` to `Failed`, as on the wire.
 fn trace_line_to_engine(line: &str) -> Option<TraceEvent> {
     let event: JsonlEvent = serde_json::from_str(line).ok()?;
@@ -281,7 +281,7 @@ fn status_from_str(status: &str) -> NodeStatus {
     }
 }
 
-/// Map a decoded [`JsonlOut`] to the engine's [`OutSize`].
+/// Maps a decoded [`JsonlOut`] to the engine's [`OutSize`].
 fn out_from_jsonl(out: JsonlOut) -> OutSize {
     match out {
         JsonlOut::Lines(n) => OutSize::Lines(n),
@@ -290,7 +290,7 @@ fn out_from_jsonl(out: JsonlOut) -> OutSize {
     }
 }
 
-/// Parse the 19-byte `yymmdd hh:mm:ss.sss` stamp back into a [`StampTime`], the year as
+/// Parses the 19-byte `yymmdd hh:mm:ss.sss` stamp back into a [`StampTime`], the year as
 /// `2000 + yy`; a malformed one degrades to [`ZERO_STAMP`]. Shared with [`crate::logfile`].
 pub(crate) fn parse_at(s: &str) -> StampTime {
     parse_at_opt(s).unwrap_or(ZERO_STAMP)
@@ -444,7 +444,7 @@ mod tests {
 
     #[test]
     fn a_round_trip_through_the_real_writer_renders_the_wire_tree() {
-        // Build engine events, write them through the **real**
+        // Round-trip: build engine events, write them through the **real**
         // `JsonlTraceSink` (the production writer), then read them back — every field of
         // every event, the stamp (its year rebuilt as 2000 + yy), each `OUT` variant and a
         // relabel whose label carries escapes and wide chars — and render them with
@@ -531,7 +531,7 @@ mod tests {
         assert!(lines.iter().all(|l| l.contains("✓")), "all ok: {lines:?}");
     }
 
-    /// Write `events` through the real `JsonlTraceSink` to `path`, bracketed by the run's
+    /// Writes `events` through the real `JsonlTraceSink` to `path`, bracketed by the run's
     /// own records when `ended` is `Some` — the shape `ServiceRunner::interpret` writes.
     fn write_through_the_sink(path: &Path, events: &[TraceEvent], ended: Option<(bool, u64)>) {
         use afkd_engine::log::JsonlTraceSink;
@@ -799,11 +799,15 @@ mod tests {
 
     #[test]
     fn resolve_target_reaches_every_spelling_or_names_why_not() {
-        // Decision 2. An existing file resolves to itself and an existing dir to
-        // `<dir>/trace.jsonl`, neither consulting the home anchor. Expected paths are
-        // spelled literally, not re-derived through the seam. A run that does not exist is
-        // `NotFound`; with no home anchor, `HomeUnset`. A pure seam, so the home is passed
-        // in (no process-env mutation).
+        // An existing file resolves to itself and an existing dir to
+        // `<dir>/trace.jsonl`, neither consulting the home anchor. `afkd trace
+        // <service>/<run>` takes the service as the user knows it and reaches the folded dir
+        // the writer minted — a packaged instance copy in mixed case (the last-`/` split
+        // keeps the dotted name whole), every case spelling of one corpus (a PascalCase
+        // rename does not orphan the runs before it), and a non-ASCII name an ASCII-only
+        // fold would miss. Expected paths are spelled literally, not re-derived through the
+        // seam. A run that does not exist is `NotFound`; with no home anchor, `HomeUnset`.
+        // A pure seam, so the home is passed in (no process-env mutation).
         let home = tempfile::tempdir().expect("tempdir");
         let plant = |service: &str, run: &str| {
             let dir = home.path().join(RUNS_LEAF).join(service).join(run);

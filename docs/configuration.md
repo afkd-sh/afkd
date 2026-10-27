@@ -1513,7 +1513,7 @@ mention keeps its stock chords. So a real `keys` block is usually a few lines:
 <!-- validate: top -->
 ```conf
 keys {
-  global { quit "Q" } // `q` no longer quits by accident
+  global { quit "Q" } // a stray `q` cannot quit
   overview { service_stop "d" } // stop is `d`, not `x`
 }
 ```
@@ -1611,7 +1611,7 @@ shape of a rebind.
 keys {
   global { quit "ctrl-q" }
   overview {
-    filter        "s"      // takes `s` from service_start: a warned steal
+    filter        "s"      // take `s` from service_start: a warned steal
     service_start "ctrl-s"
     service_run   "F", "t" // two alternatives; either runs the service
     show_info     [ ]      // unbound: `i` now opens nothing

@@ -94,7 +94,7 @@ impl QueueSlot {
         &self.name
     }
 
-    /// Take the lane at `priority`, abandoning the wait if `stop` flips first: `Some(guard)`
+    /// Takes the lane at `priority`, abandoning the wait if `stop` flips first: `Some(guard)`
     /// once this caller is the best waiter on a free lane, `None` when the stop won.
     ///
     /// The wait parks in [`STOP_POLL`] slices, so a drain is never held up by a queue. The
@@ -156,7 +156,7 @@ impl QueueSlot {
         }
     }
 
-    /// Take a free lane, for a test that needs it held while it asserts. `pub` because the
+    /// Takes a free lane, for a test that needs it held while it asserts. `pub` because the
     /// forge and app lane tests live outside this crate.
     ///
     /// # Panics
@@ -192,7 +192,7 @@ impl QueueSlot {
         lock(&self.state).held
     }
 
-    /// Set how many runs may hold this lane at once and wake the line, so a widen frees its
+    /// Sets how many runs may hold this lane at once and wakes the line, so a widen frees its
     /// waiters at once.
     ///
     /// Narrowing never touches a live guard: the in-flight runs end on their own and nothing
@@ -202,7 +202,7 @@ impl QueueSlot {
         self.woken.notify_all();
     }
 
-    /// Release one slot and wake the line; called from [`QueueGuard::drop`] only.
+    /// Releases one slot and wakes the line; called from [`QueueGuard::drop`] only.
     ///
     /// `notify_all`, because the wake condition is per-ticket and a `notify_one` may wake a
     /// waiter that is not best. The granted thread is released rather than the dropping one,
@@ -218,7 +218,7 @@ impl QueueSlot {
 }
 
 impl std::fmt::Debug for QueueSlot {
-    /// Report the lane's name and how full it is.
+    /// Reports the lane's name and how full it is.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = lock(&self.state);
         f.debug_struct("QueueSlot")
@@ -229,7 +229,7 @@ impl std::fmt::Debug for QueueSlot {
     }
 }
 
-/// Take the next ticket and join the back of the line at `priority`.
+/// Takes the next ticket and joins the back of the line at `priority`.
 fn take_ticket(state: &mut SlotState, priority: QueuePriority) -> u64 {
     let ticket = state.next_ticket;
     state.next_ticket += 1;
@@ -253,7 +253,7 @@ fn is_next(state: &SlotState, ticket: u64) -> bool {
     state.held < state.capacity && best_ticket(state) == Some(ticket)
 }
 
-/// Hand a slot to `thread`, removing the winning ticket by id.
+/// Hands a slot to `thread`, removing the winning ticket by id.
 fn grant(state: &mut SlotState, ticket: u64, thread: ThreadId) {
     state.held += 1;
     state.holders.insert(thread);
@@ -319,12 +319,12 @@ impl Lane {
         self.slot.name()
     }
 
-    /// Take the lane at this service's own level.
+    /// Takes the lane at this service's own level.
     pub fn acquire(&self, stop: &StopToken) -> Option<QueueGuard<'_>> {
         self.slot.acquire(self.priority, stop)
     }
 
-    /// Take the lane at this service's own level, announcing a real wait.
+    /// Takes the lane at this service's own level, announcing a real wait.
     pub fn acquire_notifying(
         &self,
         stop: &StopToken,
@@ -374,7 +374,7 @@ impl QueueRegistry {
         lock(&self.slots).get(name).map(Arc::clone)
     }
 
-    /// Write each declared lane's `capacity` onto its slot, minting it when needed. Called
+    /// Writes each declared lane's `capacity` onto its slot, minting it when needed. Called
     /// only at boot and on an accepted reload, never inside a build that may be refused; a
     /// reload that drops a `capacity 2` puts that lane back to 1.
     pub fn apply_capacity(&self, queues: &[afkd_lang::Queue]) {
@@ -420,7 +420,7 @@ pub struct QueuedRunner {
 }
 
 impl QueuedRunner {
-    /// Gate `inner`'s every run on `lane`, announcing a real wait on `report`.
+    /// Gates `inner`'s every run on `lane`, announcing a real wait on `report`.
     pub fn new(
         inner: Arc<dyn StepsRunner + Send + Sync>,
         lane: Lane,
@@ -433,7 +433,7 @@ impl QueuedRunner {
         }
     }
 
-    /// Take the lane for a run at the service's level, announcing the wait once if it
+    /// Takes the lane for a run at the service's level, announcing the wait once if it
     /// actually parks; the reporter's `run_started` beneath is the matching close.
     fn acquire(&self, base: &RunContext) -> Option<QueueGuard<'_>> {
         self.lane
@@ -564,7 +564,7 @@ mod tests {
             }
         }
 
-        /// Let every parked run — and every later one — run to its end.
+        /// Lets every parked run — and every later one — run to its end.
         fn release(&self) {
             self.released.store(1, Ordering::SeqCst);
         }
@@ -608,7 +608,7 @@ mod tests {
         }
     }
 
-    /// Spin (in small sips) until `cond` holds, panicking past a generous deadline so a
+    /// Spins (in small sips) until `cond` holds, panicking past a generous deadline so a
     /// wedged test fails rather than hangs.
     fn wait_until(cond: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -618,7 +618,7 @@ mod tests {
         }
     }
 
-    /// Park (in small sips) until `cond` holds, **giving up** past a bounded grace — the
+    /// Parks (in small sips) until `cond` holds, **giving up** past a bounded grace — the
     /// shape every spawned body in this module uses to hold a slot while the main thread
     /// asserts.
     ///
@@ -632,7 +632,7 @@ mod tests {
         }
     }
 
-    /// Spin until `cond` holds, and **flip `stop`** rather than panicking if it never
+    /// Spins until `cond` holds, and **flip `stop`** rather than panicking if it never
     /// does — the shape every grant-order test needs.
     ///
     /// A wedged line is the failure mode the ordering rewrite can actually produce (hand
@@ -836,10 +836,10 @@ mod tests {
 
     #[test]
     fn a_paused_lane_grants_nothing_and_announces_the_wait_once() {
-        // A lane at `capacity 0` grants to nobody even when it is
+        // At the slot: a lane at `capacity 0` grants to nobody even when it is
         // otherwise **free** — `held == 0`, no holder anywhere — because `is_next`'s
         // `held < capacity` is the whole of the counting. That is what separates a pause
-        // from a full lane, and it is why no new mechanism was needed for one.
+        // from a full lane, and it is why a pause needs no mechanism of its own.
         let slot = QueueSlot::with_capacity("ops.媒体-heavy", 0);
         let stop = StopToken::new();
         let notices = Arc::new(AtomicUsize::new(0));
@@ -933,7 +933,7 @@ mod tests {
 
     #[test]
     fn a_lane_at_any_level_gates_only_runs_and_announces_one_wait() {
-        // The level decides who the lane goes to next,
+        // At the two off-centre levels: the level decides who the lane goes to next,
         // and nothing else. Both lifecycle shapes (empty and non-empty) still run the
         // moment the service thread reaches them — on a held lane, taking no ticket and
         // announcing nothing — so a `high` service cannot arm sooner and a `low` one
@@ -1173,7 +1173,7 @@ mod tests {
 
     #[test]
     fn resizing_a_live_lane_never_cuts_a_running_run() {
-        // AC D: a lane narrowed from 3 to 1, or paused (`set_capacity(0)`, the
+        // A lane narrowed from 3 to 1, or paused (`set_capacity(0)`, the
         // narrowing taken to its limit), under three in-flight runs runs all three to
         // their own end and admits nothing new until it has drained past the new
         // capacity. The rule lives in the slot (`is_next`'s `held < capacity`), so `held`
@@ -1254,12 +1254,12 @@ mod tests {
 
     #[test]
     fn widening_a_lane_wakes_its_waiter_without_a_poll_slice() {
-        // AC D′: the widen's own `notify_all` is what makes the waiting run start now.
+        // The widen's own `notify_all` is what makes the waiting run start now.
         // Without it every sample pays a full `STOP_POLL` (50 ms) before the waiter
         // re-checks, so the gate is on the **minimum** of several samples — a mean would
         // be satisfied by a lucky wake, and a single sample by nothing at all.
         //
-        // Run from **both** starting capacities: `1` with the lane held (today's narrow case)
+        // Run from **both** starting capacities: `1` with the lane held (the narrow case)
         // and `0` with nothing held at all (a paused lane). The second is the one an
         // operator unpausing by reload takes, and it must be just as immediate — nothing
         // about the wake path is capacity-aware.

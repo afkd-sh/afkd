@@ -144,7 +144,7 @@ pub struct HostLoadSampler {
 }
 
 impl HostLoadSampler {
-    /// Read `/proc` once and return the load since the previous read, or `None` on the
+    /// Reads `/proc` once and returns the load since the previous read, or `None` on the
     /// priming call and on any fault.
     pub fn sample(&mut self) -> Option<HostLoad> {
         // coverage: reads the live `/proc`, which cannot be fixtured; every decision is a

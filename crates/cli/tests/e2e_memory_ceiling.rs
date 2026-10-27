@@ -314,7 +314,7 @@ fn one_run_over_its_ceiling_dies_alone() {
     );
 }
 
-/// A leaf carries both ceilings, so a run cannot swap past its memory one;
+/// Live: a leaf carries both ceilings, so a run cannot swap past its memory one;
 /// and a run under no sandbox gets the default, half the unit's own caps or less.
 #[test]
 fn a_run_cannot_swap_past_its_ceiling() {
@@ -349,8 +349,8 @@ fn a_run_cannot_swap_past_its_ceiling() {
         "the default is at most half the unit's caps: {free:?}"
     );
 
-    // With swap on the host, a memory cap alone would let the hog swap its 300M and finish
-    // (the card's measurement 3); the swap cap is what kills it.
+    // With swap on the host, a memory cap alone would let the hog swap its 300M and finish;
+    // the swap cap is what kills it.
     let swap_total = std::fs::read_to_string("/proc/meminfo")
         .unwrap_or_default()
         .lines()

@@ -60,7 +60,7 @@ fn list(vs: &[&str]) -> SettingsValue {
     SettingsValue::List(vs.iter().map(|s| s.to_string()).collect())
 }
 
-/// Build a single-element [`SandboxStack`] from a `sandbox` body's `(key, value)`
+/// Builds a single-element [`SandboxStack`] from a `sandbox` body's `(key, value)`
 /// entries — the v1 service-level attachment the chokepoint composes.
 fn stack_of(entries: Vec<(&str, SettingsValue)>) -> SandboxStack {
     let tree = SettingsTree::from_entries(
@@ -77,7 +77,7 @@ fn stack_of(entries: Vec<(&str, SettingsValue)>) -> SandboxStack {
     SandboxStack(vec![SandboxPolicy::new(tree)])
 }
 
-/// Run `sh -c script` confined under `stack` (with `working_dir` folded into the
+/// Runs `sh -c script` confined under `stack` (with `working_dir` folded into the
 /// composed grant as read-write, §4.3), via the production chokepoint
 /// (`compose` → [`BwrapConfiner`]). Returns the child's exit success + stdout.
 fn run_confined(stack: &SandboxStack, working_dir: &Path, script: &str) -> (bool, String) {
@@ -104,7 +104,7 @@ fn run_confined(stack: &SandboxStack, working_dir: &Path, script: &str) -> (bool
 /// denying `CLONE_NEWPID`), this returns `false` and the live tests skip loudly.
 /// The minimal RO bind it
 /// needs to exec `/bin/sh` is just `/usr` — the backend reconstructs the host's
-/// `/bin`/`/lib*` usrmerge symlinks over it (the fix under test), so no `/bin
+/// `/bin`/`/lib*` usrmerge symlinks over it (the reconstruction under test), so no `/bin
 /// /lib /lib64` workaround is granted here.
 fn user_namespaces_work() -> bool {
     let dir = match tempfile::TempDir::new() {
@@ -127,7 +127,7 @@ fn user_namespaces_work() -> bool {
     )
 }
 
-/// Skip-or-run gate: bwrap present AND user namespaces actually functional here.
+/// Skips-or-runs gate: bwrap present AND user namespaces actually functional here.
 /// Returns `false` (with a loud explanation) when the host cannot sandbox — unless
 /// `AFKD_LIVE_SANDBOX=require` is set, in which case the same explanation is a
 /// **panic** (see the module header's "Gating" section).
@@ -151,7 +151,7 @@ fn can_run_live() -> bool {
     true
 }
 
-/// Announce a skip on `why` — loudly by default, **fatally** under
+/// Announces a skip on `why` — loudly by default, **fatally** under
 /// `AFKD_LIVE_SANDBOX=require`. Without the escalation these six tests pass while
 /// asserting nothing on a host that cannot sandbox, so nothing distinguishes "the live
 /// confinement proof ran" from "it silently stopped running"; a host or CI job that
@@ -254,12 +254,14 @@ fn confined_process_execs_and_filesystem_is_enforced() {
 /// **device**, not as a plain file. The policy binds are emitted after the mandatory
 /// `--dev /dev`, so a granted node lands inside bwrap's synthesized `/dev` tmpfs —
 /// and a plain `--bind` is remounted `nodev`, on which the kernel refuses to open any
-/// device node however writable the bind is. `--dev-bind` is the fix, and this is the
-/// live proof of it.
+/// device node however writable the bind is. `--dev-bind` keeps it a device, and this
+/// is the live proof of it.
 ///
-/// The stderr sink is a file in the bound working dir and **not** `/dev/null` —
-/// pointing the suppression at the very node under test would make the unfixed
-/// run's failure noisy rather than a clean `DEVNODE-FAIL`.
+/// `/dev/null` stands in for a GPU render node: it is a
+/// character device on every host, so no GPU is needed, and the policy bind simply
+/// lands over bwrap's own. The stderr sink is a file in the bound working dir and
+/// **not** `/dev/null` — pointing the suppression at the very node under test would
+/// make a failing run noisy rather than a clean `DEVNODE-FAIL`.
 ///
 /// Gated like every case in this file: it needs a working user namespace, and skips
 /// loudly without one. The `afkd-bwrap` unit tests and `policy_argv.rs` carry the
@@ -321,7 +323,7 @@ fn scratch_probe_script(scratch: &Path, ungranted: &Path) -> String {
     )
 }
 
-/// Run [`scratch_probe_script`] under `stack` through the production chokepoint, with
+/// Runs [`scratch_probe_script`] under `stack` through the production chokepoint, with
 /// the spawn shaped exactly as `command.rs` builds a `run_cmd` post-ADR-0011 §4.3:
 /// cwd = the working dir and **no** structural `granted_dirs` (outside a worktree body
 /// the backing store is empty), with the run **context** (`scratch_dir` → value) so a
@@ -354,7 +356,7 @@ fn run_scratch_probe(
 #[test]
 fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
     // A policy that names only the read-only system paths leaves the scratch dir
-    // unreachable — the auto-bind is gone — and one that names `@{run:scratch_dir}` makes
+    // unreachable — there is no auto-bind — and one that names `@{run:scratch_dir}` makes
     // it writable, the late-bound grant effective rather than merely accepted. Either way
     // the working dir stays bound read-write and an un-named sibling of the scratch
     // dir stays unwritable, each checked on the host as well as from inside, so a denied
@@ -448,7 +450,7 @@ fn a_nested_run_path_under_its_parents_grant_is_writable() {
     );
 }
 
-/// Make a tiny git repo with one commit on `main`; return its temp dir.
+/// Makes a tiny git repo with one commit on `main`; returns its temp dir.
 fn init_repo() -> tempfile::TempDir {
     let dir = tempfile::TempDir::new().expect("repo dir");
     let run = |args: &[&str]| {
@@ -593,7 +595,7 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
     wts.teardown(wt);
 }
 
-/// ADR-0015 Slice 2 — the **`config.worktree` `core.hooksPath` escape guard**, live.
+/// ADR-0015 — the **`config.worktree` `core.hooksPath` escape guard**, live.
 ///
 /// In a repo with `extensions.worktreeConfig = true` (a legitimate git setting), git
 /// honors a per-worktree `config.worktree` in the **read-write** per-worktree gitdir.
@@ -607,9 +609,9 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
 /// This drives the production path end to end and asserts: the confined agent's
 /// attempt to write `.git/worktrees/<token>/config.worktree` (and a hook) is DENIED,
 /// the file does not appear / is not agent-content on the host, and a subsequent
-/// UNCONFINED git op executes no planted hook. It FAILS before the fix (the absent
-/// `config.worktree` is dropped by the `.exists()` filter and left writable) and
-/// PASSES after (touched-at-create ⇒ always carved read-only).
+/// UNCONFINED git op executes no planted hook. An adapter whose `.exists()` filter
+/// dropped the absent `config.worktree` would leave it writable and fail here;
+/// touched at create, it is always carved read-only.
 #[test]
 fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
     if !can_run_live() {
@@ -630,7 +632,7 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
 
     // The carve-out the adapter must produce: a read-only `config.worktree` in the
     // per-worktree gitdir. It must exist on the host (touched at create) and be
-    // carved read-only — the precondition the fix establishes.
+    // carved read-only — the precondition the guard establishes.
     let config_worktree = store
         .read_only
         .iter()

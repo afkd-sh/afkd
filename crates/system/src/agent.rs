@@ -24,7 +24,7 @@ pub struct Drained {
     pub stderr: String,
 }
 
-/// Launch `spec` for `task` through `groups` and block until the child is reaped.
+/// Launches `spec` for `task` through `groups` and blocks until the child is reaped.
 /// `feed_stdin`, when stdin is piped, runs on its own thread; `drain_stdout` reads stdout
 /// on the reaper thread and returns the bytes it kept, while stderr drains concurrently.
 /// `None` when the spawn failed or the reaper panicked; the group is deregistered on
@@ -117,7 +117,7 @@ where
     })
 }
 
-/// Frame each of an event's `rendered` lines onto `sink` with the source-tagged
+/// Frames each of an event's `rendered` lines onto `sink` with the source-tagged
 /// `prefix`, one record per physical line, a `\r` counting as a break. CRLF is normalized
 /// before a lone CR, so a pair does not synthesize an empty line.
 pub fn emit_rendered(sink: &dyn LogSink, prefix: &[u8], rendered: &[String]) {

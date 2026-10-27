@@ -247,16 +247,16 @@ impl ShellOutcome {
 
 /// Runs a shell command line in the run's context.
 pub trait CommandRunner {
-    /// Run `cmd` in `ctx`. With a `timeout`, the adapter stops the call's own group once it
+    /// Runs `cmd` in `ctx`. With a `timeout`, the adapter stops the call's own group once it
     /// expires and reports [`CommandStatus::timed_out`].
     fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome;
 
-    /// Run a v2 `sh(...)` call in `ctx`, in its own tracked group, or launched detached:
+    /// Runs a v2 `sh(...)` call in `ctx`, in its own tracked group, or launched detached:
     /// registered under the run token so `kill_all` can reap it, but never joined. Required
     /// rather than defaulted to `run`, which would silently drop the capture and timeout.
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome;
 
-    /// Write `text`, from `io.print`, `io.println` or `io.eprintln` (§14.11), on `stream`
+    /// Writes `text`, from `io.print`, `io.println` or `io.eprintln` (§14.11), on `stream`
     /// where this runner's commands' output goes. `Err` only when that destination is a
     /// terminal whose stream is gone. Required rather than defaulted, which would
     /// silently drop the output.

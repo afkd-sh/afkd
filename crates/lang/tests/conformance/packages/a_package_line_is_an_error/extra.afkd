@@ -1,5 +1,5 @@
 #!/usr/bin/env afkd
-// A stray copy of the old selfdev package, moved into the root: a line naming
+// A stray copy of a selfdev package file, moved into the root: a line naming
 // another package is the same error.
 package selfdev // error: a file's package is its directory; delete this line // hint: without it, the file goes on with `PROMPTS :: "docs/agents"` (extra.afkd:6)
 

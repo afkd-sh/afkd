@@ -12,13 +12,13 @@ use std::sync::Arc;
 
 use crate::model::{Agent, Service};
 
-/// Reduce a value to its canonical semantic form: erase every source-span field and sort
+/// Reduces a value to its canonical semantic form: erases every source-span field and sorts
 /// every list whose order is not semantic.
 pub trait StripSpans {
-    /// Canonicalize this value in place; idempotent.
+    /// Canonicalizes this value in place; idempotent.
     fn strip_spans(&mut self);
 
-    /// Canonicalize this value and return it.
+    /// Canonicalizes this value and returns it.
     fn stripped(mut self) -> Self
     where
         Self: Sized,
@@ -418,7 +418,7 @@ watch :: service(fswatch) {
         assert!(!semantically_eq(&a_b, &svc("A: \"1\"")));
     }
 
-    /// The exhaustiveness contract now holds **by construction**. These two
+    /// The exhaustiveness contract holds **by construction**. These two
     /// fixtures use the very derive the model types carry, and the author hand-writes
     /// **no** walk line for the `direct`/`listed` nested fields — yet stripping still
     /// reaches every span through them. Adding a field that impls `StripSpans` cannot

@@ -18,7 +18,7 @@ use crate::{socket_path, DefaultConfigPathError, Outcome};
 /// the frame goes out, so this bounds the daemon's work, not its liveness.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
-/// Ask a daemon to re-read its own config and report whether it is live, one line on stdout
+/// Asks a daemon to re-read its own config and reports whether it is live, one line on stdout
 /// (exit 0) or stderr (exit 1). Needs a live daemon, so `e2e_control.rs` covers this body.
 pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
     let mut target = match client::remote(target) {
@@ -41,7 +41,7 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
     }
 }
 
-/// Dial `target`, send it one reload, and read back its verdict and the daemon's warnings:
+/// Dials `target`, sends it one reload, and reads back its verdict and the daemon's warnings:
 /// the round trip `afkd reload` and a script's `daemon.reload()` share. `Err` is why the
 /// command never reached the daemon.
 pub(crate) fn request_reload(target: &mut Target) -> Result<(Report, Vec<String>), String> {
@@ -86,7 +86,7 @@ pub(crate) fn classify(frame: &Frame, endpoint: &str) -> Option<(Report, Vec<Str
     }
 }
 
-/// Read frames until the reload outcome arrives, or the wait expires.
+/// Reads frames until the reload outcome arrives, or the wait expires.
 fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> (Report, Vec<String>) {
     client::await_frame(frames, wait, |frame| classify(&frame, endpoint))
         .unwrap_or_else(|| (silent(endpoint), Vec::new()))
@@ -97,7 +97,7 @@ fn silent(endpoint: &str) -> Report {
     Report::fail(format!("afkd reload: {}", client::silent(endpoint)))
 }
 
-/// Print a diagnostic about the invocation, prefixed `afkd reload: `, and fail.
+/// Prints a diagnostic about the invocation, prefixed `afkd reload: `, and fails.
 fn refuse(message: &str) -> Outcome {
     eprintln!("afkd reload: {message}");
     Outcome::Failure

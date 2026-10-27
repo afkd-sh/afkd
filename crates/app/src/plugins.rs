@@ -166,7 +166,7 @@ pub(crate) struct Plugins {
 }
 
 impl Plugins {
-    /// Walk `root` and load every plugin, collecting every fault: a good plugin beside broken
+    /// Walks `root` and loads every plugin, collecting every fault: a good plugin beside broken
     /// ones still loads. Pure over the path. An entry that is no directory or holds no manifest
     /// is skipped in silence. An `@`-named directory is a scope, walked one level deep, its
     /// names held to [`is_plugin_name`]; a plugin's name is the path it lives at, composed
@@ -196,7 +196,7 @@ impl Plugins {
         (plugins, faults)
     }
 
-    /// Load the plugins one level inside the scope `dir`, the scope's own fault first so faults
+    /// Loads the plugins one level inside the scope `dir`, the scope's own fault first so faults
     /// stay in path order.
     fn load_scope(&mut self, dir: &Path, scope: &str, faults: &mut Vec<ConfigError>) {
         // A manifest directly in a scope is a plugin placed where a scope goes, never an
@@ -236,7 +236,7 @@ impl Plugins {
         }
     }
 
-    /// Load the one manifest at `manifest_path` under the `expected` name, or return the
+    /// Loads the one manifest at `manifest_path` under the `expected` name, or returns the
     /// problem refusing it. Kinds register as `<install>.<kind>`, so two plugins may share a
     /// leaf.
     fn load_one(&mut self, dir: &Path, manifest_path: &Path, expected: &str) -> Result<(), String> {
@@ -427,7 +427,7 @@ impl Plugins {
         self.installed.is_empty()
     }
 
-    /// Load the plugins under this host's `<config dir>/plugins`, the one anchor read here; an
+    /// Loads the plugins under this host's `<config dir>/plugins`, the one anchor read here; an
     /// unresolvable anchor is nothing installed.
     pub(crate) fn discover() -> (Self, Vec<ConfigError>) {
         match crate::paths::config_dir() {
@@ -454,7 +454,7 @@ pub(crate) struct ManifestFacts {
     pub(crate) source_span: std::ops::Range<usize>,
 }
 
-/// Read the manifest at `path` for the install verbs, or the problem refusing it, in
+/// Reads the manifest at `path` for the install verbs, or the problem refusing it, in
 /// [`Plugins::load_from`]'s words. Only its own coherence is judged here; the rest waits for
 /// the staged tree.
 pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
@@ -564,7 +564,7 @@ fn file_name_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Fold a multi-line complaint onto one line: `toml`'s three-line rendering loses its caret
+/// Folds a multi-line complaint onto one line: `toml`'s three-line rendering loses its caret
 /// rule.
 pub(crate) fn one_line(problem: &str) -> String {
     problem
@@ -606,7 +606,7 @@ fn supplies(row: &InstalledPlugin) -> String {
     }
 }
 
-/// Compose the `afkd plugins` listing from what is installed under one root.
+/// Composes the `afkd plugins` listing from what is installed under one root.
 pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> PluginsReport {
     let mut lines = Vec::with_capacity(plugins.installed().len() + 2);
     lines.push(match plugins.is_empty() {
@@ -664,7 +664,7 @@ mod tests {
 
     use super::*;
 
-    /// Plant `<root>/<dir>/afkd-plugin.toml` with `body`. `dir` is the directory name, so a
+    /// Plants `<root>/<dir>/afkd-plugin.toml` with `body`. `dir` is the directory name, so a
     /// test can deliberately make it disagree with the manifest's `name`.
     fn plant(root: &Path, dir: &str, body: &str) {
         let home = root.join(dir);
@@ -672,7 +672,7 @@ mod tests {
         std::fs::write(home.join(MANIFEST_FILENAME), body).expect("manifest");
     }
 
-    /// Plant one skill inside the plugin at `<root>/<dir>`: `skills/<skill>/SKILL.md` with
+    /// Plants one skill inside the plugin at `<root>/<dir>`: `skills/<skill>/SKILL.md` with
     /// `body` as its text, the layout a plugin supplies skills through (ADR-0082
     /// amendment).
     fn plant_skill(root: &Path, dir: &str, skill: &str, body: &str) {
@@ -1766,7 +1766,7 @@ homepage = "https://example.com/afkd-notes"
         // is one string, so a mis-measured skill shears the SOURCE column after it.
         plant_skill(tmp.path(), "media", "媒体-tour", &skill_body("媒体-tour"));
         // A conf-pack ships no executable and no kind, so skills are its whole supply —
-        // the shape that proves the column is no longer provider-only.
+        // the shape that proves the column is not provider-only.
         plant(tmp.path(), "notes", &notes_pack_manifest());
         plant_skill(
             tmp.path(),
@@ -1869,7 +1869,7 @@ homepage = "https://example.com/afkd-notes"
 
     #[test]
     fn nothing_installed_renders_one_line() {
-        // A header and no table at all — never an empty
+        // The floor, at the renderer: a header and no table at all — never an empty
         // header row an operator would read as a broken listing.
         let tmp = tempfile::tempdir().expect("tempdir");
         let (plugins, faults) = load(tmp.path());

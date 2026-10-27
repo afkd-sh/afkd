@@ -4,7 +4,7 @@
 //! ever letting a service do work), these suites spawn the real `afkd`
 //! binary against a seeded `daemon.afkd` and prove the supervisor actually
 //! **runs a trigger, executes steps, and produces observable side effects** —
-//! the layer that was previously untested end-to-end.
+//! the layer no other suite tests end-to-end.
 //!
 //! ## Driving a headless run from a non-TTY test
 //!
@@ -119,18 +119,18 @@ pub(crate) fn daemon_log(home: &Path) -> PathBuf {
     state_dir(home).join("daemon.log")
 }
 
-/// Remove **every** anchor afkd reads except the `$HOME` the caller pins (ADR-0075).
+/// Removes **every** anchor afkd reads except the `$HOME` the caller pins (ADR-0075).
 /// Without this a developer with `$AFKD_HOME` or any `$XDG_*_HOME` exported gets a
 /// suite that resolves — and writes — outside its temp dir, which is precisely the
-/// failure mode the single `.env_remove("AFKD_HOME")` guard used to prevent for one
-/// of the three. Every spawn helper in this module routes through it.
+/// failure mode a lone `.env_remove("AFKD_HOME")` would prevent for only one of the
+/// three. Every spawn helper in this module routes through it.
 pub(crate) fn clear_layout_env(cmd: &mut Command) -> &mut Command {
     cmd.env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
 }
 
-/// Arm `PR_SET_PDEATHSIG(SIGKILL)` on `cmd` so the **kernel** SIGKILLs the spawned
+/// Arms `PR_SET_PDEATHSIG(SIGKILL)` on `cmd` so the **kernel** SIGKILLs the spawned
 /// daemon the moment its spawning *thread* exits — the backstop for the abnormal
 /// deaths the [`Daemon`] `Drop` guard cannot reach (a SIGKILLed or orphaned test
 /// binary never unwinds, so its `Drop` never runs). Every real-`afkd` spawn path
@@ -192,12 +192,12 @@ pub(crate) struct Daemon(Option<Child>);
 const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 impl Daemon {
-    /// Wrap a freshly spawned child so it is killed and reaped on drop.
+    /// Wraps a freshly spawned child so it is killed and reaped on drop.
     pub(crate) fn new(child: Child) -> Self {
         Self(Some(child))
     }
 
-    /// Consume the guard, handing back the raw `Child` — for the reap helpers that take
+    /// Consumes the guard, handing back the raw `Child` — for the reap helpers that take
     /// ownership and wait on it themselves ([`wait_or_kill`]). The emptied guard's later
     /// `Drop` is a no-op.
     pub(crate) fn into_child(mut self) -> Child {
@@ -247,7 +247,7 @@ impl Drop for Daemon {
     }
 }
 
-/// Poll `child.try_wait()` to `budget`, reaping and returning `true` as soon as it
+/// Polls `child.try_wait()` to `budget`, reaping and returning `true` as soon as it
 /// exits; `false` if the deadline passes first. No thread is spawned (this runs inside
 /// `Drop`), and a reaped child leaves no zombie behind.
 fn reap_within(child: &mut Child, budget: Duration) -> bool {
@@ -302,7 +302,7 @@ pub(crate) fn dir_with_config(config: &str) -> TempDir {
     dir
 }
 
-/// Write `body` to `<config dir>/<rel>` — a file sitting **beside** the entry seeded by
+/// Writes `body` to `<config dir>/<rel>` — a file sitting **beside** the entry seeded by
 /// [`dir_with_config`]: a package file such as `lun/lun.afkd`, which an `import "lun"`
 /// loads, or a plugin's settings file under `plugins/`.
 pub(crate) fn write_sibling(dir: &Path, rel: &str, body: &str) {
@@ -413,7 +413,7 @@ pub(crate) struct PtyMaster {
 }
 
 impl PtyMaster {
-    /// Write raw bytes (keystrokes) to the terminal master — e.g. `b"q"` to begin a
+    /// Writes raw bytes (keystrokes) to the terminal master — e.g. `b"q"` to begin a
     /// graceful quit. Panics on a write error; a short-write loops until drained.
     pub(crate) fn write_all(&self, bytes: &[u8]) {
         let mut written = 0;
@@ -435,7 +435,7 @@ impl PtyMaster {
     }
 }
 
-/// Open a fresh pseudo-terminal, returning the owned `(master, slave)` fds. `winsize`
+/// Opens a fresh pseudo-terminal, returning the owned `(master, slave)` fds. `winsize`
 /// sizes the terminal: the frame-capturing harness passes `Some(...)` because it needs
 /// the columns to render every list cell in full, and its child reads that geometry
 /// back through crossterm's `size()`. `None` opens a null window — retained as the
@@ -495,7 +495,7 @@ pub(crate) struct CapturedTui {
 }
 
 impl CapturedTui {
-    /// Write raw keystroke bytes to the terminal master — e.g. `b"x"` to stop the
+    /// Writes raw keystroke bytes to the terminal master — e.g. `b"x"` to stop the
     /// selected service, `b"\x12"` for Ctrl-R (reload). Reuses [`PtyMaster::write_all`].
     pub(crate) fn send(&self, bytes: &[u8]) {
         self.master.write_all(bytes);
@@ -640,14 +640,14 @@ impl CapturedTui {
         }
     }
 
-    /// Wait for the child to exit within `budget`, collecting its output (a thin reuse of
+    /// Waits for the child to exit within `budget`, collecting its output (a thin reuse of
     /// [`wait_or_kill`]) — for the quit test's exit-code assertion after a `q`.
     pub(crate) fn wait_exit(self, budget: Duration) -> Output {
         wait_or_kill(self.child, budget)
     }
 }
 
-/// Spawn `afkd` with `args` in `dir` on a `100x40` PTY as a [`CapturedTui`]: stdin **and**
+/// Spawns `afkd` with `args` in `dir` on a `100x40` PTY as a [`CapturedTui`]: stdin **and**
 /// stdout are wired to the slave (so the render flows back to the master), stderr is a
 /// pipe, and a reader thread starts draining the master into a `vt100::Parser`. Because
 /// the child's stdout now lands on the PTY, the drainer is mandatory — an unread master
@@ -754,7 +754,7 @@ pub(crate) struct PtyRun {
     pub(crate) code: Option<i32>,
 }
 
-/// Run a one-shot subcommand to exit with **stderr on a terminal** and stdout piped — the
+/// Runs a one-shot subcommand to exit with **stderr on a terminal** and stdout piped — the
 /// shape of an operator running `afkd install … > log`, and the one that lets a test see
 /// what a verb draws *only* when stderr is a terminal while still reading stdout apart.
 ///
@@ -833,7 +833,7 @@ pub(crate) fn run_with_stderr_on_pty(dir: &Path, args: &[&str]) -> PtyRun {
     }
 }
 
-/// Run a one-shot subcommand (e.g. `validate`) in `dir` and collect its output.
+/// Runs a one-shot subcommand (e.g. `validate`) in `dir` and collect its output.
 /// `HOME` is pinned to `dir` so a no-`[PATH]` subcommand resolves the ADR-0020 §2
 /// default to `<dir>/.config/afkd/daemon.afkd`.
 pub(crate) fn run_subcommand(dir: &Path, sub: &str) -> Output {
@@ -877,7 +877,7 @@ pub(crate) fn run_subcommand_args_with_env(
         .expect("run afkd subcommand")
 }
 
-/// Send `signum` to `child` — a best-effort `kill(2)`. Used to drive the **headless**
+/// Sends `signum` to `child` — a best-effort `kill(2)`. Used to drive the **headless**
 /// supervisor's shutdown (`libc::SIGINT`/`libc::SIGTERM` → graceful drain, a second
 /// → forced) and its config reload (`libc::SIGHUP`). The pid comes straight from the
 /// just-spawned `Child`.
@@ -888,7 +888,7 @@ pub(crate) fn signal_child(child: &Child, signum: libc::c_int) {
     }
 }
 
-/// Spawn a **headless** `afkd args…` (no `-i`, no PTY) with `HOME` pinned to `dir`
+/// Spawns a **headless** `afkd args…` (no `-i`, no PTY) with `HOME` pinned to `dir`
 /// and every other anchor cleared — the server/daemon path. stdin is null; stdout/stderr
 /// are piped so [`wait_or_kill`] can collect them. The caller drives shutdown with
 /// [`signal_child`] and reaps via [`wait_or_kill`].
@@ -988,12 +988,12 @@ pub(crate) struct StreamingDaemon {
 }
 
 impl StreamingDaemon {
-    /// Send `signum` to the daemon (the [`signal_child`] shape, for a streaming spawn).
+    /// Sends `signum` to the daemon (the [`signal_child`] shape, for a streaming spawn).
     pub(crate) fn signal(&self, signum: libc::c_int) {
         signal_child(&self.child, signum);
     }
 
-    /// Block until the daemon's streamed stderr contains `needle`, up to `budget` — the
+    /// Blocks until the daemon's streamed stderr contains `needle`, up to `budget` — the
     /// ordering barrier that replaces a fixed sequencing sleep. Returns whether it
     /// appeared. The 20 ms cadence is only how often the shared buffer is re-inspected,
     /// never a settle delay (the reader thread fills it independently).
@@ -1011,7 +1011,7 @@ impl StreamingDaemon {
         }
     }
 
-    /// Wait for the daemon to exit within `budget`, collecting its output — the
+    /// Waits for the daemon to exit within `budget`, collecting its output — the
     /// [`wait_or_kill`] shape for a streaming spawn. stderr was streamed out of the child
     /// (so `wait_with_output` sees none), so the streamed bytes are folded back into the
     /// returned [`Output`] and its callers' `stderr` diagnostics still read.
@@ -1111,7 +1111,7 @@ pub(crate) fn run_observing_headless(
     out
 }
 
-/// Poll for `path` to exist, up to `budget`. Returns whether it appeared.
+/// Polls for `path` to exist, up to `budget`. Returns whether it appeared.
 pub(crate) fn wait_for(path: &Path, budget: Duration) -> bool {
     let deadline = Instant::now() + budget;
     loop {
@@ -1125,7 +1125,7 @@ pub(crate) fn wait_for(path: &Path, budget: Duration) -> bool {
     }
 }
 
-/// Wait for `child` to exit within `budget`, collecting its output. If it does
+/// Waits for `child` to exit within `budget`, collecting its output. If it does
 /// not, SIGKILL it and panic — so a stuck supervisor fails the test loudly
 /// instead of hanging the test binary forever.
 pub(crate) fn wait_or_kill(child: Daemon, budget: Duration) -> Output {
@@ -1231,7 +1231,7 @@ pub(crate) fn run_traces(root: &Path, service: &str) -> Vec<PathBuf> {
     traces
 }
 
-/// Read a produced artifact (relative to `dir`), trimmed of trailing newline.
+/// Reads a produced artifact (relative to `dir`), trimmed of trailing newline.
 pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join(name))
         .unwrap_or_else(|e| panic!("read {name}: {e}"))
@@ -1381,7 +1381,7 @@ pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
     plugins_root(home).join(name).join("afkd-plugin.toml")
 }
 
-/// Place a **poller** trigger plugin, `@local/inbox`, under `home`'s plugins root — where
+/// Places a **poller** trigger plugin, `@local/inbox`, under `home`'s plugins root — where
 /// `afkd install` puts an unscoped plugin (lang-v2 §16.2): a proto 2 cousin of the guide's
 /// `@local/inbox` (docs/plugins.md) with a slowed, never-draining poll, so a `◎ Checking`
 /// window is watchable and a pool always has work.
@@ -1491,7 +1491,7 @@ pub(crate) fn bin_dir_with_stubs(names: &[&str]) -> TempDir {
     bin
 }
 
-/// Turn `dir` into a git repository with one commit holding whatever is already in it, so a
+/// Turns `dir` into a git repository with one commit holding whatever is already in it, so a
 /// `file://` clone of it succeeds. [`git_init_repo`]'s twin, without the seed file — a
 /// plugin source tree is committed exactly as the author wrote it.
 pub(crate) fn git_repo(dir: &Path) {
@@ -1506,7 +1506,7 @@ fn git_init(dir: &Path) {
     git(dir, &["config", "user.name", "e2e"]);
 }
 
-/// Commit whatever has changed in `dir` — how a test gives a **clone** something new to
+/// Commits whatever has changed in `dir` — how a test gives a **clone** something new to
 /// fetch, the way rewriting a manifest does for a local path.
 pub(crate) fn git_commit(dir: &Path, message: &str) {
     git(dir, &["add", "."]);
@@ -1644,7 +1644,7 @@ pub(crate) fn skill_path(rel: &str) -> PathBuf {
         .join(rel)
 }
 
-/// Turn `dir` into a git repo with one commit, so `HEAD` exists for
+/// Turns `dir` into a git repo with one commit, so `HEAD` exists for
 /// `in_worktree HEAD`. Commits whatever already lives in `dir` (the seeded
 /// config plus a seed file).
 pub(crate) fn git_init_repo(dir: &Path) {
@@ -1694,7 +1694,7 @@ impl Drop for IndexServer {
     }
 }
 
-/// Serve `body` as `/plugins.json` on loopback, as the deployed site serves it.
+/// Serves `body` as `/plugins.json` on loopback, as the deployed site serves it.
 pub(crate) fn serve_index(body: &str) -> IndexServer {
     serve_index_with_status(body, "200 OK")
 }

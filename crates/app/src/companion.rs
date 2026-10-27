@@ -107,9 +107,9 @@ struct Restarts {
 /// What the supervisor does once a run of the child has ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AfterRun {
-    /// Wait this long, then spawn again.
+    /// Waits this long, then spawns again.
     RestartIn(Duration),
-    /// Stop restarting, having failed this many times in a row.
+    /// Stops restarting, having failed this many times in a row.
     Park(u32),
 }
 
@@ -122,7 +122,7 @@ impl Restarts {
         }
     }
 
-    /// Fold one ended run in and say what happens next. Only `survived` resets the counters,
+    /// Folds one ended run in and say what happens next. Only `survived` resets the counters,
     /// or a child crash-looping every 200 ms would never park.
     fn after(&mut self, survived: bool, limits: &Limits) -> AfterRun {
         if survived {
@@ -213,7 +213,7 @@ impl Companions {
         }
     }
 
-    /// Start one companion; a name already live is left alone, since a second child under
+    /// Starts one companion; a name already live is left alone, since a second child under
     /// one name would leave the first untracked.
     pub(crate) fn start(&self, spec: CompanionSpec) {
         let mut live = lock(&self.live);
@@ -249,7 +249,7 @@ impl Companions {
         );
     }
 
-    /// Stop every companion: the entries leave the map under the lock, which is released
+    /// Stops every companion: the entries leave the map under the lock, which is released
     /// before any child is touched.
     pub(crate) fn stop_all(&self) {
         let entries: Vec<Live> = std::mem::take(&mut *lock(&self.live))
@@ -260,7 +260,7 @@ impl Companions {
         }
     }
 
-    /// Stop the one companion `name`, if it is live.
+    /// Stops the one companion `name`, if it is live.
     fn stop_one(&self, name: &str) {
         let entry = lock(&self.live).remove(name);
         if let Some(entry) = entry {
@@ -268,7 +268,7 @@ impl Companions {
         }
     }
 
-    /// Bring the live set in line with `specs`: start the new, stop the gone, and restart only
+    /// Brings the live set in line with `specs`: starts the new, stops the gone, and restarts only
     /// what changed by value. A restart re-arms a parked companion, whose thread has already
     /// returned.
     pub(crate) fn reconcile(&self, specs: Vec<CompanionSpec>) -> Reconciled {
@@ -291,7 +291,7 @@ impl Companions {
         out
     }
 
-    /// End one companion: close its stdin, give it the grace, then end its group and join.
+    /// Ends one companion: closes its stdin, gives it the grace, then ends its group and joins.
     /// The group kill is unconditional and unblocks the thread's `wait`, so the `join` cannot
     /// hang.
     fn end(&self, entry: Live) {
@@ -370,7 +370,7 @@ struct Supervision {
 }
 
 impl Supervision {
-    /// Spawn, greet, pump and restart until stopped or parked.
+    /// Spawns, greets, pumps and restarts until stopped or parked.
     fn run(self) {
         let mut restarts = Restarts::new(&self.limits);
         while !self.stop.is_stopped() {
@@ -561,7 +561,7 @@ impl Supervision {
     }
 }
 
-/// Stream one of the child's pipes into the daemon log, each line capped at [`MAX_LINE`].
+/// Streams one of the child's pipes into the daemon log, each line capped at [`MAX_LINE`].
 /// Not `drain_capturing`: the daemon log is no `LogSink`, and owns its own framing.
 fn pump_lines(mut reader: impl BufRead, daemon: &DaemonLog, name: &str, verb: &str) {
     loop {

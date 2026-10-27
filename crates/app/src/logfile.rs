@@ -50,7 +50,7 @@ pub(crate) fn tail_run_log(path: &Path, max_lines: usize) -> Vec<(StampTime, Str
     tail.iter().map(|line| split_stamp(line)).collect()
 }
 
-/// Split one `run.log` line into stamp and text. A prefix that does not parse keeps the
+/// Splits one `run.log` line into stamp and text. A prefix that does not parse keeps the
 /// whole line under [`tracefile::ZERO_STAMP`].
 fn split_stamp(line: &str) -> (StampTime, String) {
     // `get(..19)` is `Some` only on a char boundary, so it never splits a scalar.

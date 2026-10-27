@@ -1,5 +1,4 @@
-//! The real-world config **contract corpus** (fixture-authoring tier), in
-//! config language v2.
+//! The real-world config **contract corpus**, in config language v2.
 //!
 //! A directory of hand-written cases under `tests/fixtures/`, each a self-contained,
 //! realistic package tree whose entry is `<case>/daemon.afkd`, walked by two
@@ -79,7 +78,7 @@ struct Span {
     end_col: u64,
 }
 
-/// Read a case's leading comment block into a [`Header`]. Each `//@ key: value` line
+/// Reads a case's leading comment block into a [`Header`]. Each `//@ key: value` line
 /// is one directive; an ordinary `//` comment is skipped; the first non-comment,
 /// non-blank line (the first code line) ends the header. An unrecognized directive is a
 /// hard test failure (it guards header typos).
@@ -183,7 +182,7 @@ fn req<'a>(tokens: &'a [String], i: usize, case: &str, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("{case}: `{key}` directive is missing a token at position {i}"))
 }
 
-/// Parse `expect: ok` / `expect: err`.
+/// Parses `expect: ok` / `expect: err`.
 fn parse_expect(tokens: &[String], case: &str) -> Expect {
     match req(tokens, 0, case, "expect") {
         "ok" => Expect::Ok,
@@ -192,7 +191,7 @@ fn parse_expect(tokens: &[String], case: &str) -> Expect {
     }
 }
 
-/// Parse `span: <line>:<col>-<end_line>:<end_col>`.
+/// Parses `span: <line>:<col>-<end_line>:<end_col>`.
 fn parse_span(value: &str, case: &str) -> Span {
     let point = |text: &str| -> Option<(u64, u64)> {
         let (line, col) = text.split_once(':')?;
@@ -245,7 +244,7 @@ fn sandbox_paths<'a>(sandbox: &'a Sandbox, key: &str) -> BTreeSet<&'a str> {
 
 // --- Per-case assertions -----------------------------------------------------
 
-/// Assert a positive case is a contract: it loads **and** validates (both layers,
+/// Asserts a positive case is a contract: it loads **and** validates (both layers,
 /// hermetic), its lowered model matches the header's mandatory facts, every service has
 /// an `on_run`, and each present optional directive holds.
 fn run_valid_case(entry: &Path, header: &Header, name: &str) {
@@ -349,7 +348,7 @@ fn run_valid_case(entry: &Path, header: &Header, name: &str) {
     }
 }
 
-/// Assert a negative case is rejected by `validate` with **exactly one** error — so a
+/// Asserts a negative case is rejected by `validate` with **exactly one** error — so a
 /// cascade cannot pass for the fault the case is named for — and that the error is the
 /// checker's §18.1 diagnostic with the message, span and file the header pins.
 fn run_invalid_case(case_dir: &Path, header: &Header, name: &str) {

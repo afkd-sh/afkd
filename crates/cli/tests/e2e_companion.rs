@@ -55,7 +55,7 @@ fn companion_manifest(name: &str, required: bool) -> String {
     )
 }
 
-/// Hand-place a companion at `<config dir>/plugins/<name>/` with `manifest`, and `body` as
+/// Hand-places a companion at `<config dir>/plugins/<name>/` with `manifest`, and `body` as
 /// its program.
 fn place_companion(home: &Path, name: &str, manifest: &str, body: &str) {
     let dir = plugins_root(home).join(name);
@@ -119,7 +119,7 @@ fn hellos(home: &Path) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Poll until `home/hello.jsonl` holds at least `want` records, up to `budget`.
+/// Polls until `home/hello.jsonl` holds at least `want` records, up to `budget`.
 fn wait_for_hellos(home: &Path, want: usize, budget: Duration) -> Vec<serde_json::Value> {
     let deadline = std::time::Instant::now() + budget;
     loop {
@@ -131,7 +131,7 @@ fn wait_for_hellos(home: &Path, want: usize, budget: Duration) -> Vec<serde_json
     }
 }
 
-/// Poll the daemon log until it holds `needle`, up to `budget`, returning what it holds.
+/// Polls the daemon log until it holds `needle`, up to `budget`, returning what it holds.
 fn wait_for_daemon_log(home: &Path, needle: &str, budget: Duration) -> String {
     let deadline = std::time::Instant::now() + budget;
     loop {

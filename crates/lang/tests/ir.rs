@@ -1329,7 +1329,8 @@ site :: service(manual) {
 
 #[test]
 fn bare_and_bracketed_settings_lists_build_the_same() {
-    // Only the code slot's line moves.
+    // Two spellings of one service: every list setting is one value, the
+    // bare `ignore` wrapped over two lines included. Only the code slot's line moves.
     let settings = |src: &str| -> Vec<(String, SettingValue)> {
         let program = ir_of(src, &[]);
         service(&program, "rebuild_docs")

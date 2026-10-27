@@ -33,7 +33,7 @@ impl SessionStore {
         read_map(self.path.as_deref()?).remove(key)
     }
 
-    /// Record `thread_id` under `key`, best-effort, read-modify-write under the mutex then
+    /// Records `thread_id` under `key`, best-effort, read-modify-write under the mutex then
     /// written atomically.
     pub(crate) fn record(&self, key: &str, thread_id: &str) {
         let Some(path) = self.path.as_deref() else {
@@ -49,7 +49,7 @@ impl SessionStore {
     }
 }
 
-/// Read the map at `path`; a missing, unreadable or garbled file is an empty map.
+/// Reads the map at `path`; a missing, unreadable or garbled file is an empty map.
 fn read_map(path: &Path) -> BTreeMap<String, String> {
     std::fs::read_to_string(path)
         .ok()
@@ -57,7 +57,7 @@ fn read_map(path: &Path) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-/// Write `map` to `path` atomically, best-effort, pretty-printed so an operator can `cat`
+/// Writes `map` to `path` atomically, best-effort, pretty-printed so an operator can `cat`
 /// it. A local copy of the app's `write_atomic_json`, which a vendor crate cannot reach.
 fn write_map(path: &Path, map: &BTreeMap<String, String>) {
     let Ok(mut body) = serde_json::to_string_pretty(map) else {

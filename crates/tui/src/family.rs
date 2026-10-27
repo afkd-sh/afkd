@@ -131,7 +131,7 @@ impl Family {
         fold_row(&mut self.card, &members);
     }
 
-    /// Take over `member`'s log ring and run tree, so a family that forms around a service
+    /// Takes over `member`'s log ring and run tree, so a family that forms around a service
     /// that already ran keeps what its row showed.
     pub(crate) fn adopt(&mut self, member: &CardModel) {
         self.card.log = member.log.clone();
@@ -140,7 +140,7 @@ impl Family {
     }
 }
 
-/// Fold `members` (index order, non-empty) into the family's row card: config facts are
+/// Folds `members` (index order, non-empty) into the family's row card: config facts are
 /// copy 0's, live facts read across the family. `last_error` and `breadcrumb` carry no
 /// timestamp to compare, so the model writes them through as each event lands.
 pub(crate) fn fold_row(row: &mut CardModel, members: &[&CardModel]) {
@@ -233,7 +233,7 @@ impl FamilyTrace {
         slot
     }
 
-    /// Adopt `member`'s own `tree`, ids unchanged, resuming the sequence past its greatest.
+    /// Adopts `member`'s own `tree`, ids unchanged, resuming the sequence past its greatest.
     fn adopt(&mut self, member: &str, tree: &mut TraceTree) {
         let slot = self.slot(member);
         tree.adopt(slot);
@@ -338,7 +338,7 @@ impl FamilyTrace {
         tree.apply_from(slot, event);
     }
 
-    /// Drop a re-minted slot's history from `tree` and from the remap.
+    /// Drops a re-minted slot's history from `tree` and from the remap.
     fn forget(&mut self, slot: u32, tree: &mut TraceTree) {
         tree.drop_source(slot);
         self.alias.retain(|&(s, _), _| s != slot);

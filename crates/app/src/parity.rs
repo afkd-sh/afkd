@@ -1,10 +1,10 @@
 //! Surface-parity guardrails: when two code paths render or fold the *same* datum, they
-//! must not drift. Each recent trace-rendering bug had that shape — the service **peek** and
-//! the run **tree** diverged on a label; the on-attach **backfill** dropped a node the live
-//! stream kept — and each slipped through because every surface was tested in isolation with
-//! a single-line `foo`/`bar` fixture, so the tests encoded the same blind spots as the code.
+//! must not drift. The drift has a typical shape — the service **peek** and the run
+//! **tree** disagree on a label; the on-attach **backfill** drops a node the live stream
+//! keeps — and it slips through whenever every surface is tested in isolation with a
+//! single-line `foo`/`bar` fixture, so the tests encode the same blind spots as the code.
 //!
-//! This module is the fix: parity assertions over **shared, adversarial** fixtures.
+//! This module holds parity assertions over **shared, adversarial** fixtures.
 //! They assert the two surfaces read the *same* value, not two hand-written expected strings —
 //! so a future change that reformats one surface without the other fails here.
 //!
@@ -15,8 +15,8 @@
 //!    identical trees.
 //! 3. [`multi_run_backfill_union_equals_live_union`] — a service's init + run live in
 //!    *separate* run dirs, so the multi-run on-attach backfill must union them into the same
-//!    tree the live stream built across those dirs; the single-latest-dir backfill dropped the
-//!    init subtree on every restart.
+//!    tree the live stream built across those dirs; a single-latest-dir backfill would drop
+//!    the init subtree on every restart.
 //! 4. [`backfilled_log_text_equals_live_folded_log_text`] — the same source **bytes** fanned to
 //!    the live capture and to the run's `run.log` must reach the ring as byte-identical text, so
 //!    a mid-run attach's backfilled scrollback reads exactly as the live stream would have
@@ -28,7 +28,7 @@
 //! 6. [`remote_backfill_then_live_overlap_equals_live_only_tree`] — the served backfill and the
 //!    live stream overlap on the `[register, read]` window, and live nodes that arrive after it
 //!    are children of nodes only the backfill carried; both must fold as a purely-live client
-//!    would (no doubled node, and — the reported symptom — no re-rooted orphan).
+//!    would (no doubled node, and no re-rooted orphan).
 //! 7. [`namespaced_service_writes_and_reads_one_segment`] — the run-dir **writer**
 //!    ([`crate::scratch_root`]'s composition) and the on-attach **reader**
 //!    ([`backfill_latest_runs`]) derive a packaged service's path segment independently, so
@@ -41,9 +41,9 @@
 //! 9. [`the_local_and_remote_activity_seeds_read_the_same_wire_value`] — `Last Activity` is one
 //!    number the daemon produces (boot-seeded from its run dirs) and both transports consume:
 //!    a remote client seeds from the snapshot alone, a local one runs that same seed and the
-//!    disk backfill on top. The local path used to hold a second opinion — the newest run dir
-//!    by mtime, un-filtered — that reported an empty arming dir's mint time as activity, so
-//!    the two disagreed by hours over one disk.
+//!    disk backfill on top. The local path holds no second opinion: the newest run dir by
+//!    mtime, un-filtered, would report an empty arming dir's mint time as activity, so the
+//!    two would disagree by hours over one disk.
 //! 10. [`remote_served_log_equals_local_backfilled_log`] — the log twin of criterion 5: a remote
 //!     client seeds its scrollback from the daemon's served `run.log` tail (`Frame::BackfillLog`)
 //!     rather than its own disk read, so the served read + the wire hop + the fold must reach the
@@ -53,10 +53,10 @@
 //!     backfill's whole contract as an assertion: attaching at any instant must yield the tree a
 //!     client connected since the generation began is holding. Over one fixture spanning a daemon
 //!     **re-mint**, the disk window read back must equal the same events streamed live — which
-//!     the recent-8-dir window and the collision-only generation trim both failed, the latter by
+//!     a recent-8-dir window and a collision-only generation trim would both fail, the latter by
 //!     wiping the live run's own ancestors mid-fold.
 //!
-//! 12. *(retired)* — the claude and codex session-key resolution is one function now,
+//! 12. *(none)* — the claude and codex session-key resolution is one function,
 //!     [`afkd_engine::worker::WorkerTask::session_key`], so there is no second copy to compare.
 //!
 //! 13. [`a_pool_spawn_folds_like_a_reload_add_on_both_surfaces`] — the add twin of criterion 8:
@@ -87,9 +87,8 @@
 //!     interactive ring (`ChannelLogSink`) and the structured stream (`JsonSink`, which also
 //!     writes `daemon.log`). A line is not always afkd's own text — a forge trigger narrates a
 //!     tracker title a stranger typed — so all three must neutralize it, and the two *render*
-//!     surfaces must do so **identically**. Only the ring defended itself before this
-//!     assertion, which is how the shipped default handed that stranger a write primitive on
-//!     the operator's terminal.
+//!     surfaces must do so **identically**. A surface that did not would hand that stranger a
+//!     write primitive on the operator's terminal.
 //!
 //! 17. [`the_reload_line_a_script_prints_equals_the_one_the_footer_flashes`] — one reload
 //!     outcome is reported by two surfaces: the dashboard footer flashes
@@ -151,7 +150,7 @@ pub(crate) fn stamp() -> StampTime {
     }
 }
 
-/// Build one [`TraceEvent::Opened`] for the fixture.
+/// Builds one [`TraceEvent::Opened`] for the fixture.
 pub(crate) fn opened(
     id: u64,
     parent: Option<u64>,
@@ -171,7 +170,7 @@ pub(crate) fn opened(
     }
 }
 
-/// Build one [`TraceEvent::Relabeled`] for the fixture — a still-open node's headline text
+/// Builds one [`TraceEvent::Relabeled`] for the fixture — a still-open node's headline text
 /// changing mid-step (a `times` loop's pass counter).
 fn relabeled(id: u64, label: &str) -> TraceEvent {
     TraceEvent::Relabeled {
@@ -180,7 +179,7 @@ fn relabeled(id: u64, label: &str) -> TraceEvent {
     }
 }
 
-/// Build one [`TraceEvent::Closed`] for the fixture.
+/// Builds one [`TraceEvent::Closed`] for the fixture.
 pub(crate) fn closed(
     id: u64,
     status: NodeStatus,
@@ -278,7 +277,7 @@ pub(crate) fn parity_events() -> Vec<TraceEvent> {
     ]
 }
 
-/// Fold the fixture events into a fresh [`TraceTree`].
+/// Folds the fixture events into a fresh [`TraceTree`].
 fn fold_tree(events: &[TraceEvent]) -> TraceTree {
     let mut tree = TraceTree::default();
     for ev in events {
@@ -361,8 +360,8 @@ fn peek_label_equals_tree_label_for_every_node() {
     );
 }
 
-/// Write `events` to a `trace.jsonl` under `dir` through the **real** [`JsonlTraceSink`]
-/// writer (one JSON line per event), then return the file path. Mirrors `backfill::write_run`
+/// Writes `events` to a `trace.jsonl` under `dir` through the **real** [`JsonlTraceSink`]
+/// writer (one JSON line per event), then returns the file path. Mirrors `backfill::write_run`
 /// so the round-trip exercises the same writer the daemon uses.
 pub(crate) fn write_trace_jsonl(
     dir: &std::path::Path,
@@ -383,7 +382,7 @@ pub(crate) fn write_trace_jsonl(
     path
 }
 
-/// Seed a one-card [`DashboardModel`] for `service` — the shape a cold local attach builds
+/// Seeds a one-card [`DashboardModel`] for `service` — the shape a cold local attach builds
 /// before folding events into it, exactly as the live client and the backfill both do.
 fn seed_model(service: &str) -> DashboardModel {
     let card = CardModel::seed(service.to_string(), "interval 1h", false);
@@ -522,7 +521,7 @@ pub(crate) fn run_dir(home: &std::path::Path, service: &str, run: &str) -> std::
     dir
 }
 
-/// Stamp `dir`'s mtime so the backfill's mtime-ordered selection is deterministic (no sleeps),
+/// Stamps `dir`'s mtime so the backfill's mtime-ordered selection is deterministic (no sleeps),
 /// mirroring `backfill`'s own test helper.
 pub(crate) fn set_mtime(dir: &std::path::Path, secs_since_epoch: u64) {
     let f = std::fs::File::open(dir).expect("open dir");
@@ -572,7 +571,7 @@ fn service_state(service: &str) -> ServiceState {
 #[test]
 fn multi_run_backfill_union_equals_live_union() {
     // Criterion 3: afkd_selfupdate's init (a guard, id 1) and each run (a cmd, id 2) persist
-    // in *separate* run dirs. The live stream unions them; the single-latest-dir backfill folded
+    // in *separate* run dirs. The live stream unions them; a single-latest-dir backfill would fold
     // only the run, dropping the guard on every restart. Fold the init then the run live, then
     // write them to two run dirs (init older than run by mtime) and fold via the real on-attach
     // `backfill_latest_runs`. Assert the multi-run backfill equals the live union node-for-node —
@@ -629,7 +628,7 @@ fn multi_run_backfill_union_equals_live_union() {
         all_nodes(backfill_tree),
         "the multi-run backfill equals the live union node-for-node"
     );
-    // Sanity: the guard the single-latest-dir backfill used to drop is present again.
+    // Sanity: the guard a single-latest-dir backfill would drop is present.
     assert_eq!(
         backfill_tree.get(1).expect("guard").kind,
         NodeKind::Guard,
@@ -650,7 +649,7 @@ fn multi_run_backfill_union_equals_live_union() {
     );
 }
 
-/// Seed an n-card [`DashboardModel`] — the shape a cold attach builds from the snapshot before
+/// Seeds an n-card [`DashboardModel`] — the shape a cold attach builds from the snapshot before
 /// anything folds into it, for a fixture spanning more than one service.
 fn seed_models(services: &[&str]) -> DashboardModel {
     let cards = services
@@ -660,7 +659,7 @@ fn seed_models(services: &[&str]) -> DashboardModel {
     DashboardModel::seed("127.0.0.1:8788", std::time::Instant::now(), cards)
 }
 
-/// Fold the **daemon-served** run backfill for `services` (each a `(name, busy)` pair, read off
+/// Folds the **daemon-served** run backfill for `services` (each a `(name, busy)` pair, read off
 /// `home`'s runs base) into a fresh model, exactly as a remote `afkd top` does:
 /// [`crate::host::served_backfill_lines`] → the wire → `proto::from_line` →
 /// `top::{trace_to_engine, apply_frame}` → the replay folds. Both served bursts are folded — the
@@ -748,7 +747,7 @@ fn remote_served_tree_equals_local_backfilled_tree() {
         );
     }
     // Not vacuous on the multi-dir case: the served burst unioned both run dirs, so the init
-    // guard the single-dir read used to drop is present on the remote side too.
+    // guard a single-dir read would drop is present on the remote side too.
     assert_eq!(
         card_trace(&remote, "selfupdate")
             .get(1)
@@ -760,7 +759,7 @@ fn remote_served_tree_equals_local_backfilled_tree() {
 
 #[test]
 fn remote_backfill_then_live_overlap_equals_live_only_tree() {
-    // Criterion 6 (the reported symptom): the daemon registers the client *before*
+    // Criterion 6: the daemon registers the client *before*
     // it reads the disk, so the served backfill and the live stream overlap — and the live
     // nodes that follow are children of ancestors that arrived **only** in the backfill. Both
     // halves must fold as a purely-live client would:
@@ -769,8 +768,8 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
     //   no-op) — no duplicate sibling, no wiped subtree;
     // - the new leaves hang off their real ancestors. A live-only client never saw id1/id7, so
     //   `TraceTree`'s orphan rule 2 re-roots their children with `parent: None` — *permanently*,
-    //   it never re-links — which is exactly the "bare leaves with no parent structure" the card
-    //   reports. Seeding the ancestors first is what keeps that rule from firing.
+    //   it never re-links — which leaves exactly a tree of bare leaves with no parent structure.
+    //   Seeding the ancestors first is what keeps that rule from firing.
     //
     // `parity_events` is the mid-run fixture: id1 (the workflow root) and id7 are left open, so
     // they are precisely the pre-attach ancestors a remote client would otherwise be missing.
@@ -840,8 +839,8 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
         "the served-backfill + overlap tree equals the live-only tree node-for-node",
     );
 
-    // The card's symptom, asserted at the seam that produces it: each live-only node still
-    // points at the backfilled ancestor it opened under, rather than having been re-rooted.
+    // At the seam a re-rooting would come from: each live-only node still points at the backfilled
+    // ancestor it opened under, rather than having been re-rooted.
     for (child, ancestor) in [(9, 7), (10, 1)] {
         assert_eq!(
             remote_tree.get(child).expect("the live node").parent,
@@ -1006,13 +1005,15 @@ const HOSTILE_INVISIBLES: [char; 5] = ['\u{202e}', '\u{202c}', '\u{200b}', '\u{f
 
 #[test]
 fn console_tui_and_json_surfaces_neutralize_one_hostile_line_alike() {
-    // Criterion 16: one log line is rendered by **three** sibling surfaces — the headless
-    // console (`StdioSink`), the interactive ring (`ChannelLogSink`) and the structured
-    // stream (`JsonSink`, which also writes `daemon.log`). The line is not always afkd's own
-    // text: a forge trigger narrates a tracker title a stranger typed.
+    // Criterion 16: one log line is rendered by **three** sibling surfaces — the
+    // headless console (`StdioSink`), the interactive ring (`ChannelLogSink`) and the
+    // structured stream (`JsonSink`, which also writes `daemon.log`). The line is not always
+    // afkd's own text: a forge trigger narrates a tracker title a stranger typed. A surface
+    // that did not neutralize it would hand that stranger a write primitive on the
+    // operator's terminal.
     //
     // Asserted as parity over the shared fixture rather than three hand-written expectations:
-    // (a) the console and the ring produce **byte-identical** text (they now run the one
+    // (a) the console and the ring produce **byte-identical** text (they run the one
     // `sanitize_log_line`), and (b) none of the three lets an escape, a C0/DEL control or an
     // invisible format character through — the two render surfaces by dropping, the JSON
     // surface by escaping, which (c) must stay lossless.
@@ -1124,7 +1125,7 @@ fn console_tui_and_json_surfaces_neutralize_one_hostile_line_alike() {
 
 #[test]
 fn remote_served_log_equals_local_backfilled_log() {
-    // Criterion: the log ring is seeded from two places for the *same* run.log
+    // Criterion 10: the log ring is seeded from two places for the *same* run.log
     // — a **local** client reads the file itself (`backfill_latest_runs`), a **remote** one has
     // the daemon read it and serve the tail over the wire (`served_backfill_lines` →
     // `Frame::BackfillLog` → `apply_served_log`). Both must reach the ring as byte-identical text,
@@ -1219,7 +1220,7 @@ fn remote_served_log_equals_local_backfilled_log() {
 
 #[test]
 fn namespaced_service_writes_and_reads_one_segment() {
-    // Criterion 5: a namespaced service's run dir is derived twice — by the
+    // Criterion 7: a namespaced service's run dir is derived twice — by the
     // **writer** (`scratch_root`'s `runs_base(..).join(name_segment(name))`) and by the
     // on-attach **reader** (`backfill_latest_runs`). They must not drift, or a service writes
     // to one dir and attaches to an empty pane from another. Assert it over one shared
@@ -1398,7 +1399,7 @@ fn card_names(model: &DashboardModel) -> Vec<&str> {
 
 #[test]
 fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
-    // Criterion 8: a stopped orphan's card is pulled by a new out-of-band
+    // Criterion 8: a stopped orphan's card is pulled by an out-of-band
     // `Meta::Dropped` frame, while a reload's `dropped` verdict rides `Meta::Reloaded`. Two
     // frames, one verdict — so they must fold identically. Assert it over one shared fixture
     // rather than two hand-written expectations: same card set, same group rollups, read off
@@ -1452,7 +1453,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
     );
 
     // Parity, half two: every group's rollup, including the untouched neighbours — and the
-    // task's own criterion, that the count *drops by one*, read the same way before and after.
+    // criterion that the count *drops by one*, read the same way before and after.
     for group in ["gamla", "gamlaste"] {
         assert_eq!(
             group_members(&stop_edge, group),
@@ -1623,11 +1624,11 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
     // Criterion 9: `Last Activity` is one number, produced once by the daemon (which boot-seeds
     // it from the run dirs) and consumed identically by both transports. A **remote** client
     // seeds from the snapshot alone (`seed_from_snapshot`); a **local** one runs that same seed
-    // and then the on-attach disk backfill on top. The local path used to hold a second opinion
-    // — the newest run dir by mtime, un-filtered — which reported an empty
-    // arming dir's mint time as activity, so the two paths disagreed by hours. Both seams here
+    // and then the on-attach disk backfill on top. The local path holds no second opinion: the
+    // newest run dir by mtime, un-filtered, would report an empty arming dir's mint time as
+    // activity, and the two paths would disagree by hours. Both seams here
     // are the **real** functions, over one shared disk that carries exactly the adversarial
-    // shape the bug needed: a real run *plus* an abandoned arming dir that is the newest by
+    // shape that would split them: a real run *plus* an abandoned arming dir that is the newest by
     // mtime, under a packaged `pkg.name` service.
     use std::time::{Duration, Instant};
 
@@ -1927,7 +1928,7 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
     //   (b) **read back from disk** through the real on-attach `backfill_latest_runs` — the client
     //       that just reconnected.
     //
-    // They must be structurally equal. Both halves of this change's bug break it: without the fold
+    // They must be structurally equal. Each of two flaws breaks it: without the fold
     // guard, (a) keeps gen A's higher ids as its frontier while (b) does not; with the fold guard
     // but a collision-only reader, (b) ships gen A's events and the fold wipes *mid-run*, leaving
     // the newest run as a set of parentless leaves. The runs are all real runs, no runless
@@ -2116,8 +2117,8 @@ fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
 ///   carries the loaded config's [`reload_warnings`], which neither surface may let into the
 ///   verdict line.
 /// - `Failed` carries the loader's own single-line fault inside the `Reload failed · … ·
-///   previous config still active` sentence, with **no** verdicts and no warnings — which is
-///   the shape that used to be indistinguishable on the wire from the no-change reload.
+///   previous config still active` sentence, with **no** verdicts and no warnings — the
+///   shape only its outcome key tells apart on the wire from the no-change reload.
 /// - `Unknown` is an **older** daemon's applied reload: the verdicts and the success-shaped
 ///   prose are all there, and only the missing outcome key says the daemon never answered
 ///   the question. The trap the client must not fall into, so the fixture sets it. Such a
@@ -2144,8 +2145,8 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
     }
     .to_string();
     // A build fault reaches the clients as the **bare** frame: it reconciled nothing, so it
-    // carries no verdict at all — which is precisely what used to make it byte-identical to
-    // a no-change reload.
+    // carries no verdict at all — so only the outcome key tells it from a no-change
+    // reload.
     let verdicts = !matches!(outcome, ReloadOutcome::Failed);
     let names = |names: &[&str]| -> Vec<String> {
         if verdicts {
@@ -2342,7 +2343,7 @@ fn corpus_lifecycle() -> Vec<TraceEvent> {
     ]
 }
 
-/// Write one run dir under `home/runs/<segment>/<run>` — a `trace.jsonl` through the **real**
+/// Writes one run dir under `home/runs/<segment>/<run>` — a `trace.jsonl` through the **real**
 /// [`JsonlTraceSink`], a `run.log` beside it, and a stamped mtime so the ordering is
 /// deterministic without sleeps. `events` empty writes no trace at all: the **abandoned arming
 /// dir** a service that armed and never ran leaves behind.

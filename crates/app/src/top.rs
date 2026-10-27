@@ -88,7 +88,7 @@ pub(crate) struct TargetSpec {
     pub(crate) stored_password: Option<String>,
 }
 
-/// Resolve the endpoint and stored password: the `<host[:port]>` arg wins over
+/// Resolves the endpoint and stored password: the `<host[:port]>` arg wins over
 /// `top { endpoint }`, the password is `top { password }` whatever the source. Normalized
 /// through [`with_default_port`] here, so the dial and every message name the same
 /// `host:port`. Shared with [`crate::control::run_control`] so the verbs cannot drift.
@@ -104,7 +104,7 @@ pub(crate) fn resolve_target(arg: Option<String>, config: Option<&Config>) -> Ta
     }
 }
 
-/// Resolve the client's palette from its own `top { color }`, `auto` decided against the
+/// Resolves the client's palette from its own `top { color }`, `auto` decided against the
 /// given `COLORTERM`. Client-local, so a TCP session takes the operator machine's colours.
 /// Fail-open, unlike [`crate::host::parse_tcp_endpoint`]: a bad value returns
 /// [`Palette::Ansi`] with a message, since a colour is not worth refusing to start over.
@@ -230,7 +230,7 @@ impl AttachError {
     }
 }
 
-/// Classify the handshake reply into the daemon's version. An incompatible proto, a
+/// Classifies the handshake reply into the daemon's version. An incompatible proto, a
 /// `Reject` or an unexpected reply is fatal (a self-updated daemon may have bumped the
 /// proto); a read fault is retryable, since the daemon is mid-restart, not incompatible.
 fn classify_handshake(reply: Result<Handshake, io::Error>) -> Result<String, AttachError> {
@@ -260,7 +260,7 @@ struct Seed {
     view: Option<proto::ViewState>,
 }
 
-/// Classify the seed-snapshot frame: any other frame is fatal (a protocol breach), a read
+/// Classifies the seed-snapshot frame: any other frame is fatal (a protocol breach), a read
 /// fault retryable (the daemon dropped mid-attach).
 fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Seed, AttachError> {
     match reply {
@@ -282,7 +282,7 @@ fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Seed, AttachErro
     }
 }
 
-/// Connect, handshake and read the seed snapshot, the handshake timeout cleared for
+/// Connects, handshakes and reads the seed snapshot, the handshake timeout cleared for
 /// streaming. Used at startup, on every reconnect, and by [`crate::control::run_control`].
 pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
     let (stream, password) = match target {
@@ -331,7 +331,7 @@ pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
     })
 }
 
-/// Prompt for the TCP password on stderr with echo off. A non-tty stdin reads with echo,
+/// Prompts for the TCP password on stderr with echo off. A non-tty stdin reads with echo,
 /// so a piped password still works.
 pub(crate) fn prompt_password() -> io::Result<String> {
     use std::io::BufRead as _;
@@ -367,7 +367,7 @@ pub(crate) fn prompt_password() -> io::Result<String> {
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
-/// Attach to the daemon and drive the dashboard as a pure observer, returning the exit
+/// Attaches to the daemon and drives the dashboard as a pure observer, returning the exit
 /// intent: 1 for no daemon at startup or an incompatible one on re-attach, else 0.
 pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
     // coverage: effectful (live socket, raw-mode TTY); e2e covers it in crates/cli/tests.
@@ -470,7 +470,7 @@ enum Session {
     Incompatible(String),
 }
 
-/// Drive the dashboard against `first`, and on a mid-session disconnect hold the TUI and
+/// Drives the dashboard against `first`, and on a mid-session disconnect hold the TUI and
 /// reseed from each fresh attach, until the operator quits or a re-attach meets an
 /// incompatible daemon. The log-fold channel outlives each attach.
 fn run_session(
@@ -538,7 +538,7 @@ enum Reconnect {
     Attached(Attached),
 }
 
-/// Hold the TUI while the daemon is away, re-probing every [`RECONNECT_INTERVAL`] until it
+/// Holds the TUI while the daemon is away, re-probing every [`RECONNECT_INTERVAL`] until it
 /// returns or the operator detaches. The board is frozen by pinning the render clock: every
 /// draw, a resize's too, uses the `frozen` instant captured at entry.
 fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Target) -> Reconnect {
@@ -697,7 +697,7 @@ fn should_draw(
         || (repaint == Repaint::Coalesced && run_view)
 }
 
-/// Classify one inbound [`Event`] (the `ServiceNextRun` re-anchor has its own arm in
+/// Classifies one inbound [`Event`] (the `ServiceNextRun` re-anchor has its own arm in
 /// [`apply_frame`]).
 fn event_repaint(event: &Event) -> Repaint {
     match event {
@@ -722,7 +722,7 @@ fn event_repaint(event: &Event) -> Repaint {
     }
 }
 
-/// Classify a next-run re-anchor by polarity. A clearing (`None`) is the visible half of a
+/// Classifies a next-run re-anchor by polarity. A clearing (`None`) is the visible half of a
 /// poller's run (an Idle badge with a dead countdown is a lie), so it paints now; a live
 /// re-anchor is the per-beat stamp the coalescing exists to throttle.
 fn next_run_repaint(next_ms: Option<u64>) -> Repaint {
@@ -755,7 +755,7 @@ macro_rules! card_event {
     }};
 }
 
-/// Fold one inbound wire [`Frame`] into the model, returning how urgently it wants paint.
+/// Folds one inbound wire [`Frame`] into the model, returning how urgently it wants paint.
 /// Unknown services are ignored throughout.
 pub(crate) fn apply_frame<F>(
     frame: Frame,
@@ -955,7 +955,7 @@ where
     }
 }
 
-/// Read one line capped at [`proto::MAX_LINE`], as the daemon does: a hostile daemon could
+/// Reads one line capped at [`proto::MAX_LINE`], as the daemon does: a hostile daemon could
 /// otherwise grow the buffer unboundedly with a newline-less line. An over-cap line drains
 /// in bounded chunks that each fail to decode.
 fn read_capped_line<R: BufRead>(reader: &mut R, line: &mut String) -> io::Result<usize> {
@@ -984,9 +984,9 @@ pub(crate) fn read_loop(mut reader: BufReader<ControlStream>, frames: mpsc::Send
 /// The drive loop's control-flow outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// Keep driving the shell.
+    /// Keeps driving the shell.
     Continue,
-    /// Detach and exit cleanly.
+    /// Detaches and exits cleanly.
     Stop,
     /// The connection is lost: hold the TUI and reconnect.
     Lost,
@@ -1031,7 +1031,7 @@ impl TopCommand {
     }
 }
 
-/// Map a polled [`Control`] to the wire commands it sends plus each optimistic edge, or the
+/// Maps a polled [`Control`] to the wire commands it sends plus each optimistic edge, or the
 /// [`Refusal`] the swallowing gate minted. `Reload` is daemon-global; every other verb fans
 /// out over [`selected_targets`](DashboardModel::selected_targets), keeping the eligible.
 fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
@@ -1184,7 +1184,7 @@ fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmV
     Some((verb, targets))
 }
 
-/// Gate one card against a polled operator [`Control`]: the wire command plus optimistic
+/// Gates one card against a polled operator [`Control`]: the wire command plus optimistic
 /// edge, or the [`Refusal`]. The per-badge rule is the one the footer advertises.
 fn command_for_card(control: &Control, card: &CardModel) -> Result<Dispatch, Refusal> {
     let name = card.name.clone();
@@ -1284,8 +1284,8 @@ fn ack_for(control: &Control, batch: &[Dispatch], model: &DashboardModel) -> Opt
     }
 }
 
-/// Carry out one [`top_command`] decision for both dispatch sites (the operator arm and the
-/// confirm's `y`): post a refusal, or write the batch, fold each edge and ack. `Err(())` is
+/// Carries out one [`top_command`] decision for both dispatch sites (the operator arm and the
+/// confirm's `y`): posts a refusal, or writes the batch, folds each edge and acks. `Err(())` is
 /// a broken write. The ack is posted after the writes, so a fan-out that died mid-write
 /// leaves no ack for a session that just ended.
 fn dispatch_commands(
@@ -1491,7 +1491,7 @@ fn attached_model(attached: &Attached, target: &Target) -> DashboardModel {
     model
 }
 
-/// Seed the dashboard model from the attach snapshot, on every attach so a self-updated
+/// Seeds the dashboard model from the attach snapshot, on every attach so a self-updated
 /// daemon re-seeds cleanly. A draining daemon moves the model straight into `Quitting`,
 /// back-dated by the drain's age (the `Meta::Quitting` broadcast is transient), and a held
 /// `view` restores the expanded groups and open peeks, here so no call site can skip it.
@@ -1618,7 +1618,7 @@ fn view_from_wire(view: &proto::ViewState) -> ViewState {
     }
 }
 
-/// Map a coarse wire state label to a [`Badge`]; an unknown one degrades to
+/// Maps a coarse wire state label to a [`Badge`]; an unknown one degrades to
 /// [`Badge::Idle`].
 fn badge_from_state(state: &str) -> Badge {
     match state {
@@ -1634,7 +1634,7 @@ fn badge_from_state(state: &str) -> Badge {
     }
 }
 
-/// Map a wire [`Event`] to the [`ServiceEvent`] the model folds; an unknown one decodes to
+/// Maps a wire [`Event`] to the [`ServiceEvent`] the model folds; an unknown one decodes to
 /// nothing, so a newer daemon's event never faults an older client.
 fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
     Some(match event {
@@ -1695,7 +1695,7 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
     })
 }
 
-/// Map the proto-local [`LogStream`] to the engine's.
+/// Maps the proto-local [`LogStream`] to the engine's.
 fn engine_stream(stream: LogStream) -> EngineLogStream {
     match stream {
         LogStream::Stdout => EngineLogStream::Stdout,
@@ -1705,7 +1705,7 @@ fn engine_stream(stream: LogStream) -> EngineLogStream {
     }
 }
 
-/// Split a wire [`Trace`] frame into its service name and the engine event the client
+/// Splits a wire [`Trace`] frame into its service name and the engine event the client
 /// folds. `pub` for the `cli` e2e.
 pub fn trace_to_engine(t: Trace) -> (String, EngineTraceEvent) {
     (t.service, trace_event_to_engine(t.event))
@@ -1749,7 +1749,7 @@ fn trace_event_to_engine(event: TraceEvent) -> EngineTraceEvent {
     }
 }
 
-/// Map a wire [`TraceNode`] to the engine's; the tree's structure is in the ids, so an
+/// Maps a wire [`TraceNode`] to the engine's; the tree's structure is in the ids, so an
 /// unknown kind degrades to a neutral `Cmd` leaf.
 fn trace_node_to_engine(node: TraceNode) -> EngineTraceNode {
     EngineTraceNode {
@@ -1761,7 +1761,7 @@ fn trace_node_to_engine(node: TraceNode) -> EngineTraceNode {
     }
 }
 
-/// Map a wire [`NodeKind`]; an unknown one degrades to `Cmd`.
+/// Maps a wire [`NodeKind`]; an unknown one degrades to `Cmd`.
 fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
     match kind {
         NodeKind::Workflow => EngineNodeKind::Workflow,
@@ -1780,7 +1780,7 @@ fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
     }
 }
 
-/// Map a wire [`NodeStatus`]. The engine has no `Unknown` (it is the client's own
+/// Maps a wire [`NodeStatus`]. The engine has no `Unknown` (it is the client's own
 /// reconciliation status), so a newer daemon's degrades to a terminal `Failed`.
 fn status_to_engine(status: NodeStatus) -> EngineNodeStatus {
     match status {
@@ -1793,7 +1793,7 @@ fn status_to_engine(status: NodeStatus) -> EngineNodeStatus {
     }
 }
 
-/// Map a wire [`OutSize`]; an unknown one shows no size.
+/// Maps a wire [`OutSize`]; an unknown one shows no size.
 fn outsize_to_engine(out: OutSize) -> Option<EngineOutSize> {
     Some(match out {
         OutSize::Lines { n } => EngineOutSize::Lines(n),
@@ -1803,7 +1803,7 @@ fn outsize_to_engine(out: OutSize) -> Option<EngineOutSize> {
     })
 }
 
-/// Map a wire [`TraceStamp`] to the engine's.
+/// Maps a wire [`TraceStamp`] to the engine's.
 pub(crate) fn stamp_to_engine(at: TraceStamp) -> StampTime {
     StampTime {
         year: at.year,
@@ -1816,14 +1816,14 @@ pub(crate) fn stamp_to_engine(at: TraceStamp) -> StampTime {
     }
 }
 
-/// Write `msg` as one flushed JSONL line.
+/// Writes `msg` as one flushed JSONL line.
 pub(crate) fn write_frame<W: Write, T: serde::Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
     w.write_all(proto::to_line(msg).as_bytes())?;
     w.write_all(b"\n")?;
     w.flush()
 }
 
-/// Read one line and decode it as `T`; EOF and read faults are plain `io::Error`s.
+/// Reads one line and decodes it as `T`; EOF and read faults are plain `io::Error`s.
 fn read_frame<T: serde::de::DeserializeOwned>(
     reader: &mut BufReader<ControlStream>,
 ) -> Result<T, io::Error> {
@@ -2145,7 +2145,7 @@ mod tests {
 
     /// A compile-time exhaustiveness guard: every [`ServiceEvent`] variant must be
     /// constructable from **outside** `crates/tui` — otherwise the reconcile family rots
-    /// again (it decayed precisely because nothing failed when a variant became unreachable).
+    /// (nothing fails when a variant becomes unreachable).
     /// Adding a future variant forces a new arm here, in the app crate that must wire it. The
     /// lifecycle group crosses via [`event_to_service_event`]; the reconcile group
     /// (`Added`/`Changed`/`Orphaned`/`Adopted`/`Staled`/`Dropped`) is constructed by
@@ -2309,7 +2309,7 @@ mod tests {
         ]
     }
 
-    /// Fold `frames` into a seeded model, returning each frame's [`Repaint`] verdict.
+    /// Folds `frames` into a seeded model, returning each frame's [`Repaint`] verdict.
     fn verdicts(model: &mut DashboardModel, frames: Vec<Frame>) -> Vec<Repaint> {
         let sink: Arc<dyn LogSink> = RecordingSink::shared();
         let sink_for = |_: &str| -> Arc<dyn LogSink> { RecordingSink::shared() };
@@ -2830,7 +2830,7 @@ mod tests {
         // Boot-order == reload-order for the *same* config. Model A attaches to a daemon
         // already carrying the whole config (the fresh-boot seed, which is in config order by
         // construction). Model B attaches before the `lunchbox` include exists and folds the
-        // reload that adds it — the path that used to append the group past `printouts`. One
+        // reload that adds it — the path that could append the group past `printouts`. One
         // shared fixture, two surfaces, no hand-written expected row list.
         let all = reloaded_config();
         let order: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
@@ -2869,14 +2869,17 @@ mod tests {
 
     #[test]
     fn a_snapshot_view_seeds_the_folded_state() {
-        // The daemon hands back the fold state at attach, and the seed
+        // The client half: the daemon hands back the fold state at attach, and the seed
         // — the one path a reconnect reseeds through — applies it, so the board comes back
         // with the group the operator had open and the peek they were watching. Over the
         // realistic config fixture (nested groups, an emoji member, a bare top-level
         // service), and with one name the config has since dropped riding along.
         //
-        // The board below therefore proves the restore replaced the seed rather than merging with
-        // it — `afkd` comes back **collapsed**, which the seed alone would never do.
+        // The ADR-0066 amendment rides the same assertion, and the fixture makes it
+        // *discriminating*: every service in the snapshot carries a group, so `seed`'s boot
+        // expansion would open **both** `afkd` and `lunchbox`, while the restored blob names only
+        // `lunchbox`. The board below therefore proves the restore replaced the seed rather than
+        // merging with it — `afkd` comes back **collapsed**, which the seed alone would never do.
         let services = reloaded_config();
         let view = proto::ViewState {
             expanded: vec!["lunchbox".into()],
@@ -2958,7 +2961,7 @@ mod tests {
 
     #[test]
     fn every_real_fold_change_pushes_the_view_once() {
-        // A keystroke that moved the fold, the view (`v`) or the busy
+        // The push half: a keystroke that moved the fold, the view (`v`) or the busy
         // lens (`b`) writes exactly one `Frame::View` naming the new state; every other
         // keystroke writes nothing (the dedupe against the last pushed value). `v` and `b`
         // are pure `UiIntent`s, not dispatched *controls*, so this pins that they still reach
@@ -3419,7 +3422,7 @@ mod tests {
                 ..seed_service()
             },
             // An older daemon sends no state age, and no elapsed for a busy card: both fall back
-            // to the attach instant, today's behaviour.
+            // to the attach instant.
             ServiceState {
                 name: "legacy".into(),
                 state: "stopping".into(),
@@ -3528,8 +3531,8 @@ mod tests {
         );
 
         // A daemon draining at attach seeds `Quitting`, and the header counts the **drain's**
-        // age, not this connection's, nor the 12h uptime — two anchors the bug collapsed
-        // into one.
+        // age, not this connection's, nor the 12h uptime — two anchors that must stay
+        // apart.
         let afkd_tui::RunState::Quitting { since } = model.run_state else {
             panic!("expected Quitting, got {:?}", model.run_state);
         };
@@ -3751,12 +3754,12 @@ mod tests {
         // be in, a footer cell is **live** exactly when pressing it would do something — write
         // a command, or open a confirm modal. Nothing here re-spells a gate predicate; it
         // folds the *real* dispatch (`dispatch_top_control` through `dispatch_at`) on a fresh
-        // clone per key, which is the property `control_hints`' doc has always claimed for
-        // presence and now has to hold for weight.
+        // clone per key, which is the property `control_hints`' doc claims for presence,
+        // held for weight too.
         //
         // It also pins the `x` cell's label to the same fact: it reads `force-stop` exactly
         // when pressing `x` opens the force-confirm modal — one cell, one gesture, where a
-        // mixed group used to advertise two.
+        // mixed group could advertise two.
         let verbs = [
             Control::StartSelected,
             Control::StopSelected,
@@ -3893,7 +3896,7 @@ mod tests {
         }
     }
 
-    /// Dispatch `control` against `model` at a **bound** `now` with a recording writer,
+    /// Dispatches `control` against `model` at a **bound** `now` with a recording writer,
     /// handing back the loop outcome and what reached the wire — the ack tests read
     /// `model.flash_message(now)` at the very instant the keystroke was handled.
     fn dispatch_at(
@@ -4038,7 +4041,7 @@ mod tests {
 
     #[test]
     fn a_single_eligible_member_and_a_service_row_apply_directly() {
-        // The instant path is untouched. A group whose only eligible member is one
+        // The instant path stays instant. A group whose only eligible member is one
         // service, and an individual service row inside a multi-member group, both write on
         // the first press with no modal — for every verb. `eligible`/`ineligible` are the
         // badges that verb's gate does and does not take — the `x` row avoiding `Stopping`,
@@ -4406,7 +4409,7 @@ mod tests {
 
     #[test]
     fn every_gate_that_swallows_a_key_says_why() {
-        // One row per gate in the card's refusal table, each read
+        // The gated refusals: one row per gate, each read
         // off the footer the dispatch actually posted — the refusal comes from the gate that
         // swallowed the key, never from a second predicate. A refused key writes nothing,
         // mints no optimistic edge and opens no confirm modal.
@@ -4459,8 +4462,8 @@ mod tests {
             );
         }
 
-        // The poison gate names the flag on both of its keys, not the `Crashed` badge — the
-        // footer used to ack a `Restarting <name>` the daemon then no-oped.
+        // The poison gate names the flag on both of its keys, not the `Crashed` badge — a
+        // footer that read the badge would ack a `Restarting <name>` the daemon then no-ops.
         for control in [Control::StartSelected, Control::RestartSelected] {
             let mut model = selected_row(Badge::Crashed);
             model.cards[0].poisoned = true;
@@ -4702,7 +4705,7 @@ mod tests {
         model
     }
 
-    /// Move the selection onto the row named `name`.
+    /// Moves the selection onto the row named `name`.
     fn select_row(model: &mut DashboardModel, name: &str) {
         model.apply_intent(UiIntent::SelectFirst);
         while model.selected_card().is_some_and(|c| c.name != name) {
@@ -4715,7 +4718,7 @@ mod tests {
         );
     }
 
-    /// Put the cursor on the `Queues` row for `lane` — the section is the board's tail, so
+    /// Puts the cursor on the `Queues` row for `lane` — the section is the board's tail, so
     /// `G` lands in it and `k` walks up to the lane wanted.
     fn select_lane(model: &mut DashboardModel, lane: &str) {
         model.apply_intent(UiIntent::SelectLast);
@@ -5270,7 +5273,7 @@ mod tests {
     #[test]
     fn parse_palette_per_color_setting() {
         // No block at all, an empty block, and a `top { }` that configures the endpoint but
-        // says nothing about colour: all three are today's 16-colour render, silently.
+        // says nothing about colour: all three are the default 16-colour render, silently.
         let empty = top_block(&[]);
         let endpoint_only = top_block(&[("endpoint", "198.51.100.39", 2)]);
         for top in [None, Some(&empty), Some(&endpoint_only)] {
@@ -5302,7 +5305,7 @@ mod tests {
         }
 
         // A misspelling is one stamped line at the key's own line, quoting the word and
-        // naming the three legal ones — and a fall back to today's render, not a refusal to
+        // naming the three legal ones — and a fall back to the default render, not a refusal to
         // start: `top`'s config read is best-effort.
         let top = top_block(&[("endpoint", "198.51.100.39", 2), ("color", "truecolour", 4)]);
         let (depth, message) = parse_palette(Some(&top), None, Path::new(CONF));
@@ -5358,7 +5361,7 @@ mod tests {
 
     #[test]
     fn the_bind_and_the_client_resolve_one_address_the_same_way() {
-        // The daemon's `bind { listen … }` and the client's address
+        // Behaviourally: the daemon's `bind { listen … }` and the client's address
         // are two surfaces over the same datum, and a single constant backs both. Assert
         // they *agree* over one shared fixture list rather than pinning two hand-written
         // expected strings — a second, divergent default would have to be introduced and

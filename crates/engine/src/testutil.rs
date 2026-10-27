@@ -72,7 +72,7 @@ use std::time::Duration as Dur;
 /// [`wait_for`]: crate::supervisor
 const BARRIER_DEADLINE: Duration = Duration::from_secs(5);
 
-/// Block on `woken` until `arrived` reports true, panicking with `what` if the
+/// Blocks on `woken` until `arrived` reports true, panicking with `what` if the
 /// [`BARRIER_DEADLINE`] passes first. Shared by both barrier primitives.
 fn block_until<T>(
     guard: MutexGuard<'_, T>,
@@ -106,14 +106,14 @@ impl Handshake {
         Self::default()
     }
 
-    /// Flip the latch and wake every waiter — called by the double on the way in.
+    /// Flips the latch and wakes every waiter — called by the double on the way in.
     fn signal(&self) {
         let (flag, woken) = &*self.0;
         *lock(flag) = true;
         woken.notify_all();
     }
 
-    /// Block until the latch is flipped (returning at once if it already is).
+    /// Blocks until the latch is flipped (returning at once if it already is).
     pub fn wait(&self) {
         let (flag, woken) = &*self.0;
         block_until(
@@ -160,19 +160,19 @@ impl MockFs {
         self
     }
 
-    /// Make `path` exist with `contents` (readable and present).
+    /// Makes `path` exist with `contents` (readable and present).
     pub fn put(&self, path: impl Into<PathBuf>, contents: impl Into<String>) {
         let path = path.into();
         lock(&self.present).insert(path.clone());
         lock(&self.contents).insert(path, contents.into());
     }
 
-    /// Make `path` exist with no readable contents.
+    /// Makes `path` exist with no readable contents.
     pub fn touch(&self, path: impl Into<PathBuf>) {
         lock(&self.present).insert(path.into());
     }
 
-    /// Make `path` exist as a directory (ADR-0033 §6) — the dir-seeding companion
+    /// Makes `path` exist as a directory (ADR-0033 §6) — the dir-seeding companion
     /// to [`Self::touch`].
     pub fn mkdir(&self, path: impl Into<PathBuf>) {
         let path = path.into();
@@ -362,12 +362,12 @@ impl RecordingWorker {
         Self::default()
     }
 
-    /// Queue an outcome for a later [`Worker::run`].
+    /// Queues an outcome for a later [`Worker::run`].
     pub fn push(&self, outcome: RunOutcome) {
         lock(&self.scripted).push_back(Ok(outcome));
     }
 
-    /// Queue an error for a later [`Worker::run`].
+    /// Queues an error for a later [`Worker::run`].
     pub fn push_error(&self, error: WorkerError) {
         lock(&self.scripted).push_back(Err(error));
     }
@@ -377,7 +377,7 @@ impl RecordingWorker {
         lock(&self.tasks).clone()
     }
 
-    /// Make each later [`Worker::run`] sleep `dwell` in real time once it has recorded
+    /// Makes each later [`Worker::run`] sleep `dwell` in real time once it has recorded
     /// its task, as a real agent takes time.
     pub fn set_dwell(&self, dwell: Duration) {
         *lock(&self.dwell) = dwell;
@@ -398,7 +398,7 @@ impl RecordingWorker {
         tasks.len() >= n
     }
 
-    /// Give `worker_kind` the extra reply fields `fields`, each at the value a send of it
+    /// Gives `worker_kind` the extra reply fields `fields`, each at the value a send of it
     /// that did not finish reads — what a plugin kind's worker declares from its manifest.
     pub fn set_blank_reply_fields(
         &self,
@@ -481,7 +481,7 @@ impl MockCommands {
         Self::default()
     }
 
-    /// Queue the status a later [`CommandRunner::run`] call returns, wrapped in a
+    /// Queues the status a later [`CommandRunner::run`] call returns, wrapped in a
     /// neutral [`CommandOutcome`] (zero duration, no output) — so the ~80 existing
     /// `push(CommandStatus::…)` call sites are unchanged after the seam widening.
     pub fn push(&self, status: CommandStatus) {
@@ -491,7 +491,7 @@ impl MockCommands {
         });
     }
 
-    /// Queue a full [`CommandOutcome`] a later [`CommandRunner::run`] call returns —
+    /// Queues a full [`CommandOutcome`] a later [`CommandRunner::run`] call returns —
     /// for the tests that script a specific measured duration or output line count.
     pub fn push_outcome(&self, outcome: CommandOutcome) {
         lock(&self.scripted).push_back(outcome);
@@ -521,7 +521,7 @@ impl MockCommands {
         lock(&self.backing_stores).clone()
     }
 
-    /// Queue the outcome a later [`CommandRunner::run_shell`] call returns.
+    /// Queues the outcome a later [`CommandRunner::run_shell`] call returns.
     pub fn push_shell(&self, outcome: ShellOutcome) {
         lock(&self.shell_scripted).push_back(outcome);
     }
@@ -649,14 +649,14 @@ impl Worktrees for MockWorktrees {
 /// One scripted reply from [`FakeClock::wait`].
 #[derive(Debug, Clone, Copy)]
 pub enum Tick {
-    /// Return [`WaitOutcome::Elapsed`].
+    /// Returns [`WaitOutcome::Elapsed`].
     Elapsed,
-    /// Return [`WaitOutcome::Interrupted`].
+    /// Returns [`WaitOutcome::Interrupted`].
     Interrupted,
-    /// Block until the stop token is flipped, then return
+    /// Blocks until the stop token is flipped, then returns
     /// [`WaitOutcome::Interrupted`] (a "running until graceful stop" service).
     UntilStop,
-    /// Block ignoring the stop token (a service that never drains, to force the
+    /// Blocks ignoring the stop token (a service that never drains, to force the
     /// second-interrupt path). It parks on the clock's [`ParkSwitch`] — **not**
     /// `thread::park()` forever — so the owning test releases it at teardown; a
     /// [`ParkSwitch::cancel`] then returns [`WaitOutcome::Interrupted`] and the
@@ -669,10 +669,10 @@ pub enum Tick {
 /// can release every parked worker at teardown — no permanently-blocked thread
 /// survives the test.
 ///
-/// This is the seam the flaky-deadlock fix turns on: the old `Tick::Park` leaked a
-/// worker that could never terminate (and, on drain, a detached joiner blocked on
-/// its `handle.join()`), so a `Tick::Park` test left permanently-blocked OS threads
-/// behind that accumulated across the one-process test binary. A `ParkSwitch` makes
+/// A worker parked with a bare `thread::park()` could never terminate (and, on drain,
+/// would leave a detached joiner blocked on its `handle.join()`), so each `Tick::Park`
+/// test would leave permanently-blocked OS threads behind, accumulating across the
+/// one-process test binary. A `ParkSwitch` makes
 /// each such worker *releasable* while keeping it "never drains under the graceful
 /// stop" (it still ignores the service stop token).
 pub struct ParkSwitch {
@@ -690,14 +690,14 @@ impl ParkSwitch {
         })
     }
 
-    /// Release every worker parked on this switch: set the flag and wake all waiters.
+    /// Releases every worker parked on this switch: sets the flag and wakes all waiters.
     pub fn cancel(&self) {
         let mut cancelled = lock(&self.cancelled);
         *cancelled = true;
         self.woken.notify_all();
     }
 
-    /// Block until [`Self::cancel`] is called (returning at once if already
+    /// Blocks until [`Self::cancel`] is called (returning at once if already
     /// cancelled) — where a [`Tick::Park`] worker waits instead of parking forever.
     fn wait_until_cancelled(&self) {
         let mut cancelled = lock(&self.cancelled);
@@ -917,20 +917,20 @@ impl UnixClock for FakeUnixClock {
 /// what a real file-watch source would do on the next `next_events` call.
 #[derive(Debug, Clone)]
 enum WatchStep {
-    /// Return this batch of raw events immediately.
+    /// Returns this batch of raw events immediately.
     Events(Vec<PathEvent>),
-    /// Block on the passed token until it is flipped, then return `Interrupted` —
+    /// Blocks on the passed token until it is flipped, then returns `Interrupted` —
     /// the "quiet window" case: in an armed wait the debounce timer flips the
     /// debounce-scoped child, so this returns `Interrupted` = "run".
     Quiet,
-    /// Return `Interrupted` immediately — the stop-at-source case during an idle
+    /// Returns `Interrupted` immediately — the stop-at-source case during an idle
     /// block (the real stop is already flipped).
     Interrupted,
-    /// Flip the **real** run stop (captured on the first call), then block until the
-    /// passed token is flipped (the cascade reaches the debounce child) and return
+    /// Flips the **real** run stop (captured on the first call), then blocks until the
+    /// passed token is flipped (the cascade reaches the debounce child) and returns
     /// `Interrupted` — a real shutdown arriving while armed.
     StopThenInterrupted,
-    /// Return `Failed(reason)` immediately — the source could not start (an absent
+    /// Returns `Failed(reason)` immediately — the source could not start (an absent
     /// root at arm), which the trigger turns into a `Faulted` drive.
     Failed(String),
 }
@@ -943,7 +943,7 @@ enum WatchStep {
 /// It holds the trigger's real run stop so a [`WatchStep::StopThenInterrupted`] step
 /// can model a graceful shutdown that arrives mid-window. The trigger hands
 /// `next_events` a run-scoped *child* of the run stop (the `[t]` gate wake), so the
-/// arg can no longer be scraped for the run stop — flipping a child never cascades
+/// arg cannot be scraped for the run stop — flipping a child never cascades
 /// back up to its parent, so the real stop must be injected here.
 pub struct FakeFsWatch {
     steps: Mutex<VecDeque<WatchStep>>,
@@ -1055,7 +1055,7 @@ impl FsWatch for FakeFsWatch {
     }
 }
 
-/// Block until `stop` is flipped, in short polls (so a quiet-window wait wakes the
+/// Blocks until `stop` is flipped, in short polls (so a quiet-window wait wakes the
 /// moment the debounce timer — or a real shutdown — flips the token).
 fn block_until_stopped(stop: &StopToken) {
     while !stop.is_stopped() {
@@ -1067,22 +1067,22 @@ fn block_until_stopped(stop: &StopToken) {
 /// modelling what the real webhook adapter would do on the next `next_delivery` call.
 #[derive(Debug, Clone)]
 enum DeliveryStep {
-    /// Return [`DeliveryOutcome::Delivered`] of this request immediately — an
+    /// Returns [`DeliveryOutcome::Delivered`] of this request immediately — an
     /// authenticated request arrived.
     Delivered(WebhookRequest),
-    /// Return [`DeliveryOutcome::Interrupted`] immediately — the stop-at-source case
+    /// Returns [`DeliveryOutcome::Interrupted`] immediately — the stop-at-source case
     /// (the real stop is already flipped, or the server drained).
     Interrupted,
-    /// Block on the passed token until it is flipped, then return `Interrupted` — the
+    /// Blocks on the passed token until it is flipped, then returns `Interrupted` — the
     /// idle-block case a forced run (`[t]`) wakes: the trigger's `[t]` gate flips the
     /// wake child, so this returns `Interrupted` and the trigger disambiguates it as a
     /// force a run of (the wake child flipped, not the real stop).
     Blocked,
-    /// Flip the **real** run stop (captured on the first call), then block until the
-    /// passed token is flipped (the cascade reaches the wake child) and return
+    /// Flips the **real** run stop (captured on the first call), then blocks until the
+    /// passed token is flipped (the cascade reaches the wake child) and returns
     /// `Interrupted` — a real shutdown arriving while blocked on the source.
     StopThenInterrupted,
-    /// Return [`DeliveryOutcome::Failed`] with this reason — the source has no endpoint
+    /// Returns [`DeliveryOutcome::Failed`] with this reason — the source has no endpoint
     /// (it could not bind, or the one it had died), which faults the driving service.
     Failed(String),
 }
@@ -1094,7 +1094,7 @@ enum DeliveryStep {
 ///
 /// It holds the trigger's real run stop so a [`DeliveryStep::StopThenInterrupted`] step
 /// can model a graceful shutdown arriving mid-block. The trigger hands `next_delivery` a
-/// run-scoped *child* of the run stop (the `[t]` gate wake), so the arg can no longer be
+/// run-scoped *child* of the run stop (the `[t]` gate wake), so the arg cannot be
 /// scraped for the run stop — flipping a child never cascades back up to its parent, so
 /// the real stop must be injected here.
 pub struct FakeWebhookSource {
@@ -1236,7 +1236,7 @@ impl RecordingDueJournal {
         journal
     }
 
-    /// Seed one more owner (the two-service shapes the stop edge is asserted over).
+    /// Seeds one more owner (the two-service shapes the stop edge is asserted over).
     pub fn seed(&self, owner: &str, gap: Duration) {
         lock(&self.due).insert(owner.to_string(), gap);
     }
@@ -1317,7 +1317,7 @@ impl MockProcessGroups {
         Self::default()
     }
 
-    /// Answer [`ProcessGroups::keeps_detached_alive`] `true` for `service`: it keeps a
+    /// Answers [`ProcessGroups::keeps_detached_alive`] `true` for `service`: it keeps a
     /// detached process alive, as a bot `on_start` does.
     pub fn with_detached(mut self, service: &str) -> Self {
         self.detached.insert(service.to_string());
@@ -1475,7 +1475,7 @@ impl RecordingRunner {
         Arc::clone(&self.sandboxes)
     }
 
-    /// Build a body tagged `tag` (a `$` line whose text is the tag): the runner reads
+    /// Builds a body tagged `tag` (a `$` line whose text is the tag): the runner reads
     /// the tag back from the body so a test can label each lifecycle block and later
     /// assert the order they ran in.
     pub fn body(tag: &str) -> Body {
@@ -1844,35 +1844,35 @@ impl RecordingReporter {
         self
     }
 
-    /// Refuse every `reload_requested` with `reason`, as a quitting daemon does; the
+    /// Refuses every `reload_requested` with `reason`, as a quitting daemon does; the
     /// request is still recorded.
     pub fn refusing_reload(mut self, reason: &str) -> Self {
         self.refuse_reload = Some(reason.to_string());
         self
     }
 
-    /// Refuse every `quit_requested` with `reason`, as a script's reporter does with no
+    /// Refuses every `quit_requested` with `reason`, as a script's reporter does with no
     /// daemon to ask; the request is still recorded.
     pub fn refusing_quit(mut self, reason: &str) -> Self {
         self.refuse_quit = Some(reason.to_string());
         self
     }
 
-    /// End every waited `named_service_action` with `outcome`, as the daemon's frames
+    /// Ends every waited `named_service_action` with `outcome`, as the daemon's frames
     /// would settle it.
     pub fn answering_named(mut self, outcome: LifecycleOutcome) -> Self {
         self.named_outcome = Some(outcome);
         self
     }
 
-    /// Refuse every `named_service_action` and `named_queue_capacity` with `reason`, as a
+    /// Refuses every `named_service_action` and `named_queue_capacity` with `reason`, as a
     /// script's reporter does with no daemon to ask; the request is still recorded.
     pub fn refusing_named(mut self, reason: &str) -> Self {
         self.refuse_named = Some(reason.to_string());
         self
     }
 
-    /// Answer `read_line` with `lines`, one per call, then end of input, as a user
+    /// Answers `read_line` with `lines`, one per call, then end of input, as a user
     /// typing them and then Ctrl-D would; the request is still recorded.
     pub fn typing(self, lines: &[&str]) -> Self {
         *lock(&self.typed) = lines.iter().map(|line| line.to_string()).collect();
@@ -1905,7 +1905,7 @@ impl RecordingReporter {
         lock(&self.next_runs).clone()
     }
 
-    /// Block until some recorded event starts with `prefix`, giving up after
+    /// Blocks until some recorded event starts with `prefix`, giving up after
     /// `within`. Returns whether the edge arrived.
     ///
     /// A rendezvous on the recorder's condvar, never a poll: it returns the instant
@@ -1931,7 +1931,7 @@ impl RecordingReporter {
         }
     }
 
-    /// Record one event and wake every [`Self::wait_for`] waiter.
+    /// Records one event and wakes every [`Self::wait_for`] waiter.
     fn push(&self, event: String) {
         lock(&self.events).push(event);
         self.recorded.notify_all();
@@ -2007,24 +2007,24 @@ impl Reporter for RecordingReporter {
         self.push(format!("crashed:{service}:{reason}"));
     }
     fn service_abandoned(&self, service: &str, reason: &str) {
-        // Fires only on a manual `Force`, never on a drain, so recording it does not
+        // Emitted only on a manual `Force`, never on a drain, so recording it does not
         // perturb the drain-spanning exact-match vectors.
         self.push(format!("abandoned:{service}:{reason}"));
     }
     fn quit_requested(&self, service: &str) -> Result<(), String> {
-        // Fires only on the `afkd_quit` step, never on a drain, so recording
+        // Emitted only on the `afkd_quit` step, never on a drain, so recording
         // it does not perturb the drain-spanning exact-match vectors.
         self.push(format!("quit_requested:{service}"));
         self.refuse_quit.clone().map_or(Ok(()), Err)
     }
     fn reload_requested(&self, service: &str) -> Result<(), String> {
-        // Fires only on the `afkd_reload` step, never on a drain, so recording
+        // Emitted only on the `afkd_reload` step, never on a drain, so recording
         // it does not perturb the drain-spanning exact-match vectors.
         self.push(format!("reload_requested:{service}"));
         self.refuse_reload.clone().map_or(Ok(()), Err)
     }
     fn queue_capacity_requested(&self, service: &str, queue: &str, capacity: usize) {
-        // Fires only on the `afkd_queue` step, never on a drain, so recording it does
+        // Emitted only on the `afkd_queue` step, never on a drain, so recording it does
         // not perturb the drain-spanning exact-match vectors.
         self.push(format!(
             "queue_capacity_requested:{service}:{queue}:{capacity}"
@@ -2038,7 +2038,7 @@ impl Reporter for RecordingReporter {
         wait: Option<Duration>,
         _stop: &StopToken,
     ) -> Result<Option<LifecycleOutcome>, String> {
-        // Fires only on a script's `daemon.<verb>("name")`, never on a drain.
+        // Emitted only on a script's `daemon.<verb>("name")`, never on a drain.
         let waited = wait.map_or_else(|| "none".to_string(), |wait| wait.as_millis().to_string());
         let verb = action.keyword();
         self.push(format!("named_action:{service}:{verb}:{name}:{waited}"));
@@ -2053,13 +2053,13 @@ impl Reporter for RecordingReporter {
         queue: &str,
         capacity: Option<usize>,
     ) -> Result<(), String> {
-        // Fires only on a script's `daemon.*_capacity("lane")`, never on a drain.
+        // Emitted only on a script's `daemon.*_capacity("lane")`, never on a drain.
         let capacity = capacity.map_or_else(|| "declared".to_string(), |n| n.to_string());
         self.push(format!("named_capacity:{service}:{queue}:{capacity}"));
         self.refuse_named.clone().map_or(Ok(()), Err)
     }
     fn read_line(&self, service: &str, prompt: &str, _stop: &StopToken) -> Option<String> {
-        // Fires only on a body's `io.read_line`, never on a drain.
+        // Emitted only on a body's `io.read_line`, never on a drain.
         self.push(format!("read_line:{service}:{prompt}"));
         lock(&self.typed).pop_front()
     }
@@ -2162,7 +2162,7 @@ fn stmt(kind: ir::StmtKind) -> ir::Stmt {
     ir::Stmt { kind, line: 1 }
 }
 
-/// Build a minimal [`Agent`] shell named `name` for interpreter tests: a generic
+/// Builds a minimal [`Agent`] shell named `name` for interpreter tests: a generic
 /// test worker kind, the default deadline, and no vendor settings.
 pub fn agent(name: &str) -> Agent {
     Agent {

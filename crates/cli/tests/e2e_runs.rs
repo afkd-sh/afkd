@@ -41,8 +41,8 @@ const SEGMENT: &str = "lunchbox.develop";
 /// needle that proves a traced run is *this* run rather than any tree at all.
 const RUN_CMD: &str = "sleep 0.05";
 
-/// Start a daemon on a fresh home holding the tree `main` + `packages` ([`dir_with_tree`]), and
-/// wait for its control socket.
+/// Starts a daemon on a fresh home holding the tree `main` + `packages` ([`dir_with_tree`]), and
+/// waits for its control socket.
 fn daemon_with(main: &str, packages: &[(&str, &str)]) -> (tempfile::TempDir, Daemon) {
     let dir = dir_with_tree(main, packages);
     let daemon = spawn_headless(dir.path(), &[]);
@@ -53,7 +53,7 @@ fn daemon_with(main: &str, packages: &[(&str, &str)]) -> (tempfile::TempDir, Dae
     (dir, daemon)
 }
 
-/// Run one `afkd` invocation from `dir` and return `(exit code, stdout, stderr)`. Each
+/// Runs one `afkd` invocation from `dir` and returns `(exit code, stdout, stderr)`. Each
 /// invocation is its own process — that *is* the surface under test.
 fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = run_subcommand_args_with_env(dir, args, &[]);
@@ -69,7 +69,7 @@ fn log(dir: &std::path::Path) -> String {
     std::fs::read_to_string(daemon_log(dir)).unwrap_or_default()
 }
 
-/// Poll the daemon's transcript until `needle` appears, up to [`BUDGET`].
+/// Polls the daemon's transcript until `needle` appears, up to [`BUDGET`].
 fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     let deadline = std::time::Instant::now() + BUDGET;
     loop {
@@ -118,7 +118,7 @@ develop :: service(interval) {{
     )
 }
 
-/// Bring the fixture to its quiesced state: armed, ran exactly once, its run persisted. The
+/// Brings the fixture to its quiesced state: armed, ran exactly once, its run persisted. The
 /// prologue of every case below.
 fn run_service_once(dir: &std::path::Path) {
     assert!(
@@ -152,7 +152,7 @@ fn run_service_once(dir: &std::path::Path) {
     }
 }
 
-/// Drain the daemon and assert it exited cleanly — the teardown every case ends with.
+/// Drains the daemon and asserts it exited cleanly — the teardown every case ends with.
 fn drain(daemon: Daemon) {
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
@@ -178,7 +178,7 @@ fn scrape_pair(stdout: &str) -> (String, String) {
     (service, run)
 }
 
-// --- The printed pair is a `trace` argument, on both transports ----------------------
+// --- the printed pair is a `trace` argument, on both transports ---------------------------
 
 #[test]
 fn a_listed_pair_is_a_trace_argument() {
@@ -235,7 +235,7 @@ fn a_remotely_listed_pair_is_a_trace_argument() {
     assert_eq!(code, Some(0));
     assert_eq!(scrape_pair(&reordered), scrape_pair(&out));
 
-    // The pair that crossed the socket is a `trace` argument on the host
+    // The remote leg: the pair that crossed the socket is a `trace` argument on the host
     // whose disk the run is on. (`trace` itself is offline and local — ADR-0079 §2b's non-goal
     // — so the listing is what travels, not the tree.)
     let (service, run) = scrape_pair(&out);

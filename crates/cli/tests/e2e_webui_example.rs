@@ -138,7 +138,7 @@ fn write_settings(home: &Path, settings: &str) {
     write_sibling(home, &format!("plugins/{NAME}.afkd"), settings);
 }
 
-/// Install the shipped example into `home` through the real verb.
+/// Installs the shipped example into `home` through the real verb.
 fn install_example(home: &Path) -> (String, String, Option<i32>) {
     let out = run_subcommand_args(home, &["install", &example_root().display().to_string()]);
     (
@@ -160,7 +160,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 // --- the daemon log ------------------------------------------------------------------
 
-/// Poll the daemon log until it holds `needle`, up to `budget`, returning what it holds.
+/// Polls the daemon log until it holds `needle`, up to `budget`, returning what it holds.
 fn wait_for_daemon_log(home: &Path, needle: &str, budget: Duration) -> String {
     let deadline = Instant::now() + budget;
     loop {
@@ -184,8 +184,8 @@ fn serving_port(log: &str) -> Option<u16> {
         .and_then(|digits| digits.parse().ok())
 }
 
-/// Start a headless daemon over the home [`config_with_settings`] seeds with `settings`, with
-/// the example installed, and wait for the page it serves. Returns the daemon, its `$HOME`,
+/// Starts a headless daemon over the home [`config_with_settings`] seeds with `settings`, with
+/// the example installed, and waits for the page it serves. Returns the daemon, its `$HOME`,
 /// and the port the companion bound.
 fn daemon_serving(settings: &str) -> (StreamingDaemon, TempDir, u16) {
     let dir = config_with_settings(settings);
@@ -263,7 +263,7 @@ fn service_view(state: &serde_json::Value, name: &str) -> serde_json::Value {
         .unwrap_or_else(|| panic!("/state never named {name}:\n{state:#}"))
 }
 
-/// Poll `/state` until `pred` holds over `name`'s view, up to `budget`.
+/// Polls `/state` until `pred` holds over `name`'s view, up to `budget`.
 fn wait_for_service(
     port: u16,
     name: &str,
@@ -288,7 +288,7 @@ struct Sse {
 }
 
 impl Sse {
-    /// Open the stream and consume its headers, returning them alongside.
+    /// Opens the stream and consumes its headers, returning them alongside.
     fn open(port: u16) -> (Sse, Vec<String>) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to the stream");
         stream
@@ -344,7 +344,7 @@ impl Sse {
 
 #[test]
 fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
-    // The settings file says
+    // The port comes from the program's own settings: the settings file says
     // `port 0`, so the port the page answers on is one the program could only have got by
     // reading its own settings. The board it serves is the daemon's, wide glyphs and package
     // and all.
@@ -590,10 +590,10 @@ fn every_verb_the_page_offers_reaches_the_daemon() {
 
 #[test]
 fn the_stream_pushes_a_change_with_no_second_request() {
-    // The stream is held open on one socket and the run is posted on another, so the
-    // payload that arrives is a **push**. It cannot pass vacuously on the daemon's
-    // once-a-second host-load traffic: only a fold that moved the model bumps the revision
-    // the stream waits on.
+    // The page streams new events in without a refresh. The stream is held open on one
+    // socket and the run is posted on another, so the payload that arrives is a **push**.
+    // It cannot pass vacuously on the daemon's once-a-second host-load traffic: only a fold
+    // that moved the model bumps the revision the stream waits on.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the example is python");
         return;

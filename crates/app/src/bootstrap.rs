@@ -41,7 +41,7 @@ pub enum BootstrapError {
     },
 }
 
-/// Seed `~/.config/afkd/` on every run, even with an explicit `[PATH]`: the directory, and
+/// Seeds `~/.config/afkd/` on every run, even with an explicit `[PATH]`: the directory, and
 /// the config template if absent. Idempotent. `validate` and `doctor` never call it.
 pub fn bootstrap_home() -> Result<(), BootstrapError> {
     let config_dir = config_dir().ok_or(BootstrapError::HomeUnset)?;
@@ -63,7 +63,7 @@ pub(crate) fn bootstrap_into(config_dir: &Path) -> Result<(), BootstrapError> {
     Ok(())
 }
 
-/// Extract the bundled skill `name` into `dst`, never overwriting an existing copy, and
+/// Extracts the bundled skill `name` into `dst`, never overwriting an existing copy, and
 /// re-apply the executable bit to `*.sh`/`*.py` helpers, since the embed holds bytes, not
 /// modes. The one primitive per-run staging and `afkd unpack-skills` share.
 pub(crate) fn extract_bundled_skill(name: &str, dst: &Path) -> Result<(), BootstrapError> {
@@ -143,7 +143,7 @@ pub(crate) fn bundled_skills() -> Vec<BundledSkill<'static>> {
 /// The marker filename of a skill directory, the same as the engine's.
 const SKILL_MANIFEST: &str = "SKILL.md";
 
-/// Append every skill directory at or below `dir`; the walk does not descend past a skill,
+/// Appends every skill directory at or below `dir`; the walk does not descend past a skill,
 /// since skills are leaves.
 fn collect_bundled_skills<'a>(dir: &'a include_dir::Dir<'a>, out: &mut Vec<BundledSkill<'a>>) {
     let is_skill = dir
@@ -200,7 +200,7 @@ fn create_dir_all(path: &Path) -> Result<(), BootstrapError> {
     })
 }
 
-/// Write `bytes` to `path`, a fault mapped to a path-bearing [`BootstrapError::Io`].
+/// Writes `bytes` to `path`, a fault mapped to a path-bearing [`BootstrapError::Io`].
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), BootstrapError> {
     std::fs::write(path, bytes).map_err(|source| BootstrapError::Io {
         path: path.to_path_buf(),
@@ -208,7 +208,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), BootstrapError> {
     })
 }
 
-/// Set mode `0o755` on `path`.
+/// Sets mode `0o755` on `path`.
 #[cfg(unix)]
 fn set_executable(path: &Path) -> Result<(), BootstrapError> {
     use std::os::unix::fs::PermissionsExt;

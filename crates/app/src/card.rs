@@ -63,7 +63,7 @@ pub struct ValidateCard {
     pub files: Vec<String>,
 }
 
-/// Compose the whole card for `report`, the validation of `root`: the single composer, local
+/// Composes the whole card for `report`, the validation of `root`: the single composer, local
 /// and daemon-side alike.
 pub fn validate_card(root: &str, report: &ValidationReport) -> ValidateCard {
     let (subject, k_files) = verdict_subject(root, &report.errors);
@@ -83,7 +83,7 @@ pub fn validate_card(root: &str, report: &ValidationReport) -> ValidateCard {
     }
 }
 
-/// Merge errors and warnings into one list sorted stably by `(file, line)`, so ties keep
+/// Merges errors and warnings into one list sorted stably by `(file, line)`, so ties keep
 /// discovery order. Public for the CLI's row-level tests.
 pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> Vec<CardRow> {
     // The sort keys, kept beside the rows rather than on them.
@@ -367,7 +367,7 @@ pub(crate) fn to_document(card: &ValidateCard) -> String {
     serde_json::to_string(card).unwrap_or_else(|_| String::from("null"))
 }
 
-/// Read a served card back, or `None` for one this build cannot decode: an empty card would
+/// Reads a served card back, or `None` for one this build cannot decode: an empty card would
 /// render a false `✓ : valid`, so unlike its siblings this one never degrades to empty.
 pub(crate) fn from_document(json: &str) -> Option<ValidateCard> {
     serde_json::from_str::<ValidateCard>(json).ok()
@@ -726,9 +726,10 @@ mod tests {
 
     #[test]
     fn a_garbled_document_is_not_a_verdict() {
-        // Every degenerate shape the wire can hand a client — not JSON, the wrong shape,
-        // empty, a null — resolves to "no answer", which the client reports on stderr at exit
-        // 1 rather than printing a green verdict.
+        // The failure this guards against: an unreadable document must never render as
+        // `✓ <nothing>: valid`. Every degenerate shape the wire can hand a client — not JSON,
+        // the wrong shape, empty, a null — resolves to "no answer", which the client reports
+        // on stderr at exit 1 rather than printing a green verdict.
         for garbage in [
             "{not json",
             r#"{"rows":[]}"#,

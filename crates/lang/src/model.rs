@@ -110,13 +110,13 @@ pub struct Workflow {
 /// Which per-service lifecycle verb a `daemon.*` service action sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleAction {
-    /// Re-arm a stopped service; a no-op if it is running.
+    /// Re-arms a stopped service; a no-op if it is running.
     Start,
-    /// Drain, clean up and park a running service.
+    /// Drains, cleans up and parks a running service.
     Stop,
-    /// Stop a service and re-arm it on the `Stopped` edge.
+    /// Stops a service and re-arms it on the `Stopped` edge.
     Restart,
-    /// Force one run of a service, as the `[t]` key does.
+    /// Forces one run of a service, as the `[t]` key does.
     Trigger,
 }
 

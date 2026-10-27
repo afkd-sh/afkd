@@ -30,7 +30,7 @@ pub struct SignalListener {
 }
 
 impl SignalListener {
-    /// Install the shutdown and reload handlers and start forwarding. While installed none of
+    /// Installs the shutdown and reload handlers and starts forwarding. While installed none of
     /// these signals takes its default disposition, so a second SIGINT escalates through the
     /// supervisor rather than killing the process.
     pub fn install() -> std::io::Result<Self> {
@@ -42,13 +42,13 @@ impl SignalListener {
         Self::listen(&[SIGINT, SIGTERM, SIGHUP], observer)
     }
 
-    /// Install the shutdown handlers alone, for a script run in the foreground (lang-v2
+    /// Installs the shutdown handlers alone, for a script run in the foreground (lang-v2
     /// §3.7): SIGHUP keeps its default, so closing the terminal still ends the process.
     pub fn install_interrupts() -> std::io::Result<Self> {
         Self::listen(&[SIGINT, SIGTERM], Arc::new(|_| {}))
     }
 
-    /// Take over `handled`, a subset of SIGINT, SIGTERM and SIGHUP, and forward each.
+    /// Takes over `handled`, a subset of SIGINT, SIGTERM and SIGHUP, and forwards each.
     fn listen(handled: &[c_int], observer: SignalObserver) -> std::io::Result<Self> {
         let mut signals = Signals::new(handled)?;
         let (tx, rx) = mpsc::channel();
@@ -82,13 +82,13 @@ impl SignalListener {
         })
     }
 
-    /// Request a config reload from within the process, through the same coalescing channel
+    /// Requests a config reload from within the process, through the same coalescing channel
     /// as SIGHUP, so the two are indistinguishable downstream.
     pub fn request_reload(&self) {
         let _ = self.reload_tx.try_send(Reload);
     }
 
-    /// Block until the next reload request. Returns even if the forwarder has gone, so a loop
+    /// Blocks until the next reload request. Returns even if the forwarder has gone, so a loop
     /// on this never blocks forever after teardown.
     pub fn next_reload(&self) -> Reload {
         let reload_rx = self.reload_rx.lock().unwrap_or_else(|p| p.into_inner());
@@ -137,7 +137,7 @@ mod tests {
         };
         for signal in [Signal::SIGINT, Signal::SIGTERM] {
             raise(signal).expect("raise");
-            // Blocks only until the forwarding thread relays the signal.
+            // This blocks only until the forwarding thread relays the signal.
             listener.next_interrupt();
             assert!(
                 reload_is_empty(),

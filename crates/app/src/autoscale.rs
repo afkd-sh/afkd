@@ -97,9 +97,9 @@ impl Member {
 /// The one action a tick may take on one pool, by index, resolved to a name only at the seam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
-    /// Mint the copy at this index, never 0.
+    /// Mints the copy at this index, never 0.
     Spawn(usize),
-    /// Stop the copy at this index, dropped on its `Stopped` edge; never 0.
+    /// Stops the copy at this index, dropped on its `Stopped` edge; never 0.
     Retire(usize),
 }
 
@@ -329,7 +329,7 @@ pub(crate) struct Autoscale {
 }
 
 impl Autoscale {
-    /// Wrap `inner` in a controller seeded from `config`'s pools. Installed with or without
+    /// Wraps `inner` in a controller seeded from `config`'s pools. Installed with or without
     /// pools, since a reload may add an `auto` service.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn install(
@@ -359,7 +359,7 @@ impl Autoscale {
         })
     }
 
-    /// Hand the controller the run's build handles, once `build_first` minted them; the tick
+    /// Hands the controller the run's build handles, once `build_first` minted them; the tick
     /// thread only starts after.
     pub(crate) fn attach_build(
         &self,
@@ -380,7 +380,7 @@ impl Autoscale {
         });
     }
 
-    /// Run the decision loop until `stop`: one [`decide`] per pool per [`TICK`].
+    /// Runs the decision loop until `stop`: one [`decide`] per pool per [`TICK`].
     pub(crate) fn run_ticks(&self, stop: &StopToken) {
         while self.clock.wait(TICK, stop) == WaitOutcome::Elapsed {
             self.tick();
@@ -426,7 +426,7 @@ impl Autoscale {
         }
     }
 
-    /// Commit a chosen retire under the pool lock, re-confirmed: a copy that took work since
+    /// Commits a chosen retire under the pool lock, re-confirmed: a copy that took work since
     /// the snapshot must not be stopped for being a spare. `None` abandons it for the next
     /// tick.
     /// A reload-forced drain is not re-confirmed; its reason is read from the live pool.
@@ -453,7 +453,7 @@ impl Autoscale {
         Some((pool.name(index), reason))
     }
 
-    /// Take back a retire slot whose stop has not settled in [`RETIRE_SETTLE_LIMIT`], and say
+    /// Takes back a retire slot whose stop has not settled in [`RETIRE_SETTLE_LIMIT`], and say
     /// so once. The wedged copy stays `Retiring` and in `taken`, and drops on its own edge
     /// whenever that comes; the pool just stops waiting for it.
     fn expire_retire(&self, base: &str, now: Instant) {
@@ -470,7 +470,7 @@ impl Autoscale {
         }
     }
 
-    /// Snapshot `base`'s pool for this tick. A reload-forced drain ends with the last
+    /// Snapshots `base`'s pool for this tick. A reload-forced drain ends with the last
     /// ephemeral, so the flag clears, but only while the base is still `auto`: one whose base
     /// left keeps it and stays inert.
     fn snapshot(&self, base: &str, config: &Config) -> Option<Pool> {
@@ -486,7 +486,7 @@ impl Autoscale {
         Some(pool.clone())
     }
 
-    /// Mint copy `index` of `base` through the one build path, over the whole config with
+    /// Mints copy `index` of `base` through the one build path, over the whole config with
     /// this copy spliced in and selected alone: only its own trigger factory runs, so no other
     /// service's webhook re-registers, while every config-wide fact, the service roster and the
     /// label width included, still sees the whole daemon.
@@ -559,7 +559,7 @@ impl Autoscale {
         self.narrate_give_up(base, gave_up);
     }
 
-    /// Narrate a pool giving up on minting, once, outside the pool lock.
+    /// Narrates a pool giving up on minting, once, outside the pool lock.
     fn narrate_give_up(&self, base: &str, gave_up: bool) {
         if gave_up {
             self.daemon
@@ -567,7 +567,7 @@ impl Autoscale {
         }
     }
 
-    /// Drop a retired or crashed ephemeral from the supervisor, `afkd status` and the
+    /// Drops a retired or crashed ephemeral from the supervisor, `afkd status` and the
     /// dashboard, on its `Stopped` edge, with the pool lock released.
     fn drop_member(&self, name: &str, reason: &str) {
         self.control.send(ServiceControl::Remove(name.to_string()));
@@ -579,8 +579,8 @@ impl Autoscale {
         }
     }
 
-    /// Apply an applied reload: swap the config, then per pool forget it if the base is no
-    /// longer `auto`, retire every ephemeral if the base's definition changed, else leave it
+    /// Applies an applied reload: swaps the config, then per pool forgets it if the base is no
+    /// longer `auto`, retires every ephemeral if the base's definition changed, else leaves it
     /// alone. A new pool pre-loads `taken` with the live copies the old config declared.
     pub(crate) fn on_reload(&self, new: &Config, result: &Reconcile, running: &HashSet<String>) {
         *lock(&self.config) = Arc::new(new.clone());
@@ -642,14 +642,14 @@ impl Autoscale {
         Arc::clone(&lock(&self.config))
     }
 
-    /// Locate `service` in the pool table: its base and its index.
+    /// Locates `service` in the pool table: its base and its index.
     fn locate(&self, service: &str) -> Option<(String, usize)> {
         self.pools()
             .values()
             .find_map(|pool| instance_index(&pool.base, service).map(|k| (pool.base.clone(), k)))
     }
 
-    /// Fold a member's new state in, clearing a matching in-flight mint; side effects happen
+    /// Folds a member's new state in, clearing a matching in-flight mint; side effects happen
     /// in the caller, outside the lock.
     fn set_member(&self, service: &str, state: Member) {
         let Some((base, index)) = self.locate(service) else {
@@ -688,14 +688,14 @@ impl Autoscale {
     }
 }
 
-/// Spend one of a pool's mint attempts, answering whether it was the last. Free, so it runs
+/// Spends one of a pool's mint attempts, answering whether it was the last. Free, so it runs
 /// under the pool lock while its narration happens outside.
 fn count_mint_crash(pool: &mut Pool) -> bool {
     pool.mint_crashes += 1;
     pool.mint_crashes == MINT_CRASH_LIMIT
 }
 
-/// Release a retire slot held past [`RETIRE_SETTLE_LIMIT`], answering its index. Cleared in
+/// Releases a retire slot held past [`RETIRE_SETTLE_LIMIT`], answering its index. Cleared in
 /// the same critical section, so no later tick narrates it twice.
 fn take_expired_retire(pool: &mut Pool, now: Instant) -> Option<usize> {
     let (index, since) = pool.retiring?;
@@ -706,7 +706,7 @@ fn take_expired_retire(pool: &mut Pool, now: Instant) -> Option<usize> {
     Some(index)
 }
 
-/// Seed a pool per `instances auto` service, `taken` pre-loaded with the indices `live`
+/// Seeds a pool per `instances auto` service, `taken` pre-loaded with the indices `live`
 /// already spells.
 fn pools_of(config: &Config, live: &BTreeMap<String, Vec<usize>>) -> BTreeMap<String, Pool> {
     config
@@ -997,7 +997,7 @@ mod tests {
             })
         }
 
-        /// Move the clock forward.
+        /// Moves the clock forward.
         fn advance(&self, by: Duration) {
             self.offset_ms
                 .fetch_add(by.as_millis() as u64, Ordering::SeqCst);
@@ -1202,7 +1202,7 @@ mod tests {
         pool_with(&members)
     }
 
-    // --- The decision function, one row per rule --------------------------
+    // --- the decision function, one row per rule -------------------------------
 
     #[test]
     fn decide_applies_each_pool_rule() {
@@ -1778,7 +1778,7 @@ mod tests {
         assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
     }
 
-    /// Settle the retire the last tick sent: the stop's two edges, which drop the copy.
+    /// Settles the retire the last tick sent: the stop's two edges, which drop the copy.
     fn settle_retire(h: &Harness, copy: &str) {
         h.autoscale.service_stopping(copy);
         h.autoscale.service_paused(copy, true);
@@ -1848,7 +1848,7 @@ mod tests {
         );
     }
 
-    // --- A poll is never occupation ---------------------------------------
+    // --- a poll is never occupation --------------------------------------------
 
     #[test]
     fn a_checking_beat_never_grows_the_pool() {
@@ -2079,7 +2079,7 @@ mod tests {
 
     #[test]
     fn a_retire_that_never_settles_expires_frees_the_pool_and_keeps_its_index() {
-        // The freeze this change is about: a `Stop` is cooperative and open-ended, so a copy
+        // The freeze: a `Stop` is cooperative and open-ended, so a copy
         // whose run or `cleanup` never returns would hold the retire slot for the rest of
         // the daemon's life. The slot expires instead, and the pool sheds a *different*
         // cooled spare while the wedged one drains. Up to the boundary the one-at-a-time
@@ -2302,9 +2302,9 @@ mod tests {
 
     #[test]
     fn three_crashed_mints_stop_the_pool_from_trying() {
-        // The card's edge — "if mints keep crashing, the pool stops trying, loudly" —
-        // driven through the real fold: each crashed mint spends one of the pool's three
-        // tries, and the fourth tick decides nothing at all.
+        // The edge "if mints keep crashing, the pool stops trying, loudly", driven through
+        // the real fold: each crashed mint spends one of the pool's three tries, and the
+        // fourth tick decides nothing at all.
         let h = Harness::new(POOLED);
         h.autoscale.service_armed("bosse.0");
         h.autoscale.run_started("bosse.0");
@@ -2476,12 +2476,11 @@ mod tests {
 
     #[test]
     fn a_mints_config_keeps_every_sibling_on_the_roster() {
-        // The regression this exists for. The roster is the whole of what a claim-bearing
-        // trigger's park-owner gate tests an `[afkd-park] service=<name>` marker against: a name
-        // **on** it is a sibling's, left alone; a name **off** it is orphaned — renamed
-        // or deleted — so the card is narrated as abandoned and taken, badge and all.
-        // Built against a config holding only itself, a copy's roster is one name and
-        // every sibling's parked card reads as free.
+        // The roster is the whole of what a claim-bearing trigger's park-owner gate tests an
+        // `[afkd-park] service=<name>` marker against: a name **on** it is a sibling's, left alone;
+        // a name **off** it is orphaned — renamed or deleted — so the card is narrated as abandoned
+        // and taken, badge and all. Built against a config holding only itself, a copy's roster is
+        // one name and every sibling's parked card reads as free.
         let config = load_tree(&BOARD);
         let copy = board_copy(&config, 1);
         let roster = crate::service_roster(&mint_config(&config, &copy));
@@ -2611,9 +2610,9 @@ mod tests {
         h.autoscale.run_ticks(&stop);
     }
 
-    // --- The reload hand-off ----------------------------------------------
+    // --- the reload hand-off ---------------------------------------------------
 
-    /// Reconcile `old` onto `new` with `running` marked running, through the **real**
+    /// Reconciles `old` onto `new` with `running` marked running, through the **real**
     /// `reconcile` — so the verdict the hand-off reads is the one the daemon computes,
     /// not a hand-built struct.
     fn reconcile_of(old: &Config, new: &Config, running: &HashSet<String>) -> Reconcile {
@@ -2624,7 +2623,7 @@ mod tests {
         crate::reconcile::reconcile(&cor, new, running, &crate::factories::BuiltinSchema)
     }
 
-    /// Hand `h`'s controller a reload of `POOLED` onto `new_src`, with `bosse` and
+    /// Hands `h`'s controller a reload of `POOLED` onto `new_src`, with `bosse` and
     /// `bosse.1` running.
     fn reload_onto(h: &Harness, new_src: &str) -> Config {
         let new = load_src(new_src);
@@ -2880,7 +2879,7 @@ mod tests {
         );
     }
 
-    // --- End to end over a real supervisor ---------------------------------
+    // --- end to end over a real supervisor --------------------------------------
 
     /// The member is folded `Queued` — parked at a lane's door, which is neither capacity
     /// nor something rule 5 may mint against. For [`PoolRun::wait_member`].
@@ -3022,7 +3021,7 @@ mod tests {
                 .unwrap_or_default()
         }
 
-        /// Spin until `cond` holds, bounded so a regression fails rather than wedging.
+        /// Spins until `cond` holds, bounded so a regression fails rather than wedging.
         /// The fold does its drop **after** the wrapped reporter has recorded the event a
         /// `wait_for` returns on, so the two are not the same instant.
         fn wait_until(&self, what: &str, cond: impl Fn(&Self) -> bool) {
@@ -3033,7 +3032,7 @@ mod tests {
             }
         }
 
-        /// Wait until the pool table itself — the state [`decide`] reads — shows
+        /// Waits until the pool table itself — the state [`decide`] reads — shows
         /// copy `index` folded to a member `want` accepts.
         ///
         /// This is what every `tick()` below is sequenced on. A bare [`Self::wait_for`]
@@ -3188,10 +3187,10 @@ mod tests {
         ProviderRegistry::with_plugins(plugins)
     }
 
-    /// The card's case on the real supervisor: an `instances auto` pool on a plugin tracker
-    /// behind a lane held shut, as brownout holds `shared.develop`. Every beat takes the lane
-    /// before it polls, so every copy parks at the door having claimed nothing — and the
-    /// plugin's binary is never spawned, which is what lets a test drive a plugin kind.
+    /// On the real supervisor: an `instances auto` pool on a plugin tracker behind a lane held
+    /// shut, as brownout holds `shared.develop`. Every beat takes the lane before it polls, so
+    /// every copy parks at the door having claimed nothing — and the plugin's binary is never
+    /// spawned, which is what lets a test drive a plugin kind.
     ///
     /// Each copy's wait is the forge beat's own `queue_waiting_to_poll`, through the
     /// production build and the controller as the outermost reporter. The base's one run

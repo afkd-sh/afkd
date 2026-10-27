@@ -46,7 +46,7 @@ pub enum UnpackSkillsError {
     },
 }
 
-/// Unpack every bundled skill into `~/.config/afkd/skills`, which must be absent or empty.
+/// Unpacks every bundled skill into `~/.config/afkd/skills`, which must be absent or empty.
 pub fn unpack_skills() -> Result<UnpackReport, UnpackSkillsError> {
     let config_dir = config_dir().ok_or(UnpackSkillsError::HomeUnset)?;
     let skills_root = config_dir.join(SKILLS_SUBDIR_LEAF);
@@ -80,7 +80,7 @@ pub fn unpack_skills() -> Result<UnpackReport, UnpackSkillsError> {
     })
 }
 
-/// Map the shared extract primitive's [`BootstrapError`] onto [`UnpackSkillsError`].
+/// Maps the shared extract primitive's [`BootstrapError`] onto [`UnpackSkillsError`].
 fn unpack_io(err: BootstrapError) -> UnpackSkillsError {
     match err {
         BootstrapError::Io { path, source } => UnpackSkillsError::Io { path, source },

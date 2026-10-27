@@ -375,7 +375,7 @@ fn top_password_rules() {
 }
 
 #[test]
-fn top_env_name_is_now_env_get() {
+fn an_env_name_in_a_top_file_is_an_error_whose_fix_is_env_get() {
     // `env.NAME` is an error in a settings file too, one per read whether the variable is
     // set or not, and nothing after it is reported again: not unset, not never nil.
     let src = "password env.AFKD_PASSWORD\nendpoint env.get(\"AFKD_HOST\") ?? env.AFKD_ENDPOINT ?? \"orion:8788\"\n";

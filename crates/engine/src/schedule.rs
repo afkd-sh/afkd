@@ -122,7 +122,7 @@ impl Schedule {
 }
 
 impl DailySchedule {
-    /// Build a daily schedule from target minutes-of-day, allowed days and a zone; empty
+    /// Builds a daily schedule from target minutes-of-day, allowed days and a zone; empty
     /// `days` means every day.
     pub fn new(targets: Vec<u32>, days: Vec<Weekday>, tz: String) -> Self {
         let targets = sorted_unique(targets);
@@ -145,7 +145,7 @@ impl DailySchedule {
 }
 
 impl HourlySchedule {
-    /// Build an hourly schedule from minutes past the hour, an optional window, allowed days
+    /// Builds an hourly schedule from minutes past the hour, an optional window, allowed days
     /// and a zone; empty `days` means every day.
     pub fn new(
         minutes: Vec<u8>,
@@ -254,7 +254,7 @@ pub struct MonthlySchedule {
 }
 
 impl MonthlySchedule {
-    /// Build a monthly schedule; `at`, `days` and `ordinals` are sorted and de-duplicated
+    /// Builds a monthly schedule; `at`, `days` and `ordinals` are sorted and de-duplicated
     /// so the search is monotonic.
     pub fn new(
         at: Vec<u32>,
@@ -440,7 +440,7 @@ fn whole_minutes_to_duration(whole_minutes: u32, seconds_into_minute: u32) -> Du
     Duration::from_secs(u64::from(whole_minutes) * 60 - u64::from(seconds_into_minute))
 }
 
-/// Turn a whole-minute gap plus the seconds elapsed into the current minute into a
+/// Turns a whole-minute gap plus the seconds elapsed into the current minute into a
 /// [`NextRun`]: reaching when it fits inside [`MAX_WAIT`], else a capped recheck. A zero
 /// remaining is a capped re-poll, so the loop never busy-loops or double-runs.
 fn gap_to_minute_boundary(whole_minutes: u32, seconds_into_minute: u32) -> NextRun {
@@ -462,7 +462,7 @@ fn gap_to_minute_boundary(whole_minutes: u32, seconds_into_minute: u32) -> NextR
     }
 }
 
-/// Sort and de-duplicate a target list, keeping the schedule search monotonic.
+/// Sorts and de-duplicates a target list, keeping the schedule search monotonic.
 fn sorted_unique<T: Ord>(mut v: Vec<T>) -> Vec<T> {
     v.sort_unstable();
     v.dedup();
@@ -474,7 +474,7 @@ mod tests {
     use super::*;
     use crate::wallclock::Weekday;
 
-    /// Build a `CivilTime` for tests at a given weekday + h:m:s (date fields are
+    /// Builds a `CivilTime` for tests at a given weekday + h:m:s (date fields are
     /// arbitrary; the arithmetic reads only minute-of-day, seconds, and weekday).
     fn civ(weekday: Weekday, hour: u8, minute: u8, second: u8) -> CivilTime {
         CivilTime {
@@ -657,8 +657,8 @@ mod tests {
                 reaching(30),
                 Some(30),
             ),
-            // The card's decisive case: `daily 03:00` at 22:29 is a 60s drift step to the
-            // loop and 4h31m to the column.
+            // The decisive case: `daily 03:00` at 22:29 is a 60s drift step to the loop and 4h31m
+            // to the column.
             (
                 "far target",
                 daily(&[180], &all),

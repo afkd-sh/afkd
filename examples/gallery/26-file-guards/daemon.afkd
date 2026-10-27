@@ -28,7 +28,7 @@ ingest :: service(interval) {
     if err != nil { fail("cannot make var/cache: #{err.message}") }
   }
 
-  // Gate the run on its preconditions: the inputs dir must exist AND be a directory,
+  // Gates the run on its preconditions: the inputs dir must exist AND be a directory,
   // and the config file must be present, before the ingest runs.
   on_run(run: core.Run) {
     if fs.is_dir("inputs") && fs.exists("config/ingest.toml") {

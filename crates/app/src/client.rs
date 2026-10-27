@@ -24,7 +24,7 @@ pub(crate) fn remote(target: Option<String>) -> Option<Target> {
     })
 }
 
-/// Attach to `target`, or the sentence saying why not. A gated endpoint dialled with no
+/// Attaches to `target`, or the sentence saying why not. A gated endpoint dialled with no
 /// password is prompted once and redialled, but not on an empty answer (a scripted EOF): that
 /// would report the daemon's generic reject instead of the missing credential.
 pub(crate) fn dial(target: &mut Target) -> Result<Attached, String> {
@@ -58,7 +58,7 @@ pub(crate) fn listen(reader: BufReader<ControlStream>, thread: &str) -> mpsc::Re
     frames_rx
 }
 
-/// Dial `target`, send one read-only query, and hand back the frames that follow it.
+/// Dials `target`, sends one read-only query, and hands back the frames that follow it.
 pub(crate) fn ask(
     target: &mut Target,
     command: Command,

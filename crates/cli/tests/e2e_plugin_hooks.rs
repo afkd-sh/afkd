@@ -301,7 +301,7 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
     )
 }
 
-/// Make `path` runnable.
+/// Makes `path` runnable.
 fn set_executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -628,7 +628,7 @@ fn every_step(home: &Path) -> Vec<String> {
     recorded(home).iter().map(step).collect()
 }
 
-/// Assert `develop` handed one unit to its run and the run then finished: `ran.txt` has
+/// Asserts `develop` handed one unit to its run and the run then finished: `ran.txt` has
 /// exactly one line, so no second attempt started.
 fn assert_one_attempt(home: &Path, said: &str) {
     assert_eq!(
@@ -640,14 +640,15 @@ fn assert_one_attempt(home: &Path, said: &str) {
     );
 }
 
-/// Touch `go`, releasing the run blocked in [`blocked_until_go`].
+/// Touches `go`, releasing the run blocked in [`blocked_until_go`].
 fn release_the_run(home: &Path) {
     std::fs::write(home.join("go"), "").expect("touch go");
 }
 
-/// A graceful quit lands while `on_run` is blocked: every statement after the wait still
-/// runs, `finish` goes out, `on_done` runs in full and its comment reaches the plugin, and
-/// only then does the daemon exit 0. Nothing new starts: no poll follows the run.
+/// **SIGINT.** A graceful quit lands while `on_run` is blocked: every statement after
+/// the wait still runs, `finish` goes out, `on_done` runs in full and its comment reaches
+/// the plugin, and only then does the daemon exit 0. Nothing new starts: no poll follows
+/// the run.
 #[test]
 fn a_graceful_quit_lets_the_run_in_flight_and_its_on_done_finish() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
@@ -708,8 +709,8 @@ fn a_graceful_quit_lets_the_run_in_flight_and_its_on_done_finish() {
     );
 }
 
-/// An attempt that fails during a drain is the deciding one, though the unit has two more
-/// to spend: no retry starts, `finish` reports it failed, and `on_fail` runs every
+/// An attempt that fails during a drain is the deciding one, though the unit has
+/// two more to spend: no retry starts, `finish` reports it failed, and `on_fail` runs every
 /// statement — its file, its `move_to` and its comment all land.
 #[test]
 fn an_attempt_failing_in_a_drain_gets_no_retry_and_on_fail_runs_in_full() {
@@ -808,7 +809,7 @@ fn stopper(home: &Path, key: &str, release: &str) -> String {
     )
 }
 
-/// Assert `on_stop` ran every statement: its file is whole and its last line touched the
+/// Asserts `on_stop` ran every statement: its file is whole and its last line touched the
 /// sentinel.
 fn assert_on_stop_ran_in_full(home: &Path, said: &str) {
     assert_eq!(
@@ -829,10 +830,10 @@ fn stop_wait(home: &Path, release: &str) -> Option<String> {
     std::fs::read_to_string(home.join(release)).ok()
 }
 
-/// The first attempt fails at once and the drive is held in the plugin's
-/// `attempt_failed` mark, between that attempt and the second; the stop lands there. The
-/// second attempt never starts, the first decides the outcome, and `on_fail` runs once
-/// with its fault — then `on_stop` runs in full.
+/// **A stop between attempts.** The first attempt fails at once and the drive is
+/// held in the plugin's `attempt_failed` mark, between that attempt and the second; the
+/// stop lands there. The second attempt never starts, the first decides the outcome, and
+/// `on_fail` runs once with its fault — then `on_stop` runs in full.
 #[test]
 fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
     let home = home_configured_with_hello(&["kanban:1"], "kanban:1", HELLO_MARKS, |home| {
@@ -880,11 +881,12 @@ fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
     );
 }
 
-/// A tracker-claimed run is in flight — `on_claim` moved its card to `Pågående` — when the operator
-/// types `afkd stop develop`. The verb reports the drain in flight; the step then finishes, every
-/// statement after it runs, and `on_done` still moves the card to review and comments its landing.
-/// No second attempt or claim starts, and `on_stop` runs in full before the service parks — on the
-/// stop's own edge, before any interrupt.
+/// **Through the CLI verb.** A tracker-claimed run is in flight —
+/// `on_claim` moved its card to `Pågående` — when the operator types `afkd stop develop`.
+/// The verb reports the drain in flight; the step then finishes, every statement after it
+/// runs, and `on_done` still moves the card to review and comments its landing. No
+/// second attempt or claim starts, and `on_stop` runs in
+/// full before the service parks — on the stop's own edge, before any interrupt.
 #[test]
 fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
@@ -984,9 +986,9 @@ fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
     );
 }
 
-/// A hook runs under a live stop that a drain does not reach, so its foreground
-/// `sleep 30` holds the graceful drain; the second interrupt still kills it, and the
-/// daemon exits 130 well inside the hook's nominal 30s.
+/// **The force-quit half.** A hook runs under a live stop that a drain does not
+/// reach, so its foreground `sleep 30` holds the graceful drain; the second interrupt
+/// still kills it, and the daemon exits 130 well inside the hook's nominal 30s.
 #[test]
 fn a_force_quit_still_kills_a_running_hook() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {

@@ -23,7 +23,7 @@ use crate::report::Finding;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 use crate::Value;
 
-/// A checked v2 program that today's model cannot hold, and where.
+/// A checked v2 program that the model cannot hold, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LowerError {
     /// The file the construct is written in.
@@ -169,7 +169,7 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
     }
 }
 
-/// Materialize each lowered service into its `instances` copies, after all validation ran
+/// Materializes each lowered service into its `instances` copies, after all validation ran
 /// over the single authored block.
 ///
 /// `Fixed(1)` keeps the bare name; `Fixed(N)` pushes N copies named by

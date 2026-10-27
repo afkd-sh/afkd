@@ -59,7 +59,7 @@ fn counting_service(name: &str, file: &str) -> String {
     )
 }
 
-/// Rewrite the entry file of the daemon rooted at `dir` with `body`, the edit a reload test
+/// Rewrites the entry file of the daemon rooted at `dir` with `body`, the edit a reload test
 /// makes before it signals.
 fn rewrite_config(dir: &std::path::Path, body: &str) {
     std::fs::write(daemon_afkd(dir), body).expect("rewrite daemon.afkd");
@@ -73,7 +73,7 @@ fn run_count(path: &std::path::Path) -> usize {
         .count()
 }
 
-/// Wait until the counting service writing `path` has completed `runs` further runs past
+/// Waits until the counting service writing `path` has completed `runs` further runs past
 /// `baseline`, returning whether it did inside the budget.
 ///
 /// This is what makes the "the parked add never ran" assertions below more than a sleep:
@@ -108,7 +108,7 @@ fn wait_for_parked_add(dir: &std::path::Path, name: &str) -> bool {
     wait_for_daemon_log(dir, &format!("added service `{name}` (parked"), 1)
 }
 
-/// Poll the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
+/// Polls the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
 /// has been recorded at least `count` times, returning whether it was inside the budget — a
 /// daemon-side barrier for the edges that leave no marker file (a staged reload, a re-arm).
 fn wait_for_daemon_log(dir: &std::path::Path, needle: &str, count: usize) -> bool {
@@ -130,7 +130,7 @@ fn wait_for_daemon_log(dir: &std::path::Path, needle: &str, count: usize) -> boo
     }
 }
 
-/// Run `afkd status` against the daemon rooted at `dir` and return its stdout.
+/// Runs `afkd status` against the daemon rooted at `dir` and returns its stdout.
 fn status_output(dir: &std::path::Path) -> String {
     let mut cmd = std::process::Command::new(bin_path());
     let out = clear_layout_env(&mut cmd)
@@ -551,8 +551,8 @@ fn daemon_log_records_start_and_exit() {
     );
 
     // ADR-0065 (amended): the same records are teed to stdout, where systemd captures them
-    // into the journal — today this returned zero. Both the startup records and, above all,
-    // the exit reach stdout byte-identically to the file.
+    // into the journal. Both the startup records and, above all, the exit reach stdout
+    // byte-identically to the file.
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains("started: version="),
@@ -706,17 +706,17 @@ r :: service(interval) {
     );
 }
 
-// --- the harness no longer leaks daemons: the `Daemon` guard reaps on Drop --------
+// --- the harness leaks no daemons: the `Daemon` guard reaps on Drop ---------------
 //
-// Every other test in this suite exercises it implicitly — `spawn_headless` hands
-// back a `Daemon`, so a panicking assertion anywhere already reaps its daemon on
-// unwind.
+// The two tests below pin the guard's contract directly. Every
+// other test in this suite exercises it implicitly — `spawn_headless` hands back a
+// `Daemon`, so a panicking assertion anywhere already reaps its daemon on unwind.
 
 #[test]
 fn a_panicking_test_reaps_its_daemon_no_orphan() {
-    // The criterion that matters. A test that spawns a daemon and then PANICS must
+    // The case that matters. A test that spawns a daemon and then PANICS must
     // still leave no orphan, because `Daemon`'s `Drop` runs on unwind — and a *failing*
-    // test is precisely the one that leaked before this guard existed. Spawn inside a
+    // test is precisely the one that would leak without this guard. Spawn inside a
     // `catch_unwind`, record the pid, wait for a run (the daemon is truly up), then panic
     // so the guard drops mid-unwind, and afterwards assert the pid is gone.
     let dir = dir_with_config(&main_package(&[], &guarded_service("a")));

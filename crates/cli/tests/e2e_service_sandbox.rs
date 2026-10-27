@@ -28,7 +28,7 @@ use common::*;
 
 // ── Live (gated): the property confines on_start / on_run ────────────────────
 
-/// Skip-or-run gate: `bwrap` present AND unprivileged user namespaces usable here
+/// Skips-or-runs gate: `bwrap` present AND unprivileged user namespaces usable here
 /// (a nested sandbox may deny `--unshare-net`/userns). Mirrors
 /// `live_bwrap_confinement::can_run_live` — skips loudly rather than silently
 /// passing or failing when the host cannot confine. The bind set **and the namespace
@@ -171,7 +171,7 @@ fn service_sandbox_property_confines_on_start_and_on_run() {
 
 // ── Booted (gated on `bwrap` on PATH): empty bodies mint nothing ─────────────
 
-/// Skip-or-run gate for the section below: `bwrap` merely **on `PATH`**, no exec.
+/// Skips-or-runs gate for the section below: `bwrap` merely **on `PATH`**, no exec.
 /// Mirrors `afkd_app::confinement::bwrap_available`, which is the predicate the daemon
 /// itself fails closed on (ADR-0011 §5) — a config applying a policy refuses to boot on
 /// a host without the binary. Deliberately *not* [`can_confine`]: that execs a real
@@ -194,17 +194,16 @@ fn bwrap_on_path() -> bool {
 }
 
 /// The whole-service `sandbox NAME` property over **empty** lifecycle bodies leaves
-/// nothing on disk. This is the shape that produced 45 of one field service's 46 run
-/// dirs: the property used to wrap an empty `on_start`/`on_stop` in one sandbox scope,
-/// which made the body non-empty at the minting seam, so every arm and every stop wrote
+/// nothing on disk. Wrapping an empty `on_start`/`on_stop` in one sandbox scope would
+/// make the body non-empty at the minting seam, so every arm and every stop would write
 /// a run dir holding a two-line `[sbox] enter`/`leave` `run.log` and a one-node
 /// `trace.jsonl` — a record of nothing.
 ///
 /// Three services, driven together so one daemon covers both halves: `boxed_none` never
 /// runs, so *any* dir under it is lifecycle litter; `boxed_empty` runs an empty
-/// `on_run(run: core.Run) { }` on a fast interval, so its dirs exist (a run is still a run) but must now
-/// be free of the sandbox narration; `driver` is the unsandboxed sentinel that proves
-/// the daemon actually booted and reached a run.
+/// `on_run(run: core.Run) { }` on a fast interval, so its dirs exist (a run is still a run) but
+/// must be free of the sandbox narration; `driver` is the unsandboxed sentinel that proves the
+/// daemon actually booted and reached a run.
 #[test]
 fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
     if !bwrap_on_path() {
@@ -260,8 +259,8 @@ driver :: service(interval) {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // The arm and the stop each called `run_body` for a body the property no longer
-    // wraps, so the service segment was never created at all.
+    // The arm and the stop each call `run_body` for a body the property does not
+    // wrap, so the service segment is never created at all.
     let runs = runs_root(dir.path());
     assert!(
         !runs.join("boxed_none").exists(),

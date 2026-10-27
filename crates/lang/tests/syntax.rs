@@ -224,7 +224,7 @@ poll :: service(interval)
 
 #[test]
 fn to_is_an_ordinary_name() {
-    // No longer a keyword: a constant, a parameter, a local and a setting's value.
+    // Not a keyword: a constant, a parameter, a local and a setting's value.
     assert_tree(
         "to :: 1\ngo :: proc(to: int) -> int {\n  to := to + 1\n  return to\n}\nnear :: service(interval) {\n  every to\n}\n",
         "to :: 1\ngo :: proc(to: int) -> int\n  to := (to + 1)\n  return to\nnear :: service(interval)\n  every to\n",

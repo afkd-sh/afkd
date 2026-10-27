@@ -99,7 +99,7 @@ impl fmt::Display for RunsError {
 
 impl std::error::Error for RunsError {}
 
-/// Fold a run corpus into rows: the newest `n` run-bearing runs of one service, or of every
+/// Folds a run corpus into rows: the newest `n` run-bearing runs of one service, or of every
 /// service, grouped by each service's newest run. The base is a parameter, so the reason
 /// table is testable on a temp corpus. `service` is folded before the lookup, so any
 /// spelling is one query.
@@ -170,7 +170,7 @@ pub struct RunsReport {
     pub lines: Vec<String>,
 }
 
-/// Render rows into the table both transports print, `WHEN` against `now_ms`, the answering
+/// Renders rows into the table both transports print, `WHEN` against `now_ms`, the answering
 /// daemon's clock for a remote listing. Neither `SERVICE` nor `RUN` is ever elided: a
 /// shortened run id is no `afkd trace` argument.
 pub fn render_runs(rows: &[RunRow], now_ms: u64, endpoint: Option<&str>) -> RunsReport {
@@ -225,7 +225,7 @@ fn cells(row: &RunRow, now_ms: u64) -> [String; 5] {
     ]
 }
 
-/// Join `cells` into one line, padded; the last column bare, so no trailing blanks.
+/// Joins `cells` into one line, padded; the last column bare, so no trailing blanks.
 fn padded(cells: &[String; 5], widths: &[usize; 5]) -> String {
     let mut line = String::new();
     for (index, cell) in cells.iter().enumerate() {
@@ -255,7 +255,7 @@ pub(crate) fn to_document(rows: &[RunRow]) -> String {
     .unwrap_or_else(|_| String::from(r#"{"rows":[]}"#))
 }
 
-/// Read a served document back into rows, a garbled one degrading to none.
+/// Reads a served document back into rows, a garbled one degrading to none.
 pub(crate) fn from_document(json: &str) -> Vec<RunRow> {
     serde_json::from_str::<Document>(json)
         .map(|document| document.rows)
@@ -373,7 +373,13 @@ mod tests {
     #[test]
     fn every_empty_corpus_is_a_reason() {
         // An empty listing is never an empty table, and each reason names what was looked
-        // at.
+        // at. An unknown service names the name the operator typed and the path, so a
+        // case or package mix-up or a wrong home is visible in one line. A corpus whose
+        // every dir is a reload's `init`/`cleanup` wrapper or a bare arming dir has nothing
+        // to list — named, a reason; unnamed, the service is **absent** from the listing
+        // rather than present with zero rows. A home that does not resolve answers the
+        // shared `anchor_unset` sentence with this command's own tail, and one with no
+        // `runs/` (a daemon that never ran, or a relocated `runs_dir`) names the path.
         let corpus = run_corpus();
         let parked = tempfile::tempdir().expect("tempdir");
         write_corpus_run(

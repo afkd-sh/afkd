@@ -77,7 +77,7 @@ impl Watch {
         self.inbox.clone()
     }
 
-    /// Poll now rather than at the next tick: the doorbell path. A `webhook`, an
+    /// Polls now rather than at the next tick: the doorbell path. A `webhook`, an
     /// `afkd_trigger` step and the `[t]` key reach a busy trigger's `run_now`, which also
     /// rings this, so a comment reaches the agent in the time the request takes. No payload
     /// is read: it means only "look again". Handed out as the gate alone, so a ringer can wake
@@ -86,13 +86,13 @@ impl Watch {
         Arc::clone(&self.gate)
     }
 
-    /// Stop the polling thread and wait for it; idempotent. The plain teardown, for a run
+    /// Stops the polling thread and waits for it; idempotent. The plain teardown, for a run
     /// that panicked; every ordinary path takes [`end_with_sweep`](Self::end_with_sweep).
     pub fn end(mut self) {
         self.stop_thread();
     }
 
-    /// Stop the polling thread, look once more whatever the interval, and report what nobody
+    /// Stops the polling thread, looks once more whatever the interval, and reports what nobody
     /// heard. The read follows the join, so it cannot race the thread. A sweep that cannot
     /// reach the upstream reports nothing, so a flaky network ends the run as before; a
     /// stopped run sweeps nothing, since the daemon is going down.
@@ -107,7 +107,7 @@ impl Watch {
         Unheard { swept, undrained }
     }
 
-    /// Trip the watch's own token and wait for the polling thread to leave.
+    /// Trips the watch's own token and waits for the polling thread to leave.
     fn stop_thread(&mut self) {
         self.stop.stop();
         if let Some(thread) = self.thread.take() {
@@ -116,7 +116,7 @@ impl Watch {
     }
 }
 
-/// Start watching one claimed unit: poll `watcher` every `interval` until the
+/// Starts watching one claimed unit: polls `watcher` every `interval` until the
 /// [`Watch`] ends or `stop` trips, pushing what it reports into an inbox. The wait is the
 /// stop token's, so a finished run need not wait out a tick, and a range is re-sampled
 /// before every wait so concurrent watches stay de-correlated. The first poll is after
@@ -138,7 +138,7 @@ pub fn run_watch(
         let (stop, diag, gate) = (stop.clone(), diag.clone(), Arc::clone(&gate));
         let (watcher, queue) = (Arc::clone(&watcher), inbox.clone());
         std::thread::spawn(move || loop {
-            // Elapses on the interval, returns early on a poke, drains on a stop.
+            // The wait elapses on the interval, returns early on a poke, drains on a stop.
             match wait_or_poke(&gate, jitter::sample(&interval), &stop) {
                 RunWait::Interrupted => return,
                 RunWait::Elapsed | RunWait::RunNow => {
@@ -180,7 +180,7 @@ pub struct WatchedComment {
     pub at: SystemTime,
 }
 
-/// Fetch the unit's current comments. `None` is a failure to reach the upstream, never an
+/// Fetches the unit's current comments. `None` is a failure to reach the upstream, never an
 /// empty thread, so the watch holds its cursor rather than lose a message.
 pub type FetchComments = Box<dyn FnMut() -> Option<Vec<WatchedComment>> + Send>;
 
@@ -275,7 +275,7 @@ impl CommentWatcher {
         watcher
     }
 
-    /// Re-append everything already delivered on this unit to the attempt's brief.
+    /// Re-appends everything already delivered on this unit to the attempt's brief.
     fn restore_history(&self) {
         let Ok(history) = self.memory.history.lock() else {
             return;
@@ -352,7 +352,7 @@ impl UnitWatcher for CommentWatcher {
     }
 }
 
-/// Render one read's new comments as an attributed section: a `## New comments` rule,
+/// Renders one read's new comments as an attributed section: a `## New comments` rule,
 /// then `**{author_name}:** {body}` per comment.
 fn comments_section(comments: &[&WatchedComment]) -> String {
     let mut s = String::from("\n\n## New comments\n");
@@ -366,7 +366,7 @@ fn comments_section(comments: &[&WatchedComment]) -> String {
     s
 }
 
-/// Append one delivered message to the brief under a rule marking it mid-run.
+/// Appends one delivered message to the brief under a rule marking it mid-run.
 /// Best-effort: the message still reached the agent the inbox handed it to.
 fn append_to_brief(brief: &Path, message: &str) {
     let Ok(mut file) = std::fs::OpenOptions::new()
@@ -430,7 +430,7 @@ mod tests {
         DurationSpec::Fixed(Duration::from_secs(3600))
     }
 
-    /// Wait for a predicate rather than sleeping a fixed span: the thread is real, so
+    /// Waits for a predicate rather than sleeping a fixed span: the thread is real, so
     /// a fixed sleep is either flaky or slow.
     fn eventually(mut cond: impl FnMut() -> bool) -> bool {
         for _ in 0..400 {
@@ -629,10 +629,10 @@ mod tests {
         )
     }
 
-    /// A comment written after the last tick reaches nobody by polling — the interval
-    /// never elapses here — and is found by the run-end sweep regardless, rendered
-    /// under the header that says the previous round had already finished, and recorded
-    /// in the claim's memory and the attempt's brief.
+    /// A comment written after the last tick reaches nobody by polling — the
+    /// interval never elapses here — and is found by the run-end sweep regardless,
+    /// rendered under the header that says the previous round had already finished, and
+    /// recorded in the claim's memory and the attempt's brief.
     #[test]
     fn a_comment_after_the_last_tick_is_swept_and_never_polled() {
         let thread = Thread::claimed();
@@ -676,10 +676,10 @@ mod tests {
         );
     }
 
-    /// A sweep that cannot reach the upstream ends the run exactly as it did before
-    /// the sweep existed — no fault, no round. And it holds its cursor: the comment
-    /// it could not read is still news to the claim's next watcher, which is what
-    /// keeps this assertion from passing vacuously.
+    /// A sweep that cannot reach the upstream ends the run as if there were no sweep —
+    /// no fault, no round. And it holds its cursor: the
+    /// comment it could not read is still news to the claim's next watcher, which is
+    /// what keeps this assertion from passing vacuously.
     #[test]
     fn a_sweep_that_cannot_reach_the_forge_reports_nothing() {
         let thread = Thread::claimed();
@@ -700,8 +700,8 @@ mod tests {
         assert_eq!(later.poll().len(), 1, "the cursor never moved past it");
     }
 
-    /// The second leak in the same window: the pump closes the agent's stdin at a quiet
-    /// turn boundary, so a message the watch queued after that sits in the inbox
+    /// The second leak in the same window: the pump closes the agent's stdin at
+    /// a quiet turn boundary, so a message the watch queued after that sits in the inbox
     /// un-drained and goes down with the run. It counts as unheard on the same footing
     /// as a swept comment.
     #[test]
@@ -736,11 +736,11 @@ mod tests {
         assert!(!unheard.any());
     }
 
-    /// The cursor belongs to the **claim**, not the attempt. What one attempt's watch
-    /// already accounted for is not reported again by the next attempt's poll or sweep —
-    /// which is what stops a comment answered in round 1 from earning round 2 — and the
-    /// next attempt still gets the text, restored from the claim's history into its
-    /// freshly written brief.
+    /// The cursor belongs to the **claim**, not the attempt. What one attempt's
+    /// watch already accounted for is not reported again by the next attempt's poll or
+    /// sweep — which is what stops a comment answered in round 1 from earning round 2 —
+    /// and the next attempt still gets the text, restored from the claim's history into
+    /// its freshly written brief.
     #[test]
     fn one_claims_cursor_survives_its_attempts() {
         let thread = Thread::claimed();

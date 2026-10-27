@@ -248,7 +248,7 @@ pub struct DefineBeforeUse {
     pub resolved: usize,
 }
 
-/// Scan one fence body for uses that precede their declaration. Lines are 1-based
+/// Scans one fence body for uses that precede their declaration. Lines are 1-based
 /// **within the body**, so the caller adds the fence's own line to report a file line (a
 /// body's first line is the opening fence + 1).
 ///

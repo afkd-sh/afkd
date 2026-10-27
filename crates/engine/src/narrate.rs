@@ -5,12 +5,12 @@
 
 use std::time::Duration;
 
-/// Render `label` as its natural-width tag, `[RUN]`, `[OK]`, with no padding (ADR-0042).
+/// Renders `label` as its natural-width tag, `[RUN]`, `[OK]`, with no padding (ADR-0042).
 pub fn tag(label: &str) -> String {
     format!("[{label}]")
 }
 
-/// Render a measured span by magnitude: `5ms`, `7.23s`, `2m48s`, `1h3m`.
+/// Renders a measured span by magnitude: `5ms`, `7.23s`, `2m48s`, `1h3m`.
 pub fn format_duration(d: Duration) -> String {
     let secs = d.as_secs();
     if secs == 0 {

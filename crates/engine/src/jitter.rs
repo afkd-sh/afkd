@@ -15,13 +15,13 @@ const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 /// The process-global generator state, seeded once from the wall clock on first use.
 static STATE: OnceLock<AtomicU64> = OnceLock::new();
 
-/// Draw a concrete [`Duration`] for one read of `spec`: a [`DurationSpec::Fixed`]
+/// Draws a concrete [`Duration`] for one read of `spec`: a [`DurationSpec::Fixed`]
 /// returns itself; a range draws a fresh uniform value in `[lo, hi]`.
 pub fn sample(spec: &DurationSpec) -> Duration {
     spec.sample(next_entropy())
 }
 
-/// Step the shared stream and return the next splitmix64 output. Concurrent callers
+/// Steps the shared stream and returns the next splitmix64 output. Concurrent callers
 /// each claim a distinct state via the atomic `fetch_add`, so their outputs differ.
 fn next_entropy() -> u64 {
     let state = STATE.get_or_init(|| {

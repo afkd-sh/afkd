@@ -31,7 +31,7 @@ pub struct SpawnDirs {
 }
 
 impl SpawnDirs {
-    /// Build the structural dirs from a working directory and the granted dirs, with no
+    /// Builds the structural dirs from a working directory and the granted dirs, with no
     /// carve-outs.
     pub fn new(working_dir: Option<PathBuf>, granted_dirs: Vec<PathBuf>) -> Self {
         Self {
@@ -65,7 +65,7 @@ pub struct SandboxPolicy {
 }
 
 impl SandboxPolicy {
-    /// Build an attachment from a settings tree, carried uninterpreted.
+    /// Builds an attachment from a settings tree, carried uninterpreted.
     pub fn new(policy: SettingsTree) -> Self {
         Self { policy }
     }
@@ -108,7 +108,7 @@ impl LaunchPlan {
 pub struct ConfinementError(String);
 
 impl ConfinementError {
-    /// Build a confinement error from a backend's diagnostic message.
+    /// Builds a confinement error from a backend's diagnostic message.
     pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }

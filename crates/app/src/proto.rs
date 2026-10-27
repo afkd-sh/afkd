@@ -256,27 +256,27 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
-    /// Start (re-arm) a stopped service.
+    /// Starts (re-arms) a stopped service.
     Start {
         /// The service to start.
         service: String,
     },
-    /// Stop a running service (drain its in-flight run, run `cleanup`, park it).
+    /// Stops a running service (drains its in-flight run, runs `cleanup`, parks it).
     Stop {
         /// The service to stop.
         service: String,
     },
-    /// Restart a service on its `Stopped` edge.
+    /// Restarts a service on its `Stopped` edge.
     Restart {
         /// The service to restart.
         service: String,
     },
-    /// Run an idle service once, now (`afkd run`).
+    /// Runs an idle service once, now (`afkd run`).
     Run {
         /// The service to run.
         service: String,
     },
-    /// Force-settle a service wedged in `Stopping`/`Restarting` into a terminal poisoned
+    /// Force-settles a service wedged in `Stopping`/`Restarting` into a terminal poisoned
     /// state, leaking its thread
     /// ([`ServiceControl::Force`](afkd_engine::control::ServiceControl::Force)). Sent by
     /// `afkd stop --abandon`.
@@ -284,28 +284,28 @@ pub enum Command {
         /// The service to abandon.
         service: String,
     },
-    /// Re-read the daemon's own config and reconcile, as a SIGHUP does. Not a
+    /// Re-reads the daemon's own config and reconciles, as a SIGHUP does. Not a
     /// `ServiceControl`: no config crosses the wire.
     Reload,
-    /// Ask for the daemon's status document, answered to the asker as [`Meta::Status`]. A
+    /// Asks for the daemon's status document, answered to the asker as [`Meta::Status`]. A
     /// read-only query, kept out of the control audit.
     Status,
-    /// Ask which runs are on the daemon's disk, answered as [`Meta::Runs`].
+    /// Asks which runs are on the daemon's disk, answered as [`Meta::Runs`].
     Runs {
         /// One service to narrow to, as the operator spells it; `None` lists every one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         service: Option<String>,
     },
-    /// Ask whether the daemon's host can still run its own config, answered as
+    /// Asks whether the daemon's host can still run its own config, answered as
     /// [`Meta::Doctor`]. No field, so a client cannot widen the work. Unlike the other
     /// queries it executes probes, so the daemon refuses it on a `password none`
     /// endpoint, runs one at a time, and bounds it with a deadline.
     Doctor,
-    /// Ask whether the config on the daemon's disk still loads, answered as
+    /// Asks whether the config on the daemon's disk still loads, answered as
     /// [`Meta::Validate`]. No field, so the port is no file reader; it spawns nothing, so it
     /// needs no gate.
     Validate,
-    /// Set a queue lane's capacity for this daemon's life (the dashboard's `+`/`-`); the
+    /// Sets a queue lane's capacity for this daemon's life (the dashboard's `+`/`-`); the
     /// next reload puts the declared one back. Absolute, never a delta, so two dashboards
     /// do not stack: the daemon clamps and broadcasts [`Meta::QueueCapacity`]. The wire
     /// keeps the pre-rename key spelling, since a rename would break compatibility.
@@ -317,14 +317,14 @@ pub enum Command {
         #[serde(rename = "parallelism")]
         capacity: u32,
     },
-    /// Put a queue lane back to the capacity its config declares, which only the daemon
-    /// holds; broadcast as [`Meta::QueueCapacity`] like a set. A script's
+    /// Puts a queue lane back to the capacity its config declares, which only the daemon
+    /// holds; broadcasts as [`Meta::QueueCapacity`] like a set. A script's
     /// `daemon.reset_capacity("lane")`.
     QueueReset {
         /// The lane's name, as the queue declaration spells it.
         queue: String,
     },
-    /// Drain and exit as a SIGTERM does, a script's `daemon.quit()`. Announced with
+    /// Drains and exits as a SIGTERM does, a script's `daemon.quit()`. Announced with
     /// [`Meta::Quitting`]; during a quit it changes nothing.
     Quit,
     /// An unrecognised command tag, ignored.
@@ -549,7 +549,7 @@ pub struct ViewState {
     pub busy_only: bool,
 }
 
-/// Skip predicate for [`ViewState`]'s bools, so a default frame is byte-identical to one
+/// Skips predicate for [`ViewState`]'s bools, so a default frame is byte-identical to one
 /// from a peer that never knew the field.
 fn is_false(b: &bool) -> bool {
     !*b
@@ -886,15 +886,16 @@ pub struct TraceStamp {
     pub millis: u16,
 }
 
-/// Encode a wire message as one compact JSON line, without the trailing `\n`.
+/// Encodes a wire message as one compact JSON line, without the trailing `\n`.
 pub(crate) fn to_line<T: Serialize>(msg: &T) -> String {
-    // Escapes interior newlines; fails only for a non-string map key, unreachable here.
+    // `to_string` escapes interior newlines and fails only for a non-string map key, unreachable
+    // here.
     serde_json::to_string(msg).unwrap_or_else(|e| {
         unreachable!("wire message failed to serialize: {e}");
     })
 }
 
-/// Decode one JSONL line into a wire message.
+/// Decodes one JSONL line into a wire message.
 pub fn from_line<T: DeserializeOwned>(line: &str) -> Result<T, ProtoError> {
     Ok(serde_json::from_str(line)?)
 }
@@ -916,7 +917,7 @@ pub(crate) fn check_proto(theirs: u32) -> Result<(), ProtoError> {
 mod tests {
     use super::*;
 
-    /// Round-trip an event frame through the wire and back, asserting equality.
+    /// Round-trips an event frame through the wire and back, asserting equality.
     fn round_trip_event(ev: Event) {
         let frame = Frame::Event(ev);
         let line = to_line(&frame);
@@ -1004,7 +1005,7 @@ mod tests {
             },
         ];
         // Every per-service `Reporter` method has a carrying wire variant here (the abandon
-        // reuses `ServiceCrashed`, and `service_next_run` now carries a live re-anchor);
+        // reuses `ServiceCrashed`, and `service_next_run` carries a live re-anchor);
         // the daemon-wide drain edge rides `Meta::Quitting`.
         assert_eq!(events.len(), 16);
         for ev in events {
@@ -1450,7 +1451,7 @@ mod tests {
     fn a_lanes_capacity_is_optional_on_the_wire() {
         // The field's three shapes, pinned in both directions — this is where
         // `snapshot_wire_shape_is_pinned` above stops carrying the key, because a lane-less
-        // service now omits it entirely.
+        // service omits it entirely.
         //
         // `None` must serialize as an **absent key**, not as `null`: an absent key is
         // byte-for-byte what a daemon predating the field already sends, so a peer still
@@ -1726,6 +1727,8 @@ mod tests {
             "a lensed board spells the lens"
         );
 
+        // (c2) The other half — the "peer that never knew the field" case, pointing the
+        // other way: a blob with no view key decodes to `grouped: false`, i.e. the flat board.
         assert_eq!(
             from_line::<Frame>(r#"{"type":"view","expanded":["infra"]}"#).unwrap(),
             Frame::View(ViewState {
@@ -1739,7 +1742,7 @@ mod tests {
         // …and a *stale* blob still spelling the retired `flat` key decodes to that same flat
         // board: `ViewState` carries no `deny_unknown_fields`, so the dead key is ignored rather
         // than faulting the frame. No compat shim (ADR-0069) — the old spelling simply has no
-        // meaning any more.
+        // meaning.
         assert_eq!(
             from_line::<Frame>(r#"{"type":"view","expanded":["infra"],"flat":true}"#).unwrap(),
             Frame::View(ViewState {
@@ -1762,13 +1765,13 @@ mod tests {
 
     #[test]
     fn snapshot_from_an_older_daemon_defaults_the_new_fields() {
-        // A bare `{name,state}` service entry from a pre-D1 daemon still decodes; the
+        // A bare `{name,state}` service entry from an older daemon still decodes; the
         // seed fields default (empty strings, an empty `trigger_fields` vec so the info view
         // degrades to the flat trigger line, `false`, `busy_ms` `0`, `group` `""`,
         // `orphan` `false`, the cumulative usage `tokens`/`cost`/`turns` and the run-history
         // counters `runs_total`/`run_failures_total`/`run_time_total_ms`/`ok_run_time_total_ms`
         // all `0` — a client then falls back to its own session fold and the info view's
-        // `Avg run time`/`Stats` read `n/a`, today's degraded-but-not-broken behaviour) — the additive
+        // `Avg run time`/`Stats` read `n/a`, degraded but not broken) — the additive
         // `#[serde(default)]` forward-compat rule, missing-field direction. A snapshot line
         // with no top-level `uptime_ms` likewise
         // decodes `0`, so the header falls back to the attach instant (no crash) — the same

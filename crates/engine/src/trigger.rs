@@ -31,7 +31,7 @@ pub enum DriveOutcome {
 
 /// Drives one service's loop until stop is signalled.
 pub trait Trigger {
-    /// Run this service's loop, running `runner` on the trigger's schedule and waiting via
+    /// Runs this service's loop, running `runner` on the trigger's schedule and waiting via
     /// `clock`, until `stop` is flipped.
     ///
     /// A condition the trigger can never recover from must return
@@ -44,7 +44,7 @@ pub trait Trigger {
         stop: &StopToken,
     ) -> DriveOutcome;
 
-    /// Force one immediate run (the operator's `[t]`), inserted beside the native schedule
+    /// Forces one immediate run (the operator's `[t]`), inserted beside the native schedule
     /// rather than replacing it. Every concrete trigger forwards it onto its
     /// [`RunGate`](crate::run::RunGate); the default is a no-op.
     fn run_now(&self) {}
@@ -97,7 +97,7 @@ fn gated_wait(
     }
 }
 
-/// Wait `dur` on `clock`, waking early on either a real stop or an operator run; every
+/// Waits `dur` on `clock`, waking early on either a real stop or an operator run; every
 /// clock-based drive loop waits through this.
 ///
 /// The wait blocks on a run-scoped child of `stop` that a [`RunGate::request`] flips and
@@ -144,13 +144,13 @@ impl IntervalTrigger {
         }
     }
 
-    /// Attach the observer the drive loop reports its next-run countdown to.
+    /// Attaches the observer the drive loop reports its next-run countdown to.
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.report = report;
         self
     }
 
-    /// Attach the durable next-due record (`catch_up`), so the countdown survives a restart
+    /// Attaches the durable next-due record (`catch_up`), so the countdown survives a restart
     /// and one period missed while afkd was down is made up.
     pub fn with_due(mut self, due: DueTracker) -> Self {
         self.due = Some(due);
@@ -247,13 +247,13 @@ impl CalendarTrigger {
         }
     }
 
-    /// Attach the observer the drive loop reports its next-run countdown to.
+    /// Attaches the observer the drive loop reports its next-run countdown to.
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.report = report;
         self
     }
 
-    /// Attach the durable next-due record (`catch_up`), so an instant that passed while afkd
+    /// Attaches the durable next-due record (`catch_up`), so an instant that passed while afkd
     /// was down or the host was asleep is made up once.
     pub fn with_due(mut self, due: DueTracker) -> Self {
         self.due = Some(due);
@@ -987,7 +987,8 @@ mod tests {
     fn poll_loop_checks_at_once_on_arming_then_takes_the_interval() {
         // A poller checks the moment it arms — its first wait is `ZERO`, with no
         // `poll_interval` in front of it, so a freshly minted pool copy starts claiming
-        // within its `init` time.
+        // within its `init` time. An *empty* first check falls straight back to a
+        // freshly sampled interval, so nothing spins the vendor API at arm.
         let gate = RunGate::new();
         let clock = FakeClock::new([Tick::Elapsed, Tick::Interrupted]);
         let stop = StopToken::new();
@@ -1328,8 +1329,8 @@ mod tests {
 
     #[test]
     fn no_record_waits_the_ordinary_first_period_and_records_it() {
-        // A first run, a renamed service, or `catch_up` newly switched on: today's
-        // behaviour — anchor now, wait the full period — plus the arm write that makes
+        // A first run, a renamed service, or `catch_up` newly switched on: anchor now,
+        // wait the full period, plus the arm write that makes
         // the *next* start a restore rather than another fresh anchor.
         let journal = Arc::new(RecordingDueJournal::new());
         let trigger = interval_with_due(&journal);
@@ -1480,10 +1481,9 @@ mod tests {
 
     #[test]
     fn an_unbound_loop_neither_reads_nor_writes_the_journal() {
-        // `catch_up` absent or off: both drive loops behave exactly as today and nothing
-        // is read or written for that service. The journal is *installed* (as it is on
-        // every headless run) but the trigger is unbound — the shape a `catch_up no`
-        // service really takes.
+        // `catch_up` absent or off: both drive loops behave as with no journal and nothing is read
+        // or written for that service. The journal is *installed* (as it is on every headless run)
+        // but the trigger is unbound — the shape a `catch_up no` service really takes.
         let journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
 
         let interval = IntervalTrigger::new(DurationSpec::Fixed(DAY), base());
@@ -1534,9 +1534,10 @@ mod tests {
 
     #[test]
     fn a_wall_clock_miss_is_made_up_once_and_records_the_uncapped_remaining() {
-        // The 18h remaining is recorded **uncapped** — recording the `MAX_WAIT`-capped
-        // 60s the wait uses would make every restart look overdue and run a make-up each
-        // time.
+        // The headline case: `daily at "02:00"` on a host asleep from midnight to 08:00 runs once
+        // at 08:00, then waits for 02:00 tomorrow. The 18h remaining is recorded **uncapped** —
+        // recording the `MAX_WAIT`-capped 60s the wait uses would make every restart look overdue
+        // and run a make-up each time.
         let journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
         let sched = DailySchedule::new(vec![120], Weekday::ALL.to_vec(), String::new());
         let wall = Box::new(FakeWallClock::new([civ(Weekday::Mon, 8, 0, 0)]));

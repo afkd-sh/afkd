@@ -72,7 +72,7 @@ pub enum ScriptEnd {
     },
 }
 
-/// Run the script `config`, loaded from `path`, once with `args`, in the process's current
+/// Runs the script `config`, loaded from `path`, once with `args`, in the process's current
 /// directory. An interrupt stops it as a service stop does: the running step's groups are
 /// signalled and its `with` scopes tear down. `Err` is a wiring fault found before the run
 /// began, which leaves nothing behind.
@@ -167,7 +167,7 @@ pub fn run_script(
     Ok(end)
 }
 
-/// Create a fresh scratch dir for a run of the script `stem`,
+/// Creates a fresh scratch dir for a run of the script `stem`,
 /// `<temp>/afkd/scripts/<stem>/<run id>`, the id minted as a keyless run's. Claimed with
 /// `create_dir`, so two runs in one second never share one. A dir that cannot be made
 /// surfaces later as a missing-file fault in a step, as a service's does.
@@ -186,7 +186,7 @@ fn mint_scratch(temp: &Path, stem: &str, clock: &dyn LogClock) -> PathBuf {
     }
 }
 
-/// Stop the run under `token` on SIGINT or SIGTERM: the first cancels `stop`, so the
+/// Stops the run under `token` on SIGINT or SIGTERM: the first cancels `stop`, so the
 /// evaluator ends the run at its next statement and its `with` scopes tear down, and
 /// signals the run's groups with a grace; a second kills them at once. SIGHUP keeps its
 /// default.
@@ -403,7 +403,7 @@ fn read_line_from(reader: &mut impl Read) -> Option<String> {
     (!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned())
 }
 
-/// Dial `target` and ask it to drain and exit as a SIGTERM does, reading back the drain's
+/// Dials `target` and asks it to drain and exit as a SIGTERM does, reading back the drain's
 /// `Quitting` broadcast; a daemon already quitting changes nothing, so it is not waited on.
 /// `Err` is why no daemon took it.
 fn request_quit(target: &mut Target) -> Result<(), String> {

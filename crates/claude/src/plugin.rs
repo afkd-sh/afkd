@@ -1,4 +1,4 @@
-//! Write the `claude` plugin manifest for a staged skills plugin: a `--plugin-dir`
+//! Writes the `claude` plugin manifest for a staged skills plugin: a `--plugin-dir`
 //! plugin without `.claude-plugin/plugin.json` loads no skills. Written host-side before
 //! the spawn, into afkd's own scratch; the engine names none of these literals.
 
@@ -20,7 +20,7 @@ pub(crate) fn manifest_path(plugin_dir: &Path) -> PathBuf {
     plugin_dir.join(PLUGIN_META_DIR).join(PLUGIN_MANIFEST)
 }
 
-/// Write the plugin manifest into `plugin_dir`, creating `.claude-plugin/`. Minimal: the
+/// Writes the plugin manifest into `plugin_dir`, creating `.claude-plugin/`. Minimal: the
 /// plugin needs only a `name`, and the skills are found in the staged `skills/` dir. The
 /// caller logs a failure and proceeds.
 pub(crate) fn write_manifest(plugin_dir: &Path) -> io::Result<()> {

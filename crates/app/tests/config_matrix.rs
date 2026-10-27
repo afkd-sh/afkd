@@ -13,8 +13,8 @@ use std::path::Path;
 
 use afkd_app::{load, plan_run, service_plan, validate, ProviderRegistry, RunPlan};
 
-/// Write `main` as `daemon.afkd` (plus any `(relative path, body)` package files) into a
-/// fresh tempdir and return the dir handle and the path to the entry file. A package file
+/// Writes `main` as `daemon.afkd` (plus any `(relative path, body)` package files) into a
+/// fresh tempdir and returns the dir handle and the path to the entry file. A package file
 /// lands in its own directory under the entry's, so `import "name"` finds it.
 fn config_dir(main: &str, siblings: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -28,7 +28,7 @@ fn config_dir(main: &str, siblings: &[(&str, &str)]) -> (tempfile::TempDir, std:
     (dir, main_path)
 }
 
-/// Load `main` (+ siblings) and collect its service plan.
+/// Loads `main` (+ siblings) and collects its service plan.
 fn plan_of(main: &str, siblings: &[(&str, &str)]) -> Vec<afkd_app::ServiceDescription> {
     let (_dir, path) = config_dir(main, siblings);
     let config = load(&path, &ProviderRegistry::builtin()).expect("config loads");

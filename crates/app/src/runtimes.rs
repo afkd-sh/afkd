@@ -20,7 +20,7 @@ pub(crate) struct DaemonRunTimes {
 }
 
 impl DaemonRunTimes {
-    /// Read recorded runs under `runs_base` and last runs off `reporter`'s status model.
+    /// Reads recorded runs under `runs_base` and last runs off `reporter`'s status model.
     pub(crate) fn new(runs_base: Option<PathBuf>, reporter: Arc<HeadlessReporter>) -> Self {
         Self {
             runs_base,
@@ -63,7 +63,7 @@ mod tests {
     use crate::status::StatusHandle;
     use afkd_engine::log::TRACE_FILE;
 
-    /// Plant one run dir under `runs/<segment>/<run>` holding a single `cmd` root that closed
+    /// Plants one run dir under `runs/<segment>/<run>` holding a single `cmd` root that closed
     /// after `elapsed_ms` — or never closed, a run still in flight — through the real writer.
     fn plant_run(runs: &std::path::Path, segment: &str, run: &str, elapsed_ms: Option<u64>) {
         let dir = runs.join(segment).join(run);

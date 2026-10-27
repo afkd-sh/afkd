@@ -24,7 +24,7 @@ pub struct StopToken {
 }
 
 impl std::fmt::Debug for StopToken {
-    /// Report only the current flag values.
+    /// Reports only the current flag values.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = lock(&self.inner.state);
         f.debug_struct("StopToken")
@@ -61,12 +61,12 @@ impl StopToken {
         Self::default()
     }
 
-    /// Cancel the token and wake every waiter: both levels flip, cascading into every child.
+    /// Cancels the token and wakes every waiter: both levels flip, cascading into every child.
     pub fn stop(&self) {
         flip(&self.inner, true);
     }
 
-    /// Wind the token down and wake every waiter: only [`StopToken::is_stopped`] flips. It
+    /// Winds the token down and wakes every waiter: only [`StopToken::is_stopped`] flips. It
     /// cascades at the same level and keeps the links, so a later cancel still reaches them.
     pub fn wind_down(&self) {
         flip(&self.inner, false);
@@ -104,7 +104,7 @@ impl StopToken {
         child
     }
 
-    /// Block up to `dur`, returning [`WaitOutcome::Interrupted`] the moment the token is
+    /// Blocks up to `dur`, returning [`WaitOutcome::Interrupted`] the moment the token is
     /// flipped, or at once if it already is.
     pub fn wait_timeout(&self, dur: Duration) -> WaitOutcome {
         let state = lock(&self.inner.state);
@@ -124,7 +124,7 @@ impl StopToken {
     }
 }
 
-/// Flip one `StopInner` at the given level, wake its waiters, and cascade into its
+/// Flips one `StopInner` at the given level, wakes its waiters, and cascades into its
 /// children; takes each level's lock in turn.
 fn flip(inner: &Arc<StopInner>, cancel: bool) {
     let children: Vec<Arc<StopInner>> = {
@@ -152,19 +152,19 @@ fn flip(inner: &Arc<StopInner>, cancel: bool) {
 /// How long a stop-flag loop parks between checks: prompt without busy-spinning.
 pub const STOP_POLL: Duration = Duration::from_millis(50);
 
-/// Lock a mutex, recovering the guard even if a previous holder panicked. Every caller's
+/// Locks a mutex, recovering the guard even if a previous holder panicked. Every caller's
 /// guarded state is plain data with no torn invariant, so recovering is correct, and it
 /// keeps the `unwrap`-denying crates free of `expect` on a fallible path.
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Read-lock an `RwLock`, recovering the guard as [`lock`] does.
+/// Read-locks an `RwLock`, recovering the guard as [`lock`] does.
 pub fn read_lock<T>(m: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     m.read().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Write-lock an `RwLock`, recovering the guard as [`lock`] does.
+/// Write-locks an `RwLock`, recovering the guard as [`lock`] does.
 pub fn write_lock<T>(m: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     m.write().unwrap_or_else(|poisoned| poisoned.into_inner())
 }

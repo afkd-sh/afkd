@@ -38,7 +38,7 @@ pub enum DeliveryOutcome {
 
 /// A fakeable inbound-request source bound to one registered webhook id.
 pub trait WebhookSource {
-    /// Block for the next authenticated delivery, return `Interrupted` when `stop` flips, or
+    /// Blocks for the next authenticated delivery, returns `Interrupted` when `stop` flips, or
     /// `Failed` when there is no endpoint left. Deliveries during a run are coalesced, so the
     /// synchronous drive loop never loses one.
     fn next_delivery(&self, stop: &StopToken) -> DeliveryOutcome;

@@ -125,7 +125,7 @@ fn transcript(name: &str) -> Vec<(Dir, Value)> {
         .collect()
 }
 
-/// Blank the members a transcript cannot pin because they are **measurements**, not
+/// Blanks the members a transcript cannot pin because they are **measurements**, not
 /// contract: the host's own paths, the wall-clock span, the run id afkd minted, and
 /// `hello`'s claim `owner` (this process's pid). Everything else — every key, every call,
 /// every id — is compared as written.
@@ -165,7 +165,7 @@ fn home_with(config: &str) -> TempDir {
     home
 }
 
-/// Plant the plugin the guide documents under `home` at its install name `name`
+/// Plants the plugin the guide documents under `home` at its install name `name`
 /// (`@local/<leaf>`, which a config's `import` resolves): its manifest, its executable,
 /// and the `+x` bit. Both are the page's fences verbatim.
 fn install_documented(home: &Path, name: &str, manifest: &str, exec_leaf: &str, exec: &str) {
@@ -235,7 +235,7 @@ fn recorder(home: &Path, plugin: &Path) -> String {
     )
 }
 
-/// Put the [`recorder`] in front of the documented plugin at `name`: the page's program
+/// Puts the [`recorder`] in front of the documented plugin at `name`: the page's program
 /// moves aside, and the recorder takes the `exec_leaf` the manifest declares — so afkd
 /// still spawns the documented `exec`, and the documented plugin still writes every reply.
 fn interpose_recorder(home: &Path, name: &str, exec_leaf: &str) {
@@ -257,7 +257,7 @@ fn recorded(home: &Path, leaf: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Poll `f` until it holds or `budget` runs out; whether it held.
+/// Polls `f` until it holds or `budget` runs out; whether it held.
 fn wait_until(budget: Duration, mut f: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + budget;
     loop {
@@ -693,6 +693,9 @@ fn the_documented_companion_client_attaches_and_runs() {
 
 #[test]
 fn the_documented_control_frames_are_what_the_daemon_sends() {
+    // "Nothing on the page claims a capability the wire does not have", over the
+    // *frames*, not the prose: every field name the page's control
+    // transcript shows is checked against a frame a live daemon really sent, recursively.
     // A field the page invents, or a frame family it imagines, reds here.
     //
     // Driven over the **same** service the page's transcript was taken from — the
@@ -749,7 +752,7 @@ fn the_documented_control_frames_are_what_the_daemon_sends() {
     }
 }
 
-/// Attach to `socket` as a companion would, run `service`, and collect every frame read
+/// Attaches to `socket` as a companion would, runs `service`, and collects every frame read
 /// up to and including the run's terminal event.
 fn attach_and_run(socket: &Path, service: &str) -> Vec<Value> {
     let stream = UnixStream::connect(socket).expect("connect to the daemon's control socket");
@@ -843,8 +846,8 @@ fn run_on_arrival() -> String {
     config
 }
 
-/// Arm the [`run_on_arrival`] service under `home` with the guide's plugin behind the
-/// [`recorder`], wait for the first beat's idle `poll` to be answered, and only then drop
+/// Arms the [`run_on_arrival`] service under `home` with the guide's plugin behind the
+/// [`recorder`], waits for the first beat's idle `poll` to be answered, and only then drops
 /// the documented item into the queue — so the item waits for the one run a client forces,
 /// and the daemon's snapshot already carries the armed countdown. The daemon, beside
 /// whether the service armed idle in time.

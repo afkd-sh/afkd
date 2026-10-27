@@ -40,7 +40,7 @@ pub fn skill_staging_subdir() -> &'static std::path::Path {
     std::path::Path::new(SKILL_STAGING_SUBDIR)
 }
 
-/// Validate every agent's settings and build a [`ClaudeWorker`] over them, spawning into
+/// Validates every agent's settings and builds a [`ClaudeWorker`] over them, spawning into
 /// the shared `process_groups`. An invalid setting short-circuits as a [`SettingsError`];
 /// the non-fatal [`ConfigWarning`]s come back beside the worker, their `file` for the
 /// wiring to stamp.

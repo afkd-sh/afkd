@@ -14,7 +14,7 @@ pub struct ClaimTracker {
 }
 
 impl ClaimTracker {
-    /// Bind `journal` to `owner` (the service name).
+    /// Binds `journal` to `owner` (the service name).
     pub fn new(journal: Arc<dyn ClaimJournal>, owner: impl Into<String>) -> Self {
         Self {
             journal,
@@ -22,17 +22,17 @@ impl ClaimTracker {
         }
     }
 
-    /// Record `key` as in-flight for this trigger's owner.
+    /// Records `key` as in-flight for this trigger's owner.
     pub fn claim(&self, key: &str) {
         self.journal.claim(&self.owner, key);
     }
 
-    /// Record `key` as finished for this trigger's owner.
+    /// Records `key` as finished for this trigger's owner.
     pub fn release(&self, key: &str) {
         self.journal.release(&self.owner, key);
     }
 
-    /// Record `key` as in-flight and reapable: the run is over but the unit's terminal state
+    /// Records `key` as in-flight and reapable: the run is over but the unit's terminal state
     /// never reached the remote.
     pub fn abandon(&self, key: &str) {
         self.journal.abandon(&self.owner, key);
@@ -47,10 +47,10 @@ impl ClaimTracker {
 /// The port a forge trigger records its in-flight claimed units through. Every method is
 /// infallible to the caller: a journal I/O fault must never disturb a run.
 pub trait ClaimJournal: Send + Sync {
-    /// Record that `key` is now in-flight for `owner`.
+    /// Records that `key` is now in-flight for `owner`.
     fn claim(&self, owner: &str, key: &str);
 
-    /// Record that `key` finished for `owner` and its terminal state reached the remote.
+    /// Records that `key` finished for `owner` and its terminal state reached the remote.
     fn release(&self, owner: &str, key: &str);
 
     /// The run finished but its terminal state never reached the remote: keep `key`

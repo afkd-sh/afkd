@@ -42,7 +42,7 @@ impl WebhookTrigger {
 }
 
 impl Trigger for WebhookTrigger {
-    /// Run the webhook loop until `stop` is flipped or the source loses its endpoint.
+    /// Runs the webhook loop until `stop` is flipped or the source loses its endpoint.
     fn drive(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -104,7 +104,7 @@ mod tests {
         RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
     }
 
-    /// Build a webhook trigger over the scripted source.
+    /// Builds a webhook trigger over the scripted source.
     fn trigger_with(script: DeliveryScript) -> (WebhookTrigger, CountingRunner, StopToken) {
         let stop = StopToken::new();
         let source = Box::new(FakeWebhookSource::new(script, stop.clone()));
@@ -192,7 +192,7 @@ mod tests {
     fn an_endpoint_lost_after_a_run_faults_the_service() {
         // The other half: a doorbell that worked, rang once, and then lost its endpoint.
         // The drive must still fault rather than drain as if it had been stopped — a
-        // drain here is exactly the silence the endpoint's death used to have.
+        // drain here would pass over the endpoint's death in silence.
         const REASON: &str = "webhook: the endpoint on 127.0.0.1:8787 stopped: Bad file descriptor";
         let script = DeliveryScript::new().delivered().failed(REASON);
         let (trigger, runner, stop) = trigger_with(script);

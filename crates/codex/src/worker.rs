@@ -48,7 +48,7 @@ impl CodexWorker {
     }
 }
 
-/// Classify the terminal `codex exec --json` turn event into a [`RunOutcome`].
+/// Classifies the terminal `codex exec --json` turn event into a [`RunOutcome`].
 /// `turn.completed` is the only success: one `codex exec` runs one turn, and codex
 /// reports no USD figure, so the cost is `None`. Anything else is `NoReply`; codex
 /// reports no turn cap, so `Unfinished` is unreachable.
@@ -74,7 +74,7 @@ pub fn classify(terminal: &str) -> RunOutcome {
     }
 }
 
-/// Fold a completed turn's `usage` block into one total, or `None` when it is absent.
+/// Folds a completed turn's `usage` block into one total, or `None` when it is absent.
 /// `input_tokens + output_tokens` only: the cached and reasoning counts are subsets of
 /// those, so summing all four would double-count. Each field is best-effort.
 fn total_tokens(usage: Option<&serde_json::Value>) -> Option<u64> {
@@ -88,7 +88,7 @@ fn total_tokens(usage: Option<&serde_json::Value>) -> Option<u64> {
     Some(field("input_tokens") + field("output_tokens"))
 }
 
-/// Emit a bounded snippet of a worker's stderr when its run did not finish.
+/// Emits a bounded snippet of a worker's stderr when its run did not finish.
 fn log_stderr(agent: &str, stderr: &str) {
     const MAX: usize = 4096;
     let snippet = stderr.trim();
@@ -110,7 +110,7 @@ fn log_stderr(agent: &str, stderr: &str) {
     }
 }
 
-/// Drain a `--json` stdout `reader` to EOF, returning the raw child bytes the locators
+/// Drains a `--json` stdout `reader` to EOF, returning the raw child bytes the locators
 /// read untouched. With `capture`, each event is decoded and streamed as it arrives; with
 /// `trace`, a [`StreamState`](crate::stream::StreamState) pairs each `item.started` with
 /// its `item.completed` as trace nodes. With neither, it is a plain drain.
@@ -246,7 +246,7 @@ fn is_resume_miss(c: &Collected) -> bool {
     matches!(c.outcome, RunOutcome::NoReply) && c.thread_id.is_none()
 }
 
-/// Build this run's session plan: the session value's key, else the agent's `session`
+/// Builds this run's session plan: the session value's key, else the agent's `session`
 /// setting resolved against the claim, folded with the service and agent into the store's
 /// key. `None` is a cold start.
 fn plan_session(cfg: &CodexAgentConfig, task: &WorkerTask) -> Option<String> {
@@ -260,7 +260,7 @@ fn plan_session(cfg: &CodexAgentConfig, task: &WorkerTask) -> Option<String> {
 }
 
 impl CodexWorker {
-    /// Spawn `args` with `home` as `CODEX_HOME`, drain, reap and classify, self-contained so
+    /// Spawns `args` with `home` as `CODEX_HOME`, drains, reaps and classifies, self-contained so
     /// the session dispatch can call it twice. It does not log stderr.
     fn spawn_and_collect(
         &self,
@@ -358,7 +358,7 @@ mod tests {
     /// part of the documented sample).
     const ITEM_COMPLETED_TOOL: &str = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","status":"completed","exit_code":0,"aggregated_output":"Cargo.toml\nsrc"}}"#;
 
-    /// Write `body` to a temp `#!/bin/sh` stub, mark it `0o755`, and return it with
+    /// Writes `body` to a temp `#!/bin/sh` stub, marks it `0o755`, and returns it with
     /// its owning `TempDir` (kept alive so the script survives the call).
     fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -380,7 +380,7 @@ mod tests {
         )
     }
 
-    /// Run `worker` on `task`, retrying past a transient `ETXTBSY` launch failure
+    /// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch failure
     /// (which the worker reports as `NoReply` after logging "could not launch"). That
     /// race is a TEST artifact only: when one harness thread forks while another is
     /// still holding a write fd to a freshly-written stub script, the exec sees the

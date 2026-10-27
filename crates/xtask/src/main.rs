@@ -20,7 +20,7 @@ fn main() -> ExitCode {
     run(&args)
 }
 
-/// Dispatch `args` to a subcommand and map its outcome to an exit code; split from `main`
+/// Dispatches `args` to a subcommand and maps its outcome to an exit code; split from `main`
 /// so the dispatch is testable.
 fn run(args: &[String]) -> ExitCode {
     match route(args) {
@@ -44,13 +44,13 @@ fn run(args: &[String]) -> ExitCode {
 /// The dispatch outcome of parsing the command-line arguments.
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
-    /// Run the `install` subcommand.
+    /// Runs the `install` subcommand.
     Install,
-    /// Print usage and exit non-zero, naming the unknown subcommand when one was given.
+    /// Prints usage and exits non-zero, naming the unknown subcommand when one was given.
     Usage { unknown: Option<String> },
 }
 
-/// Route raw arguments to a dispatch [`Action`].
+/// Routes raw arguments to a dispatch [`Action`].
 fn route(args: &[String]) -> Action {
     match args.first().map(String::as_str) {
         Some("install") => Action::Install,
@@ -66,7 +66,7 @@ fn usage() -> &'static str {
     "usage: cargo xtask <command>\n\ncommands:\n  install    build the release `afkd` binary and copy it to ~/.local/bin/"
 }
 
-/// Build the release `afkd` binary and install it into `~/.local/bin`, which needs no root
+/// Builds the release `afkd` binary and installs it into `~/.local/bin`, which needs no root
 /// and is on most distros' `$PATH`. The target dir honours `CARGO_TARGET_DIR`, else the
 /// workspace root's `target/`, whatever the caller's working directory.
 fn install() -> Result<(), String> {
@@ -80,7 +80,7 @@ fn install() -> Result<(), String> {
     install_core(build, &source, &dest_dir, &dir_on_path)
 }
 
-/// Spawn the real `cargo build --release --bin afkd`, streaming cargo's output.
+/// Spawns the real `cargo build --release --bin afkd`, streaming cargo's output.
 fn run_cargo_build(workspace_root: &Path) -> Result<(), String> {
     let status = Command::new(cargo_bin())
         .current_dir(workspace_root)
@@ -205,7 +205,7 @@ mod tests {
     /// the full `install` flow must not run concurrently with each other.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    /// Set an env var to `val` (or remove it when `None`), returning the prior
+    /// Sets an env var to `val` (or removes it when `None`), returning the prior
     /// value so the test can restore it. Keeps the global env tidy across tests.
     fn swap_env(key: &str, val: Option<&str>) -> Option<OsString> {
         let prior = env::var_os(key);
@@ -261,7 +261,7 @@ mod tests {
         );
     }
 
-    /// Build a temp source binary (mode 0o644), returning `(tmp, source_bin)`. The
+    /// Builds a temp source binary (mode 0o644), returning `(tmp, source_bin)`. The
     /// source is deliberately non-executable so the chmod-to-0o755 step is
     /// observable. The install is binary-only (ADR-0020 §6), so no skills tree.
     fn fixture() -> (tempfile::TempDir, PathBuf) {
@@ -542,11 +542,10 @@ mod tests {
     fn target_dir_falls_back_to_workspace_when_unset_or_empty() {
         // Both fallback arms of the `Some(dir) if !dir.is_empty()` guard, asserted
         // unconditionally: an ABSENT var and an EMPTY one alike resolve to
-        // <root>/target. The assertion used to sit behind
-        // `if env::var_os("CARGO_TARGET_DIR").is_none()`, so it proved nothing on a
-        // runner that set the var — and it took no ENV_LOCK, racing the tests that
-        // do. (The non-empty override arm is asserted in
-        // `pure_helpers_resolve_from_the_environment`.)
+        // <root>/target. Behind `if env::var_os("CARGO_TARGET_DIR").is_none()` the
+        // assertion would prove nothing on a runner that sets the var, and without
+        // ENV_LOCK it would race the tests that do. (The non-empty override arm is
+        // asserted in `pure_helpers_resolve_from_the_environment`.)
         let _guard = ENV_LOCK.lock().unwrap();
         let root = Path::new("/some/root");
         let prior = swap_env("CARGO_TARGET_DIR", None);

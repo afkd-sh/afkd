@@ -369,7 +369,7 @@ impl Interpreter<'_> {
         )
     }
 
-    /// Run a [`Worker`](crate::worker::Worker) against `task`, bounded by the agent's
+    /// Runs a [`Worker`](crate::worker::Worker) against `task`, bounded by the agent's
     /// `timeout`. The scope joins the worker thread before returning, so a child killed on
     /// the deadline is always reaped.
     fn run_within_deadline(

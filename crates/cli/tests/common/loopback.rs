@@ -84,12 +84,12 @@ pub(crate) struct LoopbackBuilder {
 }
 
 impl LoopbackBuilder {
-    /// Answer `POST path` with `200` and `body`.
+    /// Answers `POST path` with `200` and `body`.
     pub(crate) fn post(self, path: &str, body: &str) -> Self {
         self.route("POST", path, 200, body)
     }
 
-    /// Answer `method path` with an explicit `status` and `body` (for error paths).
+    /// Answers `method path` with an explicit `status` and `body` (for error paths).
     pub(crate) fn route(mut self, method: &str, path: &str, status: u16, body: &str) -> Self {
         self.router.routes.push(Route {
             method: method.to_string(),
@@ -100,7 +100,7 @@ impl LoopbackBuilder {
         self
     }
 
-    /// Bind `127.0.0.1:0` and start the accept loop.
+    /// Binds `127.0.0.1:0` and starts the accept loop.
     pub(crate) fn start(self) -> Loopback {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().unwrap().port();
@@ -139,7 +139,7 @@ impl LoopbackBuilder {
     }
 }
 
-/// Read one request off `stream`, record it, and write the routed response.
+/// Reads one request off `stream`, records it, and writes the routed response.
 /// `self_base` is the loopback's own base URL, substituted for the `{{BASE}}`
 /// token in the routed reply body.
 fn handle_conn(

@@ -17,7 +17,7 @@ pub enum WaitOutcome {
 pub trait Clock {
     /// The current instant.
     fn now(&self) -> Instant;
-    /// Wait up to `dur`, returning early as [`WaitOutcome::Interrupted`] if
+    /// Waits up to `dur`, returning early as [`WaitOutcome::Interrupted`] if
     /// `stop` is signalled meanwhile.
     fn wait(&self, dur: Duration, stop: &StopToken) -> WaitOutcome;
 }

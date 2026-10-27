@@ -19,7 +19,7 @@ pub trait SettingsSchema {
     fn worker_duration_keys(&self, worker_kind: &str) -> &[&str];
 }
 
-/// Rewrite every declared duration scalar in `config` to its canonical spelling, in a
+/// Rewrites every declared duration scalar in `config` to its canonical spelling, in a
 /// service's trigger settings and an agent definition's worker settings. Only top-level
 /// entries: a nested key of the same spelling is a different key.
 pub fn canonicalize_durations(cfg: &mut Config, schema: &dyn SettingsSchema) {
@@ -33,7 +33,7 @@ pub fn canonicalize_durations(cfg: &mut Config, schema: &dyn SettingsSchema) {
     }
 }
 
-/// Canonicalize the top-level entries of `tree` declared in `keys` whose value parses as
+/// Canonicalizes the top-level entries of `tree` declared in `keys` whose value parses as
 /// a duration. Anything else is left alone, so a malformed value reaches the provider's
 /// error in the user's own spelling.
 fn canonicalize_tree(tree: &mut SettingsTree, keys: &[&str]) {
@@ -152,8 +152,8 @@ mod tests {
 
     #[test]
     fn an_undeclared_key_holding_a_duration_shaped_value_is_untouched() {
-        // The regression lock against type-guessing: `pick_from` is a *name*, and a list
-        // named `1m` is not the list named `60s`.
+        // A lock against type-guessing: `pick_from` is a *name*, and a list named `1m` is not the
+        // list named `60s`.
         let src = |pick: &str| {
             config(
                 "interval",
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn an_unknown_kind_declares_nothing() {
         // A `fswatch` trigger is not in `TestSchema`, so its `debounce` keeps its spelling —
-        // today's byte-compare, reached by the `&[]` arm rather than by omission.
+        // a byte-compare, reached by the `&[]` arm rather than by omission.
         let src = |debounce: &str| {
             config(
                 "fswatch",

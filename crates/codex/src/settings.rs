@@ -1,4 +1,4 @@
-//! Validate an [`Agent`]'s generic settings into a typed Codex configuration, once per
+//! Validates an [`Agent`]'s generic settings into a typed Codex configuration, once per
 //! agent at construction. The keys are `model`, `effort` and `session`. Codex has no
 //! per-tool rule grammar, its sandbox and approval switches being fixed in
 //! [`crate::args`], so claude's tool keys fall out as unknown settings with a hint.
@@ -30,7 +30,7 @@ pub struct CodexAgentConfig {
     pub session: Option<String>,
 }
 
-/// Validate `agent`'s settings into a [`CodexAgentConfig`], or report the first bad
+/// Validates `agent`'s settings into a [`CodexAgentConfig`], or reports the first bad
 /// setting. No warnings: codex keeps no model list.
 pub fn validate(agent: &Agent) -> Result<CodexAgentConfig, SettingsError> {
     let s = &agent.settings;

@@ -35,8 +35,8 @@ const SVC: &str = "lunchbox.develop";
 /// one that did.
 const PARKED: &str = "lunchbox.parked";
 
-/// Start a daemon on a fresh home holding the tree `main` + `packages` ([`dir_with_tree`]), and
-/// wait for its control socket.
+/// Starts a daemon on a fresh home holding the tree `main` + `packages` ([`dir_with_tree`]), and
+/// waits for its control socket.
 fn daemon_with(main: &str, packages: &[(&str, &str)]) -> (tempfile::TempDir, Daemon) {
     let dir = dir_with_tree(main, packages);
     let daemon = spawn_headless(dir.path(), &[]);
@@ -47,7 +47,7 @@ fn daemon_with(main: &str, packages: &[(&str, &str)]) -> (tempfile::TempDir, Dae
     (dir, daemon)
 }
 
-/// Run one `afkd` invocation from `dir` and return `(exit code, stdout, stderr)`. Each
+/// Runs one `afkd` invocation from `dir` and returns `(exit code, stdout, stderr)`. Each
 /// invocation is its own process — that *is* the surface under test.
 fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = run_subcommand_args_with_env(dir, args, &[]);
@@ -63,7 +63,7 @@ fn log(dir: &std::path::Path) -> String {
     std::fs::read_to_string(daemon_log(dir)).unwrap_or_default()
 }
 
-/// Poll the daemon's transcript until `needle` appears, up to [`BUDGET`].
+/// Polls the daemon's transcript until `needle` appears, up to [`BUDGET`].
 fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     let deadline = std::time::Instant::now() + BUDGET;
     loop {
@@ -77,7 +77,7 @@ fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     }
 }
 
-/// Poll the daemon's own `status.json` until `needle` appears in it, up to [`BUDGET`] — the
+/// Polls the daemon's own `status.json` until `needle` appears in it, up to [`BUDGET`] — the
 /// barrier that proves the *fold* landed, not merely that the run was accepted.
 fn wait_for_status(dir: &std::path::Path, needle: &str) -> bool {
     let path = state_dir(dir).join("status.json");
@@ -140,7 +140,7 @@ fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
     daemon_with(&daemon_block(port, "nil"), &[("lunchbox", LUNCHBOX)])
 }
 
-/// Bring the one-run fixture to its quiesced state: armed, ran exactly once, folded. The
+/// Brings the one-run fixture to its quiesced state: armed, ran exactly once, folded. The
 /// prologue of the report case below.
 fn run_service_once(dir: &std::path::Path) {
     assert!(
@@ -166,7 +166,7 @@ fn run_service_once(dir: &std::path::Path) {
     );
 }
 
-/// Drain the daemon and assert it exited cleanly — the teardown every case ends with.
+/// Drains the daemon and asserts it exited cleanly — the teardown every case ends with.
 fn drain(daemon: Daemon) {
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
@@ -178,7 +178,7 @@ fn drain(daemon: Daemon) {
     );
 }
 
-// --- A remote report off a real TCP bind ------------------------------------------
+// --- a remote report off a real TCP bind -----------------------------------------------
 
 #[test]
 fn a_remote_status_reports_the_daemons_own_document() {

@@ -17,7 +17,7 @@ use crate::sync::StopToken;
 /// [`SupervisedService`] recipe for the reload primitives. Not `Clone` or derived
 /// `Debug`, because a recipe holds trait objects; the hand-written `Debug` elides it.
 pub enum ServiceControl {
-    /// Start (re-arm) the named service, only if it is stopped. `recipe` replaces the
+    /// Starts (re-arms) the named service, only if it is stopped. `recipe` replaces the
     /// retained spec before arming; `None` re-arms from it.
     Start {
         /// The service to (re-)arm.
@@ -25,22 +25,22 @@ pub enum ServiceControl {
         /// The replacement arm-recipe, or `None` to re-arm from the retained spec.
         recipe: Option<Box<SupervisedService>>,
     },
-    /// Stop (drain, cleanup, park) the named service, only if it is running.
+    /// Stops (drain, cleanup, park) the named service, only if it is running.
     Stop(String),
-    /// Stop the named service and re-arm it on the `Stopped` edge, inside the supervisor so
+    /// Stops the named service and re-arms it on the `Stopped` edge, inside the supervisor so
     /// a `Stop` then `Start` cannot race the `Start` guard; a stopped service just starts.
     /// A no-op while a stop is in flight.
     Restart {
         /// The service to stop-then-re-arm.
         name: String,
     },
-    /// Force one run of the named service's trigger (`[t]`), only if it is running.
+    /// Forces one run of the named service's trigger (`[t]`), only if it is running.
     Run {
         /// The service whose trigger to run.
         name: String,
     },
-    /// Settle a service stuck mid-stop as poisoned now: kill its in-flight run's child group
-    /// and leak its thread rather than wait on the join, since Rust cannot kill a thread. A
+    /// Settles a service stuck mid-stop as poisoned now: kills its in-flight run's child group
+    /// and leaks its thread rather than wait on the join, since Rust cannot kill a thread. A
     /// no-op unless the service is `Stopping`/`Restarting`.
     Force(String),
     /// Engine-internal: the named service's `init` faulted on `thread`. Join that thread and
@@ -53,13 +53,13 @@ pub enum ServiceControl {
         /// The crashed arm's own thread, so a stale notice cannot park a fresh one.
         thread: std::thread::ThreadId,
     },
-    /// Park a reload-added service `Stopped` with its recipe; a no-op if the name exists.
+    /// Parks a reload-added service `Stopped` with its recipe; a no-op if the name exists.
     Insert(Box<SupervisedService>),
-    /// Drop a stopped service's entry, the second half of an `instances auto` retire. A no-op
+    /// Drops a stopped service's entry, the second half of an `instances auto` retire. A no-op
     /// unless the entry is `Stopped`, so it can never race a live thread or strand an
     /// abandoned one still holding a board claim.
     Remove(String),
-    /// Stage `recipe` beside a service's retained spec for the next re-arm to adopt, leaving
+    /// Stages `recipe` beside a service's retained spec for the next re-arm to adopt, leaving
     /// the running instance and its live run gate untouched.
     Restage {
         /// The service to stage the recipe on.
@@ -155,7 +155,7 @@ impl std::fmt::Debug for AckSender {
 }
 
 impl AckSender {
-    /// Resolve the request as `outcome`. The store precedes the wake, so a woken waiter
+    /// Resolves the request as `outcome`. The store precedes the wake, so a woken waiter
     /// always finds the cell filled.
     pub fn resolve(mut self, outcome: LifecycleOutcome) {
         let Some(inner) = self.inner.take() else {
@@ -174,7 +174,7 @@ impl Drop for AckSender {
     }
 }
 
-/// Store `outcome`, then wake the waiter, with the lock released first since the woken
+/// Stores `outcome`, then wakes the waiter, with the lock released first since the woken
 /// waiter takes it. Called at most once per pair.
 fn fill(inner: &Arc<AckInner>, outcome: LifecycleOutcome) {
     {
@@ -197,7 +197,7 @@ impl std::fmt::Debug for AckWaiter {
 }
 
 impl AckWaiter {
-    /// Mint a connected pair whose wake is a child of `stop`, so a daemon shutdown flips it
+    /// Mints a connected pair whose wake is a child of `stop`, so a daemon shutdown flips it
     /// without the supervisor knowing this wait exists.
     pub fn pair(stop: &StopToken) -> (AckSender, AckWaiter) {
         let inner = Arc::new(AckInner {
@@ -212,7 +212,7 @@ impl AckWaiter {
         )
     }
 
-    /// Block until the request resolves, `stop` is flipped, or `timeout` elapses.
+    /// Blocks until the request resolves, `stop` is flipped, or `timeout` elapses.
     ///
     /// The cell is read first on every pass, so an early resolve is never lost. Unbounded,
     /// the wait rides `MAX_WAIT` and an `Elapsed` only means "look again"; it terminates
@@ -283,7 +283,7 @@ pub struct ControlSender {
 }
 
 impl ControlSender {
-    /// Send a fire-and-forget control command; a closed channel drops it.
+    /// Sends a fire-and-forget control command; a closed channel drops it.
     pub fn send(&self, control: ServiceControl) {
         self.send_request(ControlRequest {
             command: control,
@@ -292,7 +292,7 @@ impl ControlSender {
         });
     }
 
-    /// Send a request that may carry a completion handle. A closed channel hands it back in
+    /// Sends a request that may carry a completion handle. A closed channel hands it back in
     /// the discarded `Err`, whose drop resolves any ack `Undelivered`.
     pub fn send_request(&self, request: ControlRequest) {
         let _ = self.tx.send(request);
@@ -321,7 +321,7 @@ impl ControlHandle {
         }
     }
 
-    /// Enqueue `control` and return; a no-op when detached. Never re-entrant, but not
+    /// Enqueues `control` and returns; a no-op when detached. Never re-entrant, but not
     /// deferred past this run either: the supervisor may dispatch it while the run is still
     /// running.
     pub fn send(&self, control: ServiceControl) {
@@ -361,7 +361,7 @@ impl ControlHandle {
     }
 }
 
-/// Build a connected control pair: the [`ControlSender`] a producer holds and the
+/// Builds a connected control pair: the [`ControlSender`] a producer holds and the
 /// receiver the supervisor owns.
 pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ControlRequest>) {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -375,7 +375,7 @@ mod tests {
 
     // --- the ack seam (ADR-0052 §5a) ---
 
-    /// Wait on `waiter` against a clock scripted with `ticks`, unbounded unless `timeout`.
+    /// Waits on `waiter` against a clock scripted with `ticks`, unbounded unless `timeout`.
     fn waited(
         waiter: AckWaiter,
         stop: &StopToken,

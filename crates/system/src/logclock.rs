@@ -15,7 +15,7 @@ pub struct SystemLogClock {
 }
 
 impl SystemLogClock {
-    /// Resolve the system-local zone once and cache it.
+    /// Resolves the system-local zone once and caches it.
     pub fn new() -> Self {
         Self {
             zone: TimeZone::system(),
@@ -35,7 +35,7 @@ impl LogClock for SystemLogClock {
     }
 }
 
-/// Project a [`Timestamp`] into `zone` as a [`StampTime`], sub-seconds truncated to
+/// Projects a [`Timestamp`] into `zone` as a [`StampTime`], sub-seconds truncated to
 /// whole milliseconds.
 fn parts_at(now: Timestamp, zone: &TimeZone) -> StampTime {
     let z = now.to_zoned(zone.clone());
@@ -54,7 +54,7 @@ fn parts_at(now: Timestamp, zone: &TimeZone) -> StampTime {
 mod tests {
     use super::*;
 
-    /// Parse an RFC-3339 instant for the projection tests.
+    /// Parses an RFC-3339 instant for the projection tests.
     fn ts(s: &str) -> Timestamp {
         s.parse().expect("a valid timestamp")
     }

@@ -74,7 +74,7 @@ impl InfoView {
     }
 }
 
-/// Lay the info view out at `now`; `None` when the model is not in the info view or the
+/// Lays the info view out at `now`; `None` when the model is not in the info view or the
 /// service is unknown.
 pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> Option<InfoView> {
     let card = model.info_card()?;
@@ -173,7 +173,7 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
     })
 }
 
-/// Wrap the `About` sentence to at most [`ABOUT_MAX_ROWS`] rows of `width` display cells,
+/// Wraps the `About` sentence to at most [`ABOUT_MAX_ROWS`] rows of `width` display cells,
 /// ellipsizing the last row exactly when something was lost; a single over-wide word elides
 /// rather than overflowing. Zero width or blank text yields no rows, and no band.
 pub(crate) fn wrap_about(text: &str, width: usize) -> Vec<String> {
@@ -458,7 +458,7 @@ mod tests {
     use crate::model::{CardModel, UiIntent, ViewMode};
 
     /// The info view laid out against the **stock** keymap — what every test that is not
-    /// about a rebind wants, so today's default glyphs are what they assert.
+    /// about a rebind wants, so the stock glyphs are what they assert.
     fn info_view_stock(model: &DashboardModel, now: Instant) -> Option<InfoView> {
         info_view(model, now, stock())
     }
@@ -474,7 +474,7 @@ mod tests {
         )
     }
 
-    /// Open the info view for the selected service.
+    /// Opens the info view for the selected service.
     fn open_info(m: &mut DashboardModel) {
         m.apply_intent(UiIntent::InfoToggle);
         assert!(matches!(m.ui.view(), ViewMode::Info { .. }));
@@ -713,7 +713,7 @@ i/Esc back  ? help  q quit",
         assert!(v.rows().all(|(l, _)| l != "Recovery"), "{:?}", v.sections);
     }
 
-    /// Drive `runs` through `m`'s `deploy_stage` card as real `RunStarted` +
+    /// Drives `runs` through `m`'s `deploy_stage` card as real `RunStarted` +
     /// `RunOk`/`RunFailed` events — the live path a client folds — returning the instant
     /// after the last one. `(ok, secs)` per run, so a caller writes the *sample*, not the
     /// counters it should produce.
@@ -798,7 +798,7 @@ i/Esc back  ? help  q quit",
 
     #[test]
     fn avg_run_time_matches_the_run_trees_took_cell_on_their_shared_band() {
-        // The run tree's `TOOK` rail spells the *same* datum — a run's wall time
+        // Half two: the run tree's `TOOK` rail spells the *same* datum — a run's wall time
         // — so the two surfaces must agree wherever they can. They share the `[60s, 24h)` band,
         // where both pick the same two units and route through `layout::format_two_units`; the
         // bound is not invented here, it is the one the repo's own
@@ -1201,9 +1201,9 @@ i/Esc back  ? help  q quit",
         assert_eq!(row_value(&v, "Last run"), "14:37:48 (ok, 4s)");
     }
 
-    /// Fold a `queue` lane onto the `five()` fixture's selected card through the **real**
+    /// Folds a `queue` lane onto the `five()` fixture's selected card through the **real**
     /// `Changed` reducer — the seam a lane edit actually travels — with its **level** and its
-    /// live **capacity** (`None`: the daemon sent none), and open the info view. Everything
+    /// live **capacity** (`None`: the daemon sent none), and opens the info view. Everything
     /// else is the card's stock metadata.
     fn model_on_lane_sized(lane: &str, priority: &str, capacity: Option<u32>) -> DashboardModel {
         let mut m = five();
@@ -1306,7 +1306,7 @@ i/Esc back  ? help  q quit",
 
     #[test]
     fn trim_url_tail_keeps_path_drops_scheme_host_and_passes_non_urls_through() {
-        // A board URL is trimmed to its meaningful path tail; a URL with no
+        // Pure: a board URL is trimmed to its meaningful path tail; a URL with no
         // path, and any non-URL scalar, pass through untouched (nothing to trim). Adversarial:
         // a deep multi-segment path, a host-only URL, a bare value, and an empty string.
         assert_eq!(

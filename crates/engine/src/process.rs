@@ -6,7 +6,7 @@ use std::time::Duration;
 /// The process-group control hook the pure engine drives: cut one run's group
 /// short on a deadline, or signal every tracked group at once on forced shutdown.
 pub trait ProcessGroups {
-    /// Stop every group under `token`, or a token derived from it, with the escalating signal
+    /// Stops every group under `token`, or a token derived from it, with the escalating signal
     /// sequence: the per-agent deadline path.
     fn kill_group(&self, token: &str);
 

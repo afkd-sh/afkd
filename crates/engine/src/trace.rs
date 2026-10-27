@@ -130,7 +130,7 @@ pub enum TraceEvent {
 /// A fire-and-forget sink of [`TraceEvent`]s. It must not block or panic: a full or
 /// closed destination drops the event rather than stalling the run.
 pub trait TraceSink: Send + Sync {
-    /// Emit one trace event. Best-effort: never block, never panic.
+    /// Emits one trace event. Best-effort: never block, never panic.
     fn emit(&self, ev: TraceEvent);
 }
 
@@ -155,7 +155,7 @@ pub struct TraceHandle {
 }
 
 impl std::fmt::Debug for TraceHandle {
-    /// Print the bound service name and a placeholder for the trait object.
+    /// Prints the bound service name and a placeholder for the trait object.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TraceHandle")
             .field("service", &self.service)
@@ -165,7 +165,7 @@ impl std::fmt::Debug for TraceHandle {
 }
 
 impl PartialEq for TraceHandle {
-    /// Compare by identity plus the bound service name, only so [`WorkerTask`]'s
+    /// Compares by identity plus the bound service name, only so [`WorkerTask`]'s
     /// derived `Eq` compiles; no production path equates two handles.
     ///
     /// [`WorkerTask`]: crate::worker::WorkerTask
@@ -205,7 +205,7 @@ impl TraceHandle {
         }
     }
 
-    /// Allocate the next id, emit a stamped [`TraceEvent::Opened`], and return the id.
+    /// Allocates the next id, emits a stamped [`TraceEvent::Opened`], and returns the id.
     pub fn opened(
         &self,
         parent: Option<u64>,
@@ -227,7 +227,7 @@ impl TraceHandle {
         id
     }
 
-    /// Emit a pre-built [`TraceEvent`], as a provider's tool-call projection does.
+    /// Emits a pre-built [`TraceEvent`], as a provider's tool-call projection does.
     pub fn emit(&self, ev: TraceEvent) {
         self.sink.emit(ev);
     }
@@ -243,12 +243,12 @@ impl TraceHandle {
         Arc::clone(&self.clock)
     }
 
-    /// Emit a [`TraceEvent::Relabeled`] giving the open node `id` a new headline label.
+    /// Emits a [`TraceEvent::Relabeled`] giving the open node `id` a new headline label.
     pub fn relabeled(&self, id: u64, label: String) {
         self.sink.emit(TraceEvent::Relabeled { id, label });
     }
 
-    /// Emit an [`TraceEvent::Closed`] for `id` with its terminal outcome.
+    /// Emits an [`TraceEvent::Closed`] for `id` with its terminal outcome.
     #[allow(clippy::too_many_arguments)]
     pub fn closed(
         &self,

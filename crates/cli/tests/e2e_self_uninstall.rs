@@ -75,7 +75,7 @@ impl Sandbox {
         self.home().join(".local/bin/afkd")
     }
 
-    /// Put a fresh copy of the built binary where an install script would.
+    /// Puts a fresh copy of the built binary where an install script would.
     fn install_binary(&self) {
         let bin = self.bin();
         std::fs::create_dir_all(bin.parent().expect("a bin dir")).expect("mk the bin dir");
@@ -103,7 +103,7 @@ impl Sandbox {
         cmd
     }
 
-    /// Run a one-shot `afkd <args>` to completion.
+    /// Runs a one-shot `afkd <args>` to completion.
     fn run(&self, args: &[&str]) -> (String, String, Option<i32>) {
         let out = retry_busy(|| self.command(args).output());
         (
@@ -113,14 +113,14 @@ impl Sandbox {
         )
     }
 
-    /// Spawn the daemon, killed and reaped on drop.
+    /// Spawns the daemon, killed and reaped on drop.
     fn daemon(&self) -> Daemon {
         let mut cmd = self.command(&[]);
         arm_pdeathsig(&mut cmd);
         Daemon::new(retry_busy(|| cmd.spawn()))
     }
 
-    /// Wait until `afkd status` reports the daemon up, and it has rotated the log the
+    /// Waits until `afkd status` reports the daemon up, and it has rotated the log the
     /// daemon before it left — the last path a start adds, so a listing taken after this
     /// is the one the daemon keeps while it idles.
     fn wait_until_running(&self) {
@@ -158,7 +158,7 @@ impl Sandbox {
     }
 }
 
-/// Retry a spawn while the kernel still reports the freshly copied binary busy
+/// Retries a spawn while the kernel still reports the freshly copied binary busy
 /// (`ETXTBSY`): a parallel test's fork can briefly hold the write descriptor open.
 fn retry_busy<T>(mut spawn: impl FnMut() -> std::io::Result<T>) -> T {
     for _ in 0..5 {
@@ -264,7 +264,7 @@ fn sleeper(marker: &Path) -> i32 {
     }
 }
 
-/// Seed the sandbox and leave a daemon running in it, or `None` without `git`.
+/// Seeds the sandbox and leaves a daemon running in it, or `None` without `git`.
 fn seeded() -> Option<(Sandbox, Daemon)> {
     if !git_available() {
         eprintln!("SKIP e2e_self_uninstall: `git` not found on PATH");

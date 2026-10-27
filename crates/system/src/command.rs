@@ -57,28 +57,28 @@ impl ShellCommandRunner {
         }
     }
 
-    /// Route this runner's prefixed output through `sink`, so an interactive front-end keeps
+    /// Routes this runner's prefixed output through `sink`, so an interactive front-end keeps
     /// it off its alternate screen.
     pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.sink = sink;
         self
     }
 
-    /// Divert the child's verbatim output to `sink`, leaving the runner's narration on its
+    /// Diverts the child's verbatim output to `sink`, leaving the runner's narration on its
     /// own sink.
     pub fn with_output_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.output_sink = Some(sink);
         self
     }
 
-    /// Write the child's output lines bare, as a script's terminal shows them; the
+    /// Writes the child's output lines bare, as a script's terminal shows them; the
     /// narration keeps its prefix.
     pub fn with_untagged_output(mut self) -> Self {
         self.untagged = true;
         self
     }
 
-    /// Narrate one tagged line into this service's log, through the same prefix and sink as
+    /// Narrates one tagged line into this service's log, through the same prefix and sink as
     /// the child's output, on `Stderr` so it stays distinct from the command's stdout. Two
     /// bounded lines per step cannot flood the ring, and the tag format is shared with the
     /// interpreter's and the worktree adapter's.
@@ -231,7 +231,7 @@ impl ShellCommandRunner {
             .stdio(stdio)
     }
 
-    /// Run `/bin/sh` over `args` in its own tracked group and drain it: the foreground path a
+    /// Runs `/bin/sh` over `args` in its own tracked group and drains it: the foreground path a
     /// `$` line and `sh(...)` share. Output streams line by line into the sink under the
     /// service label and the command's first word. `[RUN]` is narrated before the spawn, so it
     /// lands even when the spawn fails, and the result once at the single exit. With `capture`
@@ -366,7 +366,7 @@ impl ShellCommandRunner {
         finish(exit, out_lines + err_lines, stdout, stderr)
     }
 
-    /// Launch a detached background child through the same tracked chokepoint and return
+    /// Launches a detached background child through the same tracked chokepoint and returns
     /// without waiting, the `sh(…, detached=true)` path; `Err` carries the host's text.
     fn launch(
         &self,
@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(captured.texts(), ["名前: ", "a\n", "b\n"]);
     }
 
-    /// Drive the real `run` through `mutate`d context and return the captured ring
+    /// Drives the real `run` through `mutate`d context and returns the captured ring
     /// plus the outcome — the spawn-failure tests' shared driver.
     fn capture_run_with(
         cmd: &str,
@@ -905,9 +905,9 @@ mod tests {
         )
     }
 
-    /// Poll `pidfile` until the detached child has written its `$$` (the group
+    /// Polls `pidfile` until the detached child has written its `$$` (the group
     /// leader's pid = the pgid, since afkd `setpgid`s every child into its own
-    /// group), then return that pgid. Bounded so a never-appearing file fails the
+    /// group), then returns that pgid. Bounded so a never-appearing file fails the
     /// test rather than hanging it.
     fn wait_for_pgid(pidfile: &Path) -> i32 {
         for _ in 0..300 {
@@ -957,7 +957,7 @@ mod tests {
         }
     }
 
-    /// A spawn that fails closed (a confinement-requiring
+    /// The adapter half: a spawn that fails closed (a confinement-requiring
     /// context on a runner with no backend installed) ends a detached `sh` as a host
     /// failure, narrating **exactly one** `[ERR]` line and **no** `[BG]`.
     #[test]
@@ -987,8 +987,10 @@ mod tests {
         );
     }
 
-    /// The user-DSL teardown then works end to end: the child wrote its pgid to a
-    /// **relative** pidfile, and an awaited `kill -- -<pgid>` reaps the group.
+    /// A detached `sh` of a long-lived child **returns promptly** (well
+    /// under the child's 30 s lifetime) and leaves the child running — proof the call
+    /// did not wait. The user-DSL teardown then works end to end: the child wrote its
+    /// pgid to a **relative** pidfile, and an awaited `kill -- -<pgid>` reaps the group.
     #[test]
     fn a_detached_sh_returns_at_once_and_its_pidfile_tears_it_down() {
         let dir = TempDir::new().unwrap();
@@ -1017,7 +1019,10 @@ mod tests {
         assert!(group_gone(pgid), "the pidfile teardown reaped the group");
     }
 
-    /// A run with no service to name marks nothing. No waiter runs for a detached child,
+    /// ADR-0026 (2026-10-07): a detached child is registered under the run
+    /// token, so the forced `kill_all` backstop SIGKILLs its group, and is attributed to
+    /// the service whose body made it, so a graceful quit can stop that service last. A
+    /// run with no service to name marks nothing. No waiter runs for a detached child,
     /// so the test reaps the SIGKILLed leaders itself.
     #[test]
     fn kill_all_backstops_detached_groups_marked_under_their_service() {

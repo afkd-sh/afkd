@@ -42,7 +42,7 @@ use crate::{
 
 /// Builds the worker for one `worker_kind`'s agents, with the host requirements it declares
 /// and the warnings its settings raised. The requirements are gathered here, while the
-/// concrete type is still known: a boxed `dyn Worker` can no longer be asked.
+/// concrete type is still known: a boxed `dyn Worker` cannot be asked.
 type WorkerFactory = fn(&[&Agent], &Arc<ChildProcessGroups>) -> Result<BuiltWorker, ConfigError>;
 
 /// One worker factory's output: the worker, its host requirements and its warnings.
@@ -207,7 +207,7 @@ impl ProviderRegistry {
         }
     }
 
-    /// Discover what is installed here, every manifest fault a located [`Finding`]:
+    /// Discovers what is installed here, every manifest fault a located [`Finding`]:
     /// `validate`'s constructor. Every plugin that did load is held.
     pub fn installed() -> (Self, Vec<Finding>) {
         let (plugins, faults) = Plugins::discover();
@@ -324,7 +324,7 @@ fn lookup(table: &'static [(&str, &[&str])], kind: &str) -> &'static [&'static s
         .unwrap_or(&[])
 }
 
-/// Resolve every installed companion into the spec the daemon runs it by, its settings typed
+/// Resolves every installed companion into the spec the daemon runs it by, its settings typed
 /// by the manifest's `[config]` schema, so the supervisor never learns what a registry is. The
 /// reload's whole diff is over these; settings are typed values, so `refresh 1m` and
 /// `refresh 60s` do not bounce a child.
@@ -417,7 +417,7 @@ fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<afkd_lang::Value
     })
 }
 
-/// Build the trigger for a plugin kind: the unit-drive spine over the plugin's executable,
+/// Builds the trigger for a plugin kind: the unit-drive spine over the plugin's executable,
 /// with the service's trigger hooks. It claims a unit and prepares scratch, writing each work
 /// item's files as every claim-bearing spine does. Nothing spawns here: the child starts at
 /// the first poll, so `validate` and `doctor`, which build through this path, never run a
@@ -772,7 +772,7 @@ fn webhook_trigger_factory(
     })
 }
 
-/// Lower the config's [`EventKindToken`] to the engine's [`EventKind`].
+/// Lowers the config's [`EventKindToken`] to the engine's [`EventKind`].
 fn event_kind(token: EventKindToken) -> EventKind {
     match token {
         EventKindToken::Create => EventKind::Create,
@@ -781,7 +781,7 @@ fn event_kind(token: EventKindToken) -> EventKind {
     }
 }
 
-/// Lower the config's Monday-first weekday ordinals to the engine's [`Weekday`]; an
+/// Lowers the config's Monday-first weekday ordinals to the engine's [`Weekday`]; an
 /// out-of-range one, which validation prevents, maps to Monday rather than panicking.
 fn days_to_weekdays(days: &[u8]) -> Vec<Weekday> {
     days.iter()
@@ -798,7 +798,7 @@ fn days_to_weekdays(days: &[u8]) -> Vec<Weekday> {
         .collect()
 }
 
-/// Lower the config's [`OrdinalDayToken`]s to the engine's [`OrdinalDay`]s.
+/// Lowers the config's [`OrdinalDayToken`]s to the engine's [`OrdinalDay`]s.
 fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
     ordinals
         .iter()
@@ -819,7 +819,7 @@ fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
         .collect()
 }
 
-/// Map a provider's [`SettingsError`] to [`ConfigError::InvalidSetting`] under `kind`.
+/// Maps a provider's [`SettingsError`] to [`ConfigError::InvalidSetting`] under `kind`.
 fn invalid_setting(kind: &str, err: SettingsError) -> ConfigError {
     ConfigError::InvalidSetting {
         kind: kind.to_string(),
@@ -846,7 +846,7 @@ fn v2_agent_schema(decl: &PluginKind) -> afkd_lang::schema::Schema {
     ))
 }
 
-/// Build the worker router: group the agents by kind, build each kind's provider, and route
+/// Builds the worker router: groups the agents by kind, builds each kind's provider, and routes
 /// by kind. Also returns the de-duplicated host requirements, in sorted-kind order, and the
 /// providers' warnings.
 pub(crate) fn build_worker_router(
@@ -1579,7 +1579,7 @@ mod tests {
     }
 
     impl CountingSteps {
-        /// Count runs and announce each one on the returned receiver, so a watch test can
+        /// Counts runs and announces each one on the returned receiver, so a watch test can
         /// block on the run itself instead of polling a counter behind a sleep.
         fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
             let (ran, rx) = std::sync::mpsc::channel();
@@ -1629,7 +1629,7 @@ mod tests {
         let capture = RecordingSink::shared();
         // A recording handle rather than the noop: the slot alone proves half the plumb,
         // and a factory that wired the lane but dropped `ctx.report` would leave the wait
-        // as unannounced as the bug this whole edge exists to fix.
+        // as unannounced as no edge at all.
         let recorder = RecordingReporter::shared();
         let ctx = ServiceCtx {
             root: PathBuf::from("/work"),
@@ -1777,7 +1777,7 @@ mod tests {
         SettingsTree::from_entries(entries)
     }
 
-    /// Drive `trigger` on its own thread against a fresh counting runner, and return the
+    /// Drives `trigger` on its own thread against a fresh counting runner, and returns the
     /// runner, the per-run signal, the driver handle and its stop — the shape every
     /// watch factory test below shares.
     #[allow(clippy::type_complexity)]

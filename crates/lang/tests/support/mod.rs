@@ -29,6 +29,7 @@ use tempfile::TempDir;
 /// The path fixtures render their diagnostics against.
 pub(crate) const PATH: &str = "kanban/kanban.afkd";
 
+/// A service whose list settings are bracketed: the first of two spellings of one service.
 pub(crate) const BRACKETED_LISTS: &str = r#"import "core"; import "core:fswatch"
 
 rebuild_docs :: service(fswatch) {

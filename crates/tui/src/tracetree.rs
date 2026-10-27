@@ -41,7 +41,7 @@ pub enum NodeStatus {
 }
 
 impl From<EngineNodeStatus> for NodeStatus {
-    /// Map the engine's five statuses 1:1; it cannot emit `Unknown`.
+    /// Maps the engine's five statuses 1:1; it cannot emit `Unknown`.
     fn from(status: EngineNodeStatus) -> Self {
         match status {
             EngineNodeStatus::Ok => NodeStatus::Ok,
@@ -103,7 +103,7 @@ pub struct TraceTree {
 }
 
 impl TraceTree {
-    /// Fold one engine [`TraceEvent`], reconciling loss by the four rules. Never panics.
+    /// Folds one engine [`TraceEvent`], reconciling loss by the four rules. Never panics.
     pub fn apply(&mut self, event: TraceEvent) {
         match event {
             TraceEvent::Opened { node, at } => self.open(node, at, None),
@@ -141,7 +141,7 @@ impl TraceTree {
         }
     }
 
-    /// Fold one event of a family tree, the runs of every copy in one tree, tagged with the
+    /// Folds one event of a family tree, the runs of every copy in one tree, tagged with the
     /// copy's `source`. The ids are already remapped onto one growing space. Rule 4 abandons
     /// only the same source's open nodes, since copies run side by side, and a root takes
     /// its place by start rather than arrival.
@@ -167,14 +167,14 @@ impl TraceTree {
             && existing.at == at
     }
 
-    /// Stamp every node as folded from `source`: a family tree adopting a copy's history.
+    /// Stamps every node as folded from `source`: a family tree adopting a copy's history.
     pub(crate) fn adopt(&mut self, source: u32) {
         for &id in self.nodes.keys() {
             self.sources.insert(id, source);
         }
     }
 
-    /// Drop every node folded from `source`: the copy's allocator was re-minted, so its old
+    /// Drops every node folded from `source`: the copy's allocator was re-minted, so its old
     /// ids are about to be reused.
     pub(crate) fn drop_source(&mut self, source: u32) {
         let dropped: std::collections::BTreeSet<u64> = self
@@ -191,7 +191,7 @@ impl TraceTree {
         }
     }
 
-    /// Settle a retired copy's still-open nodes as [`Unknown`](NodeStatus::Unknown); its
+    /// Settles a retired copy's still-open nodes as [`Unknown`](NodeStatus::Unknown); its
     /// runs stay as history.
     pub(crate) fn retire_source(&mut self, source: u32) {
         for (id, node) in &mut self.nodes {
@@ -269,8 +269,8 @@ impl TraceTree {
         })
     }
 
-    /// Fold an `Opened`: rule 4 for a new root, then insert, linked to its parent or
-    /// re-rooted by rule 2, and enforce the bound.
+    /// Folds an `Opened`: rule 4 for a new root, then inserts, linked to its parent or
+    /// re-rooted by rule 2, and enforces the bound.
     fn open(&mut self, node: EngineTraceNode, at: StampTime, source: Option<u32>) {
         // The backfill and the live stream overlap, so a busy run's `Opened`s can arrive
         // twice; an identical replay is a no-op. Checked before rule 4, so a replayed root

@@ -70,13 +70,13 @@ impl RunFacts {
         }
     }
 
-    /// Stamp the run's measured wall-clock span onto these facts.
+    /// Stamps the run's measured wall-clock span onto these facts.
     pub(crate) fn with_duration(mut self, duration: Duration) -> Self {
         self.duration = duration;
         self
     }
 
-    /// Stamp the name of the run directory this run used onto these facts.
+    /// Stamps the name of the run directory this run used onto these facts.
     pub fn with_run_id(mut self, name: impl Into<String>) -> Self {
         self.run_id = Some(name.into());
         self
@@ -131,7 +131,7 @@ impl Body {
 /// [`run_body`](StepsRunner::run_body) entry for `init`/`cleanup`. Both build the per-run
 /// context identically, so a lifecycle spawn is confined exactly as a run's is.
 pub trait StepsRunner {
-    /// Run the service's `on_trigger` body once against a context derived from `base`.
+    /// Runs the service's `on_trigger` body once against a context derived from `base`.
     fn run_once(&self, base: &RunContext) -> Signal;
 
     /// [`run_once`](StepsRunner::run_once), returning the run's [`RunFacts`] rather than the
@@ -141,7 +141,7 @@ pub trait StepsRunner {
         RunFacts::of(self.run_once(base))
     }
 
-    /// Run an arbitrary `body` once against a context derived from `base` exactly as
+    /// Runs an arbitrary `body` once against a context derived from `base` exactly as
     /// `run_once` derives it; an empty body is an immediate [`Signal::Proceed`].
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal;
 }

@@ -1,4 +1,4 @@
-//! Map a validated [`ClaudeAgentConfig`] and a run's prompt and dirs onto the `claude`
+//! Maps a validated [`ClaudeAgentConfig`] and a run's prompt and dirs onto the `claude`
 //! argument vector: a pure total function, since validation already happened.
 
 use std::path::Path;
@@ -9,9 +9,9 @@ use crate::settings::ClaudeAgentConfig;
 /// chosen id; the worker decides, and `build_args` only emits the flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionMode {
-    /// Continue the conversation at `id` (`--resume <id>`), keeping the same id.
+    /// Continues the conversation at `id` (`--resume <id>`), keeping the same id.
     Resume,
-    /// Mint a new conversation at `id` (`--session-id <id>`), labelled `name` so it is
+    /// Mints a new conversation at `id` (`--session-id <id>`), labelled `name` so it is
     /// findable in claude's `/resume` picker.
     Create,
 }
@@ -20,7 +20,7 @@ pub(crate) enum SessionMode {
 /// session is labelled with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionArgs {
-    /// Resume an existing conversation or create a new one.
+    /// Resumes an existing conversation or creates a new one.
     pub mode: SessionMode,
     /// The session id, a valid uuid.
     pub id: String,
@@ -42,7 +42,7 @@ pub(crate) enum PromptDelivery {
     Streamed,
 }
 
-/// Build the `claude` argument vector for a run. There is no `--max-turns` flag, so the
+/// Builds the `claude` argument vector for a run. There is no `--max-turns` flag, so the
 /// turn bound is the result subtype plus the engine's deadline. The session flags sit
 /// among the options before `--`; only a create carries the `-n` label.
 pub(crate) fn build_args(
@@ -129,7 +129,7 @@ pub(crate) fn build_args(
     args
 }
 
-/// Append a variadic `<flag> <value…>` group, or nothing when the list is empty.
+/// Appends a variadic `<flag> <value…>` group, or nothing when the list is empty.
 fn push_list_flag(args: &mut Vec<String>, flag: &str, values: &[String]) {
     if values.is_empty() {
         return;

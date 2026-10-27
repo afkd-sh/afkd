@@ -175,17 +175,17 @@ impl Progress {
         }
     }
 
-    /// Observe one `afkd install` step.
+    /// Observes one `afkd install` step.
     pub(crate) fn install(&self, event: InstallProgress) {
         lock(&self.screen).observe(None, event);
     }
 
-    /// Observe one step of `plugin`'s `afkd update`.
+    /// Observes one step of `plugin`'s `afkd update`.
     pub(crate) fn update(&self, plugin: &str, event: InstallProgress) {
         lock(&self.screen).observe(Some(plugin), event);
     }
 
-    /// Stop the ticker and freeze the last live line. Idempotent.
+    /// Stops the ticker and freezes the last live line. Idempotent.
     pub(crate) fn finish(&mut self) {
         // Dropping the sender is what ends the ticker's wait; joining it is what makes
         // "nothing is drawn after this returns" true.
@@ -259,7 +259,7 @@ impl Screen {
         }
     }
 
-    /// Draw the live line one last time, without its spinner, and end it.
+    /// Draws the live line one last time, without its spinner, and ends it.
     fn freeze(&mut self) {
         self.draw(true);
         self.live = None;

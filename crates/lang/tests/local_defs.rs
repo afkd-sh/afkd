@@ -10,6 +10,7 @@ use afkd_lang::ir::{Callee, DefRef, Expr, Iter, Program, SettingValue, StmtKind}
 use afkd_lang::Value;
 use support::{build_ir, case_source, config_dir};
 
+/// The lang-v2 §4.4 example, with a service that calls it: the case that checks it clean.
 const EXAMPLE: &str = include_str!("conformance/procs/local_definitions_card_example.afkd");
 
 /// The IR of a tree whose `daemon.afkd` is `src`.
@@ -58,7 +59,7 @@ fn sends(stmts: &[afkd_lang::ir::Stmt]) -> Vec<String> {
 }
 
 #[test]
-fn the_cards_example_hoists() {
+fn the_local_definitions_example_hoists() {
     let program = ir_of(case_source(EXAMPLE));
 
     let [critic] = program.agents.as_slice() else {

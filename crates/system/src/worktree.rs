@@ -61,20 +61,20 @@ impl GitWorktrees {
         }
     }
 
-    /// Route the real git commands' narration through `narration`.
+    /// Routes the real git commands' narration through `narration`.
     pub fn with_narration(mut self, narration: Option<CapturedOutput>) -> Self {
         self.narration = narration;
         self
     }
 
-    /// Qualify this adapter's branch and dir with the owning service's name, in place; see
+    /// Qualifies this adapter's branch and dir with the owning service's name, in place; see
     /// [`Self::namespace`]. It folds here, so the invariant holds for every reader, and the
     /// fold is idempotent and lowercases, so a case-only rename keeps its prefix.
     pub(crate) fn set_namespace(&mut self, namespace: Option<String>) {
         self.namespace = namespace.map(|ns| afkd_lang::name_segment(&ns));
     }
 
-    /// Emit one tagged narration line for a real git command; a no-op without a channel.
+    /// Emits one tagged narration line for a real git command; a no-op without a channel.
     fn narrate(&self, tag_label: &str, text: &str) {
         if let Some(narration) = &self.narration {
             narration.emit(
@@ -103,7 +103,7 @@ impl GitWorktrees {
         }
     }
 
-    /// Ensure an empty `config.worktree` exists in the copy's per-worktree gitdir before
+    /// Ensures an empty `config.worktree` exists in the copy's per-worktree gitdir before
     /// [`Self::backing_store_for`] runs. Its carve-out keeps only paths that exist, so an
     /// absent file would be left writable inside the read-write gitdir, reopening the
     /// `core.hooksPath` escape. Best-effort: an unresolvable path falls back to the
@@ -127,7 +127,7 @@ impl GitWorktrees {
         }
     }
 
-    /// Run a `git` subcommand in the repo, tracked, returning whether it succeeded, its exit
+    /// Runs a `git` subcommand in the repo, tracked, returning whether it succeeded, its exit
     /// code and its stderr. Silent: the narrated callers wrap it, and the leftover-clear and
     /// rev-parse queries are not workflow commands worth logging.
     fn git(&self, token: &str, args: &[&str]) -> (bool, Option<i32>, String) {
@@ -141,7 +141,7 @@ impl GitWorktrees {
         }
     }
 
-    /// Run `git -C <cwd> <args>` tracked under `token`, capturing its output.
+    /// Runs `git -C <cwd> <args>` tracked under `token`, capturing its output.
     fn git_output(&self, token: &str, cwd: &Path, args: &[&str]) -> io::Result<Output> {
         let spec = SpawnSpec::new("git")
             .arg("-C")
@@ -154,7 +154,7 @@ impl GitWorktrees {
             .output_tracked(token, &spec, &SandboxStack::default())
     }
 
-    /// Run a real worktree git command with narration, `[RUN] git <args>` then the result,
+    /// Runs a real worktree git command with narration, `[RUN] git <args>` then the result,
     /// without the `-C <repo>` noise. Returns `(ok, stderr)`.
     fn git_narrated(&self, token: &str, args: &[&str]) -> (bool, String) {
         let rendered = format!("git {}", args.join(" "));
@@ -285,7 +285,7 @@ mod tests {
     use std::process::Command;
     use tempfile::TempDir;
 
-    /// Assert real `git check-ref-format --branch` accepts `branch` — the oracle every
+    /// Asserts real `git check-ref-format --branch` accepts `branch` — the oracle every
     /// branch these tests build is held to, rather than a hand-rolled rule set.
     fn assert_check_ref_format(branch: &str) {
         let out = Command::new("git")
@@ -299,7 +299,7 @@ mod tests {
         );
     }
 
-    /// Make a tiny git repo with one commit on `main`; return its dir.
+    /// Makes a tiny git repo with one commit on `main`; returns its dir.
     fn init_repo() -> TempDir {
         let dir = TempDir::new().unwrap();
         let run = |args: &[&str]| {
@@ -422,10 +422,10 @@ mod tests {
 
     #[test]
     fn two_packaged_services_sharing_a_repo_stay_distinct() {
-        // The bug: two services over one `work_dir` running the same second mint the SAME
-        // run token (an interval or manual token is not service-qualified), and without
-        // the service in the branch the second `create` resets the first's branch and
-        // removes its checkout mid-run. Two services sharing one repo on the same token
+        // Two services over one `work_dir` running the same second mint the SAME run
+        // token (an interval or manual token is not service-qualified), and without the
+        // service in the branch the second `create` would reset the first's branch and
+        // remove its checkout mid-run. Two services sharing one repo on the same token
         // stay distinct, because the `pkg.name` identity is in the branch. Real repo,
         // real git: a mock would happily accept a string git refuses.
         let (name_a, name_b) = ("lunchbox.develop", "lunchbox.refine");
@@ -519,7 +519,11 @@ mod tests {
 
     #[test]
     fn an_instance_copys_name_cuts_a_real_branch() {
-        // Real repo, real git: a mock would happily accept an invalid string.
+        // The branch side (lang-v2 §3.6/§12.5): an `instances N` copy's
+        // name becomes the worktree namespace (`afkd-app`'s `with_worktree_namespace`), and
+        // `name_segment` folds it to the `pkg.name` segment — so `develop` × 3 in package
+        // `selfdev` cuts `afkd/run/selfdev.develop.1/<token>` for copy 1. Real repo, real
+        // git: a mock would happily accept an invalid string.
         //
         // The names come from the config crate's own load of a real tree rather than a
         // hardcoded list, so the test tracks the naming rule instead of re-encoding it; only

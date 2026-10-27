@@ -20,7 +20,7 @@ enum Mode {
     Keep,
 }
 
-/// Read a field's `#[strip_spans(...)]` classification, [`Mode::Recurse`] without one; any
+/// Reads a field's `#[strip_spans(...)]` classification, [`Mode::Recurse`] without one; any
 /// content other than `span` or `keep` is a compile error.
 fn field_mode(attrs: &[syn::Attribute]) -> syn::Result<Mode> {
     for attr in attrs {
@@ -40,7 +40,7 @@ fn field_mode(attrs: &[syn::Attribute]) -> syn::Result<Mode> {
     Ok(Mode::Recurse)
 }
 
-/// Derive `StripSpans` for a struct or enum reachable from `Config`.
+/// Derives `StripSpans` for a struct or enum reachable from `Config`.
 #[proc_macro_derive(StripSpans, attributes(strip_spans))]
 pub fn derive_strip_spans(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);

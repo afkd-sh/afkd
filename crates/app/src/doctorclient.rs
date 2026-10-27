@@ -29,7 +29,7 @@ pub enum DoctorAnswer {
     Unanswered(String),
 }
 
-/// Ask the daemon at `host` whether its host can still run its config. The target is
+/// Asks the daemon at `host` whether its host can still run its config. The target is
 /// required, so a configured endpoint can never redirect it. Needs a live daemon, so
 /// `e2e_doctor.rs` covers this body.
 pub fn query_doctor(host: String) -> DoctorAnswer {
@@ -48,7 +48,7 @@ pub fn query_doctor(host: String) -> DoctorAnswer {
     }
 }
 
-/// Read frames until the answer, `Ok(document)` or `Err(text)`; everything else is ignored.
+/// Reads frames until the answer, `Ok(document)` or `Err(text)`; everything else is ignored.
 fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> Result<String, String> {
     client::await_frame(frames, wait, |frame| match frame {
         Frame::Meta(Meta::Doctor { json }) => Some(Ok(json)),
@@ -68,7 +68,7 @@ pub(crate) fn to_document(report: &ReadinessReport) -> String {
     serde_json::to_string(&document).unwrap_or_else(|_| String::from(r#"{"findings":[]}"#))
 }
 
-/// Read a served document back into a report, a garbled one degrading to the empty report.
+/// Reads a served document back into a report, a garbled one degrading to the empty report.
 pub(crate) fn from_document(json: &str) -> ReadinessReport {
     let findings = serde_json::from_str::<Document>(json)
         .map(|document| document.findings.iter().map(ProbeFinding::from).collect())
@@ -243,10 +243,13 @@ mod tests {
     #[test]
     fn the_drive_loop_settles_only_on_its_answer_or_a_refusal() {
         // The exact wire order a TCP attach produces: the snapshot, the served backfill burst
-        // (tree then log), live events — and a *status* answer, since the queries share a mux
-        // and settling on the wrong `Meta` would be a live bug — and only then the tail. The
-        // answer's document crosses verbatim; the daemon's refusals reach the operator as
-        // their own text and resolve at once rather than burning the wait.
+        // (tree then log), live events — and a *status* answer, since the queries share a
+        // mux and settling on the wrong `Meta` would be a live bug — and only then the tail.
+        // The answer's document crosses verbatim; the daemon's refusals reach the operator as
+        // their own text and resolve at once rather than burning the wait. A daemon that
+        // says plenty and answers nothing (what an **older** daemon does)
+        // or closes the connection did not answer, naming the endpoint — never a verdict
+        // about the host, which is what keeps "could not ask" out of exit 3.
         let document = to_document(&readiness_fixture());
         let noise = vec![
             Frame::Meta(Meta::Snapshot {

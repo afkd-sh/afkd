@@ -17,7 +17,7 @@ pub(crate) const THREAD_REF: &str = "@{run:thread}";
 /// The `@{run:` opener a genuine reference starts with.
 const OPENER: &str = "@{run:";
 
-/// Render one context key from a run's `scratch_dir`: `scratch_dir` itself, or `name`,
+/// Renders one context key from a run's `scratch_dir`: `scratch_dir` itself, or `name`,
 /// its last component, the same leaf `RunFacts::run_id` reads. `None` for an unknown key
 /// or a dir with no final component. Taking only the scratch dir lets [`probe_context`]
 /// render through this same function.

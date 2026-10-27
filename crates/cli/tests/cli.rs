@@ -8,7 +8,7 @@
 //! as their only home.
 //!
 //! The boundary is mocked at the filesystem. Since ADR-0020 §2 the **default**
-//! config is absolute (no longer CWD-relative), and since ADR-0075 it lives in afkd's
+//! config is absolute (not CWD-relative), and since ADR-0075 it lives in afkd's
 //! config directory — `$HOME/.config/afkd/daemon.afkd` (lang-v2 §3.2) — so a no-`[PATH]`
 //! invocation must NOT depend on the developer's real `$HOME`: every such test runs the
 //! binary with `HOME` pointed at a fresh temp home and every other anchor cleared, seeded
@@ -51,7 +51,7 @@ fn cmd_in(dir: &TempDir) -> Command {
     c
 }
 
-/// Clear every anchor except `$HOME` (ADR-0075) — the one place the four variables are
+/// Clears every anchor except `$HOME` (ADR-0075) — the one place the four variables are
 /// listed on the `cli.rs` side, mirroring `common::clear_layout_env` for the e2e suites.
 /// Every spawn in this file routes through it (or through a helper that does).
 fn clear_anchors(cmd: &mut Command) -> &mut Command {
@@ -115,8 +115,7 @@ fn afkd_home_with_config(content: &str) -> TempDir {
 
 /// An empty controlled **home**: `$HOME/.config/afkd/` either absent or without a
 /// `daemon.afkd`, so a no-`[PATH]` command resolves the ADR-0020 §2 default and
-/// then read-fails on it (exit 1) — the moved-default analogue of the old empty
-/// working directory.
+/// then read-fails on it (exit 1).
 fn empty_home() -> TempDir {
     TempDir::new().expect("tempdir")
 }
@@ -214,7 +213,7 @@ fn info_flags_ignore_a_broken_config() {
 #[test]
 fn help_names_the_v2_entry_file_never_afkd_conf() {
     // lang-v2 §3.2: afkd refuses the v1 `afkd.conf` entry file, so help that names it sends
-    // the reader to a file afkd no longer reads. The examples name `daemon.afkd`, the file
+    // the reader to a file afkd does not read. The examples name `daemon.afkd`, the file
     // afkd loads when no PATH is given.
     for flag in ["--help", "-h"] {
         let out = cmd_in(&empty_dir()).arg(flag).output().expect("spawn afkd");
@@ -337,7 +336,7 @@ fn no_anchor_fails_exit_1_naming_the_directory() {
 
 // --- headless run ----------------------------------------------------------
 
-/// Spawn a bare (headless) `afkd args…` against `home` — the server/daemon path (no
+/// Spawns a bare (headless) `afkd args…` against `home` — the server/daemon path (no
 /// `-i`, no PTY). `HOME` is pinned to `home` and `AFKD_HOME` cleared; stdin is null,
 /// stdout/stderr piped. The caller drives shutdown with [`kill_with`] and reaps via
 /// [`reap`].
@@ -358,7 +357,7 @@ fn spawn_bare(home: &TempDir, args: &[&str]) -> Daemon {
     )
 }
 
-/// Send `signum` to `child` — a best-effort `kill(2)` (e.g. `libc::SIGINT` /
+/// Sends `signum` to `child` — a best-effort `kill(2)` (e.g. `libc::SIGINT` /
 /// `libc::SIGTERM` to drain the headless supervisor).
 fn kill_with(child: &std::process::Child, signum: libc::c_int) {
     // SAFETY: `kill` with the just-spawned child's pid and a valid signal number.
@@ -367,7 +366,7 @@ fn kill_with(child: &std::process::Child, signum: libc::c_int) {
     }
 }
 
-/// Poll for `path` to exist, up to `budget`. Returns whether it appeared.
+/// Polls for `path` to exist, up to `budget`. Returns whether it appeared.
 fn wait_path(path: &std::path::Path, budget: Duration) -> bool {
     let deadline = std::time::Instant::now() + budget;
     loop {
@@ -381,7 +380,7 @@ fn wait_path(path: &std::path::Path, budget: Duration) -> bool {
     }
 }
 
-/// Wait for `child` to exit within `budget`, collecting its output; SIGKILL + panic
+/// Waits for `child` to exit within `budget`, collecting its output; SIGKILL + panic
 /// if it does not, so a stuck supervisor fails loudly instead of hanging the suite.
 fn reap(child: Daemon, budget: Duration) -> std::process::Output {
     let child = child.into_child();
@@ -443,9 +442,9 @@ fn a_second_headless_run_in_the_same_home_refuses() {
         "a refused start prints no service plan; stdout=\n{}",
         String::from_utf8_lossy(&second_out.stdout)
     );
-    // The lock is now taken BEFORE `bootstrap_home`, so a refused second `afkd` mutates
-    // NOTHING under the config dir: it never recreated the `skills/` tier removed above.
-    // With the bug present (bootstrap-then-lock) the second's bootstrap would recreate it.
+    // The lock is taken BEFORE `bootstrap_home`, so a refused second `afkd` mutates
+    // NOTHING under the config dir: it never recreates the `skills/` tier removed above.
+    // Bootstrap-then-lock would let the second's bootstrap recreate it.
     assert!(
         !skills.exists(),
         "a refused start does not bootstrap `~/.config/afkd/skills`; it was removed and stays absent"
@@ -678,11 +677,11 @@ fn sandbox_rows(checks: &str) -> usize {
 
 #[test]
 fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
-    // The regression: `doctor`'s readiness probe resolves each service's sandbox against a
-    // registry keyed on the **qualified** identity, so a bare package-local reference used
-    // to find nothing — and `doctor` reported the config needed no confinement backend at
-    // all (`0 of 0`), green-lighting a service whose confined run could not start. Now the
-    // name is resolved at load, so both spellings name the same policy.
+    // `doctor`'s readiness probe resolves each service's sandbox against a registry keyed on
+    // the **qualified** identity, so the name is resolved at load and both spellings name the
+    // same policy. A bare package-local reference that found nothing would have `doctor`
+    // report that the config needs no confinement backend at all (`0 of 0`), green-lighting
+    // a service whose confined run could not start.
     //
     // Asserted as a PARITY test over one fixture rather than two hand-written expected
     // strings: the two configs differ only in where the service sits and so how its
@@ -781,10 +780,10 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
 
 #[test]
 fn doctor_probes_a_with_sandbox_scope_exactly_as_the_sandbox_setting() {
-    // The regression: `doctor` and the run-time confiner selection found a service's
-    // sandbox through a walk that read v1 `in_sandbox` steps and skipped v2 code, so a
-    // service confined only by `with sandbox(…)` read as needing no backend (`0 of 0`)
-    // and its confined spawns failed closed at run time.
+    // `doctor` and the run-time confiner selection find a service's sandbox in v2 code too:
+    // a walk that read only v1 `in_sandbox` steps would read a service confined only by
+    // `with sandbox(…)` as needing no backend (`0 of 0`), and its confined spawns would fail
+    // closed at run time.
     //
     // A PARITY test, built like the package-local one above: the two configs differ only
     // in how the service applies `scratch` — the `sandbox` setting, or a `with
@@ -968,7 +967,7 @@ fn home_declaring_skills(skills: &[&str]) -> TempDir {
     home
 }
 
-/// Plant an override skill `<name>` under `<home>/.config/afkd/skills/<name>/` declaring
+/// Plants an override skill `<name>` under `<home>/.config/afkd/skills/<name>/` declaring
 /// `requires-executables: [<exe>]` (ADR-0044). Only the manifest frontmatter is
 /// written — `doctor` reads the declaration, no `.py` is needed.
 fn plant_skill(home: &TempDir, name: &str, exe: &str) {
@@ -981,7 +980,7 @@ fn plant_skill(home: &TempDir, name: &str, exe: &str) {
     .expect("write SKILL.md");
 }
 
-/// Install a plugin under `home`'s plugins root at its install name `plugin` (such as
+/// Installs a plugin under `home`'s plugins root at its install name `plugin` (such as
 /// `@local/inbox`), carrying `skills`, and declaring `requires-executables: [<exe>]` on each
 /// (ADR-0044/ADR-0082 amendment). A proto 2 `conf-pack` shape, because a skill is data:
 /// the shape rules that gate `exec` do not apply, and the shape with no executable is the
@@ -1058,9 +1057,9 @@ fn validate_warns_only_on_a_skill_nothing_supplies() {
 
 #[test]
 fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
-    // `validate` warns (it may not stat, so it cannot know better) while `doctor`,
-    // which may, passes it — so an operator whose skills live in
-    // `~/.config/afkd/skills` is nudged, never blocked.
+    // End to end: a name the embed does NOT carry but a physical skills root DOES. `validate` warns
+    // (it may not stat, so it cannot know better) while `doctor`, which may, passes it — so an
+    // operator whose skills live in `~/.config/afkd/skills` is nudged, never blocked.
     let home = home_declaring_skills(&["team/helper"]);
     plant_skill(&home, "team/helper", "git");
     let bin = bin_dir_with_stubs(&["claude", "git"]);
@@ -1121,7 +1120,7 @@ fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
     // The already-unpacked manifest is untouched.
     assert!(telegram.join("SKILL.md").is_file());
 
-    // The tier `unpack-skills` just wrote is the tier
+    // The second half (ADR-0075): the tier `unpack-skills` just wrote is the tier
     // resolution *reads*. Seed a config declaring the bundled `telegram` and run the real
     // `doctor`: it must report the skill `found at` the unpacked manifest — the override
     // tier shadowing the embed — rather than "provided by the bundled skills", which is
@@ -1217,10 +1216,10 @@ fn trace_on_a_missing_run_exits_1_naming_the_state_dir() {
 /// An ESC byte: the presence of any is the presence of an ANSI escape sequence.
 const ESC: u8 = 0x1b;
 
-/// Run `args` twice against the same `home` — once with `TERM` set, once with it
-/// removed, `NO_COLOR` removed from both — and assert the captured stdout/stderr are
+/// Runs `args` twice against the same `home` — once with `TERM` set, once with it
+/// removed, `NO_COLOR` removed from both — and asserts the captured stdout/stderr are
 /// byte-identical and escape-free. `TERM` set with `NO_COLOR` unset is precisely the
-/// configuration that wrote escapes into the pipe before the fix; the same `home`
+/// configuration that would write escapes into a pipe if colour followed `TERM`; the same `home`
 /// across both arms keeps the paths in the output identical.
 fn assert_piped_output_ignores_term(home: &TempDir, args: &[&str], code: i32) {
     let run = |term: Option<&str>| {
@@ -1268,7 +1267,7 @@ fn piped_output_is_byte_identical_with_and_without_term() {
     }
 }
 
-/// Spawn `afkd validate` with `HOME`/CWD at `home`, **stdout on a pty slave** and
+/// Spawns `afkd validate` with `HOME`/CWD at `home`, **stdout on a pty slave** and
 /// **stderr on an ordinary pipe** — the mixed shape that proves the two streams are
 /// decided from their own handles. `NO_COLOR` is removed, then `env` is applied on top.
 /// The parent's copy of the slave fd is dropped with the `Command`, so a post-exit drain
@@ -1395,7 +1394,7 @@ struct PtyMaster {
 }
 
 impl PtyMaster {
-    /// Drain the master to end-of-stream and return the bytes the child wrote to its
+    /// Drains the master to end-of-stream and returns the bytes the child wrote to its
     /// slave. Once the last slave fd is closed a Linux master read yields the buffered
     /// bytes and *then* fails with `EIO` rather than returning `0`, so both spell
     /// end-of-stream here (the hazard `spawn_pty` in `tests/common/` documents). Call it
@@ -1819,7 +1818,7 @@ fn telegram(script: &str, env: &[(&str, &str)]) -> StdCommand {
     cmd
 }
 
-/// Serve `responses.len()` sequential loopback connections, replying to each with its own
+/// Serves `responses.len()` sequential loopback connections, replying to each with its own
 /// `(status, body)` in order and capturing EVERY request (head + body), so a test can
 /// assert on what the script sent and how many times. Returns the bound base and the
 /// captured requests, read after the script exits.
@@ -2386,7 +2385,7 @@ const GET_UPDATES_BODY: &str = r#"{"ok":true,"result":[
   {"update_id":102,"message":{"message_id":2,"from":{"id":7,"first_name":"Bob"},"chat":{"id":111,"type":"private"},"date":1700000100,"text":"other chat"}}
 ]}"#;
 
-/// Run `list_messages.py` with `args` and `env` against a stub that answers `replies`
+/// Runs `list_messages.py` with `args` and `env` against a stub that answers `replies`
 /// requests with `body`, returning its output and every request it made.
 fn list_messages(
     args: &[&str],

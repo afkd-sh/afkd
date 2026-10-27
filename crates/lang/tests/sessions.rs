@@ -13,6 +13,7 @@ use afkd_lang::ir::{Arg, Callee, DefRef, Expr, StmtKind};
 use afkd_lang::{InstalledPlugin, Value};
 use support::{assert_typecheck, build_ir, case_source, config_dir, provider};
 
+/// The lang-v2 §9.5 example, the case that checks it clean.
 const EXAMPLE: &str = include_str!("conformance/agents/the_cards_example_validates.afkd");
 
 /// A tree whose `daemon.afkd` is `src`, with `@test/kanban`, `@test/scribe` and

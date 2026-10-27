@@ -54,8 +54,8 @@ pub enum ConfinerSelection {
     Refused(ConfinementUnavailable),
 }
 
-/// Select the chokepoint confiner for `config`'s services at run time: find the services
-/// whose reachable code applies a sandbox, probe for a backend, and map the two.
+/// Selects the chokepoint confiner for `config`'s services at run time: finds the services
+/// whose reachable code applies a sandbox, probes for a backend, and maps the two.
 pub fn select_confiner(config: &Config) -> ConfinerSelection {
     // One registry for every service, so the walk is O(services + sandboxes).
     let registry = sandbox_registry(&config.sandboxes);

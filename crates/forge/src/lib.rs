@@ -16,7 +16,7 @@ pub mod watch;
 /// contents are a third party's text.
 pub const TASK_FILE: &str = "task.md";
 
-/// Render a caught panic payload as a readable line. Rust's common panic payloads
+/// Renders a caught panic payload as a readable line. Rust's common panic payloads
 /// are `&str` / `String`; anything else falls back to a generic note.
 pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {

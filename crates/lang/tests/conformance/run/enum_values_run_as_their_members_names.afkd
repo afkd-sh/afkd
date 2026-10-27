@@ -1,4 +1,7 @@
-// Each is its member's name at run time.
+// case: run
+// spec: 5.2
+// A `.member` argument and return, a typed local compared with `==` and `!=`, interpolated, a map
+// key read, tested with `has_key` and deleted. Each is its member's name at run time.
 import "core"; import "core:manual"
 
 site :: service(manual) {

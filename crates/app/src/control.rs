@@ -25,15 +25,15 @@ use crate::{socket_path, DefaultConfigPathError, Outcome};
 /// `afkd stop --abandon`. Here rather than in the CLI, since both crates name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlVerb {
-    /// Re-arm a stopped service (`afkd start <service>`).
+    /// Re-arms a stopped service (`afkd start <service>`).
     Start,
-    /// Park a running service, draining its in-flight run (`afkd stop <service>`).
+    /// Parks a running service, draining its in-flight run (`afkd stop <service>`).
     Stop,
-    /// Drain and re-arm in one command (`afkd restart <service>`).
+    /// Drains and re-arms in one command (`afkd restart <service>`).
     Restart,
-    /// Run an armed service once, now (`afkd run <service>`).
+    /// Runs an armed service once, now (`afkd run <service>`).
     Run,
-    /// Abandon a service wedged in a stop (`afkd stop --abandon <service>`).
+    /// Abandons a service wedged in a stop (`afkd stop --abandon <service>`).
     Abandon,
 }
 
@@ -217,7 +217,7 @@ fn declined(verb: ControlVerb, pre: &Pre, service: &str) -> Report {
 /// pins the cells.
 fn admission(verb: ControlVerb, pre: &Pre) -> Admission {
     match verb {
-        // Joins an in-flight drain silently; a gated no-op still resolves through `NoOp`.
+        // These join an in-flight drain silently; a gated no-op still resolves through `NoOp`.
         ControlVerb::Stop | ControlVerb::Restart if pre.state == "stopping" => Admission::Drains,
         ControlVerb::Run if pre.is_live() && pre.state != "armed" => Admission::Drains,
         _ => Admission::Prompt,
@@ -260,7 +260,7 @@ fn frame_names(frame: &Frame, service: &str) -> bool {
     }
 }
 
-/// Classify one inbound frame against the command in flight; everything else is ignored.
+/// Classifies one inbound frame against the command in flight; everything else is ignored.
 fn classify(verb: ControlVerb, pre: &Pre, service: &str, frame: &Frame) -> Verdict {
     match frame {
         // A draining daemon: this service's quit stage has begun.
@@ -399,7 +399,7 @@ fn draining_refusal(verb: ControlVerb, message: &str) -> Report {
     Report::fail(format!("afkd {}: {message}", verb.invocation()))
 }
 
-/// Read frames to a verdict for every member. `heard` is shared: one frame naming any
+/// Reads frames to a verdict for every member. `heard` is shared: one frame naming any
 /// unsettled member proves the daemon is answering. The budgets stay per member, since one
 /// may hold a settle budget while its sibling still holds an accept one. A `stop` that
 /// flips ends the read within a poll.
@@ -513,7 +513,7 @@ fn drive(
     }
 }
 
-/// Send one operator verb to a daemon and report what it did, one line per addressed copy.
+/// Sends one operator verb to a daemon and reports what it did, one line per addressed copy.
 /// Needs a live daemon, so `e2e_control.rs` covers this body.
 pub fn run_control(
     verb: ControlVerb,
@@ -537,7 +537,7 @@ pub fn run_control(
     Ok(outcome)
 }
 
-/// Send one operator verb to the daemon at `target` and read what it did: one report per
+/// Sends one operator verb to the daemon at `target` and reads what it did: one report per
 /// addressed copy, in family order, or the one refusal, prefixed `afkd <invocation>: `,
 /// when nothing was sent.
 pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Target) -> Vec<Report> {
@@ -568,8 +568,8 @@ pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Targ
     }
 }
 
-/// Send `verb` to the daemon at `target` for a script's `daemon.<verb>("name")` (lang-v2
-/// §3.7), waiting at most `wait` for it to settle, and read it as the same call in a daemon
+/// Sends `verb` to the daemon at `target` for a script's `daemon.<verb>("name")` (lang-v2
+/// §3.7), waiting at most `wait` for it to settle, and reads it as the same call in a daemon
 /// config returns: `Ok(None)` sent without a wait, `Ok(Some(outcome))` how the wait ended.
 /// Whatever the daemon did with a command it took is `Completed`, as an in-process ack
 /// that only says it was dispatched; a `run` the daemon took into a drain is delivered, so
@@ -594,7 +594,7 @@ pub(crate) fn request_control(
     script_wait(verb, &mut members, &frames, quitting, accept, wait, stop).map(Some)
 }
 
-/// Read a script's sent family to its outcome within `accept` and `settle`, `quitting`
+/// Reads a script's sent family to its outcome within `accept` and `settle`, `quitting`
 /// whether the daemon was at attach. A stop ends the wait as it ends an in-process one.
 fn script_wait(
     verb: ControlVerb,
@@ -663,7 +663,7 @@ struct Sent {
     quitting: bool,
 }
 
-/// Dial `target` and write one `verb` frame per addressed copy of `service`, the half
+/// Dials `target` and writes one `verb` frame per addressed copy of `service`, the half
 /// `afkd <verb>` and a script's call share. The name is checked against the attach snapshot
 /// first: an unknown service gets a plain `NoOp`, which would otherwise read as "already
 /// stopped". A base name fans out client-side, one ordinary frame per live copy. `Err` is
@@ -1154,7 +1154,7 @@ mod tests {
         // The daemon broadcasts its host load once a second (ADR-0080) to every attached
         // client, a scripted one mid-verdict included: it resolves nothing and names no
         // service, so it cannot pass for an answer. Deliberately no `HostLoad` arm in
-        // `classify` — that would be the bug, not the fix.
+        // `classify` — one would take a load frame for an answer.
         let load = Frame::Meta(Meta::HostLoad {
             cpu_pct: 100,
             mem_used: 10_415_140_044,

@@ -14,7 +14,7 @@ pub struct LinePrefix {
 }
 
 impl LinePrefix {
-    /// Render an aligned prefix: `"[" + name + "]"` padded so every service's text starts in
+    /// Renders an aligned prefix: `"[" + name + "]"` padded so every service's text starts in
     /// the same column when `name_field_width` is the longest name, then one space. Width is
     /// in bytes; a longer name is never truncated.
     pub fn aligned(name: &str, name_field_width: usize) -> Self {
@@ -30,7 +30,7 @@ impl LinePrefix {
         Self { rendered }
     }
 
-    /// Render an un-padded prefix `"[name] "`, for a caller with no column to align to.
+    /// Renders an un-padded prefix `"[name] "`, for a caller with no column to align to.
     pub fn plain(name: &str) -> Self {
         Self::aligned(name, name.len())
     }
@@ -49,7 +49,7 @@ impl LinePrefix {
     }
 }
 
-/// Render a streamed child line's source tag onto its service `prefix`:
+/// Renders a streamed child line's source tag onto its service `prefix`:
 /// `service_prefix ++ "[" ++ source ++ (":err" iff Stderr) ++ "] "`, in the column the
 /// narration tags use. The one place the form is rendered, shared by both runners.
 pub fn source_prefix(service_prefix: &[u8], source: &str, stream: LogStream) -> Vec<u8> {
@@ -65,13 +65,13 @@ pub fn source_prefix(service_prefix: &[u8], source: &str, stream: LogStream) -> 
     rendered
 }
 
-/// Emit one already-built narration `line` through `sink`, framed with `prefix` exactly
+/// Emits one already-built narration `line` through `sink`, framed with `prefix` exactly
 /// as a child output line is. Best-effort.
 pub fn emit_line(sink: &dyn LogSink, prefix: &[u8], stream: LogStream, line: &[u8]) {
     sink.write_line(stream, &assemble(prefix, line));
 }
 
-/// Write `text` through `sink` a line at a time, each framed with `prefix` and tagged with
+/// Writes `text` through `sink` a line at a time, each framed with `prefix` and tagged with
 /// `node`, as a child's drained output is; with `terminate`, an unterminated last line
 /// gets its `\n`, so it never merges into the next record. Stops at the first line the
 /// sink could not write, with its error.
@@ -93,7 +93,7 @@ pub fn emit_text(
     Ok(())
 }
 
-/// Assemble one output line, `prefix ++ chunk`, byte for byte with no synthesised
+/// Assembles one output line, `prefix ++ chunk`, byte for byte with no synthesised
 /// newline: the one place a line is built, so no destination frames one differently. A
 /// stamped transcript under the sink ends an unterminated record itself.
 fn assemble(prefix: &[u8], chunk: &[u8]) -> Vec<u8> {
@@ -103,8 +103,8 @@ fn assemble(prefix: &[u8], chunk: &[u8]) -> Vec<u8> {
     line
 }
 
-/// Drain `reader` line by line to EOF: stream each line through `sink`, when given,
-/// framed with its prefix and tagged with `node`, and with `capture` also keep the
+/// Drains `reader` line by line to EOF: streams each line through `sink`, when given,
+/// framed with its prefix and tagged with `node`, and with `capture` also keeps the
 /// child's bytes, unprefixed. The one loop every child pipe drains through.
 ///
 /// A line is everything through the next `\n`, so non-UTF-8 passes losslessly, and a

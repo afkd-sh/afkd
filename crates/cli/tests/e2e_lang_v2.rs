@@ -43,7 +43,7 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// Rewrite `<config dir>/<rel>` through `edit`, asserting the edit changed something.
+/// Rewrites `<config dir>/<rel>` through `edit`, asserting the edit changed something.
 fn edit(home: &Path, rel: &str, edit: impl FnOnce(&str) -> String) {
     let path = config_dir(home).join(rel);
     let before = std::fs::read_to_string(&path).expect("read the fixture");

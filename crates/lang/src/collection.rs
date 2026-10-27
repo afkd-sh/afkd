@@ -101,7 +101,7 @@ const SCHEDULE_PACKAGES: [&str; 5] = [
     "core:manual",
 ];
 
-/// The retired import path whose five kinds are now [`SCHEDULE_PACKAGES`]; importing it
+/// The retired import path whose five kinds live in [`SCHEDULE_PACKAGES`]; importing it
 /// is the [`schedule_split`] error.
 pub(crate) const SCHEDULE: &str = "core:schedule";
 
@@ -708,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn the_collection_is_the_cards_table() {
+    fn the_collection_holds_every_std_package() {
         assert_eq!(
             paths(),
             [

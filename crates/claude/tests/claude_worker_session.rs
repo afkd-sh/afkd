@@ -31,7 +31,7 @@ use afkd_system::ChildProcessGroups;
 const SUCCESS_ENVELOPE: &str =
     r#"{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":1}"#;
 
-/// Write `body` to a temp `#!/bin/sh` stub, mark it `0o755`, and return it with its
+/// Writes `body` to a temp `#!/bin/sh` stub, marks it `0o755`, and returns it with its
 /// owning `TempDir` (kept alive so the script survives the call).
 fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::TempDir::new().expect("tempdir");
@@ -41,7 +41,7 @@ fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, script)
 }
 
-/// Run `worker` on `task`, retrying past a transient `ETXTBSY` launch race (a
+/// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch race (a
 /// freshly-`chmod`'d stub can see the file busy under parallel tests; the real
 /// `claude` never does). An `ETXTBSY` spawn fails before exec, so it writes no argv
 /// line — the log stays clean across retries.
@@ -63,7 +63,7 @@ fn run_until_finished(worker: &ClaudeWorker, task: &WorkerTask) -> RunOutcome {
     worker.run(task).expect("run does not error")
 }
 
-/// Read the argv log the stub appends to, one invocation per line (args
+/// Reads the argv log the stub appends to, one invocation per line (args
 /// space-separated).
 fn argv_lines(log: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(log)

@@ -49,7 +49,7 @@ fn one_holder() -> [(&'static str, String); 2] {
     [("lun", holder("    $ true\n")), ("ops", ops(1))]
 }
 
-/// Start a daemon on a fresh home holding `main` and `packages` ([`dir_with_tree`]), and wait
+/// Starts a daemon on a fresh home holding `main` and `packages` ([`dir_with_tree`]), and waits
 /// for its control socket.
 fn daemon_with(main: &str, packages: &[(&str, String)]) -> (tempfile::TempDir, Daemon) {
     let dir = tree(main, packages);
@@ -70,7 +70,7 @@ fn tree(main: &str, packages: &[(&str, String)]) -> tempfile::TempDir {
     dir_with_tree(main, &packages)
 }
 
-/// Run one `afkd` invocation against the daemon in `dir` and return `(exit code, stdout,
+/// Runs one `afkd` invocation against the daemon in `dir` and returns `(exit code, stdout,
 /// stderr)`. Each invocation is its own process — that *is* the surface under test.
 fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = run_subcommand_args(dir, args);
@@ -86,7 +86,7 @@ fn log(dir: &std::path::Path) -> String {
     std::fs::read_to_string(daemon_log(dir)).unwrap_or_default()
 }
 
-/// Poll the daemon's transcript until `needle` appears, up to [`BUDGET`] — the daemon-side
+/// Polls the daemon's transcript until `needle` appears, up to [`BUDGET`] — the daemon-side
 /// barrier `e2e_control.rs` uses, so a case never races the daemon's own progress.
 fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     let deadline = std::time::Instant::now() + BUDGET;
@@ -101,7 +101,7 @@ fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     }
 }
 
-/// Drain the daemon and assert it exited cleanly — the teardown every case ends with, so a
+/// Drains the daemon and asserts it exited cleanly — the teardown every case ends with, so a
 /// verb that wedged the daemon is caught here rather than leaking into the next test.
 fn drain(daemon: Daemon) {
     signal_child(&daemon, libc::SIGINT);
@@ -122,7 +122,7 @@ fn free_loopback_port() -> u16 {
     port
 }
 
-// --- A widen admits the waiting run, and the audit records it ---------------
+// --- a widen admits the waiting run, and the audit records it ---------------------------
 
 /// The round trip an operator actually types. A lane of one with a run holding it and a
 /// second run parked at its door; one `afkd queue ops.heavy 2` and the waiter runs.
@@ -133,6 +133,9 @@ fn free_loopback_port() -> u16 {
 /// (ADR-0065's `queue <lane> capacity <n>`), so a capacity set from a script is explicable the
 /// next morning.
 ///
+/// The sub-poll-slice half — that the waiter starts *at once* rather than sitting out a
+/// stop poll — is the engine's own property and is measured there
+/// (`queue.rs`'s `widening_a_lane_wakes_its_waiter_without_a_poll_slice`, against `STOP_POLL`).
 /// Across a process boundary it is unmeasurable, so this proves the operator-visible half.
 #[test]
 fn queue_widen_admits_the_waiting_run_and_records_the_change() {
@@ -204,7 +207,7 @@ waiter :: service(manual) {
     drain(daemon);
 }
 
-// --- A bad capacity refuses before anything dials --------------------------------------
+// --- a bad capacity refuses before anything dials -------------------------------------------
 
 /// A capacity past the band's top, or not a whole number, is a usage refusal at exit **2**
 /// naming the band, printed before a socket is touched. No daemon is needed to see that: this
@@ -231,7 +234,7 @@ fn a_bad_capacity_refuses_before_anything_dials() {
     }
 }
 
-// --- A password-gated endpoint -------------------------------------------------------
+// --- a password-gated endpoint ------------------------------------------------------------
 
 /// The gated endpoint from a home with **no** stored password, answered on **stdin**. The
 /// daemon challenges, `prompt_password` falls back to an echoing read off a pipe, and the
@@ -304,9 +307,12 @@ fn queue_over_a_gated_endpoint_reads_a_piped_password() {
 
 /// A daemon **booted** on a lane declared `capacity 0` never grants the first run.
 ///
-/// The ordering it pins is `QueueRegistry::slot`'s mint-at-1 versus `apply_capacity`'s write
-/// of the declared capacity — both inside `build_first`, which returns `Ready` only after the
-/// apply, and no service thread exists in that window.
+/// Pinned over the real boot path rather than by reading the
+/// ordering: a real process, a real config, and a member whose
+/// `interval` trigger comes due once a second, so a lane that granted even once would leave a
+/// marker within the first period. The ordering it pins is `QueueRegistry::slot`'s mint-at-1
+/// versus `apply_capacity`'s write of the declared capacity — both inside `build_first`,
+/// which returns `Ready` only after the apply, and no service thread exists in that window.
 ///
 /// **The negative assertion is guarded, and by the sharpest guard available:** after the
 /// absence window the *same live daemon* is unpaused with `afkd queue ops.heavy 1`, and the

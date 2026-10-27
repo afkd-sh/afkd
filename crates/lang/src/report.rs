@@ -29,7 +29,7 @@ impl Finding {
     }
 }
 
-/// Assert that one card cell obeys the `validate` prose convention (ADR-0074): sentence
+/// Asserts that one card cell obeys the `validate` prose convention (ADR-0074): sentence
 /// case unless it opens on something the reader typed verbatim, no trailing period, no
 /// contractions. An empty cell passes: an empty fix is legal.
 #[cfg(test)]
@@ -86,7 +86,7 @@ pub struct ImportEdge {
 
 #[cfg(test)]
 mod tests {
-    //! Cover the seam this module owns: how a [`Finding`] locates itself, and the
+    //! Covers the seam this module owns: how a [`Finding`] locates itself, and the
     //! card-prose guard both catalogue walks call.
 
     use super::*;

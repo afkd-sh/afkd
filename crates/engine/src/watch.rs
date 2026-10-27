@@ -43,7 +43,7 @@ pub struct WatchFilter {
 }
 
 impl WatchFilter {
-    /// Build a filter from the allowed kinds, the admitting and ignore globs, and the
+    /// Builds a filter from the allowed kinds, the admitting and ignore globs, and the
     /// watched `roots` the patterns are anchored at.
     pub fn new(
         events: Vec<EventKind>,
@@ -175,7 +175,7 @@ impl WatchTrigger {
             .with_stop(stop.clone())
     }
 
-    /// Block on the source under a debounce-scoped child stop the timer flips. A real stop
+    /// Blocks on the source under a debounce-scoped child stop the timer flips. A real stop
     /// propagates into the child too, so the caller disambiguates by reading `stop`.
     fn wait_armed(&self, stop: &StopToken) -> WatchOutcome {
         let child = stop.child();
@@ -195,7 +195,7 @@ struct DebounceTimer {
 }
 
 impl DebounceTimer {
-    /// Arm a timer that flips `child` after `debounce` on `clock`; an interrupted wait means
+    /// Arms a timer that flips `child` after `debounce` on `clock`; an interrupted wait means
     /// the child was already flipped, so there is nothing to do.
     fn arm(clock: Arc<dyn Clock + Send + Sync>, debounce: Duration, child: StopToken) -> Self {
         let handle = std::thread::Builder::new()
@@ -219,7 +219,7 @@ impl Drop for DebounceTimer {
 }
 
 impl crate::trigger::Trigger for WatchTrigger {
-    /// Run the watch loop until `stop` is flipped. A source that cannot start ends it
+    /// Runs the watch loop until `stop` is flipped. A source that cannot start ends it
     /// [`DriveOutcome::Faulted`], since the service could otherwise look armed and never run.
     fn drive(
         &self,
@@ -329,7 +329,7 @@ mod tests {
         )
     }
 
-    /// Build a watch trigger over the scripted source, with the given filter, a
+    /// Builds a watch trigger over the scripted source, with the given filter, a
     /// short debounce, and a `FakeClock` whose ticks time each debounce window.
     fn trigger_with(
         script: WatchScript,

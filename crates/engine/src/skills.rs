@@ -28,7 +28,7 @@ pub trait BundledSkills: std::fmt::Debug + Send + Sync {
     fn contains(&self, name: &str) -> bool;
     /// The bundled skill's `SKILL.md` text, read from the compiled-in bytes, or `None`.
     fn manifest(&self, name: &str) -> Option<String>;
-    /// Materialize the bundled skill `name` as a flat unit under `dst`, mode-preserving and
+    /// Materializes the bundled skill `name` as a flat unit under `dst`, mode-preserving and
     /// never overwriting, as [`FileSystem::link_skill`] does for a physical root.
     fn extract(&self, name: &str, dst: &Path) -> std::io::Result<()>;
 }
@@ -43,7 +43,7 @@ const REQUIRES_EXECUTABLES_KEY: &str = "requires-executables";
 /// The flat directory, beneath a worker's staging subdir, that holds the staged skills.
 const STAGED_SKILLS_DIR: &str = "skills";
 
-/// Flatten a skill name to one staged segment: each path separator becomes `-` and the
+/// Flattens a skill name to one staged segment: each path separator becomes `-` and the
 /// scope sigil `@` is dropped, so `@scope/plug/review` stages as `scope-plug-review`.
 ///
 /// `@` is the one character afkd itself introduces into a skill name (a scoped plugin's
@@ -84,7 +84,7 @@ pub struct SkillPrep {
 }
 
 impl SkillPrep {
-    /// Build a skill-prep config from the ordered search `roots` and the
+    /// Builds a skill-prep config from the ordered search `roots` and the
     /// `kind → staging-subdir` map, with no bundled-skill embed.
     pub fn new(roots: Vec<PathBuf>, staging_subdirs: HashMap<String, PathBuf>) -> Self {
         Self {
@@ -95,13 +95,13 @@ impl SkillPrep {
         }
     }
 
-    /// Attach the compiled-in bundled skills as the lowest-precedence root.
+    /// Attaches the compiled-in bundled skills as the lowest-precedence root.
     pub fn with_bundled(mut self, bundled: Arc<dyn BundledSkills>) -> Self {
         self.bundled = Some(bundled);
         self
     }
 
-    /// Attach the installed plugins' skills directories, each paired with the plugin's name.
+    /// Attaches the installed plugins' skills directories, each paired with the plugin's name.
     pub fn with_plugin_roots(mut self, plugin_roots: Vec<(String, PathBuf)>) -> Self {
         self.plugin_roots = plugin_roots;
         self
@@ -112,7 +112,7 @@ impl SkillPrep {
         self.staging_subdirs.get(kind).map(PathBuf::as_path)
     }
 
-    /// Resolve each name in `skills` to a source, in precedence order. A name that resolves
+    /// Resolves each name in `skills` to a source, in precedence order. A name that resolves
     /// nowhere is silently dropped, never fatal; the result keeps the input order.
     pub fn resolve(&self, skills: &[String], fs: &dyn FileSystem) -> Vec<ResolvedSkill> {
         skills
@@ -121,7 +121,7 @@ impl SkillPrep {
             .collect()
     }
 
-    /// Resolve one skill `name`: the physical candidates in order, then the embed.
+    /// Resolves one skill `name`: the physical candidates in order, then the embed.
     fn resolve_one(&self, name: &str, fs: &dyn FileSystem) -> Option<ResolvedSkill> {
         for dir in self.candidate_dirs(name) {
             if fs.exists(&Self::manifest_in(&dir)) {
@@ -229,7 +229,7 @@ pub(crate) fn declared_executables(
     declared_executables_from_text(dir, &text)
 }
 
-/// Parse the `requires-executables` declaration out of an already-read manifest `text`;
+/// Parses the `requires-executables` declaration out of an already-read manifest `text`;
 /// `dir` names the skill only for the error path.
 fn declared_executables_from_text(dir: &Path, text: &str) -> Result<Vec<String>, ManifestError> {
     // Absent is the common case: most skills declare nothing.
@@ -253,7 +253,7 @@ fn frontmatter_block(text: &str) -> &str {
         .unwrap_or("")
 }
 
-/// Parse a `requires-executables` value as the inline list `[a, b, c]`; a missing bracket
+/// Parses a `requires-executables` value as the inline list `[a, b, c]`; a missing bracket
 /// or an empty token is a [`ManifestError`].
 fn parse_inline_list(dir: &Path, value: &str) -> Result<Vec<String>, ManifestError> {
     let malformed = |problem: String| ManifestError {
@@ -313,7 +313,7 @@ impl std::fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-/// Prepare an agent's skills at the `run_agent` chokepoint: resolve each name and stage
+/// Prepares an agent's skills at the `run_agent` chokepoint: resolves each name and stages
 /// it flat under `<scratch>/<staging-subdir>/skills/<flat>`, never overwriting an
 /// existing leaf. A copy that cannot be made is logged and skipped, never fatal.
 ///
@@ -363,7 +363,7 @@ pub(crate) fn prepare_skills(
     (!resolved.is_empty()).then_some(plugin_dir)
 }
 
-/// Log a non-fatal skill-copy failure through the run's sink: a raw stderr write would
+/// Logs a non-fatal skill-copy failure through the run's sink: a raw stderr write would
 /// corrupt an interactive front-end's alternate screen.
 fn log_link_failure(ctx: &RunContext, resolved: &ResolvedSkill, dst: &Path, err: &std::io::Error) {
     let source = match &resolved.source {
@@ -377,7 +377,7 @@ fn log_link_failure(ctx: &RunContext, resolved: &ResolvedSkill, dst: &Path, err:
     ));
 }
 
-/// Log a within-set flatten collision, naming both skills and the shared segment; `kept`
+/// Logs a within-set flatten collision, naming both skills and the shared segment; `kept`
 /// was staged and `dropped` skipped.
 fn log_flatten_collision(ctx: &RunContext, kept: &str, dropped: &str, segment: &str) {
     ctx.log_diagnostic(&format!(
@@ -410,7 +410,7 @@ mod tests {
         SkillPrep::new(roots.iter().map(PathBuf::from).collect(), map)
     }
 
-    /// Plant a resolvable skill (its `SKILL.md`) under `<root>/<name>` in the mock.
+    /// Plants a resolvable skill (its `SKILL.md`) under `<root>/<name>` in the mock.
     fn plant(fs: &MockFs, root: &str, name: &str) {
         fs.touch(format!("{root}/{name}/SKILL.md"));
     }

@@ -47,13 +47,15 @@ impl OrphanStash {
         lock(&self.0).clone()
     }
 
-    /// Install a freshly reconciled stash. A [`release`](Self::release) during that reconcile
+    /// Installs a freshly reconciled stash. A [`release`](Self::release) during that reconcile
     /// is overwritten, so one entry can outlive its stop edge; harmless, since the card is
     /// gone and the next reload prunes it.
     pub(crate) fn install(&self, next: HashMap<String, EffectiveDef>) {
         *lock(&self.0) = next;
     }
 
+    /// Releases `name`'s entry, reporting whether it was a live orphan: the host drops the
+    /// card iff this is `true`.
     pub(crate) fn release(&self, name: &str) -> bool {
         lock(&self.0).remove(name).is_some()
     }
@@ -98,8 +100,8 @@ pub(crate) struct ReachableRefs {
     pub(crate) sandboxes: Vec<String>,
 }
 
-/// Compute a service's [`EffectiveDef`] against `config`: walk its code and the procs it
-/// reaches, once each, and snapshot what they reference, plus the global `runs_dir`. Pure.
+/// Computes a service's [`EffectiveDef`] against `config`: walks its code and the procs it
+/// reaches, once each, and snapshots what they reference, plus the global `runs_dir`. Pure.
 pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef {
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
@@ -121,7 +123,7 @@ pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef 
     }
 }
 
-/// Resolve `names` in `defs`, dropping the gone ones, sorted so comparison is structural.
+/// Resolves `names` in `defs`, dropping the gone ones, sorted so comparison is structural.
 fn resolve_sorted<T: Clone>(names: &[String], defs: &[T], name_of: impl Fn(&T) -> &str) -> Vec<T> {
     let mut out: Vec<T> = names
         .iter()
@@ -131,7 +133,7 @@ fn resolve_sorted<T: Clone>(names: &[String], defs: &[T], name_of: impl Fn(&T) -
     out
 }
 
-/// Reach the proc `name` once: record it and walk its code; a seen name is skipped, which
+/// Reaches the proc `name` once: records it and walks its code; a seen name is skipped, which
 /// terminates a reference cycle.
 fn reach_workflow<'a>(
     name: &'a str,
@@ -148,7 +150,7 @@ fn reach_workflow<'a>(
     }
 }
 
-/// Walk a code body for the shared resources it names: agents and sandboxes by identity, and
+/// Walks a code body for the shared resources it names: agents and sandboxes by identity, and
 /// each proc it calls or holds, in turn. Syntactic: a reference in a branch that never runs
 /// still counts. Deliberately exhaustive, no `_ =>` and no `..`: staleness must have no
 /// false negatives, so a new IR form does not build until it is classified.
@@ -376,7 +378,7 @@ fn part_refs<'a>(
     }
 }
 
-/// Walk a value known at load for the procs it holds, in a list, map, struct or instance.
+/// Walks a value known at load for the procs it holds, in a list, map, struct or instance.
 fn value_refs<'a>(
     value: &'a Value,
     config: &'a Config,
@@ -426,7 +428,7 @@ fn value_refs<'a>(
     }
 }
 
-/// Record a definition named in code. A queue or service reference is daemon control, which
+/// Records a definition named in code. A queue or service reference is daemon control, which
 /// no effective def closes over.
 fn def_ref(def: &ir::DefRef, refs: &mut ReachableRefs) {
     let ir::DefRef { kind, identity } = def;
@@ -437,7 +439,7 @@ fn def_ref(def: &ir::DefRef, refs: &mut ReachableRefs) {
     }
 }
 
-/// Push `name` onto `out` unless present.
+/// Pushes `name` onto `out` unless present.
 fn push_unique(out: &mut Vec<String>, name: &str) {
     if !out.iter().any(|n| n == name) {
         out.push(name.to_string());
@@ -493,7 +495,7 @@ pub(crate) fn behaves_the_same(a: &Config, b: &Config, schema: &dyn SettingsSche
     canonical(a, schema) == canonical(b, schema)
 }
 
-/// Reconcile a reloaded `new` config against the config-of-record `old` and the `running`
+/// Reconciles a reloaded `new` config against the config-of-record `old` and the `running`
 /// set: the cases by membership, `stale` by autostart-blind drift on the running subset,
 /// every comparison over the [`canonical`] forms. `schema` is static data, which keeps this
 /// pure.
@@ -646,7 +648,7 @@ mod tests {
 
     // --- ADR-0028 cold reload: pure reconcile + effective-def drift ------------
 
-    /// Build a config-of-record from `src` (empty recipe map — `reconcile` reads only
+    /// Builds a config-of-record from `src` (empty recipe map — `reconcile` reads only
     /// the config + the running set).
     fn cor(src: &str) -> ConfigOfRecord {
         ConfigOfRecord {
@@ -1028,6 +1030,8 @@ mod tests {
             r.orphan_defs.keys().collect::<Vec<_>>()
         );
 
+        // And a config that names it again re-adds it **fresh** — never adopting the dead
+        // instance, since the name is no longer running.
         let after = swap(load_src(&only_a()), r);
         let back = reconcile(&after, &load_src(&a_and_b()), &running(&["a"]));
         assert_eq!(

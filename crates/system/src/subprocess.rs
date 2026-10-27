@@ -92,13 +92,13 @@ impl SpawnSpec {
         }
     }
 
-    /// Append one argument.
+    /// Appends one argument.
     pub fn arg(mut self, arg: impl Into<OsString>) -> Self {
         self.args.push(arg.into());
         self
     }
 
-    /// Append several arguments.
+    /// Appends several arguments.
     pub fn args<I, S>(mut self, args: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -108,25 +108,25 @@ impl SpawnSpec {
         self
     }
 
-    /// Run in `dir` (the call site's working directory).
+    /// Runs in `dir` (the call site's working directory).
     pub fn current_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.cwd = Some(dir.into());
         self
     }
 
-    /// Add the structural granted directories a confining backend binds read-write.
+    /// Adds the structural granted directories a confining backend binds read-write.
     pub fn granted_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.granted_dirs = dirs;
         self
     }
 
-    /// Add the read-only carve-outs inside the read-write grant.
+    /// Adds the read-only carve-outs inside the read-write grant.
     pub fn read_only_carveouts(mut self, carveouts: Vec<PathBuf>) -> Self {
         self.read_only_carveouts = carveouts;
         self
     }
 
-    /// Add the given environment variables to the child.
+    /// Adds the given environment variables to the child.
     pub fn envs<I, K, V>(mut self, vars: I) -> Self
     where
         I: IntoIterator<Item = (K, V)>,
@@ -138,13 +138,13 @@ impl SpawnSpec {
         self
     }
 
-    /// Set the child's stdio intent (default [`SpawnStdio::Inherit`]).
+    /// Sets the child's stdio intent (default [`SpawnStdio::Inherit`]).
     pub fn stdio(mut self, stdio: SpawnStdio) -> Self {
         self.stdio = stdio;
         self
     }
 
-    /// Set the run context a deferred `@{run:KEY}` policy path late-binds against.
+    /// Sets the run context a deferred `@{run:KEY}` policy path late-binds against.
     pub fn sandbox_context(mut self, context: BTreeMap<String, String>) -> Self {
         self.context = context;
         self
@@ -164,7 +164,7 @@ impl SpawnSpec {
             .with_context(self.context.clone()))
     }
 
-    /// Build the `Command` for this spec with `plan`'s launcher prefix and env additions;
+    /// Builds the `Command` for this spec with `plan`'s launcher prefix and env additions;
     /// an identity plan builds exactly the `Command` the call site described. Stdio, cwd and
     /// env are applied here, after the launcher, so it can never strand them.
     fn build(&self, plan: &LaunchPlan) -> Command {
@@ -300,7 +300,7 @@ impl ChildProcessGroups {
         self.confiner.is_some()
     }
 
-    /// Record that the group `pgid` was launched detached, a process kept alive outside
+    /// Records that the group `pgid` was launched detached, a process kept alive outside
     /// afkd: by `service`, if any, so a graceful quit stops it last. It is never reaped, so
     /// its cgroup leaf lingers until its last process exits.
     pub fn mark_detached(&self, service: Option<&str>, pgid: Pid) {
@@ -313,7 +313,7 @@ impl ChildProcessGroups {
         }
     }
 
-    /// Forget a group once its child has been reaped, and remove its cgroup leaf: the
+    /// Forgets a group once its child has been reaped, and removes its cgroup leaf: the
     /// child's OOM kill, when its ceiling killed it.
     pub fn deregister(&self, pgid: Pid) -> Option<OomKill> {
         lock(&self.groups).retain(|g| g.pgid != pgid);
@@ -323,7 +323,7 @@ impl ChildProcessGroups {
         }
     }
 
-    /// Take `pgid`'s cgroup leaf out of the record.
+    /// Takes `pgid`'s cgroup leaf out of the record.
     fn take_leaf(&self, pgid: Pid) -> Option<Leaf> {
         let mut leaves = lock(&self.leaves);
         let at = leaves.iter().position(|(owner, _)| *owner == pgid)?;
@@ -450,7 +450,7 @@ impl ChildProcessGroups {
         }
     }
 
-    /// Spawn `spec`'s child tracked, wait for it capturing its output, then deregister it:
+    /// Spawns `spec`'s child tracked, waits for it capturing its output, then deregisters it:
     /// the worktree adapter needs git's stderr. Its own git spawns pass an empty `sandbox`,
     /// since they are afkd's infrastructure, not the confined workload.
     pub fn output_tracked(
@@ -485,7 +485,7 @@ impl ChildProcessGroups {
 }
 
 impl ProcessGroups for ChildProcessGroups {
-    /// Stop every group under `token` with the escalating signal sequence: the per-agent
+    /// Stops every group under `token` with the escalating signal sequence: the per-agent
     /// deadline path.
     fn kill_group(&self, token: &str) {
         for pgid in self.covered(token) {
@@ -535,13 +535,13 @@ impl ProcessGroups for ChildProcessGroups {
 trait EscalationOps {
     /// Whether the group still has any process (the signal-0 probe in production).
     fn present(&self) -> bool;
-    /// Send `signal` to the whole group.
+    /// Sends `signal` to the whole group.
     fn signal(&self, signal: Signal);
-    /// Wait up to `grace` for the group to disappear; `true` if it did.
+    /// Waits up to `grace` for the group to disappear; `true` if it did.
     fn wait_until_gone(&self, grace: Duration) -> bool;
 }
 
-/// Escalate one group up the ladder `signals`, the matching grace of `graces` after each
+/// Escalates one group up the ladder `signals`, the matching grace of `graces` after each
 /// but the last, stopping the instant the group is gone.
 fn run_escalation(ops: &impl EscalationOps, signals: &[Signal], graces: &[Duration]) {
     for (i, signal) in signals.iter().enumerate() {
@@ -561,7 +561,7 @@ fn run_escalation(ops: &impl EscalationOps, signals: &[Signal], graces: &[Durati
     }
 }
 
-/// Stop one real group the way a timed-out `sh(...)` call's is stopped: SIGTERM, then
+/// Stops one real group the way a timed-out `sh(...)` call's is stopped: SIGTERM, then
 /// SIGKILL after `grace` if it is still there ([`TERMINATE`]).
 pub(crate) fn terminate(pgid: Pid, grace: Duration) {
     run_escalation(&RealOps(pgid), &TERMINATE, &[grace]);
@@ -579,7 +579,7 @@ impl EscalationOps for RealOps {
         let _ = killpg(self.0, signal);
     }
 
-    /// Poll up to `grace` for the group to disappear; `true` if it did.
+    /// Polls up to `grace` for the group to disappear; `true` if it did.
     fn wait_until_gone(&self, grace: Duration) -> bool {
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
@@ -608,7 +608,7 @@ mod tests {
     use std::thread;
 
     impl ChildProcessGroups {
-        /// Record a freshly spawned child group under `token`.
+        /// Records a freshly spawned child group under `token`.
         fn register(&self, token: &str, pgid: Pid) {
             lock(&self.groups).push(Group {
                 token: token.to_string(),
@@ -616,8 +616,8 @@ mod tests {
             });
         }
 
-        /// Build `spec`'s child in its own process group, register it under `token`,
-        /// wait for it (reaping it), then deregister it: the spawn → wait → deregister
+        /// Builds `spec`'s child in its own process group, registers it under `token`,
+        /// waits for it (reaping it), then deregisters it: the spawn → wait → deregister
         /// round the production paths inline.
         fn run_tracked(
             &self,
@@ -671,7 +671,7 @@ mod tests {
         }
     }
 
-    /// Write an executable launcher script that creates `marker` then execs its
+    /// Writes an executable launcher script that creates `marker` then execs its
     /// arguments — the fake isolation launcher a [`MarkingConfiner`] prepends.
     ///
     /// The write handle is fsync'd and dropped *before* `chmod`, shrinking the
@@ -1122,12 +1122,13 @@ mod tests {
         }
     }
 
-    /// A group that never goes drives the full shutdown ladder — `[SIGINT, SIGINT,
-    /// SIGTERM, SIGKILL]` over the per-gap `[5s, 1s, 1s]`, summing to the 7 s
-    /// worst-case bound with no grace after the final SIGKILL. One already gone
-    /// before the first signal is never signalled or waited on (the `present()` probe
-    /// at the top of the loop). A timed-out `sh`'s ladder is SIGTERM, its one grace,
-    /// then SIGKILL.
+    /// Over [`FakeOps`]: the ladder signals in order and stops the instant
+    /// the group is gone. A group that never goes drives the full shutdown ladder —
+    /// `[SIGINT, SIGINT, SIGTERM, SIGKILL]` over the per-gap `[5s, 1s, 1s]`, summing
+    /// to the 7 s worst-case bound with no grace after the final SIGKILL. One already
+    /// gone before the first signal is never signalled or waited on (the `present()`
+    /// probe at the top of the loop). A timed-out `sh`'s ladder is SIGTERM, its one
+    /// grace, then SIGKILL.
     #[test]
     fn the_ladder_stops_where_the_group_goes() {
         use Signal::{SIGINT, SIGKILL, SIGTERM};
@@ -1155,8 +1156,8 @@ mod tests {
             ),
             (&ESCALATION, &GRACES, Some(0), vec![], vec![]),
             (&ESCALATION, &GRACES, Some(1), vec![SIGINT], vec![five]),
-            // Survives both SIGINTs, goes during the SIGTERM grace: SIGKILL is never
-            // reached, an early exit at a non-boundary rung.
+            // A group that survives both SIGINTs and goes during the SIGTERM grace: SIGKILL is
+            // never reached, an early exit at a non-boundary rung.
             (
                 &ESCALATION,
                 &GRACES,
@@ -1179,7 +1180,7 @@ mod tests {
         }
     }
 
-    /// Spawn a long `sleep` in its own group and verify [`ProcessGroups::kill_group`]
+    /// Spawns a long `sleep` in its own group and verifies [`ProcessGroups::kill_group`]
     /// escalation actually terminates the whole tree (bounded, fast: the first
     /// SIGINT ends `sleep`, and a reaper thread reaps it so the group is seen
     /// gone well within the grace).
@@ -1337,7 +1338,7 @@ mod tests {
         );
     }
 
-    /// Plant an `+x` `exit 0` script and return it alongside a **writable** handle
+    /// Plants an `+x` `exit 0` script and returns it alongside a **writable** handle
     /// held open on it. Linux `execve` returns `ETXTBSY` while any process holds a
     /// write fd to the target, so this deterministically reproduces the
     /// write-then-exec race the chokepoint's retry absorbs — no timing dependence.

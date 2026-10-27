@@ -57,7 +57,7 @@ pub struct SettingsError {
 }
 
 impl SettingsTree {
-    /// Build a tree from its entries, in source order.
+    /// Builds a tree from its entries, in source order.
     pub fn from_entries(entries: Vec<SettingsEntry>) -> Self {
         SettingsTree { entries }
     }
@@ -286,7 +286,7 @@ impl SettingsTree {
         self.find(key).map_or(0, |e| e.line)
     }
 
-    /// Reject any key not in `allowed`, with a "did you mean …?" hint, then any key written
+    /// Rejects any key not in `allowed`, with a "did you mean …?" hint, then any key written
     /// more than once that is not in `repeatable`, since the scalar accessors are first-wins
     /// and would drop the repeat silently. `repeatable` is what the block reads as a
     /// sequence, which is not every listed key: `hourly`'s `between` is a two-bound window. The
@@ -335,7 +335,7 @@ impl SettingsTree {
     }
 }
 
-/// Parse a boolean prop value: `yes`/`true`/`1`/`on` or `no`/`false`/`0`/`off`, else
+/// Parses a boolean prop value: `yes`/`true`/`1`/`on` or `no`/`false`/`0`/`off`, else
 /// `None`. Case-sensitive, as strict as the duration literals.
 pub(crate) fn parse_bool(s: &str) -> Option<bool> {
     match s {
@@ -356,7 +356,7 @@ mod tests {
 
     use super::*;
 
-    /// Build a one-level tree from `(key, value)` pairs at line 0, each entry
+    /// Builds a one-level tree from `(key, value)` pairs at line 0, each entry
     /// carrying only the inline value (no nested block).
     fn tree(entries: Vec<(&str, Option<SettingsValue>)>) -> SettingsTree {
         SettingsTree::from_entries(
@@ -739,7 +739,7 @@ mod tests {
         assert_eq!(err.line, 5);
     }
 
-    /// Build an entry at an explicit source line — the new-fault tests are about
+    /// Builds an entry at an explicit source line — the new-fault tests are about
     /// *which* line each diagnostic names, so they cannot use the line-`0` helpers.
     fn entry_at(key: &str, line: usize, value: Option<SettingsValue>) -> SettingsEntry {
         SettingsEntry {

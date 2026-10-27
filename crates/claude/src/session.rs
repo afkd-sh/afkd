@@ -1,4 +1,4 @@
-//! Derive a stable `claude` session id from an agent's resolved session key (ADR-0067):
+//! Derives a stable `claude` session id from an agent's resolved session key (ADR-0067):
 //! a deterministic v5 uuid over `<service>/<agent>/<key>`, so the same triple always
 //! resumes the same conversation and afkd persists no key→id map.
 
@@ -8,7 +8,7 @@ use uuid::Uuid;
 /// existing session id derives from it, so a new value would orphan every conversation.
 pub(crate) const NAMESPACE: Uuid = Uuid::from_u128(0x9f2b_6d41_7c58_4e0a_b3d6_1a8f_25c4_e90b);
 
-/// Fold `<service>/<agent>/<resolved key>` into the session's uuid, as `--session-id` and
+/// Folds `<service>/<agent>/<resolved key>` into the session's uuid, as `--session-id` and
 /// `--resume` expect. The service keeps two services grooming one unit from sharing a
 /// conversation; it is empty for `None`.
 pub fn session_id(service: Option<&str>, agent: &str, resolved_key: &str) -> String {

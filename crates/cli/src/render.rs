@@ -31,7 +31,7 @@ const ITEM_WIDTH: usize = 25;
 /// Label-column width for the (wider) `EXAMPLES` invocations.
 const EXAMPLE_WIDTH: usize = 24;
 
-/// Decide a stream's [`ColorChoice`] from whether that stream is a terminal: `termcolor`'s
+/// Decides a stream's [`ColorChoice`] from whether that stream is a terminal: `termcolor`'s
 /// `Auto` consults only `TERM`/`NO_COLOR`, so alone it would write escapes into a redirect.
 fn color_choice(is_tty: bool) -> ColorChoice {
     if is_tty {
@@ -41,12 +41,12 @@ fn color_choice(is_tty: bool) -> ColorChoice {
     }
 }
 
-/// Open stdout as a color-aware sink, coloured only when stdout itself is a terminal.
+/// Opens stdout as a color-aware sink, coloured only when stdout itself is a terminal.
 fn stdout_stream() -> StandardStream {
     StandardStream::stdout(color_choice(io::stdout().is_terminal()))
 }
 
-/// Open stderr as a color-aware sink, coloured only when stderr itself is a terminal.
+/// Opens stderr as a color-aware sink, coloured only when stderr itself is a terminal.
 fn stderr_stream() -> StandardStream {
     StandardStream::stderr(color_choice(io::stderr().is_terminal()))
 }
@@ -58,13 +58,13 @@ fn stderr_buffered() -> BufferedStandardStream {
     BufferedStandardStream::stderr(color_choice(io::stderr().is_terminal()))
 }
 
-/// Print the help screen to stdout.
+/// Prints the help screen to stdout.
 pub(crate) fn help(version: &str) {
     let mut out = stdout_stream();
     let _ = write_usage(&mut out, version);
 }
 
-/// Render the title, tagline and the `USAGE`/`COMMANDS`/`OPTIONS`/`EXAMPLES` sections.
+/// Renders the title, tagline and the `USAGE`/`COMMANDS`/`OPTIONS`/`EXAMPLES` sections.
 fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     bold(out, "afkd")?;
     writeln!(out, " {version}")?;
@@ -294,20 +294,20 @@ fn bold(out: &mut dyn WriteColor, text: &str) -> io::Result<()> {
     out.reset()
 }
 
-/// Write each line of a report `afkd-app` composed to stdout.
+/// Writes each line of a report `afkd-app` composed to stdout.
 fn print_lines(lines: impl IntoIterator<Item = impl Display>) {
     for line in lines {
         println!("{line}");
     }
 }
 
-/// Render a fault to stderr as `<who>: <message>`: a bare `afkd` for a refusal of the
+/// Renders a fault to stderr as `<who>: <message>`: a bare `afkd` for a refusal of the
 /// invocation itself, `afkd <verb>` where the verb has to be named.
 pub(crate) fn fault(who: &str, message: impl Display) {
     eprintln!("{who}: {message}");
 }
 
-/// Refuse unrecognized input to stderr, with the `→` line under it when there is one.
+/// Refuses unrecognized input to stderr, with the `→` line under it when there is one.
 pub(crate) fn refusal(words: &[String], hint: Option<&str>) {
     for line in refusal_lines(words, hint) {
         eprintln!("{line}");
@@ -354,7 +354,7 @@ pub(crate) fn no_service() {
     eprintln!("No runnable service is configured.");
 }
 
-/// Print the `afkd unpack-skills` confirmation to stdout.
+/// Prints the `afkd unpack-skills` confirmation to stdout.
 pub(crate) fn unpack_skills_success(report: &UnpackReport) {
     println!("{}", unpack_skills_success_line(report));
 }
@@ -378,7 +378,7 @@ pub(crate) fn unpack_skills_success_line(report: &UnpackReport) -> String {
     )
 }
 
-/// Print the `afkd plugins` listing, composed in `afkd-app`, to stdout.
+/// Prints the `afkd plugins` listing, composed in `afkd-app`, to stdout.
 pub(crate) fn plugins_report(report: &PluginsReport) {
     print_lines(&report.lines);
 }
@@ -390,7 +390,7 @@ pub(crate) const INSTALL_USAGE: &str =
 /// The `afkd --install` usage line, for a missing file; the caller exits 2.
 pub(crate) const INSTALL_FILE_USAGE: &str = "afkd: --install needs a file: afkd --install FILE";
 
-/// Print what `afkd --install` put in place: the config's warnings with it there on stderr,
+/// Prints what `afkd --install` put in place: the config's warnings with it there on stderr,
 /// then where it went on stdout.
 pub(crate) fn file_installed(file: &str, installed: &InstalledFile) {
     for warning in &installed.warnings {
@@ -403,7 +403,7 @@ pub(crate) fn file_installed(file: &str, installed: &InstalledFile) {
 pub(crate) const UNINSTALL_USAGE: &str =
     "afkd: uninstall needs a plugin: afkd uninstall NAME (as `afkd plugins` names it)";
 
-/// Print the `afkd install` confirmation to stdout: what was placed, its version, and the
+/// Prints the `afkd install` confirmation to stdout: what was placed, its version, and the
 /// recorded source, echoed because a local path is canonicalised.
 pub(crate) fn install_report(report: &InstallReport) {
     print_lines(install_report_lines(report));
@@ -430,13 +430,13 @@ pub(crate) fn install_report_lines(report: &InstallReport) -> Vec<String> {
 /// `Display`, carried across the crate boundary as a string.
 const COMPANION_SHAPE: &str = "companion";
 
-/// Print the `afkd uninstall` confirmation to stdout, and any advisory to stderr.
+/// Prints the `afkd uninstall` confirmation to stdout, and any advisory to stderr.
 pub(crate) fn uninstall_report(report: &UninstallReport) {
     println!("Uninstalled {}", report.name);
     plugin_verb_warnings(&report.warnings);
 }
 
-/// Print an `afkd update` sweep: one line per plugin, then the summary. A refusal or fault
+/// Prints an `afkd update` sweep: one line per plugin, then the summary. A refusal or fault
 /// goes to stderr, so `afkd update > log` keeps the reasons visible; the summary always
 /// prints on stdout, as the sweep's verdict.
 pub(crate) fn update_report(report: &UpdateReport) {
@@ -495,7 +495,7 @@ pub(crate) fn update_summary_line(report: &UpdateReport) -> String {
     parts.join(", ")
 }
 
-/// Render a plugin verb's advisories to stderr. Never a failure on its own: the caller still
+/// Renders a plugin verb's advisories to stderr. Never a failure on its own: the caller still
 /// exits 0.
 pub(crate) fn plugin_verb_warnings(warnings: &[String]) {
     for warning in warnings {
@@ -503,7 +503,7 @@ pub(crate) fn plugin_verb_warnings(warnings: &[String]) {
     }
 }
 
-/// Print the `afkd self-uninstall` survey to stdout: one numbered row per item with its
+/// Prints the `afkd self-uninstall` survey to stdout: one numbered row per item with its
 /// size, the paths and refs under it, and what is kept or was skipped.
 pub(crate) fn self_uninstall_list(survey: &Survey) {
     print_lines(self_uninstall_list_lines(survey));
@@ -579,7 +579,7 @@ pub(crate) fn self_uninstall_dry_run_line(chosen: &[bool]) -> String {
     line
 }
 
-/// Print what removing one item did: each removal to stdout, each thing left behind and
+/// Prints what removing one item did: each removal to stdout, each thing left behind and
 /// each note to stderr.
 pub(crate) fn self_uninstall_removal(removal: &Removal) {
     for removed in &removal.removed {
@@ -632,12 +632,12 @@ pub(crate) fn queue_usage_line() -> String {
     )
 }
 
-/// Print one path `afkd fmt` changed, or would change, alone on its line.
+/// Prints one path `afkd fmt` changed, or would change, alone on its line.
 pub(crate) fn fmt_changed(path: &str) {
     println!("{path}");
 }
 
-/// Render why `afkd fmt` left one file as it was, to stderr. The caller exits 1.
+/// Renders why `afkd fmt` left one file as it was, to stderr. The caller exits 1.
 pub(crate) fn fmt_fault(path: &str, fault: &FmtFault) {
     for text in fmt_fault_lines(path, fault) {
         eprint!("{text}");
@@ -665,12 +665,12 @@ pub(crate) fn fmt_fault_lines(path: &str, fault: &FmtFault) -> Vec<String> {
     }
 }
 
-/// Print the `afkd status` report, composed in `afkd-app`, to stdout.
+/// Prints the `afkd status` report, composed in `afkd-app`, to stdout.
 pub(crate) fn status_report(report: &StatusReport) {
     print_lines(&report.lines);
 }
 
-/// Print the `afkd runs` listing, composed in `afkd-app`, to stdout.
+/// Prints the `afkd runs` listing, composed in `afkd-app`, to stdout.
 pub(crate) fn runs_report(report: &RunsReport) {
     print_lines(&report.lines);
 }
@@ -692,12 +692,12 @@ pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
     )
 }
 
-/// Render the local `validate` report of the config at `path` through [`validate_card`].
+/// Renders the local `validate` report of the config at `path` through [`validate_card`].
 pub(crate) fn validate_report(path: &str, report: &ValidationReport, json: bool) {
     validate_card(&afkd_app::validate_card(path, report), json);
 }
 
-/// Render one composed findings card, the one renderer both transports end at, so a config's
+/// Renders one composed findings card, the one renderer both transports end at, so a config's
 /// faults cannot be worded twice. The findings go to stderr, the verdict to stdout; under
 /// `json` each row is its JSON object instead.
 pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
@@ -786,7 +786,7 @@ fn glyph_color(glyph: char) -> Option<Color> {
     }
 }
 
-/// Write one line, colouring only its leading severity glyph; a piped capture is exactly
+/// Writes one line, colouring only its leading severity glyph; a piped capture is exactly
 /// `line + "\n"`.
 fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
     if let Some((idx, glyph, color)) = line
@@ -806,7 +806,7 @@ fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
     writeln!(out)
 }
 
-/// Write the findings card, colouring only the glyph. A file's errors past
+/// Writes the findings card, colouring only the glyph. A file's errors past
 /// [`MAX_ERRORS_PER_FILE`](afkd_app::MAX_ERRORS_PER_FILE) collapse into one
 /// `... and N more in <file>` line.
 fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result<()> {
@@ -872,14 +872,14 @@ pub(crate) fn warning_lines(warnings: &[ConfigWarning], json: bool) -> Vec<Strin
         .collect()
 }
 
-/// Print the `doctor` readiness report, for both verdicts: the check rows, then the
+/// Prints the `doctor` readiness report, for both verdicts: the check rows, then the
 /// readiness line. An indeterminate probe adds a caveat there, so the operator knows part of
 /// the gap is "investigate the probe", not "provision a tool".
 pub(crate) fn report(report: &ReadinessReport) {
     let _ = write_report(&mut stdout_stream(), report);
 }
 
-/// Render a readiness report to any color-aware sink: the rows, a blank line when there
+/// Renders a readiness report to any color-aware sink: the rows, a blank line when there
 /// were any, then the readiness line.
 fn write_report(out: &mut dyn WriteColor, report: &ReadinessReport) -> io::Result<()> {
     let rows = readiness_rows(&report.findings);
@@ -962,7 +962,7 @@ fn finding_id(finding: &ProbeFinding) -> String {
     }
 }
 
-/// Render an error escaping to the top: the config banner for the two pre-config faults
+/// Renders an error escaping to the top: the config banner for the two pre-config faults
 /// (HOME unset, bootstrap I/O), else the generic unexpected-error banner with its causes.
 pub(crate) fn error(err: &anyhow::Error) {
     if let Some(path_err) = err.downcast_ref::<DefaultConfigPathError>() {
@@ -983,14 +983,14 @@ pub(crate) fn error(err: &anyhow::Error) {
     }
 }
 
-/// Write the bold-red "Could not load configuration:" banner with `err`'s message.
+/// Writes the bold-red "Could not load configuration:" banner with `err`'s message.
 fn config_message(err: &dyn std::fmt::Display) {
     let mut out = stderr_stream();
     bold_red(&mut out, "Could not load configuration:");
     let _ = writeln!(out, " {err}");
 }
 
-/// Render a single `ConfigError` from the run or doctor path on the findings card: the
+/// Renders a single `ConfigError` from the run or doctor path on the findings card: the
 /// fallback for the rare fault the strict load raises that the collecting pass recovered from.
 pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool) {
     let finding = Finding {
@@ -1009,7 +1009,7 @@ pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool) {
     validate_report(&path.display().to_string(), &report, json);
 }
 
-/// Write `text` in bold red (best effort), then reset.
+/// Writes `text` in bold red (best effort), then reset.
 fn bold_red(out: &mut StandardStream, text: &str) {
     let mut spec = ColorSpec::new();
     spec.set_fg(Some(Color::Red)).set_bold(true);
@@ -1173,9 +1173,9 @@ mod tests {
     fn error_routes_pre_config_faults_and_generic_faults_to_their_banners() {
         // `error` routes the two pre-config, app-owned faults ($HOME-unset,
         // bootstrap) to the "Could not load configuration:" banner and any other
-        // error to the generic unexpected-error path. Config-core `ConfigError`s no
-        // longer reach here — they render through the aligned findings card — so this
-        // no longer drives one. Both write to stderr; here we only drive each arm so
+        // error to the generic unexpected-error path. Config-core `ConfigError`s never
+        // reach here — they render through the aligned findings card — so this
+        // drives none. Both write to stderr; here we only drive each arm so
         // no renderer is dead (the banner text itself is asserted end-to-end in the
         // CLI integration tests).
         //
@@ -1204,7 +1204,7 @@ mod tests {
     fn row_pads_to_its_column_and_never_glues() {
         // A label shorter than its column is padded out to `width`, so a section's
         // descriptions share one column; one as long as it, or longer, still keeps a
-        // two-space gutter rather than gluing (the old `{label:<width$}` formula's bug).
+        // two-space gutter rather than gluing, as a bare `{label:<width$}` would.
         for (label, want) in [
             ("ab", "  ab      desc\n"),
             ("abcdefgh", "  abcdefgh  desc\n"),
@@ -1348,7 +1348,7 @@ mod tests {
         );
     }
 
-    /// Render a readiness report to a plain (color-stripped) in-memory buffer. The
+    /// Renders a readiness report to a plain (color-stripped) in-memory buffer. The
     /// `NoColor` sink stands in for a non-TTY / `NO_COLOR` target, so every exact-byte
     /// doctor assertion also proves colour auto-strips to the identical plain bytes.
     fn report_to_string(report: &ReadinessReport) -> String {
@@ -1676,8 +1676,8 @@ mod tests {
         // cannot and should not coincide with each other — only with their own siblings.)
         //
         // The fixture is genuinely adversarial: `WIDE` is off by 2 columns per occurrence
-        // under a `char` count, which is exactly the measurement the findings card used to
-        // make in `card_widths`/`pad`.
+        // under a `char` count, which is exactly the measurement a `char`-counting
+        // `card_widths`/`pad` would make.
         assert_eq!(WIDE.chars().count() + 2, WIDE.width(), "the token bites");
 
         // (a) The findings card, over a wide row and an ASCII row that both carry a `→`.

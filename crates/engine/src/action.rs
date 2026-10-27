@@ -24,7 +24,7 @@ pub struct ActionEnd {
 
 /// A plugin scope that is set up: what tears it down (lang-v2 §15.2).
 pub trait PluginScope {
-    /// Ask the plugin to tear the scope down. `Err` is the teardown's failure, worded in
+    /// Asks the plugin to tear the scope down. `Err` is the teardown's failure, worded in
     /// full: `<install>.<withable> teardown: <why>`.
     fn exit(self: Box<Self>) -> Result<(), String>;
 }
@@ -39,7 +39,7 @@ pub trait PluginActions: Send + Sync {
     /// their own: true only for the plugin whose trigger stamped it.
     fn serves(&self, install: &str) -> bool;
 
-    /// Call `action` of plugin `install` with `args`, in written order, each named or
+    /// Calls `action` of plugin `install` with `args`, in written order, each named or
     /// positional. `action` is the plugin's own name for it, never a file's alias.
     fn call(
         &self,
@@ -48,7 +48,7 @@ pub trait PluginActions: Send + Sync {
         args: Vec<(Option<String>, Value)>,
     ) -> Result<ActionEnd, String>;
 
-    /// Ask plugin `install` to set up the scope of its withable `withable` with `args`, as
+    /// Asks plugin `install` to set up the scope of its withable `withable` with `args`, as
     /// [`call`](Self::call) takes them. `Err` is the setup's failure, worded in full:
     /// `<install>.<withable>: <why>`, a refusal and a broken wire alike.
     fn enter(
@@ -117,12 +117,12 @@ impl ActionHandle {
         Self(actions)
     }
 
-    /// Forward [`PluginActions::serves`].
+    /// Forwards [`PluginActions::serves`].
     pub fn serves(&self, install: &str) -> bool {
         self.0.serves(install)
     }
 
-    /// Forward [`PluginActions::call`].
+    /// Forwards [`PluginActions::call`].
     pub fn call(
         &self,
         install: &str,
@@ -132,7 +132,7 @@ impl ActionHandle {
         self.0.call(install, action, args)
     }
 
-    /// Forward [`PluginActions::enter`].
+    /// Forwards [`PluginActions::enter`].
     pub fn enter(
         &self,
         install: &str,
@@ -147,7 +147,7 @@ impl ActionHandle {
 /// one child of the plugin, run under the calling context's sandbox, env, working dir and
 /// process group. `Err` and [`ActionEnd`] split as for [`PluginActions::call`].
 pub trait PluginCalls {
-    /// Call `action` of plugin `install` with `args`, in written order, from `ctx`.
+    /// Calls `action` of plugin `install` with `args`, in written order, from `ctx`.
     fn call(
         &self,
         install: &str,
@@ -156,7 +156,7 @@ pub trait PluginCalls {
         ctx: &RunContext,
     ) -> Result<ActionEnd, String>;
 
-    /// Set up the scope of withable `withable` of plugin `install` with `args`, from `ctx`,
+    /// Sets up the scope of withable `withable` of plugin `install` with `args`, from `ctx`,
     /// as [`PluginActions::enter`] does.
     fn enter(
         &self,

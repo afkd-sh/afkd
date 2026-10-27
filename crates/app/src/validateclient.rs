@@ -26,7 +26,7 @@ pub enum ValidateAnswer {
     Unanswered(String),
 }
 
-/// Ask the daemon at `host` whether its own config still loads. The target is required, so a
+/// Asks the daemon at `host` whether its own config still loads. The target is required, so a
 /// configured endpoint can never redirect it. Needs a live daemon, so
 /// `e2e_remote_validate.rs` covers this body.
 pub fn query_validate(host: String) -> ValidateAnswer {
@@ -42,7 +42,7 @@ pub fn query_validate(host: String) -> ValidateAnswer {
     answer(drive(&frames, ANSWER_WAIT, &endpoint), &endpoint)
 }
 
-/// Fold [`drive`]'s result into the answer: an undecodable document is unanswered, never an
+/// Folds [`drive`]'s result into the answer: an undecodable document is unanswered, never an
 /// empty card.
 fn answer(document: Result<String, String>, endpoint: &str) -> ValidateAnswer {
     match document {
@@ -56,7 +56,7 @@ fn answer(document: Result<String, String>, endpoint: &str) -> ValidateAnswer {
     }
 }
 
-/// Read frames until the answer, `Ok(document)` or `Err(text)`; everything else is ignored.
+/// Reads frames until the answer, `Ok(document)` or `Err(text)`; everything else is ignored.
 fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, endpoint: &str) -> Result<String, String> {
     client::await_frame(frames, wait, |frame| match frame {
         Frame::Meta(Meta::Validate { json }) => Some(Ok(json)),
@@ -96,9 +96,12 @@ mod tests {
         // The exact wire order a TCP attach produces: the snapshot, the served backfill burst
         // (tree then log), live events — and then the *other two* served queries' answers,
         // which share this mux and are not this one (a dashboard on the same connection
-        // produces them continuously) — and only then the tail. The answer's document crosses
-        // verbatim; the daemon's two refusals reach the operator as their own text and
-        // resolve at once rather than burning the wait.
+        // produces them continuously) — and only then the tail. The answer's document
+        // crosses verbatim; the daemon's two refusals reach the operator as their own text
+        // and resolve at once rather than burning the wait. A daemon that says plenty and
+        // answers nothing (what an **older** daemon does) or closes the
+        // connection did not answer, naming the endpoint — never a verdict about the config,
+        // which is what keeps "could not ask" out of exit 0 *and* out of a printed `invalid`.
         let document = to_document(&validation_fixture());
         let noise = vec![
             Frame::Meta(Meta::Snapshot {
@@ -179,9 +182,12 @@ mod tests {
 
     #[test]
     fn an_undecodable_document_is_unanswered_and_never_an_empty_card() {
-        // Driven over every degenerate shape the wire can hand a client, and asserted on the
-        // *answer* — `from_document` returning `None` is not enough on its own, since the
-        // decision about what a `None` means lives here.
+        // The sharpest edge, and the one place the whole exit-code contract can be lost
+        // silently: folding a garbled document into an empty card the way `runs`/`doctor` fold
+        // theirs would print `✓ : valid` and exit **0** about a config nobody read. Driven over
+        // every degenerate shape the wire can hand a client, and asserted on the *answer* —
+        // `from_document` returning `None` is not enough on its own, since the decision about
+        // what a `None` means lives here.
         for garbage in [
             "{not json",
             r#"{"rows":[]}"#,

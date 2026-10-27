@@ -139,7 +139,7 @@ pub(crate) const SKILLS_SUBDIR_LEAF: &str = "skills";
 /// config family, so `AFKD_HOME=/var/lib/afkd` carries the plugins along. Nothing creates it.
 pub(crate) const PLUGINS_SUBDIR_LEAF: &str = "plugins";
 
-/// Resolve one of afkd's two directories: an absolute `$AFKD_HOME` verbatim, flat for both
+/// Resolves one of afkd's two directories: an absolute `$AFKD_HOME` verbatim, flat for both
 /// families; else the family's absolute `$XDG_*_HOME` plus `afkd`; else `$HOME`'s default;
 /// else `None`. A relative or blank value counts as unset, as the XDG spec requires, so a
 /// stray empty `$HOME` never drops a tree into the cwd.

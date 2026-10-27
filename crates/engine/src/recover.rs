@@ -20,7 +20,7 @@ pub struct RecoveryScope {
 }
 
 impl RecoveryScope {
-    /// Mark the current thread as recovering until the returned guard drops; nests.
+    /// Marks the current thread as recovering until the returned guard drops; nests.
     pub fn enter() -> Self {
         DEPTH.with(|d| d.set(d.get() + 1));
         Self {

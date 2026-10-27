@@ -15,6 +15,6 @@ pub enum Interrupt {
 
 /// The source of interrupt events the supervisor's shutdown state machine reads.
 pub trait SignalSource {
-    /// Block until the next interrupt arrives.
+    /// Blocks until the next interrupt arrives.
     fn next_interrupt(&self) -> Interrupt;
 }

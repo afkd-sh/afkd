@@ -52,7 +52,7 @@ critic :: agent(claude) {
   deny            GIT_WRITES
 }
 
-// Confine the pipeline to the repo plus its Rust/claude toolchain.
+// Confines the pipeline to the repo plus its Rust/claude toolchain.
 // The run's scratch dir is bound automatically.
 repo_jail :: sandbox {
   network host
@@ -103,7 +103,7 @@ prompt :: proc(name: string) -> string {
   return text
 }
 
-// Build, then critique, up to three times.
+// Builds, then critiques, up to three times.
 gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
     built := builder <- prompt(build)
@@ -135,7 +135,7 @@ implement :: proc(run: core.Run) {
   }
 }
 
-// Commit the approved work, then check the fact rather than the agent's word.
+// Commits the approved work, then checks the fact rather than the agent's word.
 commit :: proc(run: core.Run) {
   committed := builder <- prompt("40-commit.md")
   if !committed.ok { fail("builder: #{committed.error}") }
@@ -219,7 +219,7 @@ discusser :: agent(claude) {
   session         per_claim
 }
 
-// Fetch refs in the shared checkout, read inside a throwaway worktree.
+// Fetches refs in the shared checkout, read inside a throwaway worktree.
 discuss_task :: proc() {
   fetched := git.fetch("origin", "master")
   if !fetched.ok { fail("git fetch: #{fetched.error}") }

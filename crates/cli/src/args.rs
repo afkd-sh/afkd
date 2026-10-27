@@ -13,9 +13,9 @@ use lexopt::prelude::*;
 /// The resolved invocation, decided entirely from the arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Route {
-    /// Print banner, tagline and usage.
+    /// Prints banner, tagline and usage.
     Help,
-    /// Print the bare version string.
+    /// Prints the bare version string.
     Version,
     /// The working mode, reached by a bare `afkd [PATH]`: load and validate config, then
     /// supervise headlessly.
@@ -54,26 +54,26 @@ pub(crate) enum Route {
         /// The target with its sigil stripped; `None` is local or the configured default.
         target: Option<String>,
     },
-    /// Attach the live dashboard (`afkd top`) to a running daemon.
+    /// Attaches the live dashboard (`afkd top`) to a running daemon.
     Top {
         /// The target with its sigil stripped; `None` is local or the configured default.
         target: Option<String>,
     },
-    /// Unpack every bundled skill into `~/.config/afkd/skills`.
+    /// Unpacks every bundled skill into `~/.config/afkd/skills`.
     UnpackSkills,
-    /// List the plugins installed under this host's config directory.
+    /// Lists the plugins installed under this host's config directory.
     Plugins,
-    /// Fetch a plugin from a source and place it under the plugins root; `None` is a usage
+    /// Fetches a plugin from a source and places it under the plugins root; `None` is a usage
     /// refusal.
     Install(Option<String>),
-    /// Advance one installed plugin, or every one for `None`.
+    /// Advances one installed plugin, or every one for `None`.
     Update(Option<String>),
-    /// Remove an installed plugin's directory; `None` is a usage refusal.
+    /// Removes an installed plugin's directory; `None` is a usage refusal.
     Uninstall(Option<String>),
     /// `afkd --install FILE`: copy a `.afkd` file into the daemon's config folder, validate
     /// the config with it there, and reload a running daemon. `None` is a usage refusal.
     InstallFile(Option<String>),
-    /// Remove everything afkd left on this machine, asking per item on a terminal.
+    /// Removes everything afkd left on this machine, asking per item on a terminal.
     SelfUninstall {
         /// Whether `--yes` was given: remove every item but the configuration without asking.
         yes: bool,
@@ -82,10 +82,10 @@ pub(crate) enum Route {
         /// Whether `--dry-run` was given: list, and change nothing.
         dry_run: bool,
     },
-    /// Render a finished run's tree from its `trace.jsonl`, offline: a path, a run directory
+    /// Renders a finished run's tree from its `trace.jsonl`, offline: a path, a run directory
     /// or a `<service>/<run>`. `None` is a usage refusal.
     Trace(Option<String>),
-    /// Send one operator verb to a running daemon and report what it did.
+    /// Sends one operator verb to a running daemon and reports what it did.
     Control {
         /// Which verb was typed; `stop --abandon` arrives as [`ControlVerb::Abandon`].
         verb: ControlVerb,
@@ -94,20 +94,20 @@ pub(crate) enum Route {
         /// The target with its sigil stripped; `None` is local or the configured default.
         target: Option<String>,
     },
-    /// Ask a running daemon to re-read its own config and report whether it went live. It
+    /// Asks a running daemon to re-read its own config and reports whether it went live. It
     /// names no service, so it refuses a positional.
     Reload {
         /// The target with its sigil stripped; `None` is local or the configured default.
         target: Option<String>,
     },
-    /// List a daemon's runs on disk, this host's or the named daemon's.
+    /// Lists a daemon's runs on disk, this host's or the named daemon's.
     Runs {
         /// The service to narrow to; `None` lists every service.
         service: Option<String>,
         /// The target with its sigil stripped; `None` is local or the configured default.
         target: Option<String>,
     },
-    /// Read or set a queue lane's capacity: no lane lists every lane, a lane alone prints its
+    /// Reads or sets a queue lane's capacity: no lane lists every lane, a lane alone prints its
     /// capacity, and both set it absolutely (the wire carries a target, never a delta).
     Queue {
         /// The lane to read or set; `None` lists every lane.
@@ -118,7 +118,7 @@ pub(crate) enum Route {
         /// The target with its sigil stripped; `None` is local or the configured default.
         target: Option<String>,
     },
-    /// Format `.afkd` files in place: files, directories to walk, or a lone `-` for stdin.
+    /// Formats `.afkd` files in place: files, directories to walk, or a lone `-` for stdin.
     Fmt {
         /// The paths as typed; empty is the current directory, and a `-` only arrives alone.
         paths: Vec<String>,
@@ -193,7 +193,7 @@ fn command_word(word: &str) -> Option<Command> {
     })
 }
 
-/// Parse the process arguments `words`, the program name left off, into a [`Route`].
+/// Parses the process arguments `words`, the program name left off, into a [`Route`].
 pub(crate) fn parse(words: Vec<OsString>) -> Result<Route> {
     parse_from(lexopt::Parser::from_args(words))
 }

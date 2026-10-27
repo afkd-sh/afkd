@@ -267,7 +267,7 @@ const HOME_ANCHORS: &[&str] = &["~/", "$HOME/", "<home>/", "<afkd-home>/", "/hom
 const RETIRED_SOCKET_LEAF: &str = "afkd.sock";
 
 /// The retired **data family**'s two spellings (ADR-0075 corrected 2026-08-19): the
-/// directory that no longer exists, and the variable no code path reads any more. Both
+/// directory afkd never creates, and the variable no code path reads. Both
 /// needles in one guard, so "no `~/.local/share/afkd` survives" and "a tree-wide search
 /// for `$XDG_DATA_HOME` finds nothing" are discharged together — they are the same drift.
 ///
@@ -331,7 +331,7 @@ const WEB_UI_MANIFEST: &str = include_str!(concat!(
     "/../../examples/plugins/@examples/web_ui/afkd-plugin.toml"
 ));
 
-/// Install the plugins the manuals' fences import or configure under `home`: the
+/// Installs the plugins the manuals' fences import or configure under `home`: the
 /// [`stand_ins`] `afkd_lang::fence` checks a fence against in process, each manifest written
 /// to its install dir and each skill it ships planted under its `skills/`. Nothing is
 /// executed — `validate` reads a manifest and never runs the plugin — so no executable is
@@ -680,7 +680,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "exec",
 ];
 
-/// Strip fenced code blocks, returning the surviving prose lines as
+/// Strips fenced code blocks, returning the surviving prose lines as
 /// `(1-based line number, text)`.
 ///
 /// The doc→language claim is about **prose and tables** — that is where an
@@ -777,7 +777,7 @@ const VALIDATED_OPENERS: &[&str] = &["```conf", "```afkd"];
 /// such rather than framing it in a directive. Known, and never validated, like `text`.
 const AFKD_FRAGMENT: &str = "```afkd fragment";
 
-/// Extract every ```` ```conf ```` and ```` ```afkd ```` block from `page`, with the shape
+/// Extracts every ```` ```conf ```` and ```` ```afkd ```` block from `page`, with the shape
 /// declared above it. The info string must be exactly `conf` or `afkd`, so ```` ```text ````
 /// sketches and [`AFKD_FRAGMENT`] fences are skipped; any other `afkd…` info string is a
 /// failure, so a mistyped tag cannot drop a fence from the gate unseen.
@@ -858,7 +858,7 @@ fn orphan_directive(page: &str, at: usize) -> String {
     )
 }
 
-/// Parse one directive line (already trimmed of leading whitespace). The grammar is
+/// Parses one directive line (already trimmed of leading whitespace). The grammar is
 /// `<!-- validate: SHAPE -->`, `<!-- validate: SHAPE each -->`, `<!-- validate: each -->`
 /// (a complete file written as alternatives), or `<!-- validate: file PATH -->`.
 fn parse_directive(page: &str, at: usize, line: &str) -> Result<Directive, String> {
@@ -946,7 +946,7 @@ enum Unit {
     Tree(Vec<Snippet>),
 }
 
-/// Group a page's fences into what is validated together: each fence on its own, except
+/// Groups a page's fences into what is validated together: each fence on its own, except
 /// that a `file daemon.afkd` fence opens a package tree the `file` fences after it join —
 /// until the next `conf` fence that is not a `file` one, or the next `file daemon.afkd`.
 /// Prose and `text` fences may sit between a tree's files, which is how a manual shows
@@ -1049,8 +1049,8 @@ fn snippet_failure(at: &str, shape: Shape, block: &str, text: &str, output: &str
     )
 }
 
-/// Write `files` (config-dir-relative path, text) under a fresh `$HOME` with
-/// [`seed_v2_plugins`]' plugins installed, and run `afkd validate` there: whether it exited
+/// Writes `files` (config-dir-relative path, text) under a fresh `$HOME` with
+/// [`seed_v2_plugins`]' plugins installed, and runs `afkd validate` there: whether it exited
 /// 0, and everything it printed. Exit 0 is the criterion; warnings are tolerated.
 fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
     let home = tempfile::TempDir::new().expect("tempdir");
@@ -1073,7 +1073,7 @@ fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
     (out.status.code() == Some(0), combined)
 }
 
-/// Read `text` as a `top.afkd` with `afkd_lang::load_top` — what `afkd top` reads, since
+/// Reads `text` as a `top.afkd` with `afkd_lang::load_top` — what `afkd top` reads, since
 /// `afkd validate` never reads the client file — answering every `env.get(name)` with the
 /// placeholder. A `color` that would be set aside is a failure too: a manual's fence must
 /// not need the fallback.
@@ -1091,7 +1091,7 @@ fn read_top(text: &str) -> Result<(), String> {
     }
 }
 
-/// Check one fence of `shape` as its shape says: `Ok`, or the failure message naming `at`.
+/// Checks one fence of `shape` as its shape says: `Ok`, or the failure message naming `at`.
 fn check_fence(at: &str, shape: Shape, block: &str) -> Result<(), String> {
     let (text, verdict) = match shape {
         Shape::Complete | Shape::Decl | Shape::Steps => {
@@ -1110,7 +1110,7 @@ fn check_fence(at: &str, shape: Shape, block: &str) -> Result<(), String> {
     verdict.map_err(|output| snippet_failure(at, shape, block, &text, &output))
 }
 
-/// Check one package tree: every file written at its path, then one `afkd validate`. A
+/// Checks one package tree: every file written at its path, then one `afkd validate`. A
 /// failure names the page and line of the tree's first fence and prints every file.
 fn check_tree(page: &str, files: &[Snippet]) -> Result<(), String> {
     let written: Vec<(&str, &str)> = files
@@ -1143,7 +1143,7 @@ fn check_tree(page: &str, files: &[Snippet]) -> Result<(), String> {
     ))
 }
 
-/// Check one [`Unit`] of `page`: a tree as one load, an `each` fence one alternative at a
+/// Checks one [`Unit`] of `page`: a tree as one load, an `each` fence one alternative at a
 /// time, anything else as its shape says.
 fn check_unit(page: &str, unit: &Unit) -> Result<(), String> {
     let snippet = match unit {
@@ -2473,9 +2473,12 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
 
 #[test]
 fn every_harness_denies_an_unknown_step_in_the_binary_and_in_process() {
-    // Feed each shape a unit carrying an unknown name and require a failure that **names**
-    // it — from the binary and from the in-process check alike — so the denial is about
-    // the block's own content, not the frame tripping over itself.
+    // In the spirit of `the_sweep_guards_are_not_vacuous`: the snippet tests are
+    // positives over a corpus that is currently clean, so a harness that quietly wrapped
+    // its block into something the checker never looks at would pass everything. Feed each
+    // shape a unit carrying an unknown name and require a failure that **names** it — from
+    // the binary and from the in-process check alike — so the denial is about the block's
+    // own content, not the frame tripping over itself.
     //
     // `Shape::ALL` is hand-listed, so the proof is only as wide as it: every spellable
     // shape is in it, `Complete` (which no directive names) is too, and nothing is listed
@@ -2681,8 +2684,8 @@ fn a_conf_fence_with_no_directive_is_validated_as_written() {
     assert!(check_unit("synthetic.md", &Unit::Fence(snippets[2].clone())).is_err());
 }
 
-/// Scan `doc` as the gate does — extract its fences, group them into units, split each
-/// unit into the inputs a check is handed — and return the first failure.
+/// Scans `doc` as the gate does — extracts its fences, groups them into units, splits each
+/// unit into the inputs a check is handed — and returns the first failure.
 fn scan(page: &str, doc: &str) -> Result<(), String> {
     for unit in validation_units(page, conf_snippets(page, doc)?)? {
         unit_inputs(page, &unit)?;
@@ -3157,6 +3160,7 @@ fn unnamed_words(pages: &[(&str, &str)], rows: &[(String, BTreeSet<String>)]) ->
 
 #[test]
 fn every_parser_key_is_documented() {
+    // afkd's features → doc, over both manuals.
     let rows = feature_rows();
     let all: BTreeSet<&String> = rows.iter().flat_map(|(_, keys)| keys).collect();
     for live in ["capacity", "keep_runs", "secret", "on_run", "poll_interval"] {
@@ -3222,9 +3226,10 @@ fn the_manuals_send_the_reader_to_the_language_reference_and_guide() {
 
 #[test]
 fn every_documented_key_exists_in_the_parser() {
-    // Closes the universe over each doc: this is the test that catches a key living
-    // only in a table (`auto_start` for `autostart`, a v1 `persist_runs` left behind),
-    // which no snippet contains and the inventory cannot see.
+    // Doc → language, over both manuals. Closes the universe over each doc: this
+    // is the test that catches a key living only in a table (`auto_start` for
+    // `autostart`, a v1 `persist_runs` left behind), which no snippet contains and the
+    // inventory cannot see.
     let mut known = inventory();
     known.extend(language_words());
     let mut strays: Vec<String> = Vec::new();
@@ -3299,9 +3304,10 @@ fn v1_spellings(doc: &str) -> Vec<(usize, &'static str)> {
 
 #[test]
 fn neither_manual_spells_v1_syntax() {
-    // The snippet gate already refuses a v1 fence the binary would not load, but prose
-    // and tables are not loaded, so a v1 step or keyword left in a sentence would teach a
-    // reader — and a model — the language that no longer exists.
+    // Both manuals document v2 and nothing else. The snippet gate already
+    // refuses a v1 fence the binary would not load, but prose and tables are not loaded,
+    // so a v1 step or keyword left in a sentence would teach a reader — and a model — the
+    // language afkd does not load.
     let mut offenders = Vec::new();
     for (name, doc) in MANUALS {
         for (line, needle) in v1_spellings(doc) {
@@ -4356,7 +4362,9 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
     // 1. **A bare `afkd update` updates your plugins, not afkd.** Every reader assumes
     //    otherwise, and afkd's own update is a different thing entirely (a pull and a
     //    rebuild, ADR-0049) — so the section has to say both halves in one place.
-    // 2. **What the sweep does with a plugin it must refuse.**
+    // 2. **What the sweep does with a plugin it must refuse.** ADR-0082 §10 leaves the
+    //    choice open, so the manual must *document* the choice: a held plugin is
+    //    skipped and named, every other plugin still advances, and the sweep exits 1.
     let section = doc_section(CLI_MD, "### `afkd update [NAME]`");
     assert!(
         section.lines().count() >= 10,
@@ -4388,7 +4396,7 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
         assert!(body.lines().count() >= 6, "{heading} has no body:\n{body}");
     }
 
-    // The install path states plainly that it verifies nothing,
+    // The security sentence: the install path states plainly that it verifies nothing,
     // rather than letting a reader assume it does.
     let install = doc_section(CLI_MD, "### `afkd install SOURCE`").to_lowercase();
     assert!(
@@ -4807,7 +4815,7 @@ fn sweep_hits(exempt: &[&str], flag: impl Fn(&str) -> bool) -> Vec<String> {
 #[test]
 fn no_home_anchored_dot_afkd_literal_survives_outside_the_record() {
     // ADR-0075: `~/.afkd` and its spellings named afkd's old single dotfolder. The
-    // split moved every one of those files, so a surviving literal is now simply **wrong**
+    // split moved every one of those files, so a surviving literal is simply **wrong**
     // — it points a reader (or an LLM handed `llms.txt`) at a directory afkd never creates.
     //
     // A durable guard rather than a one-shot grep: the whole point of the new layout is
@@ -4885,7 +4893,7 @@ fn is_package_line(line: &str) -> bool {
 #[test]
 fn the_retired_socket_leaf_survives_only_in_the_record() {
     // ADR-0075: the control socket's leaf is `sock`. Nothing live may write, bind,
-    // assert or document `afkd.sock` any more — while ADR-0060's own body, which decided
+    // assert or document `afkd.sock` — while ADR-0060's own body, which decided
     // the stem in the first place, keeps every mention it always had (it gets an amendment
     // blockquote, never a rewrite).
     let hits = sweep_hits(RETIRED_LEAF_DENIERS, |line| {
@@ -4901,8 +4909,12 @@ fn the_retired_socket_leaf_survives_only_in_the_record() {
 
 #[test]
 fn the_retired_data_family_survives_only_in_the_record() {
-    // A one-shot tree-wide search at review time would not stop the next doc line from
-    // drifting back; this does.
+    // One durable guard: afkd owns two
+    // directories, so neither `~/.local/share/afkd` nor `$XDG_DATA_HOME` may appear
+    // anywhere live — not in a resolver, not in a test's `env_remove`, not in a doc table,
+    // not in an inert `/home/u/.local/share/afkd/runs/…` fixture literal. A one-shot
+    // tree-wide search at review time would not stop the next doc line from drifting back;
+    // this does.
     //
     // The carve-out is the same historical record the two guards above use: ADR-0075's own
     // body has to keep the spellings to explain what it retired.
@@ -4997,7 +5009,7 @@ fn the_sweep_guards_are_not_vacuous() {
 
 #[test]
 fn the_packaged_unit_raises_the_fd_ceiling() {
-    // The control plane's accept loops now survive an `EMFILE`, but the
+    // The control plane's accept loops survive an `EMFILE`, but the
     // shipped unit is what keeps a daemon from meeting one. A stock 1024 soft limit is
     // reachable by an unauthenticated burst, because each pre-auth connection holds a
     // thread and two fds until the handshake timeout evicts it.
@@ -5091,8 +5103,8 @@ fn the_packaged_unit_delegates_its_cgroup_and_survives_a_run_oom() {
 fn the_packaged_unit_names_afkd_home_and_still_needs_home_for_codex() {
     // ADR-0075: the unit sets `AFKD_HOME=/var/lib/afkd`, which names afkd's OWN
     // directory — so config, state and runs sit directly in the service's `StateDirectory`
-    // rather than in a hidden `.afkd/` nested inside it. The old `Environment=HOME=` is
-    // gone: it stood in for `$HOME`, which is a different claim.
+    // rather than in a hidden `.afkd/` nested inside it. It sets no `Environment=HOME=`:
+    // that would stand in for `$HOME`, which is a different claim.
     assert!(
         AFKD_SERVICE.contains("Environment=AFKD_HOME=/var/lib/afkd"),
         "packaging/afkd.service must set AFKD_HOME to the service's own directory"

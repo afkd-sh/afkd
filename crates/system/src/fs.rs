@@ -71,7 +71,7 @@ impl FileSystem for RealFileSystem {
 /// share one.
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-/// Replace `path`'s content with `bytes` through a synced temp file beside it renamed
+/// Replaces `path`'s content with `bytes` through a synced temp file beside it renamed
 /// over it, so a reader sees the old content or the new, never half; a failure removes
 /// the temp and leaves `path` as it was. A resolving symlink is written through, an
 /// existing file keeps its permission bits, and a missing parent is never created.
@@ -163,7 +163,7 @@ fn copy_tree_preserving_links(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Dispose of a `persist_runs false` run dir at the end of its run, for the keyless
+/// Disposes of a `persist_runs false` run dir at the end of its run, for the keyless
 /// runner and a plugin trigger's attempts alike. Best-effort: errors are swallowed.
 ///
 /// A clean run's dir is deleted, then its per-service root with a strict `rmdir`, which

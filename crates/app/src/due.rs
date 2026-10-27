@@ -17,7 +17,7 @@ use afkd_engine::sync::lock;
 /// The process-wide due journal; unset on the `validate` and `doctor` builds.
 static DUE_JOURNAL: OnceLock<Arc<dyn DueJournal>> = OnceLock::new();
 
-/// Install the process due journal; a second install is ignored.
+/// Installs the process due journal; a second install is ignored.
 pub(crate) fn set_due_journal(journal: Arc<dyn DueJournal>) {
     let _ = DUE_JOURNAL.set(journal);
 }
@@ -36,7 +36,7 @@ pub struct FileDueJournal {
 }
 
 impl FileDueJournal {
-    /// Load the journal at `path`, keeping only `known_owners`. A missing or garbled file is
+    /// Loads the journal at `path`, keeping only `known_owners`. A missing or garbled file is
     /// an empty journal, never a fault.
     pub fn load(path: PathBuf, known_owners: &[String]) -> Self {
         let mut due = std::fs::read_to_string(&path)
@@ -57,7 +57,7 @@ impl FileDueJournal {
         journal
     }
 
-    /// Persist the map atomically and best-effort, pretty for an operator's `cat`.
+    /// Persists the map atomically and best-effort, pretty for an operator's `cat`.
     fn flush(&self, due: &BTreeMap<String, u64>) {
         crate::atomic::write_pretty_json(&self.path, due);
     }
@@ -94,7 +94,7 @@ impl DueJournal for FileDueJournal {
     }
 }
 
-/// Parse a journal map; one unreadable entry poisons the whole file, since a due instant we
+/// Parses a journal map; one unreadable entry poisons the whole file, since a due instant we
 /// cannot read is not one to guess at.
 fn parse(s: &str) -> Option<BTreeMap<String, u64>> {
     serde_json::from_str(s).ok()

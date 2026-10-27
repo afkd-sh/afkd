@@ -25,7 +25,7 @@ use crate::worktree::BackingStore;
 pub struct RunToken(String);
 
 impl RunToken {
-    /// Build a token from `value`.
+    /// Builds a token from `value`.
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
@@ -131,7 +131,7 @@ pub struct RunContext {
 }
 
 impl std::fmt::Debug for RunContext {
-    /// Print every field plus a placeholder for the `log` sink.
+    /// Prints every field plus a placeholder for the `log` sink.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunContext")
             .field("working_dir", &self.working_dir)
@@ -161,7 +161,7 @@ impl std::fmt::Debug for RunContext {
 }
 
 impl RunContext {
-    /// Build a context with no extra environment.
+    /// Builds a context with no extra environment.
     pub fn new(
         working_dir: impl Into<PathBuf>,
         scratch_dir: impl Into<PathBuf>,
@@ -221,7 +221,7 @@ impl RunContext {
         self
     }
 
-    /// Emit one best-effort diagnostic `msg`, newline appended, through the run's
+    /// Emits one best-effort diagnostic `msg`, newline appended, through the run's
     /// [`log`](Self::log) sink.
     pub fn log_diagnostic(&self, msg: &str) {
         self.log
@@ -338,7 +338,7 @@ impl RunContext {
         crate::run_ref::context_map(&self.scratch_dir)
     }
 
-    /// Resolve a path literally: kept if absolute, else anchored to the working directory.
+    /// Resolves a path literally: kept if absolute, else anchored to the working directory.
     pub(crate) fn resolve_path(&self, raw: &str) -> PathBuf {
         let path = PathBuf::from(raw);
         if path.is_absolute() {

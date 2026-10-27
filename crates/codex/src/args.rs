@@ -1,10 +1,10 @@
-//! Map a validated [`CodexAgentConfig`] and a run's prompt onto the `codex` argument
+//! Maps a validated [`CodexAgentConfig`] and a run's prompt onto the `codex` argument
 //! vector. The one place the CLI's spelling lives: the flags come from the vendor's
 //! 0.147.0 docs and source, not a live binary, so a correction is a one-line diff here.
 
 use crate::settings::CodexAgentConfig;
 
-/// Build the `codex` argument vector for a run, continuing thread `resume` when `Some`:
+/// Builds the `codex` argument vector for a run, continuing thread `resume` when `Some`:
 /// `codex exec [resume <id>] --json --sandbox danger-full-access -c approval_policy=never
 /// --skip-git-repo-check [--model <m>] [-c model_reasoning_effort=<e>] -- <prompt>`.
 ///

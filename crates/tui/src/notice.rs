@@ -168,7 +168,7 @@ pub enum Refusal {
 const REFUSED: &str = "✕ ";
 
 impl Notice {
-    /// Render the line; the class glyph is prepended here and nowhere else.
+    /// Renders the line; the class glyph is prepended here and nowhere else.
     pub fn text(&self) -> String {
         match self {
             Notice::Ack(ack) => ack.text(),

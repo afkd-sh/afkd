@@ -46,15 +46,15 @@ const LEAF_NAME_MAX: usize = 200;
 /// The file operations afkd does on its cgroup tree, behind a seam so detection and the
 /// leaf lifecycle run against a plain directory in tests.
 pub trait CgroupFs: Send + Sync {
-    /// Make the cgroup `path`.
+    /// Makes the cgroup `path`.
     fn mkdir(&self, path: &Path) -> io::Result<()>;
-    /// Remove the cgroup `path`; `EBUSY` while it still holds a process.
+    /// Removes the cgroup `path`; `EBUSY` while it still holds a process.
     fn rmdir(&self, path: &Path) -> io::Result<()>;
-    /// Read an interface file whole.
+    /// Reads an interface file whole.
     fn read(&self, path: &Path) -> io::Result<String>;
-    /// Write `text` to an interface file in one `write(2)`.
+    /// Writes `text` to an interface file in one `write(2)`.
     fn write(&self, path: &Path, text: &str) -> io::Result<()>;
-    /// Open a `cgroup.procs` for writing, for a child to join it before it execs.
+    /// Opens a `cgroup.procs` for writing, for a child to join it before it execs.
     fn open_procs(&self, path: &Path) -> io::Result<File>;
     /// Whether `path` exists.
     fn exists(&self, path: &Path) -> bool;
@@ -222,8 +222,8 @@ impl CgroupTree {
         self.default
     }
 
-    /// Make a leaf for one child of `token`, capped at `explicit`'s memory and swap where
-    /// set and the default where not, and open its `cgroup.procs` for the child to join.
+    /// Makes a leaf for one child of `token`, capped at `explicit`'s memory and swap where
+    /// set and the default where not, and opens its `cgroup.procs` for the child to join.
     /// A leaf that cannot be fully capped is removed again, and the error fails the spawn.
     pub fn enter(
         &self,
@@ -267,7 +267,7 @@ impl CgroupTree {
         }
     }
 
-    /// Remove a reaped child's leaf, returning its OOM kill when it had one. A leaf still
+    /// Removes a reaped child's leaf, returning its OOM kill when it had one. A leaf still
     /// holding a process lingers, and every lingering leaf is retried here.
     pub fn leave(&self, leaf: &Leaf) -> Option<OomKill> {
         let oom = self
@@ -288,7 +288,7 @@ impl CgroupTree {
         oom
     }
 
-    /// Hand a detached child's leaf straight to the lingering list: it is never reaped, so
+    /// Hands a detached child's leaf straight to the lingering list: it is never reaped, so
     /// the first [`CgroupTree::leave`] after its last process exits removes it.
     pub fn linger(&self, leaf: Leaf) {
         lock(&self.lingering).push(leaf.dir);
@@ -372,7 +372,7 @@ fn components(path: &str) -> impl Iterator<Item = (usize, &str)> {
         .filter(|(_, component)| !component.is_empty())
 }
 
-/// Ask `manager` for `unit`'s `Delegate=` and `OOMPolicy=`, as `systemctl show` prints
+/// Asks `manager` for `unit`'s `Delegate=` and `OOMPolicy=`, as `systemctl show` prints
 /// them, killing the call after [`SYSTEMCTL_DEADLINE`].
 ///
 /// A plain `Command`, not the spawn chokepoint's: it runs once at start, before there is
@@ -488,7 +488,7 @@ fn read_limit(fs: &dyn CgroupFs, path: &Path) -> Option<u64> {
     fs.read(path).ok()?.trim().parse().ok()
 }
 
-/// Detect what this process can cap its children with, once at start: a `--managed`
+/// Detects what this process can cap its children with, once at start: a `--managed`
 /// daemon whose unit delegates it a cgroup builds its tree, and anything else runs
 /// uncapped with the reason. Never fails the daemon.
 pub fn detect(managed: bool) -> MemoryCeilings {
@@ -593,8 +593,8 @@ pub fn detect_with(
     }
 }
 
-/// Move every process of the unit's cgroup `root` into `daemon/`, enable the memory
-/// controller for `runs/`, and clear the leaves a previous life left; the leaves still busy
+/// Moves every process of the unit's cgroup `root` into `daemon/`, enables the memory
+/// controller for `runs/`, and clears the leaves a previous life left; the leaves still busy
 /// are returned to linger. A cgroup with children may hold no processes, hence `daemon/`.
 fn build_tree(fs: &dyn CgroupFs, root: &Path) -> Result<Vec<PathBuf>, String> {
     let failed = |what: String| move |e: io::Error| format!("could not {what}: {e}");

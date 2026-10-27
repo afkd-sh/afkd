@@ -234,7 +234,7 @@ fn home_with(config: fn(&Path) -> String) -> tempfile::TempDir {
     home
 }
 
-/// Write `body` as the plugin's settings file.
+/// Writes `body` as the plugin's settings file.
 fn write_settings(home: &Path, body: &str) {
     let path = plugins_root(home).join("@test").join("kanban.afkd");
     std::fs::create_dir_all(path.parent().expect("has a parent")).expect("mk the scope dir");

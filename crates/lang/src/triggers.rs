@@ -1,4 +1,4 @@
-//! Parse and validate the core host-native trigger settings (`fswatch`, `daily`,
+//! Parses and validates the core host-native trigger settings (`fswatch`, `daily`,
 //! `hourly`, `monthly`, `webhook`) from the generic settings tree into plain typed values.
 //! Hermetic: zone names and watched paths stay opaque strings for the system adapter, and
 //! no file is touched, since an absent root is an arm-time fault. The schema has already
@@ -190,7 +190,7 @@ impl WatchConfig {
     pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(500);
 }
 
-/// Validate a `fswatch` trigger's settings into a [`WatchConfig`], or report the first
+/// Validates a `fswatch` trigger's settings into a [`WatchConfig`], or reports the first
 /// bad setting. Hermetic: no path is touched.
 pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsError> {
     let paths = settings.list("paths");
@@ -234,7 +234,7 @@ impl WebhookConfig {
     }
 }
 
-/// Validate a `webhook` trigger's settings into a [`WebhookConfig`]. An empty `id` would
+/// Validates a `webhook` trigger's settings into a [`WebhookConfig`]. An empty `id` would
 /// be an open door, so it faults; a short one only earns the weak-id warning.
 pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, SettingsError> {
     let id = settings
@@ -265,7 +265,7 @@ pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, Settings
     })
 }
 
-/// Parse the optional `events` flag-list, de-duplicated; empty means every kind.
+/// Parses the optional `events` flag-list, de-duplicated; empty means every kind.
 fn parse_events(settings: &SettingsTree) -> Vec<EventKindToken> {
     let mut kinds = Vec::new();
     for tok in settings.list("events") {
@@ -283,7 +283,7 @@ fn parse_events(settings: &SettingsTree) -> Vec<EventKindToken> {
     kinds
 }
 
-/// Validate a `daily` trigger's settings into a [`DailyConfig`], or report the first bad
+/// Validates a `daily` trigger's settings into a [`DailyConfig`], or reports the first bad
 /// setting.
 pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsError> {
     let at = parse_times_of_day(settings, "at")?;
@@ -298,7 +298,7 @@ pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsErro
     })
 }
 
-/// Validate an `hourly` trigger's settings into an [`HourlyConfig`], or report the first
+/// Validates an `hourly` trigger's settings into an [`HourlyConfig`], or reports the first
 /// bad setting.
 pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsError> {
     let at = parse_minutes_past_hour(settings, "at")?;
@@ -314,7 +314,7 @@ pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsEr
     })
 }
 
-/// Validate a `monthly` trigger's settings into a [`MonthlyConfig`], or report the first
+/// Validates a `monthly` trigger's settings into a [`MonthlyConfig`], or reports the first
 /// bad setting. A `monthly` with no time or no day could never run, so both are required.
 pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, SettingsError> {
     let at = parse_times_of_day(settings, "at")?;
@@ -356,7 +356,7 @@ struct DayTokens {
     ordinals: Vec<OrdinalDayToken>,
 }
 
-/// Parse the `day` flag-list into its numeric, `last` and ordinal parts, de-duplicated
+/// Parses the `day` flag-list into its numeric, `last` and ordinal parts, de-duplicated
 /// and sorted.
 fn parse_days_of_month(settings: &SettingsTree) -> DayTokens {
     let tokens = settings.list("day");
@@ -390,7 +390,7 @@ fn parse_days_of_month(settings: &SettingsTree) -> DayTokens {
     }
 }
 
-/// Parse one canonical `<ordinal>-<half>` token, the only accepted spelling. The weekday
+/// Parses one canonical `<ordinal>-<half>` token, the only accepted spelling. The weekday
 /// half shares [`WEEKDAY_TOKENS`] with `daily`; the class word is deliberately not
 /// shared.
 fn parse_ordinal_day(tok: &str) -> Option<OrdinalDayToken> {
@@ -411,7 +411,7 @@ fn parse_ordinal_day(tok: &str) -> Option<OrdinalDayToken> {
     Some(OrdinalDayToken { ordinal, target })
 }
 
-/// Read `key` as a list of `"HH:MM"` times, each parsed to minutes since midnight.
+/// Reads `key` as a list of `"HH:MM"` times, each parsed to minutes since midnight.
 fn parse_times_of_day(settings: &SettingsTree, key: &str) -> Result<Vec<u32>, SettingsError> {
     let line = setting_line(settings, key);
     settings
@@ -423,7 +423,7 @@ fn parse_times_of_day(settings: &SettingsTree, key: &str) -> Result<Vec<u32>, Se
         .collect()
 }
 
-/// Read `key` as a list of `":MM"` minutes-past-the-hour (`0..=59`).
+/// Reads `key` as a list of `":MM"` minutes-past-the-hour (`0..=59`).
 fn parse_minutes_past_hour(settings: &SettingsTree, key: &str) -> Result<Vec<u8>, SettingsError> {
     let line = setting_line(settings, key);
     settings
@@ -441,7 +441,7 @@ fn parse_minutes_past_hour(settings: &SettingsTree, key: &str) -> Result<Vec<u8>
         .collect()
 }
 
-/// Parse the optional `between "HH:MM" "HH:MM"` window into `[start, end)` minutes; a
+/// Parses the optional `between "HH:MM" "HH:MM"` window into `[start, end)` minutes; a
 /// malformed or non-ascending window is a fault.
 fn parse_between(settings: &SettingsTree) -> Result<Option<(u32, u32)>, SettingsError> {
     let items = settings.list("between");
@@ -480,7 +480,7 @@ fn parse_between(settings: &SettingsTree) -> Result<Option<(u32, u32)>, Settings
     Ok(Some((start, end)))
 }
 
-/// Parse the optional `days` flag-list into Monday-first ordinals; empty means every day.
+/// Parses the optional `days` flag-list into Monday-first ordinals; empty means every day.
 fn parse_days(settings: &SettingsTree) -> Vec<u8> {
     let mut days = Vec::new();
     for tok in settings.list("days") {
@@ -496,7 +496,7 @@ fn parse_days(settings: &SettingsTree) -> Vec<u8> {
     days
 }
 
-/// Reject the first `paths` entry starting with `~`. afkd expands no tilde, so such a
+/// Rejects the first `paths` entry starting with `~`. afkd expands no tilde, so such a
 /// watch could silently never arm; `@{env:HOME}` is the spelling, already substituted by
 /// now. Only a leading `~` faults, and the suggestion rewrites `~` and `~/…` only.
 fn reject_leading_tilde(paths: &[String], line: usize) -> Result<(), SettingsError> {
@@ -517,7 +517,7 @@ fn reject_leading_tilde(paths: &[String], line: usize) -> Result<(), SettingsErr
     ))
 }
 
-/// Reject an empty required list: a trigger with no time or no path is a fault.
+/// Rejects an empty required list: a trigger with no time or no path is a fault.
 fn require_non_empty<T>(list: &[T], key: &str) -> Result<(), SettingsError> {
     if list.is_empty() {
         Err(bad(
@@ -530,7 +530,7 @@ fn require_non_empty<T>(list: &[T], key: &str) -> Result<(), SettingsError> {
     }
 }
 
-/// Parse a `"HH:MM"` time of day into minutes since midnight, or `None`.
+/// Parses a `"HH:MM"` time of day into minutes since midnight, or `None`.
 fn parse_hh_mm(s: &str) -> Option<u32> {
     let (h, m) = s.split_once(':')?;
     if h.len() != 2 || m.len() != 2 {
@@ -544,7 +544,7 @@ fn parse_hh_mm(s: &str) -> Option<u32> {
     Some(hour * 60 + minute)
 }
 
-/// Parse a `":MM"` minute-past-the-hour into `0..=59`, or `None` when malformed.
+/// Parses a `":MM"` minute-past-the-hour into `0..=59`, or `None` when malformed.
 fn parse_colon_minute(s: &str) -> Option<u8> {
     let rest = s.strip_prefix(':')?;
     if rest.len() != 2 {
@@ -566,7 +566,7 @@ fn setting_line(settings: &SettingsTree, key: &str) -> usize {
         .map_or(0, |e| e.line)
 }
 
-/// Build a [`SettingsError`] for `key` at `line` with `problem`.
+/// Builds a [`SettingsError`] for `key` at `line` with `problem`.
 fn bad(key: &str, line: usize, problem: String) -> SettingsError {
     SettingsError {
         key: key.to_string(),
@@ -838,6 +838,8 @@ mod tests {
         assert_eq!(sunday.ordinals, vec![ord(OrdinalToken::First, 6)]);
     }
 
+    /// A list mixing all three token kinds puts each in its own
+    /// field — `last` and `last-fri` are different tokens that do not interact.
     #[test]
     fn monthly_mixes_numerics_last_and_ordinals() {
         let cfg = monthly_config(&tree(vec![
@@ -909,8 +911,8 @@ mod tests {
         assert_eq!(cfg.ordinals, vec![ord(OrdinalToken::Last, 4)]);
     }
 
-    /// A pre-ADR-0054 numeric config carries no ordinals and no ordinal overshoot —
-    /// `day 1 15 last` behaves exactly as it did.
+    /// A numeric-only config carries no ordinals and no overshoot of either kind:
+    /// `day 1 15 last` is a plain day list.
     #[test]
     fn monthly_numeric_only_config_has_no_ordinals() {
         let cfg = monthly_config(&tree(vec![
@@ -977,7 +979,7 @@ mod tests {
         );
     }
 
-    /// The class mixes freely with the other three token kinds in one
+    /// The load half: the class mixes freely with the other three token kinds in one
     /// list, each landing in its own field, sorted and de-duplicated. `last`, `last-fri`
     /// and `last-weekday` are three **different** tokens (ADR-0078 §6) and all survive.
     #[test]
@@ -1013,7 +1015,7 @@ mod tests {
         );
     }
 
-    /// `fifth-weekday` is **exempt** from the ordinal overshoot — every
+    /// The load half: `fifth-weekday` is **exempt** from the ordinal overshoot — every
     /// month holds 20 business days, so it always runs (ADR-0078 §5.3). Asserted over a
     /// **mixed** list, so a filter widened to exempt everything would fail here too.
     #[test]

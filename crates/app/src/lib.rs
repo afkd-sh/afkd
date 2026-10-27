@@ -239,7 +239,7 @@ const WEBHOOK_KIND: &str = "webhook";
 /// `built.manual`, which stamps the run name's `-m`.
 const MANUAL_KIND: &str = "manual";
 
-/// Load and validate the configuration rooted at `path`, printing any non-fatal warning
+/// Loads and validates the configuration rooted at `path`, printing any non-fatal warning
 /// to stderr: the run path's chokepoint. The other surfaces share `configload::strict`
 /// but present warnings their own way. `providers` carries the installed plugins imports
 /// resolve against; the load never discovers them itself.
@@ -266,14 +266,14 @@ pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
     configload::client(path.as_ref()).config
 }
 
-/// Print each non-fatal [`ConfigWarning`] to stderr, one line apiece.
+/// Prints each non-fatal [`ConfigWarning`] to stderr, one line apiece.
 fn emit_config_warnings(warnings: &[ConfigWarning]) {
     for warning in warnings {
         eprintln!("{warning}");
     }
 }
 
-/// Stamp `problem` with the `path:line` of `key` in a wiring-layer block (`bind`, `top`),
+/// Stamps `problem` with the `path:line` of `key` in a wiring-layer block (`bind`, `top`),
 /// falling back to the block's own line when the key is absent.
 pub(crate) fn setting_stamp(
     config_path: &Path,
@@ -289,8 +289,8 @@ pub(crate) fn setting_stamp(
     format!("{}:{line}: {problem}", config_path.display())
 }
 
-/// Load and validate the configuration at `path` through both layers, the load-time check
-/// and the wiring (`build_services`), then discard the built runtime: the run path minus
+/// Loads and validates the configuration at `path` through both layers, the load-time check
+/// and the wiring (`build_services`), then discards the built runtime: the run path minus
 /// the supervisor, so a fault start-up would hit is caught here first.
 ///
 /// Hermetic by contract: no network, spawn, credential or mutation. It holds because every
@@ -395,13 +395,13 @@ fn validate_installed_as(path: &Path, by_hand: bool) -> (ValidationReport, Provi
     (report, providers)
 }
 
-/// Splice the manifest faults ahead of a report's own errors: a broken manifest often
+/// Splices the manifest faults ahead of a report's own errors: a broken manifest often
 /// explains the config's "no provider for this kind" that follows it.
 pub(crate) fn splice_manifest_faults(report: &mut ValidationReport, faults: Vec<Finding>) {
     report.errors.splice(0..0, faults);
 }
 
-/// Accumulate the wiring-layer faults of an otherwise-clean [`Config`]: the worker router
+/// Accumulates the wiring-layer faults of an otherwise-clean [`Config`]: the worker router
 /// (first-`Err`), each sandbox policy, and each service's trigger, independently so several
 /// surface together. Also returns the wiring's warnings, stamped here with the root
 /// config path, the one seam that knows it.
@@ -503,7 +503,7 @@ fn collect_wiring_errors(
     (findings, warnings)
 }
 
-/// Build one service's trigger provider over `ctx`, shared by `validate`'s pass and
+/// Builds one service's trigger provider over `ctx`, shared by `validate`'s pass and
 /// [`build_service`] so the two cannot drift. The warnings come back with an empty `file`
 /// for the caller to stamp.
 fn build_trigger(
@@ -558,7 +558,7 @@ fn claim_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<Confi
     errors
 }
 
-/// Push one [`ConfigError::InvalidSetting`] per `@{run:thread}` atom in `settings`; the
+/// Pushes one [`ConfigError::InvalidSetting`] per `@{run:thread}` atom in `settings`; the
 /// error's `kind` is the worker kind, `kind` the trigger's, folded into the message.
 fn collect_claim_refs(
     settings: &SettingsTree,
@@ -645,7 +645,7 @@ pub fn doctor(
     Ok(report)
 }
 
-/// Collect every built node's stored host requirements, de-duplicated so a probe runs
+/// Collects every built node's stored host requirements, de-duplicated so a probe runs
 /// once. A pure walk naming no construct by kind; a built-in trigger contributes nothing,
 /// a plugin trigger whatever its manifest declares.
 fn gather_host_requirements(services: &[SupervisedService]) -> Vec<HostRequirement> {
@@ -681,7 +681,7 @@ pub struct ServiceDescription {
     pub working_location: PathBuf,
 }
 
-/// Iterate the configured services as descriptive lines, in configuration order.
+/// Iterates the configured services as descriptive lines, in configuration order.
 pub fn service_plan(config: &Config) -> impl Iterator<Item = ServiceDescription> + '_ {
     config.services.iter().map(|svc| ServiceDescription {
         name: svc.name.clone(),
@@ -699,7 +699,7 @@ pub enum RunPlan {
     Describe(Vec<ServiceDescription>),
 }
 
-/// Decide the run-mode plan: refuse when no service is configured.
+/// Decides the run-mode plan: refuses when no service is configured.
 pub fn plan_run(config: &Config) -> RunPlan {
     let services: Vec<ServiceDescription> = service_plan(config).collect();
     if services.is_empty() {
@@ -747,7 +747,7 @@ pub(crate) enum FirstBuild {
     Refused(String),
 }
 
-/// Select the chokepoint for `config` and build its services through it, the start-up
+/// Selects the chokepoint for `config` and builds its services through it, the start-up
 /// core of [`run_headless`], factored so reload retention and start-up cannot drift. The
 /// chokepoint caps every child with `ceilings`, the verdict detected at start.
 pub(crate) fn build_first(
@@ -819,10 +819,10 @@ const RELOAD_NEEDS_CONFINER: &str =
      confiner installed; restart afkd to adopt it (a confiner cannot be hot-swapped \
      onto a running supervisor - keeping the previous configuration)";
 
-/// Build a cold reload: load the config at `path`, reconcile its confinement
-/// need against the running chokepoint, and build through the start-up path against the
+/// Builds a cold reload: loads the config at `path`, reconciles its confinement
+/// need against the running chokepoint, and builds through the start-up path against the
 /// retained `process_groups`, `active_runs` and `queues`: a reloaded service must spawn
-/// where `kill_all` reaches, register where Force reads, and share its lanes, or it would
+/// where `kill_all` reaches, registers where Force reads, and share its lanes, or it would
 /// survive a `Q`, dodge a force-stop, or overlap the service it must not. The reload's
 /// provider settings are written into the retained table only once applied. The warnings
 /// print to the daemon's stderr on every arm.
@@ -915,7 +915,7 @@ fn collect_unbundled_skill_warnings(
     warnings
 }
 
-/// Assemble one [`SupervisedService`] per service in `config`, validating every agent and
+/// Assembles one [`SupervisedService`] per service in `config`, validating every agent and
 /// trigger through its provider.
 #[allow(clippy::too_many_arguments)]
 fn build_services(
@@ -1078,7 +1078,7 @@ fn child_output_sink(
     }
 }
 
-/// Build one supervised service: its trigger provider wrapped in a [`ServiceRunner`] over
+/// Builds one supervised service: its trigger provider wrapped in a [`ServiceRunner`] over
 /// the shared router.
 fn build_service(
     shared: &ConfigWiring,
@@ -1427,7 +1427,7 @@ fn build_service(
     })
 }
 
-/// Desugar the service-level `sandbox NAME` for one slot: the code confined to `name` as
+/// Desugars the service-level `sandbox NAME` for one slot: the code confined to `name` as
 /// its outermost scope, so an inner `with sandbox` still only narrows. The one place the
 /// property becomes runtime confinement.
 fn wrap_service_sandbox(sandbox: &Option<String>, code: &Option<Arc<ir::Code>>) -> Body {
@@ -1502,7 +1502,7 @@ fn skill_prep_for(
     skill_prep_at(&service.root, providers)
 }
 
-/// Assemble the skill-preparation config the engine resolves and stages skills with, in
+/// Assembles the skill-preparation config the engine resolves and stages skills with, in
 /// precedence order: `<root>/.afkd/skills`, `<config dir>/skills`, each installed plugin's
 /// `skills` (as `<plugin>/<skill>`), then the compiled-in embed. An earlier root shadows a
 /// later; an absent one is skipped. The staging-subdir map reads each worker provider's
@@ -1679,7 +1679,7 @@ impl std::fmt::Display for InstanceLockError {
 
 impl std::error::Error for InstanceLockError {}
 
-/// Acquire the single-instance run-lock for the process lifetime and stamp this pid. The
+/// Acquires the single-instance run-lock for the process lifetime and stamps this pid. The
 /// `flock`, not the pid bytes, is the truth, so a crash leaves nothing to clean up.
 pub fn acquire_instance_lock() -> Result<InstanceLock, InstanceLockError> {
     let state = paths::state_dir().ok_or(InstanceLockError::HomeUnset)?;
@@ -1739,7 +1739,7 @@ fn running_instance_pid_at(home: &Path) -> Option<u32> {
     }
 }
 
-/// Read the pid stamped in the run-lock file, `None` on any fault.
+/// Reads the pid stamped in the run-lock file, `None` on any fault.
 pub(crate) fn read_lock_pid(lock_path: &Path) -> Option<u32> {
     std::fs::read_to_string(lock_path).ok()?.trim().parse().ok()
 }
@@ -2136,7 +2136,7 @@ mod tests {
 
     #[test]
     fn validate_report_carries_an_unknown_model_warning_stamped_with_the_path() {
-        // A clean config whose only
+        // The one seam all three CLI surfaces consume: a clean config whose only
         // wrinkle is an unrecognized `model` produces ZERO errors and exactly one
         // `UnknownModel` warning in `report.warnings`, its `file` stamped with the root
         // config path (the vendor crate left it empty) so it renders a usable location.
@@ -2661,7 +2661,7 @@ mod tests {
             "type-name",
         ];
 
-        // Pull the literal alternatives out of a regex: the contents of each
+        // The literal alternatives of a regex: the contents of each
         // top-level `(…)` group, split on `|`, keeping only *pure literals* — a
         // name-capture pattern like `[A-Za-z_][\w-]*` starts with `[` and so is
         // dropped, and so is any alternative carrying a regex metacharacter. (The
@@ -3009,7 +3009,7 @@ mod tests {
         assert_eq!(names("via_param"), vec!["other"]);
     }
 
-    /// Build a config's service graph and walk it for host requirements — the
+    /// Builds a config's service graph and walks it for host requirements — the
     /// EXACT `doctor` front-half (`build_services` then `gather_host_requirements`),
     /// so the gather tests exercise the real graph-walk over stored node data.
     fn gather_for(src: &str) -> Vec<HostRequirement> {
@@ -3507,7 +3507,7 @@ from . import helper
         prior: Vec<(&'static str, Option<std::ffi::OsString>)>,
     }
 
-    /// Set one env var to `val` (or remove it when `None`).
+    /// Sets one env var to `val` (or removes it when `None`).
     fn set_or_remove(key: &str, val: Option<&str>) {
         match val {
             Some(v) => unsafe { std::env::set_var(key, v) },
@@ -3515,7 +3515,7 @@ from . import helper
         }
     }
 
-    /// Save all four anchors, **clear** all four, then apply `set` — so every test
+    /// Saves all four anchors, **clears** all four, then applies `set` — so every test
     /// below starts from a known-empty environment rather than the developer's. Returns
     /// the prior state for [`restore_home`].
     fn swap_anchors(set: &[(&str, &str)]) -> HomeEnv {
@@ -3534,7 +3534,7 @@ from . import helper
         prior
     }
 
-    /// Point `$HOME` at `val` (or leave it unset when `None`) with every other anchor
+    /// Points `$HOME` at `val` (or leaves it unset when `None`) with every other anchor
     /// cleared, so a stray `$AFKD_HOME`/`$XDG_*` in the developer's environment cannot
     /// perturb a `$HOME`-based assertion. (For the override case use
     /// [`swap_afkd_home`].)
@@ -3542,7 +3542,7 @@ from . import helper
         swap_anchors(&val.map(|v| ("HOME", v)).into_iter().collect::<Vec<_>>())
     }
 
-    /// Set `$AFKD_HOME` to `afkd` and `$HOME` to `home` (each left unset when `None`),
+    /// Sets `$AFKD_HOME` to `afkd` and `$HOME` to `home` (each left unset when `None`),
     /// every other anchor cleared. Used by the precedence tests that exercise the
     /// override winning over (or falling back to) `$HOME`.
     fn swap_afkd_home(afkd: Option<&str>, home: Option<&str>) -> HomeEnv {
@@ -3701,7 +3701,7 @@ from . import helper
 
     #[test]
     fn every_home_unset_fault_names_its_directory_and_afkd_home_as_afkds_own() {
-        // All five `HomeUnset` faults render the SAME opening — the
+        // ADR-0075: all five `HomeUnset` faults render the SAME opening — the
         // three anchors for their family, `$AFKD_HOME` described as afkd's own
         // directory (never as a `$HOME` replacement), and the directory that could not
         // be resolved — plus their own one-clause tail. Asserted on the rendered
@@ -3967,7 +3967,7 @@ from . import helper
 
     #[test]
     fn each_service_carries_its_own_level_onto_the_one_shared_lane() {
-        // A bare reference from inside the
+        // At **run time**, not only at load: a bare reference from inside the
         // package and a qualified one from outside resolve to `ops.heavy`, and that is only
         // worth anything if they then land on the same `Arc<QueueSlot>` — pointer identity is
         // the exclusion (the trap the `in_sandbox` registry falls into is resolving at load

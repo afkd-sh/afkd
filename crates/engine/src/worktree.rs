@@ -44,7 +44,7 @@ pub struct Worktree {
 }
 
 impl Worktree {
-    /// Build a worktree handle rooted at `path` on `branch`, with an empty backing store.
+    /// Builds a worktree handle rooted at `path` on `branch`, with an empty backing store.
     pub fn new(path: impl Into<PathBuf>, branch: impl Into<String>) -> Self {
         Self {
             path: path.into(),
@@ -97,10 +97,10 @@ impl WorktreeError {
 
 /// Creates and tears down isolated working copies (real impl: `git worktree`).
 pub trait Worktrees {
-    /// Cut a fresh private copy off `from` on a per-run branch named from
+    /// Cuts a fresh private copy off `from` on a per-run branch named from
     /// `token` (resetting an existing same-named branch rather than colliding).
     fn create(&self, from: &str, token: &RunToken) -> Result<Worktree, WorktreeError>;
-    /// Remove a copy and delete its branch. Best-effort: never throws and never
+    /// Removes a copy and deletes its branch. Best-effort: never throws and never
     /// masks the body's outcome.
     fn teardown(&self, worktree: Worktree);
 }

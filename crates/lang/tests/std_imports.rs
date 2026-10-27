@@ -15,6 +15,8 @@ use support::{
     assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck, with_env,
 };
 
+/// A daily service over `core:fs`, with `at [ "02:00" ]` and the blank line `afkd fmt` puts before
+/// the slot.
 const EXAMPLE: &str = r##"import "core"
 import "core:fs"
 import "core:daily"

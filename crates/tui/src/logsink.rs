@@ -52,8 +52,8 @@ impl ChannelLogSink {
         }
     }
 
-    /// Transcribe one physical line: read the clock once, decode lossily, trim the
-    /// trailing `\r?\n`, sanitize, and send best-effort.
+    /// Transcribes one physical line: reads the clock once, decodes lossily, trims the
+    /// trailing `\r?\n`, sanitizes, and sends best-effort.
     fn send_one(&self, stream: LogStream, chunk: &[u8], node: Option<u64>) {
         let text = String::from_utf8_lossy(chunk);
         let trimmed = text.trim_end_matches('\n').trim_end_matches('\r');
@@ -69,7 +69,7 @@ impl ChannelLogSink {
 }
 
 impl LogSink for ChannelLogSink {
-    /// Transcribe each physical line separately, so no ring entry holds an embedded newline.
+    /// Transcribes each physical line separately, so no ring entry holds an embedded newline.
     /// Every interactive line passes through here, so sanitizing is the no-bypass guarantee
     /// that no escape or control byte desyncs `ratatui`'s cell model from the terminal.
     fn write_line(&self, stream: LogStream, line: &[u8]) {

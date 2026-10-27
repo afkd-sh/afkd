@@ -32,7 +32,7 @@ fn resolve_config_path(path: Option<String>) -> Result<PathBuf> {
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Exit 0 when the mode's question came back clean, 1 when it did not.
+/// Exits 0 when the mode's question came back clean, 1 when it did not.
 fn verdict(ok: bool) -> Outcome {
     match ok {
         true => Outcome::Success,
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
     ExitCode::from(outcome.exit_code())
 }
 
-/// Parse arguments and dispatch: a file named first that declares a `main` proc runs once
+/// Parses arguments and dispatches: a file named first that declares a `main` proc runs once
 /// as a script, or reports why it cannot, and anything else routes as typed. No
 /// `ConfigError` escapes: every config fault is rendered by the mode that raised it, so only
 /// the pre-config faults reach `main`'s banner.
@@ -215,7 +215,7 @@ fn unattended(items: &[Item], config: bool) -> Vec<bool> {
         .collect()
 }
 
-/// Ask each `(label, default)` question in turn: an empty reply takes the default, anything
+/// Asks each `(label, default)` question in turn: an empty reply takes the default, anything
 /// but yes/no asks again, and the end of input answers no to every question left.
 fn choose(
     questions: &[(&str, bool)],
@@ -697,6 +697,8 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
 mod tests {
     use super::*;
 
+    /// The uninstall's seven questions with the defaults a terminal session gives them: the unit
+    /// and the configuration default to no.
     const QUESTIONS: [(&str, bool); 7] = [
         ("run worktrees and afkd/run/ branches in /srv/ノート", true),
         ("run history, logs and daemon state", true),

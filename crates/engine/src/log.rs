@@ -27,11 +27,11 @@ pub enum LogStream {
 /// this on a service's hot path and never inspects a result, so a full capture channel
 /// drops the line rather than stalling the run.
 pub trait LogSink: Send + Sync {
-    /// Emit one prefixed line (raw bytes, with its trailing newline if the source had one)
+    /// Emits one prefixed line (raw bytes, with its trailing newline if the source had one)
     /// on `stream`. Best-effort: never block, never panic.
     fn write_line(&self, stream: LogStream, line: &[u8]);
 
-    /// Emit one prefixed line tagged with the trace `node` that produced it, so an observer
+    /// Emits one prefixed line tagged with the trace `node` that produced it, so an observer
     /// can scope it under its run-tree leaf. The default drops the tag; only the sinks that
     /// mint a wire or ring line, and [`RunFileTee`] above them, carry it through.
     fn write_line_tagged(&self, stream: LogStream, line: &[u8], node: Option<u64>) {
@@ -113,7 +113,7 @@ impl JsonSink {
         }
     }
 
-    /// Build the one-line JSON record, trailing `\n` included, for `line`.
+    /// Builds the one-line JSON record, trailing `\n` included, for `line`.
     fn record(&self, stream: LogStream, line: &[u8]) -> String {
         let t = self.clock.now_local();
         // A full-year stamp, which Loki and journald prefer to the compact console form.
@@ -149,7 +149,7 @@ impl LogSink for JsonSink {
     }
 }
 
-/// Append `s` to `out` as a JSON string literal, escaping `"`, `\`, C0 controls, `DEL`
+/// Appends `s` to `out` as a JSON string literal, escaping `"`, `\`, C0 controls, `DEL`
 /// and the Unicode format characters, so the engine needs no serializer.
 ///
 /// The render surfaces drop the format characters; a machine stream escapes them
@@ -216,13 +216,13 @@ impl JsonlTraceSink {
         }
     }
 
-    /// Arm this run's file target: `open` is called once, on the first emitted event.
+    /// Arms this run's file target: `open` is called once, on the first emitted event.
     pub fn install(&self, open: TraceOpen) {
         *self.current.lock().unwrap_or_else(|p| p.into_inner()) =
             TraceDest::Pending { open, began: false };
     }
 
-    /// Record that this run's body has begun; on an unopened file it waits for the lazy
+    /// Records that this run's body has begun; on an unopened file it waits for the lazy
     /// open. An idle sink drops it.
     pub fn run_began(&self) {
         let Ok(mut dest) = self.current.lock() else {
@@ -235,7 +235,7 @@ impl JsonlTraceSink {
         }
     }
 
-    /// Record that this run's body has returned; only an open file takes it.
+    /// Records that this run's body has returned; only an open file takes it.
     pub fn run_ended(&self, ok: bool, elapsed_ms: u64) {
         let Ok(mut dest) = self.current.lock() else {
             return;
@@ -245,7 +245,7 @@ impl JsonlTraceSink {
         }
     }
 
-    /// Detach this run's destination, so later events drop until the next `install`.
+    /// Detaches this run's destination, so later events drop until the next `install`.
     pub fn clear(&self) {
         *self.current.lock().unwrap_or_else(|p| p.into_inner()) = TraceDest::Idle;
     }
@@ -283,7 +283,7 @@ impl TraceSink for JsonlTraceSink {
     }
 }
 
-/// Append one JSON line in a single write and flush it, so a killed run keeps the lines
+/// Appends one JSON line in a single write and flushes it, so a killed run keeps the lines
 /// it emitted.
 fn write_jsonl_line(writer: &mut Box<dyn Write + Send>, mut line: String) {
     line.push('\n');
@@ -294,13 +294,13 @@ fn write_jsonl_line(writer: &mut Box<dyn Write + Send>, mut line: String) {
 /// The run's beginning record.
 const RUN_BEGAN: &str = "{\"ev\":\"began\"}";
 
-/// Render the run's end record, its outcome and wall time, as one JSON line.
+/// Renders the run's end record, its outcome and wall time, as one JSON line.
 fn render_run_ended(ok: bool, elapsed_ms: u64) -> String {
     let outcome = if ok { "ok" } else { "failed" };
     format!("{{\"ev\":\"ended\",\"outcome\":\"{outcome}\",\"elapsed_ms\":{elapsed_ms}}}")
 }
 
-/// Render one [`TraceEvent`] as a single-line JSON object, with a fixed field order.
+/// Renders one [`TraceEvent`] as a single-line JSON object, with a fixed field order.
 fn render_event(ev: &TraceEvent) -> String {
     let mut out = String::new();
     match ev {
@@ -388,7 +388,7 @@ fn node_status_str(status: NodeStatus) -> &'static str {
     }
 }
 
-/// Render an optional [`OutSize`] as `null` or its tagged object: `{"lines":N}`,
+/// Renders an optional [`OutSize`] as `null` or its tagged object: `{"lines":N}`,
 /// `{"bytes":N}`, or `{"diff":{"added":N,"removed":N}}`.
 fn push_out_size(out: &mut String, size: &Option<OutSize>) {
     match size {
@@ -413,7 +413,7 @@ fn push_out_size(out: &mut String, size: &Option<OutSize>) {
     }
 }
 
-/// Render an optional number as `null` or its decimal; an agent cost is never NaN/Inf.
+/// Renders an optional number as `null` or its decimal; an agent cost is never NaN/Inf.
 fn push_opt(out: &mut String, v: Option<impl std::fmt::Display>) {
     match v {
         Some(n) => out.push_str(&n.to_string()),
@@ -435,12 +435,12 @@ pub struct StampingSink {
 }
 
 impl StampingSink {
-    /// Wrap `inner` so each emitted line is prefixed with a stamp read from `clock`.
+    /// Wraps `inner` so each emitted line is prefixed with a stamp read from `clock`.
     pub fn new(clock: Arc<dyn LogClock>, inner: Arc<dyn LogSink>) -> Self {
         Self { clock, inner }
     }
 
-    /// Read the clock once and forward `stamp ++ ' ' ++ chunk ++ '\n'` in one call, adding
+    /// Reads the clock once and forwards `stamp ++ ' ' ++ chunk ++ '\n'` in one call, adding
     /// the `\n` only when `chunk` lacks its own.
     fn stamp_one(&self, stream: LogStream, chunk: &[u8]) {
         let stamp = self.clock.now_local().format();
@@ -502,7 +502,7 @@ pub struct RunFileTee {
 }
 
 impl RunFileTee {
-    /// Wrap `primary` with a tee whose per-run file starts empty and whose file branch
+    /// Wraps `primary` with a tee whose per-run file starts empty and whose file branch
     /// stamps each line against `clock`.
     pub fn new(clock: Arc<dyn LogClock>, primary: Arc<dyn LogSink>) -> Self {
         let file = Arc::new(RunFile(Mutex::new(None)));
@@ -523,12 +523,12 @@ impl RunFileTee {
         Arc::clone(&self.stamped_file)
     }
 
-    /// Point the tee at this run's file `writer` until [`clear`](Self::clear).
+    /// Points the tee at this run's file `writer` until [`clear`](Self::clear).
     pub fn install(&self, writer: Box<dyn Write + Send>) {
         *self.file.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(writer);
     }
 
-    /// Drop the current run's file writer, so lines fan only to the primary sink again.
+    /// Drops the current run's file writer, so lines fan only to the primary sink again.
     pub fn clear(&self) {
         *self.file.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
@@ -569,7 +569,7 @@ pub struct RunFileLog<'a> {
 }
 
 impl<'a> RunFileLog<'a> {
-    /// Install this run's `run.log` into `tee` and arm its `trace.jsonl` on `trace`, for
+    /// Installs this run's `run.log` into `tee` and arms its `trace.jsonl` on `trace`, for
     /// whichever sinks are wired; `create` maps a file name in the run dir to its writer.
     pub fn open(
         tee: Option<&'a Arc<RunFileTee>>,
@@ -623,7 +623,7 @@ impl CapturedOutput {
         }
     }
 
-    /// Frame `text` with the service `prefix` and emit it on `stream`, one line per physical
+    /// Frames `text` with the service `prefix` and emits it on `stream`, one line per physical
     /// line, each wearing the full prefix and the last terminated. Best-effort.
     pub fn emit(&self, stream: LogStream, text: &str) {
         // `split_inclusive` yields nothing for an empty `text`; keep one terminated,
@@ -638,7 +638,7 @@ impl CapturedOutput {
         }
     }
 
-    /// Frame one physical `chunk` as `prefix ++ chunk` and emit it, terminating the `last`
+    /// Frames one physical `chunk` as `prefix ++ chunk` and emits it, terminating the `last`
     /// chunk.
     fn frame_one(&self, stream: LogStream, chunk: &str, last: bool) {
         let mut line = Vec::with_capacity(self.prefix.len() + chunk.len() + 1);
@@ -659,7 +659,7 @@ impl std::fmt::Debug for CapturedOutput {
 }
 
 impl PartialEq for CapturedOutput {
-    /// Compare by sink identity plus prefix bytes, only so the `WorkerTask` derive and the
+    /// Compares by sink identity plus prefix bytes, only so the `WorkerTask` derive and the
     /// test double compile; no production path equates two captures.
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.sink, &other.sink) && self.prefix == other.prefix
@@ -1134,7 +1134,7 @@ mod tests {
         );
     }
 
-    /// The factory is called only for the first node, so a
+    /// The lazy-open guarantee: the factory is called only for the first node, so a
     /// run that opens none mints no (empty) file even when it begins and ends; the run
     /// records ride the lazy open and never force it. An idle sink (never installed, or
     /// after `clear`) drops every event: the between-runs state writes nothing.

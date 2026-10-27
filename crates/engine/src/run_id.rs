@@ -33,7 +33,7 @@ impl RunKind<'_> {
     }
 }
 
-/// Build a run id for `now` and `kind`: `<yymmdd>-<hhmmss>` plus the kind's suffix. On a
+/// Builds a run id for `now` and `kind`: `<yymmdd>-<hhmmss>` plus the kind's suffix. On a
 /// same-second collision, `-<ms>` is inserted right after `hhmmss`, before the suffix,
 /// for every kind alike.
 pub fn run_id(now: StampTime, kind: &RunKind<'_>, exists: impl Fn(&str) -> bool) -> String {

@@ -127,7 +127,7 @@ pub(crate) struct QuitOrder {
 }
 
 impl QuitOrder {
-    /// Order the services still running at the quit. A family's time is the slowest its
+    /// Orders the services still running at the quit. A family's time is the slowest its
     /// members know, so a fresh copy with no time does not drag a known pool into the slowest
     /// band; it goes last when any member keeps a detached process alive.
     pub(crate) fn plan(members: impl IntoIterator<Item = Member>) -> Self {
@@ -179,7 +179,7 @@ impl QuitOrder {
         self.begun.checked_sub(1).map(|index| &self.stages[index])
     }
 
-    /// Begin the next stage and return it, or `None` once every stage has begun.
+    /// Begins the next stage and returns it, or `None` once every stage has begun.
     pub(crate) fn next_stage(&mut self) -> Option<&Stage> {
         let stage = self.stages.get(self.begun)?;
         self.begun += 1;

@@ -37,7 +37,7 @@ const COLD_ID: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 /// A *different* id, minted by the cold respawn after a pruned-rollout miss.
 const FRESH_ID: &str = "0199b7c4-2f10-7a01-9d33-1c0de5b1a4f9";
 
-/// Write `body` to a temp `#!/bin/sh` stub, mark it `0o755`, and return it with its
+/// Writes `body` to a temp `#!/bin/sh` stub, marks it `0o755`, and returns it with its
 /// owning `TempDir` (kept alive so the script survives the call).
 fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::TempDir::new().expect("tempdir");
@@ -47,7 +47,7 @@ fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, script)
 }
 
-/// Run `worker` on `task`, retrying past a transient `ETXTBSY` launch race (a
+/// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch race (a
 /// freshly-`chmod`'d stub can see the file busy under parallel tests; the real
 /// `codex` never does). An `ETXTBSY` spawn fails before exec, so it writes no argv
 /// line — the log stays clean across retries.
@@ -69,7 +69,7 @@ fn run_until_finished(worker: &CodexWorker, task: &WorkerTask) -> RunOutcome {
     worker.run(task).expect("run does not error")
 }
 
-/// Read the argv log the stub appends to, one invocation per line (args
+/// Reads the argv log the stub appends to, one invocation per line (args
 /// space-separated).
 fn argv_lines(log: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(log)

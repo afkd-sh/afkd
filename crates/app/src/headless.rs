@@ -52,7 +52,7 @@ enum Wake {
     Done,
 }
 
-/// Run the configured services headlessly, returning the exit intent: a graceful drain is
+/// Runs the configured services headlessly, returning the exit intent: a graceful drain is
 /// `Success`, a forced second interrupt `Interrupted` (exit 130).
 pub fn run_headless(
     config: Config,
@@ -61,7 +61,8 @@ pub fn run_headless(
     _lock: InstanceLock,
     managed: bool,
 ) -> Result<Outcome, ConfigError> {
-    // Needs a live supervisor thread and real signals, so the `cli` e2e suite covers it.
+    // Testing this needs a live supervisor thread and real signals, so the `cli` e2e suite covers
+    // it.
 
     // afkd's own transcript, rotated each start, so a daemon that dies overnight leaves
     // evidence. Best-effort: a fault degrades to a no-op log.
@@ -129,7 +130,7 @@ pub fn run_headless(
         crate::set_due_journal(Arc::new(crate::FileDueJournal::load(path, &owners)));
     }
 
-    // Tracks the running set for reload reconciliation, and drains on `afkd_quit`.
+    // The reporter tracks the running set for reload reconciliation, and drains on `afkd_quit`.
     let reporter = Arc::new(HeadlessReporter::new(
         Arc::clone(&inbox),
         Arc::clone(&listener),
@@ -481,7 +482,7 @@ pub fn run_headless(
 /// ticks with every other `now`-fed cell.
 const SAMPLE_TICK: Duration = Duration::from_secs(1);
 
-/// Sample the host once per [`SAMPLE_TICK`] and broadcast each reading until `stop`. Primed
+/// Samples the host once per [`SAMPLE_TICK`] and broadcasts each reading until `stop`. Primed
 /// first, so the first reading is a one-second delta, and sampled every tick whoever is
 /// attached, so a delta after a quiet stretch is still "now". A failed read sends no frame.
 fn sample_host_load_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
@@ -494,8 +495,8 @@ fn sample_host_load_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken
     }
 }
 
-/// Apply a config reload, from a SIGHUP or a wire `reload`: rebuild against the retained
-/// chokepoint, reconcile against the running set, and apply. A build fault or refusal keeps
+/// Applies a config reload, from a SIGHUP or a wire `reload`: rebuilds against the retained
+/// chokepoint, reconciles against the running set, and applies. A build fault or refusal keeps
 /// the last good config and touches nothing running. On a change, added services insert
 /// parked, a changed running service keeps its old recipe until restarted, a changed stopped
 /// one arms from the new recipe, and the config of record swaps.
@@ -780,7 +781,7 @@ fn headless_reload(
     }
 }
 
-/// Write every declared lane's capacity back onto the live registry, narrating and
+/// Writes every declared lane's capacity back onto the live registry, narrating and
 /// broadcasting only the lanes that moved: an operator's runtime `+` lives in memory alone, so
 /// no config comparison can see it. A slot-less lane counts as unmoved. Returns how many moved,
 /// which the verdict carries as its own clause: every footer holds one line, so the lane flash
@@ -1114,7 +1115,7 @@ impl InterruptInbox {
         }
     }
 
-    /// Raise one interrupt, waking a supervisor blocked in `next_interrupt`.
+    /// Raises one interrupt, waking a supervisor blocked in `next_interrupt`.
     pub(crate) fn raise(&self, kind: Interrupt) {
         let mut pending = lock(&self.pending);
         pending.push_back(kind);
@@ -1190,12 +1191,12 @@ impl HeadlessReporter {
             .map(Duration::from_millis)
     }
 
-    /// Attach the status snapshot (idempotent).
+    /// Attaches the status snapshot (idempotent).
     pub(crate) fn set_status(&self, status: Arc<StatusHandle>) {
         let _ = self.status.set(status);
     }
 
-    /// Attach the queue lanes (idempotent).
+    /// Attaches the queue lanes (idempotent).
     pub(crate) fn set_lanes(&self, lanes: Arc<QueueRegistry>) {
         let _ = self.lanes.set(lanes);
     }
@@ -1210,21 +1211,21 @@ impl HeadlessReporter {
         lock(&self.poisoned).contains(name)
     }
 
-    /// Stamp a clean exit into the status snapshot.
+    /// Stamps a clean exit into the status snapshot.
     fn mark_exited(&self, reason: &str) {
         if let Some(status) = self.status.get() {
             status.mark_exited(reason);
         }
     }
 
-    /// Seed a service parked into the status snapshot: a reload add, or a pool mint.
+    /// Seeds a service parked into the status snapshot: a reload add, or a pool mint.
     pub(crate) fn seed_status(&self, name: &str) {
         if let Some(status) = self.status.get() {
             status.seed_service(name);
         }
     }
 
-    /// Remove a service from the status snapshot: a reload drop, or a pool retire.
+    /// Removes a service from the status snapshot: a reload drop, or a pool retire.
     pub(crate) fn drop_status(&self, name: &str) {
         if let Some(status) = self.status.get() {
             status.remove_service(name);
@@ -1533,7 +1534,7 @@ mod tests {
         }
     }
 
-    /// Build a one-service config of `kind` with `settings` and return that service's
+    /// Builds a one-service config of `kind` with `settings` and returns that service's
     /// compact dashboard-row trigger label.
     fn label_of(kind: &str, settings: &str) -> String {
         let config = load_src(&trigger_src(kind, settings));
@@ -2331,7 +2332,7 @@ mod tests {
         ]
     }
 
-    /// Drive exactly one trigger beat of `recipe`. An already-stopped token makes the beat
+    /// Drives exactly one trigger beat of `recipe`. An already-stopped token makes the beat
     /// deterministic and instant: `IntervalTrigger::drive` reports its countdown *before*
     /// the wait (ADR-0070), and a born-stopped child token returns `Interrupted` from
     /// `wait_or_run_now` at once — so no run, no child process, and no sleeping.
@@ -2427,9 +2428,9 @@ mod tests {
         // The drift guard: over ONE fixture, the reload build path and the start-up build
         // path must bind the same reporter, so a client sees the same trigger-origin
         // events either way. Compared probe-to-probe rather than against a hand-written
-        // string — an edit to either call site fails here. Before the fix the reload half
-        // recorded nothing (its services' `ReportHandle`s wrapped the bare
-        // `HeadlessReporter`, which fans out to no client) while boot recorded a countdown.
+        // string — an edit to either call site fails here. A reload half whose services'
+        // `ReportHandle`s wrapped the bare `HeadlessReporter`, which fans out to no client,
+        // would record nothing while boot recorded a countdown.
         let reload_probe = Arc::new(RecordingReporter::new().recording_next_run());
         let boot_probe = Arc::new(RecordingReporter::new().recording_next_run());
         let reload_observer = Arc::clone(&reload_probe) as Arc<dyn Reporter>;
@@ -2498,8 +2499,8 @@ mod tests {
         "docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb \
          -p 27017:27017 -d mongo:7 --replSet rs0";
 
-    /// Reload `old` onto `new` with `running` marked as the running set over a **real**
-    /// `DaemonLog`, and hand back every supervisor command the apply path emitted, labelled
+    /// Reloads `old` onto `new` with `running` marked as the running set over a **real**
+    /// `DaemonLog`, and hands back every supervisor command the apply path emitted, labelled
     /// `Variant:name` (the recipe itself is opaque trait objects), beside the lines the
     /// reload wrote to the log. `running` is armed through the real reporter, then `prep`
     /// drives any further lifecycle edges on that same reporter (a force-abandon, a
@@ -2566,7 +2567,7 @@ mod tests {
         (commands, daemon_log_lines(dir.path()))
     }
 
-    /// Reload `src` onto `cor` through the real `headless_reload`, over a `queues` registry
+    /// Reloads `src` onto `cor` through the real `headless_reload`, over a `queues` registry
     /// the caller **retains** across generations exactly as the daemon retains it. What
     /// this harness leaves behind is that registry's own state: a lane's live capacity is only
     /// observable on a registry that outlives the call, which is why the other reload
@@ -2650,7 +2651,7 @@ mod tests {
             "an applied reload never reached the live lane"
         );
 
-        // Fails to load: last-good is kept, so is the lane — even though the file it
+        // The edit fails to load: last-good is kept, so is the lane — even though the file it
         // could not parse asks for a different capacity.
         reload_over(
             &queues,
@@ -2718,7 +2719,7 @@ mod tests {
 
     #[test]
     fn a_no_op_reload_tells_the_operator_and_the_clients_which_lane_it_reset() {
-        // The reset is never *silent*. The reload's own verdict counters
+        // The other half: the reset is never *silent*. The reload's own verdict counters
         // stay honest — they count **services**, and a lane is not a service — so the lane
         // rides the verdict as its own trailing clause, beside a `log_detail` line (stderr +
         // the daemon log, where `BIND_RESTART_NOTICE` already puts "the reload did a thing
@@ -2727,9 +2728,9 @@ mod tests {
         // lands in the same millisecond as the lane frame, and a footer holds one line.
         //
         // Driven through a real `SocketHost` with a real client attached, over the retained
-        // registry, on the **no-op fast path** — the arm the runtime widen introduced, where
-        // both of the fast path's predicates compare two config documents that are
-        // byte-identical, so the re-assert only lands because it was hoisted over the `if`.
+        // registry, on the **no-op fast path**, where both of the fast path's predicates
+        // compare two config documents that are byte-identical, so the re-assert only lands
+        // because it sits above the `if`.
         let home = tempfile::TempDir::new().unwrap();
         let daemon = Arc::new(DaemonLog::start(
             home.path(),
@@ -2843,7 +2844,7 @@ mod tests {
         // ADR-0052 §11 end to end, on the reporter chain a daemon really builds
         // (`BroadcastReporter { HeadlessReporter }`) with a real client attached:
         //
-        // - The change is on the control transcript, naming the **service** whose body
+        // - the change is on the control transcript, naming the **service** whose body
         //   made it, the lane and the effective capacity — "a service body did it" is the
         //   answer that is hardest to guess and cheapest to log — in the very wording an
         //   operator's `+` leaves (the shared `queue_capacity_label`).
@@ -3086,7 +3087,7 @@ mod tests {
 
     #[test]
     fn both_attach_paths_read_the_same_description() {
-        // A client attached **across** the reload and one attaching
+        // The parity half: a client attached **across** the reload and one attaching
         // **after** it must read the same sentence. The two are not two rendering functions
         // but two timelines, so the test pairs the two seams that carry them over one
         // shared fixture, rather than two hand-written expected strings:
@@ -3097,8 +3098,8 @@ mod tests {
         //    attached client folds.
         //  - late-attach is `reload_cards_with_a_live_host`'s registry card, which is what
         //    `SocketHost` hands a client that connects after the reload — the cosmetic edit
-        //    has to land there and not merely on the broadcast frame, which is what the fast
-        //    path once denied it by returning before any broadcast at all.
+        //    has to land there and not merely on the broadcast frame, which a fast path
+        //    returning before any broadcast at all would deny it.
         let old_src = cosmetic_fixture(Some("🚀"), None);
         let new_src = cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION));
 
@@ -3241,9 +3242,9 @@ mod tests {
     #[test]
     fn service_abandoned_logs_a_distinct_verb_and_the_reclaim_clears_it() {
         // The missing override, through the **real** reporter over a real `DaemonLog` and a
-        // real `StatusHandle` — no double. Before this, a force-abandon took the trait's
-        // no-op default, so daemon.log said nothing at all and `afkd status` kept showing
-        // the service on its last live value (`idle`) while it sat poisoned. The verb is
+        // real `StatusHandle` — no double. Without it, a force-abandon would take the trait's
+        // no-op default, so daemon.log would say nothing at all and `afkd status` would keep
+        // showing the service on its last live value (`idle`) while it sat poisoned. The verb is
         // deliberately distinct from `crashed`, so a transcript tells a re-armable init
         // fault from a poisoned abandon.
         let home = tempfile::TempDir::new().unwrap();
@@ -3435,7 +3436,7 @@ mod tests {
         const POISON_LINE: &str = "staged, but the service is force-abandoned — it adopts the \
                                    new config once its thread finishes";
 
-        // 1. Plainly running: today's wording, the control.
+        // 1. Plainly running: the plain wording, the control.
         let (commands, log) = reload_run(&old, &new, &running, |_| {});
         assert_eq!(commands, vec!["Restage:infra.mongo".to_string()]);
         assert!(
@@ -3483,8 +3484,8 @@ mod tests {
         );
     }
 
-    /// Anything that reads `autostart` at reload time diverges on this input; nothing that
-    /// parks unconditionally does.
+    /// Anything that reads `autostart` at reload time diverges on this input; nothing
+    /// that parks unconditionally does.
     fn parked_add_fixture() -> Tree {
         vec![
             ("daemon.afkd", "\n\nimport \"lun\"\n".to_string()),
@@ -3509,8 +3510,8 @@ mod tests {
         ]
     }
 
-    /// Reload an empty config-of-record onto `src` with a real status snapshot attached,
-    /// and return the coarse `state` `afkd status` reads back for `name` — through the
+    /// Reloads an empty config-of-record onto `src` with a real status snapshot attached,
+    /// and returns the coarse `state` `afkd status` reads back for `name` — through the
     /// on-disk file, the way the reader gets it.
     fn reloaded_status_state(files: &Tree, name: &str) -> String {
         let (dir, config_path) = write_tree(files);
@@ -3565,11 +3566,11 @@ mod tests {
 
     #[test]
     fn the_added_wire_seed_and_the_status_seed_agree_on_parked() {
-        // An added service's initial coarse state is ONE datum folded by two
+        // Parity: an added service's initial coarse state is ONE datum folded by two
         // surfaces — `status.json` (what `afkd status` prints) and the `ServiceState` the
         // reload pushes onto the host registry (what a late-attaching `afkd top` snapshots).
-        // They used to diverge the moment `autostart` defaulted on: the wire said `starting`
-        // and, with no `Start` to follow, sat there forever. Assert they read the same value
+        // A wire state read off a defaulted `autostart` would say `starting` and, with no
+        // `Start` to follow, sit there forever. Assert they read the same value
         // over one shared fixture, not two hand-written strings.
         let config = load_tree(&parked_add_fixture());
         let name = "lun.refine";
@@ -3586,8 +3587,7 @@ mod tests {
             "the `afkd top` wire seed and the `afkd status` seed must agree on an added \
              service's coarse state",
         );
-        // ...and the value they agree on is parked, not the `autostart` reading either one
-        // used to take.
+        // ...and the value they agree on is parked, not an `autostart` reading.
         assert_eq!(wire_state, PARKED_STATE);
         // The metadata still crosses whole — the override is `state` alone, not a husk.
         let seed = wire.first().expect("added seed built");

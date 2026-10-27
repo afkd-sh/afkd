@@ -135,6 +135,8 @@ import "@test/kanban"
 
 #[test]
 fn a_tree_without_package_lines_loads() {
+    // A tree without package lines: the root is main, whatever it is called; every other package is
+    // a directory, imported by its path from the root and named by its last segment.
     let dir = tree(&[
         (
             "daemon.afkd",

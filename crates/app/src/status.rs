@@ -102,7 +102,7 @@ impl StatusModel {
         }
     }
 
-    /// Mutate the named service's state, creating it if a reload added it after seed.
+    /// Mutates the named service's state, creating it if a reload added it after seed.
     fn service_mut(&mut self, name: &str) -> &mut ServiceState {
         self.services.entry(name.to_string()).or_default()
     }
@@ -158,7 +158,7 @@ pub(crate) struct StatusHandle {
 }
 
 impl StatusHandle {
-    /// Seed the snapshot and write the initial file.
+    /// Seeds the snapshot and writes the initial file.
     pub(crate) fn new(path: PathBuf, config_path: &Path, service_names: &[String]) -> Self {
         let handle = Self {
             model: Mutex::new(StatusModel::new(
@@ -172,7 +172,7 @@ impl StatusHandle {
         handle
     }
 
-    /// Fold one change into the model, stamp `updated`, and rewrite the file.
+    /// Folds one change into the model, stamps `updated`, and rewrites the file.
     fn update(&self, f: impl FnOnce(&mut StatusModel)) {
         {
             let mut model = lock(&self.model);
@@ -182,7 +182,7 @@ impl StatusHandle {
         self.flush();
     }
 
-    /// Write the model to `path` atomically, best-effort.
+    /// Writes the model to `path` atomically, best-effort.
     fn flush(&self) {
         let value = lock(&self.model).to_value();
         crate::atomic::write_pretty_json(&self.path, &value);
@@ -381,7 +381,7 @@ pub struct StatusReport {
     pub running: bool,
 }
 
-/// Render a [`StatusReport`] from the status JSON and the live pid, `now_ms` injected. Never
+/// Renders a [`StatusReport`] from the status JSON and the live pid, `now_ms` injected. Never
 /// fails: a missing or garbled file still yields a truthful report. A remote `endpoint`
 /// prefixes the header, so nothing is silent about which daemon reported.
 pub fn render_status(
@@ -544,7 +544,7 @@ mod tests {
         }
     }
 
-    /// Read back the on-disk snapshot and return the service object named `name`, if any.
+    /// Reads back the on-disk snapshot and returns the service object named `name`, if any.
     fn read_service(path: &Path, name: &str) -> Option<serde_json::Value> {
         let json = std::fs::read_to_string(path).expect("status written");
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
@@ -602,7 +602,7 @@ mod tests {
 
     #[test]
     fn a_queued_wait_reads_queued_and_bills_no_run_time() {
-        // A service parked at a
+        // End to end over the real fold + the real renderer: a service parked at a
         // lane's door reads `queued` with the lane as its trailing breadcrumb, and its
         // `run` figure does **not** grow while it waits — neither the completed `busy_ms`
         // nor the live `run_started_ms` tail, which is the whole point of the wait

@@ -34,7 +34,7 @@ impl Place {
         }
     }
 
-    /// Write `text` to `name` in the script's dir and return its path.
+    /// Writes `text` to `name` in the script's dir and returns its path.
     fn write(&self, name: &str, text: &str) -> PathBuf {
         let path = self.files.path().join(name);
         std::fs::create_dir_all(path.parent().expect("has a parent")).expect("mk its dir");
@@ -525,7 +525,7 @@ fn calls_script(calls: &[&str]) -> String {
     )
 }
 
-/// What the card's script does: stop a service, then widen its lane.
+/// What the script does: stop a service, then widen its lane.
 const STOP_AND_WIDEN: [&str; 2] = [
     "daemon.stop(\"lunchbox.develop\")",
     "daemon.set_capacity(\"ops.heavy\", 2)",
@@ -712,6 +712,7 @@ fn a_script_after_a_flag_is_refused_with_a_hint() {
     }
 }
 
+/// The §14.11 example: ask for a branch, refuse none, fetch the one typed.
 const REVIEW: &str = r#"import "core:io"
 
 main :: proc(args: list[string]) {
@@ -721,7 +722,7 @@ main :: proc(args: list[string]) {
 }
 "#;
 
-/// Run `git args…` in `dir`, panicking on a failure; its stdout.
+/// Runs `git args…` in `dir`, panicking on a failure; its stdout.
 fn git_in(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(dir)
@@ -758,7 +759,7 @@ impl Place {
 }
 
 #[test]
-fn the_cards_example_reads_typed_input_and_ctrl_d_is_nil() {
+fn the_io_example_reads_typed_input_and_ctrl_d_is_nil() {
     let place = Place::new();
     let upstream = place.files.path().join("upstream");
     let work = place.files.path().join("work");
@@ -972,7 +973,7 @@ fn ctrl_c_while_reading_stops_the_script() {
     );
 }
 
-/// The card's `io.println` example (§14.11), verbatim.
+/// The §14.11 `io.println` example, verbatim.
 const PRINTS: &str = r#"import "core:io"
 
 main :: proc(args: list[string]) {
@@ -985,7 +986,7 @@ main :: proc(args: list[string]) {
 "#;
 
 #[test]
-fn the_cards_print_example_writes_stdout_and_stderr() {
+fn the_io_print_example_writes_stdout_and_stderr() {
     let place = Place::new();
     let script = place.write("review.afkd", PRINTS);
     let out = place.run(&[script.to_str().unwrap(), "feature/x", "日本 語 ✓"]);

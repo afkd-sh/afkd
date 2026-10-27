@@ -44,13 +44,13 @@ impl Flow {
         }
     }
 
-    /// Carry `dur` as this leaf's already-measured node span.
+    /// Carries `dur` as this leaf's already-measured node span.
     pub(super) fn timed(mut self, dur: Duration) -> Self {
         self.node_elapsed = Some(dur);
         self
     }
 
-    /// Override the node status the bracket would derive from the signal.
+    /// Overrides the node status the bracket would derive from the signal.
     pub(super) fn status(mut self, status: NodeStatus) -> Self {
         self.node_status = Some(status);
         self
@@ -128,7 +128,7 @@ impl Interpreter<'_> {
         (flow, elapsed)
     }
 
-    /// Emit one afkd-narrated line, the aligned tag then `text`, on the run's narration
+    /// Emits one afkd-narrated line, the aligned tag then `text`, on the run's narration
     /// channel; a no-op without one. Narration rides stderr and is never indented.
     pub(super) fn narrate(&self, ctx: &RunContext, tag_label: &str, text: &str) {
         if let Some(narration) = &ctx.narration {

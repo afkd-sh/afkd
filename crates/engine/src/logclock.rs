@@ -24,7 +24,7 @@ pub struct StampTime {
 }
 
 impl StampTime {
-    /// Render exactly `yymmdd hh:mm:ss.sss` into a fixed 19-byte buffer. No in-range value
+    /// Renders exactly `yymmdd hh:mm:ss.sss` into a fixed 19-byte buffer. No in-range value
     /// can widen a field, so the stamp is a stable 19-column prefix that keeps the `[name]`
     /// alignment, and it allocates nothing.
     pub fn format(&self) -> [u8; 19] {
@@ -67,7 +67,7 @@ impl StampTime {
     }
 }
 
-/// Write a two-digit zero-padded decimal of `v % 100` into `out[at..at + 2]`.
+/// Writes a two-digit zero-padded decimal of `v % 100` into `out[at..at + 2]`.
 fn write2(out: &mut [u8; 19], at: usize, v: u8) {
     let v = v % 100;
     out[at] = b'0' + v / 10;

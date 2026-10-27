@@ -34,7 +34,7 @@ impl RunGate {
         Self::default()
     }
 
-    /// Record an operator run and wake a blocked wait at once. The flag is set even with no
+    /// Records an operator run and wakes a blocked wait at once. The flag is set even with no
     /// wait installed, so a run arriving between beats is not lost.
     pub fn request(&self) {
         let mut inner = lock(&self.inner);
@@ -44,7 +44,7 @@ impl RunGate {
         }
     }
 
-    /// Install the child of `stop` the loop's next wait blocks on. With a run already
+    /// Installs the child of `stop` the loop's next wait blocks on. With a run already
     /// pending it is born flipped, so the wait returns at once.
     pub(crate) fn begin_wait(&self, stop: &StopToken) -> StopToken {
         let mut inner = lock(&self.inner);
@@ -56,12 +56,12 @@ impl RunGate {
         child
     }
 
-    /// Clear the installed wake child once the loop's wait has returned.
+    /// Clears the installed wake child once the loop's wait has returned.
     pub(crate) fn end_wait(&self) {
         lock(&self.inner).wake = None;
     }
 
-    /// Take the pending run: clear the flag and report whether one was queued.
+    /// Takes the pending run: clears the flag and reports whether one was queued.
     pub fn take(&self) -> bool {
         let mut inner = lock(&self.inner);
         let was = inner.pending;

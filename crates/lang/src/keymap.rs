@@ -131,7 +131,7 @@ impl NamedKey {
         }
     }
 
-    /// Parse a bare word into a named key, or `None` when the word is not one.
+    /// Parses a bare word into a named key, or `None` when the word is not one.
     fn from_token(s: &str) -> Option<NamedKey> {
         Some(match s {
             "up" => NamedKey::Up,
@@ -193,7 +193,7 @@ enum ChordError {
     Unknown,
 }
 
-/// Parse one binding atom into a [`KeyChord`]: an optional `ctrl-` prefix, then a named
+/// Parses one binding atom into a [`KeyChord`]: an optional `ctrl-` prefix, then a named
 /// key or one ASCII-printable char.
 fn parse_chord(atom: &str) -> Result<KeyChord, ChordError> {
     if atom.chars().any(char::is_whitespace) {
@@ -213,7 +213,7 @@ fn parse_chord(atom: &str) -> Result<KeyChord, ChordError> {
     Ok(KeyChord { ctrl, key })
 }
 
-/// Map the key part of an atom (after any `ctrl-` prefix) to a [`KeyToken`]: a
+/// Maps the key part of an atom (after any `ctrl-` prefix) to a [`KeyToken`]: a
 /// named key first, else a lone ASCII-printable char, else unknown.
 fn parse_key_token(s: &str) -> Result<KeyToken, ChordError> {
     if let Some(named) = NamedKey::from_token(s) {
@@ -373,7 +373,7 @@ fn sub_scope_from_dsl(parent: Scope, name: &str) -> Option<Scope> {
     }
 }
 
-/// Resolve `name` against the legal-action allowlist for `scope`, returning the
+/// Resolves `name` against the legal-action allowlist for `scope`, returning the
 /// table's `&'static str` on a hit (so action identity is always a table string).
 fn resolve_action(scope: Scope, name: &str) -> Option<&'static str> {
     DEFAULT_KEYS
@@ -391,8 +391,8 @@ struct Update {
     line: usize,
 }
 
-/// Lower the `keys { … }` block, written in `file`, onto the default keymap: reject
-/// within-block collisions, then merge each update, warning on a steal. The keymap is
+/// Lowers the `keys { … }` block, written in `file`, onto the default keymap: rejects
+/// within-block collisions, then merges each update, warning on a steal. The keymap is
 /// meaningful only when no error was raised.
 pub(crate) fn lower_keymap(
     keys: Option<&SettingsTree>,
@@ -411,7 +411,7 @@ pub(crate) fn lower_keymap(
     merger.keymap
 }
 
-/// Walk a `keys { … }` block into a flat list of binding updates, pushing a
+/// Walks a `keys { … }` block into a flat list of binding updates, pushing a
 /// [`ConfigError::KeyUnknownScope`] for each unrecognized top-level block name.
 fn walk_block(tree: &SettingsTree, file: &Path, errors: &mut Vec<Finding>) -> Vec<Update> {
     let mut updates = Vec::new();
@@ -435,7 +435,7 @@ fn walk_block(tree: &SettingsTree, file: &Path, errors: &mut Vec<Finding>) -> Ve
     updates
 }
 
-/// Walk one scope's body: a known sub-scope name with a block recurses; anything else is
+/// Walks one scope's body: a known sub-scope name with a block recurses; anything else is
 /// an action line.
 fn walk_scope(
     scope: Scope,
@@ -514,7 +514,7 @@ fn walk_scope(
     }
 }
 
-/// Reject a chord bound to two different actions in one context within one block,
+/// Rejects a chord bound to two different actions in one context within one block,
 /// reported once even when an `output` frame chord spans both panes.
 fn check_within_block(updates: &[Update], file: &Path, errors: &mut Vec<Finding>) {
     let mut per_ctx: HashMap<Ctx, HashMap<KeyChord, &'static str>> = HashMap::new();
@@ -557,7 +557,7 @@ struct Merger {
 }
 
 impl Merger {
-    /// Seed the merger from the stock default.
+    /// Seeds the merger from the stock default.
     fn seeded() -> Self {
         let keymap = Keymap::default();
         let mut ctx: HashMap<Ctx, HashMap<KeyChord, (Scope, &'static str)>> = HashMap::new();
@@ -571,7 +571,7 @@ impl Merger {
         Merger { keymap, ctx }
     }
 
-    /// Merge one update, last writer wins, warning for each chord taken from a different
+    /// Merges one update, last writer wins, warning for each chord taken from a different
     /// action. Rebinding the same action steals nothing.
     fn merge(&mut self, update: Update, file: &Path, warnings: &mut Vec<ConfigWarning>) {
         let owner = (update.scope, update.action);
@@ -639,7 +639,7 @@ fn dedup_chords(chords: &[KeyChord]) -> Vec<KeyChord> {
         .collect()
 }
 
-/// Push a semantic fault located at `file`.
+/// Pushes a semantic fault located at `file`.
 fn push(errors: &mut Vec<Finding>, file: &Path, error: ConfigError) {
     errors.push(Finding {
         file: file.to_path_buf(),
@@ -651,7 +651,7 @@ fn push(errors: &mut Vec<Finding>, file: &Path, error: ConfigError) {
 mod tests {
     use super::*;
 
-    /// Build a chord for terse assertions: `chord("k")`, `chord("ctrl-u")`, `chord("enter")`.
+    /// Builds a chord for terse assertions: `chord("k")`, `chord("ctrl-u")`, `chord("enter")`.
     fn chord(atom: &str) -> KeyChord {
         parse_chord(atom).unwrap_or_else(|_| panic!("`{atom}` is a valid chord"))
     }
@@ -710,8 +710,8 @@ mod tests {
             Some("half_up")
         );
         assert_eq!(keymap.action_for(Scope::Overview, chord("ctrl-u")), None);
-        // ADR-0066 amendment: the overview's view toggle lives on `v`, and `f` — which used to
-        // carry it — is unbound there (no alias, ADR-0069) while staying `follow` in the two
+        // ADR-0066 amendment: the overview's view toggle lives on `v`, and `f` is unbound
+        // there (no alias, ADR-0069) while staying `follow` in the two
         // output scopes.
         assert_eq!(
             keymap.action_for(Scope::Overview, chord("v")),

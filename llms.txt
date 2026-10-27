@@ -1357,7 +1357,7 @@ color    truecolor
 keys {
   global { quit "ctrl-q" } // `q` no longer quits
   overview {
-    filter        "s"      // takes `s` from service_start: a warned steal
+    filter        "s"      // take `s` from service_start: a warned steal
     service_start "ctrl-s"
     service_run   "F", "t" // two alternatives; either runs the service
     show_info     [ ]      // unbound: `i` now opens nothing
@@ -1581,7 +1581,7 @@ import "core"
 import "core:fs"
 import "core:interval"
 
-// Build, then critique, up to three times.
+// Builds, then critiques, up to three times.
 task :: proc(run: core.Run) {
   for _ in 0..<3 {
     built := builder <- `

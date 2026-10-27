@@ -1,6 +1,6 @@
 // case: check
 // spec: 14.1, 14.8
-// `sleep` is no longer reserved: a proc a config names so is called like any other.
+// `sleep` is not reserved: a proc a config names so is called like any other.
 import "core"; import "core:manual"
 
 sleep :: proc(d: duration) {

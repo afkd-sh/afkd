@@ -70,7 +70,7 @@ pub enum NetworkMode {
 }
 
 impl NetworkMode {
-    /// Parse a `network` value, or a [`PolicyError`] at `line` for an unrecognized one.
+    /// Parses a `network` value, or a [`PolicyError`] at `line` for an unrecognized one.
     fn parse(value: &str, line: usize) -> Result<Self, PolicyError> {
         NETWORK_MODES
             .iter()
@@ -134,7 +134,7 @@ pub struct PolicyError {
 }
 
 impl PolicyError {
-    /// Build a policy error from a message and the source line it concerns.
+    /// Builds a policy error from a message and the source line it concerns.
     fn new(message: impl Into<String>, line: usize) -> Self {
         Self {
             message: message.into(),
@@ -174,14 +174,14 @@ impl std::error::Error for PolicyError {}
 /// policy returns [`ConfinementError`] and the chokepoint fails the spawn closed, never
 /// under-confining. Fail-closed is the contract, not a setting.
 pub trait Confiner: Send + Sync {
-    /// Produce the [`LaunchPlan`] for a spawn under `policy`, or a [`ConfinementError`] when
+    /// Produces the [`LaunchPlan`] for a spawn under `policy`, or a [`ConfinementError`] when
     /// this backend cannot honour it. The structural dirs are already in `policy.fs`.
     fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError>;
 }
 
-/// Compose a containment [`SandboxStack`] into one [`ResolvedPolicy`]: validate every
-/// attachment's intent keys and bind its `@{run:KEY}` paths against the run context, take
-/// the per-axis meet, then force the structural [`SpawnDirs`] read-write. An empty stack
+/// Composes a containment [`SandboxStack`] into one [`ResolvedPolicy`]: validates every
+/// attachment's intent keys and binds its `@{run:KEY}` paths against the run context, takes
+/// the per-axis meet, then forces the structural [`SpawnDirs`] read-write. An empty stack
 /// is `Ok(None)`, unsandboxed, with nothing forced, since with nothing denied there is
 /// nothing to re-grant.
 ///
@@ -223,7 +223,7 @@ pub fn compose(
     }))
 }
 
-/// Validate every attachment's intent keys in `stack` without the meet or any
+/// Validates every attachment's intent keys in `stack` without the meet or any
 /// [`SpawnDirs`]: the offline check the wiring and `validate` run, so a malformed policy
 /// fails at load with a source line rather than at first spawn. A `@{run:KEY}` path is
 /// left unbound, so a missing key is a spawn-time fault. An empty stack is well-formed.
@@ -277,7 +277,7 @@ struct LevelPolicy {
 }
 
 impl LevelPolicy {
-    /// Validate an attachment's opaque tree and lift it, binding its `@{run:KEY}` paths
+    /// Validates an attachment's opaque tree and lifts it, binding its `@{run:KEY}` paths
     /// against `context` when one is given: [`compose`] passes the run's, the offline
     /// [`validate`] none, which leaves every reference literal.
     fn validate(
@@ -368,7 +368,7 @@ fn string_list(tree: &SettingsTree, key: &str) -> Result<Vec<String>, PolicyErro
     }
 }
 
-/// Resolve one level's fs grant: each declaration by path, a later one of the same exact
+/// Resolves one level's fs grant: each declaration by path, a later one of the same exact
 /// path winning. Nested paths are both kept; [`level_access`] picks the most specific
 /// prefix at evaluation, so `read_write "/a"` then `read_only "/a/b"` makes `/a/b`
 /// read-only.
@@ -438,9 +438,9 @@ fn level_access(grant: &[(PathBuf, FsMode)], path: &Path) -> Option<FsMode> {
         .map(|(_, mode)| *mode)
 }
 
-/// Bind each `@{run:KEY}` reference in a level's `paths` against the run's context map,
+/// Binds each `@{run:KEY}` reference in a level's `paths` against the run's context map,
 /// through [`afkd_lang::bind_run_context`], the one implementation every surface shares,
-/// or leave them literal with no map. Bound before the meet, so a run path meets a
+/// or leaves them literal with no map. Bound before the meet, so a run path meets a
 /// concrete path that covers it, or that it covers, rather than both dropping out. The map
 /// comes from the `RunContext`, so an `env` binding cannot move the boundary.
 ///
@@ -464,8 +464,8 @@ fn bind_run_paths(
         .collect()
 }
 
-/// Force the structural dirs read-write in the composed grant, overriding the meet even
-/// where it made them invisible, then force the read-only carve-outs inside them. The
+/// Forces the structural dirs read-write in the composed grant, overriding the meet even
+/// where it made them invisible, then forces the read-only carve-outs inside them. The
 /// carve-outs come after, and the grant sorts ancestor before descendant, so a backend
 /// binding in order with later-bind-wins renders each one a read-only island in its
 /// read-write parent: a confined agent cannot write what afkd runs unconfined. Which
@@ -494,7 +494,7 @@ mod tests {
     use afkd_engine::sandbox::SandboxPolicy;
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
 
-    /// Build a sandbox attachment from `(key, value, line)` entries; a `None` value is
+    /// Builds a sandbox attachment from `(key, value, line)` entries; a `None` value is
     /// a bare, value-less line.
     fn level(entries: &[(&str, Option<SettingsValue>, usize)]) -> SandboxPolicy {
         SandboxPolicy::new(SettingsTree::from_entries(
@@ -510,7 +510,7 @@ mod tests {
         ))
     }
 
-    /// Build a sandbox attachment from `(key, value, line)` entries.
+    /// Builds a sandbox attachment from `(key, value, line)` entries.
     fn attach(entries: Vec<(&str, SettingsValue, usize)>) -> SandboxPolicy {
         let entries: Vec<_> = entries
             .into_iter()

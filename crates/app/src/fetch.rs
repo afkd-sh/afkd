@@ -63,7 +63,7 @@ pub(crate) enum PluginSource {
 }
 
 impl PluginSource {
-    /// Classify `raw`. Total: anything not recognisably a URL is a path.
+    /// Classifies `raw`. Total: anything not recognisably a URL is a path.
     pub(crate) fn classify(raw: &str) -> Self {
         let word = raw.trim();
         let lower = word.to_ascii_lowercase();
@@ -221,7 +221,7 @@ pub(crate) enum FetchFault {
     },
 }
 
-/// Land `source`'s tree under `stage`, which must exist and be empty, and return the
+/// Lands `source`'s tree under `stage`, which must exist and be empty, and returns the
 /// directory the plugin lives in: `stage`, or a tarball's single wrapper directory, stepped
 /// through rather than moved. `progress` hears the leg and the running byte count.
 pub(crate) fn fetch_into(
@@ -256,7 +256,7 @@ pub(crate) fn fetch_into(
     }
 }
 
-/// Copy the directory `src` onto `dst`, keeping permission bits (a plugin's `exec` may be a
+/// Copies the directory `src` onto `dst`, keeping permission bits (a plugin's `exec` may be a
 /// `+x` script) and skipping the top-level `.git`. A symlink's target is copied, so a
 /// stranger's link is never reproduced in the config directory. The error names the entry.
 fn copy_tree(src: &Path, dst: &Path) -> Result<(), (PathBuf, io::Error)> {
@@ -491,7 +491,7 @@ fn exit_note(status: &std::process::ExitStatus) -> String {
     }
 }
 
-/// Fold a child's captured output onto one line; an empty capture is a stated absence.
+/// Folds a child's captured output onto one line; an empty capture is a stated absence.
 pub(crate) fn one_line(text: &str) -> String {
     let folded = text
         .lines()
@@ -638,7 +638,7 @@ mod tests {
         );
     }
 
-    /// Build a `.tar.gz` in memory from `(path, body)` pairs, plus optional explicit
+    /// Builds a `.tar.gz` in memory from `(path, body)` pairs, plus optional explicit
     /// directory entries — enough to hand-shape an archive no `tar(1)` would produce.
     ///
     /// Member names are written into the **raw** header field rather than through
@@ -676,7 +676,7 @@ mod tests {
             .expect("finish gz")
     }
 
-    /// Write `name` straight into a GNU header's 100-byte name field.
+    /// Writes `name` straight into a GNU header's 100-byte name field.
     fn set_raw_name(header: &mut tar::Header, name: &str) {
         let gnu = header.as_gnu_mut().expect("a gnu header");
         let bytes = name.as_bytes();
@@ -688,7 +688,7 @@ mod tests {
         gnu.name[..bytes.len()].copy_from_slice(bytes);
     }
 
-    /// Walk `bytes` through exactly the guard `unpack_tarball` applies, without a server —
+    /// Walks `bytes` through exactly the guard `unpack_tarball` applies, without a server —
     /// the entry check and the write are the part under test; the transport is not.
     fn unpack_bytes(bytes: &[u8], stage: &Path) -> Result<(), FetchFault> {
         let url = "https://plugins.internal/linear.tar.gz";
@@ -892,7 +892,7 @@ mod tests {
             .unwrap_or(false)
     }
 
-    /// Serve `body` once from a loopback port under `status`, with a `Content-Length`, at a
+    /// Serves `body` once from a loopback port under `status`, with a `Content-Length`, at a
     /// `.tar.gz` URL. Returns the URL and the server thread, which hands back the request
     /// line once the fetch is done.
     fn serve_tarball(status: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {

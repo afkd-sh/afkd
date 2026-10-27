@@ -269,6 +269,8 @@ impl ConfigError {
 
 #[cfg(test)]
 mod tests {
+    //! Covers the data-only behavior this module owns: the fatal and path-located
+    //! splits, and the card wording of every variant.
 
     use super::*;
 

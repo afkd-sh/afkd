@@ -52,7 +52,7 @@ pub enum WatchOutcome {
 
 /// A fakeable filesystem-event source over a set of roots fixed at construction.
 pub trait FsWatch {
-    /// Block for the next batch, return `Interrupted` when `stop` flips, or `Failed` when the
+    /// Blocks for the next batch, returns `Interrupted` when `stop` flips, or `Failed` when the
     /// source cannot start. Events during a run are buffered by the adapter, so none is lost.
     fn next_events(&self, stop: &StopToken) -> WatchOutcome;
 }

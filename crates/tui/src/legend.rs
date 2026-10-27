@@ -180,7 +180,7 @@ fn strip_breaks(hints: &[Hint]) -> Vec<Hint> {
         .collect()
 }
 
-/// Wrap a footer's hints to rows of at most `width` columns, breaking only at two-space
+/// Wraps a footer's hints to rows of at most `width` columns, breaking only at two-space
 /// gaps so a glued run is never split; a lone over-wide atom takes its own row and the
 /// caller clips. Always at least one row. Seams are stripped first, so a categorised
 /// footer's flat fallback is byte-for-byte the uncategorised one's.
@@ -249,7 +249,7 @@ struct FooterParts {
     cells: Vec<Hint>,
 }
 
-/// Split a footer into its parts; `None` for an uncategorised footer, with no seam.
+/// Splits a footer into its parts; `None` for an uncategorised footer, with no seam.
 fn decompose(hints: &[Hint]) -> Option<FooterParts> {
     if !hints.iter().any(|h| matches!(h, Hint::Break)) {
         return None;
@@ -337,7 +337,7 @@ fn grid_shape(categories: &[&[Hint]], rows: usize) -> (Vec<Vec<Hint>>, usize) {
     (out, total)
 }
 
-/// Lay a footer with category seams out as a column grid: each category runs down a column,
+/// Lays a footer with category seams out as a column grid: each category runs down a column,
 /// at the fewest rows in `1..=natural` that fit `width`, so the shape holds still within a
 /// width band. A trailing `Bare` affordance is the header row and each note its own row;
 /// only the grid block is measured, so a long filter needle never flips the shape. `None`
@@ -552,8 +552,8 @@ mod tests {
     }
 
     /// The service arm's band edges — **one** set for every badge but `Stopping`, which is
-    /// the whole point of the fixed four-cell actions category: the cells and their widths no
-    /// longer move with the state, so neither do the rungs. Named so the equality is visible
+    /// the whole point of the fixed four-cell actions category: the cells and their widths do
+    /// not move with the state, so neither do the rungs. Named so the equality is visible
     /// in [`bands`] rather than buried in eight repeated literals; asserted directly by
     /// `every_badge_shares_one_service_band`.
     const SERVICE_BAND: [usize; 3] = [77, 105, 168];
@@ -1000,10 +1000,10 @@ mod tests {
 
     #[test]
     fn grid_rows_lays_the_categories_down_columns() {
-        // The card's target shape, byte for byte: no header row at all — act · inspect ·
-        // move · daemon down four columns, and nothing else. Two categories are four cells
-        // against a rung of three, so each spills its fourth — `r restart`, `/ find` — into a
-        // sibling column at the ordinary 2-space gap.
+        // The target shape, byte for byte: no header row at all — act · inspect · move · daemon
+        // down four columns, and nothing else. Two categories are four cells against a rung of
+        // three, so each spills its fourth — `r restart`, `/ find` — into a sibling column at the
+        // ordinary 2-space gap.
         assert_eq!(
             grid_text(&list_footer(|_| {}), 80),
             [
@@ -1022,7 +1022,7 @@ mod tests {
             ]
         );
         // A wide one collapses the whole legend onto a single line: one row of chrome where
-        // today's fixed shape spends four.
+        // a fixed shape would spend four.
         assert_eq!(
             grid_text(&list_footer(|_| {}), 168),
             [
@@ -1103,13 +1103,12 @@ mod tests {
 
     #[test]
     fn every_badge_shares_one_service_band() {
-        // The eight badges used to land on four different ladders — `[58,95,130]`,
-        // `[58,84,119]`, `[58,84,120]`, `[45,71,98]` — so the same terminal width painted a
-        // different number of hotkey rows depending on what the service was doing, and every
-        // band edge moved under the operator on a state change. With the actions category
-        // fixed at four cells they collapse onto **one**, bar the `Stopping` label flip. Read
-        // off `bands()`, so it also keeps
-        // `the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges` honest — it walks
+        // The eight badges land on **one** ladder, bar the `Stopping` label flip, because the
+        // actions category is fixed at four cells. On four different ladders (`[58,95,130]`,
+        // `[58,84,119]`, `[58,84,120]`, `[45,71,98]`) the same terminal width would paint a
+        // different number of hotkey rows depending on what the service was doing, and every band
+        // edge would move under the operator on a state change. Read off `bands()`, so it also
+        // keeps `the_grid_is_byte_identical_within_a_band_and_steps_at_its_edges` honest — it walks
         // the same table.
         let service: Vec<(String, [usize; 3])> = bands()
             .into_iter()
@@ -1353,14 +1352,14 @@ mod tests {
     #[test]
     fn no_categorised_footer_opens_with_a_bare() {
         // The invariant `decompose` rests on: a categorised footer's first painted hint is a
-        // key, never a `Bare`. Only the *trailing* `Bare` is lifted now, so a prefix that ever
-        // came back would be read as an affordance and silently paint at the wrong end of the
+        // key, never a `Bare`. Only the *trailing* `Bare` is lifted, so a leading one would be
+        // read as an affordance and silently paint at the wrong end of the
         // header row — or, with an affordance already there, land in the actions column as a
         // grid cell. `bands()` is every arm that reaches a categorised footer, so walking it
         // is the whole guard.
         //
         // `Break` is skipped: an arm that composes no first category at all (the no-selection
-        // arm, which acts on nothing) is a genuine leading seam marker. State gating no longer
+        // arm, which acts on nothing) is a genuine leading seam marker. State gating never
         // produces one — a `Starting` card's actions category is four dim cells, not none.
         // `Note` too — the poison ✕ line is lifted to its own row wherever it sits.
         for (name, footer, _) in bands() {

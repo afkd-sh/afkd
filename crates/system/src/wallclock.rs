@@ -53,7 +53,7 @@ pub fn zone_names() -> Vec<String> {
     names
 }
 
-/// Resolve an IANA zone name, falling back to the system-local zone for an empty or
+/// Resolves an IANA zone name, falling back to the system-local zone for an empty or
 /// unknown one: better to run in local time than to fail on a missing zone file.
 fn resolve_zone(tz: &str) -> TimeZone {
     if tz.is_empty() {
@@ -62,7 +62,7 @@ fn resolve_zone(tz: &str) -> TimeZone {
     TimeZone::get(tz).unwrap_or_else(|_| TimeZone::system())
 }
 
-/// Project a [`Timestamp`] into a zone as the engine's [`CivilTime`].
+/// Projects a [`Timestamp`] into a zone as the engine's [`CivilTime`].
 fn civil_at(now: Timestamp, zone: &TimeZone) -> CivilTime {
     let z = now.to_zoned(zone.clone());
     CivilTime {
@@ -88,7 +88,7 @@ fn unix_at(now: Timestamp, zone: &TimeZone) -> UnixTime {
     }
 }
 
-/// Map jiff's Monday-first weekday to the engine's [`Weekday`].
+/// Maps jiff's Monday-first weekday to the engine's [`Weekday`].
 fn weekday_of(w: jiff::civil::Weekday) -> Weekday {
     match w.to_monday_zero_offset() {
         0 => Weekday::Mon,
@@ -106,7 +106,7 @@ fn weekday_of(w: jiff::civil::Weekday) -> Weekday {
 mod tests {
     use super::*;
 
-    /// Parse an RFC-3339 instant for the projection tests.
+    /// Parses an RFC-3339 instant for the projection tests.
     fn ts(s: &str) -> Timestamp {
         s.parse().expect("a valid timestamp")
     }

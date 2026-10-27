@@ -394,7 +394,7 @@ mod tests {
         lines: Vec<String>,
     }
 
-    /// Send `action` on `name` (as a family, waiting per `wait`) from a run
+    /// Sends `action` on `name` (as a family, waiting per `wait`) from a run
     /// of `service` against an attached handle, **draining** the control channel on a
     /// helper thread that resolves every ack with `resolved`.
     ///

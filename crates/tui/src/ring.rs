@@ -22,7 +22,7 @@ impl<T> Ring<T> {
         }
     }
 
-    /// Append `value`, evicting the oldest when already at capacity.
+    /// Appends `value`, evicting the oldest when already at capacity.
     pub fn push(&mut self, value: T) {
         if self.values.len() == self.capacity {
             self.values.pop_front();
@@ -56,7 +56,7 @@ impl<T> Ring<T> {
 mod tests {
     use super::*;
 
-    /// Collect a ring's retained values, oldest → newest — the test reader.
+    /// Collects a ring's retained values, oldest → newest — the test reader.
     fn vals<T: Clone>(ring: &Ring<T>) -> Vec<T> {
         ring.iter().cloned().collect()
     }

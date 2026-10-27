@@ -14,7 +14,7 @@ pub struct DueTracker {
 }
 
 impl DueTracker {
-    /// Bind `journal` to `owner` (the service name).
+    /// Binds `journal` to `owner` (the service name).
     pub fn new(journal: Arc<dyn DueJournal>, owner: impl Into<String>) -> Self {
         Self {
             journal,
@@ -28,7 +28,7 @@ impl DueTracker {
         self.journal.due_in(&self.owner)
     }
 
-    /// Record this owner as next due `gap` from now.
+    /// Records this owner as next due `gap` from now.
     pub fn set_due_in(&self, gap: Duration) {
         self.journal.set_due_in(&self.owner, gap);
     }
@@ -42,10 +42,10 @@ pub trait DueJournal: Send + Sync {
     /// passed, `None` when nothing is recorded.
     fn due_in(&self, owner: &str) -> Option<Duration>;
 
-    /// Record `owner` as next due `gap` from now.
+    /// Records `owner` as next due `gap` from now.
     fn set_due_in(&self, owner: &str, gap: Duration);
 
-    /// Forget `owner`'s record, so the next arm anchors a fresh period.
+    /// Forgets `owner`'s record, so the next arm anchors a fresh period.
     fn clear(&self, owner: &str);
 }
 

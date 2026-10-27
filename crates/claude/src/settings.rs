@@ -1,4 +1,4 @@
-//! Validate an [`Agent`]'s generic settings into a typed Claude configuration, once per
+//! Validates an [`Agent`]'s generic settings into a typed Claude configuration, once per
 //! agent at construction, so a bad vendor setting is a configuration error with a source
 //! line before any run. `worker`, `timeout` and `skills` are core fields, never settings
 //! here.
@@ -97,7 +97,7 @@ pub struct ClaudeAgentConfig {
     pub session: Option<String>,
 }
 
-/// Validate `agent`'s settings into a [`ClaudeAgentConfig`], or report the first bad
+/// Validates `agent`'s settings into a [`ClaudeAgentConfig`], or reports the first bad
 /// setting. An unrecognised `model` is the one non-fatal finding, returned as a
 /// [`ConfigWarning`] whose `file` the wiring stamps.
 pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>), SettingsError> {

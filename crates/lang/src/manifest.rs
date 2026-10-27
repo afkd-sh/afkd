@@ -140,8 +140,8 @@ pub struct Manifest {
 /// The `type` spellings, for the fault naming them.
 const TYPES: &str = "int, float, bool, string, duration, enum, list[T] or map[T]";
 
-/// Read the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
-/// header declares `shape`, or return the one-line problem that refuses it.
+/// Reads the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
+/// header declares `shape`, or returns the one-line problem that refuses it.
 pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, String> {
     let manifest: ManifestV2 = toml::from_str(text).map_err(|err| one_line(&err.to_string()))?;
 

@@ -7,10 +7,11 @@
 //!
 //! ## Why the fixture writes its own tools
 //!
-//! Whatever `claude` or `python3` a developer's host happens to carry would print its own
-//! version string into the reason column, so the fixture writes stubs that answer their
-//! `--version`-class probes with fixed lines and puts *only that directory* on `PATH` — which
-//! also makes the not-ready arm exact: an empty bin dir means the binaries are absent, not
+//! The parity test is a **byte** comparison between two real process outputs, so every row in them
+//! has to be deterministic. Whatever `claude` or `python3` a developer's host happens to carry
+//! would print its own version string into the reason column, so the fixture writes stubs that
+//! answer their `--version`-class probes with fixed lines and puts *only that directory* on `PATH`
+//! — which also makes the not-ready arm exact: an empty bin dir means the binaries are absent, not
 //! merely a different build.
 //!
 //! The third row is a **skill** probe against a bundled skill, which resolves out of the
@@ -72,8 +73,8 @@ fn daemon_config(port: u16) -> String {
     daemon_block(port, &format!("\"{PASSWORD}\""))
 }
 
-/// Start a daemon on a fresh home holding `main` and the [`LUNCHBOX`] package with `PATH`
-/// pinned to `bin`, and wait for its control socket **and** its TCP endpoint.
+/// Starts a daemon on a fresh home holding `main` and the [`LUNCHBOX`] package with `PATH`
+/// pinned to `bin`, and waits for its control socket **and** its TCP endpoint.
 fn daemon_with(main: &str, bin: &std::path::Path) -> (tempfile::TempDir, Daemon) {
     let dir = dir_with_tree(main, &[("lunchbox", LUNCHBOX)]);
     let daemon = spawn_headless_with_env(dir.path(), &[], &[("PATH", &bin.display().to_string())]);
@@ -94,7 +95,7 @@ fn log(dir: &std::path::Path) -> String {
     std::fs::read_to_string(daemon_log(dir)).unwrap_or_default()
 }
 
-/// Poll the daemon's transcript until `needle` appears, up to [`BUDGET`].
+/// Polls the daemon's transcript until `needle` appears, up to [`BUDGET`].
 fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     let deadline = std::time::Instant::now() + BUDGET;
     loop {
@@ -108,8 +109,9 @@ fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     }
 }
 
-/// Run one `afkd` invocation from `dir` with `PATH` pinned to `bin`, returning `(exit code,
-/// stdout, stderr)`.
+/// Runs one `afkd` invocation from `dir` with `PATH` pinned to `bin`, returning
+/// `(exit code, stdout, stderr)`. Each invocation is its own process — that *is* the surface
+/// under test. stdout is kept **verbatim** (no trim): the parity test compares bytes.
 fn afkd(
     dir: &std::path::Path,
     bin: &std::path::Path,
@@ -123,7 +125,7 @@ fn afkd(
     )
 }
 
-/// Reap the daemon on a first interrupt and assert it drained cleanly.
+/// Reaps the daemon on a first interrupt and asserts it drained cleanly.
 fn drain(daemon: Daemon) {
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
@@ -137,7 +139,9 @@ fn drain(daemon: Daemon) {
 
 /// A bin dir holding an executable stub for each tool [`LUNCHBOX`] declares — the agent's
 /// `claude` and the bundled skill's `python3` — each answering its `--version`-class probe with
-/// a **fixed** line.
+/// a **fixed** line. Written rather than inherited so the reason column is deterministic across
+/// hosts and identical across the two arms: whatever `claude` or `python3` a developer's box
+/// carries would otherwise print its own version into the bytes the parity test compares.
 fn stub_bin_dir() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().expect("tempdir for the stub tools");
@@ -158,7 +162,7 @@ fn empty_bin_dir() -> tempfile::TempDir {
     tempfile::TempDir::new().expect("tempdir for an empty PATH")
 }
 
-// --- The remote report is the local one, over both verdicts -------------------------
+// --- the remote report is the local one, over both verdicts ------------------------------
 
 /// The whole feature in one comparison, run twice: `afkd doctor` on the daemon's own home and
 /// `afkd @127.0.0.1:<port> doctor` from a **second** home print byte-identical stdout and exit
@@ -168,7 +172,7 @@ fn empty_bin_dir() -> tempfile::TempDir {
 /// The client home carries only a `top.afkd` password: it holds no copy of the daemon's config
 /// and never reads one, so nothing it prints can have come off a local file. Comparing two
 /// **real process outputs** rather than either against a literal is what makes the assertion
-/// about parity rather than about today's wording.
+/// about parity rather than about the wording.
 #[test]
 fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
     for (arm, ready) in [("stubbed", true), ("empty", false)] {

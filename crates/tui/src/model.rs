@@ -332,7 +332,7 @@ pub struct CardModel {
 }
 
 impl CardModel {
-    /// Set the state `badge`, stamping [`state_entered_at`](Self::state_entered_at) only on a
+    /// Sets the state `badge`, stamping [`state_entered_at`](Self::state_entered_at) only on a
     /// real change. Every badge write routes through here.
     fn enter(&mut self, badge: Badge, at: Instant) {
         if self.badge != badge {
@@ -356,7 +356,7 @@ impl CardModel {
         self.enter(badge, at);
     }
 
-    /// Put back what the pending optimistic edge overwrote, without re-stamping
+    /// Puts back what the pending optimistic edge overwrote, without re-stamping
     /// `state_entered_at`: the card was never really in that state. A no-op unless the card
     /// still wears the applied badge. Returns the badge put back, if any.
     fn revert_optimistic(&mut self) -> Option<Badge> {
@@ -371,7 +371,7 @@ impl CardModel {
         Some(edge.badge)
     }
 
-    /// Stamp a reconcile's config-derived metadata onto the card, leaving its live state
+    /// Stamps a reconcile's config-derived metadata onto the card, leaving its live state
     /// (badge, ring, timing) untouched.
     fn set_spec(&mut self, spec: ServiceSpec) {
         let ServiceSpec {
@@ -400,7 +400,7 @@ impl CardModel {
         self.is_poller = is_poller;
     }
 
-    /// Seed a card from config, `Starting` until `service_armed` lifts it.
+    /// Seeds a card from config, `Starting` until `service_armed` lifts it.
     pub fn seed(name: impl Into<String>, trigger_label: impl Into<String>, confined: bool) -> Self {
         let trigger_label = trigger_label.into();
         Self {
@@ -449,7 +449,7 @@ impl CardModel {
         }
     }
 
-    /// Whether this card has a run a forced shutdown would interrupt: a run is live, and a
+    /// Whether the card has a run a forced shutdown would interrupt: a run is live, and a
     /// card stopped mid-run keeps its stamp while `Stopping`. A run in flight also still holds
     /// its lane slot.
     fn is_in_flight(&self) -> bool {
@@ -469,96 +469,96 @@ impl CardModel {
 /// type reaches the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiIntent {
-    /// Move the selection one visible row up, clamped.
+    /// Moves the selection one visible row up, clamped.
     SelectUp,
-    /// Move the selection one visible row down, clamped.
+    /// Moves the selection one visible row down, clamped.
     SelectDown,
-    /// Jump to the first visible row.
+    /// Jumps to the first visible row.
     SelectFirst,
-    /// Jump to the last visible row. The list is static, so unlike a stream it does not
+    /// Jumps to the last visible row. The list is static, so unlike a stream it does not
     /// engage follow.
     SelectLast,
-    /// Begin filter typing with an empty needle, every service still visible.
+    /// Begins filter typing with an empty needle, every service still visible.
     FilterBegin,
-    /// Append a character to the filter while typing.
+    /// Appends a character to the filter while typing.
     FilterPush(char),
-    /// Delete the last filter character while typing.
+    /// Deletes the last filter character while typing.
     FilterPop,
-    /// Confirm the typed filter and return to navigation; an empty needle turns it off.
+    /// Confirms the typed filter and returns to navigation; an empty needle turns it off.
     FilterConfirm,
-    /// Clear the filter entirely.
+    /// Clears the filter entirely.
     FilterClear,
-    /// Flip the busy lens: keep only the services running something of their own, plus the
+    /// Flips the busy lens: keeps only the services running something of their own, plus the
     /// `Crashed` alarm. It leaves the [`Filter`] untouched.
     FilterBusyToggle,
-    /// Scroll the log up one line, disengaging follow.
+    /// Scrolls the log up one line, disengaging follow.
     LogScrollUp,
-    /// Scroll the log down one line.
+    /// Scrolls the log down one line.
     LogScrollDown,
-    /// Scroll the log up half a viewport, disengaging follow.
+    /// Scrolls the log up half a viewport, disengaging follow.
     LogHalfPageUp,
-    /// Scroll the log down half a viewport.
+    /// Scrolls the log down half a viewport.
     LogHalfPageDown,
-    /// Scroll the log up a full viewport, disengaging follow.
+    /// Scrolls the log up a full viewport, disengaging follow.
     LogPageUp,
-    /// Scroll the log down a full viewport.
+    /// Scrolls the log down a full viewport.
     LogPageDown,
-    /// Jump to the top of the log, disengaging follow.
+    /// Jumps to the top of the log, disengaging follow.
     LogTop,
-    /// Jump to the bottom of the log and engage follow.
+    /// Jumps to the bottom of the log and engages follow.
     LogBottom,
-    /// Toggle follow: new lines auto-scroll to the bottom.
+    /// Toggles follow: new lines auto-scroll to the bottom.
     LogFollowToggle,
-    /// Toggle the info view for the selected service; a no-op with nothing selected.
+    /// Toggles the info view for the selected service; a no-op with nothing selected.
     InfoToggle,
-    /// Leave the info view for the list.
+    /// Leaves the info view for the list.
     InfoExit,
-    /// Toggle the `?` help overlay, keyed off the current base view.
+    /// Toggles the `?` help overlay, keyed off the current base view.
     HelpToggle,
-    /// Close the help overlay.
+    /// Closes the help overlay.
     HelpClose,
-    /// Toggle the selected group's collapse; a no-op on a service row.
+    /// Toggles the selected group's collapse; a no-op on a service row.
     ToggleCollapse,
-    /// Collapse the selected row's group; on a service row, fold its parent and move the
+    /// Collapses the selected row's group; on a service row, folds its parent and moves the
     /// selection onto that header.
     GroupCollapse,
-    /// Expand the selected row's group; on a service row, move onto its parent header.
+    /// Expands the selected row's group; on a service row, moves onto its parent header.
     GroupExpand,
-    /// Expand every group. Only the group set, never a peek, so the two never fight.
+    /// Expands every group. Only the group set, never a peek, so the two never fight.
     GroupExpandAll,
-    /// Collapse every group, re-settling the cursor onto the nearest visible row.
+    /// Collapses every group, re-settling the cursor onto the nearest visible row.
     GroupCollapseAll,
-    /// Flip between the flat list, the boot default, and the grouped tree. The collapse set
+    /// Flips between the flat list, the boot default, and the grouped tree. The collapse set
     /// survives untouched, and a selected group header lands on its first member.
     ViewToggle,
-    /// Open the run view for the selected service, tree pane focused.
+    /// Opens the run view for the selected service, tree pane focused.
     TreeOpen,
-    /// Leave the run view for the list.
+    /// Leaves the run view for the list.
     TreeExit,
-    /// Swap which [`Pane`] the run view shows.
+    /// Swaps which [`Pane`] the run view shows.
     RunFocusToggle,
-    /// Toggle the log scope: from the tree it scopes the log to the cursor's node and shows
+    /// Toggles the log scope: from the tree it scopes the log to the cursor's node and shows
     /// the log; on the log it toggles in place. Either way the log re-follows.
     RunScopeToggle,
-    /// Move the run-tree cursor one visible row up.
+    /// Moves the run-tree cursor one visible row up.
     TreeCursorUp,
-    /// Move the run-tree cursor one visible row down.
+    /// Moves the run-tree cursor one visible row down.
     TreeCursorDown,
-    /// Toggle the cursor node: a parent's collapse, a leaf's body.
+    /// Toggles the cursor node: a parent's collapse, a leaf's body.
     TreeToggleCollapse,
-    /// Collapse the cursor node or its body, else step to its parent.
+    /// Collapses the cursor node or its body, else step to its parent.
     TreeCollapse,
-    /// Expand the cursor node or show a leaf's body, else step to its first child.
+    /// Expands the cursor node or shows a leaf's body, else steps to its first child.
     TreeExpand,
-    /// Jump the cursor to the first row, disengaging follow.
+    /// Jumps the cursor to the first row, disengaging follow.
     TreeFirst,
-    /// Toggle run-tree follow of the live frontier.
+    /// Toggles run-tree follow of the live frontier.
     TreeFollowToggle,
-    /// Jump the cursor to the frontier and engage follow.
+    /// Jumps the cursor to the frontier and engages follow.
     TreeFollowFrontier,
-    /// Expand every run-tree node.
+    /// Expands every run-tree node.
     TreeExpandAll,
-    /// Collapse every run-tree parent.
+    /// Collapses every run-tree parent.
     TreeCollapseAll,
 }
 
@@ -682,28 +682,28 @@ impl Filter {
         matches!(self, Filter::Typing(_))
     }
 
-    /// Begin typing an empty filter; a no-op if already typing.
+    /// Begins typing an empty filter; a no-op if already typing.
     fn begin(&mut self) {
         if !self.is_typing() {
             *self = Filter::Typing(String::new());
         }
     }
 
-    /// Append a character while typing.
+    /// Appends a character while typing.
     fn push(&mut self, c: char) {
         if let Filter::Typing(s) = self {
             s.push(c);
         }
     }
 
-    /// Delete the last character while typing.
+    /// Deletes the last character while typing.
     fn pop(&mut self) {
         if let Filter::Typing(s) = self {
             s.pop();
         }
     }
 
-    /// Confirm the typed filter, or turn it off if the needle is empty.
+    /// Confirms the typed filter, or turns it off if the needle is empty.
     fn confirm(&mut self) {
         if let Filter::Typing(s) = self {
             *self = if s.is_empty() {
@@ -714,7 +714,7 @@ impl Filter {
         }
     }
 
-    /// Clear the filter, from either typing or active.
+    /// Clears the filter, from either typing or active.
     fn clear(&mut self) {
         *self = Filter::Off;
     }
@@ -844,7 +844,7 @@ impl LogScroll {
         }
     }
 
-    /// Scroll up by `n` lines, clamped at the top, disengaging follow.
+    /// Scrolls up by `n` lines, clamped at the top, disengaging follow.
     fn scroll_up_by(&mut self, n: usize, lines: usize, viewport: usize) {
         // From the effective top, so a scroll up from a followed view steps off the bottom.
         let cur = self.top_line(lines, viewport);
@@ -853,7 +853,7 @@ impl LogScroll {
         };
     }
 
-    /// Scroll down by `n` lines, clamped; reaching the bottom re-engages follow.
+    /// Scrolls down by `n` lines, clamped; reaching the bottom re-engages follow.
     fn scroll_down_by(&mut self, n: usize, lines: usize, viewport: usize) {
         let max = Self::max_top(lines, viewport);
         let cur = self.top_line(lines, viewport);
@@ -865,7 +865,7 @@ impl LogScroll {
         };
     }
 
-    /// Follow the ring down by `n` front evictions, so a frozen view keeps naming the same
+    /// Follows the ring down by `n` front evictions, so a frozen view keeps naming the same
     /// content: each drop-oldest push shifts every line down by one. A no-op while following.
     fn on_evict(&mut self, n: usize) {
         match self {
@@ -874,17 +874,17 @@ impl LogScroll {
         }
     }
 
-    /// Jump to the top, disengaging follow.
+    /// Jumps to the top, disengaging follow.
     fn jump_top(&mut self) {
         *self = LogScroll::Frozen { top: 0 };
     }
 
-    /// Jump to the bottom and engage follow.
+    /// Jumps to the bottom and engages follow.
     fn jump_bottom(&mut self) {
         *self = LogScroll::Following;
     }
 
-    /// Toggle follow; disengaging freezes the current top, so the view does not jump.
+    /// Toggles follow; disengaging freezes the current top, so the view does not jump.
     fn toggle_follow(&mut self, lines: usize, viewport: usize) {
         *self = match self {
             LogScroll::Following => LogScroll::Frozen {
@@ -1125,7 +1125,7 @@ impl UiState {
         &self.tree_scroll
     }
 
-    /// Stamp the cursor onto a resolved row: every deliberate cursor move ends here.
+    /// Stamps the cursor onto a resolved row: every deliberate cursor move ends here.
     fn select_key(&mut self, key: RowKey, row: usize) {
         self.selected = Selection {
             key: Some(key),
@@ -1133,7 +1133,7 @@ impl UiState {
         };
     }
 
-    /// Drop the cursor's identity (an empty row set): the resolver then reports `0`.
+    /// Drops the cursor's identity (an empty row set): the resolver then reports `0`.
     fn clear_selection(&mut self) {
         self.selected = Selection::default();
     }
@@ -1143,7 +1143,7 @@ impl UiState {
         !self.expanded.contains(name)
     }
 
-    /// Toggle the group `name`'s collapse.
+    /// Toggles the group `name`'s collapse.
     fn toggle_collapse(&mut self, name: String) {
         if !self.expanded.remove(&name) {
             self.expanded.insert(name);
@@ -1155,14 +1155,14 @@ impl UiState {
         self.peeked.contains(name)
     }
 
-    /// Toggle `name`'s activity peek.
+    /// Toggles `name`'s activity peek.
     fn toggle_peek(&mut self, name: String) {
         if !self.peeked.remove(&name) {
             self.peeked.insert(name);
         }
     }
 
-    /// Force the group `name`'s collapse state: `h` must always collapse and `l` expand.
+    /// Forces the group `name`'s collapse state: `h` must always collapse and `l` expand.
     fn set_collapsed(&mut self, name: String, collapsed: bool) {
         if collapsed {
             self.expanded.remove(&name);
@@ -1171,7 +1171,7 @@ impl UiState {
         }
     }
 
-    /// Collapse every group.
+    /// Collapses every group.
     fn collapse_all_groups(&mut self) {
         self.expanded.clear();
     }
@@ -1210,25 +1210,25 @@ pub struct Flash {
 /// gate and every operator fan-out over more than one service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmVerb {
-    /// Force-abandon `Stopping` services (the second `x`). No skipped line.
+    /// Force-abandons `Stopping` services (the second `x`). No skipped line.
     Force,
-    /// Run a group's idle members.
+    /// Runs a group's idle members.
     Run {
         /// How many selected members were not eligible, shown as `N skipped` so a shorter
         /// list does not read as a bug.
         skipped: usize,
     },
-    /// Start a group's stopped or crashed members.
+    /// Starts a group's stopped or crashed members.
     Start {
         /// How many selected members were not eligible.
         skipped: usize,
     },
-    /// Stop a group's running members; a stuck one takes [`Force`](Self::Force) instead.
+    /// Stops a group's running members; a stuck one takes [`Force`](Self::Force) instead.
     Stop {
         /// How many selected members were not eligible.
         skipped: usize,
     },
-    /// Restart a group's members.
+    /// Restarts a group's members.
     Restart {
         /// How many selected members were not eligible.
         skipped: usize,
@@ -1318,7 +1318,7 @@ pub struct HostLoad {
 }
 
 impl DashboardModel {
-    /// Seed the model: the watched endpoint, the attach instant, and a card per service. The app
+    /// Seeds the model: the watched endpoint, the attach instant, and a card per service. The app
     /// resets [`target`](Self::target) to `None` for the default local socket.
     pub fn seed(target: impl Into<String>, started: Instant, mut cards: Vec<CardModel>) -> Self {
         // Every seeded card has its timing anchors, so the info view never special-cases one.
@@ -1351,8 +1351,8 @@ impl DashboardModel {
         model
     }
 
-    /// Rebuild the families from the card set, wherever the set or its order changes: form
-    /// new ones, drop dissolved ones, retire members that left, then refold every row. A
+    /// Rebuilds the families from the card set, wherever the set or its order changes: forms
+    /// new ones, drops dissolved ones, retires members that left, then refolds every row. A
     /// forming family adopts its first member's history, so a reload from one copy to many
     /// keeps what its row showed; a dissolving one leaves its survivor's own complete history.
     /// `pub`, since a caller writing [`cards`](Self::cards) directly must refold.
@@ -1404,14 +1404,14 @@ impl DashboardModel {
         self.refold_families();
     }
 
-    /// Refold every family's row card from its members.
+    /// Refolds every family's row card from its members.
     fn refold_families(&mut self) {
         for family in self.families.values_mut() {
             family.refold(&self.cards);
         }
     }
 
-    /// Refold the family `service` is a copy of, if it is one.
+    /// Refolds the family `service` is a copy of, if it is one.
     fn refold_family_of(&mut self, service: &str) {
         if let Some(family) = self
             .member_of
@@ -1462,7 +1462,7 @@ impl DashboardModel {
         }
     }
 
-    /// Expand every group the cards imply, so the first `v` lands on services rather than a
+    /// Expands every group the cards imply, so the first `v` lands on services rather than a
     /// headers-only frame. A seed, not a latch; a reconnect's restored view state replaces it.
     /// Enumerated from the cards, not from [`expanded_rows`](Self::expanded_rows), which under
     /// the flat default yields no group row at all.
@@ -1479,14 +1479,14 @@ impl DashboardModel {
         }
     }
 
-    /// Place the initial selection on row 0, under the flat default the leading service, so
+    /// Places the initial selection on row 0, under the flat default the leading service, so
     /// every per-service key works in frame one. It is the `g` step, so the boot cursor holds
     /// its row's identity across a later reload.
     pub(crate) fn select_initial(&mut self) {
         self.move_selection(SelectStep::First);
     }
 
-    /// Place the cursor on a visible row by index, as a navigation key would.
+    /// Places the cursor on a visible row by index, as a navigation key would.
     #[cfg(test)]
     pub(crate) fn select_index(&mut self, idx: usize) {
         let rows = self.visible_rows();
@@ -1496,7 +1496,7 @@ impl DashboardModel {
         self.ui.select_key(key, idx);
     }
 
-    /// Stamp the daemon host's latest load reading and push it onto the trend ring. The app
+    /// Stamps the daemon host's latest load reading and pushes it onto the trend ring. The app
     /// passes `Instant::now()`, so the core holds no clock.
     pub fn set_host_load(&mut self, load: HostLoad, at: Instant) {
         self.host_load = Some((load, at));
@@ -1519,7 +1519,7 @@ impl DashboardModel {
         matches!(self.run_state, RunState::Quitting { .. })
     }
 
-    /// Enter quitting mode: back to the list, filter typing, help and the confirm modal all
+    /// Enters quitting mode: back to the list, filter typing, help and the confirm modal all
     /// cleared, since the drain frame owns the screen. It drives no drain itself. `at` stamps
     /// the drain's start; first write wins, so a late `Meta::Quitting` does not reset its age.
     pub fn begin_quitting(&mut self, at: Instant) {
@@ -1545,7 +1545,7 @@ impl DashboardModel {
         self.confirm.as_ref()
     }
 
-    /// Raise the confirm modal over `targets`; a no-op with none, which keeps
+    /// Raises the confirm modal over `targets`; a no-op with none, which keeps
     /// `is_confirming` equivalent to `Some`.
     pub fn request_confirm(&mut self, verb: ConfirmVerb, targets: Vec<String>) {
         if !targets.is_empty() {
@@ -1553,12 +1553,12 @@ impl DashboardModel {
         }
     }
 
-    /// Confirm (`y`): close the modal and hand back its state for the caller to emit.
+    /// Confirms (`y`): closes the modal and hands back its state for the caller to emit.
     pub fn take_confirm(&mut self) -> Option<PendingConfirm> {
         self.confirm.take()
     }
 
-    /// Dismiss the confirm modal without acting.
+    /// Dismisses the confirm modal without acting.
     pub fn cancel_confirm(&mut self) {
         self.confirm = None;
     }
@@ -1568,12 +1568,12 @@ impl DashboardModel {
         self.ui.help_open
     }
 
-    /// Toggle the `?` help overlay.
+    /// Toggles the `?` help overlay.
     pub(crate) fn toggle_help(&mut self) {
         self.ui.help_open = !self.ui.help_open;
     }
 
-    /// Close the help overlay.
+    /// Closes the help overlay.
     pub(crate) fn close_help(&mut self) {
         self.ui.help_open = false;
     }
@@ -1594,7 +1594,7 @@ impl DashboardModel {
         self.ui.busy_only
     }
 
-    /// Flag the dashboard disconnected; the re-attach reseed clears it.
+    /// Flags the dashboard disconnected; the re-attach reseed clears it.
     pub fn mark_disconnected(&mut self) {
         self.ui.disconnected = true;
     }
@@ -1609,7 +1609,7 @@ impl DashboardModel {
         }
     }
 
-    /// Restore a pushed view state onto a freshly seeded model, replacing all four fields.
+    /// Restores a pushed view state onto a freshly seeded model, replacing all four fields.
     /// Names are not validated: both sets are lookup-only, so a dropped service's name is
     /// inert. It wins over [`seed_expanded_groups`](Self::seed_expanded_groups), since it is
     /// the fold the operator left.
@@ -1812,7 +1812,7 @@ impl DashboardModel {
         rows
     }
 
-    /// Append the `Queues` section beneath the tree rows, from both of
+    /// Appends the `Queues` section beneath the tree rows, from both of
     /// [`build_rows`](Self::build_rows)' return points, so the render and the measurement both
     /// get it. A board with no lane appends nothing; one whose tree rows are all filtered out
     /// opens on the header, never on a blank line.
@@ -1833,7 +1833,7 @@ impl DashboardModel {
         }));
     }
 
-    /// Emit the peek rows beneath `card`'s service row when its peek is open: one per cached
+    /// Emits the peek rows beneath `card`'s service row when its peek is open: one per cached
     /// line, or the [`PEEK_EMPTY`] placeholder, never an empty gap.
     fn push_peek_rows<'a>(
         &'a self,
@@ -1866,7 +1866,7 @@ impl DashboardModel {
         }
     }
 
-    /// Fold the visible members of the group `name` into a [`GroupRollup`], so a folded header
+    /// Folds the visible members of the group `name` into a [`GroupRollup`], so a folded header
     /// reflects what it hides. Re-derived by path, since [`VisibleRow::Group`] stays `Copy`.
     pub fn group_rollup(&self, name: &str) -> GroupRollup {
         let members: Vec<&CardModel> = self.visible_cards().filter(|c| c.group == name).collect();
@@ -1903,7 +1903,7 @@ impl DashboardModel {
         self.resolve_selection(&self.visible_rows())
     }
 
-    /// Resolve the cursor's [`RowKey`] to an index over `rows`, always in bounds and
+    /// Resolves the cursor's [`RowKey`] to an index over `rows`, always in bounds and
     /// selectable. The cascade: the row itself; else its group's header, where a folded member
     /// disappeared into; else the group's first visible service, as in flat view; else the
     /// nearest selectable row to the last known index. The middle steps apply only while the
@@ -2010,12 +2010,12 @@ impl DashboardModel {
         }
     }
 
-    /// Stamp the log viewport height, each frame, for the scroll math.
+    /// Stamps the log viewport height, each frame, for the scroll math.
     pub(crate) fn set_log_viewport(&mut self, height: usize) {
         self.ui.log_viewport = height;
     }
 
-    /// Stamp the log content width, each frame, for the physical-row eviction.
+    /// Stamps the log content width, each frame, for the physical-row eviction.
     pub(crate) fn set_log_content_width(&mut self, width: usize) {
         self.ui.log_content_width = width;
     }
@@ -2025,7 +2025,7 @@ impl DashboardModel {
         self.ui.log_content_width
     }
 
-    /// Stamp the list's full content width, each frame, before the layout runs. Without it
+    /// Stamps the list's full content width, each frame, before the layout runs. Without it
     /// the host-load strip plans against zero width and sheds every frame.
     pub(crate) fn set_list_content_width(&mut self, width: usize) {
         self.ui.list_content_width = width;
@@ -2036,7 +2036,7 @@ impl DashboardModel {
         self.ui.list_content_width
     }
 
-    /// Stamp the client's civil clock, each frame, for the ticking `TOOK` cells.
+    /// Stamps the client's civil clock, each frame, for the ticking `TOOK` cells.
     pub(crate) fn set_civil_now(&mut self, now: StampTime) {
         self.ui.list_civil_now = Some(now);
     }
@@ -2158,7 +2158,7 @@ impl DashboardModel {
         }
     }
 
-    /// Stamp the run-tree viewport height, each frame.
+    /// Stamps the run-tree viewport height, each frame.
     pub(crate) fn set_tree_viewport(&mut self, height: usize) {
         self.ui.tree_viewport = height;
     }
@@ -2172,7 +2172,7 @@ impl DashboardModel {
             .map_or(0, |c| crate::logview::physical_rows(&c.log, width, scope))
     }
 
-    /// Apply a [`UiIntent`] against the current visible rows.
+    /// Applies a [`UiIntent`] against the current visible rows.
     pub fn apply_intent(&mut self, intent: UiIntent) {
         let lines = self.log_line_count();
         let viewport = self.ui.log_viewport;
@@ -2251,7 +2251,7 @@ impl DashboardModel {
             UiIntent::GroupCollapse => self.fold_selected_group(true),
             UiIntent::GroupExpand => self.fold_selected_group(false),
             UiIntent::GroupExpandAll => self.expand_all_groups(),
-            // Writes only the collapse set, never the cursor: a hidden member renders on its
+            // Write only the collapse set, never the cursor: a hidden member renders on its
             // header and a following `L` puts it back.
             UiIntent::GroupCollapseAll => self.ui.collapse_all_groups(),
             UiIntent::ViewToggle => self.toggle_view(),
@@ -2272,7 +2272,7 @@ impl DashboardModel {
         }
     }
 
-    /// Toggle the info view for the selected service; a no-op with nothing selected.
+    /// Toggles the info view for the selected service; a no-op with nothing selected.
     fn toggle_info_view(&mut self) {
         if self.ui.view.is_info() {
             self.exit_info_view();
@@ -2281,7 +2281,7 @@ impl DashboardModel {
         }
     }
 
-    /// Return to the list view.
+    /// Returns to the list view.
     fn exit_info_view(&mut self) {
         self.ui.view = ViewMode::List;
     }
@@ -2309,7 +2309,7 @@ impl DashboardModel {
         }
     }
 
-    /// Move the list cursor one [`SelectStep`] and re-stamp the identity it lands on, snapping
+    /// Moves the list cursor one [`SelectStep`] and re-stamps the identity it lands on, snapping
     /// over peek rows in the travel direction, or back at an edge.
     fn move_selection(&mut self, step: SelectStep) {
         let rows = self.visible_rows();
@@ -2354,7 +2354,7 @@ impl DashboardModel {
         })
     }
 
-    /// Collapse or expand the selected row's group and move onto its header; on an already
+    /// Collapses or expands the selected row's group and moves onto its header; on an already
     /// folded group it only moves the selection.
     fn fold_selected_group(&mut self, collapsed: bool) {
         if let Some((name, row)) = self.selected_group_target() {
@@ -2363,7 +2363,7 @@ impl DashboardModel {
         }
     }
 
-    /// Expand every group, writing only the collapse set and not the cursor, so a member `H`
+    /// Expands every group, writing only the collapse set and not the cursor, so a member `H`
     /// folded away resolves straight back onto itself. Sourced from the needle axis alone, so
     /// under the busy lens it expands quiet groups too: the lens is display-only and must not
     /// shape a persistent write.
@@ -2385,13 +2385,13 @@ impl DashboardModel {
         }
     }
 
-    /// Flip between the flat list and the grouped tree. The collapse set is untouched, so a
+    /// Flips between the flat list and the grouped tree. The collapse set is untouched, so a
     /// round trip restores the view whole, and the cursor rides its row identity across.
     fn toggle_view(&mut self) {
         self.ui.grouped = !self.ui.grouped;
     }
 
-    /// Open the run view for the selected service on its log, resetting the tree overrides
+    /// Opens the run view for the selected service on its log, resetting the tree overrides
     /// and both panes' scroll, since node ids are per service. A no-op with nothing selected.
     fn enter_run_view(&mut self) {
         if let Some(name) = self.selected_card().map(|c| c.name.clone()) {
@@ -2410,12 +2410,12 @@ impl DashboardModel {
         }
     }
 
-    /// Return to the list view.
+    /// Returns to the list view.
     fn exit_run_view(&mut self) {
         self.ui.view = ViewMode::List;
     }
 
-    /// Swap which [`Pane`] the run view shows; each keeps its own scroll state.
+    /// Swaps which [`Pane`] the run view shows; each keeps its own scroll state.
     fn toggle_run_focus(&mut self) {
         if let ViewMode::Run { focus, .. } = &mut self.ui.view {
             *focus = match focus {
@@ -2425,7 +2425,7 @@ impl DashboardModel {
         }
     }
 
-    /// Drive the log scope, pane-dependent. Both arms re-follow the log, so the new scope
+    /// Drives the log scope, pane-dependent. Both arms re-follow the log, so the new scope
     /// tails its latest output rather than a stale offset into another row space.
     fn toggle_run_scope(&mut self) {
         match self.ui.view.run_focus() {
@@ -2456,8 +2456,8 @@ impl DashboardModel {
         Some(treeview::node_line(node))
     }
 
-    /// Move the run-tree cursor to the row `pick(cur, total)` chooses, stored as a node id,
-    /// and re-clamp the scroll.
+    /// Moves the run-tree cursor to the row `pick(cur, total)` chooses, stored as a node id,
+    /// and re-clamps the scroll.
     fn move_tree_cursor(&mut self, pick: impl Fn(usize, usize) -> usize) {
         let rows = self.tree_node_rows();
         if rows.is_empty() {
@@ -2483,7 +2483,7 @@ impl DashboardModel {
             .unwrap_or(0)
     }
 
-    /// Re-clamp the run-tree scroll to keep the cursor's row on screen. Reached only from a
+    /// Re-clamps the run-tree scroll to keep the cursor's row on screen. Reached only from a
     /// manual move or a collapse, so it also freezes: a run read by hand must not yank away.
     fn reclamp_tree_to_cursor(&mut self) {
         let full = self.tree_rows();
@@ -2509,7 +2509,7 @@ impl DashboardModel {
         })
     }
 
-    /// Toggle the cursor node: a parent flips its collapse, a leaf its body. Re-settles.
+    /// Toggles the cursor node: a parent flips its collapse, a leaf its body. Re-settles.
     fn tree_toggle_collapse(&mut self) {
         let Some(node) = self.cursor_node() else {
             return;
@@ -2533,7 +2533,7 @@ impl DashboardModel {
         self.resettle_tree(reveal);
     }
 
-    /// Collapse the cursor: an expanded parent, an expanded leaf body, else step to the parent.
+    /// Collapses the cursor: an expanded parent, an expanded leaf body, else step to the parent.
     fn tree_collapse(&mut self) {
         let Some(node) = self.cursor_node() else {
             return;
@@ -2547,7 +2547,7 @@ impl DashboardModel {
         self.resettle_tree(false);
     }
 
-    /// Expand the cursor: a collapsed parent, a leaf's body, else step to the first child.
+    /// Expands the cursor: a collapsed parent, a leaf's body, else step to the first child.
     fn tree_expand(&mut self) {
         let Some(node) = self.cursor_node() else {
             return;
@@ -2568,7 +2568,7 @@ impl DashboardModel {
         self.resettle_tree(reveal);
     }
 
-    /// Expand or collapse every run-tree parent, then re-settle. `L` writes explicit `false`
+    /// Expands or collapses every run-tree parent, then re-settles. `L` writes explicit `false`
     /// overrides rather than clearing the map, which would leave agents at their collapsed
     /// default.
     fn tree_fold_all(&mut self, collapsed: bool) {
@@ -2596,7 +2596,7 @@ impl DashboardModel {
         parents
     }
 
-    /// Re-settle the cursor and scroll after a collapse or expand: a cursor hidden under a new
+    /// Re-settles the cursor and scroll after a collapse or expand: a cursor hidden under a new
     /// fold falls back to the first visible row. On `reveal` the expanded node is pulled
     /// toward the top so its new children show; otherwise the cursor is only kept on screen.
     fn resettle_tree(&mut self, reveal: bool) {
@@ -2624,7 +2624,7 @@ impl DashboardModel {
         };
     }
 
-    /// Engage follow on the run-tree frontier: the cursor pins to it and the view tracks the
+    /// Engages follow on the run-tree frontier: the cursor pins to it and the view tracks the
     /// growing edge. A finished run's frontier is its last node.
     fn tree_engage_follow(&mut self) {
         let rows = self.tree_rows();
@@ -2634,7 +2634,7 @@ impl DashboardModel {
         self.ui.tree_scroll = TreeScroll::Following;
     }
 
-    /// Toggle run-tree follow; disengaging freezes where the view sits, so it does not jump.
+    /// Toggles run-tree follow; disengaging freezes where the view sits, so it does not jump.
     fn tree_toggle_follow(&mut self) {
         if self.ui.tree_scroll.is_following() {
             let rows = self.tree_rows();
@@ -2658,7 +2658,7 @@ impl DashboardModel {
         self.cards.iter_mut().find(|c| c.name == service)
     }
 
-    /// Re-anchor a card's next-run deadline from a live frame, so a poller's beat keeps `Next`
+    /// Re-anchors a card's next-run deadline from a live frame, so a poller's beat keeps `Next`
     /// counting down. Stamps whatever the badge: [`CardModel::enter`] and the render gate keep
     /// it off non-`Idle` cards.
     pub fn stamp_next_run(&mut self, service: &str, deadline: Option<Instant>) {
@@ -2668,7 +2668,7 @@ impl DashboardModel {
         self.refold_family_of(service);
     }
 
-    /// Normalize the cards back to the daemon's config order after a reload batch: `Added`
+    /// Normalizes the cards back to the daemon's config order after a reload batch: `Added`
     /// appends, and group order derives from first appearance. Idempotent, so it runs on every
     /// applied reload; an empty `order` leaves the list alone. The selection is an identity, so
     /// it moves with its row.
@@ -2681,7 +2681,7 @@ impl DashboardModel {
         self.regroup_families();
     }
 
-    /// Fold one captured [`LogLine`] into its service's ring, ignoring unknown services. A
+    /// Folds one captured [`LogLine`] into its service's ring, ignoring unknown services. A
     /// frozen view of this service follows each front eviction, so its content stays fixed.
     /// The [`LogSeam`] is consulted first, refusing a live replay of a line the backfill
     /// already pushed.
@@ -2743,16 +2743,16 @@ impl DashboardModel {
                 self.ui.log_scroll.on_evict(n);
             }
         }
-        // Keeps a peeked service's snapshot in lockstep with the age stamp.
+        // Keep a peeked service's snapshot in lockstep with the age stamp.
         self.refresh_peek_for(&line.service);
     }
 
-    /// Fold one trace event into its service's run tree, ignoring unknown services.
+    /// Folds one trace event into its service's run tree, ignoring unknown services.
     pub fn apply_trace(&mut self, service: &str, event: afkd_engine::trace::TraceEvent) {
         self.fold_trace(service, event, true);
     }
 
-    /// Fold one replayed trace event, history the daemon read off its own `trace.jsonl` for a
+    /// Folds one replayed trace event, history the daemon read off its own `trace.jsonl` for a
     /// remote client. As [`apply_trace`](Self::apply_trace), but without the `Liveness` stamp:
     /// a replay of old history is not output now, and stamping it would discard the
     /// last-activity time the snapshot just seeded.
@@ -2786,7 +2786,7 @@ impl DashboardModel {
         self.refresh_peek_for(service);
     }
 
-    /// Arm a service's [`LogSeam`] with the tail its backfill just pushed, oldest first. Only a
+    /// Arms a service's [`LogSeam`] with the tail its backfill just pushed, oldest first. Only a
     /// busy service is armed, after its pushes, so the guard covers only the live replay.
     pub fn arm_log_seam(&mut self, service: &str, texts: Vec<String>) {
         if let Some(card) = self.card_mut(service) {
@@ -2794,7 +2794,7 @@ impl DashboardModel {
         }
     }
 
-    /// Fold one served `run.log` tail line, the remote twin of the local backfill, through
+    /// Folds one served `run.log` tail line, the remote twin of the local backfill, through
     /// the same [`apply_log`](Self::apply_log). A busy service accumulates the texts, and the
     /// `last` line arms its seam on the whole tail: push then arm, as locally, so the burst
     /// never filters itself.
@@ -2828,7 +2828,7 @@ impl DashboardModel {
         }
     }
 
-    /// Seed a service's `Liveness` anchor to the daemon's recorded time, overriding the `now`
+    /// Seeds a service's `Liveness` anchor to the daemon's recorded time, overriding the `now`
     /// its backfill's replayed folds left. `None` blanks it: the wire is the one source.
     pub fn seed_activity(&mut self, service: &str, at: Option<Instant>) {
         if let Some(card) = self.card_mut(service) {
@@ -2837,7 +2837,7 @@ impl DashboardModel {
         self.refold_family_of(service);
     }
 
-    /// Recompute every peeked service's peek snapshot, once per heartbeat and on open; a closed
+    /// Recomputes every peeked service's peek snapshot, once per heartbeat and on open; a closed
     /// peek's snapshot is cleared, so it never carries stale lines into a re-open.
     pub fn refresh_peek(&mut self) {
         let rows = self
@@ -2853,13 +2853,13 @@ impl DashboardModel {
         }
     }
 
-    /// Rebuild one card's peek snapshot from its run tree, shared by both refresh paths so
+    /// Rebuilds one card's peek snapshot from its run tree, shared by both refresh paths so
     /// they cannot drift on the selector. Callers own the peeked gate.
     fn rebuild_peek(card: &mut CardModel) {
         card.peek = treeview::active_branch_peek(&card.trace, PEEK_LINES);
     }
 
-    /// Recompute one service's peek in-band, as its frame folds, so the peek and its
+    /// Recomputes one service's peek in-band, as its frame folds, so the peek and its
     /// `Last Activity` age move together. Only for a peeked service, so a collapsed one pays
     /// nothing; it never clears. A copy refreshes its family's row.
     pub fn refresh_peek_for(&mut self, service: &str) {
@@ -2876,7 +2876,7 @@ impl DashboardModel {
         }
     }
 
-    /// Fold one observed event, arriving at `at`, into the card it names, then refold the
+    /// Folds one observed event, arriving at `at`, into the card it names, then refolds the
     /// copy's family. An `Added` or `Dropped` regroups every family, and a lane-wide capacity
     /// refolds them all. A copy's last error and breadcrumb carry no time to fold by, so they
     /// write through to the row.
@@ -2958,7 +2958,7 @@ impl DashboardModel {
             }
             ServiceEvent::Queued { service, queue } => {
                 if let Some(card) = self.card_mut(&service) {
-                    // Names the lane on a husk entry the seed never saw. The level is config
+                    // Name the lane on a husk entry the seed never saw. The level is config
                     // metadata, so a husk's `Queue` row shows the bare lane.
                     card.queue = queue;
                     // Nothing else: `in_flight_since` stays `None`, so the icon stays small and
@@ -3184,8 +3184,8 @@ impl DashboardModel {
         }
     }
 
-    /// Mark the in-flight run finished: fold the engine-measured `duration` into the totals,
-    /// the successful one only for `Ok`, record `last_run`, and clear the in-flight marker.
+    /// Marks the in-flight run finished: folds the engine-measured `duration` into the totals,
+    /// the successful one only for `Ok`, records `last_run`, and clears the in-flight marker.
     /// The engine's span rather than `at - in_flight_since`, so a run that starts and ends in
     /// one drain window still counts its real time. A completion with no run in flight folds
     /// nothing.
@@ -3209,7 +3209,7 @@ impl DashboardModel {
         card.in_flight_since = None;
     }
 
-    /// Post a transient flash at `now`, replacing any other and resetting the expiry.
+    /// Posts a transient flash at `now`, replacing any other and resetting the expiry.
     pub fn flash(&mut self, notice: Notice, now: Instant) {
         self.flash = Some(Flash {
             notice,
@@ -3535,7 +3535,7 @@ mod tests {
         }
     }
 
-    /// Fold an `Opened` for `service`'s run tree (a `Cmd` node `id` under `parent`).
+    /// Folds an `Opened` for `service`'s run tree (a `Cmd` node `id` under `parent`).
     fn topen(m: &mut DashboardModel, service: &str, id: u64, parent: Option<u64>, label: &str) {
         m.apply_trace(
             service,
@@ -3552,7 +3552,7 @@ mod tests {
         );
     }
 
-    /// Fold an `Opened` for `service`'s run tree of an explicit `kind` (node `id` under
+    /// Folds an `Opened` for `service`'s run tree of an explicit `kind` (node `id` under
     /// `parent`) — the collapse-default tests need `Agent`/`Workflow` nodes, not the plain
     /// `Cmd` [`topen`] builds.
     fn topen_kind(
@@ -3578,7 +3578,7 @@ mod tests {
         );
     }
 
-    /// Fold a `Closed` for `service`'s run tree node `id` with `status` (a `Cmd` leaf).
+    /// Folds a `Closed` for `service`'s run tree node `id` with `status` (a `Cmd` leaf).
     fn tclose(
         m: &mut DashboardModel,
         service: &str,
@@ -3599,7 +3599,7 @@ mod tests {
         );
     }
 
-    /// Push one log line for `service` tagged with trace `node` (ADR-0068), via the same
+    /// Pushes one log line for `service` tagged with trace `node` (ADR-0068), via the same
     /// `apply_log` seam the wire fold uses.
     fn tpush(m: &mut DashboardModel, service: &str, node: Option<u64>, text: &str) {
         m.apply_log(LogLine {
@@ -3733,7 +3733,7 @@ mod tests {
 
     // ---- ADR-0071 slice C: cross-pane node→log scoping --------------------------
 
-    /// Build a two-leaf run view (root `1` over leaves `2` and `3`) whose log ring carries
+    /// Builds a two-leaf run view (root `1` over leaves `2` and `3`) whose log ring carries
     /// distinct, adversarial lines per leaf — the fixture the scope tests drive. Node `2` gets
     /// long/wide/unicode lines, node `3` its own; a container line for `1` and a `None`-node
     /// line prove the exact-node filter (not a subtree union). Returns the model with the run
@@ -3908,7 +3908,7 @@ mod tests {
         m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
         m.apply_intent(UiIntent::TreeCursorDown); // cursor node 2
         assert_eq!(m.ui.tree_cursor, Some(2));
-        m.apply_intent(UiIntent::RunScopeToggle); // scopes, and shows the log
+        m.apply_intent(UiIntent::RunScopeToggle); // scope the log and show it
         m.set_log_viewport(2);
         m.set_log_content_width(80);
         m.apply_intent(UiIntent::LogScrollUp); // freeze off the bottom
@@ -3940,7 +3940,7 @@ mod tests {
         );
     }
 
-    /// Open `m`'s run view and `Tab` to its tree pane, so the tree keys apply.
+    /// Opens `m`'s run view and `Tab` to its tree pane, so the tree keys apply.
     fn tree_shown(m: &mut DashboardModel) {
         m.apply_intent(UiIntent::TreeOpen);
         m.apply_intent(UiIntent::RunFocusToggle);
@@ -4047,7 +4047,7 @@ mod tests {
 
     #[test]
     fn h_and_l_collapse_expand_and_step_through_the_tree() {
-        // `l` on an expanded parent steps to its first child; `h`
+        // Directional keys: `l` on an expanded parent steps to its first child; `h`
         // on a leaf steps to its parent; `h`/`l` on a parent collapse/expand it in place.
         let mut m = model();
         topen(&mut m, "svc", 1, None, "root");
@@ -4083,7 +4083,7 @@ mod tests {
 
     #[test]
     fn expand_all_and_collapse_all_fold_the_whole_tree() {
-        // Collapse-all folds every parent (only the root row survives),
+        // `L`/`H`: collapse-all folds every parent (only the root row survives),
         // expand-all clears the set, and a hidden cursor re-settles onto the first row.
         let mut m = model();
         topen(&mut m, "svc", 1, None, "root");
@@ -4141,7 +4141,7 @@ mod tests {
 
     #[test]
     fn tree_cursor_moves_clamp_at_the_ends() {
-        // The cursor steps between rows and clamps at both ends;
+        // `j`/`k`/`g`/`G`: the cursor steps between rows and clamps at both ends;
         // `g` jumps to the first, `G` (frontier) to the last running node — here node 3,
         // the deepest still-running row, which is also the last row.
         let mut m = model();
@@ -4169,7 +4169,7 @@ mod tests {
         assert_eq!(m.ui.tree_cursor, Some(1), "g jumps to the first row");
     }
 
-    /// Count the body (non-node) rows in a service's visible walk.
+    /// Counts the body (non-node) rows in a service's visible walk.
     fn body_rows(m: &DashboardModel) -> Vec<treeview::BodyRow> {
         m.tree_rows()
             .into_iter()
@@ -5740,7 +5740,7 @@ mod tests {
             .collect()
     }
 
-    /// Expand every group (`L`), the starting point for the grouped tests that need the
+    /// Expands every group (`L`), the starting point for the grouped tests that need the
     /// whole tree on screen.
     fn expand_every_group(m: &mut DashboardModel) {
         m.apply_intent(UiIntent::GroupExpandAll);
@@ -5964,6 +5964,8 @@ mod tests {
         // A group with no ever-active member folds to `None` (blank cell).
         assert_eq!(m.group_rollup("absent.conf").latest_activity, None);
 
+        // `oldest_in_flight_since` is the EARLIEST member start (the longest-running,
+        // = the min instant, not the max), and `None` when nothing is in flight.
         let mut m = grouped(); // s1/s2 in web.conf
         let t0 = Instant::now();
         let t1 = t0 + Duration::from_secs(30);
@@ -6148,14 +6150,14 @@ mod tests {
             .collect()
     }
 
-    /// Open `service`'s activity peek without needing the cursor on it — the fold a `Space`
-    /// (or a restored [`ViewState`]) leaves — and refresh the snapshot, so its block renders.
+    /// Opens `service`'s activity peek without needing the cursor on it — the fold a `Space`
+    /// (or a restored [`ViewState`]) leaves — and refreshes the snapshot, so its block renders.
     fn open_peek(m: &mut DashboardModel, service: &str) {
         m.ui.toggle_peek(service.to_string());
         m.refresh_peek();
     }
 
-    /// Grow `service`'s peek block from the one-row [`PEEK_EMPTY`] placeholder to a full
+    /// Grows `service`'s peek block from the one-row [`PEEK_EMPTY`] placeholder to a full
     /// active branch, opening the peek first if it is closed: a workflow container over four
     /// leaves labelled the way a real `afkd` run labels them — wide CJK, emoji, a long
     /// Cyrillic step, and one **unlabelled** leaf — so the flatten is exercised against the
@@ -6179,7 +6181,7 @@ mod tests {
         m.refresh_peek();
     }
 
-    /// Shrink `service`'s peek back to the one-row placeholder by clearing the run it was
+    /// Shrinks `service`'s peek back to the one-row placeholder by clearing the run it was
     /// showing — the empty half of the empty→N→empty cycle a heartbeat refresh walks when a
     /// service's run is replaced by a shorter one. The peek stays **open**.
     fn shrink_peek(m: &mut DashboardModel, service: &str) {
@@ -6189,7 +6191,11 @@ mod tests {
 
     #[test]
     fn peek_shows_last_n_activity_lines_not_raw_stdout() {
-        // The ancestor row is always shown; the 5-cap is the leaf level only.
+        // Expanding a busy service shows its run's active branch — the `wf`
+        // ancestor row then its newest `PEEK_LINES` **activity** children as `<kind-glyph>
+        // <label>`, oldest child dropped — and never a raw stdout log line (that lives in
+        // `card.log`, a separate ring). The ancestor row is always shown; the 5-cap is the leaf
+        // level only.
         use afkd_engine::trace::NodeKind;
         let mut m = peekable();
         topen_kind(
@@ -6338,8 +6344,10 @@ mod tests {
     #[test]
     fn a_peeked_service_refreshes_its_peek_in_band_and_only_it() {
         // A busy **peeked** service rebuilds its peek in-band on every fold (the scoped
-        // `refresh_peek_for` beside the age stamp), so a heartbeat no longer folds a backlog —
-        // there is none.
+        // `refresh_peek_for` beside the age stamp), so a heartbeat folds no backlog — there is
+        // none. This is the busy-service scaled companion to the single-event lockstep test; the
+        // per-event throttle covers *collapsed* services only (see
+        // `a_peeked_service_refreshes_its_peek_in_band_and_only_it`).
         use afkd_engine::trace::NodeKind;
         let mut m = peekable();
         topen_kind(&mut m, "svc", 1, None, NodeKind::Cmd, "first");
@@ -6440,7 +6448,7 @@ mod tests {
             "raw stdout never leaks into the peek even via the log call site"
         );
 
-        // The scoped refresh must NOT rebuild peeks for a non-peeked service. A busy
+        // Perf: the scoped refresh must NOT rebuild peeks for a non-peeked service. A busy
         // service folding many events while its peek is **collapsed** short-circuits on the
         // `is_peeked` gate and never builds a snapshot — its `card.peek` stays empty. (Contrast
         // the open peeks above, which do move in-band.)
@@ -6636,7 +6644,7 @@ mod tests {
 
     #[test]
     fn collapsed_group_never_mis_resolves_the_selected_card() {
-        // With a group collapsed, for EVERY starting row
+        // The sharp edge: with a group collapsed, for EVERY starting row
         // `selected_card()` is either `None` (a group row) or exactly the card that row
         // carried — never a neighbour shifted by hidden rows. Driven against the mechanism
         // that can actually shift them now: after the cursor is placed, a peek block **grows
@@ -6900,7 +6908,7 @@ mod tests {
 
     #[test]
     fn a_reload_keeps_the_fold_and_lands_new_groups_collapsed() {
-        // A group the user expanded stays expanded across a reload
+        // Within-session: a group the user expanded stays expanded across a reload
         // fold (an `Added`, not a reconnect reseed — a reseed builds a fresh `UiState`, whose
         // fold is restored separately by `restore_view_state`). Expand web.conf, fold a new
         // service in a new group, and assert web.conf is still expanded with its member visible.
@@ -7048,7 +7056,7 @@ mod tests {
             .collect()
     }
 
-    /// Move the selection onto the visible row whose [`fold_shape`] line starts with
+    /// Moves the selection onto the visible row whose [`fold_shape`] line starts with
     /// `prefix` (`"group <path> d"` / `"service <name> d"`), by real `SelectDown` steps from
     /// the top — so the fold tests drive the board through the same intents the keys do
     /// rather than poking `ui` directly.
@@ -7065,9 +7073,11 @@ mod tests {
 
     #[test]
     fn view_state_round_trips_the_fold_across_a_reseed() {
-        // Model A does the expanding and peeking by intent; model B is seeded from the same
-        // cards and only restores A's `view_state()`. The two boards must then be the same
-        // board.
+        // The headline property at the model level: the fold a user built with real keys survives
+        // being lifted out of one model and restored onto a *fresh* one — the reconnect reseed,
+        // which builds a brand-new `UiState`. Model A does the expanding and peeking by intent;
+        // model B is seeded from the same cards and only restores A's `view_state()`. The two
+        // boards must then be the same board.
         let mut a = folded_fixture();
         // Expand two plain groups and the unicode one (each is its own key), and open a peek
         // on a member and on the bare top-level service.
@@ -7126,7 +7136,7 @@ mod tests {
             "and grouped again is the board the fold restore already pinned",
         );
 
-        // The view flag is daemon-held across a reconnect just like the
+        // At the model: the view flag is daemon-held across a reconnect just like the
         // collapse/peek sets it sits beside (ADR-0066 2026-07-22 amendment), and restoring it
         // never clobbers those sets — a client that reconnects into flat view still carries
         // the folds it left, so toggling back to grouped lands on the board it left.
@@ -7167,7 +7177,7 @@ mod tests {
             "toggling back lands on the same expanded groups and open peek",
         );
 
-        // The lens is daemon-held across a reconnect exactly like the folds
+        // At the model: the lens is daemon-held across a reconnect exactly like the folds
         // and the flat/grouped flag it sits beside, and restoring it clobbers neither. A fresh
         // model — the reconnect reseed — comes back lensed, and a second toggle is itself a
         // pushable change.
@@ -7273,9 +7283,9 @@ mod tests {
 
     #[test]
     fn the_view_toggle_carries_the_cursor() {
-        // The card's "decide the selection and prove it", case 1: a selected service survives
-        // the flip by name, in both directions — including one whose *leaf* is ambiguous
-        // (`internal.refine` vs `lunchbox.refine`), which a leaf-keyed settle would confuse.
+        // Case 1 of the selection the toggle decides: a selected service survives the flip by name,
+        // in both directions — including one whose *leaf* is ambiguous (`internal.refine` vs
+        // `lunchbox.refine`), which a leaf-keyed settle would confuse.
         let mut m = ambiguous_leaves();
         m.apply_intent(UiIntent::GroupExpandAll);
         select_row(&mut m, "service internal.refine d");
@@ -7487,7 +7497,7 @@ mod tests {
         m
     }
 
-    /// Fold the reload's three `lunchbox` adds — the whole new group — into `m`, exactly as
+    /// Folds the reload's three `lunchbox` adds — the whole new group — into `m`, exactly as
     /// the `Meta::Reloaded` fold does (which appends them past `printouts`).
     fn add_lunchbox(m: &mut DashboardModel) {
         for service in &RELOADED_ORDER[2..5] {
@@ -7599,7 +7609,7 @@ mod tests {
             "…at its row shifted by both the reorder and the five open peek rows"
         );
 
-        // A selected **group header** is re-found by name, so a
+        // The other anchor: a selected **group header** is re-found by name, so a
         // cursor resting on `[afkd]`'s header does not slide onto the inserted group's.
         let mut m = pre_reload_dashboard();
         add_lunchbox(&mut m);
@@ -7827,7 +7837,7 @@ mod tests {
         }
     }
 
-    /// Drive a needle into `m` by beginning a filter and pushing each char (the shell's
+    /// Drives a needle into `m` by beginning a filter and pushing each char (the shell's
     /// keystroke path). Leaves the filter `Typing(needle)`.
     fn type_needle(m: &mut DashboardModel, needle: &str) {
         m.apply_intent(UiIntent::FilterBegin);
@@ -8173,9 +8183,12 @@ mod tests {
             m.visible_rows()
         );
 
-        // The fixture must be a group that **would otherwise have survived**, or the test
-        // passes with its own setup deleted, so it re-badges the board's lone `Busy` card
-        // `Idle` and watches its whole ancestor chain go with it — not just the leaf group.
+        // The other half, on an **expanded** board so the drop cannot be confused with a
+        // fold: a group with no surviving member leaves the board entirely — header included
+        // — rather than standing there empty. The fixture must be a group that **would
+        // otherwise have survived**, or the test passes with its own setup deleted, so it
+        // re-badges the board's lone `Busy` card `Idle` and watches its whole ancestor chain
+        // go with it — not just the leaf group.
         let mut m = every_badge_board();
         for card in &mut m.cards {
             if card.name == "backup.夜間" {
@@ -8202,9 +8215,9 @@ mod tests {
     #[test]
     fn expand_all_groups_under_the_lens_leaves_no_group_collapsed() {
         // `L` sources its paths from `expanded_rows`, which reads the **needle** axis alone
-        // since the column measurement moved off the lens — so `L` under the lens expands the
+        // since the column measurement is off the lens — so `L` under the lens expands the
         // all-quiet groups too, and dropping the lens reveals a fully open tree rather than the
-        // half-open one the lensed set used to leave. Deliberate: the lens is display-only
+        // half-open one a lensed set would leave. Deliberate: the lens is display-only
         // everywhere else in the model, so it has no business shaping a persistent write.
         let mut m = every_badge_board();
         m.apply_intent(UiIntent::GroupCollapseAll);
@@ -8212,8 +8225,8 @@ mod tests {
         m.apply_intent(UiIntent::GroupExpandAll);
 
         // Every group on the board. `afkd` (its only member is `Queued`) and `internal`
-        // (`Checking` + `Stopped`) have no member the lens keeps — they are the ones the old
-        // set never reached.
+        // (`Checking` + `Stopped`) have no member the lens keeps — they are the ones a lensed
+        // set would never reach.
         for path in ["lunchbox", "backup", "afkd", "internal", "研究 · агенты 🧪"] {
             assert!(
                 !m.ui.is_collapsed(path),
@@ -8284,9 +8297,9 @@ mod tests {
         ]
     }
 
-    /// Fold `tail` into `m`'s `service` ring via [`apply_served_log`](DashboardModel::apply_served_log),
-    /// with `busy` on every line and `last` on the final one — the wire client's drain of a served
-    /// `Frame::BackfillLog` burst.
+    /// Folds `tail` into `m`'s `service` ring via
+    /// [`apply_served_log`](DashboardModel::apply_served_log), with `busy` on every line and `last`
+    /// on the final one — the wire client's drain of a served `Frame::BackfillLog` burst.
     fn serve_tail(m: &mut DashboardModel, service: &str, tail: &[String], busy: bool) {
         let last = tail.len().saturating_sub(1);
         for (i, text) in tail.iter().enumerate() {
@@ -8304,7 +8317,7 @@ mod tests {
 
     #[test]
     fn a_served_tail_seeds_the_ring_and_arms_the_seam_only_when_busy() {
-        // The served tail folds into the ring in order, and an unknown service
+        // Client fold: the served tail folds into the ring in order, and an unknown service
         // is ignored (like every other fold) rather than faulting.
         let mut m = model();
         let tail = served_tail();
@@ -8323,10 +8336,12 @@ mod tests {
             "an unknown service's served line is ignored"
         );
 
-        // Serve the tail busy, then replay its last three lines **through the live path's
-        // shape** (a fresh `LogLine` with a *different* stamp and a `node`, as the wire fold
-        // mints — so only the text can match), then two genuinely new lines. The ring must read
-        // exactly `tail ++ new`.
+        // Wire analogue of `a_busy_log_backfill_then_live_overlap_is_idempotent`: a busy
+        // service's served tail arms the seam, so the daemon's live replay of the run's trailing
+        // lines folds once. Serve the tail busy, then replay its last three lines **through the
+        // live path's shape** (a fresh `LogLine` with a *different* stamp and a `node`, as the
+        // wire fold mints — so only the text can match), then two genuinely new lines. The ring
+        // must read exactly `tail ++ new`.
         let mut m = model();
         let tail = served_tail();
         serve_tail(&mut m, "svc", &tail, true);
@@ -8354,7 +8369,7 @@ mod tests {
             "the replayed overlap folded once — nothing doubled, nothing lost, order kept",
         );
 
-        // A not-busy service's served
+        // Mirror of `a_not_busy_service_arms_no_seam_guard`: a not-busy service's served
         // `run.log` is final and can never re-stream, so it arms nothing — a live line whose text
         // equals a served one is a *genuine* repeat and is admitted, never swallowed.
         let mut m = model();
@@ -9380,10 +9395,9 @@ mod tests {
             m.apply_intent(UiIntent::ViewToggle);
         }
 
-        // With no card naming a lane the flatten appends nothing at all —
-        // not even the header — so the row set is exactly the services it always was. (The
-        // byte-for-byte half of the promise is carried by the existing lane-less render
-        // goldens, which this change leaves untouched.)
+        // The other half: with no card naming a lane the flatten appends nothing at all —
+        // not even the header — so the row set is exactly the services. (The byte-for-byte
+        // half of the promise is carried by the lane-less render goldens.)
         for m in [
             grouped_board(),
             ambiguous_leaves(),
@@ -9623,10 +9637,10 @@ mod tests {
         m.select_index(header);
         assert_ne!(m.selected_index(), header);
 
-        // The cursor is an identity, so a reload that adds and removes services keeps it on
-        // `ops.io` — and a `QueueCapacity` frame arriving with no keypress here (a second
-        // dashboard pressing `l`) re-stamps every member, so the row the fold derives from
-        // them moves too.
+        // The other two halves. The cursor is an identity, so a reload that adds and removes
+        // services keeps it on `ops.io` — and a `QueueCapacity` frame arriving with no
+        // keypress here (a second dashboard pressing `l`) re-stamps every member, so the row
+        // the fold derives from them moves too.
         let mut m = queue_board();
         m.apply_intent(UiIntent::SelectLast);
         m.apply_intent(UiIntent::SelectUp);
@@ -9699,7 +9713,7 @@ mod tests {
 
     #[test]
     fn every_operator_verb_is_inert_on_a_lane_row() {
-        // A lane row is not a card and names no set of services, so the
+        // The model half: a lane row is not a card and names no set of services, so the
         // fan-out targets nothing (no confirm modal can open), no card resolves, no group
         // resolves, and `Enter` changes nothing.
         let mut m = queue_board();
@@ -9730,7 +9744,7 @@ mod tests {
             .collect()
     }
 
-    /// Put the cursor on the service row named `name`, as `g` then `j` presses would.
+    /// Puts the cursor on the service row named `name`, as `g` then `j` presses would.
     fn select_service(m: &mut DashboardModel, name: &str) {
         m.apply_intent(UiIntent::SelectFirst);
         for _ in 0..m.visible_rows().len() {
@@ -9823,8 +9837,8 @@ mod tests {
 
     #[test]
     fn the_family_badge_is_its_most_urgent_copy() {
-        // The card's order, most urgent first — and the badge of every two-state family is the
-        // more urgent one, whichever copy wears it.
+        // The order, most urgent first — and the badge of every two-state family is the more urgent
+        // one, whichever copy wears it.
         let order = [
             Badge::Crashed,
             Badge::Busy,

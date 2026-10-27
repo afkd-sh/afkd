@@ -2595,7 +2595,7 @@ import "@afkd/trello"
 
 BOARD :: "https://trello.com/b/BOARDID/app"
 
-// Build, then review, up to three rounds, until the critic signs off.
+// Builds, then reviews, up to three rounds, until the critic signs off.
 build_and_review :: proc(run: core.Run, card: trello.Card) {
   verdict := "#{run.scratch_dir}/review.ok"
   for round in 0..<3 {

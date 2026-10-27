@@ -3,7 +3,7 @@
 //! it the instant its spawning thread dies — even when the [`Daemon`] `Drop` guard
 //! is skipped (a SIGKILLed / panicking / orphaned test binary never unwinds).
 //!
-//! The bug this defends against: a leaked test daemon has no exit condition and its
+//! What this defends against: a leaked test daemon has no exit condition and its
 //! cgroup membership survives reparenting, so a test run started by afkd itself
 //! pins the `afkd.service` cgroup open and stalls the next self-update restart for
 //! the full `TimeoutStopSec`. Drop alone cannot close the hole — it only runs on orderly

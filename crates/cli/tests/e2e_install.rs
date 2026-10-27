@@ -3,7 +3,10 @@
 //! surfaces that have to agree afterwards — the listing, `validate`, and the placed tree.
 //!
 //! `e2e_plugins.rs` hand-places a plugin and asks whether discovery finds it; this suite
-//! drives the verbs that do the placing.
+//! drives the verbs that do the placing. The two share their manifest fixture through
+//! `common::manifest` deliberately: the install test asserts the *recorded* source against what
+//! `afkd plugins` prints, so both suites must be talking about one plugin or the assertion
+//! drifts into a tautology.
 //!
 //! Every leg is hermetic. The tarball leg is served by a one-shot `TcpListener` on
 //! `127.0.0.1:0`, or by a [`ReleaseHost`] standing in for a forge's releases and the index
@@ -61,7 +64,7 @@ fn plugin_manifest(name: &str, version: &str) -> String {
         .replace("version = \"0.3.1\"", &format!("version = \"{version}\""))
 }
 
-/// Plant a plugin **source** tree at `<root>/sources/<name>`: a manifest and the `+x`
+/// Plants a plugin **source** tree at `<root>/sources/<name>`: a manifest and the `+x`
 /// executable it names. What an author's checkout looks like, and what `install` is pointed
 /// at.
 fn plant_source(root: &Path, name: &str, manifest_body: &str) -> PathBuf {
@@ -74,12 +77,16 @@ fn plant_source(root: &Path, name: &str, manifest_body: &str) -> PathBuf {
     home
 }
 
-/// Re-write a planted source's manifest — how a test makes an update have something to do.
+/// Re-writes a planted source's manifest — how a test makes an update have something to do.
 fn edit_source(source: &Path, manifest_body: &str) {
     std::fs::write(source.join("afkd-plugin.toml"), manifest_body).expect("rewrite manifest");
 }
 
 /// The version `afkd plugins` reports for `name`, or `None` when it lists no such plugin.
+///
+/// Read out of the **listing** rather than off disk on purpose: install and update are both about
+/// what the operator is told, and a test that read the manifest directly would pass over a
+/// listing that had stopped reflecting it.
 fn listed_version(dir: &Path, name: &str) -> Option<String> {
     let (out, _, _) = run(dir, &["plugins"]);
     out.lines()
@@ -104,9 +111,9 @@ fn staging_root(home: &Path) -> PathBuf {
 
 #[test]
 fn installs_from_a_local_path_and_records_the_source_it_resolved() {
-    // The source is named **relatively** from the run's cwd, so the canonicalisation the
-    // recorded source depends on is actually exercised: a verbatim record would leave
-    // `update` resolving against whatever directory it was run from.
+    // The local-path leg. The source is named **relatively** from the run's cwd, so
+    // the canonicalisation the recorded source depends on is actually exercised: a verbatim
+    // record would leave `update` resolving against whatever directory it was run from.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     let source = plant_source(dir.path(), "linear", &manifest());
 
@@ -157,7 +164,7 @@ fn installs_from_a_local_path_and_records_the_source_it_resolved() {
     );
 }
 
-/// Plant the shared `linear` source under `root` and pack it as a forge would serve it —
+/// Plants the shared `linear` source under `root` and packs it as a forge would serve it —
 /// inside the tag-bearing wrapper directory, so the unwrap is exercised. Returns the
 /// `.tar.gz` bytes. Needs [`tar_available`].
 fn linear_tarball(root: &Path) -> Vec<u8> {
@@ -190,7 +197,7 @@ fn tar_available() -> bool {
         .unwrap_or(false)
 }
 
-/// Copy `src` onto `dst`, recursively — the fixture's own copier, so the archive is built
+/// Copies `src` onto `dst`, recursively — the fixture's own copier, so the archive is built
 /// from a tree rather than from the source directory in place.
 fn copy_into(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).expect("mk dst");
@@ -206,7 +213,7 @@ fn copy_into(src: &Path, dst: &Path) {
     }
 }
 
-/// Serve `body` once as `/<leaf>` on a loopback port, and hand back the URL plus the
+/// Serves `body` once as `/<leaf>` on a loopback port, and hands back the URL plus the
 /// server's join handle. One response, then the thread ends — nothing outlives the test.
 fn serve_once(leaf: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -262,8 +269,10 @@ fn installing_over_an_installed_plugin_refuses_and_names_update() {
 
 #[test]
 fn update_advances_every_installed_plugin_and_by_name_only_one() {
-    // An index is up and listing both names the whole time, and is never asked: an
-    // ordinary update follows the recorded source alone.
+    // The update's first two legs together, because they are the same fixture read two ways: two
+    // plugins, both sources bumped, once swept and once named. An index is up and listing
+    // both names the whole time, and is never asked: an ordinary update follows the
+    // recorded source alone.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     let host = ReleaseHost::new();
     host.stock_index(&[
@@ -427,7 +436,7 @@ fn update_advances_a_plugin_a_service_holds_while_the_config_still_loads() {
 
 #[test]
 fn update_refuses_a_held_plugin_whose_new_version_breaks_the_config() {
-    // 0.4.0 drops the `team` setting `cards` sets. Exit 1, the holder
+    // The named form: 0.4.0 drops the `team` setting `cards` sets. Exit 1, the holder
     // and the error named, and the plugin still installed at the version it was.
     let dir = dir_with_config(&holding_config());
     let source = plant_source(dir.path(), "linear", &manifest());
@@ -562,7 +571,7 @@ fn companion_manifest(version: &str) -> String {
     )
 }
 
-/// Plant a `companion` source tree at `<root>/sources/web`.
+/// Plants a `companion` source tree at `<root>/sources/web`.
 fn plant_companion(root: &Path, version: &str) -> PathBuf {
     let home = root.join("sources").join("web");
     std::fs::create_dir_all(home.join("bin")).expect("mk source");
@@ -575,8 +584,8 @@ fn plant_companion(root: &Path, version: &str) -> PathBuf {
 
 #[test]
 fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
-    // `install` puts **nothing** in
-    // `~/.local/bin`, which afkd no longer writes to at all (ADR-0082 §10/§12) — installing
+    // `install` puts **nothing** in `~/.local/bin`, which afkd never writes to
+    // (ADR-0082 §10/§12) — installing
     // a companion is what runs it (lang-v2 §16.1), not a command on `PATH`.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     plant_companion(dir.path(), "1.0.0");
@@ -649,6 +658,8 @@ fn read_dir_names(dir: &Path) -> Vec<String> {
 
 #[test]
 fn a_failed_update_leaves_the_previous_plugin_in_place() {
+    // The other half of the swap's guarantee: "either the previous plugin or nothing" means the
+    // plugin that was already there survives a failed swap intact and still resolves.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     let source = plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
@@ -684,7 +695,7 @@ fn a_failed_update_leaves_the_previous_plugin_in_place() {
     assert!(!staging_root(dir.path()).exists());
 }
 
-/// Plant a **conf-pack** source tree at `<root>/sources/notes`: a manifest and the two
+/// Plants a **conf-pack** source tree at `<root>/sources/notes`: a manifest and the two
 /// `.afkd` files that are its whole payload. No executable — that is the shape.
 fn plant_conf_pack(root: &Path) -> PathBuf {
     let home = root.join("sources").join("notes");
@@ -703,8 +714,10 @@ fn config_importing_the_pack() -> String {
 
 #[test]
 fn installing_a_conf_pack_places_files_an_import_loads() {
-    // The pack's files land where `import "@local/notes"` loads them from, and a config that
-    // writes that line loads and validates.
+    // The pack's files land where `import "@local/notes"` loads them from, and a config
+    // that writes that line loads and validates. Plus, asserted as bytes: the operator's
+    // own config is byte-identical across the install — the only thing that ever writes to
+    // it is this test.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     plant_conf_pack(dir.path());
     let conf = daemon_afkd(dir.path());
@@ -769,9 +782,10 @@ fn installing_a_conf_pack_places_files_an_import_loads() {
 
 #[test]
 fn uninstall_refuses_while_a_file_imports_the_pack() {
-    // Each round: the refusal names the importing file and its line; the pack is still
-    // installed; and `validate` still exits 0 — the refusal left the config loadable,
-    // which is the guarantee.
+    // From two depths. Each round: the refusal names the importing file and its line;
+    // the pack is still installed; and `validate` still exits 0 — the refusal left the
+    // config loadable, which is the guarantee. And the config is
+    // byte-identical across every refused uninstall.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     plant_conf_pack(dir.path());
     let (out, err, code) = run(dir.path(), &["install", "sources/notes"]);
@@ -879,7 +893,7 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
 
 #[test]
 fn usage_and_exit_codes_follow_the_documented_table() {
-    // 2 for a usage error, 1 for a fault, and no new code
+    // The exit codes, driven: 2 for a usage error, 1 for a fault, and no new code
     // minted for either.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     plant_source(dir.path(), "linear", &manifest());
@@ -1073,12 +1087,12 @@ impl ReleaseHost {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
 
-    /// Serve `body` at `path` from now on, replacing whatever was there.
+    /// Serves `body` at `path` from now on, replacing whatever was there.
     fn stock(&self, path: &str, body: Vec<u8>) {
         self.assets.lock().unwrap().insert(path.to_string(), body);
     }
 
-    /// Serve an index listing each `(name, source)` at [`INDEX_PATH`].
+    /// Serves an index listing each `(name, source)` at [`INDEX_PATH`].
     fn stock_index(&self, entries: &[(&str, String)]) {
         let plugins: Vec<String> = entries
             .iter()
@@ -1126,7 +1140,7 @@ const FINISHED_TREE: [&str; 5] = [
     "skills/linear/SKILL.md",
 ];
 
-/// Pack a finished release of plugin `name` at `version` the way the release workflows do:
+/// Packs a finished release of plugin `name` at `version` the way the release workflows do:
 /// one `afkd-linear/` holding the manifest (no `build`), the `+x` binary it names and
 /// `skills/linear/SKILL.md`. Needs [`tar_available`].
 fn finished_release(root: &Path, name: &str, version: &str) -> Vec<u8> {
@@ -1169,7 +1183,7 @@ fn tree_of(dir: &Path) -> Vec<String> {
     out
 }
 
-/// Place plugin `name` as an older afkd left it after building from source: the manifest
+/// Places plugin `name` as an older afkd left it after building from source: the manifest
 /// at `version` still declaring `build = "touch <ran>"` with `source` at `recorded`, and
 /// beside it the crate and its `target/`, the exec under it.
 fn plant_legacy(home: &Path, name: &str, version: &str, recorded: &str, ran: &Path) -> PathBuf {
@@ -1323,7 +1337,7 @@ fn a_platform_with_no_archive_is_refused_and_places_nothing() {
 
 #[test]
 fn installing_a_manifest_that_declares_build_is_refused() {
-    // A source whose manifest still declares
+    // The install half through the CLI: a source whose manifest still declares
     // `build` is refused with the sentence saying why, the line never runs, and nothing is
     // placed.
     let dir = dir_with_config(NEUTRAL_CONFIG);

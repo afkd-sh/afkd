@@ -5,7 +5,7 @@
 //! title read as something it is not. It lives here so both ends of the
 //! [`LogSink`](crate::log::LogSink) seam share it and cannot drift.
 
-/// Turn one trailing-trimmed logical line into printable single-line text. Total and
+/// Turns one trailing-trimmed logical line into printable single-line text. Total and
 /// infallible:
 ///
 /// - an `ESC [` CSI is dropped up to its final byte in `@`..=`~`, or to end of line;

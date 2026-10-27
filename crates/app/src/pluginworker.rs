@@ -369,7 +369,7 @@ mod tests {
 
     use crate::plugins::Plugins;
 
-    /// Plant a deliberately-broken `linear` plugin under a fresh root and return its
+    /// Plants a deliberately-broken `linear` plugin under a fresh root and returns its
     /// declaration — the per-shape half of the failure-matrix table below.
     type PlantFn = dyn Fn(&std::path::Path) -> PluginKind;
 
@@ -472,9 +472,11 @@ role = "worker"
     #[test]
     fn each_envelope_maps_to_its_outcome() {
         // The metadata the `[OK]` narration line and the dashboard's usage counter both
-        // read comes off the envelope intact. The wire carries all four of `RunOutcome`'s
-        // variants (ADR-0082 §5); accepting `cut_short` does not move the timeout into the
-        // plugin, since the engine's deadline runs independently.
+        // read comes off the envelope intact. An absent field decodes as "the provider
+        // did not report it", not as a zero — the partial row separates the three one by
+        // one, so "absent" cannot be an all-or-nothing accident. The wire carries all four
+        // of `RunOutcome`'s variants (ADR-0082 §5); accepting `cut_short` does not move the
+        // timeout into the plugin, since the engine's deadline runs independently.
         let finished = |turns, cost, tokens| RunOutcome::Finished {
             turns,
             cost,
@@ -531,7 +533,7 @@ role = "worker"
 
     #[test]
     fn the_plugin_receives_the_whole_task_on_stdin() {
-        // All twelve crossing fields
+        // The input half, over the adversarial fixture: all twelve crossing fields
         // arrive intact — including a multi-line wide-glyph prompt that a naive framing
         // would split — and NONE of the six that do not cross leaks (ADR-0082 §5). The
         // agent's settings, as the wiring typed them, ride beside the task verbatim.
@@ -877,13 +879,13 @@ role = "worker"
 
     #[test]
     fn a_group_stop_reaches_the_plugins_child() {
-        // The plugin is spawned through
+        // The mechanism, with no engine in the picture: the plugin is spawned through
         // the chokepoint into the `run_token` group, so the deadline's `kill_group` —
         // played here by the harness — reaches it. A worker that spawned its child
         // directly would map envelopes identically and still never be reachable.
         let tmp = tempfile::tempdir().expect("tempdir");
-        // Reads its request, says nothing, and sleeps far past this test's budget: only a
-        // group stop ends it.
+        // The plugin reads its request, says nothing, and sleeps far past this test's budget: only
+        // a group stop ends it.
         let decl = plugin_dir(tmp.path(), "#!/bin/sh\nhead -n 1 > /dev/null\nsleep 600\n");
         let groups = ChildProcessGroups::new();
         let worker = PluginWorker::new(&decl, BTreeMap::new(), Arc::clone(&groups));

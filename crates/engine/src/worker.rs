@@ -76,7 +76,7 @@ pub struct WorkerTask {
 }
 
 impl WorkerTask {
-    /// Build a task for the agent `agent_name` of kind `worker_kind`, with every per-run
+    /// Builds a task for the agent `agent_name` of kind `worker_kind`, with every per-run
     /// fact at its default; a caller sets the ones it has with struct-update syntax.
     pub fn new(
         agent_name: impl Into<String>,
@@ -203,7 +203,7 @@ pub enum WorkerError {
 /// tool also implements [`DeclaresHostNeeds`](crate::readiness::DeclaresHostNeeds),
 /// read at construction, never through this seam.
 pub trait Worker {
-    /// Run one unit of work.
+    /// Runs one unit of work.
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError>;
 
     /// The value each extra reply field of `worker_kind` reads on a send that did not

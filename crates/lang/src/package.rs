@@ -1321,7 +1321,7 @@ impl Tree<'_> {
         };
         let bytes = match self {
             Tree::Disk => {
-                // Reads one byte past the limit at most, whatever the file claims to
+                // Read one byte past the limit at most, whatever the file claims to
                 // hold: a FIFO or a device has no length to check first.
                 let mut bytes = Vec::new();
                 fs::File::open(path)

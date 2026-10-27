@@ -38,13 +38,13 @@ use crate::worktree::GitWorktrees;
 
 /// How [`ServiceRunner`] obtains each run's per-run scratch directory.
 pub enum ScratchPolicy {
-    /// Mint a fresh per-run subdirectory under the base scratch root, named by the
+    /// Mints a fresh per-run subdirectory under the base scratch root, named by the
     /// [`run_id`] grammar: the keyless triggers and the manual `t`.
     PerRunSubdir {
         /// Whether this is the manual `t` trigger, whose name carries `-m`.
         manual: bool,
     },
-    /// Use the base context verbatim: the caller already prepared the run's scratch dir.
+    /// Uses the base context verbatim: the caller already prepared the run's scratch dir.
     CallerPrepared,
 }
 
@@ -125,7 +125,7 @@ pub struct ServiceRunner {
 }
 
 impl ServiceRunner {
-    /// Build a runner for one service, obtaining each run's scratch dir per `scratch`.
+    /// Builds a runner for one service, obtaining each run's scratch dir per `scratch`.
     /// `repo` is the worktree base, `worker` the shared worker router, and `prefix` the
     /// `[name]` label stamped on the service's command output; the adapters are built over
     /// the shared `process_groups`.
@@ -174,64 +174,64 @@ impl ServiceRunner {
         }
     }
 
-    /// Set the named confinement policies a sandbox scope resolves against.
+    /// Sets the named confinement policies a sandbox scope resolves against.
     pub fn with_sandboxes(mut self, sandboxes: Vec<(String, SandboxPolicy)>) -> Self {
         self.sandboxes = sandboxes;
         self
     }
 
-    /// Set the skill-preparation config the interpreter stages agents' skills with.
+    /// Sets the skill-preparation config the interpreter stages agents' skills with.
     pub fn with_skill_prep(mut self, skill_prep: SkillPrep) -> Self {
         self.skill_prep = skill_prep;
         self
     }
 
-    /// Set the lane registry `daemon.reset_capacity` restores a declared capacity from.
+    /// Sets the lane registry `daemon.reset_capacity` restores a declared capacity from.
     pub fn with_queues(mut self, queues: Arc<QueueRegistry>) -> Self {
         self.queues = queues;
         self
     }
 
-    /// Set the seam a plugin action outside its service's own trigger child runs through.
+    /// Sets the seam a plugin action outside its service's own trigger child runs through.
     pub fn with_plugin_calls(mut self, plugin_calls: Arc<dyn PluginCalls + Send + Sync>) -> Self {
         self.plugin_calls = plugin_calls;
         self
     }
 
-    /// Set whether a successful keyless run keeps its run dir (`persist_runs`).
+    /// Sets whether a successful keyless run keeps its run dir (`persist_runs`).
     pub fn with_persist_runs(mut self, persist_runs: bool) -> Self {
         self.persist_runs = persist_runs;
         self
     }
 
-    /// Point a `persist_runs false` keyless service's run dirs at the ephemeral base `root`;
+    /// Points a `persist_runs false` keyless service's run dirs at the ephemeral base `root`;
     /// a faulted run is later relocated onto the persistent tree by [`Self::reap_run_dir`].
     pub fn with_ephemeral_scratch_root(mut self, root: Option<PathBuf>) -> Self {
         self.ephemeral_scratch_root = root;
         self
     }
 
-    /// Route this service's command output through `sink` instead of the console, so an
+    /// Routes this service's command output through `sink` instead of the console, so an
     /// interactive front-end can keep it off its alternate screen.
     pub fn with_sink(mut self, sink: Arc<dyn afkd_engine::log::LogSink>) -> Self {
         self.commands = self.commands.with_sink(sink);
         self
     }
 
-    /// Divert this service's verbatim child output through `sink`, leaving the narration on
+    /// Diverts this service's verbatim child output through `sink`, leaving the narration on
     /// the [`Self::with_sink`] sink: the daemon keeps the child firehose out of the journal.
     pub fn with_output_sink(mut self, sink: Arc<dyn afkd_engine::log::LogSink>) -> Self {
         self.commands = self.commands.with_output_sink(sink);
         self
     }
 
-    /// Write the commands' output lines bare, untagged, as a script's terminal shows them.
+    /// Writes the commands' output lines bare, untagged, as a script's terminal shows them.
     pub fn with_untagged_output(mut self) -> Self {
         self.commands = self.commands.with_untagged_output();
         self
     }
 
-    /// Set the captured-output payload a send's worker streams its child output through; the
+    /// Sets the captured-output payload a send's worker streams its child output through; the
     /// same sink as [`Self::with_sink`], so both share one ring.
     pub fn with_worker_capture(
         mut self,
@@ -241,7 +241,7 @@ impl ServiceRunner {
         self
     }
 
-    /// Set the narration channel, stamped onto every run's context and handed to the
+    /// Sets the narration channel, stamped onto every run's context and handed to the
     /// worktree adapter.
     pub fn with_narration(mut self, narration: Option<afkd_engine::log::CapturedOutput>) -> Self {
         self.worktrees = self.worktrees.with_narration(narration.clone());
@@ -249,7 +249,7 @@ impl ServiceRunner {
         self
     }
 
-    /// Qualify this service's worktree branch and dir with its own name: two keyless services
+    /// Qualifies this service's worktree branch and dir with its own name: two keyless services
     /// on one `work_dir` running in the same second mint the same run token, and would
     /// otherwise reset or remove each other's checkout.
     pub fn with_worktree_namespace(mut self, name: impl Into<String>) -> Self {
@@ -257,31 +257,31 @@ impl ServiceRunner {
         self
     }
 
-    /// Set the civil-time clock keyless run ids are minted against.
+    /// Sets the civil-time clock keyless run ids are minted against.
     pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
         self.naming_clock = clock;
         self
     }
 
-    /// Set the per-service file-log tee each keyless run installs its `run.log` into.
+    /// Sets the per-service file-log tee each keyless run installs its `run.log` into.
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
         self
     }
 
-    /// Set the per-service JSONL trace sink each keyless run arms with its `trace.jsonl`.
+    /// Sets the per-service JSONL trace sink each keyless run arms with its `trace.jsonl`.
     pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
         self.trace_sink = trace_sink;
         self
     }
 
-    /// Set the shared active-run registry a run registers its token into for its extent.
+    /// Sets the shared active-run registry a run registers its token into for its extent.
     pub fn with_active_runs(mut self, active_runs: Arc<ActiveRuns>) -> Self {
         self.active_runs = Some(active_runs);
         self
     }
 
-    /// Derive the per-run context for one run from `base`, per the policy.
+    /// Derives the per-run context for one run from `base`, per the policy.
     ///
     /// # Errors
     ///
@@ -360,7 +360,7 @@ impl ServiceRunner {
         Ok(ctx)
     }
 
-    /// Open this run's `run.log` and arm its `trace.jsonl` inside its run dir for the run's
+    /// Opens this run's `run.log` and arms its `trace.jsonl` inside its run dir for the run's
     /// extent, returning the guard that clears both on drop. Only the keyless path opens here;
     /// a `CallerPrepared` trigger opens its own. Either leg is a no-op when unwired.
     fn run_files(&self, ctx: &RunContext) -> Option<RunFileLog<'_>> {
@@ -379,7 +379,7 @@ impl ServiceRunner {
         ))
     }
 
-    /// Interpret `body` under `ctx`, bracketed by the run's `began` and `ended` records on
+    /// Interprets `body` under `ctx`, bracketed by the run's `began` and `ended` records on
     /// the trace sink, so `afkd runs` can tell a run between two top-level steps from one that
     /// has ended. Written here because this is inside the armed window for both scratch
     /// policies; the outcome maps as the `ReportingRunner`'s does, so the two agree.
@@ -416,7 +416,7 @@ impl ServiceRunner {
         facts
     }
 
-    /// Register this run's `(service, run_token)` in the shared [`ActiveRuns`] registry for
+    /// Registers this run's `(service, run_token)` in the shared [`ActiveRuns`] registry for
     /// the run's extent, the token its child's process group is tracked under. `None` when no
     /// registry is wired or there is no service. A wedged run never drops the guard, so
     /// `Force` can still reach the live group.
@@ -431,7 +431,7 @@ impl ServiceRunner {
         })
     }
 
-    /// Dispose of a `persist_runs false` service's run dir at run end, through
+    /// Disposes of a `persist_runs false` service's run dir at run end, through
     /// [`dispose_run_dir`]: a clean run's dir is deleted, a faulted one kept, and moved from
     /// an ephemeral base onto `persistent_root`. Only on the keyless path, where `run_dir` is
     /// the dir this runner minted; a plugin trigger's `init`/`cleanup` run in its base context,
@@ -486,9 +486,9 @@ impl StepsRunner for ServiceRunner {
 }
 
 impl ServiceRunner {
-    /// Run `body` once from `base`, the path a run and an `init`/`cleanup` body share, so a
-    /// lifecycle spawn is confined exactly as a run's: derive the context, open the run's
-    /// files and register its token for the body's extent, interpret, dispose of the run dir.
+    /// Runs `body` once from `base`, the path a run and an `init`/`cleanup` body share, so a
+    /// lifecycle spawn is confined exactly as a run's: derives the context, opens the run's
+    /// files and registers its token for the body's extent, interprets, disposes of the run dir.
     fn run_in(&self, base: &RunContext, body: &Body) -> RunFacts {
         let ctx = match self.context_for(base) {
             Ok(ctx) => ctx,
@@ -654,7 +654,7 @@ mod tests {
 
     // ---- `persist_runs` run-dir reaping (the create-then-delete-on-success seam) ----
 
-    /// Build a keyless `PerRunSubdir` runner over `body` with the fixed naming clock, so
+    /// Builds a keyless `PerRunSubdir` runner over `body` with the fixed naming clock, so
     /// its one run lands under `scratch/<FIXED_NAME>` — the shared scaffold for the
     /// `persist_runs` reaping tests below.
     fn reaping_runner(dir: &TempDir, body: Body) -> ServiceRunner {
@@ -825,7 +825,7 @@ mod tests {
             .with_ephemeral_scratch_root(Some(dir.path().join("tmp")))
     }
 
-    /// A faulted `init` run
+    /// On the **lifecycle** path and with the real transcripts: a faulted `init` run
     /// is relocated whole, `run.log` and `trace.jsonl` complete — which is what proves the
     /// guards closed *before* the copy. A relocation that ran before the tee closed fails
     /// here. A service that will not start is diagnosed from exactly these two files.
@@ -1568,8 +1568,8 @@ mod tests {
             &'a [&'a str],
         );
         let cases: [Case; 4] = [
-            // The card's `plain`: a run that steps, then `fail`s, records the fault beside
-            // the step that went well, and says why on the console and in `run.log`.
+            // Plain: a run that steps, then `fail`s, records the fault beside the step that went
+            // well, and says why on the console and in `run.log`.
             (
                 "$ echo before\nfail(\"boom — 失敗 ✗\")",
                 Some("daemon.afkd:6: boom — 失敗 ✗"),
@@ -1582,8 +1582,8 @@ mod tests {
                 None,
                 &[],
             ),
-            // The card's `nested`: a run that faults before its first step still leaves
-            // the trace that makes it a run.
+            // Nested: a run that faults before its first step still leaves the trace that makes it
+            // a run.
             (
                 "x := \"a\"\nif x != \"\" {\n  fail(\"boom in if\")\n}\n$ echo not reached",
                 Some(": boom in if"),
@@ -1654,6 +1654,10 @@ mod tests {
         )
     }
 
+    /// On a runner wired as the daemon wires one,
+    /// `daemon.reset_capacity` finds the declared lane on both entries — a run and an
+    /// `init`/`cleanup` body — and restores the capacity the registry last applied, so a
+    /// reload's new capacity is the one a long-lived runner restores.
     #[test]
     fn reset_capacity_restores_the_declared_capacity_on_both_entries() {
         use afkd_engine::testutil::{RecordingReporter, RecordingSink};

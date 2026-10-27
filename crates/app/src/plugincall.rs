@@ -72,7 +72,7 @@ impl ProviderSettings {
             .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
     }
 
-    /// Hold `table` from now on, and return the providers whose settings it changes. A provider
+    /// Holds `table` from now on, and returns the providers whose settings it changes. A provider
     /// arriving or leaving is no change: no older adapter can call one it did not know.
     pub(crate) fn apply(&self, table: BTreeMap<String, serde_json::Value>) -> Vec<String> {
         let old = std::mem::replace(&mut *write_lock(&self.0), table.clone());
@@ -115,7 +115,7 @@ impl PluginCallAdapter {
         self
     }
 
-    /// Start `provider`'s child in `ctx`, exchange `line`, and end it whichever way it went.
+    /// Starts `provider`'s child in `ctx`, exchanges `line`, and ends it whichever way it went.
     fn exchange(
         &self,
         provider: &ActionProvider,
@@ -174,7 +174,7 @@ impl PluginCalls for PluginCallAdapter {
         })
     }
 
-    /// Start a child for the scope, under a token no run kill covers, and send it `enter`.
+    /// Starts a child for the scope, under a token no run kill covers, and sends it `enter`.
     fn enter(
         &self,
         install: &str,
@@ -263,7 +263,7 @@ struct CallScope {
 }
 
 impl PluginScope for CallScope {
-    /// Send `exit`, then end the child whichever way it answered.
+    /// Sends `exit`, then ends the child whichever way it answered.
     fn exit(mut self: Box<Self>) -> Result<(), String> {
         let Some(mut live) = self.live.take() else {
             return Ok(());
@@ -303,7 +303,7 @@ struct Live {
 }
 
 impl Live {
-    /// Spawn `exec` through the chokepoint with `ctx`'s stack, its group under `token`.
+    /// Spawns `exec` through the chokepoint with `ctx`'s stack, its group under `token`.
     fn spawn(
         exec: &Path,
         tag: &str,
@@ -367,14 +367,14 @@ impl Live {
         })
     }
 
-    /// Write one call line and read its reply, strictly one in, one out.
+    /// Writes one call line and reads its reply, strictly one in, one out.
     fn call(&mut self, call: &str, line: &str, deadline: Duration) -> Result<String, String> {
         self.pipe
             .call(call, line, deadline)
             .map_err(|failure| failure.reason().to_string())
     }
 
-    /// Take the child down, on every outcome: killed outright, since it has already answered
+    /// Takes the child down, on every outcome: killed outright, since it has already answered
     /// or forfeited and a plugin ignoring SIGINT would hold the call for seconds. Its OOM
     /// kill, when its cgroup ceiling killed it.
     fn end(self) -> Option<OomKill> {
@@ -476,7 +476,7 @@ mod tests {
         ]))
     }
 
-    /// Call `action` with `args` through an adapter over `body`, in `ctx`, returning the
+    /// Calls `action` with `args` through an adapter over `body`, in `ctx`, returning the
     /// result **and** the group census afterwards — which every case asserts, because the
     /// one unconditional teardown is what keeps a per-call child from accumulating.
     fn call_in(

@@ -48,8 +48,8 @@ mod tests {
         }
     }
 
-    /// The fold is simple lowercasing, and the card's two non-goals are pinned so a
-    /// later reader does not reach for a case-folding or normalization crate.
+    /// The fold is simple lowercasing, and its two non-goals are pinned so a later reader does not
+    /// reach for a case-folding or normalization crate.
     #[test]
     fn fold_name_is_simple_lowercase_not_case_folding_or_normalization() {
         assert_eq!(fold_name("Afkd.Develop"), "afkd.develop");
@@ -57,8 +57,7 @@ mod tests {
         // Not full case folding: `ß` and `SS` stay two distinct names.
         assert_ne!(fold_name("straße"), fold_name("STRASSE"));
         assert_eq!(fold_name("STRASSE"), "strasse");
-        // Not normalization: a composed `é` and a decomposed `e` + U+0301 stay two
-        // names, as they already do today.
+        // Not normalization: a composed `é` and a decomposed `e` + U+0301 stay two names.
         assert_ne!(fold_name("\u{e9}tage"), fold_name("e\u{301}tage"));
         // The one context-sensitive rule: final sigma. `ΟΔΟΣ` lowercases to a *final*
         // sigma, so a name authored with a medial `σ` is a different name.

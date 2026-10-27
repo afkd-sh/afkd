@@ -45,7 +45,7 @@ fn hourly(name: &str) -> String {
     format!("{name} :: service(interval) {{\n  every 1h\n\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n")
 }
 
-/// Poll the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
+/// Polls the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
 /// has been recorded at least `count` times, returning whether it was inside [`BUDGET`].
 /// A daemon-side observable, independent of what the client's screen happens to show at a
 /// given poll — the way a crash-window test pins "the daemon has reached this point" without
@@ -93,7 +93,7 @@ fn status_line_containing(dir: &std::path::Path, service: &str, needle: &str) ->
     }
 }
 
-/// Attach `afkd top` and wait for the painted board. The overview boots **flat** (ADR-0066
+/// Attaches `afkd top` and waits for the painted board. The overview boots **flat** (ADR-0066
 /// amendment), so every service is already a top-level, fully-qualified row and the boot cursor
 /// is on the first one — there is no header to expand and **no key is sent**. A case that needs
 /// the grouped tree sends `v` itself (which enters *expanded*, since `seed` seeds every group
@@ -101,9 +101,9 @@ fn status_line_containing(dir: &std::path::Path, service: &str, needle: &str) ->
 ///
 /// The wait is two signals, not one: the `Service` column header proves the list painted, and a
 /// row carrying the **selection bar** proves a row exists *and* is selected. That is the
-/// guarantee the retired chevron wait gave for free, so a caller's prologue keys can never race
-/// an unpainted model. Selection is style-only (the list has carried no cursor glyph since
-/// `9a41833`, and the footer names nothing), so the second signal is read off the vt100 cell
+/// guarantee a wait on the chevron would give for free, so a caller's prologue keys can never race
+/// an unpainted model. Selection is style-only (the list carries no cursor glyph, and the
+/// footer names nothing), so the second signal is read off the vt100 cell
 /// attributes via `CapturedTui::selection_bar_rows`, never off the screen text.
 fn attach_and_wait_for_board(dir: &std::path::Path) -> CapturedTui {
     let tui = spawn_captured(dir, &["top"]);
@@ -124,8 +124,8 @@ fn attach_and_wait_for_board(dir: &std::path::Path) -> CapturedTui {
 
 /// Whether the footer cell whose text begins `needle` (`"t run now"`, `"s start"`) is
 /// painted **live** — its key glyph carrying the same hue as a key that is live in this very
-/// frame by construction, the `?` of `? help`. A state-gated key the selection cannot take is
-/// no longer withdrawn from the footer; it is printed muted, so a `contains` check would pass
+/// frame by construction, the `?` of `? help`. A state-gated key the selection cannot take
+/// stays in the footer, printed muted, so a `contains` check would pass
 /// vacuously and only the *weight* still carries the claim.
 ///
 /// Comparing against a live reference rather than naming a `vt100::Color` constant survives
@@ -154,10 +154,10 @@ fn footer_key_is_live(tui: &CapturedTui, needle: &str) -> Option<bool> {
     Some(hue(needle)? == hue("? help")?)
 }
 
-/// The daemon binds and the client connects through the *same* resolver, so a split that
-/// repointed only one side would leave the client refusing "no afkd daemon reachable".
-/// Drive the real pair — a headless daemon and a real `afkd top` on a PTY — once per
-/// shape:
+/// ADR-0075 — **`afkd top` attaches in all three layout shapes.** The daemon binds
+/// and the client connects through the *same* resolver, so a split that repointed only one
+/// side would leave the client refusing "no afkd daemon reachable". Drive the real pair —
+/// a headless daemon and a real `afkd top` on a PTY — once per shape:
 ///
 /// 1. the bare `$HOME` default (`~/.local/state/afkd/sock`),
 /// 2. both `$XDG_*_HOME` pointed at **distinct** temp dirs (so a resolver that read one
@@ -324,9 +324,12 @@ fn top_attaches_seeds_and_round_trips_a_control() {
 /// land on row 1 of the list's band.
 ///
 /// The assertion is on the strip's **shape**, never on values: this runs on whatever machine
-/// CI hands it, and an idle box legitimately reads `CPU ▁▁▁▁▁▁   0%` with `↓0/s ↑0/s`. The
-/// 100×40 grid is well above the width four lanes need, and every lane floors at `▁`, so an
-/// idle CI box satisfies it.
+/// CI hands it, and an idle box legitimately reads `CPU ▁▁▁▁▁▁   0%` with `↓0/s ↑0/s`. So it
+/// pins the parts that are structural — the `CPU ` lead-in, a percentage, a cell of the
+/// eighths trend ladder, and both rate arrows with their `/s` — plus the geometry:
+/// the column headers sit one row below a blank spacer, so the `Service` header is on
+/// screen row 3 and row 2 is empty. The 100×40 grid is well above the width four lanes need,
+/// and every lane floors at `▁`, so an idle CI box satisfies it.
 #[test]
 fn top_paints_the_daemons_host_load_strip() {
     let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
@@ -357,8 +360,8 @@ fn top_paints_the_daemons_host_load_strip() {
         tui.screen()
     );
 
-    // The strip took row 1, the blank spacer kept its
-    // place directly above the body, and the column headers moved down to row 3.
+    // The geometry on the real screen: the strip takes row 1, the blank spacer sits
+    // directly above the body, and the column headers are on row 3.
     let screen = tui.screen();
     let rows: Vec<&str> = screen.lines().collect();
     assert!(
@@ -486,14 +489,14 @@ svc :: service(interval) {
     detach_and_drain(tui, daemon);
 }
 
-/// Keybindings slice 2, end-to-end: a `keys { }` rebind in the client's own `top.afkd`
+/// End-to-end: a `keys { }` rebind in the client's own `top.afkd`
 /// **actually drives dispatch**. The file binds `overview.service_stop` to `[ "d" ]` (moving it
 /// off the stock `x`); the client reads that block into its `Keymap` at boot
 /// ([`Shell::enter`]) and `translate_key` resolves the pressed key through it. So pressing
 /// `d` — a key that does *nothing* under the default keymap — stops the service over the
-/// wire, and the row settles `Stopped`. This is the whole slice-2 chain observed on a real
+/// wire, and the row settles `Stopped`. This is the whole chain observed on a real
 /// PTY client: config → lowered keymap → `chord_of` → `action_for(overview, d)` →
-/// `StopSelected` → wire `Stop`. (The old-key-is-dead and unbound-inert halves are unit-proven
+/// `StopSelected` → wire `Stop`. (The stock-key-is-dead and unbound-inert halves are unit-proven
 /// in `shell.rs`; a negative "x did nothing" wait is inherently racy, so this observes the
 /// positive rebind.) The daemon never reads `top.afkd` (lang-v2 §17.2), so only the client's
 /// load can make `d` stop anything.
@@ -557,8 +560,8 @@ fn top_dispatches_through_a_rebound_keymap_from_config() {
 /// The hue is read off the **vt100 grid** at the badge glyph's own column (never a byte index —
 /// the `▶` is multi-byte), so this is the real SGR the client emitted, not a `TestBackend`
 /// value. The absence sweep on the other side is what makes it a *move*: no cell on the frame
-/// carries ANSI cyan any more, so the accent left the 16-colour palette rather than gaining a
-/// second spelling.
+/// carries ANSI cyan, so the accent is out of the 16-colour palette rather than a second
+/// spelling of it.
 ///
 /// The same run proves two more halves of the switch at no extra cost. The **daemon** never
 /// reads `top.afkd` (lang-v2 §17.2), so it drains cleanly at exit 0 whatever depth the client
@@ -569,7 +572,7 @@ fn top_dispatches_through_a_rebound_keymap_from_config() {
 fn top_paints_busy_in_the_brand_blue_under_truecolor() {
     /// The TUI's accent at 24-bit depth: `#2eb8f8`, the 🔹/🔷 row icons' own blue.
     const BRAND_BLUE: vt100::Color = vt100::Color::Rgb(0x2e, 0xb8, 0xf8);
-    /// The ANSI cyan the accent used to be (SGR 36), which must now appear nowhere.
+    /// ANSI cyan (SGR 36), the accent at the 16-colour depth, which must appear nowhere here.
     const ANSI_CYAN: vt100::Color = vt100::Color::Idx(6);
 
     let dir = dir_with_tree(
@@ -692,7 +695,7 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
 
 /// The fallback half of the switch, end-to-end: a **bad** `color` value is a stamped
 /// `<file>:<line>:<col>: error: …` line on plain stderr — emitted *before* the alternate screen swallows
-/// it — and the session runs on at today's 16-colour depth rather than refusing to start over
+/// it — and the session runs on at the default 16-colour depth rather than refusing to start over
 /// a colour. `top`'s config read is best-effort by design, and this is what that means in
 /// practice.
 #[test]
@@ -785,21 +788,21 @@ fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
 ///
 /// A claim-bearing beat takes its lane *before* it polls (so a waiter never holds a claimed
 /// item it cannot start), which is a level above the `QueuedRunner` the keyless path parks in;
-/// that acquire used to announce nothing but a scrollback line, so a plugin poller
-/// waiting behind a lane-mate read `● Idle` with a blank `Next Run` on every surface — the
-/// dashboard, `afkd status`, and a `daemon.log` that had never once written a `queued` line.
-/// The window *after* the lane read the same way: identity resolve, stale-claim reap, poll and
+/// an acquire that announced nothing but a scrollback line would leave a plugin poller
+/// waiting behind a lane-mate reading `● Idle` with a blank `Next Run` on every surface — the
+/// dashboard, `afkd status`, and a `daemon.log` with no `queued` line. The window *after*
+/// the lane would read the same way: identity resolve, stale-claim reap, poll and
 /// claim, tens of seconds of network under a badge saying the service was resting.
 ///
 /// Driven by the poller plugin over an **empty inbox**, each poll deliberately slowed by
-/// [`CHECK_DELAY`]. The empty poll is the leg with no closing `run_started` at all, so a card
-/// stranded in `Queued` — or now in `Checking` — forever is what a missing close looks like;
-/// the slow route is what makes the check's dwell observable rather than a sub-frame blink.
-/// The row must read `▷ Queued` with the small 🔹 and a blanked `Next Run` behind a keyless
-/// holder, `afkd status` must name the lane (`queued … [queue heavy]`), then — once the lane
-/// frees — `◎ Checking` with a dwell that visibly advances, and finally a plain `● Idle` with
-/// a **live** `Next Run`, the reappearing countdown being the only announcement the close
-/// gets.
+/// [`CHECK_DELAY`]. The empty poll is the leg with no closing `run_started` at all, so a
+/// card stranded in `Queued` or `Checking` forever is what a missing close looks
+/// like; the slow route is what makes the check's dwell observable rather than a sub-frame
+/// blink. The row must read `▷ Queued` with the small 🔹 and a blanked `Next Run` behind a
+/// keyless holder, `afkd status` must name the lane (`queued … [queue heavy]`), then — once
+/// the lane frees — `◎ Checking` with a dwell that visibly advances, and finally a plain
+/// `● Idle` with a **live** `Next Run`, the reappearing countdown being the only announcement
+/// the close gets. The transcript is read at teardown for its one `queued` line.
 ///
 /// The tail then re-enters the window with a second `[t]` and takes the whole teardown
 /// **inside** it — the stop-during-the-window leg: `afkd status` is read daemon-side between
@@ -1028,8 +1031,8 @@ waiter :: service(inbox) {{
     );
 }
 
-/// Stand up a daemon whose `busy` service (`service(manual)`) runs `echo PRE''MARK` then wedges
-/// on `cat wedge.fifo`, and hold it there mid-run: a throwaway client forces a run of it, waits
+/// Stands up a daemon whose `busy` service (`service(manual)`) runs `echo PRE''MARK` then wedges
+/// on `cat wedge.fifo`, and holds it there mid-run: a throwaway client forces a run of it, waits
 /// until the PRE-attach nodes are on disk AND the card reads `Busy`, then detaches (exit 0).
 /// Returns the pinned tempdir, the FIFO path (its write end releases the wedge at teardown),
 /// and the still-busy daemon — ready for a fresh **cold** client to attach mid-run and
@@ -1141,8 +1144,8 @@ fn wedged_busy_daemon_with(
     (dir, fifo, daemon)
 }
 
-/// Release the wedge: open the FIFO's write end (a blocking open succeeds because the wedged
-/// `cat` is the reader) and immediately drop it, so `cat` reads EOF, the run drains, and the
+/// Releases the wedge: opens the FIFO's write end (a blocking open succeeds because the wedged
+/// `cat` is the reader) and immediately drops it, so `cat` reads EOF, the run drains, and the
 /// daemon can exit cleanly on the teardown SIGINT.
 fn release_wedge(fifo: &std::path::Path) {
     drop(
@@ -1277,8 +1280,8 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
 /// attach backfills the in-progress tree, releasing the wedge closes the leaf **live**. The
 /// disk-backfilled node must NOT double (its `Opened` is on disk *and*, in the overlap window,
 /// on the live channel), and the in-progress leaf must transition to **closed in place**, not
-/// spawn a duplicate sibling. Guards the **log** seam the same way: the busy log IS backfilled
-/// now, and the daemon re-streams that same run's trailing lines live, so the ring's `LogSeam`
+/// spawn a duplicate sibling. Guards the **log** seam the same way: the busy log IS backfilled,
+/// and the daemon re-streams that same run's trailing lines live, so the ring's `LogSeam`
 /// must fold the overlap once — `PREMARK` appears exactly once in the log pane, not twice.
 #[test]
 fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
@@ -1402,10 +1405,11 @@ fn top_reads_top_afkd_without_a_daemon_afkd() {
 
 /// The dial-first client never prompts up front (ADR-0060 §6 amendment). A deterministic
 /// refused port (`127.0.0.1:1`), with **no** `password` stored in a `top.afkd` and on a
-/// **PTY** — the two conditions under which the old eager prompt ran. Before this change the client would `eprint!("Password: ")` and block on a
-/// stdin that never answers (the harness would SIGKILL and panic); now it dials first, the
-/// connect to `127.0.0.1:1` is refused, and it exits 1 having asked for nothing — proof that
-/// a secret is no longer extracted before the daemon has said whether it wants one. No free
+/// **PTY** — the two conditions under which an eager prompt would run. A client that
+/// prompted first would `eprint!("Password: ")` and block on a stdin that never answers
+/// (the harness would SIGKILL and panic); this one dials first, the connect to
+/// `127.0.0.1:1` is refused, and it exits 1 having asked for nothing — proof that no
+/// secret is asked for before the daemon has said whether it wants one. No free
 /// port, no daemon, no flake.
 #[test]
 fn top_tcp_without_a_stored_password_never_prompts() {
@@ -1439,9 +1443,9 @@ fn top_tcp_without_a_stored_password_never_prompts() {
 /// added service's `autostart` — so the deterministic daemon-side observable is the reload's
 /// own log line, not a marker. The reload result crosses the split: the client renders `b`'s
 /// row **with its real trigger label** (`interval 2h`, distinct from `a`'s `1h` so it cannot
-/// be `a`'s), proving the added service arrives with full metadata, not the blank husk the
-/// old side-effect path pushed, and its badge reads `Stopped` from the reload itself rather
-/// than after a heartbeat — while `b`'s `on_start` (which only runs when armed) never runs.
+/// be `a`'s), proving the added service arrives with full metadata, not as a blank husk, and its
+/// badge reads `Stopped` from the reload itself rather than after a heartbeat — while `b`'s
+/// `on_start` (which only runs when armed) never runs.
 #[test]
 fn top_ctrl_r_reloads_the_daemon_config() {
     let dir = dir_with_tree(
@@ -1578,7 +1582,7 @@ fn one_service_config() -> tempfile::TempDir {
     dir_with_tree("", &[("grp", &hourly("svc"))])
 }
 
-/// The operator's regression, reproduced end to end: a still-running `afkd top` must adopt the
+/// End to end: a still-running `afkd top` must adopt the
 /// **new** daemon's version after a reconnect, not keep showing the old one. Start a daemon at
 /// `AFKD_DAEMON_VERSION=9.9.9`, confirm the header reads 9.9.9, drain it away (the client shows
 /// the reconnecting overlay), then restart at `AFKD_DAEMON_VERSION=8.8.8` on the same HOME. On
@@ -1634,7 +1638,7 @@ fn top_adopts_the_new_daemon_version_after_a_reconnect() {
         "the second daemon never re-bound the control socket"
     );
 
-    // The overlay clears and the header adopts the *new* daemon's 8.8.8 — the regression.
+    // The overlay clears and the header adopts the *new* daemon's 8.8.8.
     assert!(
         tui.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
             && s.contains("afkd 8.8.8 · ")),
@@ -1664,13 +1668,13 @@ fn detach_and_drain(tui: CapturedTui, daemon: Daemon) {
     );
 }
 
-/// The force-stop Proof (ADR-0026): a service wedged in a `Stopping` it cannot leave — its
+/// The force-stop proof (ADR-0026): a service wedged in a `Stopping` it cannot leave — its
 /// run blocked on a FIFO the stop can never drain — is force-abandoned by the `x` `x` `y`
 /// gesture without the daemon dying. Also gates the **second `x`**: while the service is a
 /// live `Busy` (running) the footer offers `x stop` and **no** force; only once it is wedged
 /// `Stopping` does `x force-stop` appear.
 ///
-/// …and the **reclaim**, which is the transcript that motivated it: because
+/// …and the **reclaim**: because
 /// `Force` SIGKILLs the wedge's process group, the abandoned thread joins within
 /// milliseconds, so the poison lifts on its own — the card settles `Stopped` and un-poisoned
 /// (the `[s]` hint back, the `✕` note gone) and `s` re-arms it, **with no daemon restart**.
@@ -1678,10 +1682,12 @@ fn detach_and_drain(tui: CapturedTui, daemon: Daemon) {
 /// distinct verb, then `stopped`, then a second `armed`. The daemon stays up throughout (it
 /// still drains cleanly at the end).
 ///
-/// `Force` SIGKILLs `cat`'s process group, so at teardown a **non-blocking** write-open of
-/// the FIFO finds no reader and fails `ENXIO` — proving the child died at force time (not
-/// that it leaked). With `cat` dead the run already unblocked, so the daemon drains exit 0
-/// (liveness).
+/// The wedge is a `$ cat wedge.fifo` blocked on the FIFO's open (no writer), so a
+/// control `Stop` flips the token but the run never drains — an unbounded stop, which only
+/// `Force` ends. `Force` SIGKILLs
+/// `cat`'s process group, so at teardown a **non-blocking** write-open of the FIFO finds no
+/// reader and fails `ENXIO` — proving the child died at force time (not that it leaked). With
+/// `cat` dead the run already unblocked, so the daemon drains exit 0 (liveness).
 #[test]
 fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
     use std::os::unix::ffi::OsStrExt;
@@ -1814,8 +1820,9 @@ wedged :: service(manual) {
         tui.screen()
     );
 
-    // Today's tree can produce none of it (no `abandoned` line at all, and nothing after
-    // it). The `armed` count is the write barrier the ordering read waits on.
+    // The daemon-side transcript, read back off the real `daemon.log`: the abandon under
+    // its own distinct verb, then the reclaim's `stopped`, then a second `armed`. The
+    // `armed` count is the write barrier the ordering read waits on.
     assert!(
         wait_for_log_count(dir.path(), "service grp.wedged: armed", 2),
         "the re-arm never reached daemon.log"
@@ -1855,11 +1862,16 @@ wedged :: service(manual) {
     );
 }
 
-/// A daemon runs one service whose run writes a sentinel then **blocks** (`sleep 300`), so a
-/// single SIGTERM leaves the daemon draining with in-flight work for the whole test window.
-/// Once the sentinel proves the run is in flight, SIGTERM drains the daemon — **no wire signal
-/// existed for this before** — and the first client attaches and reads `Quitting`. A second
-/// SIGTERM forces the wedged run down so the daemon exits (130).
+/// Pinned end to end: a **daemon-side drain must reach the client**, and it
+/// must survive a re-attach. A daemon runs one service whose run writes a sentinel then
+/// **blocks** (`sleep 300`), so a single SIGTERM leaves the daemon
+/// draining with in-flight work for the whole test window. Once the sentinel proves the run
+/// is in flight, SIGTERM drains the daemon and
+/// the first client attaches and reads `Quitting`. It detaches with `q` (the daemon,
+/// still draining, is untouched), and a **second** client attaches and *still* reads
+/// `Quitting`: this second attach's `Quitting` can come only from the snapshot seed (the
+/// `Meta::Quitting` broadcast is transient and never replayed), which is exactly the state that
+/// can drop out silently. A second SIGTERM forces the wedged run down so the daemon exits (130).
 #[test]
 fn top_reattach_mid_drain_still_reads_quitting() {
     let dir = dir_with_tree(
@@ -1890,7 +1902,7 @@ svc :: service(interval) {
         "the blocking run never started"
     );
 
-    // A single SIGTERM drains the daemon — the case that produced no wire signal today.
+    // A single SIGTERM drains the daemon, and the drain must reach the wire as well.
     signal_child(&daemon, libc::SIGTERM);
 
     // First attach, mid-drain: the header reads `Quitting`, not `Running`, and the one
@@ -1909,6 +1921,8 @@ svc :: service(interval) {
         "the first client detaches with exit 0, leaving the daemon draining"
     );
 
+    // Re-attach: the header STILL reads `Quitting` — seeded from the snapshot flag, since the
+    // broadcast that flipped the first client is long gone.
     let second = spawn_captured(dir.path(), &["top"]);
     assert!(
         second.wait_until(BUDGET, |s| s.contains("Quitting")),
@@ -1931,12 +1945,13 @@ svc :: service(interval) {
     );
 }
 
-/// It is the compound of the two halves this change moves: the restart announces its drain
-/// (so the reconnect reads `Stopping` rather than `Busy`), and the `Stopping` card is what
-/// the force gate is keyed on (`top.rs`'s `Control::StopSelected` force arm). Today the same
-/// reconnect reads `Busy`, so `x` there sends a plain `Stop` — which the supervisor takes as
-/// *cancel the pending re-arm* — and a wedged restart cannot be abandoned from a fresh client
-/// at all.
+/// The **second `x`** — the force-stop gesture — must be reachable
+/// from a client that attached *after* the `r` that wedged the service. It is the compound of
+/// two halves: the restart announces its drain (so the reconnect reads
+/// `Stopping` rather than `Busy`), and the `Stopping` card is what the force gate is keyed on
+/// (`top.rs`'s `Control::StopSelected` force arm). A reconnect that read `Busy` would send a
+/// plain `Stop` on `x` — which the supervisor takes as *cancel the pending re-arm* — and a
+/// wedged restart could not be abandoned from a fresh client at all.
 ///
 /// The wedge is the FIFO of [`top_force_stops_a_wedged_service_and_reclaims_it_on_the_join`]:
 /// `cat wedge.fifo` blocks on the open with no writer, so the restart's drain can never
@@ -2048,14 +2063,14 @@ wedged :: service(manual) {
 }
 
 ///
-/// This is the fold that was actively lying: `rearm` emits `service_paused(false)` *before* it
-/// spawns the thread, and both the wire fold and the status file mapped `paused == false` to
-/// `armed`/`idle`, so a service eight seconds into a blocking `on_start` reported as parked-armed
-/// on every surface. `on_start` here blocks on a `RELEASE` sentinel and then reads a `FAIL` one,
+/// `rearm` emits `service_paused(false)` *before* it spawns the thread, so a fold that
+/// mapped `paused == false` to `armed`/`idle` would report a service eight seconds into a
+/// blocking `on_start` as parked-armed on every surface. `on_start` here blocks on a
+/// `RELEASE` sentinel and then reads a `FAIL` one,
 /// so the window is held open by hand and both settles — `Idle` on success, `Crashed` on an
 /// init fault — are driven on the same fixture.
 ///
-/// It carries this change's **surface-parity** claim too. `paused == false` is one datum folded
+/// It carries a **surface-parity** claim too. `paused == false` is one datum folded
 /// independently by two surfaces — `host::BroadcastReporter` for the wire seed and
 /// `StatusHandle` for `status.json` — which is exactly the shape that drifts when each is
 /// tested alone. Both are read here over the *same* held-open `on_start` window on one live
@@ -2119,8 +2134,8 @@ svc :: service(interval) {
         "the first client detaches with exit 0, leaving the arm mid-init"
     );
 
-    // The reported symptom: a client attaching mid-`on_start` used to paint `● Idle` within a
-    // beat, because the snapshot's coarse state read `armed`. It reads `starting` now.
+    // A client attaching mid-`on_start` paints from the snapshot's coarse state, which
+    // reads `starting`, not `armed`, so the row is not `● Idle`.
     let second = attach_and_wait_for_board(dir.path());
     assert!(
         second.wait_until(BUDGET, |s| s
@@ -2131,7 +2146,7 @@ svc :: service(interval) {
     );
 
     // The second surface over the same live window: `afkd status` reads the status file, whose
-    // own `paused(false)` fold used to say `idle`. Both operator surfaces must agree.
+    // own `paused(false)` fold must not say `idle`. Both operator surfaces must agree.
     let starting = status_line_containing(dir.path(), "svc", "starting");
     assert!(
         starting.contains("starting"),
@@ -2154,7 +2169,7 @@ svc :: service(interval) {
         second.screen()
     );
 
-    // Pressing `x` mid-`on_start` really moves the service — the supervisor's
+    // The daemon half: pressing `x` mid-`on_start` really moves the service — the supervisor's
     // `Stop`/`Running` arm takes it, because `rearm` spawned the thread before `on_start` ran.
     second.send(b"x");
     assert!(
@@ -2250,7 +2265,7 @@ a :: service(interval) {
 "#;
 
 /// **Widening and narrowing a queue lane from `afkd top`**, on a real PTY against a real
-/// daemon — the whole card end to end, on the one surface a unit test cannot reach.
+/// daemon — end to end, on the one surface a unit test cannot reach.
 ///
 /// The lever exists because the alternative at 2am is editing the config file and reloading:
 /// a permanent write for a temporary decision, which marks the changed service stale
@@ -2265,7 +2280,7 @@ a :: service(interval) {
 ///    on a *different* member of the same lane counts 1 → 2 → 3, and either member's info page
 ///    reads the same value;
 /// 3. `-` at capacity 1 **pauses** the lane: the client owns no bound, so it writes `0`,
-///    and the daemon — which no longer floors — answers `0`. The daemon answers with the
+///    and the daemon, which sets no floor, answers `0`. The daemon answers with the
 ///    effective capacity, so the client never guesses at a bound;
 /// 4. a selection that names no lane renders both hints **dim** and sends nothing.
 ///
@@ -2355,7 +2370,7 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
 
     // (3) Narrow back down to 1, then press `-` once more: there is no floor left, so the
     // extra press takes the lane to `0` — a **pause**. The client owns no bound of its own; it
-    // sends `0` and the daemon, which no longer clamps it away, answers `0`.
+    // sends `0` and the daemon, which does not clamp it away, answers `0`.
     for want in [2u32, 1] {
         tui.send(b"-");
         assert!(

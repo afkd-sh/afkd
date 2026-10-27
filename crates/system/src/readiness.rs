@@ -71,7 +71,7 @@ impl ReadinessReport {
     }
 }
 
-/// Probe the real host for every gathered [`HostRequirement`], collecting all findings.
+/// Probes the real host for every gathered [`HostRequirement`], collecting all findings.
 /// `confiner` is the platform's backend, if any, for a confinable probe;
 /// `process_groups` is the spawn chokepoint an executable probe spawns through, and its
 /// memory ceilings are what a sandbox's ceiling is judged against.
@@ -87,7 +87,7 @@ pub fn probe_host(
     ReadinessReport { findings }
 }
 
-/// Probe one requirement, catching any panic into a clean indeterminate finding.
+/// Probes one requirement, catching any panic into a clean indeterminate finding.
 fn probe_one(
     req: &HostRequirement,
     confiner: Option<&dyn Confiner>,
@@ -130,7 +130,7 @@ fn probe_one(
     }
 }
 
-/// Probe an executable: resolve it on `PATH`, then run its benign probe args through the
+/// Probes an executable: resolves it on `PATH`, then runs its benign probe args through the
 /// chokepoint. Absent is not-ready; a run that fails to spawn or times out is
 /// indeterminate; a run that completes, with any exit status, is ready.
 fn probe_executable(
@@ -165,7 +165,7 @@ fn probe_executable(
     }
 }
 
-/// Probe a confinement requirement: compose the stack and ask the backend for a dry-run
+/// Probes a confinement requirement: composes the stack and asks the backend for a dry-run
 /// plan, without spawning. A plan is ready; no backend or a rejection is not-ready; a
 /// policy malformed past load is indeterminate. A memory or swap ceiling is judged first,
 /// as the spawn refuses it first: not-ready where this host cannot make cgroups, and
@@ -264,7 +264,7 @@ fn ready_reason(stack: &SandboxStack) -> String {
     }
 }
 
-/// Probe a skill: stat each candidate manifest in order, then the declared bundled fact,
+/// Probes a skill: stats each candidate manifest in order, then the declared bundled fact,
 /// the precedence a run resolves with. A stat only. Not-ready names every place looked
 /// in, so the reader knows where to put the skill, or sees a typo.
 fn probe_skill(candidates: &[PathBuf], bundled: bool) -> (ProbeOutcome, String) {
@@ -306,7 +306,7 @@ enum BoundedError {
     TimedOut,
 }
 
-/// Spawn `spec` through the chokepoint and wait at most `timeout`, reaping on a thread so
+/// Spawns `spec` through the chokepoint and waits at most `timeout`, reaping on a thread so
 /// the wait is bounded; a hang is killed through the chokepoint's escalation. Any exit
 /// status counts as ran.
 fn run_bounded(
@@ -343,7 +343,7 @@ fn run_bounded(
     result
 }
 
-/// Look up `program` on `PATH`, the first executable match: a minimal `which`.
+/// Looks up `program` on `PATH`, the first executable match: a minimal `which`.
 pub fn which_on_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|dir| {
@@ -465,7 +465,7 @@ mod tests {
         }
     }
 
-    /// Plant a real `<root>/<name>/SKILL.md` under `dir` and return its path — the
+    /// Plants a real `<root>/<name>/SKILL.md` under `dir` and returns its path — the
     /// probe stats the actual filesystem, so its fixtures are real files.
     fn plant_skill(dir: &std::path::Path, name: &str) -> PathBuf {
         let manifest = dir.join(name).join("SKILL.md");
@@ -844,8 +844,8 @@ mod tests {
     /// as threads in one process, so an unguarded overlap stomps each other's PATH.
     static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Plant a `+x` shell stub `prog` in a fresh temp dir, prepend that dir to
-    /// `PATH`, probe `prog --version`, then restore `PATH` — the resolve-then-run
+    /// Plants a `+x` shell stub `prog` in a fresh temp dir, prepends that dir to
+    /// `PATH`, probes `prog --version`, then restores `PATH` — the resolve-then-run
     /// path exercised end to end against a script whose output we control. Returns
     /// the sole finding.
     fn probe_stub(prog: &str, script: &str) -> ProbeFinding {
@@ -879,7 +879,7 @@ mod tests {
     #[test]
     fn a_ready_executable_reason_is_its_version_not_the_path() {
         // A stub whose `--version` prints a known banner: the ready reason is that
-        // version, never the resolved path nor the old "runnable" wording.
+        // version, never the resolved path nor a bare "runnable".
         let finding = probe_stub("afkd-versioned-probe", "#!/bin/sh\necho 'stubtool 9.9.9'\n");
         assert_eq!(finding.outcome, ProbeOutcome::Ready);
         assert_eq!(finding.reason, "stubtool 9.9.9");

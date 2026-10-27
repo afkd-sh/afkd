@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use common::*;
 
-/// Hand-place `<config dir>/plugins/<name>/afkd-plugin.toml` holding `body` — exactly
+/// Hand-places `<config dir>/plugins/<name>/afkd-plugin.toml` holding `body` — exactly
 /// what an operator does before the install verbs exist. `name` is the install name: an
 /// unscoped plugin sits under `@local/`, where `afkd install` puts it (lang-v2 §16.2).
 fn install(home: &Path, name: &str, body: &str) {
@@ -79,7 +79,7 @@ fn scoped_trigger_config(body: &str) -> String {
 
 #[test]
 fn a_scoped_plugin_is_discovered_listed_and_resolves() {
-    // A tree hand-placed at `plugins/@testplugs/linear/` is a plugin
+    // At the surface: a tree hand-placed at `plugins/@testplugs/linear/` is a plugin
     // named exactly the path it lives at — listed under the scoped name with its version
     // and shape, and imported by that name. The negative control comes first: the identical
     // config with nothing installed still fails.
@@ -246,7 +246,7 @@ fn afkd_plugins_reports_a_broken_manifest_and_exits_1() {
     assert!(err.lines().count() == 1, "one line per fault: {err}");
 }
 
-/// Set the owner-execute bit on `path` — the plugin `exec` fixture needs to be runnable
+/// Sets the owner-execute bit on `path` — the plugin `exec` fixture needs to be runnable
 /// for the spawn-nothing test's positive control to mean anything.
 fn set_executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -301,6 +301,11 @@ main = true
 
 #[test]
 fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
+    // At the surface: a proto 2 plugin's worker kind is loaded, sent a prompt from a v2 service,
+    // and its reply's `text` and manifest-declared fields are read in the slot — a multi-line,
+    // wide-glyph `text`, a declared string and int, a declared list the plugin left out (its zero),
+    // and an undeclared member ignored; and a read of a field the manifest does not declare is
+    // refused at load.
     let dir = dir_with_config(NEUTRAL);
     let agent = "reviewer :: agent(echoer) {\n  timeout   5m\n  model     \"fast\"\n  \
                  max_words 40\n  strict    true\n}";

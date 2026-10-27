@@ -26,7 +26,7 @@ use afkd_system::worktree::GitWorktrees;
 /// drain stops on it with no sleep, no window count, and no timeout.
 const SENTINEL: &str = "zzz-drain-sentinel";
 
-/// Watch `dir`, run `op`, and return **every** coarse [`PathEvent`] the real
+/// Watches `dir`, runs `op`, and returns **every** coarse [`PathEvent`] the real
 /// watcher reported for it, draining up to the sentinel.
 ///
 /// Returning the whole set (rather than a bool from a bounded poll) is what lets
@@ -46,8 +46,8 @@ fn events_during(dir: &std::path::Path, op: impl FnOnce()) -> Vec<PathEvent> {
     seen
 }
 
-/// Write `sentinel` (which must be **in scope** for `source`, or this blocks forever)
-/// after running `op`, and return every event drained up to it — asserting on the way
+/// Writes `sentinel` (which must be **in scope** for `source`, or this blocks forever)
+/// after running `op`, and returns every event drained up to it — asserting on the way
 /// that no returned batch is empty.
 fn drain_to_sentinel(
     source: &SystemFsWatch,
@@ -229,8 +229,8 @@ fn system_fswatch_does_not_wake_a_file_root_on_its_sibling() {
 /// original repo path (the isolation the `in_worktree` step relies on).
 ///
 /// `git` is invoked unconditionally: it is present on the baseline host, and
-/// `worktree.rs`'s own tests already require it, so the `which`-style skip this
-/// file used to carry only ever silently greened a host with a broken `git`.
+/// `worktree.rs`'s own tests already require it, so a `which`-style skip would
+/// only ever silently green a host with a broken `git`.
 #[test]
 fn git_worktree_write_does_not_leak_into_the_main_checkout() {
     let repo = tempfile::tempdir().unwrap();

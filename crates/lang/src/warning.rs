@@ -135,7 +135,7 @@ impl ConfigWarning {
         }
     }
 
-    /// Stamp `source` as this warning's file: a warning built without knowing its path is
+    /// Stamps `source` as this warning's file: a warning built without knowing its path is
     /// completed at the one wiring seam that owns the root config path.
     pub fn with_source_file(mut self, source: PathBuf) -> Self {
         match &mut self {
@@ -383,7 +383,7 @@ mod tests {
         );
     }
 
-    /// The wording is an AC: the body names the overshooting day(s), the service, and the
+    /// The wording is a contract: the body names the overshooting day(s), the service, and the
     /// months that are too short; the fix names `day last` — the one numeric spelling that
     /// runs in every month (ADR-0048). `day 31` skips `Feb/Apr/Jun/Sep/Nov`; the shorter
     /// `day 30` skips only `Feb`, and both take the same fix.
@@ -573,7 +573,7 @@ mod tests {
         assert_eq!(stamped.location(), "afkd.conf:9");
     }
 
-    /// The key-steal warning (keybindings slice 1) names the key + both actions **and**
+    /// The key-steal warning names the key + both actions **and**
     /// that the last binding wins in its body; the fix names the two edits that resolve
     /// it. Pins `card_body()`/`card_fix()` (the aligned-card surface) **and** the
     /// `Display` render.

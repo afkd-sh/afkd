@@ -8,7 +8,7 @@ use std::net::IpAddr;
 /// The port the dashboard TCP transport binds and dials when the address omits one.
 pub(crate) const DEFAULT_TOP_PORT: u16 = 8788;
 
-/// Append `:`[`DEFAULT_TOP_PORT`] to an address that carries no port: a bare IP (IPv6
+/// Appends `:`[`DEFAULT_TOP_PORT`] to an address that carries no port: a bare IP (IPv6
 /// re-bracketed so it parses back as a `SocketAddr`) or a bare hostname. Anything else passes
 /// through. The `IpAddr` parse runs first, so an unbracketed `::1:9000` is an address, as
 /// RFC 3986 requires.

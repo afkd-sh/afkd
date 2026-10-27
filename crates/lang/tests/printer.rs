@@ -2080,7 +2080,7 @@ fn a_trailing_comment_after_a_fenced_call_stays_on_the_follower_line() {
 
 #[test]
 fn settings_lists_print_bare() {
-    // Its first example formats to its second, whose hand-wrapped `ignore`
+    // The first spelling formats to the second, whose hand-wrapped `ignore`
     // joins since it fits; both read as the same settings (`ir.rs`).
     assert_format(support::BRACKETED_LISTS, support::FORMATTED_LISTS);
     assert_format(support::BARE_LISTS, support::FORMATTED_LISTS);

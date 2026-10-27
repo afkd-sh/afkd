@@ -83,7 +83,7 @@ pub(crate) fn tree_backfill_window(service_runs: &Path) -> TreeBackfill {
     window
 }
 
-/// Read one candidate run dir's `trace.jsonl` once, or `None` when it records no run.
+/// Reads one candidate run dir's `trace.jsonl` once, or `None` when it records no run.
 fn read_run_trace(dir: &Path) -> Option<RunTrace> {
     if !is_real_run_dir(dir) {
         return None;
@@ -109,7 +109,7 @@ fn read_run_trace(dir: &Path) -> Option<RunTrace> {
     })
 }
 
-/// Fold each service's latest persisted runs into `model`, tree and log tail, on every local
+/// Folds each service's latest persisted runs into `model`, tree and log tail, on every local
 /// attach and reconnect: after the snapshot seed and before any wire frame, so backfilled
 /// content precedes live content. `state` `None` backfills nothing.
 pub(crate) fn backfill_latest_runs(
@@ -309,7 +309,7 @@ pub(crate) struct RunHistory {
     pub(crate) ok_run_time_total_ms: u64,
 }
 
-/// Fold each seeded service's whole run history on disk into a [`RunHistory`]: the daemon's
+/// Folds each seeded service's whole run history on disk into a [`RunHistory`]: the daemon's
 /// boot seed for the snapshot's counters, so a client's first frame knows how long a run
 /// usually takes. Read once, before anything arms, so it cannot double count with the live
 /// fold, and outside the registry lock. A non-empty `init` counts as a run here, the cost of
@@ -456,7 +456,7 @@ mod tests {
         }
     }
 
-    /// Write a `trace.jsonl` for a `wf` root with one `cmd` child (both closed Ok) through the
+    /// Writes a `trace.jsonl` for a `wf` root with one `cmd` child (both closed Ok) through the
     /// **real** `JsonlTraceSink` writer — so the round-trip proves the backfill reader equals
     /// the wire fold, and returns the run dir it wrote under.
     fn write_run(home: &Path, service: &str, run: &str) -> PathBuf {
@@ -666,7 +666,7 @@ mod tests {
         ]
     }
 
-    /// Write `events` to a `trace.jsonl` under `home/runs/service/run` through the real
+    /// Writes `events` to a `trace.jsonl` under `home/runs/service/run` through the real
     /// `JsonlTraceSink` writer, returning the run dir. Unlike [`write_run`] the caller supplies
     /// the node shape, so a test can plant distinct per-generation init/run executes.
     fn write_trace_run(home: &Path, service: &str, run: &str, events: &[TraceEvent]) -> PathBuf {
@@ -705,7 +705,7 @@ mod tests {
         run_dir
     }
 
-    /// Mint `home/runs/service/run` and a real `JsonlTraceSink` armed on its `trace.jsonl`.
+    /// Mints `home/runs/service/run` and a real `JsonlTraceSink` armed on its `trace.jsonl`.
     fn trace_sink_at(home: &Path, service: &str, run: &str) -> (PathBuf, JsonlTraceSink) {
         let run_dir = home.join(RUNS_LEAF).join(service).join(run);
         std::fs::create_dir_all(&run_dir).expect("mkdir run");
@@ -722,15 +722,15 @@ mod tests {
     #[test]
     fn the_wire_idle_since_is_the_only_activity_source() {
         // The daemon's `last_activity_ms` is the **sole** source of the column, on
-        // both transports — it is itself seeded from these run dirs, so the local client no
-        // longer keeps a file-mtime opinion of its own. Two halves over one disk whose files
+        // both transports — it is itself seeded from these run dirs, so the local client
+        // keeps no file-mtime opinion of its own. Two halves over one disk whose files
         // say ~90s:
         //   (a) the wire's ~10s wins outright — the rendered cell reads the seconds band, not
         //       the minute band the mtime would have produced;
         //   (b) a wire `None` over that same trace-bearing disk renders **blank**, not the
-        //       mtime's ~90s and not the replayed folds' `0s`. That is the arm the deleted
-        //       fallback got wrong: it reported a minted-but-empty arming
-        //       dir's mtime as activity.
+        //       mtime's ~90s and not the replayed folds' `0s`. That is the arm an mtime
+        //       fallback gets wrong: it reports a minted-but-empty arming dir's mtime as
+        //       activity.
         use afkd_lang::Keymap;
         use afkd_tui::{list_view, Keys};
 
@@ -896,7 +896,7 @@ mod tests {
         );
     }
 
-    /// Stamp `dir`'s modification time (Linux `futimens` on the dir fd) so the mtime-ordered
+    /// Stamps `dir`'s modification time (Linux `futimens` on the dir fd) so the mtime-ordered
     /// selection is deterministic without sleeping — the run grammar's optional `-<ms>` makes
     /// name order non-chronological, so [`recent_run_dirs`] keys on mtime instead.
     fn set_mtime(dir: &Path, secs_since_epoch: u64) {
@@ -907,12 +907,12 @@ mod tests {
 
     #[test]
     fn newest_recorded_run_dir_picks_the_newest_run_dir() {
-        // `newest_recorded_run_dir` walks the service's dirs
+        // The daemon boot seed's picker: `newest_recorded_run_dir` walks the service's dirs
         // newest→older and returns the first that recorded a run — sharing the tree's own run
         // filter and the tree's own (mtime, name) order. So over a base holding several runs,
         // a stray file, and an abandoned trace-less dir that is the **newest** by mtime, it returns
-        // exactly the newest *recorded* run — never the abandoned dir (reporting that dir's arm instant
-        // as activity is bug B), and never the lexically-last name (the run grammar's `-<ms>`
+        // exactly the newest *recorded* run — never the abandoned dir (whose arm instant is not
+        // activity), and never the lexically-last name (the run grammar's `-<ms>`
         // conflict segment sits before the kind suffix, so `…-120829-405-m` sorts *before* the
         // earlier `…-120829-m`: name order is not chronological).
         let home = tempfile::tempdir().expect("tempdir");
@@ -956,8 +956,8 @@ mod tests {
 
     #[test]
     fn records_a_run_needs_a_non_scope_node() {
-        // A run dir whose trace holds only a scope wrapper — a lone
-        // `sandbox` (the reproduced empty `init`/`cleanup` under `in_sandbox`) or a lone
+        // The content gate: a run dir whose trace holds only a scope wrapper — a lone
+        // `sandbox` (an empty `init`/`cleanup` under `in_sandbox`) or a lone
         // `worktree` — is **not** a run; a `cmd` work node under that same wrapper **is**. A
         // trace-less dir (the abandoned arming dir) fails the cheap first gate before any read.
         let home = tempfile::tempdir().expect("tempdir");
@@ -1152,13 +1152,18 @@ mod tests {
 
     #[test]
     fn the_real_two_generation_window_folds_the_newer_generation_intact() {
-        // Over the id ranges of one service's `<state dir>/runs/afkd.discuss/`: gen A's window survivors are its **high** ids
-        // (115..206 / 207..227 / 228..266 — its low-id dirs having aged out), then today's gen B
-        // (2..53 / 54..119 / 120..131 / 132..169 / 170..204, the last still running). Each run is
-        // the real nested shape (sandbox → workflow → agent → tool leaves), not a lone node, so
-        // the decapitation this change fixes is visible at all: under the old 8-dir window gen B's
-        // id 115 reopened gen A's id 115 **mid-run**, wiping 265 nodes together with the live
-        // run's own ancestors and re-rooting every later event (nodes=90, roots=8).
+        // Over the id ranges of one service's `<state dir>/runs/afkd.discuss/`: gen
+        // A's window survivors are its **high** ids (115..206 / 207..227 / 228..266 — its low-id
+        // dirs having aged out), then gen B (2..53 / 54..119 / 120..131 / 132..169 / 170..204,
+        // the last still running). Each run is the real nested shape (sandbox → workflow → agent
+        // → tool leaves), not a lone node, so a window that cuts a run's ancestors is visible at
+        // all: an 8-dir window would let gen B's id 115 reopen gen A's id 115 **mid-run**,
+        // wiping 265 nodes together with the live run's own ancestors and re-rooting every later
+        // event (nodes=90, roots=8).
+        //
+        // Both guards are asserted over the one fixture: the **window** (what a client
+        // attaching on this disk folds) and the **fold guard** (what a client that folds gen A
+        // *and* gen B ends up holding).
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(RUNS_LEAF).join("afkd.discuss");
         let gen_a = [(115, 206), (207, 227), (228, 266)];
@@ -1209,6 +1214,8 @@ mod tests {
         );
         let attached = model.cards[0].trace.clone();
 
+        // And the fold guard on its own, over the literal "gen A then gen B" sequence:
+        // even handed *both* generations' events, the fold lands on the same tree.
         let mut folded = model_with_card("afkd.discuss");
         for ev in all_events {
             folded.apply_trace("afkd.discuss", ev);
@@ -1286,7 +1293,7 @@ mod tests {
 
     #[test]
     fn the_window_stops_when_the_kept_nodes_reach_the_tree_capacity() {
-        // The walk stops **after** the dir that brings the kept nodes to
+        // The bound: the walk stops **after** the dir that brings the kept nodes to
         // `TRACE_TREE_CAPACITY`. Crossing on that last dir rather than stopping short is
         // deliberate — folding a superset is harmless (the tree evicts whole oldest roots down
         // to the same set a connected client retains) while stopping short would show fewer runs
@@ -1339,7 +1346,7 @@ mod tests {
 
     #[test]
     fn non_overlapping_generations_trim_without_a_collision() {
-        // Two generations whose retained id ranges do **not** overlap
+        // On the reader side: two generations whose retained id ranges do **not** overlap
         // produce no id collision at all, so nothing about a reused id can detect the boundary.
         // Gen A's window survivor is one high-id run (115..266); gen B's first run is 2..53.
         // The walk stops on the id *regression*, and the tree holds gen B only — otherwise gen
@@ -1431,7 +1438,7 @@ mod tests {
         assert!(recent_run_dirs(&empty, 8).is_empty());
     }
 
-    /// Plant an **abandoned** forced-run dir: minted, a 0-byte `run.log`, no `trace.jsonl`.
+    /// Plants an **abandoned** forced-run dir: minted, a 0-byte `run.log`, no `trace.jsonl`.
     /// Returns the dir so the caller can stamp its mtime.
     fn write_abandoned_dir(home: &Path, service: &str, run: &str) -> PathBuf {
         let run_dir = home.join(RUNS_LEAF).join(service).join(run);
@@ -1479,7 +1486,7 @@ mod tests {
         );
 
         // The daemon's activity seed reads the same run list's newest entry too, so the abandoned
-        // dir can no longer be reported as activity on either path.
+        // dir is reported as activity on neither path.
         assert_eq!(
             newest_recorded_run_dir(&base).as_ref(),
             Some(&real_new),
@@ -1749,7 +1756,9 @@ mod tests {
             ]
         };
         let mut rows: Vec<(&str, Vec<TraceEvent>, Bracket, _)> = vec![
-            // Every root on disk is closed, but the run has begun and not ended.
+            // An unsandboxed body between two top-level steps — its first root closed ok, the
+            // second not opened yet. Every root on disk is closed, but the run has begun and not
+            // ended.
             (
                 "begun, no end",
                 vec![open_ev(1, None, "echo 'a — 部署 🚀'"), close_ev(1)],

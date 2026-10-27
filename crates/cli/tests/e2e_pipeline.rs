@@ -86,7 +86,7 @@ fn dir_for_pipeline(body: &str) -> tempfile::TempDir {
     dir
 }
 
-/// Write an executable `claude` shell stub into a fresh tempdir and return the dir
+/// Writes an executable `claude` shell stub into a fresh tempdir and returns the dir
 /// (kept alive by the caller). The stub answers `--version` cheaply (the readiness
 /// probe's contract — only `doctor` exercises it, but it keeps the stub honest), then
 /// runs the bundled `telegram/send_message.py` against the loopback bot using the

@@ -47,13 +47,13 @@ impl Default for TurnBeat {
 }
 
 impl TurnBeat {
-    /// Announce that a turn ended (the drain saw a `result` envelope).
+    /// Announces that a turn ended (the drain saw a `result` envelope).
     pub(crate) fn turn_ended(&self) {
         self.turns.fetch_add(1, Ordering::SeqCst);
         self.notify();
     }
 
-    /// Announce that the child's stdout reached EOF: no further turn will come.
+    /// Announces that the child's stdout reached EOF: no further turn will come.
     pub(crate) fn closed(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.notify();
@@ -75,7 +75,7 @@ impl TurnBeat {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// Block until a turn beyond `seen` ends, the stream closes, or the tick elapses.
+    /// Blocks until a turn beyond `seen` ends, the stream closes, or the tick elapses.
     fn wait_past(&self, seen: u64) {
         // Bailing out on a poisoned mutex would turn this into a spinning no-op wait.
         let guard = lock(&self.lock);
@@ -88,8 +88,8 @@ impl TurnBeat {
     }
 }
 
-/// Drive one streamed launch's stdin: deliver `prompt`, then relay the inbox until a turn
-/// boundary finds it empty, and close the pipe. Returns the number of extra messages
+/// Drives one streamed launch's stdin: delivers `prompt`, then relays the inbox until a turn
+/// boundary finds it empty, and closes the pipe. Returns the number of extra messages
 /// delivered. A write error means the child is gone and ends the pump; the outcome is
 /// read from stdout. `stdin` is consumed, so the pipe closes on every path; the child
 /// waits on that EOF.
@@ -122,7 +122,7 @@ pub(crate) fn pump(mut stdin: impl Write, beat: &TurnBeat, inbox: &Inbox, prompt
     }
 }
 
-/// Write one message in the CLI's input framing and flush it, or both sides would wait
+/// Writes one message in the CLI's input framing and flushes it, or both sides would wait
 /// on each other.
 fn write_message(stdin: &mut impl Write, text: &str) -> std::io::Result<()> {
     stdin.write_all(crate::stream::user_message(text).as_bytes())?;

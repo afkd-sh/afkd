@@ -24,7 +24,7 @@ pub enum RunsAnswer {
     Unanswered(String),
 }
 
-/// List a daemon's run corpus: this host's, or the named daemon's, served off its disk.
+/// Lists a daemon's run corpus: this host's, or the named daemon's, served off its disk.
 /// Infallible: a home that does not resolve is the
 /// [`AnchorUnset`](crate::RunsError::AnchorUnset) reason. Needs a live daemon, so
 /// `e2e_runs.rs` covers this body.
@@ -54,7 +54,7 @@ fn local(service: Option<&str>) -> RunsAnswer {
     }
 }
 
-/// Render a served listing, on the daemon's clock. No rows is a diagnostic, not a table.
+/// Renders a served listing, on the daemon's clock. No rows is a diagnostic, not a table.
 fn report_from_document(json: &str, now_ms: u64, endpoint: &str) -> RunsAnswer {
     let rows = runs::from_document(json);
     if rows.is_empty() {
@@ -63,7 +63,7 @@ fn report_from_document(json: &str, now_ms: u64, endpoint: &str) -> RunsAnswer {
     RunsAnswer::Report(render_runs(&rows, now_ms, Some(endpoint)))
 }
 
-/// Read frames until the answer, `Ok((document, daemon clock))` or `Err(text)`; everything
+/// Reads frames until the answer, `Ok((document, daemon clock))` or `Err(text)`; everything
 /// else is ignored.
 fn drive(
     frames: &mpsc::Receiver<Frame>,

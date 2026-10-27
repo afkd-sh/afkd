@@ -78,7 +78,7 @@ fn canonical() -> String {
     out
 }
 
-/// Run `afkd` in `dir` and collect `(exit code, stdout, stderr)`.
+/// Runs `afkd` in `dir` and collects `(exit code, stdout, stderr)`.
 fn afkd(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let output = run_subcommand_args(dir, args);
     (
@@ -88,7 +88,7 @@ fn afkd(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
-/// Run `afkd fmt <args>` in `dir` with `input` on stdin.
+/// Runs `afkd fmt <args>` in `dir` with `input` on stdin.
 fn afkd_stdin(dir: &Path, args: &[&str], input: &str) -> (Option<i32>, String, String) {
     let mut cmd = Command::new(bin_path());
     let mut child = clear_layout_env(&mut cmd)
@@ -115,7 +115,7 @@ fn afkd_stdin(dir: &Path, args: &[&str], input: &str) -> (Option<i32>, String, S
     )
 }
 
-/// Write `body` to `root/rel`, creating its directories.
+/// Writes `body` to `root/rel`, creating its directories.
 fn write(root: &Path, rel: &str, body: &str) {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().expect("has parent")).expect("mkdir");

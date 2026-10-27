@@ -1,8 +1,8 @@
 // case: check
 // spec: 5.2
-// The card's program in valid v2, with every site a `.member` takes its type from:
-// an argument, a return, a default, a typed local's assignment, a struct field, both
-// sides of `==` and `!=`, a list item, the second argument of `contains`, a map's index,
-// `has_key`'s and `delete_key`'s key, and a plugin action's enum parameter.
+// A program in valid v2, with every site a `.member` takes its type from: an argument, a return, a
+// default, a typed local's assignment, a struct field, both sides of `==` and `!=`, a list item,
+// the second argument of `contains`, a map's index, `has_key`'s and `delete_key`'s key, and a
+// plugin action's enum parameter.
 
 import "apps"

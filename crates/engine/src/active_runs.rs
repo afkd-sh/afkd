@@ -21,7 +21,7 @@ impl ActiveRuns {
         Arc::new(Self::default())
     }
 
-    /// Record that `service` has a live run tracked under `token`. A `Vec`, so an overlap a
+    /// Records that `service` has a live run tracked under `token`. A `Vec`, so an overlap a
     /// future drive might allow is not silently lost.
     pub fn register(&self, service: &str, token: &str) {
         lock(&self.inner)
@@ -30,7 +30,7 @@ impl ActiveRuns {
             .push(token.to_string());
     }
 
-    /// Drop the first registration matching `(service, token)`, and the service's entry once
+    /// Drops the first registration matching `(service, token)`, and the service's entry once
     /// empty.
     pub fn deregister(&self, service: &str, token: &str) {
         let mut inner = lock(&self.inner);

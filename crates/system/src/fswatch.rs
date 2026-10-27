@@ -31,7 +31,7 @@ pub struct SystemFsWatch {
 }
 
 impl SystemFsWatch {
-    /// Watch `roots`: a directory recursively, a file through its parent. A root that cannot
+    /// Watches `roots`: a directory recursively, a file through its parent. A root that cannot
     /// be watched is an error naming that root as configured, never its parent, so the
     /// arm-time wiring can refuse a watch over an absent tree. Depth is the engine's `glob`
     /// to express; there is no `recursive` knob.
@@ -93,7 +93,7 @@ struct WatchPlan {
 
 /// The form `notify` reports a root's events in: absolute as written, or relative joined
 /// onto `cwd`, interior `.` dropped. Not canonicalised, since the engine's filter anchors
-/// its globs on the uncanonicalised roots and could no longer strip a resolved one.
+/// its globs on the uncanonicalised roots and could not strip a resolved one.
 fn observed_form(cwd: &Path, root: &Path) -> PathBuf {
     let joined = if root.is_absolute() {
         root.to_path_buf()
@@ -103,7 +103,7 @@ fn observed_form(cwd: &Path, root: &Path) -> PathBuf {
     joined.components().collect()
 }
 
-/// Classify each configured root and decide the OS watches, before the watcher is built
+/// Classifies each configured root and decides the OS watches, before the watcher is built
 /// since its callback needs the scope. A root that cannot be stat'd is the arm-time
 /// absent-root refusal. Directory roots are classified first, whatever the `paths`
 /// order, and two file roots in one directory share one watch.
@@ -177,7 +177,7 @@ impl LazyFsWatch {
         }
     }
 
-    /// Build (once) and return the source clone, or the build failure. Takes the
+    /// Builds (once) and returns the source clone, or the build failure. Takes the
     /// build lock only for the build/clone, never across the blocking read.
     fn armed(&self) -> Result<Arc<SystemFsWatch>, FsWatchError> {
         let mut held = lock(&self.inner);
@@ -225,8 +225,8 @@ impl FsWatch for SystemFsWatch {
     }
 }
 
-/// Build the `notify` callback: coarsen each event, drop the ones outside `scope`, and
-/// send the rest. A watcher error is dropped; a fatal one surfaces as a disconnected
+/// Builds the `notify` callback: coarsens each event, drops the ones outside `scope`, and
+/// sends the rest. A watcher error is dropped; a fatal one surfaces as a disconnected
 /// channel. Dropping before the channel keeps a returned batch never empty.
 fn forward_to(
     tx: Sender<PathEvent>,
@@ -247,7 +247,7 @@ fn forward_to(
     }
 }
 
-/// Translate one `notify` [`Event`] into coarse [`PathEvent`]s, one per path it touches.
+/// Translates one `notify` [`Event`] into coarse [`PathEvent`]s, one per path it touches.
 /// A rename's destination is a `Modify` of the target, so an atomic save reads as a
 /// change, and its source a `Delete`; a `Both` event carries `[from, to]`.
 fn coarsen(event: &Event) -> Vec<PathEvent> {
@@ -324,7 +324,7 @@ mod tests {
     use super::*;
     use notify::event::{CreateKind, DataChange, RemoveKind};
 
-    /// Build a `notify` event of `kind` over `paths` for the coarsen tests.
+    /// Builds a `notify` event of `kind` over `paths` for the coarsen tests.
     fn ev(kind: NotifyKind, paths: &[&str]) -> Event {
         Event {
             kind,

@@ -158,7 +158,7 @@ const SCRATCH: &str = "/home/u/.local/state/afkd/runs/afkd.selfdev/260721-024129
 
 /// The spawn dirs a `run_cmd` builds post-ADR-0011 §4.3: a bound working dir, **no**
 /// structural grants (outside a worktree body the backing store is empty — and the
-/// scratch dir is no longer pushed in by anyone), and the run **context** (`scratch_dir`
+/// scratch dir is pushed in by no one), and the run **context** (`scratch_dir`
 /// → value) so a policy naming `@{run:scratch_dir}` can late-bind. One fixture, so the
 /// rows below differ only in whether the policy names scratch.
 fn run_cmd_dirs() -> SpawnDirs {
@@ -174,8 +174,10 @@ fn the_scratch_dir_is_bound_only_when_the_policy_names_it() {
     // ADR-0011 §4.3 amendment: a `read_write "@{run:scratch_dir}"` grant survives config
     // load as a literal ref; the composer late-binds it against the run's run context, so
     // it reaches `bwrap` as a `--bind <resolved>` of the real scratch dir — never the
-    // literal `@{run:…}` text. Either way the structural working dir is still forced
-    // read-write. Same fixture; only the policy differs.
+    // literal `@{run:…}` text. The deterministic half of the live pair: with no
+    // auto-bind, a policy that does not name scratch produces NO bind for it, even
+    // though `scratch_dir` is right there in the run context. Either way the structural
+    // working dir is still forced read-write. Same fixture; only the policy differs.
     for (grant, named) in [("@{run:scratch_dir}", true), ("/repo", false)] {
         let argv = argv(
             &stack(&[("network", scalar("none")), ("read_write", scalar(grant))]),

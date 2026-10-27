@@ -26,7 +26,7 @@ pub fn has_context_ref(s: &str) -> bool {
         .any(|k| s.contains(&format!("{RUN_REF_OPEN}{k}}}")))
 }
 
-/// Late-bind every [`CONTEXT_KEYS`] reference in `raw` against `map`, the one
+/// Late-binds every [`CONTEXT_KEYS`] reference in `raw` against `map`, the one
 /// implementation every surface shares. `map` is keyed by context key and built from the
 /// `RunContext`, never the child environment, so an `env` binding cannot move it; any
 /// other `@{run:…}` is literal text and left verbatim.

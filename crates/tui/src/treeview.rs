@@ -159,7 +159,7 @@ pub(crate) struct TreeView {
     pub scrollbar: Option<Scrollbar>,
 }
 
-/// Interleave each leaf's own output beneath its node row: a leaf shows a body when it
+/// Interleaves each leaf's own output beneath its node row: a leaf shows a body when it
 /// failed or was killed, or when `expanded` holds it, up to [`BODY_ELIDE`] lines then a
 /// `… N more` row. An evicted node's lines are simply gone, never another node's.
 pub(crate) fn with_bodies(
@@ -219,7 +219,7 @@ pub(crate) fn body_gutter(guides: &[Guide]) -> String {
     s
 }
 
-/// Draw the guide columns into `s`: the one place a [`Guide`] becomes cells, so the body
+/// Draws the guide columns into `s`: the one place a [`Guide`] becomes cells, so the body
 /// indent and the row indent cannot drift.
 fn push_guides(s: &mut String, guides: &[Guide]) {
     for g in guides {
@@ -259,7 +259,7 @@ pub(crate) fn is_row_collapsed(
     }
 }
 
-/// Flatten `tree` into its rows: one iterative pre-order walk in which a collapsed node
+/// Flattens `tree` into its rows: one iterative pre-order walk in which a collapsed node
 /// emits its own row and skips its subtree. Its count is what the scroll clamp and the
 /// renderer both read.
 pub fn flatten(
@@ -411,7 +411,7 @@ pub fn reveal(total: usize, node_row: usize, viewport: usize) -> usize {
     node_row.min(total.saturating_sub(viewport))
 }
 
-/// Lay the run-tree view out at `viewport` rows and `pane_w` columns, a running node's
+/// Lays the run-tree view out at `viewport` rows and `pane_w` columns, a running node's
 /// `TOOK` measured against `now`; `None` when the model is not in the tree view or the
 /// service is unknown. The window is re-clamped on read. Each row's label is budgeted so the
 /// right-flushed rail is never overwritten, and the deepest rows elide first.
@@ -459,7 +459,7 @@ pub(crate) fn tree_view(
             }
         }
     }
-    // Reuses `total`/`viewport`/`top` with no recount, so the thumb and the clamp agree.
+    // Reuse `total`/`viewport`/`top` with no recount, so the thumb and the clamp agree.
     let scrollbar = scrollbar(total, viewport, top);
     Some(TreeView {
         rows: visible,
@@ -467,7 +467,7 @@ pub(crate) fn tree_view(
     })
 }
 
-/// Render a finished run's tree offline to plain lines, for `afkd trace`: the default
+/// Renders a finished run's tree offline to plain lines, for `afkd trace`: the default
 /// collapse policy, so it matches a fresh `afkd top` open, through the same helpers as the
 /// shell's styled rows. `now` anchors a leftover open node's `TOOK`; the reader passes the
 /// file's last `at`, so a killed file's open node reads ~`0.0s`. No body rows: `trace.jsonl`
@@ -669,7 +669,7 @@ pub(crate) fn gutter(row: &TreeRow) -> String {
     s
 }
 
-/// Truncate to `budget` display cells with a trailing `…`; unchanged when it fits. The
+/// Truncates to `budget` display cells with a trailing `…`; unchanged when it fits. The
 /// opposite of the log view on purpose: a tree row is one node on one row, so a long command
 /// elides, while a log line wraps so no character is lost.
 pub(crate) fn truncate_width(s: &str, budget: usize) -> String {
@@ -770,7 +770,7 @@ pub fn node_line(node: &Node) -> String {
     sanitize_label(&composed)
 }
 
-/// Fold a label onto one logical line: a `Span` and a table `Cell` render an embedded `\n`
+/// Folds a label onto one logical line: a `Span` and a table `Cell` render an embedded `\n`
 /// differently, so folding before either truncates keeps the two surfaces identical. Runs of
 /// whitespace or control chars collapse to one space.
 fn sanitize_label(s: &str) -> String {
@@ -1220,9 +1220,9 @@ mod tests {
 
     #[test]
     fn peek_and_tree_agree_on_multiline_label() {
-        // The card's required shared test: from one tree with a `\n`-containing label, the tree
-        // row label and the peek label body must be byte-identical single lines. The peek
-        // prepends its own kind glyph, so strip that before comparing.
+        // The shared test: from one tree with a `\n`-containing label, the tree row label and the
+        // peek label body must be byte-identical single lines. The peek prepends its own kind
+        // glyph, so strip that before comparing.
         let mut tree = TraceTree::default();
         tree.apply(opened(1, None, "a=1; \\\n\tb=2; echo $a $b"));
         let node = tree.get(1).unwrap();
@@ -1323,8 +1323,8 @@ mod tests {
         // Pin the three ADR-0068 swap targets so a silent future re-swap trips here: the
         // Sandbox lock, the Workflow rocket and the Repeat cyclone are all genuine width-2
         // emoji (no text form to select — VS15 would be inert), all proven alignment-safe
-        // above. The bare literals also reject a re-added variation selector — the VS15 that
-        // painted `Repeat` dim inside the gutter before this swap.
+        // above. The bare literals also reject a re-added variation selector — a VS15 would
+        // paint `Repeat` dim inside the gutter.
         assert_eq!(kind_glyph(NodeKind::Sandbox), "🔒");
         assert_eq!(kind_glyph(NodeKind::Workflow), "🚀");
         assert_eq!(kind_glyph(NodeKind::Repeat), "🌀");
@@ -1420,18 +1420,20 @@ mod tests {
 
     #[test]
     fn rail_line_reserves_a_gap_between_a_truncated_label_and_the_rail() {
-        // A label that would reach the right-flushed rail keeps >= RAIL_GAP whitespace before
-        // the rail's first cell — never the butting `…1393 ln`.
+        // A label that would reach the right-flushed rail keeps >= RAIL_GAP
+        // whitespace before the rail's first cell — never the butting `…1393 ln`. Covers both
+        // boundary cases (a label that *exactly meets* the gap-less budget, and one
+        // that *exceeds* it) on the shared `rail_line` surface (peek + offline dump).
         let pane_w = 70; // wide enough that OUT + TOOK + ST all show (>= TREE_RAIL_SHOW_OUT)
         let mut r = row(NodeKind::Cmd, NodeStatus::Ok);
-        r.out = Some(OutSize::Lines(1393)); // the card's `1393 ln` — a full 7-wide OUT cell
+        r.out = Some(OutSize::Lines(1393)); // `1393 ln` — a full 7-wide OUT cell
         r.elapsed_ms = 500; // `0.5s`
         let gutter = gutter(&r);
         let gutter_w = UnicodeWidthStr::width(gutter.as_str());
         let out_cell = format!("{:>RAIL_OUT_W$}", out_content(&r.rail()));
         let took_cell = format!("{:>RAIL_TOOK_W$}", took_content(&r.rail(), stamp()));
         let rail_w = rail_width(&out_cell, &took_cell);
-        // The *old* budget: what a label had to reach to butt the rail before this fix.
+        // The gap-less budget: what a label must reach to butt the rail with no `RAIL_GAP` kept.
         let old_budget = pane_w - gutter_w - rail_w;
         for extra in [0usize, 6] {
             r.label = "R".repeat(old_budget + extra);
@@ -1737,7 +1739,7 @@ mod tests {
 
     #[test]
     fn truncate_width_elides_and_never_wraps() {
-        // A string wider than the budget elides with a single trailing `…`
+        // Pure: a string wider than the budget elides with a single trailing `…`
         // and fits the budget; a string that fits is returned verbatim; the result never
         // contains a newline (one node, one row — the deliberate opposite of the log view).
         let s = "cargo update --workspace";
@@ -1995,7 +1997,7 @@ mod tests {
         }
     }
 
-    /// Fold one realistic selfdev **run** into `tree`, using ids `base + 1 ..= base + 10`:
+    /// Folds one realistic selfdev **run** into `tree`, using ids `base + 1 ..= base + 10`:
     /// `wf task → wf commit → { agent(builder) → six tool leaves, then a trailing childless
     /// guard sibling of the agent }`. Returns the agent's six tool-leaf labels
     /// (glyph-prefixed) in open order.
@@ -2069,10 +2071,10 @@ mod tests {
 
     #[test]
     fn active_branch_peek_live_and_finished_agree_on_agent_leaves() {
-        // The same fixture, peeked live (agent open, tools streaming)
+        // Conventions parity: the same fixture, peeked live (agent open, tools streaming)
         // and after it finishes (tools+agent closed, trailing guard opened+closed), must surface
         // the *same* agent-tool leaf window — proving the finished run reads like its live self
-        // and the growing edge did not regress. One shared fixture, not two hand-written strings.
+        // and the growing edge holds. One shared fixture, not two hand-written strings.
         let (live_tree, _) = selfdev_commit_tree(true);
         let (finished_tree, _) = selfdev_commit_tree(false);
 
@@ -2111,7 +2113,7 @@ mod tests {
     /// The peek's indent rule, asserted over consecutive rendered rows of a *linear* ancestor
     /// chain: each row's icon starts exactly [`PEEK_INDENT_W`] cells right of the row above it.
     /// States the rule rather than transcribing columns, so it holds at every depth — and, over
-    /// chains of differing glyph width, pins that the step is *not* icon-aware any more.
+    /// chains of differing glyph width, pins that the step is *not* icon-aware.
     fn assert_icons_step_two_per_level(lines: &[&str], icons: &[&str]) {
         for (i, pair) in lines.windows(2).enumerate() {
             assert_eq!(
@@ -2129,9 +2131,9 @@ mod tests {
     fn peek_indents_two_cells_per_level_regardless_of_icon_width() {
         // The peek indents `PEEK_INDENT_W` per level and draws no box-drawing at all.
         // Three chains whose icons measure differently — all-width-2 🔒 → 🚀 → 🚀 → ⚙, mixed
-        // 🔒 → ⊘ → 🚀 → 🔧, and a width-1 ⊘ root (which the old icon-aware columns collapsed to
+        // 🔒 → ⊘ → 🚀 → 🔧, and a width-1 ⊘ root (which icon-aware columns would collapse to
         // a zero-width slot) — must step by the *same* number of columns. That is what proves
-        // the indent no longer widens by its ancestor's glyph. (What the reclaimed cells buy the
+        // the indent does not widen by its ancestor's glyph. (What the saved cells buy the
         // label is measured in `peek_rail_st_holds_one_column_across_mixed_icon_widths`.)
         let chain = |steps: &[(NodeKind, &str)]| -> Vec<PeekLine> {
             let mut tree = TraceTree::default();
@@ -2205,7 +2207,7 @@ mod tests {
 
     #[test]
     fn peek_rail_st_holds_one_column_across_mixed_icon_widths() {
-        // The OUT/TOOK/ST rail is right-flushed, so the
+        // On the narrowed peek: the OUT/TOOK/ST rail is right-flushed, so the
         // gutter's width is spent out of the *label*, never out of `ST`'s column. Mixed icon
         // widths + a long unicode label at the deepest row is the shape that would break it —
         // and the shape that shows the flat indent handing those cells back.
@@ -2252,8 +2254,8 @@ mod tests {
             lines[3]
         );
 
-        // The reclaimed cells land in the label. Render the *same* deepest row through the
-        // gutter the old icon-aware mini-tree drew (the 🔒 root's 1-cell icon pad, then a
+        // The saved cells land in the label. Render the *same* deepest row through the
+        // gutter an icon-aware mini-tree would draw (the 🔒 root's 1-cell icon pad, then a
         // connector width plus each width-2 ancestor's advance, then its own `└─`) — 6 cells
         // wider than the flat indent — and the very same `rail_line` shows strictly less of the
         // command, with `ST` on the identical column either way.
@@ -2295,10 +2297,12 @@ mod tests {
 
     #[test]
     fn a_times_loop_reads_the_cyclone_on_every_surface() {
-        // `Repeat`'s icon is a bare width-2 emoji, so a `times` row must read `🌀 times 1/3` on all
-        // three surfaces that share [`kind_glyph`] — the run tree's [`gutter`], the service-view
-        // activity peek, and `afkd trace`'s [`render_offline`] dump — with the rail still flush
-        // beside its width-2 (`🚀`/`🤖`) and text-forced width-1 (`⚙︎`) siblings.
+        // `Repeat`'s icon is a bare width-2 emoji, so a `times` row must read
+        // `🌀 times 1/3` on all three surfaces that share [`kind_glyph`] — the run tree's
+        // [`gutter`], the service-view activity peek, and `afkd trace`'s [`render_offline`] dump —
+        // with the rail still flush beside its width-2 (`🚀`/`🤖`) and text-forced width-1 (`⚙︎`)
+        // siblings. The loop is deliberately left **open** on its first pass, which is the state
+        // that matters: the one row a service shows for the better part of an hour.
         let mut tree = TraceTree::default();
         tree.apply(opened_kind(1, None, NodeKind::Workflow, "selfdev_task"));
         tree.apply(opened_kind(

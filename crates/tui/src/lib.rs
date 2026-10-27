@@ -55,7 +55,7 @@ pub use treeview::{render_offline, Connector, Guide, TreeRow};
 /// bounds what a runaway service can pin.
 pub(crate) const LOG_CHANNEL_CAPACITY: usize = 4096;
 
-/// Build the log-capture channel: the [`Receiver`] the shell drains into each service's
+/// Builds the log-capture channel: the [`Receiver`] the shell drains into each service's
 /// [`LogRing`](crate::logring::LogRing), and a `sink_for(name)` closure minting each
 /// service's [`ChannelLogSink`]. A full or closed channel drops the line, never blocking a
 /// run. The clock is injected so `tui` stays free of any OS dependency.

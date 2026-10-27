@@ -186,8 +186,8 @@ driver :: service(interval) {
 
 /// ADR-0047 #8, end to end: a base name addresses the whole family (lang-v2 §12.5), so a
 /// `daemon.stop(bosse)` in another service parks **all four** copies of
-/// `bosse :: service(interval) { instances 4 … }` — the miss this fixes was three of them
-/// running on, silently, with a satisfied narration.
+/// `bosse :: service(interval) { instances 4 … }`, not one copy while the other three run
+/// on, silently, under a satisfied narration.
 ///
 /// The wait default covers the whole family too, and that is what the ordering proves:
 /// each copy's `on_stop` appends `parked-<index>` (`AFKD_INSTANCE`, ADR-0047 #5), the
@@ -327,13 +327,12 @@ driver :: service(interval) {
     );
 }
 
-/// The reported leak, driven through the real binary: a `keep_runs on_fail` service
-/// bounced start → run → stop used to leave two run dirs behind — the `on_start` body's
-/// and the `on_stop` body's — because the opt-out governed trigger runs only. After the
-/// graceful drain, the opted-out service has **no entry at all** under
-/// `<state dir>/runs/`, while the `keep_runs always` (default) control service beside it
-/// keeps its whole run tree, so this pins the widened rule and the untouched default in
-/// one supervised run.
+/// Driven through the real binary: a `keep_runs on_fail` service bounced start → run →
+/// stop keeps no run dir of its `on_start` or `on_stop` body either, since the opt-out
+/// governs every body, not trigger runs only. After the graceful drain, the opted-out
+/// service has **no entry at all** under `<state dir>/runs/`, while the `keep_runs
+/// always` (default) control service beside it keeps its whole run tree, so this pins
+/// the rule and the default in one supervised run.
 #[test]
 fn a_keep_runs_on_fail_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
     let dir = dir_with_config(

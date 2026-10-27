@@ -26,7 +26,7 @@ pub(crate) struct LogView {
     pub scope: Option<String>,
 }
 
-/// Lay the log view out at `viewport` rows and `content_width` columns; `None` when the
+/// Lays the log view out at `viewport` rows and `content_width` columns; `None` when the
 /// model is not in the log view or the service is unknown.
 pub(crate) fn log_view(
     model: &DashboardModel,
@@ -109,7 +109,7 @@ pub(crate) fn civil_date(t: &StampTime) -> (i32, u8, u8) {
     (t.year, t.month, t.day)
 }
 
-/// Wrap `logical` to rows of at most `width` display columns, continuation rows under the
+/// Wraps `logical` to rows of at most `width` display columns, continuation rows under the
 /// [`CONT_INDENT`] hang. Both budgets floor to one column, so a degenerate width splits
 /// hard but never panics or drops a glyph. Always at least one row.
 fn wrap(logical: &str, width: usize) -> Vec<String> {
@@ -174,7 +174,7 @@ pub(crate) fn physical_rows(ring: &LogRing, width: usize, scope: Option<u64>) ->
     expand(ring, width, scope).len()
 }
 
-/// Expand the ring into its physical rows under `scope`: a day marker before the first
+/// Expands the ring into its physical rows under `scope`: a day marker before the first
 /// entry and at each rollover, computed over the scoped entries, then each entry's wrapped
 /// rows.
 fn expand(ring: &LogRing, width: usize, scope: Option<u64>) -> Vec<String> {
@@ -256,7 +256,7 @@ mod tests {
         m
     }
 
-    /// Fold one `line` into `name`'s ring via the append seam (the sole `card.log`
+    /// Folds one `line` into `name`'s ring via the append seam (the sole `card.log`
     /// writer), stamped at the fixed same-day instant.
     fn push(m: &mut DashboardModel, name: &str, line: &str) {
         m.apply_log(LogLine {
@@ -268,7 +268,7 @@ mod tests {
         });
     }
 
-    /// Open the log for the selected service and stamp a viewport + a wide content width
+    /// Opens the log for the selected service and stamps a viewport + a wide content width
     /// (so each same-day line is one unwrapped physical row and the physical-row
     /// eviction math shifts the anchor one-per-line).
     fn open_log(m: &mut DashboardModel, viewport: usize) {

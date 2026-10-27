@@ -105,7 +105,7 @@ pub(crate) fn is_name(word: &str) -> bool {
     }
 }
 
-/// Resolve `name` through the index at `url`, which the caller read once so its progress
+/// Resolves `name` through the index at `url`, which the caller read once so its progress
 /// event and the request name the same index.
 pub(crate) fn resolve(url: &str, name: &str) -> Result<String, IndexFault> {
     let body = fetch_index(url)?;
@@ -152,7 +152,7 @@ fn fetch_index(url: &str) -> Result<String, IndexFault> {
         })
 }
 
-/// Parse and validate `body` in one pure pass, so an adversarial index is a unit test.
+/// Parses and validates `body` in one pure pass, so an adversarial index is a unit test.
 fn parse(url: &str, body: &str) -> Result<Index, IndexFault> {
     let unreadable = |problem: String| IndexFault::Unreadable {
         url: url.to_string(),

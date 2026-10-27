@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-/// Write `bytes` to `path` through a sibling temp file and a rename, so a reader never sees
+/// Writes `bytes` to `path` through a sibling temp file and a rename, so a reader never sees
 /// a half-written file. Best-effort: callers use it for state they can afford to lose.
 pub(crate) fn write_atomic_json(path: &Path, bytes: &[u8]) {
     let tmp = path.with_extension("json.tmp");

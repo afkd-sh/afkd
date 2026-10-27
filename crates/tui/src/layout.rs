@@ -276,7 +276,7 @@ pub(crate) struct HeaderPlan {
 /// The minimum gap between the two header clusters.
 pub(crate) const HEADER_MIN_GAP: usize = 1;
 
-/// Plan the title bar at `width`, shedding whole telemetry segments (tok, target, cost, then
+/// Plans the title bar at `width`, shedding whole telemetry segments (tok, target, cost, then
 /// the `· M down` collapse) until both clusters fit; past the ladder the irreducible
 /// identity core clips at the edge. The pad lands the right cluster on the pane edge.
 pub(crate) fn plan_header(h: &HeaderView, width: usize) -> HeaderPlan {
@@ -478,7 +478,7 @@ fn mem_pct(load: &HostLoad) -> u8 {
     share.min(100) as u8
 }
 
-/// Plan the load strip at `width` over `window`, oldest first; the last reading's numbers
+/// Plans the load strip at `width` over `window`, oldest first; the last reading's numbers
 /// print. The four lanes take whatever width the text leaves; below four of
 /// [`TREND_MIN_CELLS`] the trends shed as one group, then net, then mem, or `None` when even
 /// `CPU  38%` does not fit. Each rung is chosen by measuring the spans the shell draws.
@@ -663,7 +663,7 @@ pub struct ListView {
     pub footer: Vec<Hint>,
 }
 
-/// Lay the dashboard out into a neutral [`ListView`] at `now`.
+/// Lays the dashboard out into a neutral [`ListView`] at `now`.
 pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListView {
     // Derived from the model rather than trusted from the caller: a footer built against a
     // quitting model must never advertise a key the drain would refuse.
@@ -923,7 +923,7 @@ fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
     }
 }
 
-/// Render one service's [`Row`], shared by the list and the run view's pinned header, so the
+/// Renders one service's [`Row`], shared by the list and the run view's pinned header, so the
 /// header cannot drift from the row it mirrors (see `crate::parity`). The two differ only by
 /// `connector` and `style`; everything else derives from the card and `now`.
 pub(crate) fn service_row(
@@ -1212,7 +1212,7 @@ fn queue_overflow_mark(hidden: usize) -> String {
     format!(" +{hidden}")
 }
 
-/// Draw `n` things into `budget` cells: all when they fit, else as many as fit beside a
+/// Draws `n` things into `budget` cells: all when they fit, else as many as fit beside a
 /// [`queue_overflow_mark`]. Scans down rather than solving, since the mark's digit count
 /// moves with the split. A budget too small for one glyph beside its mark draws nothing.
 fn queue_run(n: usize, budget: usize) -> (usize, Option<usize>) {
@@ -1350,7 +1350,7 @@ pub(crate) fn queue_cols(content_w: usize, widest_lane: usize) -> QueueCols {
     QueueCols { name, usage }
 }
 
-/// Lay `cells` over the section's columns, padded by display width and right-trimmed, with
+/// Lays `cells` over the section's columns, padded by display width and right-trimmed, with
 /// each column's byte start. The header and every lane go through here, so they share their
 /// origins. Starts are taken before the trim, which is sound because `Waiting` always paints.
 fn queue_compose(
@@ -1655,7 +1655,8 @@ fn footer(
             hints.extend(
                 [
                     keys.hint_pair(act::LIST_FIRST, act::LIST_LAST, "first/last"),
-                    // Names the view the key switches to, a destination rather than a state.
+                    // The hint names the view the key switches to, a destination rather than a
+                    // state.
                     keys.hint(
                         act::LIST_VIEW,
                         if model.is_flat() { "grouped" } else { "flat" },
@@ -1857,7 +1858,7 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     /// The list laid out against the **stock** keymap — what every test that is not about a
-    /// rebind wants, so today's default glyphs are what they assert.
+    /// rebind wants, so the stock glyphs are what they assert.
     fn list_view_stock(m: &DashboardModel, now: Instant) -> ListView {
         list_view(m, now, stock())
     }
@@ -1905,7 +1906,7 @@ mod tests {
             .collect()
     }
 
-    /// Park every card to `Badge::Idle` — a normal armed, waiting service. A bare
+    /// Parks every card to `Badge::Idle` — a normal armed, waiting service. A bare
     /// `CardModel::seed` leaves the card `Badge::Starting`, which now renders the *large*
     /// executing diamond (🔷/🔶) via [`card_icon`]; structural render tests that pin the
     /// *small* 🔹/🔸 in exact strings park their cards so those glyphs stand. Applied
@@ -1917,7 +1918,7 @@ mod tests {
         }
     }
 
-    /// Fold an `Opened{Cmd}` for node `id` onto `service`'s run tree — a `run_cmd` leaf that
+    /// Folds an `Opened{Cmd}` for node `id` onto `service`'s run tree — a `run_cmd` leaf that
     /// starts executing (the `… | tail` buffered-command case the freeze guards). Directly
     /// applies rather than routing a whole daemon frame; the fold is what `has_open_leaf` reads.
     fn open_cmd(m: &mut DashboardModel, service: &str, id: u64) {
@@ -1946,7 +1947,7 @@ mod tests {
         );
     }
 
-    /// Fold a `Closed{Ok}` for node `id` onto `service`'s run tree — the leaf finishes, so
+    /// Folds a `Closed{Ok}` for node `id` onto `service`'s run tree — the leaf finishes, so
     /// `has_open_leaf` goes false and the silent-age facet reappears.
     fn close_cmd(m: &mut DashboardModel, service: &str, id: u64) {
         use afkd_engine::trace::{NodeStatus, TraceEvent};
@@ -2005,8 +2006,8 @@ mod tests {
     }
 
     /// The in-flight run's elapsed a service row carries on its `▶ Busy` badge — `Some` only
-    /// for a live `Busy` run, `None` otherwise (panics on a group header). The datum the
-    /// `Last Activity` cell used to fold in as `busy {elapsed}`, now rendered on the badge.
+    /// for a live `Busy` run, `None` otherwise (panics on a group header). The datum is
+    /// rendered on the badge, not folded into the `Last Activity` cell.
     #[track_caller]
     fn elapsed_of(row: &Row) -> Option<String> {
         match &row.kind {
@@ -2612,7 +2613,7 @@ mod tests {
         m
     }
 
-    /// Move `m` onto the **grouped** board with every group open — the second shape every
+    /// Moves `m` onto the **grouped** board with every group open — the second shape every
     /// measurement assertion runs on, since [`DashboardModel::expanded_rows`] follows the view
     /// flag and the two views spell a member differently (flat: the qualified name; grouped: an
     /// indented leaf).
@@ -2830,8 +2831,11 @@ mod tests {
 
     #[test]
     fn the_off_square_reaches_every_service_surface() {
-        // Both default-icon spellings are covered: the literal 🔹 a current daemon sends, and the
-        // older daemon's blank wire value.
+        // All three surfaces route through `service_row`, so a stopped card
+        // wears ▪️ in the grouped list, in flat view (qualified names, no header), and in the run
+        // view's pinned header — the seam `the_run_header_row_equals_its_list_row`
+        // pins. Both default-icon spellings are covered: the literal 🔹 a current daemon sends,
+        // and the older daemon's blank wire value.
         let mut m = namespaced();
         m.cards[0].icon = DEFAULT_ICON.to_string(); // a current daemon resolves the default
         m.cards[2].icon = String::new(); // an older daemon's `#[serde(default)]` blank
@@ -2974,7 +2978,7 @@ mod tests {
                 "exactly one space separates the icon from the marker: {icon_side:?}"
             );
         }
-        // A marker-free composition, byte for byte.
+        // Spelled out on the control: a marker-free composition, byte for byte.
         assert_eq!(
             sr[2].service,
             format!("{TREE_CONNECTOR_LAST}{DEFAULT_ICON} afkd_selfdev")
@@ -2994,7 +2998,7 @@ mod tests {
             UnicodeWidthStr::width(STALE_MARKER)
         );
 
-        // The same shared seam with an empty connector
+        // For the split view's pinned header: the same shared seam with an empty connector
         // and the *qualified* name, for both markers. (That the header equals the list row is
         // pinned by `the_run_header_row_equals_its_list_row`.)
         for card in &m.cards[..2] {
@@ -3139,9 +3143,9 @@ mod tests {
         m
     }
 
-    /// Select the row whose `Row::name` identity is `name` (a service's qualified name, or a
+    /// Selects the row whose `Row::name` identity is `name` (a service's qualified name, or a
     /// group header's package) by **driving the real cursor keys**, and
-    /// return the fresh view.
+    /// returns the fresh view.
     fn select_named(m: &mut DashboardModel, name: &str) -> ListView {
         let idx = view(m, m.started)
             .rows
@@ -3262,7 +3266,7 @@ mod tests {
                             "flat={flat}: the header's range addresses its package: {:?}",
                             row.service
                         );
-                        // Nothing trails a header's name any more, so its range ends at the
+                        // Nothing trails a header's name, so its range ends at the
                         // cell's end — exactly the shape the service arm asserts above.
                         assert_eq!(
                             row.name_range.end,
@@ -3344,7 +3348,7 @@ mod tests {
         m
     }
 
-    /// Seat the cursor on the row named `name` with the real cursor keys, or `false` when the
+    /// Seats the cursor on the row named `name` with the real cursor keys, or `false` when the
     /// board shows no such row (the lens hid it, or the flat board has no header).
     fn try_select(m: &mut DashboardModel, name: &str) -> bool {
         let Some(idx) = view(m, m.started).rows.iter().position(|r| r.name == name) else {
@@ -3729,7 +3733,7 @@ mod tests {
         // off a single fixture at one `now` and assert the list cell is exactly the countdown
         // embedded in the info value, not two hand-written strings. The fixture is 100 s on
         // purpose: it is the shortest distance whose two-unit form (`1m 40s`) differs from the
-        // coarse one (`1m`), so a surface that fell back to the old shape fails here — a whole
+        // coarse one (`1m`), so a surface that fell back to the coarse shape fails here — a whole
         // number of minutes would read the same either way and prove nothing.
         let mut m = next_model(Badge::Idle);
         m.started_tod = 14 * 3600 + 40 * 60; // launch reads 14:40
@@ -3756,6 +3760,9 @@ mod tests {
 
     #[test]
     fn a_queued_run_reads_queued_with_a_blank_next_and_re_anchors_on_acquire() {
+        // Driven through the **real** folds rather than hand-set fields: a service
+        // armed with a live countdown is blocked at its lane's door, waits ten minutes,
+        // and then takes the lane.
         //
         // While it waits it is `▷ Queued <dwell>`, not `▶ Busy`: its `Next` countdown is
         // gone (the run is due, so there is nothing to count down to), its icon stays the
@@ -4079,8 +4086,8 @@ mod tests {
         // and `●`(U+25CF) are EAW=Ambiguous, so a CJK-wide / emoji-first terminal *may* render
         // them double-width. The single-width guarantee is therefore best-effort (holds on
         // non-CJK / ambiguous=narrow terminals, the common default); `✕`(U+2715) and
-        // `◌`(U+25CC) are unambiguously Narrow. The old `►`(U+25BA) / `◓`(U+25D3) /
-        // `◒`(U+25D2) / `✗`(U+2717) forms are gone.
+        // `◌`(U+25CC) are unambiguously Narrow. The `►`(U+25BA) / `◓`(U+25D3) /
+        // `◒`(U+25D2) / `✗`(U+2717) look-alikes are not in the set.
         let pinned = [
             (Badge::Idle, '●', 0x25CF, "Idle"),
             (Badge::Busy, '▶', 0x25B6, "Busy"),
@@ -4183,7 +4190,7 @@ mod tests {
                     );
                 }
                 // The config state is driven through the same reconcile events that raise the
-                // row's 🪦/🕸️ marker, so the words the footer used to spell are live here.
+                // row's 🪦/🕸️ marker, so the words the footer must not spell are live here.
                 match config_state {
                     Some("orphan") => m.apply(
                         ServiceEvent::Orphaned {
@@ -4285,7 +4292,7 @@ mod tests {
 
     #[test]
     fn group_selected_footer_opens_at_a_key_and_names_nothing() {
-        // Selecting a header opens the footer at
+        // The group arm's half of the rule above: selecting a header opens the footer at
         // a key too — no folder icon, no package name, no worded member count, and (it is not
         // a tree row) no connector, guide or chevron. The row itself keeps all of those, and
         // the collapse hint words the chevron's state.
@@ -4783,8 +4790,8 @@ mod tests {
     #[test]
     fn quitting_keeps_the_selection_in_either_connectivity_state() {
         // A live drain still navigates, so the bar tracks the cursor — and an `afkd top` client
-        // that then loses the socket redraws the frozen board with the bar still there: it no
-        // longer flips on connectedness at all.
+        // that then loses the socket redraws the frozen board with the bar still there: it does
+        // not flip on connectedness at all.
         let mut m = model();
         assert_eq!(view(&m, m.started).selected, Some(1), "the boot selection");
         m.begin_quitting(m.started);
@@ -4885,7 +4892,7 @@ mod tests {
         //
         // Only the `Key` cells are compared, deliberately: `is_quitting()` independently
         // suppresses the row's own `(orphan)`/`(stale)` markers, which is a different
-        // surface from this card's.
+        // surface.
         let km = total_rebind();
         let refused: Vec<String> = crate::keys::REFUSED_WHILE_QUITTING
             .iter()
@@ -5045,8 +5052,8 @@ mod tests {
         }
     }
 
-    /// Open the activity peek on a single top-level (bare, un-namespaced) service carrying one trace
-    /// node labelled `label`, returning the model ready to lay out.
+    /// Opens the activity peek on a single top-level (bare, un-namespaced) service carrying one
+    /// trace node labelled `label`, returning the model ready to lay out.
     fn peeked_service(label: &str) -> DashboardModel {
         peeked_service_detail(label, "")
     }
@@ -5087,7 +5094,7 @@ mod tests {
         m
     }
 
-    /// Open the peek on a single top-level service carrying one **closed** node of `kind`/
+    /// Opens the peek on a single top-level service carrying one **closed** node of `kind`/
     /// `status` with the given rail facts (elapsed/out/cost), so a layout test can assert the
     /// peek line's metadata rail (result/duration/output/cost) matches the run tree.
     #[allow(clippy::too_many_arguments)]
@@ -5667,7 +5674,7 @@ mod tests {
             "CPU ▁▁▁▁▁▁▁▁▁   0% · Mem ▁▁▁▁▁▁▁▁    0/0 · Net ↓▁▁▁▁▁▁▁▁    0/s ↑▁▁▁▁▁▁▁▁    0/s"
         );
         // 1% reads the floor too: the ladder's bottom rung is already a visible mark, which
-        // retires the old bar's never-round-a-live-reading-down-to-empty rule.
+        // makes a never-round-a-live-reading-down-to-empty rule unnecessary.
         assert_eq!(pct_level(0), pct_level(1));
         // …and a pegged box tops the ladder out rather than overshooting it. `█` now means
         // "top rung", never "the bar is full".
@@ -5916,7 +5923,7 @@ mod tests {
             let strip = plan_load_strip(&window, w).unwrap();
             let cells = lane_widths(&strip);
             let scale = net_scale(&window, cells[2]);
-            // Each newest cell agrees
+            // Recomputed rather than hand-written: each newest cell agrees
             // with the number beside it *at the scale the row drew with*.
             assert_eq!(
                 lanes(&strip)[2].chars().last(),
@@ -6101,7 +6108,7 @@ mod tests {
 
     #[test]
     fn the_strip_is_left_anchored_and_stretches_to_the_pane_at_every_width() {
-        // The guard, in three parts.
+        // The strip's guard, in three parts.
         //
         // **1. Left-anchored at every width, on two hosts.** The drawn row starts on `C` —
         // never a dim space — whatever the pane and whatever the host. Swept, not sampled: the
@@ -6311,7 +6318,7 @@ mod tests {
                 include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md")),
             ),
         ] {
-            // Matched as a **whole line**, not a substring: the indent this change removed is a
+            // Matched as a **whole line**, not a substring: the indent a fence must not carry is a
             // leading space, and an un-indented golden is a substring of the indented line, so
             // a `contains` would be satisfied by the very defect the fences are here to pin.
             assert!(
@@ -6399,7 +6406,7 @@ mod tests {
 
     /// The **count** under `col`'s header: its column slice with the *trailing* pad taken off
     /// and nothing else — so a count that still stands one cell right of its own origin keeps
-    /// a leading space and fails every equality below (the card's first fault).
+    /// a leading space and fails every equality below.
     fn queue_number(line: &str, cols: QueueCols, col: QueueColumn) -> String {
         queue_cell(line, cols, col).trim_end().to_string()
     }
@@ -6453,9 +6460,13 @@ mod tests {
 
     #[test]
     fn the_documented_lane_lines_are_ones_the_layout_can_draw() {
-        // The three lanes between them cover what breaks a sample: a one-digit capacity with one
-        // waiter, a lane of capacity 1 with nine stacked behind it, and a 32-wide lane whose bar
-        // the floor's field has to cut — so both marks are documented.
+        // The machine half, the queue twin of
+        // `the_documented_strip_line_is_one_the_layout_can_draw`: the samples in
+        // `docs/configuration.md` and `llms.txt` are the **composer's** own output, drawn at
+        // the section's own floor (name 10 for `ops.gpu`, `Usage` at its 16), not a sketch
+        // that can drift from it. The three lanes between them cover what breaks a sample: a
+        // one-digit capacity with one waiter, a lane of capacity 1 with nine stacked behind it, and a
+        // 32-wide lane whose bar the floor's field has to cut — so both marks are documented.
         let cols = queue_cols(
             QUEUE_LANE_PREFIX_W + UnicodeWidthStr::width("ops.gpu") + queue_floor_cols(),
             UnicodeWidthStr::width("ops.gpu"),
@@ -6497,6 +6508,14 @@ mod tests {
 
     #[test]
     fn a_lane_row_reads_its_bar_its_capacity_and_who_holds_it() {
+        // Over the shared adversarial fixture and the whole fold → view → row path: the
+        // section's header row names the five columns once, then `ops.gpu` paints two held
+        // cells (the `Busy` member and the `Checking` one, which holds its lane while it asks
+        // its board), one free and — one space behind them, in the same `Usage` field — **one
+        // pip** for its `Queued` member, with the fence between; `ops.io` paints its single
+        // free cell and no fence at all; and `wide` (12, past the cells this floor-width
+        // field seats) paints five and the seven it could not — every column after it standing
+        // where the other two lanes' stand.
         let m = stamped_queue_board();
         let v = view(&m, m.started);
         assert_eq!(
@@ -6550,9 +6569,9 @@ mod tests {
             1
         );
 
-        // The section's title is now its **column header** — five Title-case labels at
-        // column 0, no `🧵`, no chevron, and the bare word `Queues` gone from the screen
-        // entirely. It still names no row: no identity, no name region, no other cell.
+        // The section's title is its **column header** — five Title-case labels at
+        // column 0, no `🧵`, no chevron, and no bare word `Queues` anywhere on the screen.
+        // It names no row: no identity, no name region, no other cell.
         let m = stamped_queue_board();
         let v = view(&m, m.started);
         let header = v
@@ -6606,12 +6625,10 @@ mod tests {
             every_lane_cell_starts_under_its_header(build());
         }
 
-        // The lead is gone: the section is its own table, so nothing about it is keyed to the
+        // No lead: the section is its own table, so nothing about it is keyed to the
         // list's view-dependent top-level indent. Both kinds start at column 0 in either view,
         // and a lane's name sits exactly `QUEUE_LANE_PREFIX_W` cells in — no connector, no
-        // chevron, no icon. Kept (inverted) from the test that used to pin a lane name to a
-        // top-level *service* name's origin, because it is what stops a view-keyed lead from
-        // creeping back in.
+        // chevron, no icon. This is what stops a view-keyed lead from creeping in.
         let mut m = stamped_queue_board();
         for view_name in ["grouped", "flat"] {
             let v = view(&m, m.started);
@@ -6654,7 +6671,7 @@ mod tests {
             m.apply_intent(crate::model::UiIntent::ViewToggle);
         }
 
-        // The card's fix at the pure layer, over the five capacities that used to disagree: a
+        // At the pure layer, over five capacities that could disagree: a
         // lane of capacity 1, a lane filling the cells this field's floor pays for, a 32-wide lane
         // whose bar the floor has to cut and mark, a lane of
         // capacity **zero**, and a lane of unknown capacity. Every one of them puts its `Usage`,
@@ -6663,7 +6680,7 @@ mod tests {
         //
         // Each capacity is swept across the **pip field's** every regime too — nobody waiting, one
         // waiter, its floor's own four, one past that, and far past it — because a run queuing or
-        // being admitted must move no column beside it, and the pips now share the `Usage`
+        // being admitted must move no column beside it, and the pips share the `Usage`
         // field with the bar, so the sweep proves it over the merged field.
         let cols = QueueCols {
             name: 12,
@@ -6700,10 +6717,9 @@ mod tests {
                         want,
                         "{col:?} moved on {line:?}"
                     );
-                    // The column's **first** cell carries the value, so a
-                    // one-digit count and the two-digit `Some(32)` case start alike. The
-                    // retired field right-aligned into two cells and indented every one-digit
-                    // count by one.
+                    // Spelled out: the column's **first** cell carries the value, so a
+                    // one-digit count and the two-digit `Some(32)` case start alike, and no
+                    // one-digit count is indented by one.
                     assert!(
                         !queue_cell(&line, cols, col).starts_with(' '),
                         "{col:?} is indented inside its own column: {line:?}"
@@ -6733,6 +6749,9 @@ mod tests {
         );
     }
 
+    /// The body, run at the section's floor **and** at a width with slack to stretch: the
+    /// header line and every lane line come out of the one `queue_compose` call, so a column
+    /// origin the header paints is the one the lanes paint however wide the `Queue` column got.
     #[track_caller]
     fn every_lane_cell_starts_under_its_header(mut m: DashboardModel) {
         let cols = cols_of(&m);
@@ -6870,7 +6889,7 @@ mod tests {
         // their four gutters sum to `content_w` exactly, so the header line *is* that width and
         // the last column (`Waiting`) opens 7 cells from the right edge instead of the section
         // stopping wherever the longest lane name happened to end. Swept over every adversarial
-        // lane name, because the sink is `Usage` now: the name column moves with the board, and
+        // lane name, because the sink is `Usage`: the name column moves with the board, and
         // the sum has to come out the same anyway.
         for w in STRETCH_WIDTHS {
             for lane in ADVERSARIAL_LANES {
@@ -6944,8 +6963,9 @@ mod tests {
         // The stretch over time rather than over widths: one fixed screen, and a one-wide lane
         // whose slot is taken, waited on, released and granted again. The section folds what
         // the lanes hold into every frame, so each frame has to come out at the screen's width
-        // whatever the counts read — a section that went back to fitting its own content would
-        // draw a short line into a full-width band and nothing else on the screen would notice.
+        // whatever the counts read — a section that fitted its own content would draw a
+        // short line into a full-width band and nothing else on the screen would notice.
+        // 97 is a fixed screen width off `STRETCH_WIDTHS`' ladder.
         const FIXED_SCREEN: usize = 97;
         let mut m = stretched_at(FIXED_SCREEN);
         // A second member for the one-wide `ops.io` lane, so its slot has someone to hand to.
@@ -7082,8 +7102,8 @@ mod tests {
                 );
                 x += col.width(cols) + spacing;
             }
-            // …and on a real line every count begins at its own column's first cell — the
-            // retired two-cell field would leave a one-digit one a column right of it.
+            // …and on a real line every count begins at its own column's first cell — a
+            // two-cell field would leave a one-digit one a column right of it.
             let (line, _, _) = queue_lane_line(cols, "ops.gpu", Some(3), 2, 1);
             for (col, want) in [
                 (QueueColumn::Capacity, "3"),
@@ -7121,11 +7141,10 @@ mod tests {
             }
         }
 
-        // The number column is headed `Capacity`, eight cells, three fewer than its old label
-        // took, and the layout rule did not move: at the section's floor the three freed cells
-        // come off the section, so `Held` and `Waiting` open three cells further left; past it the
-        // `Usage` sink takes them, so the bar is three cells wider and `Held` stays put. Pinned
-        // as absolute origins over the fixture's widest lane, so the old widths fail each one.
+        // The number column is headed `Capacity`, eight cells wide: at the section's floor
+        // `Held` and `Waiting` open right after it; past the floor the `Usage` sink takes the
+        // slack, so the bar widens and `Held` stays put. Pinned as absolute origins over the
+        // fixture's widest lane, so a wider label fails each one.
         let lane = UnicodeWidthStr::width("ops.gpu");
         let floor = queue_cols(QUEUE_LANE_PREFIX_W + lane + queue_floor_cols(), lane);
         assert_eq!(
@@ -7273,11 +7292,11 @@ mod tests {
     #[test]
     fn the_stretch_is_purely_additive_below_its_floor() {
         // The stretch only ever *adds* cells, and it adds them to `Usage` alone. The name
-        // column **is** the 2026-09-06 content fit again — equal to it at every width, not
+        // column **is** the content fit — equal to it at every width, not
         // merely no smaller — while `Usage` never drops below its own floor and sits exactly on
         // it at and below the board's own content floor. There the composed header and every
-        // composed lane line are byte-identical to the pre-stretch ones, elisions included, so
-        // the narrow end of the section is the same picture it always was — asserted as a
+        // composed lane line are byte-identical to the unstretched ones, elisions included, so
+        // the narrow end of the section is the content fit's own picture — asserted as a
         // property rather than at one width.
         //
         // The rule, spelled out here rather than called, so the assertion is a re-derivation
@@ -7350,9 +7369,11 @@ mod tests {
 
     #[test]
     fn a_lane_draws_its_bar_and_its_pips_in_one_usage_field() {
-        // Over the bar's every regime crossed with the pip field's: nobody waiting draws
-        // neither fence nor pip, one waiter one pip, nine waiters nine pips, and a run the
-        // field cannot hold whole ends in a `+N` naming exactly what it did not draw.
+        // Both runs are **fitted to the field** and share one `Usage` cell — the bar,
+        // the fence, the pips, with the bare count under `Waiting`. Over the bar's every regime
+        // crossed with the pip field's: nobody waiting draws neither fence nor pip, one waiter
+        // one pip, nine waiters nine pips, and a run the field cannot hold whole ends in a `+N`
+        // naming exactly what it did not draw.
         let cols = QueueCols {
             name: 12,
             usage: QUEUE_USAGE_MIN,
@@ -7426,7 +7447,7 @@ mod tests {
             (Some(1), 1usize, 0usize, "▮"),
             (Some(1), 1, 1, "▮ ╎ ∙"),
             (Some(1), 1, QUEUE_WAIT_MAX, "▮ ╎ ∙∙∙∙"),
-            // Past the old four-pip cap the dots simply keep counting, as far as the field goes.
+            // Past four pips the dots simply keep counting, as far as the field goes.
             (Some(1), 1, QUEUE_WAIT_MAX + 1, "▮ ╎ ∙∙∙∙∙"),
             (Some(1), 1, 9, "▮ ╎ ∙∙∙∙∙∙∙∙∙"),
             (Some(1), 1, 12, "▮ ╎ ∙∙∙∙∙∙∙∙∙∙∙∙"),
@@ -7459,7 +7480,7 @@ mod tests {
                 "the wait for ({capacity:?}, held {held}, {waiting})"
             );
         }
-        // The bar's solid run **is** the `Held` cell,
+        // Stated once rather than sampled: the bar's solid run **is** the `Held` cell,
         // over the bar's regimes crossed with the queue's, at the floor and one cell either
         // side of it. Read off the range the composer handed down and against the cell it
         // composed three columns right — never scanned for a glyph. The one case it does not
@@ -7496,7 +7517,7 @@ mod tests {
                 }
             }
         }
-        // The field never outgrows its column,
+        // The invariant no single golden samples: the field never outgrows its column,
         // however both runs were cut. Swept over the bar's regimes crossed with the queue's,
         // at the floor and one cell either side of it.
         for usage in [QUEUE_USAGE_MIN - 1, QUEUE_USAGE_MIN, QUEUE_USAGE_MIN + 1] {
@@ -7538,7 +7559,7 @@ mod tests {
                 );
             }
         }
-        // The queue behind a lane
+        // The other half, the stability the reserved bar budget buys: the queue behind a lane
         // moves on every frame a run is queued or admitted, and none of that redraws the bar.
         let bar_of = |waiting: usize| {
             let (line, _, r) = queue_lane_line(cols, "ops.gpu", Some(12), 3, waiting);
@@ -7575,10 +7596,10 @@ mod tests {
         let (long, _, _) = queue_lane_line(cols, "ops.gpu", Some(8), 8, 128);
         assert!(long.ends_with("128"), "{long:?}");
 
-        // Given the room, the widest lane afkd will take
-        // (`MAX_QUEUE_CAPACITY`) draws **one cell per unit of capacity** and no mark at all — the case
-        // that painted an empty field before this change. Its five held cells lead, and the pips
-        // behind the fence count a forty-deep queue out in full.
+        // At the other end of the sink: given the room, the widest lane afkd will take
+        // (`MAX_QUEUE_CAPACITY`) draws **one cell per unit of capacity** and no mark at all, never
+        // an empty field. Its five held cells lead, and the pips behind the fence count a
+        // forty-deep queue out in full.
         let cols = QueueCols {
             name: 11,
             usage: 32 + QUEUE_FENCE_W + 40,
@@ -7614,8 +7635,8 @@ mod tests {
             draining,
             "🧵 ops.gpu   ▮▮▮▮ ╎ ∙           2          4      1"
         );
-        // Paused at `0` and still holding one: the run is on the row where it used to be
-        // invisible, and the three-cell door after it is what says the pips are not bar cells.
+        // Paused at `0` and still holding one: the run is visible on the row, and the
+        // three-cell door after it is what says the pips are not bar cells.
         let (held_paused, _, _) = queue_lane_line(cols, "ops.gpu", Some(0), 1, 5);
         assert_eq!(
             held_paused,
@@ -7684,12 +7705,11 @@ mod tests {
 
     #[test]
     fn a_lane_lines_capacity_ranges_address_its_glyph_runs() {
-        // The card's data half, pure: the four ranges `queue_lane_line` composes slice exactly
-        // the held cells, the free cells (its own `+N` included), the fence and the pips (ditto)
-        // out of the line it composed them against — never a `find('▮')` on the rendered text,
-        // which a lane name spelling a bar glyph would fool. The expectations are **built** from
-        // the constants and the case's own numbers, so a re-typed literal cannot agree with a
-        // wrong composition.
+        // The data half, pure: the four ranges `queue_lane_line` composes slice exactly the held
+        // cells, the free cells (its own `+N` included), the fence and the pips (ditto) out of the
+        // line it composed them against — never a `find('▮')` on the rendered text, which a lane
+        // name spelling a bar glyph would fool. The expectations are **built** from the constants
+        // and the case's own numbers, so a re-typed literal cannot agree with a wrong composition.
         let cols = QueueCols {
             name: 3 + UnicodeWidthStr::width("監視サービス"),
             usage: QUEUE_USAGE_MIN,
@@ -8081,9 +8101,9 @@ mod tests {
                 "a bar-less field no longer fits the pips the floor pays for"
             );
         }
-        // The pip and the **stopped-service icon** are no longer the same glyph: the icon keeps
-        // its small square and its VS16, so a search-and-replace that swept the pip's old
-        // spelling out of this file would be caught here rather than on an operator's board.
+        // The pip and the **stopped-service icon** are different glyphs: the icon keeps its
+        // small square and its VS16, so a search-and-replace aimed at the pip that also hit
+        // the icon would be caught here rather than on an operator's board.
         assert!(
             STOPPED_ICON.starts_with('\u{25AA}'),
             "the stopped icon is still the small square: {STOPPED_ICON:?}"
@@ -8118,9 +8138,12 @@ mod tests {
 
     #[test]
     fn a_lane_row_puts_exactly_one_space_between_its_lead_and_its_name() {
-        // Over the lane names that actually break things — a bare word, a package-qualified name,
-        // a CJK-wide one whose cells outrun its chars, and one long enough that `truncate_width`
-        // elides it into the narrow column.
+        // The lane-side twin of `a_marked_row_puts_the_separator_left_of_the_marker`: read
+        // the prefix off the **composed bytes** rather than rebuilding it from the same
+        // `format!` the code used, so a stray pad cannot pass as the separator. Over the lane
+        // names that actually break things — a bare word, a package-qualified name, a CJK-wide one
+        // whose cells outrun its chars, and one long enough that `truncate_width` elides it
+        // into the narrow column.
         for lane in [
             "bulk",
             "ops.gpu",
@@ -8157,7 +8180,7 @@ mod tests {
         // (and `STOPPED_ICON`'s VS16) is the business of
         // `the_default_icon_reads_health_activity_and_off`; this test's own job is binding the
         // lane lead to that family, and both of them to `QUEUE_LANE_PREFIX_W`, which is what
-        // stops them drifting apart again.
+        // stops them drifting apart.
         //
         // The lead is read off a **composed** lane line, not respelled from the same
         // `format!` production uses.
@@ -8189,10 +8212,10 @@ mod tests {
 
     #[test]
     fn widening_one_lane_moves_no_cell_on_another() {
-        // The card's fix at the **section** level, over the adversarial fixture: a
+        // At the **section** level, over the adversarial fixture: a
         // `QueueCapacity` broadcast takes the widest lane from 3 to 8, and every cell of the
-        // other two lanes is byte-identical afterwards. Under the old fold over the section's
-        // widest bar, that broadcast moved every other lane's prose five columns right.
+        // other two lanes is byte-identical afterwards. A fold over the section's widest bar
+        // would move every other lane's prose five columns right.
         let mut m = stamped_queue_board();
         let before = queue_cells(&view(&m, m.started));
         assert_eq!(before.len(), 3, "the fixture's three lanes");
@@ -8256,7 +8279,7 @@ mod tests {
 
     #[test]
     fn queue_footer_offers_the_two_lane_verbs_and_nothing_that_is_inert_there() {
-        // A lane row's footer advertises exactly what works there — the two
+        // The footer half: a lane row's footer advertises exactly what works there — the two
         // lane verbs, then movement/view, then the globals. No operator key (`s`/`x`/`t`/`r`),
         // no inspect key (`o`/`i`/`Enter`), and no lane name: the selection bar says which row
         // it describes.
@@ -8310,7 +8333,7 @@ mod tests {
             v.footer_cells()
         );
 
-        // A quit serves a lane
+        // The drain half, under ADR-0026's 2026-10-07 amendment: a quit serves a lane
         // capacity change — a lane whose services' band has not been reached still runs work — so
         // neither lane verb is in `REFUSED_WHILE_QUITTING` and the arm keeps both cells.
         let mut m = queue_board();

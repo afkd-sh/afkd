@@ -75,8 +75,8 @@ const CONTROL_VERBS: [&[&str]; 5] = [
     &["stop", "--abandon"],
 ];
 
-/// Start a daemon on a fresh home holding `main` and the `lunchbox` package `lunchbox`
-/// ([`dir_with_tree`]), and wait for its control socket. The prologue of every case below.
+/// Starts a daemon on a fresh home holding `main` and the `lunchbox` package `lunchbox`
+/// ([`dir_with_tree`]), and waits for its control socket. The prologue of every case below.
 fn daemon_with(main: &str, lunchbox: &str) -> (tempfile::TempDir, Daemon) {
     let dir = dir_with_tree(main, &[("lunchbox", lunchbox)]);
     let daemon = spawn_headless(dir.path(), &[]);
@@ -87,7 +87,7 @@ fn daemon_with(main: &str, lunchbox: &str) -> (tempfile::TempDir, Daemon) {
     (dir, daemon)
 }
 
-/// Run one control verb against the daemon in `dir` and return `(exit code, stdout,
+/// Runs one control verb against the daemon in `dir` and returns `(exit code, stdout,
 /// stderr)`. Each invocation is its own process — that *is* the surface under test.
 fn control(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     control_with_env(dir, args, &[])
@@ -114,7 +114,7 @@ fn log(dir: &std::path::Path) -> String {
     std::fs::read_to_string(daemon_log(dir)).unwrap_or_default()
 }
 
-/// Poll the daemon's transcript until `needle` appears, up to [`BUDGET`] — the daemon-side
+/// Polls the daemon's transcript until `needle` appears, up to [`BUDGET`] — the daemon-side
 /// barrier `e2e_top.rs` uses, so a case never races the daemon's own progress.
 fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     let deadline = std::time::Instant::now() + BUDGET;
@@ -141,7 +141,7 @@ fn wedged_daemon_with(lunchbox: &str) -> (tempfile::TempDir, StreamingDaemon) {
     (dir, daemon)
 }
 
-/// Drain the daemon and assert it exited cleanly — the teardown every case ends with, so a
+/// Drains the daemon and asserts it exited cleanly — the teardown every case ends with, so a
 /// verb that wedged the daemon is caught here rather than leaking into the next test.
 fn drain(daemon: Daemon) {
     signal_child(&daemon, libc::SIGINT);
@@ -154,7 +154,7 @@ fn drain(daemon: Daemon) {
     );
 }
 
-// --- Against a live local daemon ------------------------------------------------
+// --- against a live local daemon -----------------------------------------------------
 
 /// The round trip an operator actually types: stop a running service, stop it again, start
 /// it back. Three properties in one, because they only mean anything together:
@@ -321,7 +321,7 @@ fn control_stop_abandon_cuts_the_rest_of_a_draining_run() {
     );
 }
 
-// --- No daemon reachable ---------------------------------------------------------
+// --- no daemon reachable --------------------------------------------------------------
 
 /// With nothing listening, **every** verb refuses with the same line `afkd top` prints —
 /// the same `AttachError::unreachable`, naming the resolved socket path and how to start a
@@ -353,7 +353,7 @@ fn every_control_verb_with_no_daemon_exits_one_with_the_pointer() {
     }
 }
 
-// --- A password-gated TCP endpoint -----------------------------------------------
+// --- a password-gated TCP endpoint ----------------------------------------------------
 
 /// A free loopback port, taken by binding `:0` and releasing it (the `e2e_top.rs` idiom).
 fn free_loopback_port() -> u16 {
@@ -449,13 +449,15 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
 
 // --- The sixth verb: `afkd reload` (ADR-0079 §2a amendment) ----------------------------
 
-/// One reload, asked over both transports, must read the same either side of the wire — so
-/// the two `(code, stdout, stderr)` triples are compared to **each other** rather than to
-/// two hand-written strings, and only then is the shared text pinned.
+/// One reload, asked over both transports, must read the same either side of the
+/// wire — so the two `(code, stdout, stderr)` triples are compared to **each other** rather
+/// than to two hand-written strings, and only then is the shared text pinned.
 ///
 /// The remote half runs from a *second* home carrying only a `top.afkd` password, the two-home
 /// TCP pattern above: the client's own state directory holds no daemon at all, so a `reload`
-/// that quietly fell back to the local socket would have nothing to reach.
+/// that quietly fell back to the local socket would have nothing to reach. Both invocations
+/// reload the **unchanged** config, the no-change case: nothing is wrong, so it is
+/// exit 0 and the line is still `Config reloaded · no changes`.
 ///
 /// "It reached the daemon" is read off the daemon's own transcript (ADR-0065), which records
 /// each control **before** it acts — never off the client's word.
@@ -515,7 +517,7 @@ fn reload_reads_the_same_either_side_of_the_wire() {
 /// warning lands.
 const STRAY: &str = "stray.afkd";
 
-/// Plant [`STRAY`] in the config dir of `dir`.
+/// Plants [`STRAY`] in the config dir of `dir`.
 fn plant_stray(dir: &std::path::Path) {
     write_sibling(
         dir,
@@ -524,7 +526,7 @@ fn plant_stray(dir: &std::path::Path) {
     );
 }
 
-/// Split a verb's stderr into lines, for the exactly-once assertions below.
+/// Splits a verb's stderr into lines, for the exactly-once assertions below.
 fn stderr_lines(err: &str) -> Vec<&str> {
     err.lines().filter(|l| !l.is_empty()).collect()
 }

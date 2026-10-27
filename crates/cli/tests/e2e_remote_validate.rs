@@ -8,9 +8,10 @@
 //!
 //! ## Why both arms name the daemon's own paths
 //!
-//! The local arm runs in the daemon's home; the remote arm prints the `config_path` the daemon
-//! sent. If the client home's own path ever leaked into the remote output, this is exactly where
-//! it shows.
+//! The parity test is a **byte** comparison between two real process outputs, and a findings card
+//! is mostly paths — so the two can only agree because both name the *daemon's* config. The local
+//! arm runs in the daemon's home; the remote arm prints the `config_path` the daemon sent. If the
+//! client home's own path ever leaked into the remote output, this is exactly where it shows.
 //!
 //! ## Why the second arm rewrites the config after boot
 //!
@@ -102,7 +103,7 @@ fn daemon_config(port: u16) -> String {
     )
 }
 
-/// Start a daemon on a fresh home holding `config` plus the clean fragment, and wait for its
+/// Starts a daemon on a fresh home holding `config` plus the clean fragment, and waits for its
 /// control socket **and** its TCP endpoint.
 fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
     let dir = dir_with_config(config);
@@ -125,7 +126,7 @@ fn log(dir: &std::path::Path) -> String {
     std::fs::read_to_string(daemon_log(dir)).unwrap_or_default()
 }
 
-/// Poll the daemon's transcript until `needle` appears, up to [`BUDGET`].
+/// Polls the daemon's transcript until `needle` appears, up to [`BUDGET`].
 fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     let deadline = std::time::Instant::now() + BUDGET;
     loop {
@@ -139,8 +140,9 @@ fn wait_for_log(dir: &std::path::Path, needle: &str) -> bool {
     }
 }
 
-/// Run one `afkd` invocation from `dir`, returning `(exit code, stdout, stderr)`. Each
-/// invocation is its own process — that *is* the surface under test.
+/// Runs one `afkd` invocation from `dir`, returning `(exit code, stdout, stderr)`. Each
+/// invocation is its own process — that *is* the surface under test. Both captures are kept
+/// **verbatim** (no trim): the parity test compares bytes.
 fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = run_subcommand_args(dir, args);
     (
@@ -150,7 +152,7 @@ fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
-/// Reap the daemon on a first interrupt and assert it drained cleanly.
+/// Reaps the daemon on a first interrupt and asserts it drained cleanly.
 fn drain(daemon: Daemon) {
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
@@ -162,7 +164,7 @@ fn drain(daemon: Daemon) {
     );
 }
 
-// --- The remote card is the local one, over both verdicts -----------------------
+// --- the remote card is the local one, over both verdicts --------------------------------
 
 /// The whole feature in one comparison, run twice against **one** daemon: `afkd validate` in the
 /// daemon's own home and `afkd @127.0.0.1:<port> validate` from a **second** home print
@@ -173,7 +175,7 @@ fn drain(daemon: Daemon) {
 /// The client home carries only a `top.afkd` password: it holds no copy of the daemon's config
 /// and never reads one, so nothing it prints can have come off a local file. Comparing two
 /// **real process outputs** rather than either against a literal is what makes the assertion
-/// about parity rather than about today's wording.
+/// about parity rather than about the wording.
 #[test]
 fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
     let port = free_loopback_port();
@@ -243,7 +245,7 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
         }
     }
 
-    // Neither remote query is a control, so the daemon's transcript
+    // At the process level: neither remote query is a control, so the daemon's transcript
     // carries no control line for either of them.
     assert!(
         !log(dir.path()).contains("control from client #"),

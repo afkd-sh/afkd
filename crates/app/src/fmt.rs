@@ -104,7 +104,7 @@ pub fn format_text(name: &str, settings: bool, src: &str) -> Result<String, FmtF
     })
 }
 
-/// Format every file `args` names, `.` when empty, writing each change unless `check`.
+/// Formats every file `args` names, `.` when empty, writing each change unless `check`.
 pub fn format_paths(args: &[String], check: bool) -> FmtReport {
     let mut targets = Vec::new();
     let mut report = FmtReport::default();
@@ -133,7 +133,7 @@ pub fn format_paths(args: &[String], check: bool) -> FmtReport {
     report
 }
 
-/// Format one file, read from `path` and named `shown` in its diagnostics.
+/// Formats one file, read from `path` and named `shown` in its diagnostics.
 fn format_file(path: &Path, shown: &str, check: bool) -> FmtOutcome {
     let io = |err: std::io::Error| FmtOutcome::Faulted(FmtFault::Io(err.to_string()));
     let src = match fs::read_to_string(path) {
@@ -171,7 +171,7 @@ fn is_settings_file(path: &Path) -> bool {
         && name(scope.and_then(Path::parent)) == Some("plugins")
 }
 
-/// Collect the `.afkd` files under `dir` into `targets`, each with its shown name. A directory
+/// Collects the `.afkd` files under `dir` into `targets`, each with its shown name. A directory
 /// that cannot be listed is a fault, and the walk goes on.
 fn walk(dir: &Path, shown: &Path, targets: &mut Vec<(PathBuf, String)>, report: &mut FmtReport) {
     let listed = fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>());

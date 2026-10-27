@@ -42,7 +42,7 @@ impl ClaudeWorker {
     }
 }
 
-/// Classify the terminal `claude` result envelope into a [`RunOutcome`], keyed off
+/// Classifies the terminal `claude` result envelope into a [`RunOutcome`], keyed off
 /// `is_error` and `subtype`. The exact turn-limit subtype is matched loosely, over
 /// `max_turns`, `max-turns` and `maxturns`, until acceptance pins it.
 pub fn classify(stdout: &str) -> RunOutcome {
@@ -87,7 +87,7 @@ pub fn classify(stdout: &str) -> RunOutcome {
     }
 }
 
-/// Downgrade a success to [`RunOutcome::Abandoned`] when `pending` background tasks were
+/// Downgrades a success to [`RunOutcome::Abandoned`] when `pending` background tasks were
 /// still open at the final result, which claude killed with the run. Any other outcome is
 /// already a fault with a more useful reason.
 fn abandon_if_pending(outcome: RunOutcome, pending: usize) -> RunOutcome {
@@ -99,7 +99,7 @@ fn abandon_if_pending(outcome: RunOutcome, pending: usize) -> RunOutcome {
     }
 }
 
-/// Emit a bounded snippet of a worker's stderr when its run did not finish, a trail
+/// Emits a bounded snippet of a worker's stderr when its run did not finish, a trail
 /// without dumping megabytes.
 fn log_stderr(agent: &str, stderr: &str) {
     const MAX: usize = 4096;
@@ -122,7 +122,7 @@ fn log_stderr(agent: &str, stderr: &str) {
     }
 }
 
-/// Sum a success envelope's `usage` block into one total, or `None` when it is absent,
+/// Sums a success envelope's `usage` block into one total, or `None` when it is absent,
 /// never a fabricated `0`. Each of the four counts is best-effort, so a field the CLI adds
 /// later never breaks the sum.
 fn total_tokens(usage: Option<&serde_json::Value>) -> Option<u64> {
@@ -147,7 +147,7 @@ fn is_turn_limit(subtype: &str) -> bool {
     s.contains("max_turns") || s.contains("max-turns") || s.contains("maxturns")
 }
 
-/// Drain a `stream-json` stdout `reader` to EOF, returning the raw child bytes, which
+/// Drains a `stream-json` stdout `reader` to EOF, returning the raw child bytes, which
 /// `classify` reads untouched. With `capture`, each event is decoded and its rendered,
 /// source-tagged lines stream through the sink as they arrive; with `trace`, a
 /// [`StreamState`](crate::stream::StreamState) pairs each `tool_use` with its
@@ -329,7 +329,7 @@ fn is_resume_miss(c: &Collected) -> bool {
     matches!(c.outcome, RunOutcome::NoReply) && c.stderr.contains(RESUME_MISS)
 }
 
-/// Build this run's session plan: the session value's key, else the agent's `session`
+/// Builds this run's session plan: the session value's key, else the agent's `session`
 /// setting resolved against the claim, folded with the service and agent into a
 /// deterministic id to resume first. `None` is a cold start.
 fn plan_session(cfg: &ClaudeAgentConfig, task: &WorkerTask) -> Option<crate::args::SessionArgs> {
@@ -343,7 +343,7 @@ fn plan_session(cfg: &ClaudeAgentConfig, task: &WorkerTask) -> Option<crate::arg
 }
 
 impl ClaudeWorker {
-    /// Spawn `args`, drain, reap and classify, self-contained so the session dispatch can
+    /// Spawns `args`, drains, reaps and classifies, self-contained so the session dispatch can
     /// call it twice. It does not log stderr; the caller logs the final outcome only.
     fn spawn_and_collect(
         &self,
@@ -601,7 +601,7 @@ mod tests {
         }
     }
 
-    /// Write `body` to a temp `#!/bin/sh` stub, mark it `0o755`, and return it with
+    /// Writes `body` to a temp `#!/bin/sh` stub, marks it `0o755`, and returns it with
     /// its owning `TempDir` (kept alive so the script survives the call).
     fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -612,7 +612,7 @@ mod tests {
         (dir, script)
     }
 
-    /// Run `worker` on `task`, retrying past a transient `ETXTBSY` launch failure
+    /// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch failure
     /// (which the worker reports as `NoReply` after logging "could not launch"). That
     /// race is a TEST artifact only: when one harness thread forks while another is
     /// still holding a write fd to a freshly-written stub script, the exec sees the
@@ -637,7 +637,7 @@ mod tests {
     /// The `stream-json` stdout a streaming stub prints: a `system/init`, an assistant
     /// text turn, an assistant `tool_use`, then the terminal `result` envelope — one
     /// JSON object per line, as the live CLI emits them. The `init` and `result` frames
-    /// are noise: they decode to zero lines and no longer stream (ADR-0035 amendment).
+    /// are noise: they decode to zero lines and stream nothing (ADR-0035 amendment).
     const STREAM_INIT: &str = r#"{"type":"system","subtype":"init"}"#;
     const STREAM_TEXT: &str =
         r#"{"type":"assistant","message":{"content":[{"type":"text","text":"thinking"}]}}"#;
@@ -745,7 +745,8 @@ mod tests {
         // With a capture installed, each `stream-json` stdout event is decoded and
         // streamed, source-tagged, one line per event in order (proving per-line, not
         // buffered-to-exit emission); stderr is streamed raw with the `:err` tag; and the
-        // result envelope still classifies `Finished`.
+        // result envelope still classifies `Finished`. A multi-line `tool_result` body is
+        // framed with the source prefix on every physical line, no bare line.
         let (_dir, script) = shell_stub(&format!(
             "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TEXT}' '{STREAM_TOOL}' '{STREAM_TOOL_RESULT}' '{SUCCESS_ENVELOPE}'\necho oops 1>&2"
         ));
@@ -770,7 +771,7 @@ mod tests {
         let seen = captured.lines();
         // (a) the decoded stdout lines appear in order, each source-tagged with the agent
         // name: the init/result frames are noise and stream nothing, the text/tool lines
-        // decode.
+        // decode (no raw `{"type":` line reaches the log).
         let stdout: Vec<String> = seen
             .iter()
             .filter(|(s, _)| *s == LogStream::Stdout)
@@ -789,6 +790,9 @@ mod tests {
             ],
             "each event decoded+tagged, one line per event, in order: {seen:?}"
         );
+        // (a′) Observed at the drain: not one streamed stdout line is a raw frame —
+        // the `init`/`result` `{"type":…}` envelopes decoded to zero lines and never
+        // reached the sink, so nothing here begins with the raw-JSON tag.
         assert!(
             !stdout
                 .iter()
@@ -811,7 +815,7 @@ mod tests {
         // sub-line is framed independently with the source prefix, so none reaches the
         // stamping sink carrying a raw `\r`. A non-JSON input line decodes verbatim, so
         // `foo\rbar` and `foo\r\nbar` both render to the two lines `foo` / `bar`, with no
-        // spurious empty from the CRLF pair (D6).
+        // spurious empty from the CRLF pair.
         for input in [&b"foo\rbar\n"[..], &b"foo\r\nbar\n"[..]] {
             let sink = RecordingSink::new();
             drain_decoding(input, Some((&sink, b"[svc] ")), None, None);
@@ -826,7 +830,7 @@ mod tests {
 
     #[test]
     fn tool_calls_project_trace_nodes_parented_to_the_agent() {
-        // The REAL `ClaudeWorker` drives a
+        // Observed in-process end-to-end: the REAL `ClaudeWorker` drives a
         // PATH-stub `claude` (the hermetic e2e pattern) emitting a scripted
         // `tool_use`/`tool_result` pair, with a recording `TraceSink` on the task's
         // trace handle. The correlator projects the pair into one `Tool` node
@@ -900,8 +904,8 @@ mod tests {
         // Its close is paired BY ID (not by position) and sizes `OUT` from the
         // two-line result body — exactly once. No wall-clock comparison between the
         // tool and agent spans: both are measured in one process off the same clock,
-        // so any ordering between them is a timing bet (the old assertion held only
-        // because the stub slept), and the correlation this test is named for is
+        // so any ordering between them is a timing bet (one would hold only because the
+        // stub sleeps), and the correlation this test is named for is
         // proven structurally by the parenting and the id pairing.
         let closes: Vec<_> = events
             .iter()

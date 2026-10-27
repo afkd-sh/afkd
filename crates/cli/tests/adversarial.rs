@@ -19,6 +19,11 @@
 //! A run that ends on its own must also keep half its CPU bound spare: CPU time grows on a
 //! loaded host (shared caches, SMT siblings), so a case that only just fits flakes, and a
 //! quadratic pass blows far past either line.
+//!
+//! The limits are pinned here by value, not read from the code they bound:
+//! [`CAP`] diagnostics printed per file, [`FILE_LIMIT`] bytes per file, [`IMPORT_DEPTH`]
+//! imports from `main`, the parser's nesting bound, [`NESTING`], the values a
+//! constant's value holds, [`VALUES`], and the values a load's constants read, [`READS`].
 
 #[path = "../../lang/tests/conformance_cases/mod.rs"]
 mod cases;

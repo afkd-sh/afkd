@@ -33,7 +33,7 @@ config_reload :: service(fswatch) {
   events   create, modify // a save may arrive as either (see above)
   debounce 2s             // collapse a save's write burst into one run
 
-  // Config-only reload: re-read and reconcile in place, no drain-and-bounce.
+  // Config-only reload: re-reads and reconciles in place, no drain-and-bounce.
   on_run(run: core.Run, changes: list[string]) {
     err := daemon.reload()
     if err != nil { fail("daemon.reload: #{err.message}") }

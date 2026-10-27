@@ -16,7 +16,7 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 /// Unanswered probes before the connection is declared dead: about 120 s in all.
 const KEEPALIVE_COUNT: i32 = 4;
 
-/// Arm TCP keepalive on a control-wire socket. Best-effort at every call site: a failed
+/// Arms TCP keepalive on a control-wire socket. Best-effort at every call site: a failed
 /// `setsockopt` degrades to no keepalive, never a refused connection.
 pub(crate) fn arm_tcp_keepalive(stream: &TcpStream) -> io::Result<()> {
     let fd = stream.as_raw_fd();
@@ -37,7 +37,7 @@ pub(crate) fn arm_tcp_keepalive(stream: &TcpStream) -> io::Result<()> {
     Ok(())
 }
 
-/// Set one integer socket option, mapping a failure to the last OS error.
+/// Sets one integer socket option, mapping a failure to the last OS error.
 fn set_sockopt(fd: i32, level: i32, name: i32, value: i32) -> io::Result<()> {
     // SAFETY: `fd` is a live socket owned by the caller's `TcpStream`, and `&value` is a valid
     // `i32` for the whole call, as `setsockopt` requires for an integer option.
@@ -62,7 +62,7 @@ mod tests {
     use super::*;
     use std::net::{TcpListener, TcpStream};
 
-    /// Read one integer socket option back off an fd (the `getsockopt` mirror of
+    /// Reads one integer socket option back off an fd (the `getsockopt` mirror of
     /// [`set_sockopt`]) so a test can assert what `arm_tcp_keepalive` armed.
     fn get_sockopt(fd: i32, level: i32, name: i32) -> i32 {
         let mut value: i32 = -1;

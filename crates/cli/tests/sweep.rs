@@ -45,7 +45,7 @@ fn planted_afkd_stand_in() {
     }
 }
 
-/// Copy this test binary to `<dir>/afkd` and run it as the long-lived stand-in
+/// Copies this test binary to `<dir>/afkd` and runs it as the long-lived stand-in
 /// ([`planted_afkd_stand_in`]): its comm is `afkd` and its exe is that path, on any
 /// host — a copied `sleep` is not, where `sleep` is a multicall binary that picks its
 /// program by name (Rust coreutils).
@@ -73,7 +73,7 @@ fn runs_as(pid: i32, bin: &Path) -> bool {
     proc_live(pid) && std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == bin)
 }
 
-/// Poll `pred` to a deadline at 20 ms cadence; whether it became true in `budget`.
+/// Polls `pred` to a deadline at 20 ms cadence; whether it became true in `budget`.
 fn within(budget: Duration, mut pred: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + budget;
     loop {

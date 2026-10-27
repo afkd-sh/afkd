@@ -44,7 +44,7 @@ pub fn skill_staging_subdir() -> &'static std::path::Path {
     std::path::Path::new(SKILL_STAGING_SUBDIR)
 }
 
-/// Validate every agent's settings and build a [`CodexWorker`] over them, spawning into
+/// Validates every agent's settings and builds a [`CodexWorker`] over them, spawning into
 /// the shared `process_groups`. `store_path` is the afkd home's `codex-sessions.json`;
 /// `None` makes every conversation cold-start. No warnings: codex keeps no model list.
 pub fn build_worker(

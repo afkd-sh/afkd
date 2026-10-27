@@ -31,7 +31,7 @@ impl Default for DurationSpec {
 }
 
 impl DurationSpec {
-    /// Draw a concrete duration for one read. A [`Self::Fixed`] returns itself; a
+    /// Draws a concrete duration for one read. A [`Self::Fixed`] returns itself; a
     /// [`Self::Range`] maps `entropy` uniformly onto `[lo, hi]` inclusive. The
     /// `as_millis() as u64` truncation is safe because [`parse_duration`] reads a
     /// duration literal, which is at most `i64::MAX` milliseconds.
@@ -59,7 +59,7 @@ impl DurationSpec {
     }
 }
 
-/// Parse one duration, `30m` or `500ms`, as the language's own lexer reads a duration
+/// Parses one duration, `30m` or `500ms`, as the language's own lexer reads a duration
 /// literal ([`duration_ms`]): the text the lowering writes a duration value as. Anything
 /// that is not exactly one literal, or one too large for `i64` milliseconds, is `None`.
 pub(crate) fn parse_duration(s: &str) -> Option<Duration> {
@@ -68,7 +68,7 @@ pub(crate) fn parse_duration(s: &str) -> Option<Duration> {
         .map(Duration::from_millis)
 }
 
-/// Parse a duration value: a glued `<dur>..<dur>` range, else a plain `<dur>`. Lenient on
+/// Parses a duration value: a glued `<dur>..<dur>` range, else a plain `<dur>`. Lenient on
 /// ordering, which [`DurationSpec::bounds_ok`] judges.
 pub(crate) fn parse_duration_spec(s: &str) -> Option<DurationSpec> {
     match s.split_once("..") {

@@ -206,7 +206,7 @@ pub struct ReportHandle {
 }
 
 impl std::fmt::Debug for ReportHandle {
-    /// Print the bound service name and a placeholder for the trait object.
+    /// Prints the bound service name and a placeholder for the trait object.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReportHandle")
             .field("service", &self.service)
@@ -232,99 +232,99 @@ impl ReportHandle {
         }
     }
 
-    /// Forward [`Reporter::service_armed`] for the bound service.
+    /// Forwards [`Reporter::service_armed`] for the bound service.
     pub fn service_armed(&self) {
         self.reporter.service_armed(&self.service);
     }
 
-    /// Forward [`Reporter::service_paused`] for the bound service.
+    /// Forwards [`Reporter::service_paused`] for the bound service.
     pub fn service_paused(&self, paused: bool) {
         self.reporter.service_paused(&self.service, paused);
     }
 
-    /// Forward [`Reporter::service_stopping`] for the bound service.
+    /// Forwards [`Reporter::service_stopping`] for the bound service.
     pub fn service_stopping(&self) {
         self.reporter.service_stopping(&self.service);
     }
 
-    /// Forward [`Reporter::queue_waiting`] for the bound service.
+    /// Forwards [`Reporter::queue_waiting`] for the bound service.
     pub fn queue_waiting(&self, queue: &str) {
         self.reporter.queue_waiting(&self.service, queue);
     }
 
-    /// Forward [`Reporter::queue_waiting_to_poll`] for the bound service.
+    /// Forwards [`Reporter::queue_waiting_to_poll`] for the bound service.
     pub fn queue_waiting_to_poll(&self, queue: &str) {
         self.reporter.queue_waiting_to_poll(&self.service, queue);
     }
 
-    /// Forward [`Reporter::check_started`] for the bound service.
+    /// Forwards [`Reporter::check_started`] for the bound service.
     pub fn check_started(&self) {
         self.reporter.check_started(&self.service);
     }
 
-    /// Forward [`Reporter::check_finished`] for the bound service.
+    /// Forwards [`Reporter::check_finished`] for the bound service.
     pub fn check_finished(&self) {
         self.reporter.check_finished(&self.service);
     }
 
-    /// Forward [`Reporter::run_started`] for the bound service.
+    /// Forwards [`Reporter::run_started`] for the bound service.
     pub fn run_started(&self) {
         self.reporter.run_started(&self.service);
     }
 
-    /// Forward [`Reporter::step_entered`] for the bound service.
+    /// Forwards [`Reporter::step_entered`] for the bound service.
     pub fn step_entered(&self, breadcrumb: &str) {
         self.reporter.step_entered(&self.service, breadcrumb);
     }
 
-    /// Forward [`Reporter::run_ok`] for the bound service.
+    /// Forwards [`Reporter::run_ok`] for the bound service.
     pub fn run_ok(&self, elapsed: Duration) {
         self.reporter.run_ok(&self.service, elapsed);
     }
 
-    /// Forward [`Reporter::run_failed`] for the bound service.
+    /// Forwards [`Reporter::run_failed`] for the bound service.
     pub fn run_failed(&self, reason: &str, elapsed: Duration) {
         self.reporter.run_failed(&self.service, reason, elapsed);
     }
 
-    /// Forward [`Reporter::agent_finished`] for the bound service.
+    /// Forwards [`Reporter::agent_finished`] for the bound service.
     pub fn agent_finished(&self, turns: Option<u32>, tokens: Option<u64>, cost: Option<f64>) {
         self.reporter
             .agent_finished(&self.service, turns, tokens, cost);
     }
 
-    /// Forward [`Reporter::service_error`] for the bound service.
+    /// Forwards [`Reporter::service_error`] for the bound service.
     pub fn service_error(&self, reason: &str) {
         self.reporter.service_error(&self.service, reason);
     }
 
-    /// Forward [`Reporter::service_crashed`] for the bound service.
+    /// Forwards [`Reporter::service_crashed`] for the bound service.
     pub fn service_crashed(&self, reason: &str) {
         self.reporter.service_crashed(&self.service, reason);
     }
 
-    /// Forward [`Reporter::service_abandoned`] for the bound service.
+    /// Forwards [`Reporter::service_abandoned`] for the bound service.
     pub fn service_abandoned(&self, reason: &str) {
         self.reporter.service_abandoned(&self.service, reason);
     }
 
-    /// Forward [`Reporter::quit_requested`] for the bound service, and its answer.
+    /// Forwards [`Reporter::quit_requested`] for the bound service, and its answer.
     pub fn quit_requested(&self) -> Result<(), String> {
         self.reporter.quit_requested(&self.service)
     }
 
-    /// Forward [`Reporter::reload_requested`] for the bound service, and its answer.
+    /// Forwards [`Reporter::reload_requested`] for the bound service, and its answer.
     pub fn reload_requested(&self) -> Result<(), String> {
         self.reporter.reload_requested(&self.service)
     }
 
-    /// Forward [`Reporter::queue_capacity_requested`] for the bound service.
+    /// Forwards [`Reporter::queue_capacity_requested`] for the bound service.
     pub fn queue_capacity_requested(&self, queue: &str, capacity: usize) {
         self.reporter
             .queue_capacity_requested(&self.service, queue, capacity);
     }
 
-    /// Forward [`Reporter::named_service_action`] for the bound service, and its answer.
+    /// Forwards [`Reporter::named_service_action`] for the bound service, and its answer.
     pub fn named_service_action(
         &self,
         action: LifecycleAction,
@@ -336,18 +336,18 @@ impl ReportHandle {
             .named_service_action(&self.service, action, name, wait, stop)
     }
 
-    /// Forward [`Reporter::named_queue_capacity`] for the bound service, and its answer.
+    /// Forwards [`Reporter::named_queue_capacity`] for the bound service, and its answer.
     pub fn named_queue_capacity(&self, queue: &str, capacity: Option<usize>) -> Result<(), String> {
         self.reporter
             .named_queue_capacity(&self.service, queue, capacity)
     }
 
-    /// Forward [`Reporter::read_line`] for the bound service, and its answer.
+    /// Forwards [`Reporter::read_line`] for the bound service, and its answer.
     pub fn read_line(&self, prompt: &str, stop: &StopToken) -> Option<String> {
         self.reporter.read_line(&self.service, prompt, stop)
     }
 
-    /// Forward [`Reporter::service_next_run`] for the bound service.
+    /// Forwards [`Reporter::service_next_run`] for the bound service.
     pub fn next_run(&self, remaining: Option<Duration>) {
         self.reporter.service_next_run(&self.service, remaining);
     }

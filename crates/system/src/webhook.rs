@@ -94,7 +94,7 @@ impl WebhookRegistry {
         })
     }
 
-    /// Register `id` and return the [`WebhookSource`] a webhook trigger blocks on, joining an
+    /// Registers `id` and returns the [`WebhookSource`] a webhook trigger blocks on, joining an
     /// existing route rather than replacing it (see [`Route`]). The handle releases its hold
     /// on drop.
     pub fn register(self: &Arc<Self>, id: &str) -> Box<dyn WebhookSource + Send + Sync> {
@@ -121,7 +121,7 @@ impl WebhookRegistry {
         })
     }
 
-    /// Release one hold on `id`, removing it from the table only when the last holder drops.
+    /// Releases one hold on `id`, removing it from the table only when the last holder drops.
     fn unregister(&self, id: &str) {
         let mut routes = write_lock(&self.routes);
         if let Some(route) = routes.get_mut(id) {
@@ -132,7 +132,7 @@ impl WebhookRegistry {
         }
     }
 
-    /// Build once and return the shared server, or why it cannot be built. A dead server is
+    /// Builds once and returns the shared server, or why it cannot be built. A dead server is
     /// discarded and rebound; the loop drops its listener before it records the death, so a
     /// rebind never races an open listening fd.
     fn arm(&self) -> Result<Arc<WebhookServer>, String> {
@@ -227,7 +227,7 @@ impl Drop for WebhookRegistration {
 
 /// A listener the [`accept_loop`] accepts from, so a test can script accept errors.
 trait AcceptConn {
-    /// Accept one connection, or the accept error.
+    /// Accepts one connection, or the accept error.
     fn accept_conn(&self) -> io::Result<TcpStream>;
 }
 
@@ -264,7 +264,7 @@ struct WebhookServer {
 }
 
 impl WebhookServer {
-    /// Bind `addr` and spawn the accept thread; a bind or spawn failure is returned as a
+    /// Binds `addr` and spawns the accept thread; a bind or spawn failure is returned as a
     /// string so the registry can fault the services, never crash the supervisor.
     fn bind(addr: SocketAddr, routes: Routes) -> Result<Self, String> {
         let listener = TcpListener::bind(addr).map_err(|e| e.to_string())?;
@@ -273,7 +273,7 @@ impl WebhookServer {
         Self::from_listener(listener, routes, REQUEST_READ_TIMEOUT)
     }
 
-    /// Spawn the accept thread over an already-bound listener, each connection served under
+    /// Spawns the accept thread over an already-bound listener, each connection served under
     /// `budget`, so a test can hand in a listener it holds or a scripted one.
     fn from_listener<L>(listener: L, routes: Routes, budget: Duration) -> Result<Self, String>
     where
@@ -324,7 +324,7 @@ impl WebhookServer {
             .then(|| "the accept loop stopped unexpectedly".to_string())
     }
 
-    /// Stop the accept loop (flip the flag, then join the thread). Idempotent.
+    /// Stops the accept loop (flips the flag, then joins the thread). Idempotent.
     fn shutdown(&self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = lock(&self.handle).take() {
@@ -415,7 +415,7 @@ impl Deadline {
             .filter(|left| !left.is_zero())
     }
 
-    /// Arm `stream`'s read timeout with what is left, reporting whether there was any.
+    /// Arms `stream`'s read timeout with what is left, reporting whether there was any.
     fn arm_read(&self, stream: &TcpStream) -> bool {
         self.remaining()
             .is_some_and(|left| stream.set_read_timeout(Some(left)).is_ok())
@@ -428,7 +428,7 @@ impl Deadline {
     }
 }
 
-/// Serve one connection: read its head and body under `budget`, answer, and close. One
+/// Serves one connection: reads its head and body under `budget`, answers, and closes. One
 /// request per connection, which makes the budget bound its whole life.
 fn serve_connection(stream: TcpStream, routes: &Routes, budget: Duration) {
     // Linux does not inherit `O_NONBLOCK` across `accept`, but do not depend on it.
@@ -474,7 +474,7 @@ enum LineRead {
     TooLong,
 }
 
-/// Read the request head: lines until the blank one, never past [`MAX_HEAD`] bytes and
+/// Reads the request head: lines until the blank one, never past [`MAX_HEAD`] bytes and
 /// never past the connection's deadline. `None` means the peer never finished it.
 fn read_head(reader: &mut BufReader<TcpStream>, deadline: &Deadline) -> Option<Head> {
     let mut lines: Vec<String> = Vec::new();
@@ -501,7 +501,7 @@ fn read_head(reader: &mut BufReader<TcpStream>, deadline: &Deadline) -> Option<H
     }
 }
 
-/// Append one `\n`-terminated line to `raw`, re-arming the read timeout with the
+/// Appends one `\n`-terminated line to `raw`, re-arming the read timeout with the
 /// remaining budget before every fill. `read_until` would re-serve the same timeout to
 /// each internal read, so a byte every `timeout - ε` would never expire it.
 fn read_head_line(
@@ -529,7 +529,7 @@ fn read_head_line(
     }
 }
 
-/// Fill `reader`'s buffer, re-arming the read timeout with the remaining budget and
+/// Fills `reader`'s buffer, re-arming the read timeout with the remaining budget and
 /// retrying an interrupted read. `false` on a spent budget, a failed read or EOF, which
 /// are all the same eviction.
 fn fill(reader: &mut BufReader<TcpStream>, deadline: &Deadline) -> bool {
@@ -574,7 +574,7 @@ fn content_length(headers: &[String]) -> Length {
     Length::Bounded(0)
 }
 
-/// Authenticate one request and decide its status, reading its body from `reader`. A
+/// Authenticates one request and decides its status, reading its body from `reader`. A
 /// `POST`/`GET` to `/hook/<id>` whose id matches rings that doorbell and answers `200`;
 /// anything else is a uniform `404`, and an oversize body a `413` before the id is matched.
 /// The body is read before the id is matched, so waiting on it says nothing about the id.
@@ -622,7 +622,7 @@ fn classify(
     })
 }
 
-/// Read exactly `length` body bytes under the remaining budget, as the head is read;
+/// Reads exactly `length` body bytes under the remaining budget, as the head is read;
 /// `None` when the peer stopped short.
 fn read_body(
     reader: &mut BufReader<TcpStream>,
@@ -661,7 +661,7 @@ fn header_map(headers: &[String]) -> BTreeMap<String, String> {
     map
 }
 
-/// Write the whole response with `Connection: close`: one request per connection.
+/// Writes the whole response with `Connection: close`: one request per connection.
 fn write_status(stream: &mut TcpStream, status: u16) -> io::Result<()> {
     let reason = match status {
         200 => "OK",
@@ -675,7 +675,7 @@ fn write_status(stream: &mut TcpStream, status: u16) -> io::Result<()> {
     stream.flush()
 }
 
-/// Close the connection as nginx and Apache do: shut the write half, then discard what
+/// Closes the connection as nginx and Apache do: shuts the write half, then discards what
 /// still arrives until EOF, [`MAX_BODY`] or the deadline. Closing with unread data makes
 /// Linux send an RST that destroys the response just written, for exactly the forge
 /// posting a body. The discard comes after the response, so none of it reaches a decision.
@@ -719,7 +719,7 @@ mod tests {
     use std::io::BufRead;
 
     impl WebhookRegistry {
-        /// Stop the shared accept thread (flip its flag and join it). Idempotent — a registry
+        /// Stops the shared accept thread (flips its flag and joins it). Idempotent — a registry
         /// that never armed has no server to stop.
         fn shutdown(&self) {
             if let Some(server) = lock(&self.server).as_ref() {
@@ -749,12 +749,12 @@ mod tests {
 
     /// One scripted accept.
     enum ScriptedAccept {
-        /// Hand the loop this connection — the server half of a real loopback pair whose
+        /// Hands the loop this connection — the server half of a real loopback pair whose
         /// client half the test keeps.
         Conn(TcpStream),
-        /// Fail with this errno.
+        /// Fails with this errno.
         Err(i32),
-        /// Panic, reproducing the `unwrap`-on-`try_clone` the vendored server took at
+        /// Panics, reproducing the `unwrap`-on-`try_clone` the vendored server took at
         /// `EMFILE`: the loop never gets to record anything.
         Panic,
         /// An idle window: sleep, then answer `WouldBlock` as a quiet listener does. Lets a
@@ -805,9 +805,9 @@ mod tests {
     /// live server, the bound address, and the per-id sources.
     ///
     /// The listener is bound once and moved *live* into the accept path (`arm_on`) — it is
-    /// never dropped and re-bound. That closes two races the old probe-and-drop shape had:
-    /// a sibling test could not steal the freed port before the registry re-bound it
-    /// (bind-and-drop), and a POST can no longer race an unbound socket, since the socket
+    /// never dropped and re-bound. That closes two races a probe-and-drop shape has: a
+    /// sibling test cannot steal the freed port before the registry re-binds it
+    /// (bind-and-drop), and a POST cannot race an unbound socket, since the socket
     /// is listening the moment `bound` returns (no `sleep`-and-hope for a background arm).
     fn bound(ids: &[&str]) -> Bound {
         bound_under(ids, REQUEST_READ_TIMEOUT)
@@ -848,7 +848,7 @@ mod tests {
     }
 
     impl WebhookRegistry {
-        /// Install a server built over a listener the test holds live (or a scripted one),
+        /// Installs a server built over a listener the test holds live (or a scripted one),
         /// filling the same `server` slot [`arm`](Self::arm) fills — so a later
         /// `next_delivery → arm` sees it present and reuses it (no rebind). Lets a test arm
         /// *synchronously* from a socket it never dropped, closing the bind-and-drop and
@@ -867,7 +867,7 @@ mod tests {
         }
     }
 
-    /// Send a raw `POST /hook/<id>` over a fresh TCP connection and return the response
+    /// Sends a raw `POST /hook/<id>` over a fresh TCP connection and returns the response
     /// status line (dependency-free, like a minimal test stub).
     fn post(addr: SocketAddr, path: &str) -> String {
         raw_request(
@@ -876,7 +876,7 @@ mod tests {
         )
     }
 
-    /// Send `raw` bytes and return the first line of the response. Reads exactly that line,
+    /// Sends `raw` bytes and returns the first line of the response. Reads exactly that line,
     /// not to EOF: the endpoint lingers on the socket after responding (so a body still in
     /// flight cannot RST the answer away), and reading to EOF would sit out that linger on
     /// every request. The timeout stays as the backstop for a response that never comes.
@@ -891,7 +891,7 @@ mod tests {
         status.trim_end().to_string()
     }
 
-    /// Send `raw` over an already-connected socket and return the first response line.
+    /// Sends `raw` over an already-connected socket and returns the first response line.
     fn raw_on(stream: &TcpStream, raw: &str) -> String {
         (&*stream).write_all(raw.as_bytes()).unwrap();
         stream
@@ -902,7 +902,7 @@ mod tests {
         status.trim_end().to_string()
     }
 
-    /// Block until the server closes `peer`, returning how long that took. Panics if the
+    /// Blocks until the server closes `peer`, returning how long that took. Panics if the
     /// server *answers* instead: an incomplete head is evicted, never responded to. A close
     /// with bytes still in the receive queue arrives as an RST rather than a FIN, so a
     /// reset counts as a close too.
@@ -921,7 +921,7 @@ mod tests {
         }
     }
 
-    /// Poll `ready` until it holds, or panic after `within` — the deterministic stand-in
+    /// Polls `ready` until it holds, or panics after `within` — the deterministic stand-in
     /// for a sleep on a cross-thread effect.
     fn wait_until(within: Duration, what: &str, ready: impl Fn() -> bool) {
         let deadline = Instant::now() + within;
@@ -934,7 +934,7 @@ mod tests {
         panic!("timed out waiting for {what}");
     }
 
-    /// Take the next delivery on a background thread and give up after `within`. Every
+    /// Takes the next delivery on a background thread and gives up after `within`. Every
     /// dead-endpoint test goes through this: a registration that lost its liveness signal
     /// blocks **forever**, which would hang the suite rather than redden it — so the bound
     /// is what turns that regression into a failure.
@@ -953,7 +953,7 @@ mod tests {
             .expect("next_delivery must return, not block forever behind a dead endpoint")
     }
 
-    /// Wait for the next delivery, returning whether it ran. `next_delivery` blocks
+    /// Waits for the next delivery, returning whether it ran. `next_delivery` blocks
     /// (internally polling `stop` every `STOP_POLL`) until a terminal outcome — a `Delivered`
     /// (the awaited request) or an `Interrupted` (stop/disconnect) — so one call suffices.
     fn drain_for_run(source: &dyn WebhookSource, stop: &StopToken) -> bool {
@@ -973,9 +973,9 @@ mod tests {
         // The reload shape: `build_reload` constructs EVERY service's trigger (so the
         // running service's id is registered a second time) and then drops the builds it
         // does not hand the supervisor (an unchanged service). Neither half may disturb the
-        // running registration: not the second `register` (it used to evict the live sender,
-        // disconnecting the running trigger) and not the drop (it used to take the id out of
-        // the table, 404ing every later request).
+        // running registration: not the second `register` (evicting the live sender would
+        // disconnect the running trigger) and not the drop (taking the id out of the table
+        // would 404 every later request).
         let mut bound = bound(&["live-long-secret"]);
         let live = bound.source(0);
         let stop = StopToken::new();

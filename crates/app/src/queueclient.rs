@@ -27,7 +27,7 @@ const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// The gutter between the lane column and its capacity.
 const GUTTER: usize = 2;
 
-/// Read or set a queue lane's capacity on a running daemon: every lane, one lane's capacity as
+/// Reads or sets a queue lane's capacity on a running daemon: every lane, one lane's capacity as
 /// a bare number, or a set, absolute so two callers cannot stack. Needs a live daemon, so
 /// `e2e_queue.rs` covers this body.
 pub fn run_queue(
@@ -68,7 +68,7 @@ pub fn run_queue(
     }
 }
 
-/// Dial `target` and set the lane `written` names to `capacity`, or back to its declared
+/// Dials `target` and sets the lane `written` names to `capacity`, or back to its declared
 /// capacity for `None`, reading the daemon's broadcast: the round trip `afkd queue NAME N`
 /// and a script's `daemon.set_capacity`/`daemon.reset_capacity` share. `Err` is why the
 /// command never reached the daemon.
@@ -206,7 +206,7 @@ pub(crate) fn classify(frame: &Frame, queue: &str) -> Option<Report> {
     }
 }
 
-/// Read frames until the broadcast for `queue` arrives, or the wait expires.
+/// Reads frames until the broadcast for `queue` arrives, or the wait expires.
 fn drive(frames: &mpsc::Receiver<Frame>, wait: Duration, queue: &str, endpoint: &str) -> Report {
     client::await_frame(frames, wait, |frame| classify(&frame, queue))
         .unwrap_or_else(|| silent(endpoint))
@@ -218,7 +218,7 @@ fn silent(endpoint: &str) -> Report {
     Report::fail(format!("afkd queue: {}", client::silent(endpoint)))
 }
 
-/// Print a diagnostic about the invocation, prefixed `afkd queue: `, and fail.
+/// Prints a diagnostic about the invocation, prefixed `afkd queue: `, and fails.
 fn refuse(message: &str) -> Outcome {
     eprintln!("afkd queue: {message}");
     Outcome::Failure

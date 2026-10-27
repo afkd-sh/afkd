@@ -1007,9 +1007,9 @@ fn the_checker_bounds_a_constant_type_whose_value_stays_shallow() {
 
 #[test]
 fn a_wrapping_chain_of_10000_is_one_error_on_a_2_mib_thread() {
-    // Today's chain grew its value a level per link: 10,000 links held about 50 million
-    // copied nodes and overflowed the stack. Bounded, it is one error where it crosses
-    // 256, and every link above that one has no value, silently.
+    // Unbounded, the chain would grow its value a level per link: 10,000 links would hold about 50
+    // million copied nodes and overflow the stack. Bounded, it is one error where it crosses 256,
+    // and every link above that one has no value, silently.
     for (form, leaf, wrapped) in [
         ("list", "1", "[ C{} ]"),
         ("map", "1", "{ k: C{} }"),

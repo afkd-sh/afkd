@@ -492,7 +492,7 @@ fn raw(chars: &[char], from: usize, hashes: usize, line: &mut usize) -> (String,
     )
 }
 
-/// Record a literal that starts on `line`, one entry per line of it, unless it is test
+/// Records a literal that starts on `line`, one entry per line of it, unless it is test
 /// code or one identifier.
 fn keep(text: &mut RustText, outside_tests: bool, line: usize, literal: String) {
     if outside_tests && !is_identifier(&literal) {
