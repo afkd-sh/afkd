@@ -1819,7 +1819,7 @@ mod tests {
                      [[kind]]\nname = \"{name}\"\nrole = \"trigger\"\nmain = true\n\
                      [[kind.setting]]\nname = \"board\"\ntype = \"string\"\n\
                      [[kind.setting]]\nname = \"label\"\ntype = \"list[string]\"\n\
-                     [[kind.setting]]\nname = \"poll_interval\"\ntype = \"duration\"\n\
+                     [[kind.setting]]\nname = \"every\"\ntype = \"duration\"\n\
                      [[kind.slot]]\nname = \"on_run\"\n\
                      param = [ {{ name = \"run\", type = \"afkd.Run\" }} ]\n"
                 ),
@@ -2329,9 +2329,8 @@ mod tests {
 
     /// The one fixture both halves build from, shaped like a real config rather than a
     /// placeholder: services in a **package** on **jittered range** intervals, which is
-    /// exactly the service that was observed silent (`lun::refine`, `poll_interval
-    /// 1m..3m`), plus a fixed-cadence sibling so the countdown is asserted over more than
-    /// one trigger shape.
+    /// exactly the service that was observed silent (`lun::refine`, `every 1m..3m`), plus a
+    /// fixed-cadence sibling so the countdown is asserted over more than one trigger shape.
     fn namespaced_fixture() -> Tree {
         vec![
             ("daemon.afkd", "\n\nimport \"lun\"\n".to_string()),

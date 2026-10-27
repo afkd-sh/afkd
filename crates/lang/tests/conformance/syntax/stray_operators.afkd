@@ -3,7 +3,7 @@
 // Spaced apart, `. 5` is a stray `.`, not a number.
 X :: . 5 // error: expected an expression, found `.`
 Y :: 0..<3 // error: unexpected `..<` // hint: `..<` makes a range only in a `for` head: `for i in 0..<n`
-Z :: 1m~2m // error: unexpected `~` // hint: `~` makes a jitter range only as a setting's value, `poll_interval 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
+Z :: 1m~2m // error: unexpected `~` // hint: `~` makes a jitter range only as a setting's value, `every 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
 // Not "missing `;`": the `|` is what is wrong, and `||` is what was meant.
 gate :: proc(a: bool, b: bool) {
   ready := a | b // error: unexpected `|` // hint: `||` is logical or

@@ -2061,7 +2061,7 @@ Full rules: [importing](../lang-v2.md#161-importing), [what a plugin provides](.
 
 ### Claims
 
-The plugin checks the tracker when the service starts and then every `poll_interval`, which takes a jitter range. It claims one item, writes its text to `task.md` in the run's scratch directory and starts the run. The claim belongs to the plugin and is not configurable. `max_attempts` is how many attempts one item gets. The item's new comments are always read back into its run, every 25-35 s while it lasts, with no setting for it. The item's handle reads `card.id`, the plugin's own id for it, and `card.key`, the key afkd holds the claim under.
+The plugin checks the tracker when the service starts and then once per `every`, which takes a jitter range. It claims one item, writes its text to `task.md` in the run's scratch directory and starts the run. The claim belongs to the plugin and is not configurable. `max_attempts` is how many attempts one item gets. The item's new comments are always read back into its run, every 25-35 s while it lasts, with no setting for it. The item's handle reads `card.id`, the plugin's own id for it, and `card.key`, the key afkd holds the claim under.
 
 ```afkd
 import "core"
@@ -2086,12 +2086,12 @@ work :: proc(run: core.Run, card: kanban.Card) {
 }
 
 develop :: service(kanban) {
-  board         "Engineering"
-  api_key       "REPLACE_ME"
-  token         "REPLACE_ME"
-  pick_from     "Up for Grabs"
-  poll_interval 1m~3m
-  max_attempts  3
+  board        "Engineering"
+  api_key      "REPLACE_ME"
+  token        "REPLACE_ME"
+  pick_from    "Up for Grabs"
+  every        1m~3m
+  max_attempts 3
 
   work_dir "/srv/app"
 

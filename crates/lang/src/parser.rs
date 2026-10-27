@@ -509,7 +509,7 @@ impl<'s> Parser<'s> {
             TokenKind::DotDotLt => Diagnostic::error(span, "unexpected `..<`")
                 .hint("`..<` makes a range only in a `for` head: `for i in 0..<n`"),
             TokenKind::Tilde => Diagnostic::error(span, "unexpected `~`").hint(
-                "`~` makes a jitter range only as a setting's value, `poll_interval 1m~3m`, \
+                "`~` makes a jitter range only as a setting's value, `every 1m~3m`, \
                  or marks a named-only parameter: `proc(~at: int)`",
             ),
             TokenKind::Pipe => Diagnostic::error(span, "unexpected `|`").hint("`||` is logical or"),

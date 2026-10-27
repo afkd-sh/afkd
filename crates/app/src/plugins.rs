@@ -723,7 +723,7 @@ main = true
   type = "list[string]"
 
   [[kind.setting]]
-  name = "poll_interval"
+  name = "every"
   type = "duration"
 
   [[kind.slot]]

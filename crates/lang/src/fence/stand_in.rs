@@ -95,7 +95,7 @@ claims = true
   default = 1
 
   [[kind.setting]]
-  name = "poll_interval"
+  name = "every"
   type = "duration"
   jitter = true
   default = "30s"

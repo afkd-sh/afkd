@@ -3181,7 +3181,7 @@ fn every_parser_key_is_documented() {
     // afkd's features → doc, over both manuals.
     let rows = feature_rows();
     let all: BTreeSet<&String> = rows.iter().flat_map(|(_, keys)| keys).collect();
-    for live in ["capacity", "keep_runs", "secret", "on_run", "poll_interval"] {
+    for live in ["capacity", "keep_runs", "secret", "on_run", "max_attempts"] {
         assert!(
             all.contains(&live.to_string()),
             "the inventory lost `{live}` — it is no longer reading the v2 schemas"

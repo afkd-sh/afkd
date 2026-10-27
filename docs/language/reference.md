@@ -359,7 +359,7 @@ poll :: service(interval) {
 - `a jitter range needs two different durations`, for `2m~2m`. Hint: `write one duration for a fixed value`.
 - `a jitter range is written lo~hi, not lo to hi`. Hint: `write 2m~3m`.
 - `` `..` is not an operator ``. Hint: ``a jitter range is `2m~3m`; `..<` is the loop range``.
-- `` unexpected `~` ``, for a range anywhere but a setting's value. Hint: ``` `~` makes a jitter range only as a setting's value, `poll_interval 1m~3m`, or marks a named-only parameter: `proc(~at: int)` ```.
+- `` unexpected `~` ``, for a range anywhere but a setting's value. Hint: ``` `~` makes a jitter range only as a setting's value, `every 1m~3m`, or marks a named-only parameter: `proc(~at: int)` ```.
 - `nil has no type of its own`, for `x := nil`. Its hint says to start the local from a `T?` (§2.6).
 - `nil has no type here`, for a `nil` where no `T?` is expected. Hint: `nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place`.
 - `` missing `,` between list items ``, and `map entries`. Hint: ``separate list items with `,` ``.
@@ -3492,7 +3492,7 @@ A plugin that provides trigger kinds makes them kinds in the files that import i
 
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `poll_interval` | `duration`, or a jitter range | `30s` | the gap between two checks for work |
+| `every` | `duration`, or a jitter range | `30s` | the gap between two checks for work; the first check is at once |
 | `max_attempts` | `int`, at least 1 | `1` | the attempts one item gets |
 
 A claimed item's new comments are always read back into its run when the plugin can read them: every 25-35 s while the run lasts, a fresh draw in that range for each read, and once more after its last agent stops. There is no setting for it.
@@ -3519,12 +3519,12 @@ import "core"
 import "@acme/kanban"
 
 develop :: service(kanban) {
-  board         "Engineering — エンジニアリング"
-  api_key       "REPLACE_ME"
-  token         "REPLACE_ME"
-  pick_from     "Up for Grabs"
-  poll_interval 1m~3m
-  max_attempts  2
+  board        "Engineering — エンジニアリング"
+  api_key      "REPLACE_ME"
+  token        "REPLACE_ME"
+  pick_from    "Up for Grabs"
+  every        1m~3m
+  max_attempts 2
 
   on_claim proc(card: kanban.Card) {
     added := kanban.add_member(card)
@@ -3560,6 +3560,7 @@ develop :: service(kanban) {
 - `kanban.fast is an agent kind, not a service kind`. Hint: `declare an agent of it: agent(kanban.fast)`.
 - `unknown service kind "kanban.prs"`. Hint: `did you mean "kanban.pr"?`. For a plugin the file does not import it is `no plugin named kanban is imported in this file: add import "@acme/kanban"`.
 - `max_attempts must be at least 1, not 0`.
+- `unknown setting "poll_interval" for service(kanban)`. Hint: `did you mean "every"?`: a claiming kind waits between checks with `every`, as `interval` does.
 - `on_claim under service(kanban) takes no run: it runs before any run exists`, and the other slot errors (§10.3).
 - Fails the run: `@acme/kanban sent no title for this card`, when code reads a declared field the plugin did not send.
 
@@ -3910,7 +3911,7 @@ The manifest's tables, whose full rules are the plugin guide's [Manifest v2](../
 ### 13.4 Kinds
 
 - A plugin's **main kind** is written as the bare leaf, `service(kanban)` or `agent(echoer)`, and never spelt out. Every other kind, and every kind of a plugin that marks none main, is `<leaf>.<kind>`: `service(kanban.pr)`, `agent(kanban.fast)`.
-- A **trigger kind** is a service's kind (§11.9). Its manifest declares its settings and its run slots, and whether it claims work. A claiming kind also takes `poll_interval` and `max_attempts`, which afkd reads itself.
+- A **trigger kind** is a service's kind (§11.9). Its manifest declares its settings and its run slots, and whether it claims work. A claiming kind also takes `every` and `max_attempts`, which afkd reads itself.
 - A **worker kind** is an agent's kind (§7.1). Its manifest declares its settings, beside `timeout`, `skills` and `session`, which every kind has (§7.2), and its reply's extra fields (§7.4). A plugin worker kind has no sessions (§7.5).
 - A plugin the file imports under a kind's name wins over that compiled-in kind where the file does not import the kind's std package (§11.1).
 

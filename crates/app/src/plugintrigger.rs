@@ -111,7 +111,7 @@ fn respawn_wait(base: Duration, ceiling: Duration, misses: u32) -> Duration {
 
 /// The two settings afkd reads itself, since the cadence and the attempt bound are the
 /// spine's; they also cross in `hello`. A manifest not declaring them gets the defaults.
-const POLL_INTERVAL_KEY: &str = "poll_interval";
+const EVERY_KEY: &str = "every";
 const MAX_ATTEMPTS_KEY: &str = "max_attempts";
 
 /// How often a claimed unit's comments are re-read mid-run, drawn fresh each time so units
@@ -145,7 +145,7 @@ pub(crate) struct PluginSpine {
     exec: PathBuf,
     /// The trigger settings, lowered to JSON once.
     settings: serde_json::Value,
-    /// The jittered interval between polls, from the block's `poll_interval`.
+    /// The jittered interval between polls, from the block's `every`.
     poll_interval: DurationSpec,
     /// How many attempts one unit gets, from the block's `max_attempts`.
     max_attempts: u32,
@@ -313,10 +313,8 @@ impl PluginSpine {
             proto: decl.proto,
             exec: decl.exec.clone(),
             settings: settings_json(&decl.repeatable, settings),
-            poll_interval: settings.opt_duration_spec(
-                POLL_INTERVAL_KEY,
-                DurationSpec::Fixed(DEFAULT_POLL_INTERVAL),
-            )?,
+            poll_interval: settings
+                .opt_duration_spec(EVERY_KEY, DurationSpec::Fixed(DEFAULT_POLL_INTERVAL))?,
             max_attempts: settings.opt_u32(MAX_ATTEMPTS_KEY, 1)?,
             watch_interval: WATCH_INTERVAL,
             root: root.to_path_buf(),
@@ -2079,7 +2077,7 @@ main = true
   type = "list[string]"
 
   [[kind.setting]]
-  name = "poll_interval"
+  name = "every"
   type = "duration"
 
   [[kind.setting]]
@@ -2754,7 +2752,7 @@ main = true
         // no key is a `list`, so a nested `label` is a plain string.
         let tree = SettingsTree::from_entries(vec![
             scalar("team", "準備 — ready"),
-            scalar("poll_interval", "30s"),
+            scalar("every", "30s"),
             scalar("label", "bug"),
             entry("verbose", None, None),
             entry(
@@ -2784,7 +2782,7 @@ main = true
             settings_json(&repeatable, &tree),
             serde_json::json!({
                 "team": "準備 — ready",
-                "poll_interval": "30s",
+                "every": "30s",
                 "label": ["bug"],
                 "verbose": true,
                 "retry": {"times": "3", "label": "flaky"},
@@ -2852,12 +2850,12 @@ main = true
     #[test]
     fn the_declared_cadence_is_what_the_loop_waits() {
         // The cadence is afkd's, and it comes from the config: the block's own
-        // `poll_interval` is what the loop waits, not the thirty-second default. The
+        // `every` is what the loop waits, not the thirty-second default. The
         // first beat is deliberately immediate (the interval is the gap *between*
         // checks), so the assertion is on the second wait.
         let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, r#"{"fire":false}"#]);
         let mut settings = credentials();
-        settings.push(scalar("poll_interval", "2m"));
+        settings.push(scalar("every", "2m"));
         let armed = Armed::new(&plugin, settings);
         let runner = Arc::new(ScriptRunner::proceeding());
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
@@ -2871,9 +2869,22 @@ main = true
             "the declared cadence, not the default"
         );
 
-        // The control: the same fixture with no `poll_interval` waits the default.
+        // The control: the same fixture with no `every` waits the default.
         let bare = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, r#"{"fire":false}"#]);
         let armed = Armed::new(&bare, credentials());
+        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
+        assert_eq!(
+            drive_bounded(&armed.trigger, &runner, &clock, &StopToken::new()),
+            DriveOutcome::Drained
+        );
+        assert_eq!(clock.waits(), vec![Duration::ZERO, DEFAULT_POLL_INTERVAL]);
+
+        // `poll_interval` is not the cadence's key: a manifest declaring it as its own
+        // passes it through to the plugin, and the loop still waits the default.
+        let renamed = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, r#"{"fire":false}"#]);
+        let mut settings = credentials();
+        settings.push(scalar("poll_interval", "2m"));
+        let armed = Armed::new(&renamed, settings);
         let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
         assert_eq!(
             drive_bounded(&armed.trigger, &runner, &clock, &StopToken::new()),
@@ -2889,7 +2900,7 @@ main = true
         // the *second* on a wait that never elapses — only the run can end it.
         let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":2}"#, r#"{"fire":false}"#]);
         let mut settings = credentials();
-        settings.push(scalar("poll_interval", "2m"));
+        settings.push(scalar("every", "2m"));
         let armed = Armed::new(&plugin, settings);
         let runner = Arc::new(ScriptRunner::proceeding());
         // `Tick::Elapsed` once, then `UntilStop` forever: beat 2 blocks until the gate's

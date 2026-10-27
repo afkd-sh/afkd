@@ -838,9 +838,9 @@ fn assert_fields_exist(documented: &Value, real: &Value, at: &str) {
 /// first beat's poll is then the last one until a client forces a run, so the run the
 /// client asks for is the only run. The rewrite is asserted to have landed.
 fn run_on_arrival() -> String {
-    let config = example("trigger-config").replace("poll_interval 5s", "poll_interval 1h");
+    let config = example("trigger-config").replace("every    5s", "every    1h");
     assert!(
-        config.contains("poll_interval 1h"),
+        config.contains("every    1h"),
         "the trigger config's cadence moved and this rewrite no longer applies:\n{config}"
     );
     config

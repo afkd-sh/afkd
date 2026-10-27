@@ -11,12 +11,12 @@ KANBAN_API_KEY :: "k"
 KANBAN_TOKEN   :: "t"
 
 develop :: service(kanban) {
-  board         KANBAN_BOARD
-  api_key       KANBAN_API_KEY
-  token         KANBAN_TOKEN
-  pick_from     "Up for Grabs"
-  poll_interval 1m~3m
-  max_attempts  3
+  board        KANBAN_BOARD
+  api_key      KANBAN_API_KEY
+  token        KANBAN_TOKEN
+  pick_from    "Up for Grabs"
+  every        1m~3m
+  max_attempts 3
 
   on_claim proc(card: kanban.Card) {
     added := kanban.add_member(card)

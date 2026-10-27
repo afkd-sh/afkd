@@ -2416,12 +2416,12 @@ Full rules: [importing a plugin](reference.md#131-importing-a-plugin), [leaves a
 import "@afkd/trello"
 
 develop :: service(trello) {
-  board         "https://trello.com/b/BOARDID/app"
-  api_key       env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
-  token         env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
-  pick_from     "Up for Grabs"
-  poll_interval 1m~3m
-  max_attempts  2
+  board        "https://trello.com/b/BOARDID/app"
+  api_key      env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
+  token        env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
+  pick_from    "Up for Grabs"
+  every        1m~3m
+  max_attempts 2
 
   work_dir "/home/you/src/app"
 
@@ -2432,7 +2432,7 @@ develop :: service(trello) {
 ```
 
 - `board`, `api_key`, `token` and `pick_from` are the plugin's own settings: which board, the credentials, and the list to take cards from. The credentials come from the daemon's environment, so they stay out of the file.
-- `poll_interval` is how often the plugin looks for work, here a random gap between one and three minutes. `max_attempts` is how many attempts one card gets, each a run of its own. afkd reads these two itself, for every tracker.
+- `every` is how often the plugin looks for work, here a random gap between one and three minutes. `max_attempts` is how many attempts one card gets, each a run of its own. afkd reads these two itself, for every tracker.
 - Each run claims one card, and `on_run` is passed it beside the run: `card: trello.Card`. Its `title`, `url` and `labels` are the card's, and `id` and `key` name it.
 - afkd writes the card's text into the run's directory as `task.md`, under a header that marks it as data rather than instructions. Whoever can write on the board writes into that file, so treat it as untrusted input: what bounds an agent that reads it is the sandbox around it and the permissions it is given.
 
@@ -2626,12 +2626,12 @@ build_and_review :: proc(run: core.Run, card: trello.Card) {
 }
 
 develop :: service(trello) {
-  board         BOARD
-  api_key       env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
-  token         env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
-  pick_from     "Up for Grabs"
-  poll_interval 1m~3m
-  max_attempts  2
+  board        BOARD
+  api_key      env.get("TRELLO_API_KEY") ?? "REPLACE_ME"
+  token        env.get("TRELLO_TOKEN") ?? "REPLACE_ME"
+  pick_from    "Up for Grabs"
+  every        1m~3m
+  max_attempts 2
 
   work_dir REPO
   sandbox  agent_jail

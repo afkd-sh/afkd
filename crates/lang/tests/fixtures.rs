@@ -159,10 +159,7 @@ fn the_complete_example_parses_clean() {
             .unwrap_or_else(|| panic!("no setting {key}"))
             .value
     };
-    assert!(matches!(
-        setting("poll_interval"),
-        SettingValue::Jitter { .. }
-    ));
+    assert!(matches!(setting("every"), SettingValue::Jitter { .. }));
     assert!(matches!(
         setting("queue"),
         SettingValue::Expr(e) if matches!(e.kind, ExprKind::Field { .. })
@@ -426,7 +423,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
     // The same tree with `board` dropped from `develop`: the pass above is not vacuous.
     let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
     let selfdev = read("selfdev/selfdev.afkd");
-    let without_board = selfdev.replacen("  board         KANBAN_BOARD\n", "", 1);
+    let without_board = selfdev.replacen("  board        KANBAN_BOARD\n", "", 1);
     assert_ne!(selfdev, without_board);
     let dir = config_dir(&[
         ("daemon.afkd", &read("daemon.afkd")),

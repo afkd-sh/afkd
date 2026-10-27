@@ -5965,12 +5965,12 @@ mod tests {
         // A realistic kanban trigger block: a URL board and a space-containing pick list, plus
         // a run so the Usage two-up carries real counters.
         m.cards[0].trigger_detail = "kanban · board https://kanban.test/b/abc · \
-             pick_from Up for Grabs · poll_interval 30s"
+             pick_from Up for Grabs · every 30s"
             .to_string();
         m.cards[0].trigger_fields = vec![
             ("board".into(), "https://kanban.test/b/abc".into()),
             ("pick_from".into(), "Up for Grabs".into()),
-            ("poll_interval".into(), "30s".into()),
+            ("every".into(), "30s".into()),
         ];
         let service = m.cards[0].name.clone();
         let elapsed = std::time::Duration::from_secs(4);
@@ -6018,10 +6018,10 @@ mod tests {
 
     #[test]
     fn info_view_values_align_per_panel_independently() {
-        // Each panel pads its label column to its OWN widest label — a wide Trigger label
-        // (`Poll interval`, 13) does NOT push Overview's narrower values (widest `Next run`, 8)
+        // Each panel pads its label column to its OWN widest label — a wider Trigger label
+        // (`Pick from`, 9) does NOT push Overview's narrower values (widest `Next run`, 8)
         // right. Within Overview the value column is shared (State/Group/Next run); across panels
-        // Overview's value *offset* from its label (8+3) is narrower than Trigger's (13+3) — proof
+        // Overview's value *offset* from its label (8+3) is narrower than Trigger's (9+3) — proof
         // the alignment is per-panel, not one page-wide column (which would make the two
         // offsets equal).
         let (w, h) = (160u16, 40u16);

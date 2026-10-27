@@ -655,7 +655,7 @@ pub fn trigger(kind: &str) -> Option<KindSchema> {
 /// The keys afkd reads from every claim-bearing trigger kind (§13.8).
 pub fn claim_common() -> Schema {
     Schema::new(vec![
-        Key::new("poll_interval", ValueType::Duration)
+        Key::new("every", ValueType::Duration)
             .jitter()
             .default(ms(30 * SECOND)),
         Key::new(
@@ -772,7 +772,7 @@ pub(crate) fn check_body<'a, 'b, C: SettingsCx<'a>>(
     for setting in &body.settings {
         let name = setting.key.name.as_str();
         let Some(key) = schema.key(name) else {
-            misspelt.extend(nearest(name, &names));
+            misspelt.extend(stands_for(name, &names));
             unknown_key(cx, setting, schema, site);
             cx.untyped(&setting.value);
             continue;
@@ -809,6 +809,21 @@ pub(crate) fn check_body<'a, 'b, C: SettingsCx<'a>>(
     seen
 }
 
+/// A key's former name and the key that took it over, so a written former name is pointed
+/// at its successor: a claim-bearing kind waits between checks with `every`, as `interval`
+/// does (§13.8).
+const RENAMED_KEYS: [(&str, &str); 1] = [("poll_interval", "every")];
+
+/// The key of `names` an unknown `name` stands for: its successor, when the schema has it,
+/// else the nearest spelling.
+fn stands_for<'n>(name: &str, names: &[&'n str]) -> Option<&'n str> {
+    names
+        .iter()
+        .copied()
+        .find(|key| RENAMED_KEYS.contains(&(name, *key)))
+        .or_else(|| nearest(name, names))
+}
+
 fn unknown_key<'a, C: SettingsCx<'a>>(
     cx: &mut C,
     setting: &'a Setting,
@@ -826,7 +841,7 @@ fn unknown_key<'a, C: SettingsCx<'a>>(
             .hint(format!("remove it, or declare agent({kind})")),
         _ => {
             let names = schema.names();
-            match nearest(name, &names) {
+            match stands_for(name, &names) {
                 Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
                 None => {
                     let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
@@ -2260,18 +2275,15 @@ mod tests {
         let manifest = KindSchema {
             settings: Schema::new(vec![
                 Key::new("board", ValueType::string()).required(),
-                Key::new("poll_interval", ValueType::string()),
+                Key::new("every", ValueType::string()),
             ]),
             claims: true,
             ..KindSchema::default()
         };
         let trigger = plugin_kind(&manifest, false);
         assert!(trigger.claims);
-        assert_eq!(
-            trigger.settings.names(),
-            ["poll_interval", "max_attempts", "board"]
-        );
-        assert!(trigger.settings.key("poll_interval").unwrap().jitter);
+        assert_eq!(trigger.settings.names(), ["every", "max_attempts", "board"]);
+        assert!(trigger.settings.key("every").unwrap().jitter);
         let worker = plugin_kind(&manifest, true);
         assert!(!worker.claims);
         assert_eq!(

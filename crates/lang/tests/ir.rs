@@ -463,7 +463,7 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         }))
     );
     assert_eq!(
-        develop.get("poll_interval"),
+        develop.get("every"),
         Some(&SettingValue::Jitter(
             Value::Duration(60_000),
             Value::Duration(180_000)

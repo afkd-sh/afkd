@@ -187,9 +187,9 @@ digest :: service(interval) {{
 }}
 
 develop :: service(kanban) {{
-  board         "https://kanban.example/b/42/看板"
-  poll_interval 100ms
-  max_attempts  1
+  board        "https://kanban.example/b/42/看板"
+  every        100ms
+  max_attempts 1
 
   on_run proc(run: core.Run, card: kanban.Card) {{
     kanban.note("from the trigger — #{{card.key}}", labels=["trigger"])

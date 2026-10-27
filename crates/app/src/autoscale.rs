@@ -3174,7 +3174,7 @@ mod tests {
              source = \"https://example.com/linear\"\nexec = \"afkd-linear\"\n\n\
              [[kind]]\nname = \"linear\"\nrole = \"trigger\"\nmain = true\n\
              [[kind.setting]]\nname = \"board\"\ntype = \"string\"\nrequired = true\n\
-             [[kind.setting]]\nname = \"poll_interval\"\ntype = \"duration\"\n\
+             [[kind.setting]]\nname = \"every\"\ntype = \"duration\"\n\
              [[kind.slot]]\nname = \"on_run\"\n\
              param = [ { name = \"run\", type = \"afkd.Run\" } ]\n",
         )
@@ -3216,11 +3216,11 @@ mod tests {
                     hold :: queue {{ capacity 0 }}
 
                     bosse :: service(linear) {{
-                      board         "https://linear.example/acme/板-backlog"
-                      poll_interval 1h
-                      instances     auto
-                      queue         hold
-                      work_dir      "{work}"
+                      board     "https://linear.example/acme/板-backlog"
+                      every     1h
+                      instances auto
+                      queue     hold
+                      work_dir  "{work}"
                       on_run proc(run: core.Run) {{
                         $ true
                       }}

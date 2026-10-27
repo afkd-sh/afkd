@@ -842,8 +842,8 @@ holder :: service(interval) {{
 }}
 
 waiter :: service(inbox) {{
-  dir           "{inbox}"
-  poll_interval 30s
+  dir   "{inbox}"
+  every 30s
 
   work_dir "{root}"
   queue    heavy

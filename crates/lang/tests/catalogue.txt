@@ -166,7 +166,7 @@ X :: 0..<3
 daemon.afkd:1:8: error: unexpected `~`
 X :: 1m~2m
        ^
-  hint: `~` makes a jitter range only as a setting's value, `poll_interval 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
+  hint: `~` makes a jitter range only as a setting's value, `every 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
 == parser/jitter_written_with_to ==
 daemon.afkd:3:9: error: a jitter range is written lo~hi, not lo to hi
   every 4m to 7m

@@ -527,13 +527,13 @@ mod tests {
         // `validate` never samples, so the check is deterministic.
         for (spelling, line) in [("2m..2m", 4), ("3m..2m", 9)] {
             let t = SettingsTree::from_entries(vec![SettingsEntry {
-                key: "poll_interval".into(),
+                key: "every".into(),
                 line,
                 value: Some(SettingsValue::Scalar(spelling.into())),
                 block: None,
             }]);
-            let err = t.duration_spec("poll_interval").unwrap_err();
-            assert_eq!(err.key, "poll_interval");
+            let err = t.duration_spec("every").unwrap_err();
+            assert_eq!(err.key, "every");
             assert_eq!(err.line, line);
             assert!(err.problem.contains("low must be below high"), "{err:?}");
         }

@@ -4300,7 +4300,7 @@ main = true
   required = true
 
   [[kind.setting]]
-  name = "poll_interval"
+  name = "every"
   type = "duration"
 
   [[kind.setting]]

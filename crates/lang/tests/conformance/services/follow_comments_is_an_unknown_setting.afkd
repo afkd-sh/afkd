@@ -15,7 +15,7 @@ develop :: service(kanban) {
   api_key         KANBAN_API_KEY
   token           KANBAN_TOKEN
   pick_from       "Up for Grabs"
-  poll_interval   1m~3m
+  every           1m~3m
   follow_comments 2m // error: unknown setting "follow_comments" for service(kanban) // hint: its settings are on_run, on_start, on_stop, work_dir, sandbox, queue, priority, env, autostart, keep_runs, stop_on_fail, instances, …
 
   on_run proc(run: core.Run, card: kanban.Card) {

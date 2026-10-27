@@ -560,9 +560,9 @@ groomer :: agent(kanban.fast) {
 }
 
 groom :: service(kanban) {
-  board         "https://kanban.example/b/42/看板"
-  pick_from     "Discussion"
-  poll_interval 1m~3m
+  board     "https://kanban.example/b/42/看板"
+  pick_from "Discussion"
+  every     1m~3m
 
   on_run proc(run: core.Run, card: kanban.Card) {
     $ true
@@ -586,7 +586,7 @@ groom :: service(kanban) {
         trigger.settings.opt_scalar("board"),
         Some("https://kanban.example/b/42/看板")
     );
-    assert_eq!(trigger.settings.opt_scalar("poll_interval"), Some("1m..3m"));
+    assert_eq!(trigger.settings.opt_scalar("every"), Some("1m..3m"));
 }
 
 #[test]

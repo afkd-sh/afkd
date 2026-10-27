@@ -887,17 +887,18 @@ next, and only the empty list keeps brackets: `[ ]`. Runs never overlap, and the
 
 ### Durations and jitter
 
-On the repeating waits — `interval`'s `every` and a tracker's `poll_interval` — a range
-`lo~hi` (`every 2m~3m`) picks a fresh duration in it on **each** cycle, so several copies
-of a service stop running in lockstep. `lo < hi` is required; an equal or inverted range
-is an error naming the key, and so is a range where the key takes one duration
-(`debounce`, an agent's `timeout`).
+On the repeating waits — `every` on `interval` and on a tracker — a range `lo~hi`
+(`every 2m~3m`) picks a fresh duration in it on **each** cycle, so several copies of a
+service stop running in lockstep. `lo < hi` is required; an equal or inverted range is an
+error naming the key, and so is a range where the key takes one duration (`debounce`, an
+agent's `timeout`).
 
-The two waits differ in when the first one happens. `poll_interval` is the gap **between**
-checks: a poller checks the moment it starts — at boot, after a reload, on a hand start, or
-when an `instances auto` pool starts a copy — and only then falls into its cadence. `every`
-is the gap **before** every run, the first included: an `interval` service waits out its
-period before it runs at all. The one exception is [`catch_up`](#catch-up).
+The two waits differ in when the first one happens. A tracker's `every` is the gap
+**between** checks: a poller checks the moment it starts — at boot, after a reload, on a
+hand start, or when an `instances auto` pool starts a copy — and only then falls into its
+cadence. `interval`'s `every` is the gap **before** every run, the first included: an
+`interval` service waits out its period before it runs at all. The one exception is
+[`catch_up`](#catch-up).
 
 ### `interval`
 
@@ -1221,14 +1222,14 @@ Each plugin's README — `https://github.com/afkd-sh/afkd-plugins/tree/main/@afk
 also ships its tracker's write-back skill under its own install name, such as
 `@afkd/trello/trello` ([Skills](#skills)).
 
-afkd itself reads two settings from any claim-bearing kind (`poll_interval` takes a range, as
+afkd itself reads two settings from any claim-bearing kind (`every` takes a range, as
 [Durations and jitter](#durations-and-jitter) says); the plugin's manifest declares the rest,
 its hooks and the parameters of each:
 
-| Key             | Type                         | Default | Notes |
-|-----------------|------------------------------|---------|-------|
-| `poll_interval` | `duration` or a jitter range | `30s`   | the gap between checks |
-| `max_attempts`  | `int`                        | `1`     | the attempts one item gets |
+| Key            | Type                         | Default | Notes |
+|----------------|------------------------------|---------|-------|
+| `every`        | `duration` or a jitter range | `30s`   | the gap between checks |
+| `max_attempts` | `int`                        | `1`     | the attempts one item gets |
 
 A claimed item's new comments are always read back into its run, when the tracker's plugin
 supports it: every 25-35 s while the run lasts, a fresh draw in that range for each read, and
@@ -1263,12 +1264,12 @@ task :: proc(run: core.Run, card: trello.Card) {
 }
 
 develop :: service(trello) {
-  board         TRELLO_BOARD
-  api_key       "REPLACE_ME"
-  token         "REPLACE_ME"
-  pick_from     "Up for Grabs"
-  poll_interval 1m~3m
-  max_attempts  2
+  board        TRELLO_BOARD
+  api_key      "REPLACE_ME"
+  token        "REPLACE_ME"
+  pick_from    "Up for Grabs"
+  every        1m~3m
+  max_attempts 2
 
   work_dir "/path/to/widgets"
 

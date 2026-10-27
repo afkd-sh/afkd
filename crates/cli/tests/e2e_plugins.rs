@@ -84,8 +84,8 @@ fn a_scoped_plugin_is_discovered_listed_and_resolves() {
     // and shape, and imported by that name. The negative control comes first: the identical
     // config with nothing installed still fails.
     let dir = dir_with_config(&scoped_trigger_config(
-        "  api_key       \"lin_api_abc123\"\n  team          \"media\"\n  \
-         poll_interval 2m\n  label         [ \"bug\", \"ops\" ]",
+        "  api_key \"lin_api_abc123\"\n  team    \"media\"\n  \
+         every   2m\n  label   [ \"bug\", \"ops\" ]",
     ));
 
     let (out, err, code) = run(dir.path(), &["validate"]);
@@ -131,6 +131,40 @@ fn a_scoped_plugin_is_discovered_listed_and_resolves() {
         !card.contains("Plugin manifest"),
         "a discovered scoped plugin carries no load fault: {card}"
     );
+}
+
+#[test]
+fn poll_interval_is_unknown_on_a_claiming_kind_and_every_validates() {
+    // A kind that claims work waits between checks with `every`, as `interval` does. The
+    // plugin declares neither key, so `poll_interval` is nobody's: refused once, with the
+    // hint naming its successor. The control: the same block with `every` is valid.
+    let body = |cadence: &str| {
+        format!(
+            "  api_key \"lin_api_abc123\"\n  team    \"媒体 — media\"\n  {cadence}\n  \
+             label   [ \"bug\", \"ops\" ]"
+        )
+    };
+    let dir = dir_with_config(&trigger_config(&body("poll_interval 1m~3m")));
+    install(dir.path(), "@local/linear", &manifest());
+
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    let report = format!("{out}{err}");
+    assert_eq!(code, Some(1), "poll_interval: {report}");
+    assert!(
+        report.contains("unknown setting \"poll_interval\" for service(linear)"),
+        "{report}"
+    );
+    assert!(report.contains("hint: did you mean \"every\"?"), "{report}");
+    assert_eq!(report.matches("error: ").count(), 1, "one fault: {report}");
+
+    std::fs::write(
+        daemon_afkd(dir.path()),
+        trigger_config(&body("every   1m~3m")),
+    )
+    .expect("rewrite the config");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "every: {out}{err}");
+    assert!(out.contains("valid"), "{out}{err}");
 }
 
 /// A `daemon.afkd` whose `cards` service sends each unit to a `claude` agent, and whose

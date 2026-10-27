@@ -549,7 +549,7 @@ mod tests {
             card.icon = "🚀".to_string();
             card.description = "mails the 每日 listing summary ✓ to the ops list".to_string();
             card.trigger_detail = "kanban · board https://kanban.test/b/At7UjH6z/noodles · \
-                pick_from Up for Grabs · require_member self · poll_interval 30s"
+                pick_from Up for Grabs · require_member self · every 30s"
                 .to_string();
             card.trigger_fields = vec![
                 (
@@ -558,7 +558,7 @@ mod tests {
                 ),
                 ("pick_from".into(), "Up for Grabs".into()),
                 ("require_member".into(), "self".into()),
-                ("poll_interval".into(), "30s".into()),
+                ("every".into(), "30s".into()),
             ];
             card.next_run_at = Some(at + Duration::from_secs(12 * 60));
             (m, at)
@@ -606,7 +606,7 @@ Trigger
   Board = …/b/At7UjH6z/noodles
   Pick from = Up for Grabs
   Require member = self
-  Poll interval = 30s
+  Every = 30s
 Activity
   Started = 14:40:00 (5m 4s ago)
   Last run = 14:45:03 (ok, 1m)

@@ -604,7 +604,7 @@ retry :: proc(cmd: string, ~pause: duration = 5s) -> bool {
   return r.ok || r.stdout == "名前 🦀"
 }
 develop :: service(kanban) {
-  poll_interval 1m~3m
+  every 1m~3m
   env { GH_TOKEN: GH_TOKEN }
 }
 "##;
@@ -671,7 +671,7 @@ develop :: service(kanban) {
     assert_eq!(text(def.kind_span), "service");
     assert!(text(def.span).starts_with("service(kanban) {"));
     let body = def.body.as_ref().unwrap();
-    assert_eq!(text(body.settings[0].span), "poll_interval 1m~3m");
+    assert_eq!(text(body.settings[0].span), "every 1m~3m");
     assert_eq!(text(body.settings[0].value.span()), "1m~3m");
     let SettingValue::Expr(env) = &body.settings[1].value else {
         panic!("a map")

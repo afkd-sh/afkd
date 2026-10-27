@@ -411,7 +411,7 @@ kanban.fast, action kanban.move_to, withable kanban.lock`.
 |---|---|
 | `[[handle]]` | a handle type: `name`, `Ada_Case` like every type (`Card`, `Pull_Request`; install refuses another case), which a config writes as `leaf.Name` (`kanban.Card`), and its `[[handle.field]]`s |
 | `[[handle.field]]` | one read-only field of the handle beyond `id` and `key`: `name` and `type` |
-| `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so its slots are passed the item's handle and afkd's claim keys (`poll_interval`, `max_attempts`) apply |
+| `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so its slots are passed the item's handle and afkd's claim keys (`every`, `max_attempts`) apply |
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo~hi` range), `required = true` or a `default` |
 | `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
 | `[[kind.reply]]` | a worker's reply field beyond `ok`, `text`, `duration` and `error`: `name` and `type` |
@@ -580,7 +580,7 @@ JSON on its stdin and stdout. Three calls every plugin answers, a `call` for eac
 
 <!-- example: trigger-transcript -->
 ```text
-→ {"call":"hello","proto":2,"kind":"inbox","service":"intake","roster":["intake"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue","poll_interval":"5s"}}
+→ {"call":"hello","proto":2,"kind":"inbox","service":"intake","roster":["intake"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue","every":"5s"}}
 ← {"ok":true,"proto":2}
 
 → {"call":"poll"}
@@ -604,7 +604,7 @@ The last two are the service's `on_done` hook calling the plugin's two actions, 
 
 - **`hello`** is sent once, when the service arms. It carries the protocol version you
   must agree with and every setting the operator's service gave your kind, a scalar as a
-  string (`"poll_interval":"5s"`). Answer `{"ok":true,"proto":2}`; anything else ends the
+  string (`"every":"5s"`). Answer `{"ok":true,"proto":2}`; anything else ends the
   service. The reply may also list the optional calls you answer, as `"calls":[…]`.
 
   It also says who is asking, for a plugin that parks or claims work others can see.
@@ -647,7 +647,7 @@ everything below is done for you, and doing it yourself is either impossible or 
 
 | afkd owns | What that means for you |
 |---|---|
-| the cadence | `poll_interval` (default 30s) is jittered and the first beat is immediate. Do not sleep in `poll`; return promptly |
+| the cadence | `every` (default 30s) is jittered and the first beat is immediate. Do not sleep in `poll`; return promptly |
 | the operator's `[t]` run now | a run forced from the dashboard polls you off-cadence. A `poll` may arrive at any time |
 | the queue lane | a run's `queue` lane is entered **before** you are asked, so a lane at capacity means you are not polled |
 | the claim journal and the run name | afkd mints the run directory and records the claim. `finish` tells you the name it minted |
@@ -678,7 +678,7 @@ exists to contain it. So there is no way to do it: you return `files`, afkd writ
 
 ### Two settings afkd reads itself
 
-`poll_interval` and `max_attempts` are read by afkd out of the service of any kind that
+`every` and `max_attempts` are read by afkd out of the service of any kind that
 `claims`, because the cadence and the attempt bound are the spine's. Your manifest does
 **not** declare them, and an operator may write them all the same. They also cross in
 `hello`, which costs nothing and tells you your own cadence.
@@ -774,9 +774,9 @@ import "@local/inbox"
 HOME :: env.get("HOME") ?? "/root"
 
 intake :: service(inbox) {
-  work_dir      "#{HOME}/inbox"
-  dir           "#{HOME}/inbox/queue"
-  poll_interval 5s
+  work_dir "#{HOME}/inbox"
+  dir      "#{HOME}/inbox/queue"
+  every    5s
 
   on_run proc(run: core.Run, item: inbox.Item) {
     $ cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM

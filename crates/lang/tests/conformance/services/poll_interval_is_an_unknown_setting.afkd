@@ -1,0 +1,45 @@
+// case: fail
+// spec: 13.8, 13.1
+// A kind that claims work waits between checks with `every`, as `interval` waits between
+// runs. `poll_interval` is no setting of either, fixed or as a range, and its hint names
+// `every`, where the schema has it. On `interval` the written key stands for the
+// required `every`, so the block gets the one error, not a second one for the missing key.
+import "core"
+import "core:interval"
+import "@test/kanban"
+
+KANBAN_BOARD   :: "b0ard1d"
+KANBAN_API_KEY :: "k"
+KANBAN_TOKEN   :: "t"
+
+develop :: service(kanban) {
+  board         KANBAN_BOARD
+  api_key       KANBAN_API_KEY
+  token         KANBAN_TOKEN
+  pick_from     "Up for Grabs"
+  poll_interval 1m~3m // error: unknown setting "poll_interval" for service(kanban) // hint: did you mean "every"?
+
+  on_run proc(run: core.Run, card: kanban.Card) {
+    $ echo working on #{card.title}
+  }
+}
+
+discuss :: service(kanban) {
+  board         KANBAN_BOARD
+  api_key       KANBAN_API_KEY
+  token         KANBAN_TOKEN
+  pick_from     "Diskussion — 議論"
+  poll_interval 2m // error: unknown setting "poll_interval" for service(kanban) // hint: did you mean "every"?
+
+  on_run proc(run: core.Run, card: kanban.Card) {
+    $ echo talking about #{card.title}
+  }
+}
+
+beat :: service(interval) {
+  poll_interval 5m // error: unknown setting "poll_interval" for service(interval) // hint: did you mean "every"?
+
+  on_run proc(run: core.Run) {
+    $ echo "ハートビート ✓"
+  }
+}

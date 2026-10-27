@@ -1000,7 +1000,7 @@ mod tests {
     #[test]
     fn poll_loop_checks_at_once_on_arming_then_takes_the_interval() {
         // A poller checks the moment it arms — its first wait is `ZERO`, with no
-        // `poll_interval` in front of it, so a freshly minted pool copy starts claiming
+        // `every` in front of it, so a freshly minted pool copy starts claiming
         // within its `init` time. An *empty* first check falls straight back to a
         // freshly sampled interval, so nothing spins the vendor API at arm.
         let gate = RunGate::new();

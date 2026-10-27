@@ -158,13 +158,13 @@ task :: proc(run: core.Run) {
 }
 
 develop :: service(kanban) {
-  board         KANBAN_BOARD
-  api_key       KANBAN_API_KEY
-  token         KANBAN_TOKEN
-  pick_from     "Up for Grabs"
-  min_age       1m
-  max_attempts  2
-  poll_interval 1m~3m
+  board        KANBAN_BOARD
+  api_key      KANBAN_API_KEY
+  token        KANBAN_TOKEN
+  pick_from    "Up for Grabs"
+  min_age      1m
+  max_attempts 2
+  every        1m~3m
 
   on_claim proc(card: kanban.Card) {
     added := kanban.add_member(card)
@@ -230,14 +230,14 @@ discuss_task :: proc() {
 }
 
 discuss :: service(kanban) {
-  board         KANBAN_BOARD
-  api_key       KANBAN_API_KEY
-  token         KANBAN_TOKEN
-  pick_from     "Discussion"
-  discuss_with  anyone
-  min_age       1m
-  max_attempts  1
-  poll_interval 1m~3m
+  board        KANBAN_BOARD
+  api_key      KANBAN_API_KEY
+  token        KANBAN_TOKEN
+  pick_from    "Discussion"
+  discuss_with anyone
+  min_age      1m
+  max_attempts 1
+  every        1m~3m
 
   work_dir    REPO
   sandbox     repo_jail

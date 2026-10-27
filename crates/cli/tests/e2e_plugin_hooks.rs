@@ -179,9 +179,9 @@ fn config(home: &Path, on_claim: bool) -> String {
 import "@acme/kanban"
 
 develop :: service(kanban) {{
-  board         "https://kanban.example/b/42/看板"
-  poll_interval 100ms
-  max_attempts  1
+  board        "https://kanban.example/b/42/看板"
+  every        100ms
+  max_attempts 1
 
 {claim}  on_run proc(run: core.Run, card: kanban.Card) {{
     $ echo ran $KANBAN_KEY #{{card.id}} >> '{ran}'
@@ -569,9 +569,9 @@ fn drain_config(home: &Path, max_attempts: u32, tail: &str, hooks: &str, extra: 
 import "@acme/kanban"
 
 develop :: service(kanban) {{
-  board         "https://kanban.example/b/42/看板"
-  poll_interval 100ms
-  max_attempts  {max_attempts}
+  board        "https://kanban.example/b/42/看板"
+  every        100ms
+  max_attempts {max_attempts}
 
   on_run proc(run: core.Run, card: kanban.Card) {{
     {block}
@@ -998,9 +998,9 @@ fn a_force_quit_still_kills_a_running_hook() {
 import "@acme/kanban"
 
 develop :: service(kanban) {{
-  board         "https://kanban.example/b/42/看板"
-  poll_interval 100ms
-  max_attempts  1
+  board        "https://kanban.example/b/42/看板"
+  every        100ms
+  max_attempts 1
 
   on_run proc(run: core.Run, card: kanban.Card) {{
     $ echo ran #{{card.key}} >> '{ran}'
@@ -1043,4 +1043,63 @@ develop :: service(kanban) {{
         !dir.join("hook.end").exists(),
         "the force quit cut the hook:\n{said}"
     );
+}
+
+/// Whether [`exec`] has counted `n` polls within `budget`.
+fn polls_reach(home: &Path, n: u32, budget: Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        let polls = std::fs::read_to_string(home.join("polls")).unwrap_or_default();
+        if polls.trim().parse::<u32>().is_ok_and(|polls| polls >= n) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A tracker's `every` is the gap between two checks for work, as `interval`'s is between
+/// two runs. With nothing to hand out, `every 100ms` polls four times well inside the
+/// budget; the control, the same block without the line, checks once at arming and then
+/// waits the thirty-second default, so no second poll comes in the next two seconds.
+#[test]
+fn every_is_the_gap_between_two_checks_for_work() {
+    let home = home_configured(&[], "kanban:1", |home| config(home, false));
+    let dir = home.path();
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let daemon = spawn_headless_streaming(dir, &[]);
+    let polled = polls_reach(dir, 4, BUDGET);
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(BUDGET);
+    let said = narration(dir, &out.stderr);
+    assert!(polled, "every 100ms never reached a fourth poll:\n{said}");
+    assert_eq!(out.status.code(), Some(0), "a graceful quit:\n{said}");
+
+    let config = config(dir, false);
+    let bare = config.replace("  every        100ms\n", "");
+    assert_ne!(
+        bare, config,
+        "the cadence line moved and the control no longer applies"
+    );
+    std::fs::write(daemon_afkd(dir), bare).expect("rewrite the config");
+    for counted in ["polls", "calls.jsonl"] {
+        std::fs::remove_file(dir.join(counted)).expect("clear the first leg's count");
+    }
+
+    let daemon = spawn_headless_streaming(dir, &[]);
+    let first = polls_reach(dir, 1, BUDGET);
+    let second = polls_reach(dir, 2, Duration::from_secs(2));
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(BUDGET);
+    let said = narration(dir, &out.stderr);
+    assert!(first, "the tracker never checked at arming:\n{said}");
+    assert!(
+        !second,
+        "a second poll came before the 30s default:\n{said}"
+    );
+    assert_eq!(out.status.code(), Some(0), "a graceful quit:\n{said}");
 }

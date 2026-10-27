@@ -1248,7 +1248,7 @@ mod tests {
                 &setting("board", "type = \"string\"\nrequired = true"),
                 &setting("api_key", "type = \"string\"\nrequired = true"),
                 &setting("token", "type = \"string\"\nrequired = true"),
-                &setting("poll_interval", "type = \"duration\""),
+                &setting("every", "type = \"duration\""),
                 &setting("without_label", "type = \"list[string]\""),
                 "[[kind.slot]]\nname = \"on_run\"\n\
                  param = [ { name = \"run\", type = \"afkd.Run\" } ]\n",
