@@ -46,8 +46,8 @@ drift, and are kept:
 - **unit** — a `unit test`, a duration *unit* (`ms`/`s`/`m`/`h`), a Rust *unit
   struct*, or a *systemd unit*. There is no concept simply named "unit".
 - **job** — only the English idiom "X's job" (X's responsibility — `validate`'s
-  job, the glob's job) and "the deep-fuzz CI job". There is **no concept named
-  `job`**.
+  job, the glob's job) and "a CI job" (`ci`, `soak`). There is **no concept
+  named `job`**.
 - **task** — a `WorkerTask` (the request value handed to a worker), a `tokio`
   task, or "this task's scope" in prose about a change.
 - **worker** — the code seam that turns an agent and a prompt into a real

@@ -158,6 +158,6 @@ mod triggers;
 mod warning;
 
 /// Repo-wide proptest sample count, four times proptest's stock 256. `PROPTEST_CASES`
-/// still overrides it, so a deep-fuzz job can dial it up without touching the source.
+/// still overrides it, so a run can dial it up without touching the source.
 #[cfg(test)]
 pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;
