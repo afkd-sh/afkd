@@ -235,7 +235,7 @@ To write a digest of yesterday's changes every weekday morning, use `daily`:
 ```afkd
 digest :: service(daily) {
   at       "08:30"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
   work_dir "/home/you/notes"
@@ -246,7 +246,7 @@ digest :: service(daily) {
 }
 ```
 
-`at` takes 24-hour times, and several are written with commas between them, `at "08:30", "17:00"`. `days` limits the days, and `timezone` names the zone the times are read in, the system's own if you leave it out. A time that passes while afkd is down is skipped, unless the service sets `catch_up true`.
+`at` takes 24-hour times, and several are written with commas between them, `at "08:30", "17:00"`. `day` limits the days, and `timezone` names the zone the times are read in, the system's own if you leave it out. A time that passes while afkd is down is skipped, unless the service sets `catch_up true`.
 
 Full rules: [`daily`](reference.md#113-daily).
 
@@ -364,7 +364,7 @@ backup :: service(interval) {
 
 digest :: service(daily) {
   at       "08:30"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
   work_dir NOTES

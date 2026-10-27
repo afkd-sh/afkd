@@ -832,7 +832,7 @@ ship :: proc(run: core.Run, target: Target) {
 
 nightly :: service(daily) {
   at       "02:30"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
   work_dir     REPO
@@ -875,11 +875,11 @@ overlap.
 | `interval` | `catch_up` | `bool`                                     | `false`            |
 | `hourly`   | `at`       | `list[string]` of `":MM"`                  | **required**       |
 | `hourly`   | `between`  | `list[string]` of two `"HH:MM"`, half-open | all day            |
-| `hourly`   | `days`     | `list` of `mon` … `sun`                    | every day          |
+| `hourly`   | `day`      | `list` of `mon` … `sun`                    | every day          |
 | `hourly`   | `timezone` | `string`, an IANA zone                     | system local       |
 | `hourly`   | `catch_up` | `bool`                                     | `false`            |
 | `daily`    | `at`       | `list[string]` of `"HH:MM"`                | **required**       |
-| `daily`    | `days`     | `list` of `mon` … `sun`                    | every day          |
+| `daily`    | `day`      | `list` of `mon` … `sun`                    | every day          |
 | `daily`    | `timezone` | `string`, an IANA zone                     | system local       |
 | `daily`    | `catch_up` | `bool`                                     | `false`            |
 | `monthly`  | `day`      | `list` of day tokens                       | **required**       |
@@ -914,7 +914,7 @@ day token is an int `1`–`31`, `last` (the month's real last day), or
 `first_mon`, `last_fri`, `first_weekday` (the month's first business day). `day` is a set,
 de-duplicated. A number above 28, or a `fifth_mon`-style token, warns and runs only in the
 months that have it — use `last` for "the last day of every month". `weekday` belongs to
-`day` only; `days` wants `[ mon, tue, wed, thu, fri ]`.
+`monthly`'s `day` only; `daily`'s and `hourly`'s `day` wants `[ mon, tue, wed, thu, fri ]`.
 
 **`catch_up`** (the four clock kinds): off unless written. On, afkd remembers when the
 service is next due, across restarts and the host's sleep: **one** missed run is made up
@@ -975,7 +975,7 @@ heartbeat :: service(interval) {
 sweep :: service(hourly) {
   at       ":15", ":45"
   between  "09:00", "17:00"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Europe/Lisbon"
 
   on_run proc(run: core.Run) {
@@ -985,7 +985,7 @@ sweep :: service(hourly) {
 
 reports :: service(daily) {
   at       "09:00", "17:30"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Africa/Nairobi"
   catch_up true
 

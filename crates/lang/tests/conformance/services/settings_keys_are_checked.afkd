@@ -18,9 +18,9 @@ open :: sandbox { } // error: sandbox "open" sets none of network, read_only and
 
 nightly :: service(daily) {
   at       "09:00"
-  days     [ mon, "tue", fri ] // error: tue is a bare word here // hint: write tue, without quotes
-  dys      [ sat ] // error: unknown setting "dys" for service(daily) // hint: did you mean "days"?
-  days     [ sat ] // error: setting "days" is set twice // note: the first is here (daemon.afkd:21) // hint: remove one of them
+  day      [ mon, "tue", fri ] // error: tue is a bare word here // hint: write tue, without quotes
+  days     [ sat ] // error: unknown setting "days" for service(daily) // hint: did you mean "day"?
+  day      [ sat ] // error: setting "day" is set twice // note: the first is here (daemon.afkd:21) // hint: remove one of them
   priority urgent // error: priority has no value "urgent" // hint: write one of its words, such as priority low // note: priority takes low, normal or high
   queue    lnae // error: unknown name "lnae" // hint: did you mean "lane" (daemon.afkd:15)?
   work_dir "." // error: work_dir takes an absolute path, not "." // hint: start it with /; a relative path, "." included, is an error here
@@ -32,6 +32,7 @@ nightly :: service(daily) {
 
 hourly_job :: service(hourly) { // error: missing required setting "at" for service(hourly) // hint: add at "…"
   between [ "08:00", "18:00" ]
+  days    [ mon ] // error: unknown setting "days" for service(hourly) // hint: did you mean "day"?
   on_run proc(run: core.Run) {
     $ make
   }

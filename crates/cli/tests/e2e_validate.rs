@@ -1,7 +1,8 @@
 //! End-to-end `afkd validate` tests: every shipped example passes the real binary, the
 //! package-tree listing names every file checked, `validate` stays static (no `top.afkd`
 //! read, no run artifacts), a §18.1 warning prints exactly once on a valid config, and
-//! `none` is no setting's word while `password nil` stays valid.
+//! `none` is no setting's word while `password nil` stays valid, and `daily` and `hourly`
+//! take `day`, with `days` an unknown setting.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -257,6 +258,52 @@ fn none_is_no_settings_word_and_password_nil_stays() {
     assert_eq!(stderr.matches("error: ").count(), 2, "{stderr}");
 
     let dir = dir_with_config(&config("off", "fresh"));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("error: "), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn days_is_unknown_and_day_validates() {
+    // lang-v2 §13.2, §13.3: `daily` and `hourly` name the days they run on `day`, as
+    // `monthly` does, so a `days` list is an unknown setting whose hint names `day`.
+    let config = |key: &str| {
+        let digest = service(
+            "digest",
+            "daily",
+            &format!("  at       \"09:00\", \"17:30\"\n  {key:<8} mon, tue\n"),
+            "    $ echo \"朝のまとめ — digest ✓\"\n",
+        );
+        let sweep = service(
+            "sweep",
+            "hourly",
+            &format!(
+                "  at       \":15\"\n  between  \"08:00\", \"20:00\"\n  {key:<8} sat, sun\n  \
+                 timezone \"Asia/Tokyo\"\n"
+            ),
+            "    $ echo \"週末の掃除 — sweep ✓\"\n",
+        );
+        main(&format!("{digest}\n{sweep}"))
+    };
+
+    let dir = dir_with_config(&config("days"));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    for line in [
+        "error: unknown setting \"days\" for service(daily)",
+        "error: unknown setting \"days\" for service(hourly)",
+    ] {
+        assert!(stderr.contains(line), "{line}:\n{stderr}");
+    }
+    assert_eq!(
+        stderr.matches("hint: did you mean \"day\"?").count(),
+        2,
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("error: ").count(), 2, "{stderr}");
+
+    let dir = dir_with_config(&config("day"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(!stderr.contains("error: "), "{stderr}");

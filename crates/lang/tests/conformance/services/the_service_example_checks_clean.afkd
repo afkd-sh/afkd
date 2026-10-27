@@ -16,7 +16,7 @@ heavy :: queue { capacity 2 }
 
 nightly :: service(daily) {
   at       "02:30"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
   catch_up true
 

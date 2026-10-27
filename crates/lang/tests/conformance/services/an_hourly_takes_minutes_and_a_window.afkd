@@ -7,7 +7,7 @@ import "core"; import "core:hourly"
 sync :: service(hourly) {
   at       ":15", ":45"
   between  "08:00", "18:00"
-  days     mon, fri
+  day      mon, fri
   timezone "Europe/Oslo"
   catch_up false
 

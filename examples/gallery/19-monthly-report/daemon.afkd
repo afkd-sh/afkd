@@ -2,7 +2,7 @@
 //
 // `monthly` runs at one or more times of day on given days of the month, in a named
 // IANA timezone. Reach for it when a cadence keys off the calendar day (a report on
-// the 1st, a reconcile at month-end) rather than a weekday (`daily`'s `days`) or a
+// the 1st, a reconcile at month-end) rather than a weekday (`daily`'s `day mon`) or a
 // raw interval.
 //
 // `day` is a list of `1` to `31`, `last` (each month's real last day, 28/29/30/31 as

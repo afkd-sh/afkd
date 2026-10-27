@@ -591,7 +591,7 @@ pub fn monthly_day_words() -> Vec<String> {
 /// (§12.6). None of them claims.
 pub fn trigger(kind: &str) -> Option<KindSchema> {
     let strings = || ValueType::list(ValueType::string());
-    let days = || Key::new("days", ValueType::list(ValueType::words(WEEKDAY_TOKENS)));
+    let day = || Key::new("day", ValueType::list(ValueType::words(WEEKDAY_TOKENS)));
     let timezone = || Key::new("timezone", ValueType::string());
     let catch_up = || Key::new("catch_up", ValueType::Bool).default(Value::Bool(false));
     let at = || Key::new("at", strings()).required();
@@ -600,11 +600,11 @@ pub fn trigger(kind: &str) -> Option<KindSchema> {
             Key::new("every", ValueType::Duration).jitter().required(),
             catch_up(),
         ],
-        "daily" => vec![at(), days(), timezone(), catch_up()],
+        "daily" => vec![at(), day(), timezone(), catch_up()],
         "hourly" => vec![
             at(),
             Key::new("between", strings()),
-            days(),
+            day(),
             timezone(),
             catch_up(),
         ],

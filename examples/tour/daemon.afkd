@@ -129,7 +129,7 @@ nightly_docs :: service(interval) {
 // (default every day), in a named IANA zone (default system local).
 standup_prep :: service(daily) {
   at       "09:00", "13:30", "17:00" // one or more wall-clock times (24h)
-  days     mon, tue, wed, thu, fri   // default: every day
+  day      mon, tue, wed, thu, fri   // default: every day
   timezone "America/New_York"        // default: system local
 
   work_dir REPO
@@ -146,7 +146,7 @@ standup_prep :: service(daily) {
 poll_inbox :: service(hourly) {
   at       ":15", ":45"            // one or more minutes past the hour
   between  "08:00", "20:00"        // optional active window; default: all day
-  days     mon, tue, wed, thu, fri // default: every day
+  day      mon, tue, wed, thu, fri // default: every day
   timezone "Pacific/Auckland"      // default: system local
 
   work_dir REPO

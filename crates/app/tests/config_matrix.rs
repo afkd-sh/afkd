@@ -69,8 +69,8 @@ ticker :: service(interval) {
 }
 
 by_daily :: service(daily) {
-  at   [ "09:00" ]
-  days [ sat, sun ]
+  at  [ "09:00" ]
+  day [ sat, sun ]
   work_dir "/b"
   on_run proc(run: core.Run) {
     $ true

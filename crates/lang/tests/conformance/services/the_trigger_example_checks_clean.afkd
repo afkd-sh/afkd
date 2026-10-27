@@ -18,7 +18,7 @@ nightly :: service(daily) {
 
 twice :: service(daily) {
   at       "09:00", "17:30"
-  days     mon, wed, fri
+  day      mon, wed, fri
   timezone "Asia/Tokyo"
   catch_up true
 

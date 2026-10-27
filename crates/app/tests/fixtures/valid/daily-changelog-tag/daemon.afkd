@@ -11,7 +11,7 @@ import "core:fs"
 
 changelog_tag :: service(daily) {
   at       "18:00"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Africa/Nairobi"
 
   work_dir "/home/user/Projects/acme"

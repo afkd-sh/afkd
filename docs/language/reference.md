@@ -1955,7 +1955,7 @@ The bodies of a queue, a sandbox, an agent, a service and a schema instance are 
 - **Typed keys.** Every key has a type its body's schema gives it: §7.2's for an agent, §8.1's for a sandbox, §9.1's for a queue, §10.2's and the trigger kind's for a service, and the schema's fields for an instance.
 - **Values.** A value is read at load, as a constant is: a literal, a constant, `env.get(…)` with a `??` fallback where the key takes a `string`, an interpolated string, a list or map literal, or the name of a definition where the key takes one, such as `sandbox repo_jail`.
 - **Bare words.** A key that takes one of afkd's or a plugin's words takes it bare: `effort high`, `network off`, `keep_runs on_fail`. A key or field of a config's own enum takes its member bare too: `stage canary`. A quoted word and a `.word` are errors.
-- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `tools "Bash", "Edit", "Read"`, `days mon, wed, fri`.
+- **Lists without brackets.** A key typed as a `list` takes its items with commas between them: `tools "Bash", "Edit", "Read"`, `day mon, wed, fri`.
   - One item is a list of one: `match "**/*.md"`.
   - A value that is already a list is that list, not a list of lists: `paths DOC_PATHS`, with `DOC_PATHS :: [ "docs", "README.md" ]`.
   - A line that ends in `,` carries the list onto the next line (§1.3), so a long list is one item per line.
@@ -1997,7 +1997,7 @@ docs :: service(fswatch) {
 
 **Errors**
 
-- `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `agent(codex)`, `queue`, `sandbox` or `instance of Target`. Hint: `did you mean "days"?`, or `its settings are capacity` when nothing is near. A key of the other agent kind gets the note `tools is a setting of claude`, hint `remove it, or declare agent(claude)`.
+- `unknown setting "<key>" for <body>`, where `<body>` names the body as `service(daily)`, `agent(codex)`, `queue`, `sandbox` or `instance of Target`. Hint: `did you mean "day"?`, or `its settings are capacity` when nothing is near. A key of the other agent kind gets the note `tools is a setting of claude`, hint `remove it, or declare agent(claude)`.
 - `setting "<key>" is set twice`, with the note `the first is here (<file>:<line>)`. Hint: `remove one of them`.
 - `missing required setting "<key>" for <body>`, at the definition's name. Hint: `add at "…"`, `add every 5m`, or for a slot `add on_run proc(run: core.Run) { … }`.
 - `expected <type>, found <type>`, with the note `setting "capacity" takes an int`. Hint: `write 4 without quotes`, or the fix for the value written. A constant of the wrong type gets a second note at the constant: `"PORT" is an int, declared here (daemon.afkd:2)`.
@@ -2937,7 +2937,7 @@ heavy :: queue { capacity 2 }
 
 nightly :: service(daily) {
   at       "02:30"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
   work_dir    REPO
@@ -2968,7 +2968,7 @@ nightly :: service(daily) {
 - `unknown service kind "<kind>"`. Hint: `did you mean "manual"?`, or `compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual; a plugin adds its kinds where it is imported`. A kind's import missing is §11.1's error.
 - `missing required setting "on_run" for service(<kind>)`. Hint: `add on_run proc(run: core.Run) { … }`, with the kind's parameters.
 - `a service is declared at the top level, not inside a proc or slot`. Hint: `move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there`.
-- `unknown setting "<key>" for service(<kind>)`. Hint: `did you mean "days"?`, or a list of the service's and the kind's keys.
+- `unknown setting "<key>" for service(<kind>)`. Hint: `did you mean "day"?`, or a list of the service's and the kind's keys.
 - `service "<name>" is not lower_snake` (§1.5).
 
 ### 10.2 Service settings
@@ -3263,8 +3263,8 @@ inbox_sync :: service(interval) {
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `at` | `list[string]` of `"HH:MM"` times | required | when each day the service runs |
-| `days` | `list` of `mon`, `tue`, `wed`, `thu`, `fri`, `sat` and `sun` | every day | the days it runs on |
-| `timezone` | `string`, an IANA zone name | the system's | the zone `at` and `days` are read in |
+| `day` | `list` of `mon`, `tue`, `wed`, `thu`, `fri`, `sat` and `sun` | every day | the days it runs on |
+| `timezone` | `string`, an IANA zone name | the system's | the zone `at` and `day` are read in |
 | `catch_up` | `bool` | `false` | make up one time missed while afkd was down |
 
 - `at` times are 24-hour, `"02:30"`, `"17:05"`.
@@ -3278,7 +3278,7 @@ import "core:daily"
 
 standup :: service(daily) {
   at       "09:00", "13:30"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Asia/Tokyo"
   catch_up true
 
@@ -3291,7 +3291,7 @@ standup :: service(daily) {
 **Errors**
 
 - `` Invalid daily setting `at`: `25:00` is not a `HH:MM` time ``, reported by `afkd validate` at the setting's line.
-- `days has no value "mnday"`, with the note `days takes mon, tue, wed, thu, fri, sat or sun`. Hint: `write one of its words, such as days mon`. A quoted day is `tue is a bare word here`, hint `write tue, without quotes`.
+- `day has no value "mnday"`, with the note `day takes mon, tue, wed, thu, fri, sat or sun`. Hint: `write one of its words, such as day mon`. A quoted day is `tue is a bare word here`, hint `write tue, without quotes`.
 - `unknown name "yes"`, for `catch_up yes`. Hint: `did you mean "true"?`.
 - `unknown timezone "Europe/Olso"`. Hint: `did you mean "Europe/Oslo"?`. A name with no zone near it, `"Mars/Olympus"`, has the hint `write an IANA zone name such as "Europe/Oslo", or drop the setting to use the system's zone`.
 
@@ -3301,7 +3301,7 @@ standup :: service(daily) {
 | --- | --- | --- | --- |
 | `at` | `list[string]` of `":MM"` minutes | required | the minutes past each hour the service runs at |
 | `between` | `list[string]` of two `"HH:MM"` times | all day | the window of hours it runs in: from the first time, up to but not including the second |
-| `days` | `list` of weekday words | every day | as for `daily` |
+| `day` | `list` of weekday words | every day | as for `daily` |
 | `timezone` | `string`, an IANA zone name | the system's | as for `daily` |
 | `catch_up` | `bool` | `false` | as for `daily` |
 
@@ -3312,7 +3312,7 @@ import "core:hourly"
 office_sync :: service(hourly) {
   at       ":00", ":30"
   between  "08:00", "18:00"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
   on_run proc(run: core.Run) {
@@ -3327,7 +3327,7 @@ office_sync :: service(hourly) {
 
 - `` Invalid hourly setting `at`: `09:15` is not a `:MM` minute past the hour ``.
 - ``Invalid hourly setting `between`: `between` expects two `HH:MM` times (start and end)``, for a window of more or fewer times, and ``Invalid hourly setting `between`: `between` start must be before end``.
-- The errors of `days`, `timezone` and `catch_up` are §11.3's.
+- The errors of `day`, `timezone` and `catch_up` are §11.3's.
 
 ### 11.5 `monthly`
 

@@ -1865,7 +1865,7 @@ Full rules: [`interval`](../lang-v2.md#131-interval).
 
 ### `daily`
 
-`at` lists wall-clock times, `days` limits them to weekdays, and `timezone` takes an IANA zone name, the system's own by default. A time that passed while nothing ran is skipped, not replayed, unless `catch_up` is set.
+`at` lists wall-clock times, `day` limits them to weekdays, and `timezone` takes an IANA zone name, the system's own by default. A time that passed while nothing ran is skipped, not replayed, unless `catch_up` is set.
 
 ```afkd
 import "core"
@@ -1873,7 +1873,7 @@ import "core:daily"
 
 standup :: service(daily) {
   at       "09:00", "16:30"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
   work_dir "/srv/app"
@@ -1889,7 +1889,7 @@ Full rules: [`daily`](../lang-v2.md#132-daily).
 
 ### `hourly`
 
-`at` lists minutes past the hour as `":MM"`. `between` takes two times and is half-open, so `[ "08:00", "18:00" ]` runs from 08:00 up to 17:59. `days` and `timezone` work as in `daily`.
+`at` lists minutes past the hour as `":MM"`. `between` takes two times and is half-open, so `[ "08:00", "18:00" ]` runs from 08:00 up to 17:59. `day` and `timezone` work as in `daily`.
 
 ```afkd
 import "core"
@@ -1898,7 +1898,7 @@ import "core:hourly"
 sweep :: service(hourly) {
   at      ":15", ":45"
   between "08:00", "18:00"
-  days    mon, tue, wed, thu, fri
+  day     mon, tue, wed, thu, fri
 
   work_dir "/srv/uploads"
 
@@ -2375,8 +2375,8 @@ builds :: service(interval) {
 }
 
 business_hours :: service(daily) {
-  at   "08:00"
-  days mon, tue, wed, thu, fri
+  at  "08:00"
+  day mon, tue, wed, thu, fri
 
   on_run proc(run: core.Run) {
     _ = daemon.set_capacity(heavy, 1)
@@ -2384,8 +2384,8 @@ business_hours :: service(daily) {
 }
 
 after_hours :: service(daily) {
-  at   "18:00"
-  days mon, tue, wed, thu, fri
+  at  "18:00"
+  day mon, tue, wed, thu, fri
 
   on_run proc(run: core.Run) {
     _ = daemon.set_capacity(heavy, 4)

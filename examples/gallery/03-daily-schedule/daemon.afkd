@@ -4,7 +4,7 @@
 // weekdays, in a named IANA timezone. Reach for it when "what civil time is it"
 // matters (a morning digest, an end-of-day report) rather than a raw interval.
 //
-// `days` defaults to every day and `timezone` to the system zone; both are shown
+// `day` defaults to every day and `timezone` to the system zone; both are shown
 // here for clarity. `catch_up` is off by default: with it on, a 09:00 instant the
 // host slept through is made up **once** the next time afkd starts.
 
@@ -20,7 +20,7 @@ reviewer :: agent(claude) {
 
 standup_digest :: service(daily) {
   at       "09:00"                 // one or more wall-clock times (24h)
-  days     mon, tue, wed, thu, fri // default: every day
+  day      mon, tue, wed, thu, fri // default: every day
   timezone "America/Chicago"       // default: system local
   catch_up true                    // default: false - make up one missed 09:00
 

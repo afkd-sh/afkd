@@ -1041,14 +1041,14 @@ fn trigger_keys(kind: &str) -> &'static [(&'static str, bool)] {
         INTERVAL_KIND => &[("every", false), ("catch_up", false)],
         DAILY_KIND => &[
             ("at", true),
-            ("days", true),
+            ("day", true),
             ("timezone", false),
             ("catch_up", false),
         ],
         HOURLY_KIND => &[
             ("at", true),
             ("between", true),
-            ("days", true),
+            ("day", true),
             ("timezone", false),
             ("catch_up", false),
         ],
@@ -1551,7 +1551,7 @@ mod tests {
     fn every_trigger_kind_reads_one_label_and_one_detail() {
         // The compact list cell and the expanded info-view detail (ADR-0034), one row per
         // schedule shape. Both echo the config verbatim — `every 1h`, never `3600s`; `:15`,
-        // never `00:15` — and the label names the cadence only: no timezone, `days` or
+        // never `00:15` — and the label names the cadence only: no timezone, `day` or
         // `catch_up` facet, and two or more `at`s compress to the count `trigger_fields`
         // reads. The detail shows only the keys the config set, `catch_up` last on every
         // time kind and echoed as written, `false` included.
@@ -1573,9 +1573,9 @@ mod tests {
             ),
             (
                 "daily",
-                r#"at [ "09:00" ]; days [ mon, tue ]; timezone "Asia/Tokyo""#,
+                r#"at [ "09:00" ]; day [ mon, tue ]; timezone "Asia/Tokyo""#,
                 "Daily at 09:00",
-                "daily · at 09:00 · days mon tue · timezone Asia/Tokyo",
+                "daily · at 09:00 · day mon tue · timezone Asia/Tokyo",
             ),
             (
                 "daily",
@@ -1603,10 +1603,10 @@ mod tests {
             ),
             (
                 "daily",
-                r#"at [ "02:00", "17:30" ]; days [ mon, tue, wed, thu, fri ]
+                r#"at [ "02:00", "17:30" ]; day [ mon, tue, wed, thu, fri ]
                    timezone "Africa/Nairobi"; catch_up true"#,
                 "Daily ×2",
-                "daily · at 02:00 17:30 · days mon tue wed thu fri · timezone Africa/Nairobi \
+                "daily · at 02:00 17:30 · day mon tue wed thu fri · timezone Africa/Nairobi \
                  · catch_up true",
             ),
             // An empty `at` is absent, not a facet: never `Daily at `.
@@ -1616,6 +1616,12 @@ mod tests {
                 r#"at [ ":15" ]; between [ "08:00", "20:00" ]"#,
                 "Hourly at :15",
                 "hourly · at :15 · between 08:00 20:00",
+            ),
+            (
+                "hourly",
+                r#"at [ ":15" ]; between [ "08:00", "20:00" ]; day [ sat, sun ]"#,
+                "Hourly at :15",
+                "hourly · at :15 · between 08:00 20:00 · day sat sun",
             ),
             (
                 "hourly",
@@ -1698,6 +1704,23 @@ mod tests {
                 folded, *detail,
                 "{kind} {settings}: the fields fold to the detail"
             );
+        }
+    }
+
+    #[test]
+    fn trigger_keys_name_only_schema_keys() {
+        // The info view's key table and the language's trigger schemas name one key set: a
+        // key the table reads that the schema lacks is a row no config can ever fill.
+        for kind in afkd_lang::schema::TRIGGER_KINDS {
+            let schema = afkd_lang::schema::trigger(kind).unwrap();
+            let names = schema.settings.names();
+            for &(key, _) in trigger_keys(kind) {
+                let key = afkd_lang::v2_trigger_key(kind, key);
+                assert!(
+                    names.contains(&key),
+                    "{kind}: the info view reads `{key}`, which the schema lacks: {names:?}"
+                );
+            }
         }
     }
 

@@ -19,11 +19,12 @@ pub const FSWATCH_DURATION_KEYS: &[&str] = &["debounce"];
 /// The `events` flag-list tokens.
 pub(crate) const EVENT_TOKENS: &[&str] = &["create", "modify", "delete"];
 
-/// The `days` flag-list tokens, Monday first: the index is the weekday's ordinal.
+/// The `day` flag-list tokens of `daily` and `hourly`, Monday first: the index is the
+/// weekday's ordinal.
 pub(crate) const WEEKDAY_TOKENS: &[&str] = &["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 /// The class words a `monthly` ordinal's second half accepts beside a named weekday.
-/// Not in [`WEEKDAY_TOKENS`], so `daily { days weekday }` stays a fault.
+/// Not in [`WEEKDAY_TOKENS`], so `daily { day weekday }` stays a fault.
 pub(crate) const DAY_CLASS_TOKENS: &[&str] = &["weekday"];
 
 /// The ordinal half of a `monthly` `<ordinal>-<weekday>` token, in [`OrdinalToken`]'s
@@ -500,10 +501,10 @@ fn parse_between(settings: &SettingsTree) -> Result<Option<(u32, u32)>, Settings
     Ok(Some((start, end)))
 }
 
-/// Parses the optional `days` flag-list into Monday-first ordinals; empty means every day.
+/// Parses the optional `day` flag-list into Monday-first ordinals; empty means every day.
 fn parse_days(settings: &SettingsTree) -> Vec<u8> {
     let mut days = Vec::new();
-    for tok in settings.list("days") {
+    for tok in settings.list("day") {
         // `schema::trigger` admits only a `WEEKDAY_TOKENS` word, so none is skipped.
         let Some(ord) = WEEKDAY_TOKENS.iter().position(|w| *w == tok) else {
             continue;
@@ -676,10 +677,10 @@ mod tests {
     // --- daily -------------------------------------------------------------
 
     #[test]
-    fn daily_reads_at_days_and_timezone() {
+    fn daily_reads_at_day_and_timezone() {
         let cfg = daily_config(&tree(vec![
             list("at", &["09:00", "13:30", "17:00"]),
-            list("days", &["mon", "tue", "wed", "thu", "fri"]),
+            list("day", &["mon", "tue", "wed", "thu", "fri"]),
             scalar("timezone", "Asia/Tokyo"),
         ]))
         .expect("valid daily");
@@ -715,7 +716,7 @@ mod tests {
     fn daily_dedupes_repeated_days() {
         let cfg = daily_config(&tree(vec![
             scalar("at", "09:00"),
-            list("days", &["mon", "mon", "tue"]),
+            list("day", &["mon", "mon", "tue"]),
         ]))
         .expect("valid");
         assert_eq!(cfg.days, vec![0, 1]);
@@ -1067,11 +1068,11 @@ mod tests {
     // --- hourly ------------------------------------------------------------
 
     #[test]
-    fn hourly_reads_at_between_days_and_timezone() {
+    fn hourly_reads_at_between_day_and_timezone() {
         let cfg = hourly_config(&tree(vec![
             list("at", &[":15", ":45"]),
             list("between", &["08:00", "20:00"]),
-            list("days", &["sat", "sun"]),
+            list("day", &["sat", "sun"]),
             scalar("timezone", "UTC"),
         ]))
         .expect("valid hourly");
@@ -1144,7 +1145,7 @@ mod tests {
         assert_eq!(err.key, "between");
     }
 
-    /// The other side of `hourly`'s cardinality: `at` and `days` **are** sequences,
+    /// The other side of `hourly`'s cardinality: `at` and `day` **are** sequences,
     /// so an operator may split them across lines and every occurrence is read.
     #[test]
     fn a_repeated_at_is_still_read() {
@@ -1152,9 +1153,9 @@ mod tests {
         opening.line = 12;
         let mut closing = scalar("at", ":45");
         closing.line = 13;
-        let mut weekdays = scalar("days", "mon");
+        let mut weekdays = scalar("day", "mon");
         weekdays.line = 14;
-        let mut weekend = list("days", &["sat", "sun"]);
+        let mut weekend = list("day", &["sat", "sun"]);
         weekend.line = 15;
         let cfg = hourly_config(&tree(vec![opening, closing, weekdays, weekend])).unwrap();
         assert_eq!(cfg.at, vec![0, 15, 45]);
@@ -1446,7 +1447,7 @@ mod tests {
     fn all_seven_weekdays_map_to_ordinals() {
         let cfg = daily_config(&tree(vec![
             scalar("at", "09:00"),
-            list("days", WEEKDAY_TOKENS),
+            list("day", WEEKDAY_TOKENS),
         ]))
         .expect("valid");
         assert_eq!(cfg.days, vec![0, 1, 2, 3, 4, 5, 6]);

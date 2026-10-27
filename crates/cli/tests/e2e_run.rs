@@ -5,7 +5,8 @@
 //! documented in `common`, so assertions are invariant to how many times the trigger runs.
 //!
 //! Scope: a `daily` wall-clock trigger, run deterministically via the `AFKD_FAKE_NOW`
-//! now-override seam so no real wall time passes; and a config that confines only through
+//! now-override seam so no real wall time passes; `daily` and `hourly` running only on the
+//! weekdays their `day` names; and a config that confines only through
 //! `with sandbox(…)` — nested under `with env.vars`/`with git.worktree`/`parallel`, two proc
 //! levels down, wrapped in a `for` loop, and as `parallel`'s branches — still getting a
 //! confinement backend through the whole binary.
@@ -45,6 +46,75 @@ worker :: service(daily) {
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
+}
+
+/// `day` gates `daily` and `hourly` alike, through the whole binary. The fake now is
+/// `2026-06-24T12:59:59Z`, a Wednesday one second before both the `13:00` and the `:00`
+/// boundary, so all four services reach a target on the same tick: the two on `day wed` run,
+/// and the two on `day thu` wait for Thursday. The sentinel writer sleeps a second first, so
+/// a Thursday service that wrongly fired on that tick has had time to leave its file.
+#[test]
+fn daily_and_hourly_run_only_on_their_day() {
+    let dir = dir_with_config(
+        r#"import "core"; import "core:daily"; import "core:hourly"
+
+daily_wed :: service(daily) {
+  at       "13:00"
+  day      wed
+  timezone "UTC"
+
+  on_run proc(run: core.Run) {
+    if sh("test ! -f done.marker").ok {
+      $ echo 水曜 ✓ > daily-wed.txt
+      $ sleep 1
+      $ touch done.marker
+    }
+  }
+}
+
+hourly_wed :: service(hourly) {
+  at       ":00"
+  day      wed
+  timezone "UTC"
+
+  on_run proc(run: core.Run) {
+    $ echo 水曜 ✓ > hourly-wed.txt
+  }
+}
+
+daily_thu :: service(daily) {
+  at       "13:00"
+  day      thu
+  timezone "UTC"
+
+  on_run proc(run: core.Run) {
+    $ echo 木曜 ✗ > daily-thu.txt
+  }
+}
+
+hourly_thu :: service(hourly) {
+  at       ":00"
+  day      thu
+  timezone "UTC"
+
+  on_run proc(run: core.Run) {
+    $ echo 木曜 ✗ > hourly-thu.txt
+  }
+}
+"#,
+    );
+
+    let out = run_observing_bare_at(dir.path(), DONE, "2026-06-24T12:59:59Z");
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(read_trimmed(dir.path(), "daily-wed.txt"), "水曜 ✓");
+    assert_eq!(read_trimmed(dir.path(), "hourly-wed.txt"), "水曜 ✓");
+    for name in ["daily-thu.txt", "hourly-thu.txt"] {
+        assert!(
+            !dir.path().join(name).exists(),
+            "a `day thu` service ran on a Wednesday: {name}"
+        );
+    }
 }
 
 /// A **4-level** nest, `with env.vars > with git.worktree("HEAD") > with

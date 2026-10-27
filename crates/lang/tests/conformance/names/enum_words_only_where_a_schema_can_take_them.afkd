@@ -13,8 +13,8 @@ builder :: agent(claude) {
 }
 
 nightly :: service(daily) {
-  at   [ "02:00" ]
-  days [ mon, tue, wed ]
+  at  [ "02:00" ]
+  day [ mon, tue, wed ]
   env { MODE: hihg } // error: unknown name "hihg" // hint: a string is quoted: "hihg"
   on_run proc(run: core.Run) { }
   on_stop proc() {

@@ -187,7 +187,7 @@ welcome :: service(interval) {
 // ---- daily: a wall-clock daily schedule -------------------------------------
 // standup_prep :: service(daily) {
 //   at       "09:00", "13:30", "17:00"        // one or more times of day (24h)
-//   days     mon, tue, wed, thu, fri          // default: every day
+//   day      mon, tue, wed, thu, fri          // default: every day
 //   timezone "America/New_York"               // default: system local
 //
 //   work_dir "/REPLACE_ME/project"
@@ -201,7 +201,7 @@ welcome :: service(interval) {
 // poll_inbox :: service(hourly) {
 //   at      ":15", ":45"                 // one or more minutes past the hour
 //   between "08:00", "20:00"             // an active window            (default: all day)
-//   days    mon, tue, wed, thu, fri
+//   day     mon, tue, wed, thu, fri
 //
 //   work_dir "/REPLACE_ME/project"
 //

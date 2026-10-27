@@ -242,7 +242,7 @@ bump :: proc() {
 weekly_bump :: service(daily) {
   work_dir "/path/to/repo"
   at       "06:00"
-  days     mon
+  day      mon
 
   on_run proc(run: core.Run) {
     r := git.fetch("origin", "main")

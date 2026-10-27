@@ -610,7 +610,7 @@ ship :: proc(target: Target) {
 
 nightly :: service(daily) {
   at       "02:30"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
   work_dir    REPO
@@ -933,7 +933,7 @@ Runs at minutes past the hour, optionally within a window, on chosen weekdays.
 |------------|--------------------------------------------------|--------------|
 | `at`       | `list[string]` of `":MM"`                        | required     |
 | `between`  | `list[string]` of exactly two `"HH:MM"`, half-open | all day    |
-| `days`     | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
+| `day`      | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
 | `timezone` | `string`, an IANA zone name                      | system local |
 | `catch_up` | `bool`                                           | `false`      |
 
@@ -942,7 +942,7 @@ Runs at minutes past the hour, optionally within a window, on chosen weekdays.
 sweep :: service(hourly) {
   at       ":15", ":45"
   between  "09:00", "17:00"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "Europe/Lisbon"
 
   on_run proc(run: core.Run) {
@@ -958,7 +958,7 @@ Runs at wall-clock times, on chosen weekdays.
 | Key        | Type                                             | Default      |
 |------------|--------------------------------------------------|--------------|
 | `at`       | `list[string]` of `"HH:MM"`, 24-hour             | required     |
-| `days`     | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
+| `day`      | `list` of `mon` `tue` `wed` `thu` `fri` `sat` `sun` | every day |
 | `timezone` | `string`, an IANA zone name                      | system local |
 | `catch_up` | `bool`                                           | `false`      |
 
@@ -971,7 +971,7 @@ hand leaves the civil target untouched.
 ```conf
 reports :: service(daily) {
   at       "09:00", "17:30"
-  days     mon, tue, wed, thu, fri
+  day      mon, tue, wed, thu, fri
   timezone "America/Chicago"
 
   work_dir "/srv/reports"
@@ -998,8 +998,8 @@ A day token is an int `1` to `31`, `last` — the month's real last day — or
 `last`, the weekday one of `mon` … `sun` or the class word `weekday`, meaning any of Mon–Fri.
 So `first_mon` is the first Monday of each month, `last_fri` the last Friday, and
 `first_weekday` the month's first business day — the 3rd in a month that opens on a
-Saturday. `weekday` belongs to `day` only; `days` in `daily` and `hourly` wants
-`[ mon, tue, wed, thu, fri ]`.
+Saturday. `weekday` belongs to `monthly`'s `day` only; `daily` and `hourly` want
+`day mon, tue, wed, thu, fri`.
 
 `day` is a **set**: the month's days are the union of every token, de-duplicated, so
 `[ 1, first_mon, first_weekday ]` in a month whose 1st is a Monday runs once. `last`,
