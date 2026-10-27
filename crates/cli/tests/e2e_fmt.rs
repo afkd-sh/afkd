@@ -7,8 +7,6 @@
 //! judge, each fixture is also checked to need formatting at all, and one hand-written line of
 //! the canonical text (the joined `env` map) is asserted outright.
 
-mod common;
-
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -16,6 +14,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use common::*;
+
+mod common;
 
 /// A package file the printer changes in three ways at once: misaligned trailing comments, a
 /// `;`-joined pair of settings it splits, and a multi-line `env` map it joins. Wide glyphs and

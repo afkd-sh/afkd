@@ -1,5 +1,5 @@
 //! The headless run loop, the only supervised-run backend: build the supervisor through
-//! [`build_first`](crate::build_first), run it on a background thread, and block the main
+//! [`build_first`], run it on a background thread, and block the main
 //! thread on a wake loop until it drains. SIGINT and SIGTERM drain gracefully (a second
 //! forces); SIGHUP reloads the config, staging a changed running service as stale for the
 //! operator's `r` rather than bouncing its work. `afkd_quit` drains and exits 0, and the
@@ -54,6 +54,11 @@ enum Wake {
 
 /// Runs the configured services headlessly, returning the exit intent: a graceful drain is
 /// `Success`, a forced second interrupt `Interrupted` (exit 130).
+///
+/// # Errors
+///
+/// Returns the [`ConfigError`] of an installed plugin that fails discovery, or of a wiring fault
+/// the first build meets before any service starts.
 pub fn run_headless(
     config: Config,
     config_path: &Path,

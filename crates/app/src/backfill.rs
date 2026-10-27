@@ -3,10 +3,10 @@
 //! no ring and the run files are the only source. It reuses the live readers and folds, so
 //! there is no parallel logic. The tree reads the newest daemon generation of run dirs, up to
 //! the tree's own [`TRACE_TREE_CAPACITY`]; the log the latest run only. Both run for a busy
-//! service too: the tree's same-id `Opened` no-op and the log's [`LogSeam`] make the overlap
-//! with the live stream fold once. A TCP client has no path, so the daemon performs this same
-//! read and serves it as backfill frames; only who reads the file differs. The daemon's two boot
-//! seeds live here as well, so the daemon and a client share one definition of a run
+//! service too: the tree's same-id `Opened` no-op and the log's [`LogSeam`](afkd_tui::LogSeam) make
+//! the overlap with the live stream fold once. A TCP client has no path, so the daemon performs
+//! this same read and serves it as backfill frames; only who reads the file differs. The daemon's
+//! two boot seeds live here as well, so the daemon and a client share one definition of a run
 //! ([`is_run_node`]). Best-effort throughout, on the default `<state dir>/runs` only.
 
 use std::collections::HashMap;

@@ -79,6 +79,23 @@ pub struct SupervisedService {
     pub queue: Option<Lane>,
 }
 
+impl std::fmt::Debug for SupervisedService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SupervisedService")
+            .field("name", &self.name)
+            .field("autostart", &self.autostart)
+            .field("stop_on_error", &self.stop_on_error)
+            .field("keeps_runs", &self.keeps_runs)
+            .field("init", &self.init)
+            .field("cleanup", &self.cleanup)
+            .field("lifecycle_base", &self.lifecycle_base)
+            .field("host_requirements", &self.host_requirements)
+            .field("trace", &self.trace)
+            .field("queue", &self.queue)
+            .finish_non_exhaustive()
+    }
+}
+
 /// How a supervised run wound down — the binary maps this to an exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shutdown {
@@ -109,6 +126,18 @@ pub struct ReportingRunner {
     /// service. Held here because every run of every trigger kind funnels through this
     /// wrapper's run bracket, while `init`/`cleanup` take `run_body`, which has no fault arm.
     stop_on_error: bool,
+}
+
+impl std::fmt::Debug for ReportingRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReportingRunner")
+            .field("handle", &self.handle)
+            .field("control", &self.control)
+            .field("service", &self.service)
+            .field("trace", &self.trace)
+            .field("stop_on_error", &self.stop_on_error)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ReportingRunner {
@@ -331,6 +360,16 @@ pub struct Supervisor {
     run_times: Arc<dyn RunTimes>,
 }
 
+impl std::fmt::Debug for Supervisor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Supervisor")
+            .field("services", &self.services)
+            .field("control", &self.control)
+            .field("active_runs", &self.active_runs)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The one event the `run` select loop blocks on. Interrupts and control commands
 /// arrive on independent forwarder threads, so neither path can block the other.
 enum Event {
@@ -372,7 +411,7 @@ impl Supervisor {
     }
 
     /// Attaches the shared service → active-run-token registry `Force` kills through; it must
-    /// be the same `Arc` every [`ServiceRunner`] registers into.
+    /// be the same `Arc` every `ServiceRunner` registers into.
     pub fn with_active_runs(mut self, active_runs: Arc<ActiveRuns>) -> Self {
         self.active_runs = active_runs;
         self
@@ -970,7 +1009,7 @@ fn begin_stop(
 }
 
 /// Off-loads `handle`'s join to a thread named `thread_name` that posts
-/// [`Event::Stopped(name)`] once the service thread and its `cleanup` have finished.
+/// `Event::Stopped(name)` once the service thread and its `cleanup` have finished.
 fn spawn_join_notifier(
     thread_name: String,
     handle: thread::JoinHandle<()>,
@@ -1094,7 +1133,7 @@ fn dispatch_family(
 /// - `Start`: only from `Stopped`, so it never double-spawns or races an unfinished
 ///   `cleanup`. A carried recipe replaces the retained spec (and any staged one).
 /// - `Run`: wake a `Running` service's trigger via
-///   [`Trigger::run_now`](crate::trigger::Trigger::run_now).
+///   [`Trigger::run_now`].
 /// - `Force`: settle a service wedged in `Stopping`/`Restarting` as `Abandoned`, killing
 ///   its in-flight run's child group and resolving its waiters `Undelivered`.
 /// - `Crashed`: join the thread whose `init` faulted and park it via [`finish_stop`].
@@ -1478,21 +1517,31 @@ fn fault_line(sink: &dyn LogSink, name: &str, msg: &str) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc as StdArc;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     use afkd_lang::ir;
-    use afkd_lang::{DurationSpec, Value};
+    use afkd_lang::{Agent, DurationSpec, Value, Workflow};
 
+    use crate::clock::{Clock, WaitOutcome};
     use crate::context::{RunContext, RunToken};
+    use crate::control::control_channel;
+    use crate::control::{AckWaiter, ControlRequest, LifecycleOutcome};
     use crate::duejournal::DueTracker;
     use crate::log::stdio_sink;
     use crate::queue::QueueSlot;
+    use crate::sandbox::{SandboxPolicy, SandboxStack};
     use crate::sync::lock;
+    use crate::testutil::RecordingReporter;
+    use crate::testutil::RecordingWorker;
+    use crate::testutil::ScriptRunner;
     use crate::testutil::{
         call_stmt, code_body, shell_line, shell_lines, shell_stmt, CountingRunner, FakeClock,
         MockProcessGroups, RecordingDueJournal, RecordingRunner, RecordingSink, ScriptedSignals,
         Tick,
     };
+    use crate::testutil::{FakeUnixClock, MockCommands, MockFs, MockWorktrees};
     use crate::trigger::{IntervalTrigger, ManualTrigger};
 
     fn base() -> RunContext {
@@ -1614,8 +1663,6 @@ mod tests {
     }
 
     // ---- ADR-0012 lifecycle bracket ----------------------------------------
-
-    use crate::sandbox::{SandboxPolicy, SandboxStack};
 
     /// A non-empty one-level sandbox stack, to prove §7 (lifecycle bodies run
     /// confined). The policy body is opaque to the engine, so its contents do not
@@ -1897,14 +1944,6 @@ mod tests {
     // got a fresh/unflipped token, the `UntilStop` would block forever and the
     // test would hang — so a passing run is itself the stop-awareness proof.
 
-    use std::sync::Arc as StdArc;
-    use std::time::Duration;
-
-    use crate::clock::{Clock, WaitOutcome};
-    use crate::testutil::RecordingWorker;
-    use crate::testutil::{FakeUnixClock, MockCommands, MockFs, MockWorktrees};
-    use afkd_lang::{Agent, Workflow};
-
     /// A [`StepsRunner`] that runs each lifecycle body through a **real**
     /// [`Interpreter`](crate::eval::Interpreter), so a `sleep` in a `cleanup`
     /// body actually rides `Clock::wait(dur, &ctx.stop)` — the seam §6
@@ -2006,8 +2045,6 @@ mod tests {
     }
 
     // ---- ADR-0024 observer seam --------------------------------------------
-
-    use crate::testutil::RecordingReporter;
 
     #[test]
     fn reporter_sees_armed_then_run_started_then_run_ok() {
@@ -2218,8 +2255,6 @@ mod tests {
     }
 
     // ---- service `stop_on_error` seam --------------------------------------
-
-    use crate::testutil::ScriptRunner;
 
     /// The fault reason the `stop_on_error` seam tests carry: a real toolchain failure,
     /// not a `boom` placeholder — multi-line, non-ASCII, and punctuated, so the
@@ -2510,8 +2545,6 @@ mod tests {
     // These drive the supervisor on a background thread (run blocks), issue control
     // commands on the channel, and gate global shutdown behind a releasable signal
     // so the control transitions happen deterministically *before* any drain.
-
-    use crate::control::control_channel;
 
     /// A [`SignalSource`] that blocks every `next_interrupt` until `release` is
     /// called, then yields one interrupt per release — a controllable shutdown so a
@@ -7254,8 +7287,6 @@ mod tests {
     // rides the front-end channel, and the test thread blocks on the paired `AckWaiter`
     // exactly as a `wait true` step's service thread would. The resolution table is thus
     // read off the supervisor, not off a re-implementation of it.
-
-    use crate::control::{AckWaiter, ControlRequest, LifecycleOutcome};
 
     /// A [`Clock`] that really waits on the token. It gives an ack test a **failure
     /// bound**, not a semantic: a resolve flips the ack's wake child and returns at once,

@@ -261,6 +261,7 @@ fn grant(state: &mut SlotState, ticket: u64, thread: ThreadId) {
 }
 
 /// One held slot, released on drop.
+#[derive(Debug)]
 pub struct QueueGuard<'a> {
     /// The lane and the thread it was granted to, or `None` for a re-entrant guard, which
     /// owns nothing. The thread rides here so a guard that crosses threads still releases its
@@ -417,6 +418,15 @@ pub struct QueuedRunner {
     /// The service's report handle, carried because the context reaching here is not yet
     /// stamped.
     report: ReportHandle,
+}
+
+impl std::fmt::Debug for QueuedRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueuedRunner")
+            .field("lane", &self.lane)
+            .field("report", &self.report)
+            .finish_non_exhaustive()
+    }
 }
 
 impl QueuedRunner {

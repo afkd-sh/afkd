@@ -55,8 +55,6 @@
 // every test file added or removed.
 #![allow(dead_code)]
 
-pub(crate) mod loopback;
-
 use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -69,6 +67,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
+
+pub(crate) mod loopback;
 
 /// The marker every guarded config touches **last**; its appearance means the
 /// run's observable work has fully completed.
@@ -132,7 +132,7 @@ pub(crate) fn clear_layout_env(cmd: &mut Command) -> &mut Command {
 
 /// Arms `PR_SET_PDEATHSIG(SIGKILL)` on `cmd` so the **kernel** SIGKILLs the spawned
 /// daemon the moment its spawning *thread* exits — the backstop for the abnormal
-/// deaths the [`Daemon`] `Drop` guard cannot reach (a SIGKILLed or orphaned test
+/// deaths the [`Daemon`] `Drop` guard cannot reach (a `SIGKILL`ed or orphaned test
 /// binary never unwinds, so its `Drop` never runs). Every real-`afkd` spawn path
 /// routes through here.
 ///
@@ -181,7 +181,7 @@ pub(crate) fn arm_pdeathsig(cmd: &mut Command) {
 /// **escalates**: a first `SIGINT` for a graceful drain, then — if that does not land —
 /// a second `SIGINT` to force `kill_all` (reaping the child groups), and finally a
 /// `SIGKILL` floor so a wedged daemon can never linger. On the normal path the guard is
-/// already emptied by [`wait_or_kill`] (or [`into_child`](Self::into_child)), so `Drop`
+/// already emptied by [`wait_or_kill`] (or [`Daemon::into_child`]), so `Drop`
 /// no-ops and none of this teardown cost is paid.
 pub(crate) struct Daemon(Option<Child>);
 
@@ -200,8 +200,8 @@ impl Daemon {
     /// Consumes the guard, handing back the raw `Child` — for the reap helpers that take
     /// ownership and wait on it themselves ([`wait_or_kill`]). The emptied guard's later
     /// `Drop` is a no-op.
-    pub(crate) fn into_child(mut self) -> Child {
-        self.0.take().expect("Daemon child already taken")
+    pub(crate) fn into_child(mut this: Self) -> Child {
+        this.0.take().expect("Daemon child already taken")
     }
 }
 
@@ -274,7 +274,7 @@ pub(crate) fn pid_present(pid: i32) -> bool {
 
 /// Whether `pid` names a **live** (non-zombie) process, read from `/proc/<pid>/stat`. A
 /// missing entry or a `Z` state both count as gone: the daemon's orphaned grandchildren
-/// are reaped by init (a subreaper), not the test, so after their group is SIGKILLed
+/// are reaped by init (a subreaper), not the test, so after their group is `SIGKILL`ed
 /// they may briefly linger as zombies that still answer `kill(pid, 0)`. Linux-only,
 /// consistent with the rest of this Linux-only suite.
 pub(crate) fn proc_live(pid: i32) -> bool {
@@ -1016,7 +1016,7 @@ impl StreamingDaemon {
     /// (so `wait_with_output` sees none), so the streamed bytes are folded back into the
     /// returned [`Output`] and its callers' `stderr` diagnostics still read.
     pub(crate) fn reap(mut self, budget: Duration) -> Output {
-        let child = self.child.into_child();
+        let child = Daemon::into_child(self.child);
         let pid = child.id();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1129,7 +1129,7 @@ pub(crate) fn wait_for(path: &Path, budget: Duration) -> bool {
 /// not, SIGKILL it and panic — so a stuck supervisor fails the test loudly
 /// instead of hanging the test binary forever.
 pub(crate) fn wait_or_kill(child: Daemon, budget: Duration) -> Output {
-    let child = child.into_child();
+    let child = Daemon::into_child(child);
     let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

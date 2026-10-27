@@ -2,10 +2,10 @@
 //! reads around each one, as declaration names and syntax trees. Which source gives
 //! which error, with its hint, is the conformance suite's (`conformance/syntax/`).
 
-mod support;
-
 use afkd_lang::ast::{DeclValue, SettingValue};
 use afkd_lang::{parse, parse_settings, Item, SourceFile};
+
+mod support;
 
 /// The names the file declares at the top level, in order.
 fn decl_names(src: &str) -> Vec<String> {

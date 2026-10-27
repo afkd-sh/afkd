@@ -5,8 +5,22 @@
 //! re-implementing them.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub use clock::SystemClock;
+pub use fs::RealFileSystem;
+pub use fswatch::LazyFsWatch;
+pub use logclock::SystemLogClock;
+pub use prefix::{drain_capturing, source_prefix, LinePrefix};
+pub use readiness::{memory_finding, probe_host, ProbeFinding, ProbeOutcome, ReadinessReport};
+pub use service::{ServiceDef, ServiceRunner};
+pub use signals::{Reload, SignalListener, SignalObserver};
+// Re-exported so a caller that holds the pgid `spawn_in_group` returns can name its type
+// without depending on `nix`.
+pub use subprocess::{ChildProcessGroups, Pid, SpawnSpec, SpawnStdio};
+pub use wallclock::SystemWallClock;
+pub use webhook::WebhookRegistry;
+pub use worktree::GitWorktrees;
 
 pub mod agent;
 pub mod cgroup;
@@ -24,18 +38,3 @@ pub mod subprocess;
 pub mod wallclock;
 pub mod webhook;
 pub mod worktree;
-
-pub use clock::SystemClock;
-pub use fs::RealFileSystem;
-pub use fswatch::LazyFsWatch;
-pub use logclock::SystemLogClock;
-pub use prefix::{drain_capturing, source_prefix, LinePrefix};
-pub use readiness::{memory_finding, probe_host, ProbeFinding, ProbeOutcome, ReadinessReport};
-pub use service::{ServiceDef, ServiceRunner};
-pub use signals::{Reload, SignalListener, SignalObserver};
-// Re-exported so a caller that holds the pgid `spawn_in_group` returns can name its type
-// without depending on `nix`.
-pub use subprocess::{ChildProcessGroups, Pid, SpawnSpec, SpawnStdio};
-pub use wallclock::SystemWallClock;
-pub use webhook::WebhookRegistry;
-pub use worktree::GitWorktrees;

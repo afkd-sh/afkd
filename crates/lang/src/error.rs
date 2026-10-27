@@ -267,11 +267,10 @@ impl ConfigError {
     }
 }
 
+/// Covers the data-only behavior this module owns: the fatal and path-located
+/// splits, and the card wording of every variant.
 #[cfg(test)]
 mod tests {
-    //! Covers the data-only behavior this module owns: the fatal and path-located
-    //! splits, and the card wording of every variant.
-
     use super::*;
 
     /// The fatal set is **exactly** the two entry-file faults; every other variant is
@@ -371,8 +370,8 @@ mod tests {
     /// **branches internally** and words each branch differently: every
     /// suggestion-carrying variant both with and without a candidate.
     ///
-    /// The data is realistic rather than `foo`/`bar` — a non-ASCII name, values carrying spaces — so a wording that mangles its
-    /// operand shows up in the assertions below.
+    /// The data is realistic rather than `foo`/`bar` — a non-ASCII name, values carrying spaces —
+    /// so a wording that mangles its operand shows up in the assertions below.
     fn specimens() -> Vec<ConfigError> {
         vec![
             ConfigError::ReadMainConfig {

@@ -76,6 +76,21 @@ pub struct SpawnSpec {
     stdio: SpawnStdio,
 }
 
+// Leaves out the environment, which may carry a credential.
+impl std::fmt::Debug for SpawnSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnSpec")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("granted_dirs", &self.granted_dirs)
+            .field("read_only_carveouts", &self.read_only_carveouts)
+            .field("context", &self.context)
+            .field("stdio", &self.stdio)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SpawnSpec {
     /// A spec to run `program`, inheriting the parent's environment, stdio and working
     /// directory until refined.
@@ -266,6 +281,16 @@ pub struct ChildProcessGroups {
     leaves: Mutex<Vec<(Pid, Leaf)>>,
 }
 
+impl std::fmt::Debug for ChildProcessGroups {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChildProcessGroups")
+            .field("detached", &self.detached)
+            .field("ceilings", &self.ceilings)
+            .field("leaves", &self.leaves)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ChildProcessGroups {
     /// A fresh adapter with no confiner installed and no cgroups.
     pub fn new() -> Arc<Self> {
@@ -352,6 +377,11 @@ impl ChildProcessGroups {
     /// the spawn fails closed. A policy with a memory or swap ceiling on a chokepoint that
     /// cannot make cgroups fails closed too, before any confinement; without one, an
     /// uncapped chokepoint spawns as it always did.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] of a spawn that fails closed, as above, or of a `spawn` that
+    /// fails.
     pub fn spawn_in_group(
         &self,
         token: &str,
@@ -453,6 +483,11 @@ impl ChildProcessGroups {
     /// Spawns `spec`'s child tracked, waits for it capturing its output, then deregisters it:
     /// the worktree adapter needs git's stderr. Its own git spawns pass an empty `sandbox`,
     /// since they are afkd's infrastructure, not the confined workload.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] of a spawn that fails, as [`Self::spawn_in_group`] does, or
+    /// of the wait.
     pub fn output_tracked(
         &self,
         token: &str,

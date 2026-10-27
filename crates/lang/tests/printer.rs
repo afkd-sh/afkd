@@ -2,13 +2,13 @@
 //! in the repo prints to a fixed point that reparses to the same tree, and a
 //! before/after golden for each rule of the style.
 
-mod support;
-
 use std::fs;
 use std::path::Path;
 
 use afkd_lang::{format, format_settings, FormatError, Label, LabelKind, Severity};
 use support::{config_dir, settings_files, settings_tree, tree, typecheck, v2_files};
+
+mod support;
 
 /// The main file of a tree whose package `apps` holds the files under test.
 const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");

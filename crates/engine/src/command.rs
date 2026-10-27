@@ -77,7 +77,7 @@ impl CommandStatus {
 /// The full result of an awaited `$` line: its status, the adapter-measured wall span,
 /// and its output line count. A detached launch has none of these, so it goes through
 /// [`CommandRunner::run_shell`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandOutcome {
     /// The command's terminal status (exit code / signalled).
     pub status: CommandStatus,
@@ -218,7 +218,7 @@ pub enum ShellEnd {
 }
 
 /// The result of a [`CommandRunner::run_shell`] call.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellOutcome {
     /// How the call ended.
     pub end: ShellEnd,
@@ -257,9 +257,12 @@ pub trait CommandRunner {
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome;
 
     /// Writes `text`, from `io.print`, `io.println` or `io.eprintln` (§14.11), on `stream`
-    /// where this runner's commands' output goes. `Err` only when that destination is a
-    /// terminal whose stream is gone. Required rather than defaulted, which would
-    /// silently drop the output.
+    /// where this runner's commands' output goes. Required rather than defaulted, which
+    /// would silently drop the output.
+    ///
+    /// # Errors
+    ///
+    /// `Err` only when that destination is a terminal whose stream is gone.
     fn print(&self, stream: LogStream, text: &str, ctx: &RunContext) -> io::Result<()>;
 }
 
@@ -267,7 +270,7 @@ pub trait CommandRunner {
 mod tests {
     use super::*;
 
-    /// Each status reads (succeeded, was_signalled, was_timed_out, exit_code): success is
+    /// Each status reads (succeeded, `was_signalled`, `was_timed_out`, `exit_code`): success is
     /// zero only, a timeout is a signal that says so, and a signal has no exit code.
     #[test]
     fn a_command_status_reads_how_it_ended() {

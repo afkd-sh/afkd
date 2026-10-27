@@ -180,7 +180,7 @@ impl AcceptStream for TcpListener {
 
 /// How an accept loop authenticates. Explicit rather than an `Option<Arc<str>>`, so "the
 /// operator opted out" can never be read as "the password was absent".
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum AuthPolicy {
     /// The local socket: no password, any carried one ignored.
     LocalTrust,
@@ -189,6 +189,17 @@ pub(crate) enum AuthPolicy {
     /// An unauthenticated TCP endpoint: `password none`. Any carried password is ignored
     /// and the welcome says [`Auth::Open`].
     Open,
+}
+
+// Leaves out the password.
+impl std::fmt::Debug for AuthPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthPolicy::LocalTrust => f.write_str("LocalTrust"),
+            AuthPolicy::Password(_) => f.debug_tuple("Password").finish_non_exhaustive(),
+            AuthPolicy::Open => f.write_str("Open"),
+        }
+    }
 }
 
 /// A resolved TCP endpoint from the `bind { }` block, parsed in the wiring layer so the
@@ -285,10 +296,10 @@ struct Inner {
     /// fresh `next_ms`. An `Instant`, not the remaining, so it stays current between reports.
     next_run_at: HashMap<String, Instant>,
     /// When each service last emitted output from a run: the only source of the activity
-    /// column on either transport. Stamped only while [`run_started_at`] holds the service,
-    /// so boot narration and `init`/`cleanup` never re-anchor it. Boot-seeded from the run
-    /// dirs ([`boot_activity_seed`]), and pruned with its name, so a pool copy re-minted
-    /// onto a reused index starts blank.
+    /// column on either transport. Stamped only while [`run_started_at`](Self::run_started_at)
+    /// holds the service, so boot narration and `init`/`cleanup` never re-anchor it. Boot-seeded
+    /// from the run dirs ([`boot_activity_seed`]), and pruned with its name, so a pool copy
+    /// re-minted onto a reused index starts blank.
     last_activity_at: HashMap<String, Instant>,
     /// When each service entered its current coarse state, stamped on a real change only,
     /// so a late attach reads the true dwell.
@@ -403,10 +414,10 @@ pub(crate) struct SocketHost {
 impl SocketHost {
     /// Binds the control socket at `socket_path`, `0600`, and starts accepting clients, the
     /// registry seeded from `seed`. Commands funnel into `control`; a `reload` or `quit`
-    /// runs its trigger in `triggers`. Unlinking a stale socket is safe because `run_headless` already holds the
-    /// run-lock. A `tcp` bind failure degrades to socket-only with a warning, never failing
-    /// the run. `runs_base` serves TCP backfills and run queries, and is read once here to
-    /// boot-seed the activity and run-history columns.
+    /// runs its trigger in `triggers`. Unlinking a stale socket is safe because `run_headless`
+    /// already holds the run-lock. A `tcp` bind failure degrades to socket-only with a warning,
+    /// never failing the run. `runs_base` serves TCP backfills and run queries, and is read once
+    /// here to boot-seed the activity and run-history columns.
     pub(crate) fn start(
         socket_path: &Path,
         control: ControlSender,
@@ -1420,7 +1431,7 @@ fn outsize_to_wire(out: EngineOutSize) -> OutSize {
     }
 }
 
-/// Maps an engine [`StampTime`](afkd_engine::logclock::StampTime) to its wire mirror.
+/// Maps an engine [`StampTime`] to its wire mirror.
 fn stamp_to_wire(at: StampTime) -> TraceStamp {
     TraceStamp {
         year: at.year,
@@ -4145,8 +4156,9 @@ mod tests {
         // first in-run emit.
         //
         // The rewinds stay at 3s deliberately — a monotonic `Instant` cannot name a moment
-        // before the machine booted (the rule `the_state_age_is_stamped_at_boot_and_on_a_change_only`
-        // spells out), and `None` vs. *any* positive age proves the same thing.
+        // before the machine booted (the rule
+        // `the_state_age_is_stamped_at_boot_and_on_a_change_only` spells out), and `None` vs. *any*
+        // positive age proves the same thing.
         let (host, path, _rx, _dir) = started(&["afkd.discuss"]);
         let copy = ServiceState {
             state: "idle".to_string(),
@@ -6459,6 +6471,19 @@ mod tests {
     }
 
     // --- TCP endpoint + password auth (ADR-0060 §5/§6) ------------------------------
+
+    #[test]
+    fn a_tcp_endpoint_debug_leaves_out_its_password() {
+        let endpoint = TcpEndpoint {
+            listen: "127.0.0.1:8787".parse().expect("a socket address"),
+            auth: AuthPolicy::Password(Arc::from("hunter2-Ünïcode-🔑")),
+        };
+        let printed = format!("{endpoint:?}");
+        assert!(printed.contains("auth: Password(..)"), "{printed}");
+        assert!(!printed.contains("hunter2"), "{printed}");
+        assert_eq!(format!("{:?}", AuthPolicy::Open), "Open");
+        assert_eq!(format!("{:?}", AuthPolicy::LocalTrust), "LocalTrust");
+    }
 
     #[test]
     fn parse_tcp_endpoint_reads_each_bind_shape() {

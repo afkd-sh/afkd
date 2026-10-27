@@ -37,6 +37,15 @@ pub struct ChannelLogSink {
     clock: Arc<dyn LogClock>,
 }
 
+impl std::fmt::Debug for ChannelLogSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelLogSink")
+            .field("service", &self.service)
+            .field("tx", &self.tx)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ChannelLogSink {
     /// A sink that tags every line with `service`, stamps it from `clock`, and sends it on
     /// `tx`.

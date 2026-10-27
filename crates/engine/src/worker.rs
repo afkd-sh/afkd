@@ -15,8 +15,9 @@ use crate::trace::TraceHandle;
 
 /// One unit of work handed to a [`Worker`]: the agent, the resolved prompt and the
 /// per-run facts a launcher needs, never a vendor flag. The vendor settings reached the
-/// provider at construction, not through the task.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// provider at construction, not through the task. `Debug` is hand-written because an
+/// `extra_env` value may carry a credential.
+#[derive(Clone, PartialEq, Eq)]
 pub struct WorkerTask {
     /// The name of the agent this unit of work runs, which the provider keys its
     /// configuration by.
@@ -73,6 +74,33 @@ pub struct WorkerTask {
     /// The conversation key a session value names, which wins over the agent's `session`
     /// setting; `None` for a plain send.
     pub session: Option<String>,
+}
+
+impl std::fmt::Debug for WorkerTask {
+    /// Prints every field, and `extra_env`'s names without their values.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerTask")
+            .field("agent_name", &self.agent_name)
+            .field("worker_kind", &self.worker_kind)
+            .field("prompt", &self.prompt)
+            .field("working_dir", &self.working_dir)
+            .field("run_token", &self.run_token)
+            .field("extra_env", &self.extra_env.keys())
+            .field("granted_dirs", &self.granted_dirs)
+            .field("scratch_dir", &self.scratch_dir)
+            .field("read_only_carveouts", &self.read_only_carveouts)
+            .field("skill_staging_dir", &self.skill_staging_dir)
+            .field("sandbox", &self.sandbox)
+            .field("sandbox_context", &self.sandbox_context)
+            .field("log_capture", &self.log_capture)
+            .field("trace", &self.trace)
+            .field("trace_parent", &self.trace_parent)
+            .field("inbox", &self.inbox)
+            .field("claim", &self.claim)
+            .field("service_name", &self.service_name)
+            .field("session", &self.session)
+            .finish()
+    }
 }
 
 impl WorkerTask {
@@ -204,6 +232,12 @@ pub enum WorkerError {
 /// read at construction, never through this seam.
 pub trait Worker {
     /// Runs one unit of work.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkerError::Unavailable`] when the provider routed for the task cannot serve it
+    /// on this build, and [`WorkerError::MockExhausted`] when a scripted test worker has no outcome
+    /// left.
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError>;
 
     /// The value each extra reply field of `worker_kind` reads on a send that did not
@@ -338,5 +372,18 @@ mod tests {
                 "setting {setting:?}, claim {claim:?}, session {session:?}"
             );
         }
+    }
+
+    #[test]
+    fn debug_names_the_extra_env_without_its_values() {
+        let mut task = sample_task();
+        task.extra_env
+            .insert("LINEAR_TOKEN".into(), "lin_api_9fQ2vX7tR4kLmN8pZ3wY".into());
+        let printed = format!("{task:?}");
+        assert!(printed.contains("\"LINEAR_TOKEN\""), "{printed}");
+        assert!(
+            !printed.contains("lin_api_9fQ2vX7tR4kLmN8pZ3wY"),
+            "{printed}"
+        );
     }
 }

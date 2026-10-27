@@ -35,6 +35,15 @@ pub struct V2Options<'a> {
     pub by_hand: bool,
 }
 
+impl std::fmt::Debug for V2Options<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("V2Options")
+            .field("installed", &self.installed)
+            .field("by_hand", &self.by_hand)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Loads the v2 tree whose entry file is `entry` into the collecting load's outcome: the
 /// lowered config when nothing is wrong, and every error and warning as a [`Finding`] or
 /// [`ConfigWarning`] rendered in the §18.1 shape. `files` lists the loaded packages' files,
@@ -49,6 +58,7 @@ pub struct V2Options<'a> {
 /// ```
 /// use afkd_lang::{load_v2, PluginSchema, Schemas, V2Options};
 ///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// struct NoPlugins;
 /// impl Schemas for NoPlugins {
 ///     fn plugin(&self, _: &str) -> Option<&PluginSchema> {
@@ -59,7 +69,7 @@ pub struct V2Options<'a> {
 ///     }
 /// }
 ///
-/// let dir = tempfile::tempdir().unwrap();
+/// let dir = tempfile::tempdir()?;
 /// let entry = dir.path().join("daemon.afkd");
 /// std::fs::write(&entry, r#"import "core"; import "core:manual"
 ///
@@ -68,12 +78,14 @@ pub struct V2Options<'a> {
 ///     $ echo hello
 ///   }
 /// }
-/// "#).unwrap();
+/// "#)?;
 /// let env = |_: &str| None;
 /// let opts = V2Options { installed: &[], schemas: &NoPlugins, env: &env, by_hand: false };
 /// let outcome = load_v2(&entry, &opts);
 /// assert!(outcome.errors.is_empty());
-/// assert_eq!(outcome.config.unwrap().services.len(), 1);
+/// assert_eq!(outcome.config.map(|c| c.services.len()), Some(1));
+/// # Ok(())
+/// # }
 /// ```
 pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
     let refusal = if !entry.is_file() {
@@ -170,6 +182,10 @@ pub struct TopConf {
 /// defaults. A bad `color` alone is set aside ([`TopConf::color_fault`]); any other fault
 /// is `Err` with every finding, so the caller falls back to the defaults for the whole
 /// file.
+///
+/// # Errors
+///
+/// Returns every [`Finding`] of the file when it holds a fault other than a bad `color`.
 pub fn load_top(
     path: &Path,
     env: &dyn Fn(&str) -> Option<String>,

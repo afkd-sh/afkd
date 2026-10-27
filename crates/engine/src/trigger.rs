@@ -46,7 +46,7 @@ pub trait Trigger {
 
     /// Forces one immediate run (the operator's `[t]`), inserted beside the native schedule
     /// rather than replacing it. Every concrete trigger forwards it onto its
-    /// [`RunGate`](crate::run::RunGate); the default is a no-op.
+    /// [`RunGate`]; the default is a no-op.
     fn run_now(&self) {}
 }
 
@@ -117,6 +117,7 @@ pub fn wait_or_run_now(
 /// inserted and starts a fresh period, as a native elapse does. With a [`DueTracker`]
 /// bound (`catch_up`) the deadline survives a restart, and a period that fell due while
 /// afkd was down runs once, at once.
+#[derive(Debug)]
 pub struct IntervalTrigger {
     /// The interval between runs, re-sampled each cycle so a `2m..3m` range jitters.
     every: DurationSpec,
@@ -227,6 +228,18 @@ pub struct CalendarTrigger {
     /// The durable next-due record (`catch_up`), read at arm to answer "did we miss one
     /// while afkd was down?".
     due: Option<DueTracker>,
+}
+
+impl std::fmt::Debug for CalendarTrigger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CalendarTrigger")
+            .field("schedule", &self.schedule)
+            .field("base", &self.base)
+            .field("gate", &self.gate)
+            .field("report", &self.report)
+            .field("due", &self.due)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CalendarTrigger {
@@ -467,6 +480,7 @@ pub fn drive_poll_loop(
 /// Runs a service only on operator demand (the `manual` kind, ADR-0028): the trigger
 /// whose native wait never elapses. Its sole run path is the `[t]` key, through the same
 /// [`RunGate`] as every other trigger.
+#[derive(Debug)]
 pub struct ManualTrigger {
     base: RunContext,
     /// The operator run-now gate (`[t]`), the trigger's only run path.
@@ -1515,7 +1529,8 @@ mod tests {
 
         // Across a resume the documented edge-skip is kept byte for byte: every beat is
         // still the capped drift recheck, where the bound loop over the same script makes
-        // the slept-across 02:00 up (`a_target_the_host_slept_across_is_made_up_on_the_resume_beat`).
+        // the slept-across 02:00 up
+        // (`a_target_the_host_slept_across_is_made_up_on_the_resume_beat`).
         let runner = CountingRunner::new();
         let clock = FakeClock::new([Tick::Elapsed, Tick::Elapsed, Tick::Interrupted]);
         CalendarTrigger::new(

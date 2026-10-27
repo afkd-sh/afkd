@@ -16,11 +16,11 @@
 //! rather than paying 30 seconds of wall clock. That is the `AFKD_FAKE_NOW` idiom: a
 //! test-only knob, set on the child only, so a parallel test cannot race the axis.
 
-mod common;
-
 use std::time::Duration;
 
 use common::*;
+
+mod common;
 
 /// A generous bounded budget for every on-disk / process wait, matching `e2e_top.rs`: a
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.

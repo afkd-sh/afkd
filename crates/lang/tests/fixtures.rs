@@ -3,8 +3,6 @@
 //! `kanban` and no `package` lines, since each file's directory names its package.
 //! This file checks both, and `ir.rs` builds them.
 
-mod support;
-
 use std::fs;
 use std::path::Path;
 
@@ -14,6 +12,8 @@ use afkd_lang::ast::{
 };
 use afkd_lang::{parse, Parsed};
 use support::{assert_typecheck, config_dir, provider};
+
+mod support;
 
 const MAIN: &str = include_str!("fixtures/selfdev/daemon.afkd");
 const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.afkd");

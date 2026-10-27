@@ -5,6 +5,7 @@
 use crate::logclock::StampTime;
 
 /// What kind of run a name describes, selecting the suffix after the timestamp.
+#[derive(Debug)]
 pub enum RunKind<'a> {
     /// A keyless scheduled run (interval/daily/hourly/watch/monthly): no suffix.
     Interval,

@@ -45,8 +45,10 @@ pub enum SettingsValue {
 }
 
 /// A provider-validation fault against a [`SettingsTree`]: the key, its source line and
-/// a plain-language problem.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// a plain-language problem. It reads as [`crate::ConfigError::InvalidSetting`] does after
+/// the provider kind, which the tree does not know.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("setting `{key}`: {problem} (line {line})")]
 pub struct SettingsError {
     /// The setting key the fault is about.
     pub key: String,
@@ -97,6 +99,10 @@ impl SettingsTree {
     }
 
     /// The scalar value of a required setting, or an error if absent or not a single value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SettingsError`] when `key` is absent or not a single value.
     pub fn scalar(&self, key: &str) -> Result<&str, SettingsError> {
         let entry = self.require(key)?;
         match &entry.value {
@@ -122,6 +128,10 @@ impl SettingsTree {
 
     /// The scalar value of an optional setting that must be one of `allowed`; anything else
     /// is a [`SettingsError`] reading `` `{value}` {problem} ``.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SettingsError`] when `key` is set to a value outside `allowed`.
     pub fn opt_member(
         &self,
         key: &str,
@@ -140,6 +150,11 @@ impl SettingsTree {
     }
 
     /// A required setting parsed as a non-negative integer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SettingsError`] when `key` is absent, not a single value, or not a non-negative
+    /// integer.
     pub fn u32(&self, key: &str) -> Result<u32, SettingsError> {
         let entry = self.require(key)?;
         match &entry.value {
@@ -157,6 +172,10 @@ impl SettingsTree {
     }
 
     /// A required setting parsed as a duration (`30s`, `5m`, `1h`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SettingsError`] when `key` is absent, not a single value, or not a duration.
     pub fn duration(&self, key: &str) -> Result<Duration, SettingsError> {
         let entry = self.require(key)?;
         match &entry.value {
@@ -178,6 +197,11 @@ impl SettingsTree {
     /// A required setting parsed as a [`DurationSpec`]: a plain duration, or a `2m..3m`
     /// range sampled per read. Only keys read through here accept a range, and a range with
     /// `lo >= hi` faults so `validate` reports it without sampling.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SettingsError`] when `key` is absent, not a single value, neither a duration nor
+    /// a range, or a range whose low end is not below its high end.
     pub fn duration_spec(&self, key: &str) -> Result<DurationSpec, SettingsError> {
         let entry = self.require(key)?;
         match &entry.value {
@@ -210,6 +234,10 @@ impl SettingsTree {
 
     /// An optional [`DurationSpec`] setting: `default` when absent, else
     /// [`Self::duration_spec`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of [`Self::duration_spec`] when `key` is set.
     pub fn opt_duration_spec(
         &self,
         key: &str,
@@ -246,6 +274,10 @@ impl SettingsTree {
 
     /// A boolean prop: absent is `false`, a scalar is parsed by [`parse_bool`], anything else
     /// is a "not a boolean" [`SettingsError`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SettingsError`] when `key` is set to anything but a boolean.
     pub fn bool(&self, key: &str) -> Result<bool, SettingsError> {
         match self.find(key) {
             None => Ok(false),
@@ -273,6 +305,10 @@ impl SettingsTree {
     }
 
     /// An optional `u32` setting: `default` when absent, else [`Self::u32`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SettingsError`] of [`Self::u32`] when `key` is set.
     pub fn opt_u32(&self, key: &str, default: u32) -> Result<u32, SettingsError> {
         if self.has(key) {
             self.u32(key)
@@ -291,6 +327,11 @@ impl SettingsTree {
     /// and would drop the repeat silently. `repeatable` is what the block reads as a
     /// sequence, which is not every listed key: `hourly`'s `between` is a two-bound window. The
     /// first fault in source order is reported, unknown keys first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SettingsError`] naming the first unknown key, or else the first key written
+    /// twice that is not `repeatable`.
     pub fn reject_unknown(
         &self,
         allowed: &[&str],
@@ -345,16 +386,37 @@ pub(crate) fn parse_bool(s: &str) -> Option<bool> {
     }
 }
 
+/// Accessor tests: the typed reads providers use against a [`SettingsTree`]
+/// (scalar/optional/u32/duration/list/block/bool) and the unknown-key
+/// rejection with a typo hint. Trees are assembled directly here — no parsing —
+/// since this module interprets no tokens.
 #[cfg(test)]
 mod tests {
-    //! Accessor tests: the typed reads providers use against a [`SettingsTree`]
-    //! (scalar/optional/u32/duration/list/block/bool) and the unknown-key
-    //! rejection with a typo hint. Trees are assembled directly here — no parsing —
-    //! since this module interprets no tokens.
-
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_settings_error_reads_as_the_tail_of_an_invalid_setting() {
+        let err = SettingsError {
+            key: "between".into(),
+            line: 12,
+            problem: "`9:00..夜` is not a window (try `9:00..17:00`)".into(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "setting `between`: `9:00..夜` is not a window (try `9:00..17:00`) (line 12)"
+        );
+        let invalid = crate::ConfigError::InvalidSetting {
+            kind: "hourly".into(),
+            key: err.key.clone(),
+            line: err.line,
+            problem: err.problem.clone(),
+        };
+        assert_eq!(invalid.to_string(), format!("invalid hourly {err}"));
+        fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
+        is_error::<SettingsError>();
+    }
 
     /// Builds a one-level tree from `(key, value)` pairs at line 0, each entry
     /// carrying only the inline value (no nested block).

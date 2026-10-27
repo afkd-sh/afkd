@@ -30,6 +30,12 @@ const GUTTER: usize = 2;
 /// Reads or sets a queue lane's capacity on a running daemon: every lane, one lane's capacity as
 /// a bare number, or a set, absolute so two callers cannot stack. Needs a live daemon, so
 /// `e2e_queue.rs` covers this body.
+///
+/// # Errors
+///
+/// Returns [`DefaultConfigPathError`] when no `target` is given and the state directory that holds
+/// the local socket cannot be named. A request the daemon refuses is a failed outcome, not an
+/// `Err`.
 pub fn run_queue(
     queue: Option<String>,
     capacity: Option<u32>,

@@ -16,14 +16,14 @@
 //! construction and a green `bcx`, not a ten-minute test — the standard treatment
 //! for watchdog timing.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::proc_live;
 use tempfile::TempDir;
+
+mod common;
 
 /// The absolute path to `tools/sweep-test-daemons` (workspace-root `tools/`, from the
 /// `cli` crate's manifest dir). Breaks loudly if the tool moves rather than passing.

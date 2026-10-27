@@ -445,7 +445,7 @@ fn backfilled_tree_equals_live_folded_tree() {
 }
 
 /// The **init** run's events: a service's `init` body persists a single `Guard` root (id 1),
-/// closed `Skipped` with **no output** — the `⊘ not is_dir …/.git` guard afkd_selfupdate
+/// closed `Skipped` with **no output** — the `⊘ not is_dir …/.git` guard `afkd_selfupdate`
 /// shows. Its own run dir; the run below is a *separate* one.
 fn init_events() -> Vec<TraceEvent> {
     vec![

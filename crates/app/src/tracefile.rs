@@ -22,7 +22,7 @@ pub const TRACE_RENDER_WIDTH: usize = 100;
 
 /// Why an offline `trace.jsonl` read could not be turned into a tree.
 #[derive(Debug)]
-pub enum TraceReadError {
+pub enum ReadTraceError {
     /// A `<service>/<run>` was given but no home anchor is set.
     HomeUnset,
     /// The resolved `trace.jsonl` does not exist.
@@ -31,31 +31,37 @@ pub enum TraceReadError {
     Io(io::Error),
 }
 
-impl fmt::Display for TraceReadError {
+impl fmt::Display for ReadTraceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TraceReadError::HomeUnset => write!(
+            ReadTraceError::HomeUnset => write!(
                 f,
                 "{} to resolve a run under its {RUNS_LEAF}/ (pass a path to the \
                  trace.jsonl instead)",
                 anchor_unset(Family::State)
             ),
-            TraceReadError::NotFound(path) => {
+            ReadTraceError::NotFound(path) => {
                 write!(f, "no trace found at {}", path.display())
             }
-            TraceReadError::Io(err) => write!(f, "{err}"),
+            ReadTraceError::Io(err) => write!(f, "{err}"),
         }
     }
 }
 
-impl std::error::Error for TraceReadError {}
+impl std::error::Error for ReadTraceError {}
 
 /// Resolves, reads, folds and renders a finished run's tree from its `trace.jsonl`. Malformed
 /// lines are dropped and the rest render.
-pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, TraceReadError> {
+///
+/// # Errors
+///
+/// Returns [`ReadTraceError::HomeUnset`] when `arg` names a run but no state directory can be
+/// named, [`ReadTraceError::NotFound`] when the resolved `trace.jsonl` does not exist, and
+/// [`ReadTraceError::Io`] when it cannot be read.
+pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, ReadTraceError> {
     let path = resolve_target(arg, state_dir().as_deref())?;
     // Read here so a read fault surfaces as `Io`, where the backfill degrades silently.
-    let body = std::fs::read_to_string(&path).map_err(TraceReadError::Io)?;
+    let body = std::fs::read_to_string(&path).map_err(ReadTraceError::Io)?;
     let mut tree = TraceTree::default();
     // The latest `at` seen: what a leftover open node's `TOOK` measures against.
     let mut max_at = ZERO_STAMP;
@@ -126,7 +132,7 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
 /// `trace.jsonl`, else a `<service>/<run>` under the default `runs/`, since `trace` loads no
 /// config. The service part is folded as the writer named its directory, so any spelling of
 /// the identity reaches its corpus.
-fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, TraceReadError> {
+fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, ReadTraceError> {
     let raw = Path::new(arg);
     if raw.is_file() {
         return Ok(raw.to_path_buf());
@@ -134,7 +140,7 @@ fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, TraceReadE
     if raw.is_dir() {
         return Ok(raw.join(TRACE_FILE));
     }
-    let state = state.ok_or(TraceReadError::HomeUnset)?;
+    let state = state.ok_or(ReadTraceError::HomeUnset)?;
     let qualified = match arg.rsplit_once('/') {
         Some((service, run)) => Path::new(&afkd_lang::name_segment(service)).join(run),
         None => PathBuf::from(afkd_lang::name_segment(arg)),
@@ -143,7 +149,7 @@ fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, TraceReadE
     if path.is_file() {
         Ok(path)
     } else {
-        Err(TraceReadError::NotFound(path))
+        Err(ReadTraceError::NotFound(path))
     }
 }
 
@@ -851,8 +857,8 @@ mod tests {
             copy
         );
         let got = resolve_target("no_such_service/260101-000000", Some(home.path()));
-        assert!(matches!(got, Err(TraceReadError::NotFound(_))), "{got:?}");
+        assert!(matches!(got, Err(ReadTraceError::NotFound(_))), "{got:?}");
         let got = resolve_target("svc/run", None);
-        assert!(matches!(got, Err(TraceReadError::HomeUnset)), "{got:?}");
+        assert!(matches!(got, Err(ReadTraceError::HomeUnset)), "{got:?}");
     }
 }

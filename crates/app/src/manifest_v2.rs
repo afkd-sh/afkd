@@ -1,17 +1,6 @@
 //! The proto 2 plugin manifest fixtures the app's tests share: the format and its rules are
 //! [`afkd_lang::manifest`]'s, and these tests read realistic manifests through it.
 
-/// A realistic proto 2 provider manifest declaring `name`: [`tests::KANBAN`]'s tables under
-/// a provider header, shared by the tests of discovery, install and the v2 config load so
-/// they all read the one plugin.
-pub(crate) fn kanban_fixture(name: &str) -> String {
-    format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
-         source = \"https://example.com/afkd-kanban\"\nexec = \"afkd-kanban\"\n{}",
-        tests::KANBAN
-    )
-}
-
 mod tests {
     use std::collections::BTreeMap;
 
@@ -1517,4 +1506,15 @@ name = "lock"
             assert_eq!(problem(&action("move_to", &params)), expected, "{params}");
         }
     }
+}
+
+/// A realistic proto 2 provider manifest declaring `name`: [`tests::KANBAN`]'s tables under
+/// a provider header, shared by the tests of discovery, install and the v2 config load so
+/// they all read the one plugin.
+pub(crate) fn kanban_fixture(name: &str) -> String {
+    format!(
+        "name = \"{name}\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
+         source = \"https://example.com/afkd-kanban\"\nexec = \"afkd-kanban\"\n{}",
+        tests::KANBAN
+    )
 }

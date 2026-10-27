@@ -27,12 +27,12 @@
 //!    lane or a service it names — so a reference fragment resolves at load without
 //!    growing definitions it is not about. A complete fence gets none. Three shapes are
 //!    whole files rather than fragments: `file PATH` fences form one package tree, entry
-//!    file first, each fence's package the directory of its PATH ([`validation_units`]); a `companion` fence is a plugin's config file;
-//!    and a `top` fence is the client's `top.afkd`, which `afkd validate` never reads, so
-//!    it is read here the way `afkd top` reads it. An unknown directive, an orphaned one,
-//!    a `file` fence outside a tree, a path a tree cannot hold, and an unbalanced `each`
-//!    alternative are all hard failures rather than silent skips, and so is an `afkd`
-//!    fence whose info string is neither `afkd` nor `afkd fragment`. Blocks fenced as
+//!    file first, each fence's package the directory of its PATH ([`validation_units`]); a
+//!    `companion` fence is a plugin's config file; and a `top` fence is the client's `top.afkd`,
+//!    which `afkd validate` never reads, so it is read here the way `afkd top` reads it. An unknown
+//!    directive, an orphaned one, a `file` fence outside a tree, a path a tree cannot hold, and an
+//!    unbalanced `each` alternative are all hard failures rather than silent skips, and so is an
+//!    `afkd` fence whose info string is neither `afkd` nor `afkd fragment`. Blocks fenced as
 //!    ```` ```text ```` are grammar sketches, shell transcripts and wire samples, and
 //!    ```` ```afkd fragment ```` ones are code that cannot stand alone; neither is
 //!    validated. The *real binary* is the oracle rather than an in-process load, because
@@ -61,8 +61,8 @@
 //!
 //! A fifth property covers the **CLI** manuals — `docs/cli.md` and the
 //! `docs/getting-started.md` / `docs/concepts.md` / `docs/language/guide.md` pages that
-//! invoke commands in passing ([`CLI_PAGES`]): every command word and every option they name is one the **real
-//! binary** accepts, and the exit codes `docs/cli.md` tabulates are exactly the ones a
+//! invoke commands in passing ([`CLI_PAGES`]): every command word and every option they name is one
+//! the **real binary** accepts, and the exit codes `docs/cli.md` tabulates are exactly the ones a
 //! probe of that binary produces. Same oracle as property 1 — the binary, not a
 //! re-reading of `args.rs`.
 //!
@@ -79,8 +79,6 @@
 //! held to `afkd_lang::is_reserved_word` so a stale row reddens, and primitive type words;
 //! and the manuals' keymap scopes and actions, which `keymap.rs` keeps private.
 
-mod common;
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -95,6 +93,8 @@ use common::{
     config_dir, daemon_afkd, dir_with_config, run_subcommand, run_subcommand_args,
     run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE, NEUTRAL,
 };
+
+mod common;
 
 /// The repo-root manual, read at compile time.
 const LLMS_TXT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../llms.txt"));
@@ -1835,9 +1835,12 @@ fn repo_package_files() -> Vec<PathBuf> {
     walk(&root.join("examples"), &mut files);
     walk(&root.join("crates/app/assets"), &mut files);
     let crates = std::fs::read_dir(root.join("crates")).expect("read crates/");
-    for krate in crates {
+    for crate_dir in crates {
         walk(
-            &krate.expect("a crate dir").path().join("tests/fixtures"),
+            &crate_dir
+                .expect("a crate dir")
+                .path()
+                .join("tests/fixtures"),
             &mut files,
         );
     }

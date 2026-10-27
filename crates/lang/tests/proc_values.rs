@@ -3,12 +3,12 @@
 //! program's proc values check (where a proc type goes, what fits it, what is no value)
 //! is the conformance cases in `tests/conformance/procs/`.
 
-mod support;
-
 use afkd_lang::consts::ProcRef;
 use afkd_lang::ir::{Callee, Expr, Iter, Program, Stmt, StmtKind};
 use afkd_lang::Value;
 use support::{assert_text, build_ir, config_dir, provider, typecheck};
+
+mod support;
 
 /// lang-v2 §8.1's example (the case `procs/the_spec_proc_values_example.afkd`) as
 /// `afkd fmt` keeps it, with a failure report, which the engine runs too.

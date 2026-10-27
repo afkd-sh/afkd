@@ -424,8 +424,8 @@ fn a_scripts_service_errors_are_the_daemons() {
 }
 
 /// `main`'s daemon calls, and those of a proc it defines, name a service by a string and a
-/// service's take the declared service, in either load, so a file with both checks the same way twice. A plain proc
-/// follows the load: by hand, it names a service by a string.
+/// service's take the declared service, in either load, so a file with both checks the same way
+/// twice. A plain proc follows the load: by hand, it names a service by a string.
 #[test]
 fn a_mixed_files_daemon_calls_check_the_same_both_ways() {
     let text = "import \"core\"; import \"core:daemon\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = daemon.run(\"tick\")\n  _ = daemon.set_capacity(\"heavy\", 2)\n  poke :: proc() {\n    _ = daemon.restart(\"tick\")\n  }\n  poke()\n}\n\ntick :: service(manual) {\n  on_run(run: core.Run) {\n    _ = daemon.stop(other)\n  }\n}\n\nother :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 他\n  }\n}\n";

@@ -170,6 +170,7 @@ pub(crate) enum WorkerProvision<'a> {
 /// The `kind → provider` map: the compiled-in factories and the installed plugin tier. The
 /// tier is carried, never rediscovered, so no build reads the filesystem; [`Self::builtin`]
 /// carries an empty one, so tests are plugin-free by construction.
+#[derive(Debug)]
 pub struct ProviderRegistry {
     workers: HashMap<&'static str, WorkerFactory>,
     triggers: HashMap<&'static str, TriggerFactory>,
@@ -222,6 +223,10 @@ impl ProviderRegistry {
     }
 
     /// [`Self::installed`]'s first-fault twin, for `doctor`, the run and the daemon.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`ConfigError`] the discovery of the installed plugins raised.
     pub fn installed_strict() -> Result<Self, ConfigError> {
         let (plugins, faults) = Plugins::discover();
         match faults.into_iter().next() {

@@ -37,6 +37,7 @@ use crate::wallclock::SystemWallClock;
 use crate::worktree::GitWorktrees;
 
 /// How [`ServiceRunner`] obtains each run's per-run scratch directory.
+#[derive(Debug)]
 pub enum ScratchPolicy {
     /// Mints a fresh per-run subdirectory under the base scratch root, named by the
     /// [`run_id`] grammar: the keyless triggers and the manual `t`.
@@ -50,6 +51,7 @@ pub enum ScratchPolicy {
 
 /// The service's program handed to a [`ServiceRunner`]: the run body plus the registries
 /// its code resolves names against, grouped because they always travel together.
+#[derive(Debug)]
 pub struct ServiceDef {
     /// The run body, run once per trigger run.
     pub on_trigger: Body,
@@ -122,6 +124,35 @@ pub struct ServiceRunner {
     /// supervisor holds; a run registers its token here for its extent. `None` makes
     /// registration a no-op.
     active_runs: Option<Arc<ActiveRuns>>,
+}
+
+// Prints `service_env`'s names without their values, which may carry a credential.
+impl std::fmt::Debug for ServiceRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceRunner")
+            .field("commands", &self.commands)
+            .field("fs", &self.fs)
+            .field("worktrees", &self.worktrees)
+            .field("process_groups", &self.process_groups)
+            .field("clock", &self.clock)
+            .field("unix_clock", &self.unix_clock)
+            .field("workflows", &self.workflows)
+            .field("agents", &self.agents)
+            .field("on_trigger", &self.on_trigger)
+            .field("scratch", &self.scratch)
+            .field("persist_runs", &self.persist_runs)
+            .field("ephemeral_scratch_root", &self.ephemeral_scratch_root)
+            .field("sandboxes", &self.sandboxes)
+            .field("service_env", &self.service_env.keys())
+            .field("skill_prep", &self.skill_prep)
+            .field("queues", &self.queues)
+            .field("worker_capture", &self.worker_capture)
+            .field("narration", &self.narration)
+            .field("run_log", &self.run_log)
+            .field("trace_sink", &self.trace_sink)
+            .field("active_runs", &self.active_runs)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ServiceRunner {

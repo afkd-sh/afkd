@@ -33,6 +33,12 @@ use nix::errno::Errno;
 use nix::sys::signal::{kill, Signal};
 use nix::unistd::{getpid, Pid};
 
+/// A [`CgroupFs`] over a plain directory, for tests here and downstream (the `testutil`
+/// feature): `rmdir` removes a leaf with its interface files, every write is recorded, and
+/// chosen paths refuse. A child's own `memory.events` write stands in for the kernel's OOM.
+#[cfg(any(test, feature = "testutil"))]
+pub mod fake;
+
 /// Where the cgroup v2 hierarchy is mounted.
 const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
 
@@ -47,20 +53,41 @@ const LEAF_NAME_MAX: usize = 200;
 /// leaf lifecycle run against a plain directory in tests.
 pub trait CgroupFs: Send + Sync {
     /// Makes the cgroup `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] the creation fails with.
     fn mkdir(&self, path: &Path) -> io::Result<()>;
     /// Removes the cgroup `path`; `EBUSY` while it still holds a process.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] the removal fails with.
     fn rmdir(&self, path: &Path) -> io::Result<()>;
     /// Reads an interface file whole.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] the read fails with.
     fn read(&self, path: &Path) -> io::Result<String>;
     /// Writes `text` to an interface file in one `write(2)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] the write fails with.
     fn write(&self, path: &Path, text: &str) -> io::Result<()>;
     /// Opens a `cgroup.procs` for writing, for a child to join it before it execs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] the open fails with.
     fn open_procs(&self, path: &Path) -> io::Result<File>;
     /// Whether `path` exists.
     fn exists(&self, path: &Path) -> bool;
 }
 
 /// The real cgroup filesystem.
+#[derive(Debug)]
 pub struct RealCgroupFs;
 
 impl CgroupFs for RealCgroupFs {
@@ -114,6 +141,7 @@ pub enum UncappedCause {
 }
 
 /// What the spawn chokepoint caps its children with, fixed for the daemon's life.
+#[derive(Debug)]
 pub enum MemoryCeilings {
     /// afkd's delegated tree: every child gets a leaf of its own.
     Capped(CgroupTree),
@@ -216,6 +244,18 @@ pub struct CgroupTree {
     lingering: Mutex<Vec<PathBuf>>,
 }
 
+impl std::fmt::Debug for CgroupTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CgroupTree")
+            .field("root", &self.root)
+            .field("runs", &self.runs)
+            .field("default", &self.default)
+            .field("next", &self.next)
+            .field("lingering", &self.lingering)
+            .finish_non_exhaustive()
+    }
+}
+
 impl CgroupTree {
     /// The ceiling a child with none of its own gets.
     pub fn default_ceiling(&self) -> Ceiling {
@@ -225,6 +265,11 @@ impl CgroupTree {
     /// Makes a leaf for one child of `token`, capped at `explicit`'s memory and swap where
     /// set and the default where not, and opens its `cgroup.procs` for the child to join.
     /// A leaf that cannot be fully capped is removed again, and the error fails the spawn.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] of a leaf that cannot be made, capped or opened, naming its
+    /// directory.
     pub fn enter(
         &self,
         token: &str,
@@ -377,6 +422,11 @@ fn components(path: &str) -> impl Iterator<Item = (usize, &str)> {
 ///
 /// A plain `Command`, not the spawn chokepoint's: it runs once at start, before there is
 /// one, and leaves no child behind.
+///
+/// # Errors
+///
+/// Returns the [`io::Error`] of a `systemctl` that cannot be spawned or waited on, that misses the
+/// deadline, or that exits unsuccessfully.
 pub fn unit_properties(manager: Manager, unit: &str) -> io::Result<String> {
     // coverage: asks the host's real service manager, which a test cannot stand up; the
     // verdict is `unit_verdict`, and `detect_with` takes this as a seam.
@@ -431,7 +481,11 @@ pub fn unit_properties(manager: Manager, unit: &str) -> io::Result<String> {
 
 /// Whether `systemctl show`'s `props` let afkd cap runs under `unit`: `Delegate=yes`, so
 /// it may make cgroups, and `OOMPolicy=continue`, so one run's OOM kill does not stop the
-/// unit. The `Err` is the reason it may not.
+/// unit.
+///
+/// # Errors
+///
+/// The `Err` is the reason it may not.
 pub fn unit_verdict(unit: &str, props: &str) -> Result<(), String> {
     let property = |name: &str| {
         props.lines().find_map(|line| {
@@ -710,87 +764,6 @@ fn own_cgroup_procs_path() -> Option<PathBuf> {
     Some(PathBuf::from(format!(
         "{CGROUP_MOUNT}{relpath}/cgroup.procs"
     )))
-}
-
-/// A [`CgroupFs`] over a plain directory, for tests here and downstream (the `testutil`
-/// feature): `rmdir` removes a leaf with its interface files, every write is recorded, and
-/// chosen paths refuse. A child's own `memory.events` write stands in for the kernel's OOM.
-#[cfg(any(test, feature = "testutil"))]
-pub mod fake {
-    use super::*;
-    use std::collections::BTreeSet;
-
-    /// What a test reads back from, and steers, a [`TempCgroupFs`].
-    #[derive(Default, Clone)]
-    pub struct Steer {
-        /// Every write, in order: the file and its text.
-        pub writes: Arc<Mutex<Vec<(PathBuf, String)>>>,
-        /// Directories whose `rmdir` answers `EBUSY`, as a cgroup still holding a process.
-        pub busy: Arc<Mutex<BTreeSet<PathBuf>>>,
-        /// Files whose write answers `EBUSY`.
-        pub refuse: Arc<Mutex<BTreeSet<PathBuf>>>,
-    }
-
-    impl Steer {
-        /// Every write so far.
-        pub fn writes(&self) -> Vec<(PathBuf, String)> {
-            lock(&self.writes).clone()
-        }
-    }
-
-    /// The fake filesystem, steered through its [`Steer`].
-    pub struct TempCgroupFs(pub Steer);
-
-    impl CgroupFs for TempCgroupFs {
-        fn mkdir(&self, path: &Path) -> io::Result<()> {
-            fs::create_dir(path)
-        }
-
-        fn rmdir(&self, path: &Path) -> io::Result<()> {
-            if lock(&self.0.busy).contains(path) {
-                return Err(io::Error::from_raw_os_error(Errno::EBUSY as i32));
-            }
-            fs::remove_dir_all(path)
-        }
-
-        fn read(&self, path: &Path) -> io::Result<String> {
-            fs::read_to_string(path)
-        }
-
-        fn write(&self, path: &Path, text: &str) -> io::Result<()> {
-            if lock(&self.0.refuse).contains(path) {
-                return Err(io::Error::from_raw_os_error(Errno::EBUSY as i32));
-            }
-            lock(&self.0.writes).push((path.to_path_buf(), text.to_string()));
-            fs::write(path, text)
-        }
-
-        fn open_procs(&self, path: &Path) -> io::Result<File> {
-            OpenOptions::new().create(true).append(true).open(path)
-        }
-
-        fn exists(&self, path: &Path) -> bool {
-            path.exists()
-        }
-    }
-
-    /// A capped tree rooted at `dir/afkd.service`, its default `default`, with `runs/`
-    /// made: the tree, its `runs/` and its steer.
-    pub fn capped(dir: &Path, default: Ceiling) -> io::Result<(CgroupTree, PathBuf, Steer)> {
-        let root = dir.join("afkd.service");
-        let runs = root.join("runs");
-        fs::create_dir_all(&runs)?;
-        let steer = Steer::default();
-        let tree = CgroupTree {
-            root,
-            runs: runs.clone(),
-            default,
-            fs: Box::new(TempCgroupFs(steer.clone())),
-            next: AtomicU64::new(1),
-            lingering: Mutex::new(Vec::new()),
-        };
-        Ok((tree, runs, steer))
-    }
 }
 
 #[cfg(test)]

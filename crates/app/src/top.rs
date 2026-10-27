@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -80,12 +80,21 @@ impl Target {
 }
 
 /// The endpoint and stored password `afkd top` resolves before connecting.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct TargetSpec {
     /// The resolved TCP address, or `None` for the local UDS.
     pub(crate) addr: Option<String>,
     /// The stored `top { password }`, used only for a TCP address.
     pub(crate) stored_password: Option<String>,
+}
+
+// Leaves out the stored password.
+impl std::fmt::Debug for TargetSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TargetSpec")
+            .field("addr", &self.addr)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Resolves the endpoint and stored password: the `<host[:port]>` arg wins over
@@ -369,6 +378,11 @@ pub(crate) fn prompt_password() -> io::Result<String> {
 
 /// Attaches to the daemon and drives the dashboard as a pure observer, returning the exit
 /// intent: 1 for no daemon at startup or an incompatible one on re-attach, else 0.
+///
+/// # Errors
+///
+/// Returns [`DefaultConfigPathError`] when no endpoint is given or configured and the state
+/// directory that holds the local socket cannot be named.
 pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
     // coverage: effectful (live socket, raw-mode TTY); e2e covers it in crates/cli/tests.
     //
@@ -553,19 +567,17 @@ fn await_reconnect(shell: &mut Shell, model: &mut DashboardModel, target: &Targe
         if shell.heartbeat_due(now) {
             let _ = shell.draw(model, frozen);
         }
-        let polled = shell
-            .poll_control(
-                TICK,
-                // Nothing to force-stop while detached, so `q` always detaches even if a
-                // confirm modal was open.
-                KeyContext {
-                    confirm: false,
-                    ..KeyContext::of(model)
-                },
-            )
-            .map_err(|_| ());
+        let polled = shell.poll_control(
+            TICK,
+            // Nothing to force-stop while detached, so `q` always detaches even if a
+            // confirm modal was open.
+            KeyContext {
+                confirm: false,
+                ..KeyContext::of(model)
+            },
+        );
         // Every other key is swallowed: there is no daemon to serve.
-        if matches!(polled, Ok(Control::Quit) | Err(())) {
+        if matches!(polled, Ok(Control::Quit) | Err(_)) {
             return Reconnect::Quit;
         }
         if matches!(polled, Ok(Control::Redraw)) {
@@ -654,9 +666,7 @@ where
             let _ = shell.draw(model, render_now);
         }
 
-        let polled = shell
-            .poll_control(TICK, KeyContext::of(model))
-            .map_err(|_| ());
+        let polled = shell.poll_control(TICK, KeyContext::of(model));
         let d = dispatch_top_control(polled, model, writer, now, last_view);
         match d.step {
             Step::Stop => return Ended::Quit,
@@ -683,6 +693,9 @@ pub(crate) enum Repaint {
 
 /// Whether this loop iteration paints: `Coalesced` only in the run view, so a busy
 /// service's stream paints the overview at 1 Hz, not the poll's 10 Hz.
+// The four bools are the facts the predicate combines, each passed by name at its one
+// production call, so a type over them would only rename them.
+#[allow(clippy::fn_params_excessive_bools)]
 fn should_draw(
     pending_redraw: bool,
     repaint: Repaint,
@@ -958,8 +971,8 @@ where
 /// Reads one line capped at [`proto::MAX_LINE`], as the daemon does: a hostile daemon could
 /// otherwise grow the buffer unboundedly with a newline-less line. An over-cap line drains
 /// in bounded chunks that each fail to decode.
-fn read_capped_line<R: BufRead>(reader: &mut R, line: &mut String) -> io::Result<usize> {
-    reader.by_ref().take(proto::MAX_LINE as u64).read_line(line)
+fn read_capped_line<R: BufRead>(reader: R, line: &mut String) -> io::Result<usize> {
+    reader.take(proto::MAX_LINE as u64).read_line(line)
 }
 
 /// The reader thread body: forward each decoded [`Frame`], skip a lone malformed line, and
@@ -1285,7 +1298,7 @@ fn ack_for(control: &Control, batch: &[Dispatch], model: &DashboardModel) -> Opt
 }
 
 /// Carries out one [`top_command`] decision for both dispatch sites (the operator arm and the
-/// confirm's `y`): posts a refusal, or writes the batch, folds each edge and acks. `Err(())` is
+/// confirm's `y`): posts a refusal, or writes the batch, folds each edge and acks. `Err` is
 /// a broken write. The ack is posted after the writes, so a fan-out that died mid-write
 /// leaves no ack for a session that just ended.
 fn dispatch_commands(
@@ -1294,7 +1307,7 @@ fn dispatch_commands(
     model: &mut DashboardModel,
     writer: &mut dyn FnMut(&Frame) -> io::Result<()>,
     now: Instant,
-) -> Result<(), ()> {
+) -> io::Result<()> {
     let commands = match decision {
         TopCommand::Send(commands) => commands,
         TopCommand::Refused(refusal) => {
@@ -1304,9 +1317,7 @@ fn dispatch_commands(
     };
     let ack = ack_for(control, &commands, model);
     for (command, edge) in commands {
-        if writer(&Frame::Command(command)).is_err() {
-            return Err(());
-        }
+        writer(&Frame::Command(command))?;
         if let Some(edge) = edge {
             model.apply(edge, now);
         }
@@ -1322,7 +1333,7 @@ fn dispatch_commands(
 /// moved, so an expand reaches the daemon on its keystroke, not at a detach a killed
 /// connection never makes.
 fn dispatch_top_control(
-    ctl: Result<Control, ()>,
+    ctl: io::Result<Control>,
     model: &mut DashboardModel,
     writer: &mut dyn FnMut(&Frame) -> io::Result<()>,
     now: Instant,
@@ -1331,7 +1342,7 @@ fn dispatch_top_control(
     let redraw = match &ctl {
         // A pure observer never drains the daemon. A read error detaches too, so the RAII
         // guard restores the terminal rather than spinning on broken input.
-        Ok(Control::Quit) | Err(()) => {
+        Ok(Control::Quit) | Err(_) => {
             return Dispatched {
                 step: Step::Stop,
                 redraw: false,
@@ -1495,7 +1506,7 @@ fn attached_model(attached: &Attached, target: &Target) -> DashboardModel {
 /// daemon re-seeds cleanly. A draining daemon moves the model straight into `Quitting`,
 /// back-dated by the drain's age (the `Meta::Quitting` broadcast is transient), and a held
 /// `view` restores the expanded groups and open peeks, here so no call site can skip it.
-/// `pub(crate)` so [`crate::parity`] drives the real remote seam.
+/// `pub(crate)` so `crate::parity` drives the real remote seam.
 pub(crate) fn seed_from_snapshot(
     services: &[ServiceState],
     daemon: &str,
@@ -1817,7 +1828,7 @@ pub(crate) fn stamp_to_engine(at: TraceStamp) -> StampTime {
 }
 
 /// Writes `msg` as one flushed JSONL line.
-pub(crate) fn write_frame<W: Write, T: serde::Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
+pub(crate) fn write_frame<W: Write, T: serde::Serialize>(mut w: W, msg: &T) -> io::Result<()> {
     w.write_all(proto::to_line(msg).as_bytes())?;
     w.write_all(b"\n")?;
     w.flush()
@@ -1909,7 +1920,8 @@ mod tests {
         wire.push(b'\n');
         let mut reader = io::BufReader::new(io::Cursor::new(wire));
 
-        // (a) The over-cap line is truncated to at most `MAX_LINE` bytes — bounded, not buffered whole.
+        // (a) The over-cap line is truncated to at most `MAX_LINE` bytes — bounded, not buffered
+        // whole.
         let mut line = String::new();
         let n = read_capped_line(&mut reader, &mut line).unwrap();
         assert_eq!(n, proto::MAX_LINE, "the first read is capped at MAX_LINE");

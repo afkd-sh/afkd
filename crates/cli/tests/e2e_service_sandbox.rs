@@ -19,7 +19,7 @@
 //! Note: a confined spawn needs an **absolute** working dir — bwrap can only bind
 //! absolute paths. A *relative* `work_dir` (or the default `.`) leaves a confined body
 //! with no writable cwd inside the sandbox, so the live test sets an absolute `work_dir`
-//! and binds it `read_write` in the policy, which is also what keeps v2's "work_dir is not
+//! and binds it `read_write` in the policy, which is also what keeps v2's "`work_dir` is not
 //! under a path the sandbox binds" warning (lang-v2 §10.1) quiet.
 
 mod common;
@@ -147,7 +147,7 @@ worker :: service(interval) {{
     (home, work, leak)
 }
 
-/// The whole-service `sandbox NAME` property confines **on_start AND on_run**
+/// The whole-service `sandbox NAME` property confines **`on_start` AND `on_run`**
 /// behaviourally: each permitted write lands and each blocked one is denied — proven
 /// on-disk, not asserted structurally.
 #[test]
@@ -270,8 +270,8 @@ driver :: service(interval) {
             .unwrap_or_default(),
     );
 
-    // The runs of an empty `on_run(run: core.Run) { }` still mint their dirs (`run_once` is untouched),
-    // but the body is empty all the way down: no `[sbox]` pair narrated into the
+    // The runs of an empty `on_run(run: core.Run) { }` still mint their dirs (`run_once` is
+    // untouched), but the body is empty all the way down: no `[sbox]` pair narrated into the
     // `run.log`, and no node opened — so the lazily-created `trace.jsonl` never appears.
     let logs = run_logs(dir.path(), "boxed_empty");
     assert!(

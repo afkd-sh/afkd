@@ -6465,8 +6465,8 @@ mod tests {
         // `docs/configuration.md` and `llms.txt` are the **composer's** own output, drawn at
         // the section's own floor (name 10 for `ops.gpu`, `Usage` at its 16), not a sketch
         // that can drift from it. The three lanes between them cover what breaks a sample: a
-        // one-digit capacity with one waiter, a lane of capacity 1 with nine stacked behind it, and a
-        // 32-wide lane whose bar the floor's field has to cut — so both marks are documented.
+        // one-digit capacity with one waiter, a lane of capacity 1 with nine stacked behind it, and
+        // a 32-wide lane whose bar the floor's field has to cut — so both marks are documented.
         let cols = queue_cols(
             QUEUE_LANE_PREFIX_W + UnicodeWidthStr::width("ops.gpu") + queue_floor_cols(),
             UnicodeWidthStr::width("ops.gpu"),
@@ -7428,8 +7428,8 @@ mod tests {
             // its cells — accepted, the exact number stands two columns right.
             (Some(12), 0, "▯▯▯▯▯ +7"),
             (Some(32), 3, "▮▮▮▯ +28"),
-            // The two capacities with no capacity to picture, and nobody waiting either: the column is
-            // still there, blank — no door standing on its own.
+            // The two capacities with no capacity to picture, and nobody waiting either: the column
+            // is still there, blank — no door standing on its own.
             (Some(0), 0, ""),
             (None, 0, ""),
         ] {
@@ -7660,8 +7660,8 @@ mod tests {
             "╎ ∙∙∙∙∙",
             "an unknown capacity holding nothing draws no bar, but it draws whoever waits"
         );
-        // A capacity of zero, with five waiting on it: the number is the capacity, the `Usage` field
-        // is the door and five pips with nothing inside it, and `Waiting` still carries the
+        // A capacity of zero, with five waiting on it: the number is the capacity, the `Usage`
+        // field is the door and five pips with nothing inside it, and `Waiting` still carries the
         // whole count.
         let (zero, _, _) = queue_lane_line(cols, "ops.gpu", Some(0), 0, 5);
         assert_eq!(zero, "🧵 ops.gpu   ╎ ∙∙∙∙∙            0          0      5");

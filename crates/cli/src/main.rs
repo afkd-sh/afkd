@@ -5,10 +5,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-mod args;
-mod progress;
-mod render;
-
 use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +15,10 @@ use anyhow::Result;
 
 use crate::args::Route;
 use crate::progress::Progress;
+
+mod args;
+mod progress;
+mod render;
 
 /// The config path a command operates on: an explicit `[PATH]` unchanged, else the default
 /// `daemon.afkd` under the home. A HOME-unset `DefaultConfigPathError` propagates to
@@ -219,8 +219,8 @@ fn unattended(items: &[Item], config: bool) -> Vec<bool> {
 /// but yes/no asks again, and the end of input answers no to every question left.
 fn choose(
     questions: &[(&str, bool)],
-    input: &mut impl BufRead,
-    prompt: &mut impl Write,
+    mut input: impl BufRead,
+    mut prompt: impl Write,
 ) -> Vec<bool> {
     let mut answers = Vec::with_capacity(questions.len());
     let mut ended = false;

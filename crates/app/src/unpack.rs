@@ -47,6 +47,12 @@ pub enum UnpackSkillsError {
 }
 
 /// Unpacks every bundled skill into `~/.config/afkd/skills`, which must be absent or empty.
+///
+/// # Errors
+///
+/// Returns [`UnpackSkillsError::HomeUnset`] when the config directory cannot be named,
+/// [`UnpackSkillsError::TargetNotEmpty`] when the skills folder already holds an entry, and
+/// [`UnpackSkillsError::Io`] when a filesystem effect fails.
 pub fn unpack_skills() -> Result<UnpackReport, UnpackSkillsError> {
     let config_dir = config_dir().ok_or(UnpackSkillsError::HomeUnset)?;
     let skills_root = config_dir.join(SKILLS_SUBDIR_LEAF);

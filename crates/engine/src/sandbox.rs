@@ -87,12 +87,23 @@ pub struct SandboxStack(pub Vec<SandboxPolicy>);
 /// [`env`](LaunchPlan::env) to the child. Every isolation launcher confines by being the
 /// program you exec around the real one, so plain strings express it. An empty launcher
 /// is the identity.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct LaunchPlan {
     /// The launcher program and its leading arguments; empty spawns the original unchanged.
     pub launcher: Vec<String>,
     /// Environment variables to add to or override on the spawned child.
     pub env: Vec<(String, String)>,
+}
+
+// Prints `env`'s names without their values, which may carry a credential.
+impl std::fmt::Debug for LaunchPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<&str> = self.env.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("LaunchPlan")
+            .field("launcher", &self.launcher)
+            .field("env", &env)
+            .finish()
+    }
 }
 
 impl LaunchPlan {

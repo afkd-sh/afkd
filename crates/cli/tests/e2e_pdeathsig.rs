@@ -1,7 +1,7 @@
 //! End-to-end proof of **layer A** of the daemon-leak defense (ADR-0058): every
 //! test-spawned `afkd` carries `PR_SET_PDEATHSIG(SIGKILL)`, so the **kernel** ends
 //! it the instant its spawning thread dies — even when the [`Daemon`] `Drop` guard
-//! is skipped (a SIGKILLed / panicking / orphaned test binary never unwinds).
+//! is skipped (a `SIGKILL`ed / panicking / orphaned test binary never unwinds).
 //!
 //! What this defends against: a leaked test daemon has no exit condition and its
 //! cgroup membership survives reparenting, so a test run started by afkd itself
@@ -16,13 +16,13 @@
 //! test reaps the daemon, so if it dies it can only be the kernel's pdeathsig doing
 //! it. A survivor is the exact regression, and fails the test loudly.
 
-mod common;
-
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::*;
+
+mod common;
 
 /// A minimal interval service whose first run touches the shared sentinel — the
 /// signal that the daemon is fully up (past `execve` + the pdeathsig arming), so the
@@ -64,7 +64,7 @@ fn pdeathsig_kills_a_spawned_daemon_when_its_spawner_thread_exits() {
         // Defuse the Drop guard and leak the raw Child: std's `Child` does NOT kill on
         // drop, so from here nothing in the test can reap the daemon — only the kernel's
         // pdeathsig can end it once this thread exits.
-        let child = daemon.into_child();
+        let child = Daemon::into_child(daemon);
         tx.send(child.id() as i32).expect("send daemon pid");
         // Thread returns; the bare `child` drops WITHOUT killing → the daemon is now
         // reachable only through pdeathsig.

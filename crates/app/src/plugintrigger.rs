@@ -16,12 +16,13 @@
 //! → {"call":"enter"|"exit","withable":…,"args":{…}}  (its service's plugin withable)
 //! ```
 //!
-//! A plugin trigger is the spine's own [`UnitTrigger<PluginUnits>`](afkd_forge::drive::UnitTrigger),
-//! so the cadence, the lane taken before anything remote, the claim journal, the attempt
-//! bound and the scratch write stay afkd's by construction. The plugin returns a unit's text
-//! as data, and the spine writes it under the untrusted-text frame: a plugin writing the task
-//! file itself would route around it. Each optional call is sent only if `hello` listed it,
-//! and is a thin forward, so the cursor, claim memory and follow-ups stay afkd's.
+//! A plugin trigger is the spine's own
+//! [`UnitTrigger<PluginUnits>`](afkd_forge::drive::UnitTrigger), so the cadence, the lane taken
+//! before anything remote, the claim journal, the attempt bound and the scratch write stay afkd's
+//! by construction. The plugin returns a unit's text as data, and the spine writes it under the
+//! untrusted-text frame: a plugin writing the task file itself would route around it. Each optional
+//! call is sent only if `hello` listed it, and is a thin forward, so the cursor, claim memory and
+//! follow-ups stay afkd's.
 //!
 //! A service's hooks are afkd's to run: `on_claim` after the claim and before the first
 //! attempt, then `on_done`, `on_park` or `on_fail` after `finish`. An action of this plugin
@@ -1756,7 +1757,7 @@ pub(crate) fn frame_replies(mut reader: impl BufRead, tx: &mpsc::SyncSender<Repl
 }
 
 /// Discards bytes through the next newline, in slices; `false` at EOF.
-fn discard_to_newline(reader: &mut impl BufRead) -> bool {
+fn discard_to_newline(mut reader: impl BufRead) -> bool {
     loop {
         let mut junk = Vec::new();
         match std::io::Read::take(reader.by_ref(), MAX_LINE as u64).read_until(b'\n', &mut junk) {
@@ -1879,7 +1880,7 @@ struct PollReply {
 }
 
 /// One work item as the plugin wrote it, before [`PluginUnit::decode`].
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct WireUnit {
     id: String,
     /// Defaults to the `id` when absent.
@@ -1901,6 +1902,22 @@ struct WireUnit {
     /// The item's handle fields beyond `id` and `key`, by name, before they are typed.
     #[serde(default)]
     fields: serde_json::Map<String, serde_json::Value>,
+}
+
+// Prints `env`'s names without their values, which may carry a credential.
+impl std::fmt::Debug for WireUnit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireUnit")
+            .field("id", &self.id)
+            .field("key", &self.key)
+            .field("claim", &self.claim)
+            .field("seen", &self.seen)
+            .field("me", &self.me)
+            .field("env", &self.env.keys())
+            .field("files", &self.files)
+            .field("fields", &self.fields)
+            .finish()
+    }
 }
 
 /// One file the plugin wants in the attempt's scratch directory, as data: afkd writes it.
@@ -5514,5 +5531,20 @@ main = true
             );
             assert_eq!(armed.runs_failed().len(), 1, "{label}");
         }
+    }
+
+    #[test]
+    fn a_wire_unit_debug_names_its_env_without_the_values() {
+        let wire: WireUnit = serde_json::from_str(
+            r#"{"id": "ENG-42", "env": {"LINEAR_TOKEN": "lin_api_9fQ2vX7tR4kLmN8pZ3wY",
+                "ISSUE_TITLE": "Fix the 🐛\nin «main»"}}"#,
+        )
+        .expect("a wire unit");
+        let printed = format!("{wire:?}");
+        assert!(printed.contains("\"LINEAR_TOKEN\""), "{printed}");
+        assert!(
+            !printed.contains("lin_api_9fQ2vX7tR4kLmN8pZ3wY"),
+            "{printed}"
+        );
     }
 }

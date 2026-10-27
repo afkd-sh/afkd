@@ -6,12 +6,12 @@
 //! each mistake reports are the cases in `conformance/agents/`; these tests pin the IR a
 //! send to a session and `session_open` lower to.
 
-mod support;
-
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Arg, Callee, DefRef, Expr, StmtKind};
 use afkd_lang::{InstalledPlugin, Value};
 use support::{assert_typecheck, build_ir, case_source, config_dir, provider};
+
+mod support;
 
 /// The lang-v2 §9.5 example, the case that checks it clean.
 const EXAMPLE: &str = include_str!("conformance/agents/the_cards_example_validates.afkd");

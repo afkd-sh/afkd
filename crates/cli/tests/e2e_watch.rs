@@ -14,11 +14,11 @@
 //! rather than timing-sensitive (the pre-authorized fallback in the plan — demote
 //! to a smoke-level "arms and drains" assertion — proved unnecessary).
 
-mod common;
-
 use std::time::{Duration, Instant};
 
 use common::*;
+
+mod common;
 
 /// A `watch` trigger runs when a file under a watched path is created/modified:
 /// the guarded `on_run` writes `result.txt` and touches the marker. We drive

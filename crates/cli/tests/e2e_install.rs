@@ -21,8 +21,6 @@
 //! and the in-use refusals read what it uses — a service on a plugin's trigger kind, and a
 //! file that imports a conf pack.
 
-mod common;
-
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -32,6 +30,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::*;
+
+mod common;
 
 /// `(stdout, stderr, code)` of one subcommand run under `dir`, with `$HOME` pinned there.
 fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {

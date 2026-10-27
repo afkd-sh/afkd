@@ -345,6 +345,11 @@ pub enum StopRefusal {
 }
 
 /// Surveys everything afkd left on this machine, changing nothing.
+///
+/// # Errors
+///
+/// Returns [`DefaultConfigPathError::HomeUnset`] when the config or the state directory cannot be
+/// named.
 pub fn survey_self_uninstall() -> Result<Survey, DefaultConfigPathError> {
     Ok(survey_at(Layout::from_env()?))
 }
@@ -1084,6 +1089,11 @@ fn lock_holder(state_dir: &Path) -> LockHolder {
 /// lock: `SIGTERM`, or `systemctl --user stop` when a surveyed user unit runs it, so
 /// `Restart=always` does not bring it back. Never forced: still running after the wait is a
 /// refusal.
+///
+/// # Errors
+///
+/// Returns a [`StopRefusal`] when the lock's holder cannot be told, when the daemon cannot be
+/// signalled, or when it still runs after the wait.
 pub fn stop_daemon(survey: &Survey) -> Result<(), StopRefusal> {
     let units = survey
         .layout

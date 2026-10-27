@@ -71,6 +71,17 @@ pub struct Watch {
     watcher: Arc<Mutex<Box<dyn UnitWatcher>>>,
 }
 
+impl std::fmt::Debug for Watch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Watch")
+            .field("inbox", &self.inbox)
+            .field("stop", &self.stop)
+            .field("gate", &self.gate)
+            .field("thread", &self.thread)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Watch {
     /// The inbox to stamp onto the attempt's [`RunContext`](afkd_engine::context::RunContext).
     pub fn inbox(&self) -> Inbox {
@@ -201,10 +212,21 @@ pub struct CommentWatcher {
     noun: &'static str,
 }
 
+impl std::fmt::Debug for CommentWatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommentWatcher")
+            .field("me", &self.me)
+            .field("brief", &self.brief)
+            .field("memory", &self.memory)
+            .field("noun", &self.noun)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The watch's cursor. A claim that read no comments starts empty on a unit that may
 /// already have a long thread, so the first read establishes a baseline instead of
 /// delivering the backlog: "empty" and "unseeded" are two things.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct WatchCursor {
     /// Every comment id already accounted for.
     seen: HashSet<String>,
@@ -215,7 +237,7 @@ pub struct WatchCursor {
 /// What one claim remembers across its attempts: every message delivered, restored into
 /// each fresh brief, and the cursor, shared so a round never re-reports what the previous
 /// round's sweep found, which would loop until the cap.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ClaimMemory {
     /// Every message delivered on this **unit**, across attempts.
     pub history: Arc<Mutex<Vec<String>>>,
@@ -225,6 +247,7 @@ pub struct ClaimMemory {
 
 /// What a [`CommentWatcher`] needs that is not the upstream's own: the spine supplies
 /// this, the units half the fetch.
+#[derive(Debug)]
 pub struct WatchSpec<'a> {
     /// The claim identity, whose comments are never delivered back.
     pub me: String,

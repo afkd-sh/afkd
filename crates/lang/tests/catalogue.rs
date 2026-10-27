@@ -1,6 +1,6 @@
 //! The catalogue: every diagnostic the lexer, parser, package loader, std collections,
-//! resolver, naming check, constant evaluator and type checker raise (lang-v2 §18.1, §18.2, §18.3), each
-//! raised once by the smallest tree that shows it, rendered into one golden,
+//! resolver, naming check, constant evaluator and type checker raise (lang-v2 §18.1, §18.2, §18.3),
+//! each raised once by the smallest tree that shows it, rendered into one golden,
 //! `catalogue.txt`, so a reviewer reads every message in one place and a changed message
 //! shows up as a diff. `AFKD_BLESS=1 cargo test -p afkd-lang --test catalogue` rewrites
 //! the golden.
@@ -8,8 +8,6 @@
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
 //! diagnostic sites in the ten sources, so a new one cannot land without its case.
-
-mod support;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -21,6 +19,8 @@ use afkd_lang::{
     LabelKind, LoadOptions, PluginShape, SettingsFile, Severity, SourceFile,
 };
 use support::{config_dir, env_of, rendered, with_env, TestSchemas};
+
+mod support;
 
 /// The entry file every case's tree has.
 const D: &str = "daemon.afkd";

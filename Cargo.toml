@@ -30,11 +30,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.428"
+version = "0.2.429"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
 repository = "https://github.com/afkd-sh/afkd"
+# Nothing in the workspace goes to crates.io: the binary ships as a release tarball.
+publish = false
 
 [workspace.lints.rust]
 # A `pub` item no caller outside its crate can reach overstates its audience, and
@@ -43,6 +45,35 @@ repository = "https://github.com/afkd-sh/afkd"
 # usable; CI and `tools/bcx` run clippy with `-D warnings`, so a regression still
 # reddens the gate.
 unreachable_pub = "warn"
+# C-DEBUG (Rust API guidelines): every public type implements `Debug`.
+missing_debug_implementations = "warn"
+# C-CRATE-DOC and RFC 1574: every public item, crate root included, has a doc comment.
+missing_docs = "warn"
+
+# Each lint holds one item of the Rust API guidelines, RFC 1574 or the style guide; the
+# conventions doc (`docs/agents/00-conventions.md` § *Code-quality bar*) names the source,
+# and `clippy.toml` configures the ones that take settings.
+[workspace.lints.clippy]
+# Style guide, items: `extern crate`, then `use`, then `mod`, then every other item.
+arbitrary_source_item_ordering = "warn"
+# C-COMMON-TRAITS: a type that can be `Eq` says so.
+derive_partial_eq_without_eq = "warn"
+# RFC 1574: an identifier in prose is a code span.
+doc_markdown = "warn"
+# C-CUSTOM-TYPE: more than three `bool` arguments read as a type that is missing.
+fn_params_excessive_bools = "warn"
+# C-ITER: a collection with `iter()` iterates by reference in a `for` loop, and back.
+into_iter_without_iter = "warn"
+iter_without_into_iter = "warn"
+# C-FAILURE: a public fn says when it returns `Err` and when it panics.
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+# Rust book ch. 7: a module with children is `foo.rs` beside `foo/`, never `foo/mod.rs`.
+mod_module_files = "warn"
+
+[workspace.lints.rustdoc]
+# Docs are built with `--document-private-items`, where a link to a private item resolves.
+private_intra_doc_links = "allow"
 
 [workspace.dependencies]
 # core
@@ -68,20 +99,25 @@ afkd-codex = { path = "crates/codex" }
 afkd-tui = { path = "crates/tui" }
 afkd-app = { path = "crates/app" }
 
-thiserror = "2"
 anyhow = "1"
-lexopt = "0.3"
-termcolor = "1"
 include_dir = "0.7"
-# Name-based (v5) uuids for the claude `session` derivation (ADR-0067 §3): a
-# deterministic namespace+name → uuid, so no key→id map has to be persisted.
-uuid = { version = "1", features = ["v5"] }
+lexopt = "0.3"
+libc = "0.2"
+serde = "1"
+serde_json = "1"
+tempfile = "3"
+termcolor = "1"
+thiserror = "2"
 # The plugin manifest's format (ADR-0082 §8): afkd **reads** `afkd-plugin.toml` and never
 # writes one, so the writer half is left out — `parse` + `serde` only. The first format in
 # this workspace afkd does not own, and the one place a third-party parser is trusted.
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+unicode-width = "0.2"
 # The one-shot HTTP client of the plugin tarball fetch (ADR-0082 §11).
 ureq = "3"
+# Name-based (v5) uuids for the claude `session` derivation (ADR-0067 §3): a
+# deterministic namespace+name → uuid, so no key→id map has to be persisted.
+uuid = { version = "1", features = ["v5"] }
 
 # The compiler's per-declaration and per-diagnostic work is mostly std collections and
 # hashing instantiated in this crate, about 4x slower at opt-level 0. Optimizing it keeps

@@ -83,6 +83,10 @@ pub(crate) fn anchor_unset(family: Family) -> String {
 
 /// The default main-config path, `<config dir>/daemon.afkd`, for `run`, `validate` and
 /// `doctor` without a `[PATH]`.
+///
+/// # Errors
+///
+/// Returns [`DefaultConfigPathError::HomeUnset`] when the config directory cannot be named.
 pub fn default_config_path() -> Result<PathBuf, DefaultConfigPathError> {
     let config_dir = config_dir().ok_or(DefaultConfigPathError::HomeUnset {
         family: Family::Config,

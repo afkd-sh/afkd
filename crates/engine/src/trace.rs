@@ -11,7 +11,7 @@ use crate::logclock::{EpochLogClock, LogClock, StampTime};
 
 /// One node in a run tree: its identity, its place in the tree and the facts known when
 /// it opens; the outcome rides [`TraceEvent::Closed`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceNode {
     /// The node's per-service monotonic id.
     pub id: u64,
@@ -73,7 +73,7 @@ pub enum NodeStatus {
 
 /// The size of a node's output, shown in the tree's `OUT` column; `None` for a node with
 /// no output of its own.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutSize {
     /// A line count, stdout and stderr together, since the tree has one `OUT` column and the
     /// count is free in the drain loop.
@@ -135,6 +135,7 @@ pub trait TraceSink: Send + Sync {
 }
 
 /// The default no-op sink.
+#[derive(Debug)]
 pub struct NoopTraceSink;
 
 impl TraceSink for NoopTraceSink {

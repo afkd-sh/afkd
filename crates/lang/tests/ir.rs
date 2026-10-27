@@ -2,8 +2,6 @@
 //! and evaluated at load, code with every name resolved, and a program with any error
 //! giving its errors instead.
 
-mod support;
-
 use std::path::Path;
 
 use afkd_lang::ast::{BinaryOp, DefKind};
@@ -13,6 +11,8 @@ use afkd_lang::ir::{
 };
 use afkd_lang::Value;
 use support::{build_ir, companion, config_dir, provider};
+
+mod support;
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [

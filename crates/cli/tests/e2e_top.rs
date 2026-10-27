@@ -19,11 +19,11 @@
 //! `socket_path()` resolves to the daemon's socket. Client keys drive the wire; daemon
 //! side effects (a reload marker) and the client's rendered screen are the observables.
 
-mod common;
-
 use std::time::Duration;
 
 use common::*;
+
+mod common;
 
 /// A generous bounded budget for every rendered-content / on-disk wait (mirrors the
 /// interactive suite's budget): a never-satisfied predicate fails loudly well before the
@@ -31,12 +31,11 @@ use common::*;
 const BUDGET: Duration = Duration::from_secs(10);
 
 /// How long the poller plugin ([`plant_poller_plugin`]) holds each poll before answering, for
-/// the test that watches a poller's `◎ Checking` window on a real screen. It stands in for what
-/// a real board read costs (tens of seconds), and it
-/// is chosen against three bounds at once: ≥ 3 s so a `◎ Checking 2s` dwell is observable at
-/// all, ≤ the ten-second hold a lane-mate's `sleep 10` gives, and well inside [`BUDGET`] so
-/// the `● Idle` the close brings back is still reached inside one wait. It is also the margin
-/// a teardown taken *inside* the window has to land in.
+/// the test that watches a poller's `◎ Checking` window on a real screen. It stands in for a
+/// slow read of a real board, and it is chosen against three bounds at once: ≥ 3 s so a
+/// `◎ Checking 2s` dwell is observable at all, ≤ the ten-second hold a lane-mate's `sleep 10`
+/// gives, and well inside [`BUDGET`] so the `● Idle` the close brings back is still reached
+/// inside one wait. It is also the margin a teardown taken *inside* the window has to land in.
 const CHECK_DELAY: Duration = Duration::from_secs(6);
 
 /// An idle hourly interval service `name` running `$ true` — it arms, settles `Idle` and never
@@ -694,10 +693,10 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
 }
 
 /// The fallback half of the switch, end-to-end: a **bad** `color` value is a stamped
-/// `<file>:<line>:<col>: error: …` line on plain stderr — emitted *before* the alternate screen swallows
-/// it — and the session runs on at the default 16-colour depth rather than refusing to start over
-/// a colour. `top`'s config read is best-effort by design, and this is what that means in
-/// practice.
+/// `<file>:<line>:<col>: error: …` line on plain stderr — emitted *before* the alternate screen
+/// swallows it — and the session runs on at the default 16-colour depth rather than refusing to
+/// start over a colour. `top`'s config read is best-effort by design, and this is what that means
+/// in practice.
 #[test]
 fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
     let dir = dir_with_tree(
@@ -1295,8 +1294,8 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
     );
     cold.send(b"o");
     cold.send(b"\t"); // Tab to the tree pane (`o` lands on the log, ADR-0076)
-                      // The backfilled tree shows the still-open `cat wedge.fifo` leaf as Running (its `⋯` ST
-                      // glyph), alongside the closed `echo PRE''MARK` leaf.
+                      // The backfilled tree shows the still-open `cat wedge.fifo` leaf as Running
+                      // (its `⋯` ST glyph), alongside the closed `echo PRE''MARK` leaf.
     assert!(
         cold.wait_until(BUDGET, |s| s.contains("Tree")
             && s.contains("echo PRE")
@@ -1722,7 +1721,8 @@ wedged :: service(manual) {
         "the daemon never bound its control socket"
     );
 
-    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so the per-service footer keys are live from frame one.
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so the
+    // per-service footer keys are live from frame one.
     let tui = attach_and_wait_for_board(dir.path());
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("wedged")

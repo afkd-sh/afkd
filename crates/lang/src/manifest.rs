@@ -142,6 +142,11 @@ const TYPES: &str = "int, float, bool, string, duration, enum, list[T] or map[T]
 
 /// Reads the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
 /// header declares `shape`, or returns the one-line problem that refuses it.
+///
+/// # Errors
+///
+/// Returns the one-line problem that refuses `text`: TOML that does not parse, or tables that
+/// `shape` or the manifest format does not allow.
 pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, String> {
     let manifest: ManifestV2 = toml::from_str(text).map_err(|err| one_line(&err.to_string()))?;
 

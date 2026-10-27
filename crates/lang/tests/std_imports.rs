@@ -5,8 +5,6 @@
 //! `tests/conformance/packages/`, and the std functions' signatures are those in
 //! `tests/conformance/calls/`. Every load result is the full §18.1 text a user reads.
 
-mod support;
-
 use afkd_lang::ir::{Callee, Expr, Kind, SettingValue, StmtKind};
 use afkd_lang::{
     check_top, needs_std_import, parse_settings, resolve, SettingsFile, Severity, SourceFile,
@@ -14,6 +12,8 @@ use afkd_lang::{
 use support::{
     assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck, with_env,
 };
+
+mod support;
 
 /// A daily service over `core:fs`, with `at [ "02:00" ]` and the blank line `afkd fmt` puts before
 /// the slot.

@@ -22,6 +22,15 @@ pub struct WebhookTrigger {
     gate: RunGate,
 }
 
+impl std::fmt::Debug for WebhookTrigger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookTrigger")
+            .field("base", &self.base)
+            .field("gate", &self.gate)
+            .finish_non_exhaustive()
+    }
+}
+
 impl WebhookTrigger {
     /// A webhook trigger over `source`, building each run from `base`.
     pub fn new(source: Box<dyn WebhookSource + Send + Sync>, base: RunContext) -> Self {
@@ -130,8 +139,8 @@ mod tests {
     /// An operator `[t]` forced run on an idle webhook service runs once, whatever the
     /// network does, then the exhausted source drains the loop. Leg 1: a run pending
     /// before the loop parks is taken at the top of the first beat, before any source
-    /// read, unless a real stop drains it first. Leg 2: a run arriving while the webhook is BLOCKED on an idle source read
-    /// wakes it immediately (the gate flips the wait's child).
+    /// read, unless a real stop drains it first. Leg 2: a run arriving while the webhook is BLOCKED
+    /// on an idle source read wakes it immediately (the gate flips the wait's child).
     #[test]
     fn a_forced_run_runs_once() {
         let (trigger, runner, stop) = trigger_with(DeliveryScript::new().interrupted());

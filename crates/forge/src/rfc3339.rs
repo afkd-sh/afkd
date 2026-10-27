@@ -71,10 +71,9 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// The decoder's forms, offsets and malformed inputs.
 #[cfg(test)]
 mod tests {
-    //! The decoder's forms, offsets and malformed inputs.
-
     use super::*;
 
     #[test]

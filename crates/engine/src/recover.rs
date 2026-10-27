@@ -15,6 +15,7 @@ thread_local! {
 
 /// An RAII guard marking the current thread as recovering its own panics for its
 /// lifetime. `!Send`, since the marker is thread-local.
+#[derive(Debug)]
 pub struct RecoveryScope {
     _not_send: PhantomData<*const ()>,
 }

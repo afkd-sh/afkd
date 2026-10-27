@@ -14,12 +14,12 @@
 //! `common::loopback`, the skill leg gates on `python3`, and the config uses the
 //! sentinel-guard idiom so only the first run does work.
 
-mod common;
-
 use std::time::Duration;
 
 use common::loopback::Loopback;
 use common::*;
+
+mod common;
 
 /// The four documented `codex exec --json` event lines, copied character-for-character
 /// from the vendor's sample — the same literals the provider crate's tests decode and

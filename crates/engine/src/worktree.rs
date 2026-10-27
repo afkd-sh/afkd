@@ -99,6 +99,10 @@ impl WorktreeError {
 pub trait Worktrees {
     /// Cuts a fresh private copy off `from` on a per-run branch named from
     /// `token` (resetting an existing same-named branch rather than colliding).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WorktreeError`] when the copy or its branch cannot be made.
     fn create(&self, from: &str, token: &RunToken) -> Result<Worktree, WorktreeError>;
     /// Removes a copy and deletes its branch. Best-effort: never throws and never
     /// masks the body's outcome.

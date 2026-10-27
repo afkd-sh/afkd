@@ -8,7 +8,6 @@
 //! dependency arrow points *into* this crate, so effectful code cannot leak back in.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod action;

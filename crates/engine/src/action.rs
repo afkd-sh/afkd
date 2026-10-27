@@ -24,8 +24,11 @@ pub struct ActionEnd {
 
 /// A plugin scope that is set up: what tears it down (lang-v2 §15.2).
 pub trait PluginScope {
-    /// Asks the plugin to tear the scope down. `Err` is the teardown's failure, worded in
-    /// full: `<install>.<withable> teardown: <why>`.
+    /// Asks the plugin to tear the scope down.
+    ///
+    /// # Errors
+    ///
+    /// `Err` is the teardown's failure, worded in full: `<install>.<withable> teardown: <why>`.
     fn exit(self: Box<Self>) -> Result<(), String>;
 }
 
@@ -41,6 +44,11 @@ pub trait PluginActions: Send + Sync {
 
     /// Calls `action` of plugin `install` with `args`, in written order, each named or
     /// positional. `action` is the plugin's own name for it, never a file's alias.
+    ///
+    /// # Errors
+    ///
+    /// Returns, as the message, a config fault the checker could not see, which fails the call
+    /// site. A refusal or a broken wire is an [`ActionEnd`] that is not ok, not an `Err`.
     fn call(
         &self,
         install: &str,
@@ -49,8 +57,12 @@ pub trait PluginActions: Send + Sync {
     ) -> Result<ActionEnd, String>;
 
     /// Asks plugin `install` to set up the scope of its withable `withable` with `args`, as
-    /// [`call`](Self::call) takes them. `Err` is the setup's failure, worded in full:
-    /// `<install>.<withable>: <why>`, a refusal and a broken wire alike.
+    /// [`call`](Self::call) takes them.
+    ///
+    /// # Errors
+    ///
+    /// `Err` is the setup's failure, worded in full: `<install>.<withable>: <why>`, a refusal and a
+    /// broken wire alike.
     fn enter(
         &self,
         install: &str,
@@ -93,7 +105,7 @@ impl PluginActions for NoActions {
     }
 }
 
-/// The value carried in the [`RunContext`](crate::context::RunContext): a shared
+/// The value carried in the [`RunContext`]: a shared
 /// [`PluginActions`]. Cloned freely, so the context's `..self.clone()` builders carry it.
 #[derive(Clone)]
 pub struct ActionHandle(Arc<dyn PluginActions>);
@@ -123,6 +135,10 @@ impl ActionHandle {
     }
 
     /// Forwards [`PluginActions::call`].
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`PluginActions::call`] returns.
     pub fn call(
         &self,
         install: &str,
@@ -133,6 +149,10 @@ impl ActionHandle {
     }
 
     /// Forwards [`PluginActions::enter`].
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`PluginActions::enter`] returns.
     pub fn enter(
         &self,
         install: &str,
@@ -148,6 +168,11 @@ impl ActionHandle {
 /// process group. `Err` and [`ActionEnd`] split as for [`PluginActions::call`].
 pub trait PluginCalls {
     /// Calls `action` of plugin `install` with `args`, in written order, from `ctx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns, as the message, a config fault the checker could not see, as
+    /// [`PluginActions::call`] does.
     fn call(
         &self,
         install: &str,
@@ -158,6 +183,10 @@ pub trait PluginCalls {
 
     /// Sets up the scope of withable `withable` of plugin `install` with `args`, from `ctx`,
     /// as [`PluginActions::enter`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the setup's failure, worded in full, as [`PluginActions::enter`] does.
     fn enter(
         &self,
         install: &str,
@@ -169,6 +198,7 @@ pub trait PluginCalls {
 
 /// The default [`PluginCalls`]: every call faults, naming the action, so an interpreter
 /// built without the app's adapter never succeeds a call it could not have made.
+#[derive(Debug)]
 pub struct NoPluginCalls;
 
 impl PluginCalls for NoPluginCalls {

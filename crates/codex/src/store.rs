@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// The key → thread-id map backing an agent's `session` setting.
+#[derive(Debug)]
 pub struct SessionStore {
     /// The JSON file the map persists to; `None` on a home-less build, where every lookup
     /// misses and nothing is written.

@@ -192,6 +192,10 @@ impl WatchConfig {
 
 /// Validates a `fswatch` trigger's settings into a [`WatchConfig`], or reports the first
 /// bad setting. Hermetic: no path is touched.
+///
+/// # Errors
+///
+/// Returns the [`SettingsError`] of the first bad setting.
 pub fn fswatch_config(settings: &SettingsTree) -> Result<WatchConfig, SettingsError> {
     let paths = settings.list("paths");
     require_non_empty(&paths, "paths")?;
@@ -236,6 +240,10 @@ impl WebhookConfig {
 
 /// Validates a `webhook` trigger's settings into a [`WebhookConfig`]. An empty `id` would
 /// be an open door, so it faults; a short one only earns the weak-id warning.
+///
+/// # Errors
+///
+/// Returns a [`SettingsError`] when `id` is missing or empty.
 pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, SettingsError> {
     let id = settings
         .scalar("id")
@@ -285,6 +293,10 @@ fn parse_events(settings: &SettingsTree) -> Vec<EventKindToken> {
 
 /// Validates a `daily` trigger's settings into a [`DailyConfig`], or reports the first bad
 /// setting.
+///
+/// # Errors
+///
+/// Returns the [`SettingsError`] of the first bad setting.
 pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsError> {
     let at = parse_times_of_day(settings, "at")?;
     require_non_empty(&at, "at")?;
@@ -300,6 +312,10 @@ pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsErro
 
 /// Validates an `hourly` trigger's settings into an [`HourlyConfig`], or reports the first
 /// bad setting.
+///
+/// # Errors
+///
+/// Returns the [`SettingsError`] of the first bad setting.
 pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsError> {
     let at = parse_minutes_past_hour(settings, "at")?;
     require_non_empty(&at, "at")?;
@@ -316,6 +332,10 @@ pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsEr
 
 /// Validates a `monthly` trigger's settings into a [`MonthlyConfig`], or reports the first
 /// bad setting. A `monthly` with no time or no day could never run, so both are required.
+///
+/// # Errors
+///
+/// Returns the [`SettingsError`] of the first bad setting, a missing time or day included.
 pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, SettingsError> {
     let at = parse_times_of_day(settings, "at")?;
     require_non_empty(&at, "at")?;

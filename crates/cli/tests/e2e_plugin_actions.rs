@@ -15,13 +15,13 @@
 //! it (lang-v2 §16.4): each per-call child is sent the file's settings, typed, in its
 //! request, and the trigger child none, its `hello` carrying its service's own.
 
-mod common;
-
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::*;
+
+mod common;
 
 /// `@test/kanban`'s proto 2 manifest: the handle type `Card`, a claiming main trigger kind
 /// `card` whose `on_run` is passed one, one action, `note`, taking a string, a positional

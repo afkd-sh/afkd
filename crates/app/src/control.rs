@@ -515,6 +515,11 @@ fn drive(
 
 /// Sends one operator verb to a daemon and reports what it did, one line per addressed copy.
 /// Needs a live daemon, so `e2e_control.rs` covers this body.
+///
+/// # Errors
+///
+/// Returns [`DefaultConfigPathError`] when no `target` is given and the state directory that holds
+/// the local socket cannot be named. A copy the daemon refuses is a failed outcome, not an `Err`.
 pub fn run_control(
     verb: ControlVerb,
     service: &str,

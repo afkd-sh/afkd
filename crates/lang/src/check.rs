@@ -41,6 +41,10 @@ use crate::types::{
     AGENT_TYPES, CORE_REPLY, REPLY_FIELDS,
 };
 
+pub(crate) use settings::{find_kind, FoundKind};
+
+mod settings;
+
 /// What [`check`] returns: the type errors of the program.
 #[derive(Debug)]
 pub struct Checked {
@@ -92,10 +96,6 @@ pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOpti
     checker.plugin_configs();
     checker.finish()
 }
-
-mod settings;
-
-pub(crate) use settings::{find_kind, FoundKind};
 
 /// Whether `sig` is one of a script's two `main` signatures (§3.7): `(core.Run,
 /// list[string])` or `(list[string])`, each parameter positional and required, returning
@@ -4688,8 +4688,8 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Notes each argument of a call of the action or withable `schema` that reads a plugin's member
-    /// and fills a parameter with a manifest `default`, so its report can say to leave
+    /// Notes each argument of a call of the action or withable `schema` that reads a plugin's
+    /// member and fills a parameter with a manifest `default`, so its report can say to leave
     /// the argument out (§16.3). A positional argument fills the next parameter that is
     /// not named-only, a named one the parameter it names.
     fn defaulted_reads(&mut self, sc: &Scope<'a>, schema: &CallSchema, args: &[Arg]) {

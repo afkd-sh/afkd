@@ -124,7 +124,7 @@ pub(crate) fn pump(mut stdin: impl Write, beat: &TurnBeat, inbox: &Inbox, prompt
 
 /// Writes one message in the CLI's input framing and flushes it, or both sides would wait
 /// on each other.
-fn write_message(stdin: &mut impl Write, text: &str) -> std::io::Result<()> {
+fn write_message(mut stdin: impl Write, text: &str) -> std::io::Result<()> {
     stdin.write_all(crate::stream::user_message(text).as_bytes())?;
     stdin.flush()
 }

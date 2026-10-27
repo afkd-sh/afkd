@@ -17,6 +17,7 @@ use crate::subprocess::{ChildProcessGroups, SpawnSpec};
 
 /// What one agent-CLI launch drained: the raw stdout bytes and the stderr, lossily
 /// decoded.
+#[derive(Debug)]
 pub struct Drained {
     /// The child's untouched stdout bytes, as the provider's drain accumulated them.
     pub stdout: Vec<u8>,

@@ -15,12 +15,12 @@
 //! stop's `on_stop` runs in full. Only an abandon (`e2e_control.rs`) cuts a run, and only a
 //! second interrupt cuts a hook.
 
-mod common;
-
 use std::path::Path;
 use std::time::Duration;
 
 use common::*;
+
+mod common;
 
 /// `@acme/kanban`'s proto 2 manifest: the handle types `Card` and `Pull_Request`; a
 /// claiming main trigger kind `card`, its `on_run` and four hooks each passed a `Card`; a

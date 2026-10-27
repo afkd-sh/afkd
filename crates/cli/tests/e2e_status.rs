@@ -17,11 +17,11 @@
 //! own) and is run **once** by `afkd run`; the next run is an hour out, which freezes
 //! `runs 1`, `fail 0` and the `run …` figure across the read.
 
-mod common;
-
 use std::time::Duration;
 
 use common::*;
+
+mod common;
 
 /// A generous bounded budget for every on-disk / process wait, matching `e2e_control.rs`: a
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.

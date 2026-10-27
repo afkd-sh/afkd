@@ -30,8 +30,12 @@ use crate::schema::{self, listed_scratch, Schema, Timing, ValueType};
 use crate::stdlib;
 
 /// Builds the IR of `program`, which `resolved` resolved and `checked` checked with
-/// `opts`. `Err` holds every error: the load's, the resolver's and the checker's when
-/// there are any, else those of evaluating the settings.
+/// `opts`.
+///
+/// # Errors
+///
+/// `Err` holds every error: the load's, the resolver's and the checker's when there are any, else
+/// those of evaluating the settings.
 pub fn build<'p>(
     program: &'p package::Program,
     resolved: &Resolved<'p>,

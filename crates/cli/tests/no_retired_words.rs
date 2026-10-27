@@ -669,7 +669,7 @@ fn no_retired_word_in_user_facing_text() {
     );
     for module in [
         "crates/app/src/parity.rs",
-        "crates/app/src/reconcile_matrix.rs",
+        "crates/app/src/reconcile/reconcile_matrix.rs",
         "crates/engine/src/eval/tests.rs",
     ] {
         assert!(

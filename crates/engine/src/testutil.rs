@@ -97,7 +97,7 @@ fn block_until<T>(
 /// handshake that replaces "sleep a bit and hope".
 ///
 /// Cloning shares the latch, so a double keeps one half and hands the test the other.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Handshake(Arc<(Mutex<bool>, Condvar)>);
 
 impl Handshake {
@@ -130,7 +130,7 @@ impl Handshake {
 /// Interior mutability is behind a `Mutex` (not a `RefCell`) so the mock is
 /// `Sync` — an `in_parallel` branch borrows the interpreter's seams across scoped
 /// threads (ADR-0009 §4), so every seam (real or fake) must be `Sync`.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct MockFs {
     present: Mutex<HashSet<PathBuf>>,
     /// The subset of `present` paths that are directories (ADR-0033 §6): tracked
@@ -339,7 +339,7 @@ impl FileSystem for MockFs {
 /// `Mutex`-backed so it is `Sync`, as every seam must be. Each run can be made to take
 /// real time ([`Self::set_dwell`]), so a test can see how many overlap
 /// ([`Self::peak_in_flight`]) and act while one is running ([`Self::wait_for_runs`]).
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct RecordingWorker {
     scripted: Mutex<VecDeque<Result<RunOutcome, WorkerError>>>,
     tasks: Mutex<Vec<WorkerTask>>,
@@ -437,7 +437,7 @@ impl Worker for RecordingWorker {
 /// A [`CommandRunner`] that replays scripted statuses and records the (verbatim)
 /// command lines it was asked to run. `Mutex`-backed so the mock
 /// is `Sync` for the `in_parallel` scoped-thread fan-out (ADR-0009 §4).
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct MockCommands {
     scripted: Mutex<VecDeque<CommandOutcome>>,
     seen: Mutex<Vec<String>>,
@@ -579,7 +579,7 @@ impl CommandRunner for MockCommands {
 
 /// A [`Worktrees`] double: succeeds (or fails) creation and records lifecycle.
 /// `Mutex`-backed so the mock is `Sync` for the `in_parallel` fan-out.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct MockWorktrees {
     fail: bool,
     /// The backing store the created copy carries (ADR-0015 §5/§6) — empty by
@@ -675,6 +675,7 @@ pub enum Tick {
 /// one-process test binary. A `ParkSwitch` makes
 /// each such worker *releasable* while keeping it "never drains under the graceful
 /// stop" (it still ignores the service stop token).
+#[derive(Debug)]
 pub struct ParkSwitch {
     cancelled: Mutex<bool>,
     woken: Condvar,
@@ -714,6 +715,7 @@ impl ParkSwitch {
 /// [`Tick::UntilStop`] so a loop never busy-spins past its script — or, for a drive
 /// loop that exits on an interrupt rather than on the stop token, like
 /// [`Tick::Interrupted`] (see [`FakeClock::interrupting`]).
+#[derive(Debug)]
 pub struct FakeClock {
     start: Instant,
     script: Mutex<VecDeque<Tick>>,
@@ -825,6 +827,7 @@ impl Clock for FakeClock {
 /// so a test can prove the schedule's zone was threaded through.
 ///
 /// [`civil_now`]: WallClock::civil_now
+#[derive(Debug)]
 pub struct FakeWallClock {
     times: Mutex<VecDeque<CivilTime>>,
     last: Mutex<CivilTime>,
@@ -875,6 +878,7 @@ impl WallClock for FakeWallClock {
 
 /// A scripted [`UnixClock`]: one [`UnixTime`] per `unix_now` call, the last repeating
 /// once the script runs dry. An empty script answers `2026-10-09T15:16:00+02:00`.
+#[derive(Debug)]
 pub struct FakeUnixClock {
     times: Mutex<VecDeque<UnixTime>>,
     last: Mutex<UnixTime>,
@@ -945,6 +949,7 @@ enum WatchStep {
 /// `next_events` a run-scoped *child* of the run stop (the `[t]` gate wake), so the
 /// arg cannot be scraped for the run stop — flipping a child never cascades
 /// back up to its parent, so the real stop must be injected here.
+#[derive(Debug)]
 pub struct FakeFsWatch {
     steps: Mutex<VecDeque<WatchStep>>,
     run_stop: StopToken,
@@ -955,7 +960,7 @@ pub struct FakeFsWatch {
 
 /// A builder for a [`FakeFsWatch`]'s scripted [`WatchStep`] sequence — reads in test
 /// order (`.events(..).quiet().interrupted()`), one step consumed per `next_events`.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct WatchScript {
     steps: Vec<WatchStep>,
 }
@@ -1097,6 +1102,7 @@ enum DeliveryStep {
 /// run-scoped *child* of the run stop (the `[t]` gate wake), so the arg cannot be
 /// scraped for the run stop — flipping a child never cascades back up to its parent, so
 /// the real stop must be injected here.
+#[derive(Debug)]
 pub struct FakeWebhookSource {
     steps: Mutex<VecDeque<DeliveryStep>>,
     run_stop: StopToken,
@@ -1107,7 +1113,7 @@ pub struct FakeWebhookSource {
 
 /// A builder for a [`FakeWebhookSource`]'s scripted [`DeliveryStep`] sequence — reads in
 /// test order (`.delivered().interrupted()`), one step consumed per `next_delivery`.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct DeliveryScript {
     steps: Vec<DeliveryStep>,
 }
@@ -1216,7 +1222,7 @@ impl WebhookSource for FakeWebhookSource {
 /// the trigger tests (which read the restored wait and the write cadence) and the
 /// supervisor tests (which read the stop edge's clears), so both assert against one
 /// double.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct RecordingDueJournal {
     calls: Mutex<Vec<String>>,
     due: Mutex<HashMap<String, Duration>>,
@@ -1273,6 +1279,7 @@ impl crate::duejournal::DueJournal for RecordingDueJournal {
 
 /// A [`SignalSource`] that hands out a fixed number of interrupts, then blocks
 /// forever (so a watcher's extra read parks rather than panicking).
+#[derive(Debug)]
 pub struct ScriptedSignals {
     remaining: Mutex<usize>,
     idle: Condvar,
@@ -1303,7 +1310,7 @@ impl SignalSource for ScriptedSignals {
 
 /// A [`ProcessGroups`] double recording whether `kill_all` was called and the
 /// run tokens `kill_group`/`kill_group_now` were asked to cut short.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct MockProcessGroups {
     kills: AtomicUsize,
     killed_groups: Mutex<Vec<String>>,
@@ -1368,6 +1375,7 @@ impl ProcessGroups for MockProcessGroups {
 }
 
 /// A [`StepsRunner`] that counts runs and returns a fixed [`Signal`].
+#[derive(Debug)]
 pub struct CountingRunner {
     runs: AtomicUsize,
     reply: Signal,
@@ -1421,6 +1429,7 @@ impl StepsRunner for CountingRunner {
 /// It also lets a body be marked to **fault** (an `init` fault gates the drive,
 /// §5) by planting a sentinel step, and records the per-run sandbox stack so a
 /// test can confirm `init`/`cleanup` ran under the service sandbox (§7).
+#[derive(Debug)]
 pub struct RecordingRunner {
     /// The tag of each body run, in call order (e.g. `"init"`, `"run"`, `"cleanup"`).
     seen: Arc<Mutex<Vec<String>>>,
@@ -1535,6 +1544,7 @@ impl StepsRunner for RecordingRunner {
 /// - **a panicking body** — [`panicking`](Self::panicking): it samples
 ///   [`recover::recovering`](crate::recover::recovering) *before* it unwinds, so a test
 ///   can prove the body ran inside a `RecoveryScope`.
+#[derive(Debug)]
 pub struct ScriptRunner {
     /// Replayed one per run; an exhausted script yields [`Signal::Proceed`].
     signals: Mutex<VecDeque<Signal>>,
@@ -1673,6 +1683,7 @@ pub struct Recorded {
 /// The accessors differ in what they preserve, which is the point: [`texts`](Self::texts)
 /// keeps each line's trailing `\n` so a framing assertion still bites, while
 /// [`trimmed`](Self::trimmed) drops it for the tests that assert on the text alone.
+#[derive(Debug)]
 pub struct RecordingSink {
     records: Mutex<Vec<Recorded>>,
 }
@@ -1787,7 +1798,7 @@ impl LogSink for RecordingSink {
 /// loop, every `run_agent` — so recording them by default would splice entries into ~30
 /// assertions that name the whole sequence. Opting in is per-recorder, so the test that
 /// *is* about the drain edge gets it and nobody else pays.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct RecordingReporter {
     events: Arc<Mutex<Vec<String>>>,
     /// Notified on every recorded event, so [`Self::wait_for`] is a rendezvous

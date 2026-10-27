@@ -15,8 +15,6 @@
 //! arrives must **fail**, not hang. No network anywhere — the only sockets are the daemon's
 //! own and a loopback listener the example binds.
 
-mod common;
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -24,6 +22,8 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use tempfile::TempDir;
+
+mod common;
 
 // --- the shipped tree --------------------------------------------------------------
 

@@ -31,8 +31,6 @@
 //! is and writes the markers of the diagnostics it ends in. Proptest's own regression files
 //! are off; that folder replaces them.
 
-mod conformance_cases;
-
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::fs;
@@ -52,6 +50,8 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngSeed, TestCaseError, TestError, TestRunner};
 
 use conformance_cases::{case, cases, installed, shared, Kind, ADVERSARIAL, ROOT};
+
+mod conformance_cases;
 
 /// A package tree, as `(path, text)` from the config root; the entry is [`ENTRY_FILE`].
 type Tree = Vec<(String, String)>;

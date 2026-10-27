@@ -28,13 +28,13 @@
 //! green. As in the other e2e suites, the config uses the **sentinel-guard** idiom so
 //! only the first run does work, invariant to how many times the interval runs.
 
-mod common;
-
 use std::path::Path;
 use std::time::Duration;
 
 use common::loopback::Loopback;
 use common::*;
+
+mod common;
 
 /// The terminal `claude` result envelope the stub prints on stdout — the same
 /// literal `classify` maps to `Finished`, so the send proceeds to the next step.

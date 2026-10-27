@@ -7,6 +7,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+/// The environment variable naming the per-run scratch directory, exported to every
+/// child a step spawns; re-exported from its one home in `afkd-lang`.
+pub use afkd_lang::ENV_SCRATCH_DIR;
+
 use crate::action::{ActionHandle, PostRun};
 use crate::control::ControlHandle;
 use crate::inbox::Inbox;
@@ -57,13 +61,9 @@ impl std::fmt::Display for RunToken {
     }
 }
 
-/// The environment variable naming the per-run scratch directory, exported to every
-/// child a step spawns; re-exported from its one home in `afkd-lang`.
-pub use afkd_lang::ENV_SCRATCH_DIR;
-
 /// The context every step threads through: where it runs, the per-run scratch directory,
 /// the run's token, its seams and its environment. `Debug` is hand-written because the
-/// `log` sink is not `Debug`.
+/// `log` sink is not `Debug`, and because an environment value may carry a credential.
 #[derive(Clone)]
 pub struct RunContext {
     /// The directory steps run in (switched to the copy inside a worktree body).
@@ -131,13 +131,14 @@ pub struct RunContext {
 }
 
 impl std::fmt::Debug for RunContext {
-    /// Prints every field plus a placeholder for the `log` sink.
+    /// Prints every field plus a placeholder for the `log` sink, and `extra_env`'s names
+    /// without their values.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunContext")
             .field("working_dir", &self.working_dir)
             .field("scratch_dir", &self.scratch_dir)
             .field("run_token", &self.run_token)
-            .field("extra_env", &self.extra_env)
+            .field("extra_env", &self.extra_env.keys())
             .field("sandbox", &self.sandbox)
             .field("backing_store", &self.backing_store)
             .field("stop", &self.stop)
@@ -476,5 +477,20 @@ mod tests {
         // The parent is untouched — pop-by-shadowing restores it when the child drops.
         assert_eq!(base.extra_env.get("SHADOW").unwrap(), "base");
         assert!(!base.extra_env.contains_key("NEW"));
+    }
+
+    #[test]
+    fn debug_names_the_extra_env_without_its_values() {
+        let mut base = ctx();
+        base.extra_env
+            .insert("LINEAR_TOKEN".into(), "lin_api_9fQ2vX7tR4kLmN8pZ3wY".into());
+        base.extra_env.insert("AFKD_INSTANCE".into(), "0".into());
+        let printed = format!("{base:?}");
+        assert!(printed.contains("\"LINEAR_TOKEN\""), "{printed}");
+        assert!(printed.contains("\"AFKD_INSTANCE\""), "{printed}");
+        assert!(
+            !printed.contains("lin_api_9fQ2vX7tR4kLmN8pZ3wY"),
+            "{printed}"
+        );
     }
 }

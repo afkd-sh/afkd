@@ -104,6 +104,12 @@ pub enum InstallFileError {
 
 /// Copies `file` into the default config folder and validates the config with it there, the
 /// whole `afkd validate` pass; [`install_file_live`] hands it to a running daemon.
+///
+/// # Errors
+///
+/// Returns an [`InstallFileError`] when no config folder resolves, when `file` is not a regular
+/// `.afkd` file that can go beside `daemon.afkd`, when it cannot be read or copied, or when the
+/// config does not validate or load with it in place.
 pub fn install_file(file: &Path) -> Result<InstalledFile, InstallFileError> {
     let entry = default_config_path()?;
     let (providers, faults) = ProviderRegistry::installed();
@@ -205,6 +211,11 @@ fn install_file_into(
 /// file's services that starts with the daemon, since a reload parks the services it adds.
 /// Prints as `afkd reload` and `afkd start` do. A refused reload or start keeps the file
 /// and fails.
+///
+/// # Errors
+///
+/// Returns [`DefaultConfigPathError`] when a daemon runs and the state directory that holds its
+/// socket cannot be named. A refused reload or start is a failed outcome, not an `Err`.
 pub fn install_file_live(installed: &InstalledFile) -> Result<Outcome, DefaultConfigPathError> {
     if running_instance_pid().is_none() {
         println!("no afkd daemon is running: the services start with it");

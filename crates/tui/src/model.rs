@@ -2449,7 +2449,8 @@ impl DashboardModel {
             .flatten()
     }
 
-    /// The label of the log pane's scope, the scoped node's [`node_line`](crate::treeview::node_line).
+    /// The label of the log pane's scope, the scoped node's
+    /// [`node_line`](crate::treeview::node_line).
     pub(crate) fn log_scope_label(&self) -> Option<String> {
         let id = self.log_scope_node()?;
         let node = self.log_card()?.trace.get(id)?;
@@ -3225,13 +3226,12 @@ impl DashboardModel {
     }
 }
 
+/// Shared **grouped** fixtures for the tree tests. One definition,
+/// reachable from both surfaces that render it — the pure row flatten here and the
+/// `layout` render/footer assertions — the pattern `crates/app/src/parity.rs` and
+/// [`crate::keys::testkit`] established, so the two never assert over different trees.
 #[cfg(test)]
 pub(crate) mod testkit {
-    //! Shared **grouped** fixtures for the tree tests. One definition,
-    //! reachable from both surfaces that render it — the pure row flatten here and the
-    //! `layout` render/footer assertions — the pattern `crates/app/src/parity.rs` and
-    //! [`crate::keys::testkit`] established, so the two never assert over different trees.
-
     use std::time::Instant;
 
     use super::{Badge, CardModel, DashboardModel};
@@ -3504,8 +3504,12 @@ pub(crate) mod testkit {
 
 #[cfg(test)]
 mod tests {
+    use super::testkit::family_board;
     use super::testkit::{ambiguous_leaves, grouped_board, namespaced_boot, queue_board};
     use super::*;
+    use crate::logsink::LogLine;
+    use afkd_engine::log::LogStream;
+    use afkd_engine::logclock::StampTime;
     use std::time::Duration;
 
     fn model() -> DashboardModel {
@@ -4195,7 +4199,8 @@ mod tests {
         tpush(&mut m, "svc", Some(1), "container line");
         m.apply_intent(UiIntent::TreeOpen);
         m.apply_intent(UiIntent::RunFocusToggle); // Tab to the tree pane
-                                                  // No body until toggled (leaf 2 is Running, not failed).
+                                                  // No body until toggled (leaf 2 is Running, not
+                                                  // failed).
         assert!(body_rows(&m).is_empty(), "no body before expand");
         // Cursor to leaf 2 and toggle its body.
         m.apply_intent(UiIntent::TreeCursorDown);
@@ -5989,9 +5994,10 @@ mod tests {
             ],
         );
         m.cards[0].group = "A".to_string();
-        m.cards[1].group = String::new(); // top level
-                                          // Grouped view (the boot default is flat — ADR-0066 amendment) with A expanded, so the
-                                          // layout is `[A, a, loose]` and the top-level row sits at row 2.
+        // top level
+        m.cards[1].group = String::new();
+        // Grouped view (the boot default is flat — ADR-0066 amendment) with A expanded, so the
+        // layout is `[A, a, loose]` and the top-level row sits at row 2.
         m.apply_intent(UiIntent::ViewToggle);
         m.ui.set_collapsed("A".to_string(), false);
         // Select the top-level row (header A row 0, member a row 1, loose row 2).
@@ -7614,7 +7620,8 @@ mod tests {
         let mut m = pre_reload_dashboard();
         add_lunchbox(&mut m);
         m.apply_intent(UiIntent::SelectFirst); // the `[afkd]` header
-                                               // Put a group *before* it in config order, so the header genuinely moves.
+                                               // Put a group *before* it in config order, so the
+                                               // header genuinely moves.
         let order: Vec<String> = ["printouts"]
             .iter()
             .chain(RELOADED_ORDER[..5].iter())
@@ -8251,10 +8258,6 @@ mod tests {
     }
 
     // ---- ADR-0027 log view: view-mode toggle + scroll/follow -----------------
-
-    use crate::logsink::LogLine;
-    use afkd_engine::log::LogStream;
-    use afkd_engine::logclock::StampTime;
 
     /// A fixed capture time — the scroll/eviction tests are date-agnostic (same-day,
     /// so no synthesized marker perturbs the physical-row count), so one instant serves
@@ -9730,8 +9733,6 @@ mod tests {
     }
 
     // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy service is one row ----------------
-
-    use super::testkit::family_board;
 
     /// The service rows' names, in order.
     fn service_row_names(m: &DashboardModel) -> Vec<String> {

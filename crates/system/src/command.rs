@@ -43,6 +43,17 @@ pub struct ShellCommandRunner {
     untagged: bool,
 }
 
+impl std::fmt::Debug for ShellCommandRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellCommandRunner")
+            .field("process_groups", &self.process_groups)
+            .field("prefix", &self.prefix)
+            .field("kill_grace", &self.kill_grace)
+            .field("untagged", &self.untagged)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ShellCommandRunner {
     /// A command runner sharing `process_groups`, its output prefixed with `prefix` and
     /// written to the console until [`with_sink`](ShellCommandRunner::with_sink).
@@ -1023,7 +1034,7 @@ mod tests {
     /// token, so the forced `kill_all` backstop SIGKILLs its group, and is attributed to
     /// the service whose body made it, so a graceful quit can stop that service last. A
     /// run with no service to name marks nothing. No waiter runs for a detached child,
-    /// so the test reaps the SIGKILLed leaders itself.
+    /// so the test reaps the `SIGKILL`ed leaders itself.
     #[test]
     fn kill_all_backstops_detached_groups_marked_under_their_service() {
         let dir = TempDir::new().unwrap();

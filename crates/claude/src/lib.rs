@@ -4,16 +4,7 @@
 //! reaches it, behind the worker seam, and the engine owns the per-run deadline.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-
-pub mod args;
-pub mod plugin;
-pub(crate) mod pump;
-pub mod session;
-pub mod settings;
-pub mod stream;
-pub mod worker;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,6 +14,14 @@ use afkd_system::ChildProcessGroups;
 
 pub use settings::{ClaudeAgentConfig, DURATION_KEYS};
 pub use worker::ClaudeWorker;
+
+pub mod args;
+pub mod plugin;
+pub(crate) mod pump;
+pub mod session;
+pub mod settings;
+pub mod stream;
+pub mod worker;
 
 /// The worker-kind token this provider serves, and the wiring layer's default; the core
 /// never spells it.
@@ -44,6 +43,10 @@ pub fn skill_staging_subdir() -> &'static std::path::Path {
 /// the shared `process_groups`. An invalid setting short-circuits as a [`SettingsError`];
 /// the non-fatal [`ConfigWarning`]s come back beside the worker, their `file` for the
 /// wiring to stamp.
+///
+/// # Errors
+///
+/// Returns the [`SettingsError`] of the first agent setting that does not validate.
 pub fn build_worker(
     agents: &[&Agent],
     process_groups: Arc<ChildProcessGroups>,

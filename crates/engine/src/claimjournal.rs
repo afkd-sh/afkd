@@ -13,6 +13,14 @@ pub struct ClaimTracker {
     owner: String,
 }
 
+impl std::fmt::Debug for ClaimTracker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimTracker")
+            .field("owner", &self.owner)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ClaimTracker {
     /// Binds `journal` to `owner` (the service name).
     pub fn new(journal: Arc<dyn ClaimJournal>, owner: impl Into<String>) -> Self {

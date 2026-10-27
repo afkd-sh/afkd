@@ -5,9 +5,6 @@
 //! held in memory, so it runs in a browser, and is a subset of `afkd validate`: lowering
 //! and the app's wiring checks are not run.
 
-mod scan;
-mod stand_in;
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -26,6 +23,9 @@ use crate::schema::{check_top, top_settings};
 
 pub use scan::{define_before_use, frame_definitions, frame_imports, DefineBeforeUse};
 pub use stand_in::{doc_example, stand_ins, Plugins, StandIn};
+
+mod scan;
+mod stand_in;
 
 /// The entry file of a config tree (lang-v2 §3.2): where a complete, `decl` or `steps`
 /// block is checked, and the `file` path that opens a package tree.
@@ -245,6 +245,11 @@ impl Frame {
 /// would interleave the frame's definitions. A `steps` block is formatted in its slot,
 /// indented first so a `$` line's continuation comes back as written. A blank block is
 /// `Ok("")`; a syntax error is [`FormatError::Syntax`], spanned in the framed text.
+///
+/// # Errors
+///
+/// Returns [`FormatError::Syntax`], spanned in the framed text, when the block does not parse, and
+/// [`FormatError::Unsound`] when the printed text fails the check that guards the printer.
 pub fn format_block(shape: Shape, block: &str) -> Result<String, FormatError> {
     match shape {
         Shape::Complete | Shape::Decl | Shape::File => printer::format(block),
@@ -312,6 +317,10 @@ pub struct Found {
 
 impl Found {
     /// The §18.1 JSON object, with the span's `start` and `end` byte offsets beside it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the text [`Diagnostic::to_json`] writes is not JSON, a bug in that writer.
     pub fn to_json(&self) -> Json {
         let mut object: Json =
             serde_json::from_str(&self.diagnostic.to_json(&self.file)).expect("§18.1 JSON");

@@ -1,11 +1,11 @@
 //! Every token kind (lang-v2 §2, §21.2 "Tokens"), with the span each one carries.
 
-mod support;
-
 use afkd_lang::{
     lex, DurationUnit, Float, Keyword, LabelKind, Segment, SourceFile, Span, Token, TokenKind,
 };
 use proptest::prelude::*;
+
+mod support;
 
 /// A file that holds every token kind the lexer produces for well-formed input: each
 /// operator and bracket, every literal form, both comment kinds, a `#!` line, a `$`

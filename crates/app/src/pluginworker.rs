@@ -291,7 +291,7 @@ struct RunRequest<'a> {
 
 /// The [`WorkerTask`] fields that cross the pipe, borrowed so the prompt is never cloned. The
 /// optional ones serialize as `null`, so a plugin's lookup always finds a value.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct TaskEnvelope<'a> {
     agent_name: &'a str,
     worker_kind: &'a str,
@@ -307,6 +307,26 @@ struct TaskEnvelope<'a> {
     #[serde(rename = "thread")]
     claim: Option<&'a str>,
     service_name: Option<&'a str>,
+}
+
+// Prints `extra_env`'s names without their values, which may carry a credential.
+impl std::fmt::Debug for TaskEnvelope<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskEnvelope")
+            .field("agent_name", &self.agent_name)
+            .field("worker_kind", &self.worker_kind)
+            .field("prompt", &self.prompt)
+            .field("working_dir", &self.working_dir)
+            .field("run_token", &self.run_token)
+            .field("extra_env", &self.extra_env.keys())
+            .field("granted_dirs", &self.granted_dirs)
+            .field("scratch_dir", &self.scratch_dir)
+            .field("read_only_carveouts", &self.read_only_carveouts)
+            .field("skill_staging_dir", &self.skill_staging_dir)
+            .field("claim", &self.claim)
+            .field("service_name", &self.service_name)
+            .finish()
+    }
 }
 
 impl<'a> TaskEnvelope<'a> {
@@ -1240,5 +1260,19 @@ main = true
             value,
             block,
         }
+    }
+
+    #[test]
+    fn a_task_envelope_debug_names_the_extra_env_without_its_values() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut task = WorkerTask::new("bot", ROUTED, "Fix the 🐛\nin «main»", tmp.path());
+        task.extra_env
+            .insert("LINEAR_TOKEN".into(), "lin_api_9fQ2vX7tR4kLmN8pZ3wY".into());
+        let printed = format!("{:?}", TaskEnvelope::of(&task, "bot"));
+        assert!(printed.contains("\"LINEAR_TOKEN\""), "{printed}");
+        assert!(
+            !printed.contains("lin_api_9fQ2vX7tR4kLmN8pZ3wY"),
+            "{printed}"
+        );
     }
 }

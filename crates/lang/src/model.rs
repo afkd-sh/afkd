@@ -133,7 +133,7 @@ impl LifecycleAction {
 }
 
 /// One environment binding in an `env` baseline or scope: a name and its value.
-#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
+#[derive(Clone, PartialEq, Eq, StripSpans)]
 pub struct EnvBinding {
     /// The environment variable name.
     #[strip_spans(keep)]
@@ -144,6 +144,16 @@ pub struct EnvBinding {
     /// Source line of the binding.
     #[strip_spans(span)]
     pub line: usize,
+}
+
+// Leaves out the value, which may carry a credential.
+impl std::fmt::Debug for EnvBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnvBinding")
+            .field("name", &self.name)
+            .field("line", &self.line)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The default service icon: 🔹 (U+1F539), inherently emoji with no VS16, so always two
@@ -467,6 +477,21 @@ pub struct Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_env_binding_debug_names_the_variable_without_its_value() {
+        let binding = EnvBinding {
+            name: "LINEAR_TOKEN".into(),
+            value: "lin_api_9fQ2vX7tR4kLmN8pZ3wY".into(),
+            line: 12,
+        };
+        let printed = format!("{binding:?}");
+        assert!(printed.contains("\"LINEAR_TOKEN\""), "{printed}");
+        assert!(
+            !printed.contains("lin_api_9fQ2vX7tR4kLmN8pZ3wY"),
+            "{printed}"
+        );
+    }
 
     #[test]
     fn queue_priority_orders_low_normal_high_and_defaults_to_normal() {

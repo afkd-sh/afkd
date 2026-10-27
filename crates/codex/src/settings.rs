@@ -32,6 +32,10 @@ pub struct CodexAgentConfig {
 
 /// Validates `agent`'s settings into a [`CodexAgentConfig`], or reports the first bad
 /// setting. No warnings: codex keeps no model list.
+///
+/// # Errors
+///
+/// Returns the [`SettingsError`] of the first bad setting.
 pub fn validate(agent: &Agent) -> Result<CodexAgentConfig, SettingsError> {
     let s = &agent.settings;
     // All three keys are single-valued, so a repeat is a fault.

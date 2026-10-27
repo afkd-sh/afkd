@@ -3683,8 +3683,8 @@ struct FsWrite {
 /// `r := <call>`: `r` reads `nil` or `<path> — <message>` (the path as given, the
 /// message the bare reason), the call opens one `Fs` node labelled `<verb> <path>` that
 /// closes ok or failed and, but for a write, is narrated `[OK]` or `[ERR]`, and the disk
-/// is left as the row says. `force` restores the no-op-on-absent reading but not a wrong-kind target,
-/// `recursive` takes a non-empty tree, `parents` is idempotent and makes missing
+/// is left as the row says. `force` restores the no-op-on-absent reading but not a wrong-kind
+/// target, `recursive` takes a non-empty tree, `parents` is idempotent and makes missing
 /// parents, and a write never makes its parent. A write's text reads back byte for
 /// byte, and a second write replaces the whole of the first. Alone, a failing call is
 /// dropped and the run goes on (§7.9).

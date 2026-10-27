@@ -38,7 +38,7 @@ pub enum ProtoError {
 
 /// The phase-1 handshake: the client opens with [`Hello`](Handshake::Hello), the server
 /// answers `Welcome`, `Reject`, or `Challenge`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "afkd", rename_all = "snake_case")]
 pub(crate) enum Handshake {
     /// Client → server: the client's version and password, if any.
@@ -80,6 +80,37 @@ pub(crate) enum Handshake {
     /// reply" rather than reading a transport fault and spinning in the reconnect loop.
     #[serde(other)]
     Unknown,
+}
+
+// Leaves out the `Hello`'s password.
+impl std::fmt::Debug for Handshake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Handshake::Hello { proto, .. } => f
+                .debug_struct("Hello")
+                .field("proto", proto)
+                .finish_non_exhaustive(),
+            Handshake::Welcome {
+                proto,
+                daemon,
+                auth,
+            } => f
+                .debug_struct("Welcome")
+                .field("proto", proto)
+                .field("daemon", daemon)
+                .field("auth", auth)
+                .finish(),
+            Handshake::Reject { proto, message } => f
+                .debug_struct("Reject")
+                .field("proto", proto)
+                .field("message", message)
+                .finish(),
+            Handshake::Challenge { proto } => {
+                f.debug_struct("Challenge").field("proto", proto).finish()
+            }
+            Handshake::Unknown => f.write_str("Unknown"),
+        }
+    }
 }
 
 /// The auth mechanism a connection used, as reported in the [`Welcome`](Handshake::Welcome).
@@ -253,7 +284,7 @@ pub enum Event {
 /// An inbound command: the operator subset of
 /// [`ServiceControl`](afkd_engine::control::ServiceControl). `Insert` and `Start`'s recipe
 /// stay off the wire, since recipes are minted from the daemon's own config.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
     /// Starts (re-arms) a stopped service.
@@ -680,7 +711,7 @@ pub enum LogStream {
 /// One log line crossing the wire: the owning service, the stream, and the
 /// `[name]`-prefixed line. Un-sanitized: stripping is the client's render concern, so a
 /// third-party client must sanitize it itself.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Log {
     /// The service whose output this line is.
     pub service: String,
@@ -696,7 +727,7 @@ pub struct Log {
 /// One served `run.log` tail line, the log twin of [`Trace`] in [`Frame::Backfill`]. Unlike
 /// live [`Log`], the line is the already-sanitized ring text, byte-identical to a local
 /// backfill's, which is what lets the content-keyed seam match.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackfillLog {
     /// The service whose run tail this line belongs to.
     pub service: String,
@@ -768,7 +799,7 @@ pub enum TraceEvent {
 
 /// One node in a run tree, a proto-local mirror of the engine's
 /// [`TraceNode`](afkd_engine::trace::TraceNode).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceNode {
     /// The node's per-service monotonic id.
     pub id: u64,
@@ -841,7 +872,7 @@ pub enum NodeStatus {
 /// The size of a node's output, a mirror of the engine's
 /// [`OutSize`](afkd_engine::trace::OutSize). `Lines` is a struct variant here so the
 /// internal tag, and with it `#[serde(other)]`, is legal.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "out", rename_all = "snake_case")]
 pub enum OutSize {
     /// A line count (a `run_cmd`/`Tool` result body; stdout and stderr summed).
@@ -896,6 +927,10 @@ pub(crate) fn to_line<T: Serialize>(msg: &T) -> String {
 }
 
 /// Decodes one JSONL line into a wire message.
+///
+/// # Errors
+///
+/// Returns [`ProtoError::Decode`] when `line` is not JSON or not a `T`.
 pub fn from_line<T: DeserializeOwned>(line: &str) -> Result<T, ProtoError> {
     Ok(serde_json::from_str(line)?)
 }
@@ -916,6 +951,17 @@ pub(crate) fn check_proto(theirs: u32) -> Result<(), ProtoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hello_debug_leaves_out_its_password() {
+        let hello = Handshake::Hello {
+            proto: PROTO_VERSION,
+            password: Some("hunter2-Ünïcode-🔑".into()),
+        };
+        let printed = format!("{hello:?}");
+        assert!(printed.starts_with("Hello { proto: "), "{printed}");
+        assert!(!printed.contains("hunter2"), "{printed}");
+    }
 
     /// Round-trips an event frame through the wire and back, asserting equality.
     fn round_trip_event(ev: Event) {
@@ -1017,10 +1063,11 @@ mod tests {
     fn every_additive_variant_spells_its_frozen_tag_and_round_trips() {
         // Each of these frames was added after the first cut. Additive means two things:
         // the variant spells its own frozen tag (an older peer decodes it to its enum's
-        // catch-all and ignores it — the rows of `every_unknown_spelling_decodes_to_its_catch_all`),
-        // and `PROTO_VERSION` does **not** move. The payloads are the shapes each frame was
-        // filed against: packaged and dotted names, a namespaced pool copy, a wide CJK icon,
-        // and a status document that is JSON *inside* JSON, so the escaping is not cosmetic.
+        // catch-all and ignores it — the rows of
+        // `every_unknown_spelling_decodes_to_its_catch_all`), and `PROTO_VERSION` does **not**
+        // move. The payloads are the shapes each frame was filed against: packaged and dotted
+        // names, a namespaced pool copy, a wide CJK icon, and a status document that is JSON
+        // *inside* JSON, so the escaping is not cosmetic.
         let lane = "ops.媒体-gpu";
         let service = "ops.媒体-nightly";
         let busy = "lunchbox.デプロイ";

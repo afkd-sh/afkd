@@ -8,11 +8,11 @@
 //! conformance cases in `tests/conformance/config_files/`, and the `daemon` block's
 //! checks are in `tests/conformance/daemon/`.
 
-mod support;
-
 use afkd_lang::ir::{Setting, SettingValue as IrValue, Settings};
 use afkd_lang::{check_top, parse_settings, top_settings, SettingsFile, SourceFile, Value};
 use support::{assert_text, config_dir};
+
+mod support;
 
 /// `src` as a settings file read from `top.afkd`.
 fn settings_file(src: &str) -> SettingsFile {

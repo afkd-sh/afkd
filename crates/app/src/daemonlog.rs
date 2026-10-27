@@ -67,9 +67,10 @@ impl DaemonLog {
     }
 
     /// A live log over an explicit `(file, journal)` pair, the formatter above the fan-out.
-    /// Under `Console` the journal's [`StdioSink`] renders printable cells while the file keeps
-    /// the raw bytes, the forensic copy; under `Json` they stay identical, since a JSON record
-    /// already escapes everything. Tests inject fake destinations here.
+    /// Under `Console` the journal's [`StdioSink`](afkd_engine::log::StdioSink) renders printable
+    /// cells while the file keeps the raw bytes, the forensic copy; under `Json` they stay
+    /// identical, since a JSON record already escapes everything. Tests inject fake destinations
+    /// here.
     fn over(
         file: Option<Arc<dyn LogSink>>,
         journal: Arc<dyn LogSink>,
@@ -217,7 +218,7 @@ impl DaemonLog {
         self.event(&format!("exited: reason={reason} code={code}"));
     }
 
-    /// A cgroup straggler SIGKILLed at final exit, logged so a leak is visible.
+    /// A cgroup straggler `SIGKILL`ed at final exit, logged so a leak is visible.
     pub(crate) fn swept(&self, pid: i32) {
         self.event(&format!("swept cgroup straggler at exit: pid={pid}"));
     }

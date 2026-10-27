@@ -4,8 +4,6 @@
 //! the raw text of `$` lines and backtick strings, and a check that nothing past the
 //! parser reads any of it.
 
-mod support;
-
 use std::fs;
 use std::path::Path;
 
@@ -18,6 +16,8 @@ use support::{
     attachments, build_ir, comments, config_dir, holders, provider, settings_attachments,
     settings_holders, typecheck, v2_files, Held, Holder,
 };
+
+mod support;
 
 const SELFDEV_ENV: [(&str, &str); 4] = [
     ("HOME", "/home/user"),

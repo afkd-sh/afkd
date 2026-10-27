@@ -10,7 +10,6 @@
 //! access; any probe error is skipped. The tests assert the argv without running `bwrap`.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 use std::collections::BTreeMap;
@@ -227,14 +226,13 @@ fn bind_flag(path: &Path, mode: FsMode) -> &'static str {
     }
 }
 
+/// Pure [`ResolvedPolicy`] → `bwrap` argv tests: each builds a composed policy
+/// directly and asserts the assembled launcher without executing `bwrap`
+/// (construction is string assembly; the live exec test is in `afkd-app`).
+/// No `SettingsTree`/`SpawnDirs` appear here — this crate consumes only the
+/// already-composed, already-validated policy.
 #[cfg(test)]
 mod tests {
-    //! Pure [`ResolvedPolicy`] → `bwrap` argv tests: each builds a composed policy
-    //! directly and asserts the assembled launcher without executing `bwrap`
-    //! (construction is string assembly; the live exec test is in `afkd-app`).
-    //! No `SettingsTree`/`SpawnDirs` appear here — this crate consumes only the
-    //! already-composed, already-validated policy.
-
     use super::*;
     use std::collections::BTreeMap;
     use std::ffi::OsStr;

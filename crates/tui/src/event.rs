@@ -191,7 +191,7 @@ pub enum ServiceEvent {
 }
 
 /// A service's config-derived card metadata, as a reload's reconcile carries it.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ServiceSpec {
     /// The trigger·cadence label for the list cell.
     pub trigger_label: String,

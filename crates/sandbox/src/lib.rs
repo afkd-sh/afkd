@@ -10,7 +10,6 @@
 //! associative, so the stack's order serves only diagnostics.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,6 +175,10 @@ impl std::error::Error for PolicyError {}
 pub trait Confiner: Send + Sync {
     /// Produces the [`LaunchPlan`] for a spawn under `policy`, or a [`ConfinementError`] when
     /// this backend cannot honour it. The structural dirs are already in `policy.fs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConfinementError`] when this backend cannot honour `policy`.
     fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError>;
 }
 
@@ -483,13 +486,12 @@ fn force_structural_dirs(fs: &mut BTreeMap<PathBuf, FsMode>, dirs: &SpawnDirs) {
     }
 }
 
+/// Exhaustive composition tests on **synthetic multi-level stacks** (ADR-0011
+/// §10): build 2–3 attachment levels and assert the composed [`ResolvedPolicy`].
+/// The levels model the nesting depth `in_sandbox` scopes reach at runtime
+/// (ADR-0015 §2). Trees are assembled directly — this crate parses no tokens.
 #[cfg(test)]
 mod tests {
-    //! Exhaustive composition tests on **synthetic multi-level stacks** (ADR-0011
-    //! §10): build 2–3 attachment levels and assert the composed [`ResolvedPolicy`].
-    //! The levels model the nesting depth `in_sandbox` scopes reach at runtime
-    //! (ADR-0015 §2). Trees are assembled directly — this crate parses no tokens.
-
     use super::*;
     use afkd_engine::sandbox::SandboxPolicy;
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};

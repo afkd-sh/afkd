@@ -73,8 +73,11 @@ pub fn emit_line(sink: &dyn LogSink, prefix: &[u8], stream: LogStream, line: &[u
 
 /// Writes `text` through `sink` a line at a time, each framed with `prefix` and tagged with
 /// `node`, as a child's drained output is; with `terminate`, an unterminated last line
-/// gets its `\n`, so it never merges into the next record. Stops at the first line the
-/// sink could not write, with its error.
+/// gets its `\n`, so it never merges into the next record.
+///
+/// # Errors
+///
+/// Stops at the first line the sink could not write, with its error.
 pub fn emit_text(
     sink: &dyn LogSink,
     prefix: &[u8],

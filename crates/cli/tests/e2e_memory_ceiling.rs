@@ -9,14 +9,14 @@
 //! tests over a fake tree, and `e2e_doctor` / `e2e_headless` / `e2e_service_sandbox` for the
 //! uncapped verdict through the real daemon.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use common::*;
+
+mod common;
 
 const BUDGET: Duration = Duration::from_secs(60);
 

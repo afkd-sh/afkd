@@ -54,12 +54,11 @@ fn canonicalize_tree(tree: &mut SettingsTree, keys: &[&str]) {
     }
 }
 
+/// The mechanism, against a hand-built schema: a declared scalar canonicalizes, an
+/// undeclared one of the same value does not, every non-scalar shape is untouched, and
+/// an unknown kind declares nothing.
 #[cfg(test)]
 mod tests {
-    //! The mechanism, against a hand-built schema: a declared scalar canonicalizes, an
-    //! undeclared one of the same value does not, every non-scalar shape is untouched, and
-    //! an unknown kind declares nothing.
-
     use super::*;
     use crate::semantic::StripSpans;
     use crate::settings::SettingsEntry;

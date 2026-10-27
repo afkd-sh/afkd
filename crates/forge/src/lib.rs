@@ -3,7 +3,6 @@
 //! the `app` crate speaks to over the wire. Above the core, below `app`.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod brief;

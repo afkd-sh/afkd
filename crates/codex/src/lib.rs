@@ -9,15 +9,7 @@
 //! source, not a live binary, so each sits in one pure function pinned by its tests.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-
-pub mod args;
-pub mod home;
-pub mod settings;
-pub mod store;
-pub mod stream;
-pub mod worker;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -29,6 +21,13 @@ use afkd_system::ChildProcessGroups;
 pub use settings::{CodexAgentConfig, DURATION_KEYS};
 pub use store::SessionStore;
 pub use worker::CodexWorker;
+
+pub mod args;
+pub mod home;
+pub mod settings;
+pub mod store;
+pub mod stream;
+pub mod worker;
 
 /// The worker-kind token this provider serves; the core never spells it, and it is not
 /// the default kind.
@@ -47,6 +46,10 @@ pub fn skill_staging_subdir() -> &'static std::path::Path {
 /// Validates every agent's settings and builds a [`CodexWorker`] over them, spawning into
 /// the shared `process_groups`. `store_path` is the afkd home's `codex-sessions.json`;
 /// `None` makes every conversation cold-start. No warnings: codex keeps no model list.
+///
+/// # Errors
+///
+/// Returns the [`SettingsError`] of the first agent setting that does not validate.
 pub fn build_worker(
     agents: &[&Agent],
     process_groups: Arc<ChildProcessGroups>,

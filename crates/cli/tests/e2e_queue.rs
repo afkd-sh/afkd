@@ -14,11 +14,11 @@
 //! and it stamps the field unconditionally. That skew is exercised where absence is actually
 //! interpreted — `queueclient`'s own fold, over a snapshot omitting the key.
 
-mod common;
-
 use std::time::Duration;
 
 use common::*;
+
+mod common;
 
 /// A generous bounded budget for every on-disk / process wait, matching `e2e_control.rs`: a
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.

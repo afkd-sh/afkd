@@ -300,6 +300,12 @@ pub enum PluginVerbError {
 /// `<config dir>/plugins`. Never an upgrade. Everything runs in staging: fetch, manifest
 /// peek, recorded source and validation, and one `rename(2)` places it. Nothing is built.
 /// `progress` sees each step.
+///
+/// # Errors
+///
+/// Returns a [`PluginVerbError`] when no config directory can be named, when `source` does not
+/// resolve, cannot be fetched or holds no believable manifest, when the plugin is already
+/// installed, when the config does not validate with it, or when a filesystem effect fails.
 pub fn install_plugin(
     source: &str,
     progress: &dyn Fn(InstallProgress),
@@ -351,8 +357,11 @@ pub fn install_plugin(
 
 /// Re-fetches each installed plugin's recorded source and advances it: `name`, or every plugin
 /// in listing order. Nothing aborts the list: a held plugin whose new version breaks the
-/// config is refused and a failed one left as it was, each placement atomic on its own. Only
-/// no anchor or an unknown name is `Err`.
+/// config is refused and a failed one left as it was, each placement atomic on its own.
+///
+/// # Errors
+///
+/// Only no anchor or an unknown name is `Err`.
 pub fn update_plugins(
     name: Option<&str>,
     progress: &dyn Fn(&str, InstallProgress),
@@ -491,6 +500,11 @@ fn staged_load_errors(entry_file: &Path, plugins_root: &Path, named: &Path) -> V
 /// Removes the installed plugin `name`'s directory and nothing else, by `rename(2)` into
 /// staging. Refused while the config of record names one of its kinds, includes files from
 /// its directory, or, for a conf pack, imports it, naming the service or file and line.
+///
+/// # Errors
+///
+/// Returns a [`PluginVerbError`] when no config directory can be named, when no plugin `name` is
+/// installed, when the config of record still holds it, or when its move into staging fails.
 pub fn uninstall_plugin(name: &str) -> Result<UninstallReport, PluginVerbError> {
     let config_dir = config_dir().ok_or(PluginVerbError::HomeUnset)?;
     let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);

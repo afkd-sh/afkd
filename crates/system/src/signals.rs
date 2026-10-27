@@ -21,6 +21,7 @@ pub struct Reload;
 
 /// A [`SignalSource`] delivering process shutdown interrupts (SIGINT/SIGTERM),
 /// one per call, plus coalesced reload requests (SIGHUP) on a side channel.
+#[derive(Debug)]
 pub struct SignalListener {
     rx: Mutex<Receiver<Interrupt>>,
     reload_rx: Mutex<Receiver<Reload>>,
@@ -33,17 +34,29 @@ impl SignalListener {
     /// Installs the shutdown and reload handlers and starts forwarding. While installed none of
     /// these signals takes its default disposition, so a second SIGINT escalates through the
     /// supervisor rather than killing the process.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] of a handler that cannot be registered.
     pub fn install() -> std::io::Result<Self> {
         Self::install_with_observer(Arc::new(|_| {}))
     }
 
     /// [`install`](Self::install), naming each delivered signal to `observer` first.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] of a handler that cannot be registered.
     pub fn install_with_observer(observer: SignalObserver) -> std::io::Result<Self> {
         Self::listen(&[SIGINT, SIGTERM, SIGHUP], observer)
     }
 
     /// Installs the shutdown handlers alone, for a script run in the foreground (lang-v2
     /// §3.7): SIGHUP keeps its default, so closing the terminal still ends the process.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] of a handler that cannot be registered.
     pub fn install_interrupts() -> std::io::Result<Self> {
         Self::listen(&[SIGINT, SIGTERM], Arc::new(|_| {}))
     }

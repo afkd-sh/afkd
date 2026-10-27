@@ -43,6 +43,11 @@ pub enum BootstrapError {
 
 /// Seeds `~/.config/afkd/` on every run, even with an explicit `[PATH]`: the directory, and
 /// the config template if absent. Idempotent. `validate` and `doctor` never call it.
+///
+/// # Errors
+///
+/// Returns [`BootstrapError::HomeUnset`] when no config directory can be named, and
+/// [`BootstrapError::Io`] when the directory or the template cannot be written.
 pub fn bootstrap_home() -> Result<(), BootstrapError> {
     let config_dir = config_dir().ok_or(BootstrapError::HomeUnset)?;
     bootstrap_into(&config_dir)

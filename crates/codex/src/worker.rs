@@ -20,6 +20,7 @@ use crate::store::SessionStore;
 
 /// The real worker: launches the `codex` CLI for each agent step with its validated
 /// per-agent configuration.
+#[derive(Debug)]
 pub struct CodexWorker {
     program: String,
     process_groups: Arc<ChildProcessGroups>,

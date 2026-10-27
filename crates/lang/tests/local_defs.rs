@@ -3,12 +3,12 @@
 //! a top-level one is, and hoisted by the IR builder under `<owner>::<name>`. What each
 //! loads and reports are cases in `conformance/procs/`; these tests pin the hoisting.
 
-mod support;
-
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Callee, DefRef, Expr, Iter, Program, SettingValue, StmtKind};
 use afkd_lang::Value;
 use support::{build_ir, case_source, config_dir};
+
+mod support;
 
 /// The lang-v2 §4.4 example, with a service that calls it: the case that checks it clean.
 const EXAMPLE: &str = include_str!("conformance/procs/local_definitions_card_example.afkd");

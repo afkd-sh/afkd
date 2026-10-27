@@ -74,8 +74,11 @@ pub enum ScriptEnd {
 
 /// Runs the script `config`, loaded from `path`, once with `args`, in the process's current
 /// directory. An interrupt stops it as a service stop does: the running step's groups are
-/// signalled and its `with` scopes tear down. `Err` is a wiring fault found before the run
-/// began, which leaves nothing behind.
+/// signalled and its `with` scopes tear down.
+///
+/// # Errors
+///
+/// `Err` is a wiring fault found before the run began, which leaves nothing behind.
 pub fn run_script(
     config: &Config,
     path: &Path,
@@ -383,7 +386,7 @@ impl Reporter for ScriptReporter {
 /// One line of `reader` without its `\n` or `\r\n`, read a byte at a time so nothing past
 /// it is taken; bytes that are not UTF-8 read as U+FFFD. `None` at end of input, which a
 /// read error is too; a last line with no newline is still a line.
-fn read_line_from(reader: &mut impl Read) -> Option<String> {
+fn read_line_from(mut reader: impl Read) -> Option<String> {
     let mut line = Vec::new();
     let mut byte = [0];
     loop {

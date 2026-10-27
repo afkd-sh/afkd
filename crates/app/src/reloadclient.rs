@@ -20,6 +20,11 @@ const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
 /// Asks a daemon to re-read its own config and reports whether it is live, one line on stdout
 /// (exit 0) or stderr (exit 1). Needs a live daemon, so `e2e_control.rs` covers this body.
+///
+/// # Errors
+///
+/// Returns [`DefaultConfigPathError`] when no `target` is given and the state directory that holds
+/// the local socket cannot be named. A refused reload is a failed outcome, not an `Err`.
 pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathError> {
     let mut target = match client::remote(target) {
         Some(target) => target,

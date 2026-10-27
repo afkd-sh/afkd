@@ -25,8 +25,6 @@
 //! The two python-driven halves gate on `python3` and skip loudly without it, the idiom
 //! `e2e_pipeline.rs` already uses.
 
-mod common;
-
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -36,6 +34,8 @@ use std::time::{Duration, Instant};
 use common::*;
 use serde_json::Value;
 use tempfile::TempDir;
+
+mod common;
 
 /// The guide itself, read at compile time — so an edit to it rebuilds and rechecks every
 /// assertion below.

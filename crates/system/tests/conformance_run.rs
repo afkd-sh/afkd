@@ -11,9 +11,6 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-#[path = "../../lang/tests/conformance_cases/mod.rs"]
-mod cases;
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -37,6 +34,9 @@ use afkd_system::subprocess::ChildProcessGroups;
 use afkd_system::wallclock::SystemWallClock;
 
 use cases::{Case, Kind, ROOT, SHOWN_ROOT};
+
+#[path = "../../lang/tests/conformance_cases/mod.rs"]
+mod cases;
 
 /// The run token a case runs under.
 const RUN_TOKEN: &str = "run1";

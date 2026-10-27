@@ -3,10 +3,10 @@
 //! they name it in, are the conformance cases in `tests/conformance/daemon/`; this is what
 //! the calls and a lane's capacity lower to.
 
-mod support;
-
 use afkd_lang::ir::{Callee, Expr, SettingValue, StmtKind};
 use support::{build_ir, config_dir};
+
+mod support;
 
 /// The case calling every `daemon.*` function from one slot.
 const EVERY_CALL: &str =

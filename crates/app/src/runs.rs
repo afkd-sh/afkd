@@ -1,6 +1,6 @@
 //! `afkd runs`: which runs are on a daemon's disk, and how each went. The run directories
 //! are the durable record, and [`collect`] reads them through the same
-//! [`backfill::run_listing`](crate::backfill::run_listing) the dashboard uses, so `runs`,
+//! [`backfill::run_listing`] the dashboard uses, so `runs`,
 //! `trace` and `afkd top` cannot disagree about what a run is. The `SERVICE` column is the
 //! on-disk segment, not the authored spelling: the case fold is not reversible, and the
 //! printed `<service>/<run>` pair is an `afkd trace` argument as-is. Nothing to list is

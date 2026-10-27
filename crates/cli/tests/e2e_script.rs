@@ -3,8 +3,6 @@
 //! runs the real binary on a script in a temp dir of its own, under a temp `HOME` and a
 //! temp `TMPDIR`, so the scratch dirs it mints are this test's to read.
 
-mod common;
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -12,6 +10,8 @@ use std::time::Duration;
 
 use common::*;
 use tempfile::TempDir;
+
+mod common;
 
 /// A bounded budget for every wait, so a wedged script fails the test rather than
 /// hanging it.

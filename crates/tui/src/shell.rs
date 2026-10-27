@@ -216,6 +216,20 @@ pub struct Shell {
     keymap: Keymap,
 }
 
+impl std::fmt::Debug for Shell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shell")
+            .field("terminal", &self.terminal)
+            .field("palette", &self.palette)
+            .field("table_state", &self.table_state)
+            .field("anchor", &self.anchor)
+            .field("heartbeat_bucket", &self.heartbeat_bucket)
+            .field("civil_now", &self.civil_now)
+            .field("keymap", &self.keymap)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The list header's prefix for a default-build model, for the render tests.
 #[cfg(test)]
 const HEADER_PREFIX: &str = concat!("afkd ", env!("CARGO_PKG_VERSION"), " · ");
@@ -235,7 +249,7 @@ const RECONNECTING_LINE: &str = "Reconnecting…";
 /// The fixed render widths of the list's non-flex columns, read only through
 /// [`column_width`]; `Service` is content-fit. The `State` column holds its widest
 /// composite, `■ Stopping 365d 23h`: a `Length` cell clips without an ellipsis, so
-/// [`every_fixed_column_holds_its_widest_cell`] pins each of these against drift.
+/// `every_fixed_column_holds_its_widest_cell` pins each of these against drift.
 const STATE_COL_WIDTH: u16 = 19;
 /// The `Trigger` column width: the widest cadence `headless::trigger_label` can emit,
 /// `Monthly at 09:15`. A config-sourced duration can exceed any budget, so the cell elides
@@ -411,6 +425,10 @@ fn service_col_width(content: u16, term_w: u16) -> u16 {
 impl Shell {
     /// Enters raw mode and the alternate screen, restoring on drop. `NO_COLOR` overrides the
     /// `requested` palette here, the one place that precedence is enforced.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] of a terminal that cannot enter raw mode or the alternate screen.
     pub fn enter(clock: Arc<dyn LogClock>, keymap: Keymap, requested: Palette) -> io::Result<Self> {
         // Before raw mode, so a panic during construction still restores and prints.
         let panic_guard = PanicGuard::install();
@@ -433,6 +451,10 @@ impl Shell {
 
     /// Redraws the current view for `model` at `now`. `&mut`, so a view can stamp its measured
     /// geometry back onto the model for the scroll math.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] of a write to the terminal that fails.
     pub fn draw(&mut self, model: &mut DashboardModel, now: Instant) -> io::Result<()> {
         // Before re-sampling the bucket: moved after, `bucket_due` is always false and every
         // `TOOK` freezes.
@@ -586,6 +608,10 @@ impl Shell {
 
     /// Polls for a key for up to `timeout` and translates it in the surface `ctx` names: no key
     /// is [`Control::Continue`], a resize [`Control::Redraw`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] of a failed read of the terminal's events.
     pub fn poll_control(&mut self, timeout: Duration, ctx: KeyContext) -> io::Result<Control> {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
@@ -2083,7 +2109,8 @@ fn shed_hidden(mut rows: Vec<Vec<Hint>>, cap: usize) -> Vec<Vec<Hint>> {
 /// The height of a title-pinned body, for the render tests' log viewport.
 #[cfg(test)]
 fn log_body_height(term_h: u16, footer_h: u16) -> usize {
-    (term_h as usize).saturating_sub(TITLE_ROWS as usize + footer_h as usize) // title(TITLE_ROWS) + footer(footer_h)
+    // title(TITLE_ROWS) + footer(footer_h)
+    (term_h as usize).saturating_sub(TITLE_ROWS as usize + footer_h as usize)
 }
 
 /// The width of a run-view pane's content: the terminal width minus the scrollbar gutter, the
@@ -5965,9 +5992,10 @@ mod tests {
         (0..h).map(|y| row_text(buf, y, w)).collect()
     }
 
-    /// The (label_start, value_start) char columns of the info-view line whose label is `label`:
-    /// find the label as a char run (the lines carry wide box glyphs, so byte offsets lie), then
-    /// the first non-space after it is the value column. Shared by the panel-alignment tests.
+    /// The (`label_start`, `value_start`) char columns of the info-view line whose label is
+    /// `label`: find the label as a char run (the lines carry wide box glyphs, so byte offsets
+    /// lie), then the first non-space after it is the value column. Shared by the panel-alignment
+    /// tests.
     fn label_and_value_cols(lines: &[String], label: &str) -> (usize, usize) {
         let label_chars: Vec<char> = label.chars().collect();
         let line = lines
@@ -6812,7 +6840,7 @@ mod tests {
         }
     }
 
-    /// The adversarial fan-out fixture the dialog sweep renders against: a long snake_case
+    /// The adversarial fan-out fixture the dialog sweep renders against: a long `snake_case`
     /// name, a wide-CJK one, a name carrying combining marks, and one absent from
     /// `model.cards` (the bare-name fallback) — so a double-width glyph can never fake a blank
     /// cell in a gutter count.
@@ -9580,9 +9608,10 @@ mod tests {
             },
         );
         m.select_initial();
-        m.apply_intent(UiIntent::ToggleCollapse); // open the peek
-                                                  // The `Instant`-domain twin on the same frame: a busy badge + activity anchor skewed
-                                                  // 400 ms off the bucket phase, so its display-second also falls mid-bucket.
+        // open the peek
+        m.apply_intent(UiIntent::ToggleCollapse);
+        // The `Instant`-domain twin on the same frame: a busy badge + activity anchor skewed
+        // 400 ms off the bucket phase, so its display-second also falls mid-bucket.
         let skew = Duration::from_millis(400);
         m.apply(
             ServiceEvent::RunStarted {

@@ -21,11 +21,11 @@
 //! explicit `afkd reload`, none of which these tests send — if a config watcher ever lands, this
 //! is the test that becomes a race.
 
-mod common;
-
 use std::time::Duration;
 
 use common::*;
+
+mod common;
 
 /// A generous bounded budget for every on-disk / process wait, matching `e2e_doctor.rs`: a
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.

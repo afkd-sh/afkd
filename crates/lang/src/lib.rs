@@ -36,12 +36,62 @@
 //! );
 //! ```
 
-#![warn(missing_docs)]
-
-/// Repo-wide proptest sample count, four times proptest's stock 256. `PROPTEST_CASES`
-/// still overrides it, so a deep-fuzz job can dial it up without touching the source.
-#[cfg(test)]
-pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;
+pub use ast::{
+    Block, Body, Comment, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt,
+    StmtKind, Trivia,
+};
+pub use canon::{canonicalize_durations, SettingsSchema};
+pub use check::{check, is_code_that_never_runs, CheckOptions, Checked};
+pub use collection::{needs_std_import, std_names, StdBindings};
+pub use consts::{Entries, Value};
+pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
+pub use duration::DurationSpec;
+pub use env::{bind_run_context, has_context_ref, CONTEXT_KEYS, ENV_SCRATCH_DIR};
+pub use error::ConfigError;
+pub use float::Float;
+pub use glob::glob_matches;
+pub use ir::build;
+pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
+pub use lexer::{
+    is_identifier, lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind,
+};
+#[cfg(not(target_family = "wasm"))]
+pub use loader::{load_top, load_v2, TopConf, V2Options};
+pub use lower::{lower, v2_trigger_key, LowerError};
+pub use model::{
+    instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,
+    EnvBinding, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,
+    RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE,
+    HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_CAPACITY,
+};
+pub use namespace::{fold_name, name_segment};
+pub use naming::Case;
+pub use package::{
+    declares_main, is_script, load, load_from, load_settings, service_names, FileDiagnostic,
+    FileId, FileImports, InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage, PackageImport,
+    PackageOrigin, PluginImport, PluginShape, Program, SettingsFile, StdImport, Tree,
+};
+pub use parser::{parse, parse_settings, type_words, Parsed, ParsedSettings, IMPORT_AS};
+pub use printer::{format, format_settings, FormatError};
+pub use report::{Finding, ImportEdge, LoadOutcome};
+pub use resolve::{
+    is_reserved_word, reserved_words, resolve, Declared, FileScope, ImportedPlugin, PackageNames,
+    ResolveOptions, Resolved,
+};
+pub use schema::{
+    check_top, top_settings, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
+    PluginSchema, Schema, Schemas, TopRead, ValueType,
+};
+pub use semantic::{semantically_eq, StripSpans};
+pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
+pub use size::{format_size, parse_size};
+pub use suggest::nearest as nearest_keyword;
+pub use triggers::{
+    daily_config, fswatch_config, hourly_config, monthly_config, webhook_config, DailyConfig,
+    DayTargetToken, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
+    WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS,
+};
+pub use warning::ConfigWarning;
 
 pub mod ast;
 pub mod check;
@@ -104,59 +154,7 @@ mod triggers;
 #[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 mod warning;
 
-pub use ast::{
-    Block, Body, Comment, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt,
-    StmtKind, Trivia,
-};
-pub use canon::{canonicalize_durations, SettingsSchema};
-pub use check::{check, is_code_that_never_runs, CheckOptions, Checked};
-pub use collection::{needs_std_import, std_names, StdBindings};
-pub use consts::{Entries, Value};
-pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
-pub use duration::DurationSpec;
-pub use env::{bind_run_context, has_context_ref, CONTEXT_KEYS, ENV_SCRATCH_DIR};
-pub use error::ConfigError;
-pub use float::Float;
-pub use glob::glob_matches;
-pub use ir::build;
-pub use keymap::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
-pub use lexer::{
-    is_identifier, lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind,
-};
-#[cfg(not(target_family = "wasm"))]
-pub use loader::{load_top, load_v2, TopConf, V2Options};
-pub use lower::{lower, v2_trigger_key, LowerError};
-pub use model::{
-    instance_base, instance_family, instance_name, instance_split, Agent, BindSetting, Config,
-    EnvBinding, LifecycleAction, PluginConfig, PoolSpec, Queue, QueuePriority, QueueRef,
-    RunsDirSetting, Sandbox, Service, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE,
-    HOOK_SLOTS, MAX_INSTANCES, MAX_QUEUE_CAPACITY,
-};
-pub use namespace::{fold_name, name_segment};
-pub use naming::Case;
-pub use package::{
-    declares_main, is_script, load, load_from, load_settings, service_names, FileDiagnostic,
-    FileId, FileImports, InstalledPlugin, LoadOptions, LoadedFile, LoadedPackage, PackageImport,
-    PackageOrigin, PluginImport, PluginShape, Program, SettingsFile, StdImport, Tree,
-};
-pub use parser::{parse, parse_settings, type_words, Parsed, ParsedSettings, IMPORT_AS};
-pub use printer::{format, format_settings, FormatError};
-pub use report::{Finding, ImportEdge, LoadOutcome};
-pub use resolve::{
-    is_reserved_word, reserved_words, resolve, Declared, FileScope, ImportedPlugin, PackageNames,
-    ResolveOptions, Resolved,
-};
-pub use schema::{
-    check_top, top_settings, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
-    PluginSchema, Schema, Schemas, TopRead, ValueType,
-};
-pub use semantic::{semantically_eq, StripSpans};
-pub use settings::{SettingsEntry, SettingsError, SettingsTree, SettingsValue};
-pub use size::{format_size, parse_size};
-pub use suggest::nearest as nearest_keyword;
-pub use triggers::{
-    daily_config, fswatch_config, hourly_config, monthly_config, webhook_config, DailyConfig,
-    DayTargetToken, EventKindToken, HourlyConfig, MonthlyConfig, OrdinalDayToken, OrdinalToken,
-    WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS, INTERVAL_DURATION_KEYS,
-};
-pub use warning::ConfigWarning;
+/// Repo-wide proptest sample count, four times proptest's stock 256. `PROPTEST_CASES`
+/// still overrides it, so a deep-fuzz job can dial it up without touching the source.
+#[cfg(test)]
+pub(crate) const DEFAULT_PROPTEST_CASES: u32 = 1024;

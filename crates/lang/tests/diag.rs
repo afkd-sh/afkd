@@ -2,10 +2,10 @@
 //! own example, and the JSON form read back against the text form of the same
 //! diagnostic.
 
-mod support;
-
 use afkd_lang::{lex, Diagnostic, SourceFile, Span};
 use support::PATH;
+
+mod support;
 
 /// The spec, for its §18.1 example.
 const SPEC: &str = include_str!("../../../docs/lang-v2.md");

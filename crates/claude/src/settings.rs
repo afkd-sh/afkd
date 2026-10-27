@@ -100,6 +100,10 @@ pub struct ClaudeAgentConfig {
 /// Validates `agent`'s settings into a [`ClaudeAgentConfig`], or reports the first bad
 /// setting. An unrecognised `model` is the one non-fatal finding, returned as a
 /// [`ConfigWarning`] whose `file` the wiring stamps.
+///
+/// # Errors
+///
+/// Returns the [`SettingsError`] of the first bad setting.
 pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>), SettingsError> {
     let s = &agent.settings;
     s.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)?;

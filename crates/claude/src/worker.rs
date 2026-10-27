@@ -18,6 +18,7 @@ use crate::settings::ClaudeAgentConfig;
 
 /// The real worker: launches the `claude` CLI for each agent step with its validated
 /// per-agent configuration.
+#[derive(Debug)]
 pub struct ClaudeWorker {
     program: String,
     process_groups: Arc<ChildProcessGroups>,

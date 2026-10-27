@@ -197,6 +197,10 @@ fn remove_run_dir(run_dir: &Path) {
 
 /// The bytes an unprivileged writer can still put on the filesystem holding `path`,
 /// measured at its nearest existing ancestor if it does not exist yet.
+///
+/// # Errors
+///
+/// Returns the [`io::Error`] of a `statvfs(2)` that fails.
 pub fn free_bytes(path: &Path) -> io::Result<u64> {
     let probe = path
         .ancestors()

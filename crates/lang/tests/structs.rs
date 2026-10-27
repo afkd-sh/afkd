@@ -3,12 +3,12 @@
 //! required, no defaults, `==` by fields, no interpolation of a whole struct) is the
 //! conformance cases in `tests/conformance/types/`.
 
-mod support;
-
 use afkd_lang::resolve;
 use support::{
     assert_text, config_dir, env_of, load_dir, parse_diagnostics, tree, values, with_env,
 };
+
+mod support;
 
 /// The case `a_struct_literal_builds_a_value`, whose constants the values below are.
 const LITERALS: [(&str, &str); 2] = [

@@ -127,6 +127,17 @@ pub struct WatchTrigger {
     gate: RunGate,
 }
 
+impl std::fmt::Debug for WatchTrigger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WatchTrigger")
+            .field("filter", &self.filter)
+            .field("debounce", &self.debounce)
+            .field("base", &self.base)
+            .field("gate", &self.gate)
+            .finish_non_exhaustive()
+    }
+}
+
 impl WatchTrigger {
     /// The default quiet window when the config names none.
     pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -542,8 +553,8 @@ mod tests {
             .events(vec![ev("/work/c.md", EventKind::Modify)]) // reset #2 (armed wait)
             .quiet() // armed wait whose window goes quiet → run
             .interrupted(); // drain
-                            // One timer per *armed* wait (the idle arming read spawns none): the two
-                            // resets' timers are cut short by the next batch flipping the child
+                            // One timer per *armed* wait (the idle arming read spawns none): the
+                            // two resets' timers are cut short by the next batch flipping the child
                             // (UntilStop wakes on that flip, no run); the third armed wait's window
                             // elapses (Elapsed → the timer flips the child = "run").
         let (trigger, runner, stop) = trigger_with(

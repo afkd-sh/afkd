@@ -4,9 +4,9 @@
 //! `conformance/diagnostics/`; this test pins what a marker cannot say: a habit word's
 //! hint is one, and the same in code, in a setting and as a bare-word argument.
 
-mod support;
-
 use support::{config_dir, typecheck};
+
+mod support;
 
 const MAIN: (&str, &str) = ("daemon.afkd", "import \"apps\"\n");
 

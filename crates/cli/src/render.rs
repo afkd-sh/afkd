@@ -1766,9 +1766,10 @@ mod tests {
     }
 
     /// One fixture per [`ConfigWarning`] variant, in declaration order, but `Lang`, which
-    /// renders as its block rather than a row — the corpus the `✓`-path drift guard folds. A variant the card cannot render (or renders empty)
-    /// makes `every_warning_variant_renders_on_the_valid_path` red: on the `✓` path the
-    /// config is reported clean, so a swallowed nudge is silent.
+    /// renders as its block rather than a row — the corpus the `✓`-path drift guard folds. A
+    /// variant the card cannot render (or renders empty) makes
+    /// `every_warning_variant_renders_on_the_valid_path` red: on the `✓` path the config is
+    /// reported clean, so a swallowed nudge is silent.
     ///
     /// The data is the realistic shape, not `foo`/`bar`: a CJK service and skill (wide
     /// cells the shared `→` column must measure in terminal columns), a namespaced skill

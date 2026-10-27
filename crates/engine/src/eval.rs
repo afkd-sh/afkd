@@ -4,23 +4,6 @@
 //! the run by itself (§7.9); only a `$` line, `fail`, a failed proc and the always-fatal
 //! faults do. The decisions the spec leaves to the evaluator are pinned in `tests.rs`.
 
-mod agent;
-mod expr;
-#[cfg(test)]
-mod fixture;
-mod frame;
-mod json;
-mod leaves;
-mod node;
-mod parallel;
-mod scope;
-mod slot;
-mod stdlib;
-mod value;
-
-#[cfg(test)]
-mod tests;
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -52,6 +35,23 @@ use node::{add_opt, Flow};
 use scope::sandbox_node;
 use stdlib::{bound, captured, SH_TIMEOUT};
 use value::{CallResult, Val};
+
+mod agent;
+mod expr;
+#[cfg(test)]
+mod fixture;
+mod frame;
+mod json;
+mod leaves;
+mod node;
+mod parallel;
+mod scope;
+mod slot;
+mod stdlib;
+mod value;
+
+#[cfg(test)]
+mod tests;
 
 /// Runs a service's code slots against a [`RunContext`], over the seams and registries
 /// it borrows for one run. Every seam is `Sync` because a `parallel` runs its branches on
@@ -85,6 +85,18 @@ pub struct Interpreter<'a> {
     queues: &'a [Queue],
     /// Runs a plugin action no trigger child in the context serves, in a child of its own.
     plugin_calls: &'a (dyn PluginCalls + Sync),
+}
+
+impl std::fmt::Debug for Interpreter<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Interpreter")
+            .field("procs", &self.procs)
+            .field("agents", &self.agents)
+            .field("sandboxes", &self.sandboxes)
+            .field("skill_prep", &self.skill_prep)
+            .field("queues", &self.queues)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Interpreter<'a> {

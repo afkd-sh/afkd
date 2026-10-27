@@ -1,20 +1,20 @@
 //! The canonical printer (lang-v2 §23 `afkd fmt`): a file that parses clean, back as the
-//! one style afkd writes. [`format`] settles the spellings the spec leaves to the
+//! one style afkd writes. [`fn@format`] settles the spellings the spec leaves to the
 //! formatter (`canon`), prints the tree with its comments and blank lines (`print`, over
 //! the document IR of `doc`), then checks the result: it must reparse to the same tree,
 //! print to itself again and keep every comment, or it is [`FormatError::Unsound`] and
 //! nothing is written.
-
-mod canon;
-mod doc;
-mod print;
-mod shape;
 
 use std::fmt;
 
 use crate::diag::Diagnostic;
 use crate::lexer::lex;
 use crate::parser::{parse, parse_settings};
+
+mod canon;
+mod doc;
+mod print;
+mod shape;
 
 /// Why a file was not formatted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +39,11 @@ impl fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 /// A package file's canonical text.
+///
+/// # Errors
+///
+/// Returns [`FormatError::Syntax`] when `src` does not parse, and [`FormatError::Unsound`] when the
+/// printed text fails the check that guards the printer.
 pub fn format(src: &str) -> Result<String, FormatError> {
     let parsed = parse(src);
     if !parsed.diagnostics.is_empty() {
@@ -65,6 +70,11 @@ pub fn format(src: &str) -> Result<String, FormatError> {
 }
 
 /// A settings file's canonical text: `top.afkd` or a plugin config file.
+///
+/// # Errors
+///
+/// Returns [`FormatError::Syntax`] when `src` does not parse, and [`FormatError::Unsound`] when the
+/// printed text fails the check that guards the printer.
 pub fn format_settings(src: &str) -> Result<String, FormatError> {
     let parsed = parse_settings(src);
     if !parsed.diagnostics.is_empty() {

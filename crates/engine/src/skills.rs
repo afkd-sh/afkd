@@ -30,6 +30,10 @@ pub trait BundledSkills: std::fmt::Debug + Send + Sync {
     fn manifest(&self, name: &str) -> Option<String>;
     /// Materializes the bundled skill `name` as a flat unit under `dst`, mode-preserving and
     /// never overwriting, as [`FileSystem::link_skill`] does for a physical root.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] of the first entry that cannot be written.
     fn extract(&self, name: &str, dst: &Path) -> std::io::Result<()>;
 }
 
@@ -169,6 +173,11 @@ impl SkillPrep {
 
     /// The host executables a resolved skill declares in its `SKILL.md` frontmatter, read
     /// through the source it resolved to; a bundled manifest never touches disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ManifestError`] when the skill's `SKILL.md` cannot be read, or when its
+    /// `requires-executables` value is malformed.
     pub fn skill_executables(
         &self,
         resolved: &ResolvedSkill,
@@ -393,6 +402,7 @@ mod tests {
     use crate::context::RunToken;
     use crate::testutil::MockFs;
     use std::collections::HashMap;
+    use std::sync::Mutex;
 
     /// A run context whose scratch dir is `/scratch/run1` — the staging anchor the
     /// chokepoint stages skills under. The log sink is the default console sink (the
@@ -457,8 +467,6 @@ mod tests {
             Ok(())
         }
     }
-
-    use std::sync::Mutex;
 
     #[test]
     fn flatten_name_collapses_namespaces_to_one_segment() {

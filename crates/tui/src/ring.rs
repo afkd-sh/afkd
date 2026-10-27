@@ -1,7 +1,7 @@
 //! A generic bounded ring buffer, oldest evicted first, backing a service's recent log
 //! lines. A [`VecDeque`], so eviction is an `O(1)` `pop_front`.
 
-use std::collections::VecDeque;
+use std::collections::{vec_deque, VecDeque};
 
 /// A bounded ring of `T`, oldest evicted first. Front = oldest, back = newest.
 #[derive(Debug, Clone)]
@@ -32,7 +32,7 @@ impl<T> Ring<T> {
 
     /// The retained values, oldest first. An iterator rather than a slice: a `VecDeque` can
     /// wrap, and a slice would need a `&mut` `make_contiguous`.
-    pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, T> {
+    pub fn iter(&self) -> vec_deque::Iter<'_, T> {
         self.values.iter()
     }
 
@@ -49,6 +49,25 @@ impl<T> Ring<T> {
     /// The ring's current capacity.
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Ring<T> {
+    type Item = &'a T;
+    type IntoIter = vec_deque::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// Pushes each value in turn, so values past capacity evict the oldest exactly as
+/// [`Ring::push`] does.
+impl<T> Extend<T> for Ring<T> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, values: I) {
+        for value in values {
+            self.push(value);
+        }
     }
 }
 
@@ -87,5 +106,32 @@ mod tests {
         ring.push(7);
         ring.push(8);
         assert_eq!(vals(&ring), vec![8]);
+    }
+
+    #[test]
+    fn a_for_loop_over_a_ring_reads_what_iter_reads() {
+        // A wrapped deque, so the loop crosses the seam between its two halves.
+        let mut ring: Ring<String> = Ring::new(3);
+        ring.extend(["α", "日本語", "", "a\nb"].map(String::from));
+        let mut looped = Vec::new();
+        for value in &ring {
+            looped.push(value.clone());
+        }
+        assert_eq!(looped, vals(&ring));
+        assert_eq!(looped, ["日本語", "", "a\nb"]);
+    }
+
+    #[test]
+    fn extend_past_capacity_keeps_what_repeated_pushes_keep() {
+        for (capacity, count) in [(1, 0), (1, 5), (3, 2), (3, 3), (3, 7), (4, 9)] {
+            let mut pushed: Ring<u32> = Ring::new(capacity);
+            for v in 0..count {
+                pushed.push(v);
+            }
+            let mut extended: Ring<u32> = Ring::new(capacity);
+            extended.extend(0..count);
+            assert_eq!(vals(&extended), vals(&pushed), "{count} into {capacity}");
+            assert_eq!(extended.len(), count.min(capacity as u32) as usize);
+        }
     }
 }

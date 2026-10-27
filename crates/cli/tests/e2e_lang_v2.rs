@@ -8,12 +8,12 @@
 //! branches on an `sh` result both ways across two runs, and runs a command under a `with
 //! env.vars` overlay.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::*;
+
+mod common;
 
 /// A generous bound on every wait, as the other e2e suites use.
 const BUDGET: Duration = Duration::from_secs(10);

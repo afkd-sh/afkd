@@ -89,8 +89,6 @@
 //! gives this error" is a case here, not Rust. A test of an API rather than the language
 //! (a token stream, the syntax tree, spans, how a diagnostic renders) stays Rust.
 
-mod conformance_cases;
-
 use std::ops::RangeInclusive;
 use std::path::Path;
 
@@ -101,6 +99,8 @@ use conformance_cases::{
     case, cases, check_case, header, installed, markers, own_plugin, shared, skipped,
     spec_sections, verdict, Case, Kind, Section, LANG_V2, ROOT, SHOWN_ROOT,
 };
+
+mod conformance_cases;
 
 /// The chapters of `docs/lang-v2.md` whose sections the gate holds to cases. The others
 /// are not the language's rules: §1 is the overview and the document's conventions, §20
@@ -262,8 +262,8 @@ fn real_gaps(cases: &[(Kind, Vec<String>)]) -> Vec<String> {
     gaps(&spec_sections(LANG_V2), &cases, EXEMPT)
 }
 
-/// Checks every case of `kind`, which does not run, and reports every case that could not be read, panicking
-/// with every failure at once.
+/// Checks every case of `kind`, which does not run, and reports every case that could not be read,
+/// panicking with every failure at once.
 fn run(kind: Kind) {
     let shared = shared();
     let plugins = installed(&shared, &[]).unwrap_or_else(|err| panic!("{err}"));

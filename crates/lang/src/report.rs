@@ -84,11 +84,10 @@ pub struct ImportEdge {
     pub plugin: String,
 }
 
+/// Covers the seam this module owns: how a [`Finding`] locates itself, and the
+/// card-prose guard both catalogue walks call.
 #[cfg(test)]
 mod tests {
-    //! Covers the seam this module owns: how a [`Finding`] locates itself, and the
-    //! card-prose guard both catalogue walks call.
-
     use super::*;
 
     /// A realistic package file path — nested, with a unicode segment and an

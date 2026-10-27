@@ -83,6 +83,14 @@ pub struct WebhookRegistry {
     server: Mutex<Option<Arc<WebhookServer>>>,
 }
 
+impl std::fmt::Debug for WebhookRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookRegistry")
+            .field("addr", &self.addr)
+            .finish_non_exhaustive()
+    }
+}
+
 impl WebhookRegistry {
     /// A registry that will bind `addr` on its first arm; nothing binds now, so `validate`
     /// stays socket-free.

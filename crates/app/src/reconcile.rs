@@ -16,6 +16,11 @@ use afkd_lang::{
     Agent, Config, RunsDirSetting, Sandbox, Service, SettingsSchema, StripSpans, Value, Workflow,
 };
 
+// The reload-staleness spec, the Axis 1–6 matrix over `reconcile` and `effective_def`, in a
+// file of its own since it is long.
+#[cfg(test)]
+mod reconcile_matrix;
+
 /// The config-of-record: the last-good [`Config`] and the shared orphan stash, swapped on a
 /// successful reload.
 #[derive(Default)]
@@ -612,12 +617,6 @@ pub(crate) fn reconcile(
         orphan_defs,
     }
 }
-
-// The reload-staleness spec, the Axis 1–6 matrix over `reconcile` and `effective_def`, in a
-// sibling file since it is long.
-#[cfg(test)]
-#[path = "reconcile_matrix.rs"]
-mod reconcile_matrix;
 
 #[cfg(test)]
 mod tests {

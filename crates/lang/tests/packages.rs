@@ -7,8 +7,6 @@
 //! file reports, and that a leftover `.conf` is not read, is in
 //! `tests/conformance/config_files/`.
 
-mod support;
-
 use std::fs;
 use std::path::Path;
 
@@ -19,6 +17,8 @@ use afkd_lang::{
 };
 use support::{env_of, rendered, values, with_env};
 use tempfile::TempDir;
+
+mod support;
 
 /// A `.afkd` file that is an error wherever it is read.
 const BROKEN: &str = "this is not a package\nx :: (\n";
@@ -616,8 +616,8 @@ fn unreadable_files_are_errors() {
 #[test]
 fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
     // The site's checker loads from memory, so every reach the loader makes into a tree —
-    // a file, a directory listing, a directory test, a companion's or provider's config file and the
-    // plugins dir's walk — must read the same there: the same diagnostics, word for word,
+    // a file, a directory listing, a directory test, a companion's or provider's config file and
+    // the plugins dir's walk — must read the same there: the same diagnostics, word for word,
     // and the same packages and files. One tree exercises each, with unicode in its text.
     let written: &[(&str, &str)] = &[
         (

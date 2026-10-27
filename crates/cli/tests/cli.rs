@@ -18,8 +18,6 @@
 //! contacted — the run mode only describes services and the fault paths never reach
 //! the worker seam.
 
-mod common;
-
 use assert_cmd::Command;
 use common::{bin_dir_with_stubs, write_sibling, Daemon};
 use predicates::prelude::*;
@@ -30,6 +28,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
+
+mod common;
 
 /// The compile-time version string the binary prints (e.g. `0.1.0`).
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -383,7 +383,7 @@ fn wait_path(path: &std::path::Path, budget: Duration) -> bool {
 /// Waits for `child` to exit within `budget`, collecting its output; SIGKILL + panic
 /// if it does not, so a stuck supervisor fails loudly instead of hanging the suite.
 fn reap(child: Daemon, budget: Duration) -> std::process::Output {
-    let child = child.into_child();
+    let child = Daemon::into_child(child);
     let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1322,8 +1322,7 @@ fn a_tty_stdout_is_coloured_while_a_piped_stderr_stays_plain() {
     // the escape-free stderr is the piped half.
     let home = home_with_invalid_config();
     let (child, master) = spawn_validate_with_stdout_on_pty(&home, &[("TERM", "xterm")]);
-    let out = child
-        .into_child()
+    let out = Daemon::into_child(child)
         .wait_with_output()
         .expect("await validate");
     assert_eq!(out.status.code(), Some(1), "an invalid config exits 1");
@@ -1352,8 +1351,7 @@ fn no_color_suppresses_colour_on_a_tty_stdout() {
     let home = home_with_invalid_config();
     let (child, master) =
         spawn_validate_with_stdout_on_pty(&home, &[("TERM", "xterm"), ("NO_COLOR", "1")]);
-    let out = child
-        .into_child()
+    let out = Daemon::into_child(child)
         .wait_with_output()
         .expect("await validate");
     assert_eq!(out.status.code(), Some(1), "an invalid config exits 1");

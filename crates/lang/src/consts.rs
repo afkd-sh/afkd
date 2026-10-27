@@ -6,8 +6,6 @@
 //! a load's reads in total, each read counted before it is copied, so no constant can
 //! blow up memory; the other decisions the spec leaves here are pinned by its tests.
 
-mod entries;
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
@@ -30,6 +28,8 @@ use crate::stdlib;
 use crate::suggest::nearest;
 
 pub use entries::Entries;
+
+mod entries;
 
 /// A value known at load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,8 +92,8 @@ pub struct Instance {
 
 impl Value {
     /// The text `#{…}` inserts for this value (§2.6): a string as is, an int in
-    /// decimal, a float as its shortest round-trip decimal with a `.`, a bool as `true` or `false`, a duration in at most its two largest units.
-    /// `None` for a value that does not interpolate.
+    /// decimal, a float as its shortest round-trip decimal with a `.`, a bool as `true` or `false`,
+    /// a duration in at most its two largest units. `None` for a value that does not interpolate.
     pub fn interp_text(&self) -> Option<String> {
         match self {
             Value::Str(text) => Some(text.clone()),
@@ -1370,9 +1370,21 @@ impl OpFault {
     }
 }
 
+impl fmt::Display for OpFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for OpFault {}
+
 /// `op value` (§6.2). `Ok(None)` is an operand of the wrong type, which is the
 /// checker's. The engine's evaluator applies the same function at run time, so the two
 /// cannot disagree.
+///
+/// # Errors
+///
+/// Returns [`OpFault::Overflow`] when the result does not fit.
 pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> {
     match (op, value) {
         (UnaryOp::Neg, Value::Int(v)) => checked(v.checked_neg(), Value::Int),
@@ -1387,6 +1399,11 @@ pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> 
 /// `lhs op rhs` (§6.1-§6.3), `??` aside. `Ok(None)` is a pairing of the wrong types,
 /// which is the checker's. The engine's evaluator applies the same function at run
 /// time, so the two cannot disagree.
+///
+/// # Errors
+///
+/// Returns [`OpFault::DivZero`] for a division by zero, and [`OpFault::Overflow`] when the result
+/// does not fit.
 pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value>, OpFault> {
     use Value::{Bool, Duration, Float, Int, List, Str};
     let value = match (op, lhs, rhs) {
@@ -1654,6 +1671,22 @@ fn float_op(result: f64) -> Result<Option<Value>, OpFault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_op_fault_displays_its_message() {
+        let overflow = apply_binary(BinaryOp::Mul, Value::Int(i64::MAX), Value::Int(2));
+        let div_zero = apply_binary(BinaryOp::Div, Value::Int(1), Value::Int(0));
+        for fault in [overflow, div_zero].map(|r| r.expect_err("faults")) {
+            assert_eq!(fault.to_string(), fault.message());
+        }
+        assert_eq!(
+            OpFault::Overflow("float overflow").to_string(),
+            "float overflow"
+        );
+        assert_eq!(OpFault::DivZero.to_string(), "division by zero");
+        fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
+        is_error::<OpFault>();
+    }
 
     fn text(value: &str) -> Value {
         Value::Str(value.into())

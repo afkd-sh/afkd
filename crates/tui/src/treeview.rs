@@ -941,6 +941,7 @@ pub(crate) fn status_glyph(status: NodeStatus, recovered: bool) -> &'static str 
 mod tests {
     use super::*;
     use crate::keys::testkit::stock;
+    use crate::logring::{LogEntry, LogRing};
     use crate::model::PEEK_LINES;
     use afkd_engine::logclock::StampTime;
     use afkd_engine::trace::{
@@ -2417,8 +2418,6 @@ mod tests {
     }
 
     // --- Node-scoped log bodies under an expanded leaf (ADR-0068) ---
-
-    use crate::logring::{LogEntry, LogRing};
 
     /// A `LogRing` seeded with `(node, text)` lines at the fixed stamp.
     fn ring_of(lines: &[(Option<u64>, &str)]) -> LogRing {

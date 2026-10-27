@@ -2,7 +2,7 @@
 //! JSON text by a path. Each call parses its text again; nothing here holds a document.
 //!
 //! - **The text** is RFC 8259 JSON, refused past [`MAX_TEXT`] bytes before it is read,
-//!   and past [`MAX_DEPTH`] levels of nesting by an iterative scan before serde_json,
+//!   and past [`MAX_DEPTH`] levels of nesting by an iterative scan before `serde_json`,
 //!   which recurses, reads it. A duplicated object key keeps its last value.
 //! - **A path** is the empty path, the whole document, or steps: `key`, `.key`, `[n]`,
 //!   `[]` and `["key"]`, whose only escapes are `\"` and `\\`. A bad one is an error
@@ -170,14 +170,14 @@ fn read(value: &Value, want: Want) -> Result<Val, String> {
     }
 }
 
-/// A JSON number written as an integer that fits in 64 bits. serde_json keeps every other
+/// A JSON number written as an integer that fits in 64 bits. `serde_json` keeps every other
 /// number as a double, `-0` too, which cannot be told from `-0.0` and reads as `0`.
 fn int(n: &Number) -> Option<i64> {
     let negative_zero = n.as_f64().is_some_and(|x| x == 0.0 && x.is_sign_negative());
     n.as_i64().or_else(|| negative_zero.then_some(0))
 }
 
-/// A JSON number as the nearest float. serde_json refuses a number too large for a
+/// A JSON number as the nearest float. `serde_json` refuses a number too large for a
 /// double, so every one it read has one.
 fn float(n: &Number) -> Option<Float> {
     n.as_f64().and_then(Float::new)
@@ -351,7 +351,7 @@ fn bracket(
 }
 
 /// `text` parsed as one JSON document, or the message of why it is not one within the
-/// limits: its size, then its nesting, then serde_json's reading of it, which names the
+/// limits: its size, then its nesting, then `serde_json`'s reading of it, which names the
 /// line and column.
 fn document(text: &str) -> Result<Value, String> {
     if text.len() > MAX_TEXT {
@@ -380,7 +380,7 @@ fn document(text: &str) -> Result<Value, String> {
 }
 
 /// `text` as one JSON value and nothing after it but whitespace. The caller has bounded
-/// its nesting, so serde_json's own limit is lifted.
+/// its nesting, so `serde_json`'s own limit is lifted.
 fn parse(text: &str) -> Result<Value, serde_json::Error> {
     let mut de = serde_json::Deserializer::from_str(text);
     de.disable_recursion_limit();
@@ -390,8 +390,8 @@ fn parse(text: &str) -> Result<Value, serde_json::Error> {
 }
 
 /// The byte offset of the first `[` or `{` that opens a level past [`MAX_DEPTH`],
-/// outside strings: one pass, no recursion. Up to the first byte serde_json refuses it
-/// reads the text as serde_json does, so serde_json never nests deeper than it counted.
+/// outside strings: one pass, no recursion. Up to the first byte `serde_json` refuses it
+/// reads the text as `serde_json` does, so `serde_json` never nests deeper than it counted.
 fn too_deep(text: &str) -> Option<usize> {
     let mut depth = 0usize;
     let mut in_string = false;

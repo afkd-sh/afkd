@@ -106,8 +106,11 @@ enum RawInstances {
 /// The count each fixed-count copy carries beside its `AFKD_INSTANCE` index.
 const ENV_INSTANCE_COUNT: &str = "AFKD_INSTANCE_COUNT";
 
-/// Lowers `program`, which `crate::build` built, onto the runtime model. `Err`
-/// holds every construct the model cannot hold, not only the first.
+/// Lowers `program`, which `crate::build` built, onto the runtime model.
+///
+/// # Errors
+///
+/// `Err` holds every construct the model cannot hold, not only the first.
 pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
     let mut lowering = Lowering::default();
     let reserved: Vec<String> = crate::schema::service_reserved()
@@ -937,11 +940,10 @@ fn claude_word(word: &str) -> String {
         .to_string()
 }
 
+/// The value spellings, over hand-built IR; the whole programs are
+/// `tests/lower_v2.rs`'s.
 #[cfg(test)]
 mod tests {
-    //! The value spellings, over hand-built IR; the whole programs are
-    //! `tests/lower_v2.rs`'s.
-
     use super::*;
 
     fn at() -> At<'static> {

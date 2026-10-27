@@ -2,13 +2,13 @@
 //! pass over every v2 file in the repo. Each misnamed declaration's error is a
 //! conformance case in `tests/conformance/names/`.
 
-mod support;
-
 use std::fs;
 use std::path::Path;
 
 use afkd_lang::{naming, parse, SourceFile};
 use support::{assert_check, config_dir, v2_files};
+
+mod support;
 
 #[test]
 fn the_specs_example_is_what_a_load_reports() {

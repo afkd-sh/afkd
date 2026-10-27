@@ -54,6 +54,16 @@ pub enum ConfinerSelection {
     Refused(ConfinementUnavailable),
 }
 
+impl std::fmt::Debug for ConfinerSelection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unconfined => f.write_str("Unconfined"),
+            Self::Confiner(_) => f.debug_tuple("Confiner").finish_non_exhaustive(),
+            Self::Refused(why) => f.debug_tuple("Refused").field(why).finish(),
+        }
+    }
+}
+
 /// Selects the chokepoint confiner for `config`'s services at run time: finds the services
 /// whose reachable code applies a sandbox, probes for a backend, and maps the two.
 pub fn select_confiner(config: &Config) -> ConfinerSelection {

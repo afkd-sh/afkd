@@ -3,9 +3,9 @@
 //! rules, as a statement or as the `core.Process_Result` value of a `:=`, `=` or
 //! `return`.
 
-mod support;
-
 use afkd_lang::{lex, Segment, TokenKind};
+
+mod support;
 
 /// Each `$` line of `src` as its segments — text, or the `#{…}` source slice — after
 /// checking the file lexed cleanly.

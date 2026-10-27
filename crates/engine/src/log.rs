@@ -42,6 +42,10 @@ pub trait LogSink: Send + Sync {
     /// [`write_line_tagged`](Self::write_line_tagged), saying whether the line was
     /// written, for `io.print` (§14.11). A best-effort sink always reports it written;
     /// only a script's terminal reports a failed write, once its stream is gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] of a write to a terminal whose stream is gone.
     fn try_write_line_tagged(
         &self,
         stream: LogStream,
@@ -91,6 +95,14 @@ pub struct JsonSink {
     service: String,
     clock: Arc<dyn LogClock>,
     inner: Arc<dyn LogSink>,
+}
+
+impl std::fmt::Debug for JsonSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonSink")
+            .field("service", &self.service)
+            .finish_non_exhaustive()
+    }
 }
 
 impl JsonSink {
@@ -179,7 +191,7 @@ fn push_json_string(out: &mut String, s: &str) {
 }
 
 /// The run-trace JSONL writer (ADR-0068): projects a run's node tree into its
-/// `trace.jsonl`, one [`TraceEvent`](crate::trace::TraceEvent) per line. The dir-minting
+/// `trace.jsonl`, one [`TraceEvent`] per line. The dir-minting
 /// seam re-points it each run through [`RunFileLog`], since this crate owns no `std::fs`.
 ///
 /// The file opens lazily on the first event, so a run that opens no node leaves no
@@ -190,6 +202,12 @@ fn push_json_string(out: &mut String, s: &str) {
 /// flushed, so a killed run keeps what it emitted.
 pub struct JsonlTraceSink {
     current: Mutex<TraceDest>,
+}
+
+impl std::fmt::Debug for JsonlTraceSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonlTraceSink").finish_non_exhaustive()
+    }
 }
 
 /// The factory the sink calls once to mint this run's writer (lazy open). Returns `None`
@@ -434,6 +452,12 @@ pub struct StampingSink {
     inner: Arc<dyn LogSink>,
 }
 
+impl std::fmt::Debug for StampingSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StampingSink").finish_non_exhaustive()
+    }
+}
+
 impl StampingSink {
     /// Wraps `inner` so each emitted line is prefixed with a stamp read from `clock`.
     pub fn new(clock: Arc<dyn LogClock>, inner: Arc<dyn LogSink>) -> Self {
@@ -501,6 +525,12 @@ pub struct RunFileTee {
     stamped_file: Arc<dyn LogSink>,
 }
 
+impl std::fmt::Debug for RunFileTee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunFileTee").finish_non_exhaustive()
+    }
+}
+
 impl RunFileTee {
     /// Wraps `primary` with a tee whose per-run file starts empty and whose file branch
     /// stamps each line against `clock`.
@@ -563,6 +593,7 @@ pub const TRACE_FILE: &str = "trace.jsonl";
 /// tee and arms its [`TRACE_FILE`] on the trace sink, and [`Drop`] clears both even on a
 /// fault. Each leg is a no-op when its sink is unwired or the file cannot be created; a
 /// run is never faulted by a missing transcript.
+#[derive(Debug)]
 pub struct RunFileLog<'a> {
     tee: Option<&'a RunFileTee>,
     trace: Option<&'a JsonlTraceSink>,
@@ -673,6 +704,8 @@ mod tests {
     use super::*;
     use crate::logclock::StampTime;
     use crate::testutil::RecordingSink;
+    use crate::trace::{TraceHandle, TraceNode};
+    use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::{AtomicU16, Ordering};
     use std::sync::Mutex;
 
@@ -1053,9 +1086,6 @@ mod tests {
             "the primary is not terminated"
         );
     }
-
-    use crate::trace::{TraceHandle, TraceNode};
-    use std::sync::atomic::AtomicUsize;
 
     /// A shared `Write` factory that yields `SharedBuf` over `buf` on its one call and
     /// tallies how many times it was asked to open — so a test can prove lazy open.

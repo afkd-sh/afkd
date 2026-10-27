@@ -10,7 +10,6 @@
 //! `ProviderRegistry::builtin`; neither `config` nor `engine` learns it exists.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 use std::collections::{BTreeMap, HashMap};
@@ -41,26 +40,78 @@ use afkd_system::{
     SystemClock, SystemLogClock,
 };
 
-mod bootstrap;
+pub use afkd_lang::{declares_main, is_script, service_names};
 pub use bootstrap::{bootstrap_home, BootstrapError};
+pub use card::{
+    card_lines, card_rows, checked_files_lines, invalid_verdict, more_errors_line, valid_verdict,
+    validate_card, CardLine, CardRow, ValidateCard, MAX_ERRORS_PER_FILE,
+};
+pub(crate) use claims::set_claim_journal;
+pub use claims::FileClaimJournal;
+pub use confinement::{
+    bwrap_available, select_confiner, ConfinementUnavailable, ConfinerSelection,
+};
+pub use control::{run_control, ControlVerb};
+pub(crate) use daemonlog::DaemonLog;
+pub use doctorclient::{query_doctor, DoctorAnswer};
+pub use due::FileDueJournal;
+pub(crate) use due::{current_due_journal, set_due_journal};
+pub use factories::ProviderRegistry;
+use factories::{build_worker_router, BuiltTrigger, ServiceCtx, TriggerProvision};
+pub use fileinstall::{install_file, install_file_live, InstallFileError, InstalledFile};
+pub use fmt::{format_paths, format_text, FmtFault, FmtFile, FmtOutcome, FmtReport, STDIN_NAME};
+pub use headless::run_headless;
+pub use install::{
+    install_plugin, uninstall_plugin, update_plugins, InstallProgress, InstallReport, PluginUpdate,
+    PluginVerbError, UninstallReport, UpdateOutcome, UpdateReport,
+};
+pub use paths::{default_config_path, DefaultConfigPathError, Family};
+pub use pluginindex::IndexFault;
+pub use queueclient::run_queue;
+use reconcile::{collect_reachable_refs, ReachableRefs};
+pub use reloadclient::run_reload;
+pub use runs::{render_runs, RunRow, RunsError, RunsReport, RUNS_LIMIT};
+pub use runsclient::{query_runs, RunsAnswer};
+pub use script::{run_script, ScriptEnd};
+pub use selfuninstall::{
+    remove_item, stop_daemon, survey_self_uninstall, sweep_state_dir, Item, ItemKind, Removal,
+    StopRefusal, Survey,
+};
+pub use status::{now_ms, render_status, StatusReport};
+pub use statusclient::{query_status, StatusAnswer};
+pub use top::{run_top, trace_to_engine};
+pub use tracefile::{render_run_tree, ReadTraceError, TRACE_RENDER_WIDTH};
+pub use unpack::{unpack_skills, UnpackReport, UnpackSkillsError};
+pub use validateclient::{query_validate, ValidateAnswer};
+
+// Reached as `paths::config_dir()` etc., so a call site's family is visible where used.
+use paths::SKILLS_SUBDIR_LEAF;
+
+// Only the registry's discovery constructors, the install verbs and `installed_plugins`
+// walk the plugins root; every build function takes a `&ProviderRegistry` instead.
+pub use plugins::{installed_plugins, PluginsReport};
+
+// Injected as the engine's `PluginCalls` seam.
+use plugincall::ProviderSettings;
+
+pub use afkd_engine::worker;
+pub use afkd_lang;
+
+// Re-exported so the binary reaches the readiness types through this one façade.
+pub use afkd_system::cgroup::MemoryCeilings;
+pub use afkd_system::{ProbeFinding, ProbeOutcome, ReadinessReport};
+
+mod bootstrap;
 
 mod configload;
 
 mod unpack;
-pub use unpack::{unpack_skills, UnpackReport, UnpackSkillsError};
 
 mod fmt;
-pub use fmt::{format_paths, format_text, FmtFault, FmtFile, FmtOutcome, FmtReport, STDIN_NAME};
 
 mod paths;
-pub use paths::{default_config_path, DefaultConfigPathError, Family};
-// Reached as `paths::config_dir()` etc., so a call site's family is visible where used.
-use paths::SKILLS_SUBDIR_LEAF;
 
 mod plugins;
-// Only the registry's discovery constructors, the install verbs and `installed_plugins`
-// walk the plugins root; every build function takes a `&ProviderRegistry` instead.
-pub use plugins::{installed_plugins, PluginsReport};
 
 // Realistic proto 2 manifests for the discovery, install and load tests.
 #[cfg(test)]
@@ -69,22 +120,12 @@ mod manifest_v2;
 mod fetch;
 
 mod pluginindex;
-pub use pluginindex::IndexFault;
 
 mod fileinstall;
-pub use fileinstall::{install_file, install_file_live, InstallFileError, InstalledFile};
 
 mod install;
-pub use install::{
-    install_plugin, uninstall_plugin, update_plugins, InstallProgress, InstallReport, PluginUpdate,
-    PluginVerbError, UninstallReport, UpdateOutcome, UpdateReport,
-};
 
 mod selfuninstall;
-pub use selfuninstall::{
-    remove_item, stop_daemon, survey_self_uninstall, sweep_state_dir, Item, ItemKind, Removal,
-    StopRefusal, Survey,
-};
 
 mod pluginworker;
 
@@ -93,28 +134,18 @@ mod plugintrigger;
 mod pluginaction;
 
 mod plugincall;
-// Injected as the engine's `PluginCalls` seam.
-use plugincall::ProviderSettings;
 
 mod companion;
 
 mod factories;
-pub use factories::ProviderRegistry;
-use factories::{build_worker_router, BuiltTrigger, ServiceCtx, TriggerProvision};
 
 mod reconcile;
-use reconcile::{collect_reachable_refs, ReachableRefs};
 
 mod confinement;
-pub use confinement::{
-    bwrap_available, select_confiner, ConfinementUnavailable, ConfinerSelection,
-};
 
 mod daemonlog;
-pub(crate) use daemonlog::DaemonLog;
 
 mod headless;
-pub use headless::run_headless;
 
 mod runtimes;
 
@@ -123,15 +154,10 @@ mod autoscale;
 mod atomic;
 
 mod status;
-pub use status::{now_ms, render_status, StatusReport};
 
 mod claims;
-pub(crate) use claims::set_claim_journal;
-pub use claims::FileClaimJournal;
 
 mod due;
-pub use due::FileDueJournal;
-pub(crate) use due::{current_due_journal, set_due_journal};
 
 mod keepalive;
 
@@ -140,58 +166,43 @@ mod endpoint;
 mod host;
 
 mod top;
-pub use top::{run_top, trace_to_engine};
 
 mod client;
 
 mod control;
-pub use control::{run_control, ControlVerb};
 
 mod statusclient;
-pub use statusclient::{query_status, StatusAnswer};
 
 mod reloadclient;
-pub use reloadclient::run_reload;
 
 mod script;
-pub use afkd_lang::{declares_main, is_script, service_names};
-pub use script::{run_script, ScriptEnd};
 
 mod runs;
-pub use runs::{render_runs, RunRow, RunsError, RunsReport, RUNS_LIMIT};
 
 mod runsclient;
-pub use runsclient::{query_runs, RunsAnswer};
 
 mod doctorclient;
-pub use doctorclient::{query_doctor, DoctorAnswer};
 
 mod card;
-pub use card::{
-    card_lines, card_rows, checked_files_lines, invalid_verdict, more_errors_line, valid_verdict,
-    validate_card, CardLine, CardRow, ValidateCard, MAX_ERRORS_PER_FILE,
-};
 
 mod validateclient;
-pub use validateclient::{query_validate, ValidateAnswer};
 
 mod queueclient;
-pub use queueclient::run_queue;
 
 mod tracefile;
-pub use tracefile::{render_run_tree, TraceReadError, TRACE_RENDER_WIDTH};
 
 mod backfill;
 mod logfile;
 
 pub mod proto;
 
-pub use afkd_engine::worker;
-pub use afkd_lang;
+// The cross-surface parity guardrails: peek↔tree labels and backfill↔live trees.
+#[cfg(test)]
+mod parity;
 
-// Re-exported so the binary reaches the readiness types through this one façade.
-pub use afkd_system::cgroup::MemoryCeilings;
-pub use afkd_system::{ProbeFinding, ProbeOutcome, ReadinessReport};
+// Loading a config from text in a unit test.
+#[cfg(test)]
+mod testconfig;
 
 /// The skill frontmatter key naming a skill's required host executables, a
 /// local constant so a malformed value maps onto `InvalidSetting` under the right key.
@@ -243,6 +254,10 @@ const MANUAL_KIND: &str = "manual";
 /// to stderr: the run path's chokepoint. The other surfaces share `configload::strict`
 /// but present warnings their own way. `providers` carries the installed plugins imports
 /// resolve against; the load never discovers them itself.
+///
+/// # Errors
+///
+/// Returns the [`ConfigError`] of the first fault that stops the load.
 pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Config, ConfigError> {
     let (config, warnings) = configload::strict(path.as_ref(), providers)?;
     emit_config_warnings(&warnings);
@@ -251,6 +266,10 @@ pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Conf
 
 /// [`load`] for a file run by hand, `afkd FILE`: a `main` proc makes it a script even
 /// beside services, each named in a warning as skipped (lang-v2 §3.7).
+///
+/// # Errors
+///
+/// Returns the [`ConfigError`] of the first fault that stops the load.
 pub fn load_script(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
@@ -300,6 +319,10 @@ pub(crate) fn setting_stamp(
 /// `providers` is passed explicitly by every caller, so no build reads the plugins root
 /// and a test is never steered by what is installed. Returns the warnings without
 /// emitting them, since the CLI cards them.
+///
+/// # Errors
+///
+/// Returns the [`ConfigError`] of the first fault the load or the wiring meets.
 pub fn validate(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
@@ -618,15 +641,18 @@ fn load_and_build(
 }
 
 /// Host-readiness diagnosis: `validate` plus a readiness pass, answering "can
-/// this host run this config?". A config that fails to construct short-circuits through
-/// [`ConfigError`] and the host is never probed, since the probe set is undefined until
-/// construction succeeds. Collect-all: every probe runs. A plugin's host requirements come
-/// from its manifest as data; its executable is never spawned to ask.
+/// this host run this config?". Collect-all: every probe runs. A plugin's host requirements
+/// come from its manifest as data; its executable is never spawned to ask.
 ///
 /// `ceilings` is what the process answering caps runs with: the daemon's own for `afkd
 /// @host doctor`, [`MemoryCeilings::unmanaged`] for a local pass, which cannot tell what
 /// the host's daemon can do. Each sandbox's ceiling is judged against it, and the report
 /// ends with its `memory` row.
+///
+/// # Errors
+///
+/// A config that fails to construct short-circuits through [`ConfigError`] and the host is never
+/// probed, since the probe set is undefined until construction succeeds.
 pub fn doctor(
     path: impl AsRef<Path>,
     providers: &ProviderRegistry,
@@ -889,7 +915,8 @@ fn is_bundled_skill(name: &str) -> bool {
 /// Every declared `skills` name neither the embed nor an installed plugin carries, as
 /// unstamped [`ConfigWarning::UnbundledSkill`] notes: such a name is silently dropped at
 /// run time. A warning, not a fault, since a physical root on the target may supply it and
-/// only `doctor` may stat. Takes no [`FileSystem`], so it cannot stat.
+/// only `doctor` may stat. Takes no [`FileSystem`](afkd_engine::filesystem::FileSystem), so it
+/// cannot stat.
 fn collect_unbundled_skill_warnings(
     config: &Config,
     plugin_skills: &[String],
@@ -1681,6 +1708,12 @@ impl std::error::Error for InstanceLockError {}
 
 /// Acquires the single-instance run-lock for the process lifetime and stamps this pid. The
 /// `flock`, not the pid bytes, is the truth, so a crash leaves nothing to clean up.
+///
+/// # Errors
+///
+/// Returns [`InstanceLockError::AlreadyRunning`] when another afkd holds the lock,
+/// [`InstanceLockError::HomeUnset`] when the state directory cannot be named, and
+/// [`InstanceLockError::Io`] when the lock file cannot be created or locked.
 pub fn acquire_instance_lock() -> Result<InstanceLock, InstanceLockError> {
     let state = paths::state_dir().ok_or(InstanceLockError::HomeUnset)?;
     acquire_instance_lock_at(&state)
@@ -1745,11 +1778,19 @@ pub(crate) fn read_lock_pid(lock_path: &Path) -> Option<u32> {
 }
 
 /// The status-snapshot path, `<state dir>/status.json`.
+///
+/// # Errors
+///
+/// Returns [`DefaultConfigPathError::HomeUnset`] when the state directory cannot be named.
 pub fn status_file_path() -> Result<PathBuf, DefaultConfigPathError> {
     state_path(paths::STATUS_FILENAME)
 }
 
 /// The control-socket path, `<state dir>/sock`, the default local endpoint.
+///
+/// # Errors
+///
+/// Returns [`DefaultConfigPathError::HomeUnset`] when the state directory cannot be named.
 pub fn socket_path() -> Result<PathBuf, DefaultConfigPathError> {
     state_path(paths::SOCKET_FILENAME)
 }
@@ -1763,20 +1804,13 @@ pub(crate) fn state_path(leaf: &str) -> Result<PathBuf, DefaultConfigPathError> 
         })
 }
 
-// The cross-surface parity guardrails: peek↔tree labels and backfill↔live trees.
-#[cfg(test)]
-mod parity;
-
-// Loading a config from text in a unit test.
-#[cfg(test)]
-mod testconfig;
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use afkd_lang::QueuePriority;
 
     use crate::testconfig::{load_src, load_tree, write_tree};
+    use std::os::unix::fs::PermissionsExt;
 
     // The bootstrap concern moved to the sibling `bootstrap` module (ADR-0020 §3/§4);
     // its `pub(crate)` seeding entry points are reached by path here. `bootstrap_home`
@@ -2607,10 +2641,10 @@ mod tests {
         // (`afkd_lang::reserved_words`), the compiled-in agent and trigger kinds
         // (`afkd_lang::schema`), the std names, the words a type is spelled with
         // (`afkd_lang::type_words`, the type parser's own tables) and the import's `as`
-        // (`afkd_lang::IMPORT_AS`, the word the import parser reads) — against the *union* of literal words in the grammar's
-        // vocabulary rules, and reds on any drift in either direction. Add a reserved word
-        // or a kind to the language without patching the JSON and this goes red; leave a
-        // stale/renamed word in the JSON and it goes red too.
+        // (`afkd_lang::IMPORT_AS`, the word the import parser reads) — against the *union* of
+        // literal words in the grammar's vocabulary rules, and reds on any drift in either
+        // direction. Add a reserved word or a kind to the language without patching the JSON and
+        // this goes red; leave a stale/renamed word in the JSON and it goes red too.
         //
         // The union (not per-rule) comparison is deliberate: highlighting is
         // highlighting, so the symptom is "a word fails to colour", which union coverage
@@ -3736,7 +3770,7 @@ from . import helper
             ),
             (
                 "trace",
-                TraceReadError::HomeUnset.to_string(),
+                ReadTraceError::HomeUnset.to_string(),
                 "$XDG_STATE_HOME",
                 "afkd's state directory (~/.local/state/afkd)",
             ),
@@ -3767,14 +3801,12 @@ from . import helper
         assert!(UnpackSkillsError::HomeUnset
             .to_string()
             .ends_with(" to unpack the bundled skills into its skills/"));
-        assert!(TraceReadError::HomeUnset
+        assert!(ReadTraceError::HomeUnset
             .to_string()
             .contains(" to resolve a run under its runs/"));
     }
 
     // --- ADR-0020 §3/§4: the first-run bootstrap --------------------------------
-
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn bootstrap_seeds_only_a_missing_config() {
@@ -3972,9 +4004,10 @@ from . import helper
         // worth anything if they then land on the same `Arc<QueueSlot>` — pointer identity is
         // the exclusion (the trap the `in_sandbox` registry falls into is resolving at load
         // and looking the *written* name up at run time). The level survives load → build
-        // and lands on the `Lane` the engine gates on, *without* splitting the lane. The registry is keyed on the resolved name
-        // alone, so `high`, `low` and a level-less `normal` are three places in one line —
-        // which is the only arrangement in which a priority means anything at all.
+        // and lands on the `Lane` the engine gates on, *without* splitting the lane. The registry
+        // is keyed on the resolved name alone, so `high`, `low` and a level-less `normal` are three
+        // places in one line — which is the only arrangement in which a priority means anything at
+        // all.
         let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue", true));
         let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
         let services = build_services(

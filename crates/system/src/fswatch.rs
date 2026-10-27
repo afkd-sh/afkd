@@ -22,6 +22,7 @@ use afkd_engine::sync::{lock, StopToken, STOP_POLL};
 /// A real [`FsWatch`] over `notify`: a fixed set of roots, raw coarse events, no
 /// filtering. The watcher's callback feeds a channel this drains; dropping the struct
 /// stops the OS watch.
+#[derive(Debug)]
 pub struct SystemFsWatch {
     /// Held to keep the OS watch alive; `notify`'s watcher is not `Sync`, but only the
     /// receiver is read.
@@ -31,10 +32,13 @@ pub struct SystemFsWatch {
 }
 
 impl SystemFsWatch {
-    /// Watches `roots`: a directory recursively, a file through its parent. A root that cannot
-    /// be watched is an error naming that root as configured, never its parent, so the
-    /// arm-time wiring can refuse a watch over an absent tree. Depth is the engine's `glob`
-    /// to express; there is no `recursive` knob.
+    /// Watches `roots`: a directory recursively, a file through its parent. Depth is the
+    /// engine's `glob` to express; there is no `recursive` knob.
+    ///
+    /// # Errors
+    ///
+    /// A root that cannot be watched is an error naming that root as configured, never its parent,
+    /// so the arm-time wiring can refuse a watch over an absent tree.
     pub fn new(roots: &[PathBuf]) -> Result<Self, FsWatchError> {
         // Plan first: the callback needs the scope, and planning makes "a file root inside a
         // watched directory adds no watch" a fact rather than an accident of loop order.
@@ -160,6 +164,7 @@ fn plan_watches(roots: &[PathBuf]) -> Result<WatchPlan, FsWatchError> {
 /// with `run` but must not touch the filesystem, so a config whose roots are absent on the
 /// validating host still validates. A root absent at arm is a [`WatchOutcome::Failed`],
 /// which parks the service `Crashed` rather than leave it looking armed.
+#[derive(Debug)]
 pub struct LazyFsWatch {
     /// The roots to watch, captured at construction (FS-free).
     roots: Vec<PathBuf>,

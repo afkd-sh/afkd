@@ -7,11 +7,11 @@
 //! controlled `$HOME` [`dir_with_config`] seeds. Captures are piped (non-TTY), so colour is
 //! auto-stripped and the asserted bytes are the plain text.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 
 use common::*;
+
+mod common;
 
 /// The shipped example corpus, reached from this crate the way the doc manuals are.
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");

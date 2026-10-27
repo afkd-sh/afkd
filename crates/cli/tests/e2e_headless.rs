@@ -1,19 +1,19 @@
 //! End-to-end tests of the **headless** run path (a bare `afkd`, no `-i`): the
 //! server/daemon surface restored alongside the interactive dashboard.
 //!
-//! Most configs use the sentinel-guard idiom documented in `common`, so assertions are invariant to
-//! how many times a trigger runs before the signal lands. The SIGHUP test additionally uses a
+//! Most configs use the sentinel-guard idiom documented in `common`, so assertions are invariant
+//! to how many times a trigger runs before the signal lands. The SIGHUP test additionally uses a
 //! **counting** service ([`counting_service`]), whose ever-growing file makes a service's
 //! *liveness* observable — what turns "the parked add never ran" from a sleep into a barrier
 //! ([`wait_for_further_runs`]).
-
-mod common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use common::*;
+
+mod common;
 
 /// `body` as a whole entry file of `package main`, importing each of `imports` first — the shape
 /// every entry file below takes — and the std packages `body` uses, on its first line.

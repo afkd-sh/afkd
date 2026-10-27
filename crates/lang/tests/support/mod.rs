@@ -1066,8 +1066,8 @@ pub(crate) fn assert_check(
 /// (§12.6, §16.3, §16.4):
 /// - `@test/kanban`, a tracker whose main trigger kind `card` claims a `kanban.Card`
 ///   (`title` and `url` beyond `id` and `key`), with a claiming `pr` kind whose item is
-///   a `kanban.Pull_Request` (`number`, and `labels`, a `map[string]`), a worker kind `fast`, and the skill
-///   `@test/kanban/kanban`. Each run slot takes the run and the item, and each post-run
+///   a `kanban.Pull_Request` (`number`, and `labels`, a `map[string]`), a worker kind `fast`, and
+///   the skill `@test/kanban/kanban`. Each run slot takes the run and the item, and each post-run
 ///   hook the outcome too, written out as a manifest would. Its actions each take a
 ///   `kanban.Card` first: `add_label(card, label)`, `add_member(card, member)` with
 ///   `member` defaulting to `"me"`, as the real tracker's,

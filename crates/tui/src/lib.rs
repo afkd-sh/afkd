@@ -7,27 +7,7 @@
 //! by the drift guards in [`legend`].
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-
-pub mod event;
-pub(crate) mod family;
-pub mod help;
-pub mod infoview;
-pub mod keys;
-pub mod layout;
-pub mod legend;
-pub mod logring;
-pub(crate) mod logsink;
-pub(crate) mod logview;
-pub mod model;
-pub mod notice;
-pub mod palette;
-pub mod ring;
-pub mod scrollbar;
-pub mod shell;
-pub mod tracetree;
-pub mod treeview;
 
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -50,13 +30,32 @@ pub use shell::{quitting_refuses, Control, KeyContext, Shell};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};
 pub use treeview::{render_offline, Connector, Guide, TreeRow};
 
+pub mod event;
+pub(crate) mod family;
+pub mod help;
+pub mod infoview;
+pub mod keys;
+pub mod layout;
+pub mod legend;
+pub mod logring;
+pub(crate) mod logsink;
+pub(crate) mod logview;
+pub mod model;
+pub mod notice;
+pub mod palette;
+pub mod ring;
+pub mod scrollbar;
+pub mod shell;
+pub mod tracetree;
+pub mod treeview;
+
 /// How many captured log lines the log channel buffers. Best-effort: a sink that outruns
 /// the shell's per-tick drain drops the overflow rather than ever block a run, and the cap
 /// bounds what a runaway service can pin.
 pub(crate) const LOG_CHANNEL_CAPACITY: usize = 4096;
 
 /// Builds the log-capture channel: the [`Receiver`] the shell drains into each service's
-/// [`LogRing`](crate::logring::LogRing), and a `sink_for(name)` closure minting each
+/// [`LogRing`], and a `sink_for(name)` closure minting each
 /// service's [`ChannelLogSink`]. A full or closed channel drops the line, never blocking a
 /// run. The clock is injected so `tui` stays free of any OS dependency.
 pub fn log_channel(

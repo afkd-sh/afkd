@@ -132,13 +132,12 @@ impl StripSpans for Arc<crate::ir::Code> {
     }
 }
 
+/// Per-type: the span fields are zeroed and nothing but an order-insensitive list
+/// moves. Plus a Debug-scan backstop over a kitchen-sink config, which catches the
+/// one mistake the exhaustiveness contract cannot: an arm that binds a new span
+/// field and then forgets to zero it.
 #[cfg(test)]
 mod tests {
-    //! Per-type: the span fields are zeroed and nothing but an order-insensitive list
-    //! moves. Plus a Debug-scan backstop over a kitchen-sink config, which catches the
-    //! one mistake the exhaustiveness contract cannot: an arm that binds a new span
-    //! field and then forgets to zero it.
-
     use std::path::PathBuf;
 
     // The derive macro (macro namespace) alongside the trait `super::*` brings in (type

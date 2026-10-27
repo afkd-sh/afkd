@@ -335,8 +335,11 @@ pub struct StandIn {
 ///
 /// The inbox and echoer manifests are **lifted** from `plugins_md`, the guide's
 /// `trigger-manifest` and `worker-manifest` fences, rather than retyped, so a setting,
-/// action or reply field renamed in one fence and not the other reddens a check. `Err` names
-/// a fence the guide no longer carries, or a manifest whose header has no known shape.
+/// action or reply field renamed in one fence and not the other reddens a check.
+///
+/// # Errors
+///
+/// `Err` names a fence the guide no longer carries, or a manifest whose header has no known shape.
 pub fn stand_ins(plugins_md: &str, web_ui_manifest: &str) -> Result<Vec<StandIn>, String> {
     let leaf = TRACKER_LEAF.concat();
     let mut manifests = vec![
@@ -398,9 +401,12 @@ fn header_shape(manifest: &str) -> Result<PluginShape, String> {
 }
 
 /// The fenced block a published page marks `<!-- example: NAME -->`, without its fence
-/// lines and with a trailing newline. `Err` when the marker is absent, is not immediately
-/// above a fence, or the fence is empty: a renamed example has to fail the check that
-/// copied it, never silently skip it.
+/// lines and with a trailing newline.
+///
+/// # Errors
+///
+/// `Err` when the marker is absent, is not immediately above a fence, or the fence is empty: a
+/// renamed example has to fail the check that copied it, never silently skip it.
 pub fn doc_example(doc: &str, name: &str) -> Result<String, String> {
     let marker = format!("<!-- example: {name} -->");
     let mut lines = doc.lines();
@@ -436,8 +442,11 @@ pub struct Plugins {
 }
 
 impl Plugins {
-    /// `stand_ins` installed beside the binary's `bundled` skills. `Err` names a manifest
-    /// [`manifest::read`] refuses.
+    /// `stand_ins` installed beside the binary's `bundled` skills.
+    ///
+    /// # Errors
+    ///
+    /// `Err` names a manifest [`manifest::read`] refuses.
     pub fn new(stand_ins: &[StandIn], bundled: &[&str]) -> Result<Self, String> {
         let mut plugins = Self {
             installed: Vec::new(),

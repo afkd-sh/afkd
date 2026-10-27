@@ -37,6 +37,7 @@ const CONFIG_SUBPATH: &str = "config";
 const CONFIG_WORKTREE_FILE: &str = "config.worktree";
 
 /// Creates and tears down `git` worktrees under one repository.
+#[derive(Debug)]
 pub struct GitWorktrees {
     repo: PathBuf,
     process_groups: Arc<ChildProcessGroups>,

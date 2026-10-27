@@ -350,8 +350,8 @@ mod tests {
     }
 
     /// A config tree with the `@acme/kanban` provider and the `@examples/web_ui` companion
-    /// installed under its `plugins/`, and the registry discovery builds over them — the path daemon
-    /// start, reload and `validate` all take.
+    /// installed under its `plugins/`, and the registry discovery builds over them — the path
+    /// daemon start, reload and `validate` all take.
     fn installed_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, ProviderRegistry) {
         let web_ui = "name = \"@examples/web_ui\"\nversion = \"0.2.0\"\nproto = 2\n\
                       shape = \"companion\"\nsource = \"/src/web_ui\"\nexec = \"web_ui\"\n\

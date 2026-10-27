@@ -16,12 +16,12 @@
 //!
 //! No network anywhere; the only socket is the daemon's own.
 
-mod common;
-
 use std::path::Path;
 use std::time::Duration;
 
 use common::*;
+
+mod common;
 
 // --- fixtures ----------------------------------------------------------------------
 
@@ -73,10 +73,10 @@ fn set_executable(path: &Path) {
     std::fs::set_permissions(path, perms).expect("chmod");
 }
 
-/// The cooperative companion: it answers `hello` in the protocol it was greeted in, **attaches to the socket the daemon told
-/// it about** as any control client does (ADR-0060), appends everything it learned to
-/// `$HOME/hello.jsonl`, and then parks on stdin — appending to `$HOME/shutdown.log` when it
-/// reads EOF, which is the daemon's shutdown signal.
+/// The cooperative companion: it answers `hello` in the protocol it was greeted in, **attaches to
+/// the socket the daemon told it about** as any control client does (ADR-0060), appends everything
+/// it learned to `$HOME/hello.jsonl`, and then parks on stdin — appending to `$HOME/shutdown.log`
+/// when it reads EOF, which is the daemon's shutdown signal.
 ///
 /// It records its own pid in the same line, so the assertions can ask whether *that* child
 /// is still alive rather than inferring it from a file.

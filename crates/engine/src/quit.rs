@@ -26,6 +26,7 @@ pub trait RunTimes: Send + Sync {
 
 /// The [`RunTimes`] that knows no time at all: every service is unknown, so a quit puts
 /// them all in the slowest band and stops them together.
+#[derive(Debug)]
 pub struct NoRunTimes;
 
 impl RunTimes for NoRunTimes {

@@ -2,13 +2,13 @@
 //! statement form, §6.1's precedence, and the span each node keeps. The trees are
 //! `support::tree` goldens, where every operator is parenthesised.
 
-mod support;
-
 use afkd_lang::ast::{
     Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtKind, StrPart, TypeKind,
 };
 use afkd_lang::{format, lex, parse, FormatError, SourceFile, Span};
 use proptest::prelude::*;
+
+mod support;
 
 /// Asserts `src` parses without an error into `tree`.
 #[track_caller]

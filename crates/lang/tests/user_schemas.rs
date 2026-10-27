@@ -7,11 +7,11 @@
 //! what a load makes of one: its syntax tree, its instances' values, its slots' procs
 //! and how `afkd fmt` prints it.
 
-mod support;
-
 use afkd_lang::ir::Program;
 use afkd_lang::{format, resolve, Value};
 use support::{assert_text, build_ir, case_source, config_dir, env_of, load_dir, tree, with_env};
+
+mod support;
 
 /// The lang-v2 §5.11 example with a proc that ships every instance: the case that checks it
 /// clean.

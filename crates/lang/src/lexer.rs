@@ -268,6 +268,10 @@ impl DurationUnit {
 
     /// The milliseconds in `value` of this unit, a [`TokenKind::Duration`]'s length.
     /// The lexer bounds a duration literal by `i64::MAX` milliseconds, so it fits.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `value` of this unit is more than `i64::MAX` milliseconds.
     pub fn literal_millis(self, value: u64) -> i64 {
         value
             .checked_mul(self.millis())

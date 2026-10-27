@@ -592,12 +592,11 @@ struct HelloReply {
     ok: bool,
 }
 
+/// The seams that need no child: the restart policy's ladder and park, and
+/// `reconcile`'s three-way diff over hand-built specs — and one run of the supervision
+/// loop itself over real children that will not stay up.
 #[cfg(test)]
 mod tests {
-    //! The seams that need no child: the restart policy's ladder and park, and
-    //! `reconcile`'s three-way diff over hand-built specs — and one run of the supervision
-    //! loop itself over real children that will not stay up.
-
     use super::*;
     use crate::LogFormat;
 

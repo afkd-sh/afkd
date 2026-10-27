@@ -68,16 +68,23 @@ pub trait Reporter: Send + Sync {
     }
 
     /// A body asked for a daemon-wide quit; the daemon drains and exits 0 for the process
-    /// manager to relaunch it. `service` names the body that asked. `Err(reason)` means no
-    /// daemon took it; the body sees `reason` as a `daemon.Error`.
+    /// manager to relaunch it. `service` names the body that asked.
+    ///
+    /// # Errors
+    ///
+    /// `Err(reason)` means no daemon took it; the body sees `reason` as a `daemon.Error`.
     fn quit_requested(&self, service: &str) -> Result<(), String> {
         let _ = service;
         Ok(())
     }
 
     /// A body asked for a daemon-wide reload, applied by the main loop between runs, not
-    /// inside the step. `Err(reason)` means it was not queued because the daemon is
-    /// quitting; the body sees `reason` as a `daemon.Error`.
+    /// inside the step.
+    ///
+    /// # Errors
+    ///
+    /// `Err(reason)` means it was not queued because the daemon is quitting; the body sees `reason`
+    /// as a `daemon.Error`.
     fn reload_requested(&self, service: &str) -> Result<(), String> {
         let _ = service;
         Ok(())
@@ -95,6 +102,11 @@ pub trait Reporter: Send + Sync {
     /// ends the wait early. `Ok(None)` is sent without a wait, `Ok(Some(outcome))` how the
     /// wait ended, and `Err(reason)` that no daemon took it. Only a script's reporter
     /// answers: a daemon's body names a declared service, which its own control reaches.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason no daemon took the action. The default always returns one, since only a
+    /// script's reporter answers.
     fn named_service_action(
         &self,
         service: &str,
@@ -108,9 +120,12 @@ pub trait Reporter: Send + Sync {
     }
 
     /// A script asked the daemon to set the lane it named `queue` to admit `capacity` runs,
-    /// or, for `None`, its declared capacity. `Err(reason)` means the daemon did not apply
-    /// it. Only a script's reporter answers, as for
+    /// or, for `None`, its declared capacity. Only a script's reporter answers, as for
     /// [`named_service_action`](Reporter::named_service_action).
+    ///
+    /// # Errors
+    ///
+    /// `Err(reason)` means the daemon did not apply it.
     fn named_queue_capacity(
         &self,
         service: &str,
@@ -175,6 +190,7 @@ pub trait Reporter: Send + Sync {
 }
 
 /// The default no-op observer.
+#[derive(Debug)]
 pub struct NoopReporter;
 
 impl Reporter for NoopReporter {
@@ -309,11 +325,19 @@ impl ReportHandle {
     }
 
     /// Forwards [`Reporter::quit_requested`] for the bound service, and its answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Reporter::quit_requested`] returns.
     pub fn quit_requested(&self) -> Result<(), String> {
         self.reporter.quit_requested(&self.service)
     }
 
     /// Forwards [`Reporter::reload_requested`] for the bound service, and its answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Reporter::reload_requested`] returns.
     pub fn reload_requested(&self) -> Result<(), String> {
         self.reporter.reload_requested(&self.service)
     }
@@ -325,6 +349,10 @@ impl ReportHandle {
     }
 
     /// Forwards [`Reporter::named_service_action`] for the bound service, and its answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Reporter::named_service_action`] returns.
     pub fn named_service_action(
         &self,
         action: LifecycleAction,
@@ -337,6 +365,10 @@ impl ReportHandle {
     }
 
     /// Forwards [`Reporter::named_queue_capacity`] for the bound service, and its answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Reporter::named_queue_capacity`] returns.
     pub fn named_queue_capacity(&self, queue: &str, capacity: Option<usize>) -> Result<(), String> {
         self.reporter
             .named_queue_capacity(&self.service, queue, capacity)

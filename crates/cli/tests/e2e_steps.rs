@@ -6,11 +6,11 @@
 //! The run-driving tests use the sentinel-guard + `wait_or_kill` idioms from
 //! `common`, so assertions are invariant to how many times the interval runs.
 
-mod common;
-
 use std::path::Path;
 
 use common::*;
+
+mod common;
 
 /// The `label` of every node of `kind` the service's runs opened, read off their
 /// `trace.jsonl` (ADR-0068), in path order.

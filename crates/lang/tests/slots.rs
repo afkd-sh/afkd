@@ -2,11 +2,11 @@
 //! written as, and the rest of its load errors, are the conformance cases in
 //! `tests/conformance/slots/`; this is what a sandbox's listed scratch dir lowers to.
 
-mod support;
-
 use afkd_lang::ir::SettingValue;
 use afkd_lang::Value;
 use support::{build_ir, config_dir};
+
+mod support;
 
 /// The case whose sandbox lists the run's scratch dir in both of its binds.
 const SCRATCH_DIR: &str = include_str!(

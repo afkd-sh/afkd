@@ -11,13 +11,13 @@
 //! guide's documented `scope-transcript` as JSON, and the unit the plugin hands over is
 //! lifted from it, so the page and the wire cannot disagree.
 
-mod common;
-
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::*;
 use serde_json::Value;
+
+mod common;
 
 /// The plugin authoring guide, whose `scope-transcript` this test checks against the wire.
 const PLUGINS_MD: &str = include_str!(concat!(

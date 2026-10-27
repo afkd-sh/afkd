@@ -46,6 +46,14 @@ pub struct Diagnostics {
     report: ReportHandle,
 }
 
+impl std::fmt::Debug for Diagnostics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Diagnostics")
+            .field("report", &self.report)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Diagnostics {
     /// The status-signal handle, for the drive loop's own countdown reporting.
     pub fn report(&self) -> &ReportHandle {
@@ -119,6 +127,17 @@ pub struct SpineSettings {
     pub watch_interval: Option<DurationSpec>,
 }
 
+// Leaves out the credentials, which are secret.
+impl std::fmt::Debug for SpineSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpineSettings")
+            .field("poll_interval", &self.poll_interval)
+            .field("max_attempts", &self.max_attempts)
+            .field("watch_interval", &self.watch_interval)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Why a claim attempt produced no unit. Only the claim site knows whether an error is
 /// [`Fatal`](Self::Fatal), a definite upstream answer that this trigger can never claim
 /// anything, which takes the service down, or [`Transient`](Self::Transient), retried next
@@ -136,6 +155,18 @@ impl<E> From<E> for ClaimFault<E> {
         Self::Transient(e)
     }
 }
+
+/// A transient fault reads as its error, a fatal one as its sentence.
+impl<E: std::fmt::Display> std::fmt::Display for ClaimFault<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transient(e) => e.fmt(f),
+            Self::Fatal(sentence) => f.write_str(sentence),
+        }
+    }
+}
+
+impl<E: std::fmt::Debug + std::fmt::Display> std::error::Error for ClaimFault<E> {}
 
 /// The units half of a plugin trigger: everything [`UnitTrigger`] cannot know. It names
 /// its upstream only as data ([`VENDOR`](Self::VENDOR)); the spine never branches on it.
@@ -164,12 +195,21 @@ pub trait ForgeUnits: Send + Sync {
     fn spine(cfg: &Self::Config) -> SpineSettings;
 
     /// Resolves the claim identity, lazily at drive start so the factory stays network-free.
+    ///
+    /// # Errors
+    ///
+    /// Returns the units half's own error when the identity cannot be read upstream.
     fn resolve_me(&self) -> Result<Self::Identity, Self::Error>;
 
     /// Finds the next eligible unit and claims it, or `None`: the units half's whole intake,
     /// including its own claim transition. `clock` and `stop` are the beat's, for a claim
     /// that must settle (post a marker, wait, re-read) and re-check `stop` before it commits.
-    /// A failure is a [`ClaimFault`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClaimFault::Transient`] for a failure the next beat retries, and
+    /// [`ClaimFault::Fatal`] for a definite upstream answer that this trigger can never claim
+    /// anything.
     fn try_claim_next(
         &self,
         me: &Self::Identity,
@@ -272,9 +312,12 @@ pub trait ForgeUnits: Send + Sync {
     ) -> bool;
 
     /// The unit's pre-run hook (`on_claim`), run once after the claim and before the first
-    /// attempt, under a live stop that only a force quit cuts short. `Err` fails the run: no
-    /// attempt, no [`finish`](Self::finish), and the claim given back through
-    /// [`release_unrun`](Self::release_unrun).
+    /// attempt, under a live stop that only a force quit cuts short.
+    ///
+    /// # Errors
+    ///
+    /// `Err` fails the run: no attempt, no [`finish`](Self::finish), and the claim given back
+    /// through [`release_unrun`](Self::release_unrun).
     fn before_run(
         &self,
         _unit: &Self::Unit,
@@ -374,6 +417,22 @@ pub struct UnitTrigger<U: ForgeUnits> {
     /// Whether the last measured free space was under the floor, so each transition logs
     /// once rather than every beat.
     disk_low: AtomicBool,
+}
+
+// Leaves out the units, which need not be `Debug`, and the credentials, which are secret.
+impl<U: ForgeUnits> std::fmt::Debug for UnitTrigger<U> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnitTrigger")
+            .field("poll_interval", &self.poll_interval)
+            .field("max_attempts", &self.max_attempts)
+            .field("watch_interval", &self.watch_interval)
+            .field("renew_interval", &self.renew_interval)
+            .field("scratch_root", &self.scratch_root)
+            .field("working_dir", &self.working_dir)
+            .field("queue", &self.queue)
+            .field("disk_low", &self.disk_low)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<U: ForgeUnits> UnitTrigger<U> {
@@ -483,10 +542,13 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     }
 
     /// One poll's bookkeeping: claim the next eligible unit and record it in-flight.
-    /// Transient failures are logged and swallowed. `Err` is the units half's fatal
-    /// sentence, passed out untouched for the supervisor's single announcement rather than
-    /// a second, softer `service_error`. Under the free-space floor nothing is claimed, so a
-    /// host fault spends no unit's attempts. `pub` as a test seam.
+    /// Transient failures are logged and swallowed. Under the free-space floor nothing is
+    /// claimed, so a host fault spends no unit's attempts. `pub` as a test seam.
+    ///
+    /// # Errors
+    ///
+    /// `Err` is the units half's fatal sentence, passed out untouched for the supervisor's single
+    /// announcement rather than a second, softer `service_error`.
     pub fn poll(
         &self,
         me: &U::Identity,
@@ -1064,12 +1126,11 @@ impl<U: ForgeUnits> Trigger for UnitTrigger<U> {
     }
 }
 
+/// The spine's own suite, driven through a scripted [`ForgeUnits`] double rather
+/// than a real plugin: what is proven here is the drive, once, for every plugin
+/// trigger.
 #[cfg(test)]
 mod tests {
-    //! The spine's own suite, driven through a scripted [`ForgeUnits`] double rather
-    //! than a real plugin: what is proven here is the drive, once, for every plugin
-    //! trigger.
-
     use super::*;
     use crate::claim::{is_claim, CLAIM_MARKER};
     use crate::TASK_FILE;
@@ -1088,6 +1149,22 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
+
+    #[test]
+    fn a_claim_fault_reads_as_its_error_or_its_sentence() {
+        let transient: ClaimFault<std::io::Error> =
+            std::io::Error::other("GET /cards: 502 Bad Gateway — 上流").into();
+        assert_eq!(transient.to_string(), "GET /cards: 502 Bad Gateway — 上流");
+        let fatal: ClaimFault<std::io::Error> =
+            ClaimFault::Fatal("the token cannot read board `夜間`; nothing will ever claim".into());
+        assert_eq!(
+            fatal.to_string(),
+            "the token cannot read board `夜間`; nothing will ever claim"
+        );
+        fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
+        is_error::<ClaimFault<std::io::Error>>();
+        is_error::<ClaimFault<String>>();
+    }
 
     /// The double's nested scratch entry, `<NESTED_DIR>/<NESTED_FILE>`: a sub-location
     /// the spine has to mint itself.

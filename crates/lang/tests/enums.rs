@@ -2,11 +2,11 @@
 //! and lower to. Whether a program's enums check (`.member` where the type is known, `==` and `!=`
 //! only, no conversion to or from `string`) is the conformance cases in `tests/conformance/types/`.
 
-mod support;
-
 use afkd_lang::ir::{Arg, Callee, Expr, StmtKind};
 use afkd_lang::{format, resolve, Value};
 use support::{build_ir, config_dir, env_of, load_dir, provider, values, with_env};
+
+mod support;
 
 /// The case `enums_card`: a program in valid v2, with every site a `.member` takes its type from,
 /// in package `apps`, and package `shared`, whose enum it names as `shared.Stage`.

@@ -2,9 +2,9 @@
 //! closing fence's dedent, over the spec's own examples and text that breaks naive
 //! lexers — nested strings, wide glyphs, blank lines, backticks inside a fence.
 
-mod support;
-
 use afkd_lang::{lex, parse, Item, Segment, Token, TokenKind};
+
+mod support;
 
 /// The segments of the one string-like token `src` starts with, as text or as the
 /// `#{…}` source slice, after checking the file lexed cleanly.

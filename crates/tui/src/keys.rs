@@ -8,9 +8,6 @@ use afkd_lang::{KeyChord, KeyToken, Keymap, NamedKey, Scope};
 
 use crate::legend::Hint;
 
-/// One keymap action: its [`Scope`] and its name in the config crate's `DEFAULT_KEYS`.
-pub type Action = (Scope, &'static str);
-
 /// The actions the render surfaces name, mirroring the config crate's `DEFAULT_KEYS`: a
 /// const makes a typo a compile error, where an unknown string would silently render no hint.
 pub(crate) mod act {
@@ -184,6 +181,9 @@ pub(crate) mod act {
     ];
 }
 
+/// One keymap action: its [`Scope`] and its name in the config crate's `DEFAULT_KEYS`.
+pub type Action = (Scope, &'static str);
+
 /// The display glyph for one chord: named keys Title-cased, arrows as arrows, `Ctrl+<X>`
 /// with the letter uppercased, and a printable char verbatim, since `g` and `G` are two
 /// keys. Uppercasing is lossless: the binding grammar admits only `ctrl-r`, never `ctrl-R`.
@@ -356,12 +356,11 @@ impl Keys<'_> {
     }
 }
 
+/// Shared keymap fixtures for the footer/help ↔ keymap parity tests. One definition,
+/// reachable from every surface's test module (`layout`, `treeview`, `logview`,
+/// `infoview`, `help`, `shell`) — the pattern `crates/app/src/parity.rs` established.
 #[cfg(test)]
 pub(crate) mod testkit {
-    //! Shared keymap fixtures for the footer/help ↔ keymap parity tests. One definition,
-    //! reachable from every surface's test module (`layout`, `treeview`, `logview`,
-    //! `infoview`, `help`, `shell`) — the pattern `crates/app/src/parity.rs` established.
-
     use std::sync::OnceLock;
 
     use super::{act, Keys};

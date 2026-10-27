@@ -14,8 +14,6 @@
 //! its arguments, so the developer's user manager is never reached. Skips loudly without
 //! `git`.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -23,6 +21,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 use common::*;
+
+mod common;
 
 /// The sentence the plugins item carries: plugins go even while the kept config uses them.
 const BYPASS: &str =
@@ -214,7 +214,7 @@ fn write(path: &Path, body: &str) {
 }
 
 /// The two services: each cuts a worktree and parks a sleeper in it until its marker
-/// exists, so a SIGKILLed daemon leaves the worktree and its branch behind. The sleeper's
+/// exists, so a `SIGKILL`ed daemon leaves the worktree and its branch behind. The sleeper's
 /// pid is the marker's content (`sh` execs into `sleep`), so the test can reap it. `beta`
 /// keeps its runs only on a fault, so its live scratch — and its `run.log` — is in temp.
 fn services(repo: &Path, markers: &Path, every: &str) -> String {

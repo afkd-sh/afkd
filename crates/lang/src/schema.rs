@@ -356,8 +356,8 @@ pub struct PluginSchema {
     pub workers: BTreeMap<String, KindSchema>,
     /// A companion's or provider's config file schema, if it declares one.
     pub config: Option<Schema>,
-    /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, and one that acts on an item
-    /// takes its handle first (§16.3).
+    /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, and one that acts on an
+    /// item takes its handle first (§16.3).
     pub actions: BTreeMap<String, CallSchema>,
     /// What it offers to `with`, by name: each returns a `core.Scope` (§15.2).
     pub withables: BTreeMap<String, CallSchema>,
@@ -1593,9 +1593,12 @@ pub struct TopRead {
 ///
 /// A bad `color` falls back on its own: when every error lies inside a `color` setting,
 /// the rest of the file is still read and the first such error comes back as
-/// [`TopRead::color_fault`]. Any other error, and any parse error, is `Err` with every
-/// diagnostic of the file, the colour faults included, so the client falls back to its
-/// defaults for the whole file.
+/// [`TopRead::color_fault`].
+///
+/// # Errors
+///
+/// Any other error, and any parse error, is `Err` with every diagnostic of the file, the colour
+/// faults included, so the client falls back to its defaults for the whole file.
 pub fn top_settings(
     file: &SettingsFile,
     env: &dyn Fn(&str) -> Option<String>,

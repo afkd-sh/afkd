@@ -1,0 +1,38 @@
+# Settings for the lints in `[workspace.lints.clippy]` (Cargo.toml) and the default set. Each
+# key holds a rule of the source the conventions doc (`docs/agents/00-conventions.md`) links.
+
+# The naming lints (C-CASE, C-CONV) skip `pub` items by default, to spare a published API a
+# breaking rename. Nothing in this workspace is published, so they read every item.
+avoid-breaking-exported-api = false
+
+# RFC 430 counts an acronym as one word: `HttpClient`, not `HTTPClient`.
+upper-case-acronyms-aggressive = true
+
+# Words `doc_markdown` would read as identifiers: `TextMate` is a product name.
+doc-valid-idents = ["TextMate", ".."]
+
+# The style guide's item order within a module: `extern crate`, then imports, then module
+# declarations, then every other item. Nothing is ordered within a group: rustfmt sorts the
+# imports, and the other items are in reading order.
+source-item-ordering = ["module"]
+module-items-ordered-within-groupings = "none"
+module-item-order-groupings = [
+    ["extern_crate", ["extern_crate"]],
+    ["use", ["use"]],
+    ["modules", ["mod"]],
+    ["items", [
+        "foreign_mod",
+        "macro",
+        "global_asm",
+        "static",
+        "const",
+        "ty_alias",
+        "enum",
+        "struct",
+        "union",
+        "trait",
+        "trait_alias",
+        "impl",
+        "fn",
+    ]],
+]

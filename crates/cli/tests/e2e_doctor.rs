@@ -19,11 +19,11 @@
 //! width, one carrying a `→` target and two not, is what puts the renderer's aligned columns
 //! on the comparison rather than a single trivial line.
 
-mod common;
-
 use std::time::Duration;
 
 use common::*;
+
+mod common;
 
 /// A generous bounded budget for every on-disk / process wait, matching `e2e_status.rs`: a
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.

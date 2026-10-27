@@ -45,6 +45,8 @@ impl fmt::Display for FmtFault {
     }
 }
 
+impl std::error::Error for FmtFault {}
+
 /// What happened to one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FmtOutcome {
@@ -90,6 +92,11 @@ impl FmtReport {
 
 /// `src`'s canonical text through the settings or the package printer; a syntax error comes
 /// back rendered against `name`.
+///
+/// # Errors
+///
+/// Returns [`FmtFault::Syntax`] when `src` does not parse, and [`FmtFault::Unsound`] when the
+/// printed text fails the check that guards the printer.
 pub fn format_text(name: &str, settings: bool, src: &str) -> Result<String, FmtFault> {
     let printed = match settings {
         true => afkd_lang::format_settings(src),
@@ -235,6 +242,15 @@ mod tests {
 
     fn shown(report: &FmtReport) -> Vec<&str> {
         report.files.iter().map(|f| f.path.as_str()).collect()
+    }
+
+    #[test]
+    fn a_fmt_fault_is_an_error_that_reads_as_it_displays() {
+        let fault = format_text("夜間.afkd", false, "A :: (\n").expect_err("does not parse");
+        assert!(matches!(fault, FmtFault::Syntax(_)), "{fault:?}");
+        let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(fault.clone());
+        assert_eq!(boxed.to_string(), fault.to_string());
+        assert!(boxed.source().is_none());
     }
 
     #[test]
