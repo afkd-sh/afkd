@@ -758,11 +758,11 @@ there:
 
 ```text
 afkd: 4 plugins installed
-NAME           VERSION  SHAPE      SUPPLIES                                                               SOURCE
-@local/inbox   0.3.1    conf-pack  skill triage                                                           https://github.com/example/afkd-inbox
-@local/linear  0.3.1    provider   service linear, agent linear.bot, action linear.comment, skill triage  https://github.com/example/afkd-linear
-@local/notes   1.2.0    conf-pack  —                                                                      https://github.com/example/afkd-notes
-@local/web     1.0.0    companion  —                                                                      /home/you/src/afkd-web
+NAME          VERSION  SHAPE      SUPPLIES        SOURCE
+@afkd/linear  0.1.0    provider   service linear  https://github.com/afkd-sh/afkd-plugins/releases/download/linear/afkd-linear-{platform}.tar.gz
+@local/inbox  0.3.1    conf-pack  skill triage    https://github.com/example/afkd-inbox
+@local/notes  1.2.0    conf-pack  —               https://github.com/example/afkd-notes
+@local/web    1.0.0    companion  —               /home/you/src/afkd-web
 ```
 
 The `SHAPE` column is what a plugin *is*: a **provider** supplies kinds and actions, a
@@ -796,15 +796,16 @@ Takes no arguments, and no `@host` target — it answers for the machine it runs
 bare name, a local path, a git URL or a `.tar.gz` URL:
 
 ```sh
-afkd install linear                                        # a name, via the index
-afkd install @example/linear                               # a scoped name, likewise
+afkd install @afkd/linear                                  # a name, via the index
 afkd install ./afkd-linear                                 # a checkout you already have
 afkd install https://github.com/example/afkd-linear        # cloned, shallow
 afkd install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
 ```
 
+Installing by name prints what was placed and the source the index resolved it to:
+
 ```text
-Installed @local/linear 0.3.1 (provider) from https://github.com/example/afkd-linear
+Installed @afkd/linear 0.1.0 (provider) from https://github.com/afkd-sh/afkd-plugins/releases/download/linear/afkd-linear-{platform}.tar.gz
 ```
 
 **An unscoped plugin is installed in the `@local` scope**: a manifest named `linear` is
@@ -937,7 +938,7 @@ it. **afkd does not touch your config**: a file loads the pack's package with on
 the rule — and so do `update`, `uninstall`, `plugins` and `unpack-skills`:
 
 ```text
-afkd @orion install linear
+afkd @orion install @afkd/linear
 afkd: refusing unrecognized input: @orion
   → install writes this host's own plugins root: run it on that host instead
 ```

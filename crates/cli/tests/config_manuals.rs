@@ -130,6 +130,13 @@ const CARGO_TOML: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../.
 /// The CLI reference — the page that documents the command surface in full.
 const CLI_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/cli.md"));
 
+/// Included at compile time so an index edit rebuilds — and rechecks — the install examples the
+/// manual shows.
+const PLUGIN_INDEX: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../web/public/plugins.json"
+));
+
 /// The getting-started page — the site's front door, which drives the reader through a
 /// handful of real invocations.
 const GETTING_STARTED_MD: &str = include_str!(concat!(
@@ -4450,7 +4457,7 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
     let flat = install.split_whitespace().collect::<Vec<_>>().join(" ");
     for needle in [
         "https://afkd.sh/plugins.json",
-        "afkd install linear",
+        "afkd install @afkd/linear",
         "names, not code",
         "not a review",
         "not an endorsement",
@@ -4475,6 +4482,100 @@ fn the_update_section_resolves_the_two_things_a_bare_update_leaves_open() {
         "the `afkd update` section must say a plugin advances from its recorded source, \
          not the index:\n{section}"
     );
+}
+
+#[test]
+fn every_name_the_install_section_installs_is_a_key_of_the_shipped_index() {
+    // A reader copies an install line out of the manual and runs it. A name the index does not
+    // list is refused by exact key, with no hint at the scoped name it does list, so every name
+    // the section's fences install must be one the shipped index answers. A path or a URL is
+    // fetched as it stands, and the `@example` scope is the manual's own made-up one.
+    //
+    // Prove the classifier on the word shapes the manual's rule names first, so a walk that
+    // waved every source through as a path could not pass.
+    for name in ["linear", "@afkd/linear"] {
+        assert_eq!(install_name(name), Some(name), "{name:?} is a name");
+    }
+    for source in [
+        "./afkd-linear",
+        "~/src/afkd-linear",
+        "/home/you/src/afkd-linear",
+        "afkd-linear/sub",
+        "@afkd/linear/sub",
+        "@afkd/./linear",
+        "https://github.com/example/afkd-linear",
+    ] {
+        assert_eq!(install_name(source), None, "{source:?} is a path or a URL");
+    }
+
+    let index: serde_json::Value =
+        serde_json::from_str(PLUGIN_INDEX).expect("web/public/plugins.json is JSON");
+    let listed = index["plugins"]
+        .as_object()
+        .expect("web/public/plugins.json has a `plugins` object");
+
+    let section = doc_section(CLI_MD, "### `afkd install SOURCE`");
+    let mut names = 0;
+    let mut sources = 0;
+    let mut misses = Vec::new();
+    let mut in_fence = false;
+    for line in section.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            continue;
+        }
+        // Read `afkd [@host…] install SOURCE`, past the comment a line may end in.
+        let command = line.split('#').next().unwrap_or_default().trim();
+        let mut words = command.split_whitespace();
+        if words.next() != Some("afkd") {
+            continue;
+        }
+        let mut words = words.skip_while(|w| w.starts_with('@') && !w.contains('/'));
+        if words.next() != Some("install") {
+            continue;
+        }
+        let Some(source) = words.next() else {
+            continue;
+        };
+        match install_name(source) {
+            None => sources += 1,
+            Some(name) if name.starts_with("@example/") => {}
+            Some(name) => {
+                names += 1;
+                if !listed.contains_key(name) {
+                    misses.push(format!("`{command}` names `{name}`"));
+                }
+            }
+        }
+    }
+    assert!(
+        names > 0 && sources > 0,
+        "the `afkd install` section's fences install {names} listed name(s) and {sources} \
+         path or URL source(s) — the scrape is not reaching its examples:\n{section}"
+    );
+    assert!(
+        misses.is_empty(),
+        "docs/cli.md installs a name web/public/plugins.json does not list (it lists: {}):\n{}",
+        listed.keys().cloned().collect::<Vec<_>>().join(", "),
+        misses.join("\n")
+    );
+}
+
+/// The plugin name an `afkd install` source names, or `None` when it is a path or a URL — the
+/// manual's own rule: a bare word with no leading `.` or `~`, or a scoped `@scope/leaf` pair of
+/// them, and any other word carrying a `/` stays a path.
+fn install_name(source: &str) -> Option<&str> {
+    let bare = |word: &str| !word.is_empty() && !word.starts_with(['.', '~', '/']);
+    let named = match source.strip_prefix('@') {
+        Some(scoped) => scoped
+            .split_once('/')
+            .is_some_and(|(scope, leaf)| bare(scope) && bare(leaf) && !leaf.contains('/')),
+        None => bare(source) && !source.contains('/'),
+    };
+    named.then_some(source)
 }
 
 /// The body of the `##`/`###` section `heading` opens, up to the next heading of the same
