@@ -265,6 +265,8 @@ fn kind_from_str(kind: &str) -> NodeKind {
         "tool" => NodeKind::Tool,
         "sandbox" => NodeKind::Sandbox,
         "worktree" => NodeKind::Worktree,
+        "queue" => NodeKind::Queue,
+        "queue_wait" => NodeKind::QueueWait,
         "guard" => NodeKind::Guard,
         "parallel" => NodeKind::Parallel,
         "repeat" => NodeKind::Repeat,
@@ -391,6 +393,54 @@ mod tests {
             !lines.iter().any(|l| l.contains("times 3 ")),
             "the as-opened `times 3` is not shown once relabelled: {lines:?}"
         );
+    }
+
+    #[test]
+    fn a_blocks_lane_wait_and_place_render_as_their_own_kinds() {
+        // `afkd trace` of a run whose `with queue` block waited: the wait and the place read
+        // back as their own kinds, not as commands, and draw their own glyphs, the place
+        // parenting the block's step.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(TRACE_FILE);
+        let body = [
+            opened_line(1, "null", "cmd", "./fetch.sh"),
+            closed_line(1, "ok", 3),
+            opened_line(2, "null", "queue_wait", "ops.重い-heavy"),
+            closed_line(2, "ok", 0),
+            opened_line(3, "null", "queue", "ops.重い-heavy"),
+            opened_line(4, "3", "cmd", "./build.sh"),
+            closed_line(4, "ok", 120),
+            closed_line(3, "ok", 0),
+        ]
+        .join("\n");
+        std::fs::write(&path, body).expect("write trace");
+        let (events, _) = read_trace_and_span(&path);
+        let kinds: Vec<NodeKind> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Opened { node, .. } => Some(node.kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                NodeKind::Cmd,
+                NodeKind::QueueWait,
+                NodeKind::Queue,
+                NodeKind::Cmd
+            ]
+        );
+        let lines = render_run_tree(&path.display().to_string(), TRACE_RENDER_WIDTH)
+            .expect("a well-formed trace renders");
+        for glyph in ["⏳", "🚦"] {
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains(glyph) && l.contains("ops.重い-heavy")),
+                "no {glyph} row: {lines:?}"
+            );
+        }
     }
 
     #[test]

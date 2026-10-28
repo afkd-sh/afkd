@@ -216,6 +216,21 @@ pub enum Event {
         /// The short, render-agnostic step label.
         breadcrumb: String,
     },
+    /// [`Reporter::run_queue_waiting`](afkd_engine::report::Reporter::run_queue_waiting): a
+    /// run in flight has a `with queue(…)` block waiting for a place on a lane, until a
+    /// [`RunQueueEntered`](Event::RunQueueEntered).
+    RunQueueWaiting {
+        /// The service the event is about.
+        service: String,
+        /// The resolved lane the block is waiting on.
+        queue: String,
+    },
+    /// [`Reporter::run_queue_entered`](afkd_engine::report::Reporter::run_queue_entered): the
+    /// block's wait ended, its place taken or the wait cut by a stop; the run goes on.
+    RunQueueEntered {
+        /// The service the event is about.
+        service: String,
+    },
     /// [`Reporter::run_ok`](afkd_engine::report::Reporter::run_ok).
     RunOk {
         /// The service the event is about.
@@ -638,6 +653,10 @@ pub struct ServiceState {
         skip_serializing_if = "Option::is_none"
     )]
     pub queue_capacity: Option<u32>,
+    /// The lane a running run's `with queue(…)` block is waiting on, or `None` while no block
+    /// waits; the run's own lane is [`queue`](Self::queue).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
     /// Whether this is a removed-but-running orphan (🪦), durable so a late attach lights it.
     #[serde(default)]
     pub orphan: bool,
@@ -832,6 +851,10 @@ pub enum NodeKind {
     Sandbox,
     /// An `in_worktree` scope.
     Worktree,
+    /// A `with queue(…)` block holding its place on a lane.
+    Queue,
+    /// A `with queue(…)` block's wait for a place on a lane.
+    QueueWait,
     /// An `if` guard decision.
     Guard,
     /// An `in_parallel` block.
@@ -1009,6 +1032,14 @@ mod tests {
                 service: "a".into(),
                 breadcrumb: "in_worktree".into(),
             },
+            // A run's `with queue` block waiting mid-run, then taking its place.
+            Event::RunQueueWaiting {
+                service: "a".into(),
+                queue: "ops.heavy".into(),
+            },
+            Event::RunQueueEntered {
+                service: "a".into(),
+            },
             Event::RunOk {
                 service: "a".into(),
                 elapsed_ms: 29,
@@ -1053,7 +1084,7 @@ mod tests {
         // Every per-service `Reporter` method has a carrying wire variant here (the abandon
         // reuses `ServiceCrashed`, and `service_next_run` carries a live re-anchor);
         // the daemon-wide drain edge rides `Meta::Quitting`.
-        assert_eq!(events.len(), 16);
+        assert_eq!(events.len(), 18);
         for ev in events {
             round_trip_event(ev);
         }
@@ -1247,11 +1278,49 @@ mod tests {
                 }),
                 format!(r#"{{"type":"event","event":"service_next_run","service":"{busy}","next_ms":59000}}"#),
             ),
+            (
+                "a run's block waiting on a lane",
+                Frame::Event(Event::RunQueueWaiting {
+                    service: busy.into(),
+                    queue: lane.into(),
+                }),
+                format!(r#"{{"type":"event","event":"run_queue_waiting","service":"{busy}","queue":"{lane}"}}"#),
+            ),
+            (
+                "the block's place taken",
+                Frame::Event(Event::RunQueueEntered {
+                    service: busy.into(),
+                }),
+                format!(r#"{{"type":"event","event":"run_queue_entered","service":"{busy}"}}"#),
+            ),
         ] {
             let line = to_line(&frame);
             assert_eq!(line, pinned, "{label}");
             assert_eq!(from_line::<Frame>(&line).unwrap(), frame, "{label}");
         }
+        // The block's two node kinds spell their own tags, so an older peer degrades them
+        // alone, and a run's mid-run wait rides the snapshot only while it waits.
+        for (kind, tag) in [
+            (NodeKind::Queue, r#""queue""#),
+            (NodeKind::QueueWait, r#""queue_wait""#),
+        ] {
+            let line = serde_json::to_string(&kind).unwrap();
+            assert_eq!(line, tag);
+            assert_eq!(serde_json::from_str::<NodeKind>(&line).unwrap(), kind);
+        }
+        let idle: ServiceState = from_line(r#"{"name":"媒体.ingest.1","state":"busy"}"#).unwrap();
+        let waiting = ServiceState {
+            state: "queued".into(),
+            waiting_on: Some(lane.into()),
+            ..idle.clone()
+        };
+        let line = to_line(&waiting);
+        assert!(
+            line.contains(&format!(r#""waiting_on":"{lane}""#)),
+            "{line}"
+        );
+        assert_eq!(from_line::<ServiceState>(&line).unwrap(), waiting);
+        assert!(!to_line(&idle).contains("waiting_on"));
         assert_eq!(
             PROTO_VERSION, 1,
             "an additive frame never bumps the version"
@@ -1520,6 +1589,7 @@ mod tests {
             queue: queue.into(),
             queue_priority: "high".into(),
             queue_capacity: capacity,
+            waiting_on: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -1620,6 +1690,7 @@ mod tests {
             queue: String::new(),
             queue_priority: String::new(),
             queue_capacity: None,
+            waiting_on: None,
             orphan: true,
             stale: false,
             next_ms: None,
@@ -1842,6 +1913,7 @@ mod tests {
                     queue: String::new(),
                     queue_priority: String::new(),
                     queue_capacity: None,
+                    waiting_on: None,
                     orphan: false,
                     stale: false,
                     next_ms: None,

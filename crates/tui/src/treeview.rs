@@ -907,6 +907,8 @@ pub fn kind_glyph(kind: NodeKind) -> &'static str {
         NodeKind::Tool => "🔧",
         NodeKind::Sandbox => "🔒",
         NodeKind::Worktree => "🌿",
+        NodeKind::Queue => "🚦",
+        NodeKind::QueueWait => "⏳",
         NodeKind::Guard => "⊘\u{fe0e}",
         NodeKind::Parallel => "∥\u{fe0e}",
         NodeKind::Repeat => "🌀",
@@ -1300,6 +1302,8 @@ mod tests {
             NodeKind::Tool,
             NodeKind::Sandbox,
             NodeKind::Worktree,
+            NodeKind::Queue,
+            NodeKind::QueueWait,
             NodeKind::Guard,
             NodeKind::Parallel,
             NodeKind::Repeat,
@@ -1329,6 +1333,9 @@ mod tests {
         assert_eq!(kind_glyph(NodeKind::Sandbox), "🔒");
         assert_eq!(kind_glyph(NodeKind::Workflow), "🚀");
         assert_eq!(kind_glyph(NodeKind::Repeat), "🌀");
+        // The lane's two glyphs are width-2 emoji too, the held place and its wait.
+        assert_eq!(kind_glyph(NodeKind::Queue), "🚦");
+        assert_eq!(kind_glyph(NodeKind::QueueWait), "⏳");
     }
 
     #[test]
@@ -1673,6 +1680,8 @@ mod tests {
             NodeKind::Fs,
             NodeKind::Sandbox,
             NodeKind::Worktree,
+            NodeKind::Queue,
+            NodeKind::QueueWait,
             NodeKind::Guard,
             NodeKind::Parallel,
             NodeKind::Repeat,

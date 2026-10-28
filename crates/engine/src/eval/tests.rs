@@ -23,7 +23,8 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types::Type;
 use afkd_lang::{
-    CheckOptions, Config, InstalledPlugin, LoadOptions, PluginShape, Queue, ResolveOptions, Value,
+    CheckOptions, Config, InstalledPlugin, LoadOptions, PluginShape, Queue, QueuePriority,
+    ResolveOptions, Value,
 };
 
 use crate::action::{ActionEnd, ActionHandle, PluginActions, PluginCalls, PluginScope, PostRun};
@@ -42,12 +43,13 @@ use crate::log::LogStream;
 use crate::logclock::EpochLogClock;
 use crate::payload::{Item, Payload, WebhookRequest};
 use crate::process::ProcessGroups;
+use crate::queue::{Lane, QueueRegistry, QueueSlot, QueuedRunner};
 use crate::report::ReportHandle;
 use crate::run_ref;
 use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
 use crate::skills::SkillPrep;
-use crate::step::{Body, RunFacts};
+use crate::step::{Body, RunFacts, StepsRunner};
 use crate::sync::StopToken;
 use crate::testutil::{
     FakeClock, FakeUnixClock, MockCommands, MockFs, MockProcessGroups, MockWorktrees,
@@ -347,6 +349,11 @@ struct Harness {
     /// The declared queues the interpreter is given: the program's, unless a test
     /// takes them away.
     queues: Vec<Queue>,
+    /// The lanes a `with queue(…)` block takes its place on, at the program's declared
+    /// capacities; shared with another harness by [`Harness::on_lanes`].
+    lanes: Arc<QueueRegistry>,
+    /// The level the run's `with queue(…)` blocks wait at.
+    lane_priority: QueuePriority,
     worktrees: MockWorktrees,
     process: MockProcessGroups,
     sandboxes: Vec<(String, SandboxPolicy)>,
@@ -375,6 +382,8 @@ impl Harness {
         let config = lowered(dir.path(), files)
             .unwrap_or_else(|errors| panic!("the program did not lower:\n{errors}"));
         let queues = config.queues.clone();
+        let lanes = QueueRegistry::new();
+        lanes.apply_capacity(&queues);
         let sandboxes = config
             .sandboxes
             .iter()
@@ -391,12 +400,26 @@ impl Harness {
             unix: FakeUnixClock::default(),
             reporter: RecordingReporter::shared(),
             queues,
+            lanes,
+            lane_priority: QueuePriority::Normal,
             worktrees: MockWorktrees::new(),
             process: MockProcessGroups::new(),
             sandboxes,
             skill_prep: SkillPrep::default(),
             calls: None,
         }
+    }
+
+    /// This harness taking its `with queue(…)` places on `lanes`, at `priority`.
+    fn on_lanes(mut self, lanes: &Arc<QueueRegistry>, priority: QueuePriority) -> Self {
+        self.lanes = Arc::clone(lanes);
+        self.lane_priority = priority;
+        self
+    }
+
+    /// The lane named `name` the run's blocks take their place on.
+    fn lane(&self, name: &str) -> Arc<QueueSlot> {
+        self.lanes.slot(name)
     }
 
     /// This harness with `calls` as the interpreter's per-call plugin seam.
@@ -490,7 +513,8 @@ impl Harness {
             &self.sandboxes,
             &self.skill_prep,
         )
-        .with_queues(&self.queues);
+        .with_queues(&self.queues)
+        .with_lanes(&self.lanes, self.lane_priority);
         match &self.calls {
             Some(calls) => interp.with_plugin_calls(calls),
             None => interp,
@@ -1029,12 +1053,14 @@ fn a_wound_down_run_runs_to_its_end() {
 
 // --- §15 `with` ------------------------------------------------------------------------
 
-/// The two scope kinds a `with` block opens, each torn down in its own code
-/// (`worktree_scope`, `in_plugin_scope`) after `with_` handles the ways out once for both.
+/// The scope kinds a `with` block opens, each torn down in its own code (`worktree_scope`,
+/// `in_plugin_scope`, the lane guard `in_queue` holds) after `with_` handles the ways out once
+/// for all.
 #[derive(Clone, Copy, Debug)]
 enum ScopeKind {
     Worktree,
     Lock,
+    Queue,
 }
 
 impl ScopeKind {
@@ -1042,6 +1068,7 @@ impl ScopeKind {
         match self {
             Self::Worktree => "git.worktree(\"origin/master\")",
             Self::Lock => "kanban.lock(card)",
+            Self::Queue => "queue(heavy)",
         }
     }
 }
@@ -1060,9 +1087,10 @@ struct WayOut {
 /// Every (scope kind) × (way out of its block): the block's end, `return` from a proc,
 /// `break`, `fail`, `?? fail`, a failing `$` line, a timed-out `sh` read and failed, a
 /// plugin action the plugin refuses, and a stop mid-block. Each sets up once, tears down
-/// once, runs nothing after the way out, and a worktree's node closes as the run ended.
-/// A setup that is refused fails at the `with`, runs nothing inside it, and tears down
-/// nothing it never set up.
+/// once, runs nothing after the way out, and a worktree's and a lane's node close as the run
+/// ended; a lane's place is given back, so the lane is free after every way out. A setup
+/// that is refused fails at the `with`, runs nothing inside it, and tears down nothing it
+/// never set up.
 #[test]
 fn every_scope_tears_down_however_its_block_ends() {
     let ways = [
@@ -1135,7 +1163,7 @@ fn every_scope_tears_down_however_its_block_ends() {
             signal: |h| h.fault("echo never", "stopped"),
         },
     ];
-    for kind in [ScopeKind::Worktree, ScopeKind::Lock] {
+    for kind in [ScopeKind::Worktree, ScopeKind::Lock, ScopeKind::Queue] {
         for way in &ways {
             let h = Harness::files(&[(
                 "daemon.afkd",
@@ -1187,6 +1215,16 @@ fn every_scope_tears_down_however_its_block_ends() {
                     Some("exit lock"),
                     "{label}: the teardown is the last thing the plugin heard"
                 ),
+                ScopeKind::Queue => {
+                    assert_eq!(h.closed("heavy").0, status, "{label}");
+                    assert_eq!(h.node("heavy").2, NodeKind::Queue);
+                    let lane = h.lane("heavy");
+                    assert_eq!(
+                        (lane.held(), lane.waiting()),
+                        (0, 0),
+                        "{label}: the place was not given back"
+                    );
+                }
             }
         }
 
@@ -1207,6 +1245,9 @@ fn every_scope_tears_down_however_its_block_ends() {
                 "with kanban.lock",
                 "@test/kanban.lock: card c-7 is held — 保持中",
             ),
+            // A lane's setup is its wait, refused only by a stop, which
+            // `a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with` covers.
+            ScopeKind::Queue => continue,
         };
         assert_eq!(
             h.run_over(&h.commands, &h.carded(&plugin)),
@@ -1222,9 +1263,18 @@ fn every_scope_tears_down_however_its_block_ends() {
     }
 }
 
-/// [`kanban_run`], importing `core:git` when the code uses it.
+/// [`kanban_run`], importing `core:git` when the code uses it. Code taking a lane runs
+/// something after its block, since a whole `on_run` inside one `queue(…)` belongs on the
+/// service, and declares the lane `heavy`.
 fn scoped_run(body: &str, rest: &str) -> String {
-    let program = kanban_run(body, rest);
+    let program = if body.contains("queue(") || rest.contains("queue(") {
+        kanban_run(
+            &format!("{body}\n$ echo tail"),
+            &format!("{rest}\nheavy :: queue {{ capacity 2 }}\n"),
+        )
+    } else {
+        kanban_run(body, rest)
+    };
     if body.contains("git.") || rest.contains("git.") {
         program.replace(
             "import \"@test/kanban\"",
@@ -1247,6 +1297,21 @@ impl Harness {
                 let names = plugin.names();
                 let count = |name: &str| names.iter().filter(|n| *n == name).count();
                 (count("enter lock"), count("exit lock"))
+            }
+            // The place is taken with the `Queue` node opened and given back as it closes.
+            ScopeKind::Queue => {
+                let queue = |(_, _, kind, _): &(u64, Option<u64>, NodeKind, String)| {
+                    *kind == NodeKind::Queue
+                };
+                let opened: Vec<u64> = self
+                    .opened()
+                    .into_iter()
+                    .filter(queue)
+                    .map(|(id, ..)| id)
+                    .collect();
+                let closed = self.closed_ids();
+                let shut = opened.iter().filter(|id| closed.contains(id)).count();
+                (opened.len(), shut)
             }
         }
     }
@@ -5522,4 +5587,424 @@ fn a_teardown_the_plugin_refuses_is_logged_and_the_outcome_stands() {
     assert!(h.commands.seen().is_empty());
     assert!(sink.trimmed().contains(&logged), "{:?}", sink.trimmed());
     assert_eq!(plugin.names(), ["enter lock", "exit lock"]);
+}
+
+// --- §15.2 `with queue(q)` --------------------------------------------------------------
+
+/// A [`CommandRunner`] that records each `$` line with how many places lane `lane` had out
+/// as it ran, into a log a test may share between runs.
+struct LaneProbe {
+    lane: Arc<QueueSlot>,
+    log: Arc<Mutex<Vec<(String, usize)>>>,
+    inner: MockCommands,
+}
+
+impl LaneProbe {
+    fn new(lane: Arc<QueueSlot>) -> Self {
+        Self::logging(lane, &Arc::default())
+    }
+
+    fn logging(lane: Arc<QueueSlot>, log: &Arc<Mutex<Vec<(String, usize)>>>) -> Self {
+        Self {
+            lane,
+            log: Arc::clone(log),
+            inner: MockCommands::new(),
+        }
+    }
+
+    fn seen(&self) -> Vec<(String, usize)> {
+        self.log.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+impl CommandRunner for LaneProbe {
+    fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
+        self.log
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((cmd.to_string(), self.lane.held()));
+        self.inner.run(cmd, timeout, ctx)
+    }
+
+    fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
+        self.inner.run_shell(req, ctx)
+    }
+
+    fn print(&self, stream: LogStream, text: &str, ctx: &RunContext) -> io::Result<()> {
+        self.inner.print(stream, text, ctx)
+    }
+}
+
+/// Spins until `cond` holds, and cuts `stop` rather than panicking past [`GATE_BOUND`]: a
+/// panic here would unwind into `thread::scope`'s join and hang behind a run parked on a
+/// lane, where the cut lets every waiter abandon and the test's assertions fail out loud.
+fn settle_or_cut(stop: &StopToken, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + GATE_BOUND;
+    while !cond() {
+        if Instant::now() >= deadline {
+            stop.stop();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The `site` run of `body` beside the card's lane `heavy`, `capacity` places wide.
+fn lane_run(body: &str, capacity: usize) -> Harness {
+    Harness::new(body, &format!("heavy :: queue {{ capacity {capacity} }}\n"))
+}
+
+#[test]
+fn a_block_holds_one_place_while_it_runs_and_none_before_or_after() {
+    // On a free lane two places wide, the block takes exactly one place for its own steps,
+    // none for the run's steps around it, and no wait: no `QueueWait` node and nothing
+    // reported but its breadcrumb.
+    let h = lane_run(
+        "$ ./fetch.sh\nwith queue(heavy) {\n  $ ./build.sh --target 'x86_64 — 重い'\n}\n$ ./report.sh",
+        2,
+    );
+    let probe = LaneProbe::new(h.lane("heavy"));
+    assert_eq!(h.run_over(&probe, &h.ctx()), Signal::Proceed);
+    assert_eq!(
+        probe.seen(),
+        [
+            ("./fetch.sh".to_string(), 0),
+            ("./build.sh --target 'x86_64 — 重い'".to_string(), 1),
+            ("./report.sh".to_string(), 0),
+        ]
+    );
+    let (queue, parent, kind) = h.node("heavy");
+    assert_eq!((parent, kind), (None, NodeKind::Queue));
+    assert_eq!(h.node("./build.sh --target 'x86_64 — 重い'").1, Some(queue));
+    assert_eq!(h.closed("heavy").0, NodeStatus::Ok);
+    assert!(
+        !h.opened()
+            .iter()
+            .any(|(.., kind, _)| *kind == NodeKind::QueueWait),
+        "an uncontended block waited: {:?}",
+        h.opened()
+    );
+    assert!(h
+        .reporter
+        .snapshot()
+        .contains(&"step:site:queue heavy".to_string()));
+    assert!(
+        !h.reporter
+            .snapshot()
+            .iter()
+            .any(|e| e.starts_with("run_queue")),
+        "{:?}",
+        h.reporter.snapshot()
+    );
+}
+
+#[test]
+fn a_block_on_a_full_lane_waits_for_its_place_and_reports_the_wait() {
+    // Another run holds the lane's one place: the block's step does not run while the block
+    // waits in the line, the run is reported waiting on the lane until the place is taken,
+    // and the wait is a `QueueWait` node beside the `Queue` node, timed on the run's clock.
+    let mut h = lane_run(
+        "$ echo before\nwith queue(heavy) {\n  $ echo inside\n}\n$ echo after",
+        1,
+    );
+    h.clock = SteppingClock::new([], Duration::from_millis(250));
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    let ctx = h.ctx();
+    let held = lane.hold();
+    let signal = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_over(&probe, &ctx));
+        settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+        std::thread::sleep(crate::sync::STOP_POLL * 2);
+        assert_eq!(probe.seen(), [("echo before".to_string(), 1)]);
+        assert_eq!(
+            h.reporter.snapshot().last().unwrap(),
+            "run_queued:site:heavy"
+        );
+        drop(held);
+        run.join().unwrap()
+    });
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(
+        probe.seen(),
+        [
+            ("echo before".to_string(), 1),
+            ("echo inside".to_string(), 1),
+            ("echo after".to_string(), 0),
+        ]
+    );
+    let lane_events: Vec<String> = h
+        .reporter
+        .snapshot()
+        .into_iter()
+        .filter(|e| e.starts_with("run_queue") || e.starts_with("step:"))
+        .collect();
+    assert_eq!(
+        lane_events,
+        [
+            "run_queued:site:heavy",
+            "run_queue_entered:site",
+            "step:site:queue heavy"
+        ]
+    );
+    let kinds: Vec<(Option<u64>, NodeKind, String)> = h
+        .opened()
+        .into_iter()
+        .filter(|(.., kind, _)| matches!(kind, NodeKind::Queue | NodeKind::QueueWait))
+        .map(|(_, parent, kind, label)| (parent, kind, label))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (None, NodeKind::QueueWait, "heavy".to_string()),
+            (None, NodeKind::Queue, "heavy".to_string()),
+        ]
+    );
+    let wait = h
+        .events()
+        .into_iter()
+        .find_map(|ev| match ev {
+            TraceEvent::Closed {
+                id,
+                status,
+                elapsed_ms,
+                ..
+            } if id == kinds_id(&h, NodeKind::QueueWait) => Some((status, elapsed_ms)),
+            _ => None,
+        })
+        .expect("the wait closed");
+    assert_eq!(wait, (NodeStatus::Ok, 250));
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+/// The id of the first node of `kind` the run opened.
+#[track_caller]
+fn kinds_id(h: &Harness, kind: NodeKind) -> u64 {
+    h.opened()
+        .into_iter()
+        .find(|(_, _, k, _)| *k == kind)
+        .unwrap_or_else(|| panic!("no {kind:?} node"))
+        .0
+}
+
+/// A run of a service on the lane, as its [`QueuedRunner`] runs it: it logs `low` into the
+/// order log with the lane's places out.
+struct LowRun(Arc<Mutex<Vec<(String, usize)>>>, Arc<QueueSlot>);
+
+impl StepsRunner for LowRun {
+    fn run_once(&self, _base: &RunContext) -> Signal {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(("low".to_string(), self.1.held()));
+        Signal::Proceed
+    }
+
+    fn run_body(&self, _base: &RunContext, _body: &Body) -> Signal {
+        Signal::Proceed
+    }
+}
+
+#[test]
+fn blocks_take_the_lane_by_priority_then_arrival_beside_service_runs() {
+    // One line for blocks and runs: a `normal` block arrives first, a `high` block after it
+    // and a `low` service run last; the freed lane goes to the `high`, then the `normal`,
+    // then the `low`, each alone on the lane of one.
+    let body = |tag: &str| format!("with queue(heavy) {{\n  $ echo in-{tag}\n}}\n$ echo done");
+    let lanes = QueueRegistry::new();
+    let normal = lane_run(&body("normal"), 1).on_lanes(&lanes, QueuePriority::Normal);
+    lanes.apply_capacity(&normal.config.queues);
+    let high = lane_run(&body("high"), 1).on_lanes(&lanes, QueuePriority::High);
+    let lane = lanes.slot("heavy");
+    let log = Arc::default();
+    let (normal_probe, high_probe) = (
+        LaneProbe::logging(Arc::clone(&lane), &log),
+        LaneProbe::logging(Arc::clone(&lane), &log),
+    );
+    let low = QueuedRunner::new(
+        Arc::new(LowRun(Arc::clone(&log), Arc::clone(&lane))),
+        Lane::new(Arc::clone(&lane), QueuePriority::Low),
+        ReportHandle::noop(),
+    );
+    let stop = StopToken::new();
+    let (normal_ctx, high_ctx, low_ctx) = (
+        normal.ctx().with_stop(stop.clone()),
+        high.ctx().with_stop(stop.clone()),
+        high.ctx().with_stop(stop.clone()),
+    );
+    let held = lane.hold();
+    std::thread::scope(|scope| {
+        scope.spawn(|| normal.run_over(&normal_probe, &normal_ctx));
+        settle_or_cut(&stop, || lane.waiting() == 1);
+        scope.spawn(|| high.run_over(&high_probe, &high_ctx));
+        settle_or_cut(&stop, || lane.waiting() == 2);
+        scope.spawn(|| low.run_once(&low_ctx));
+        settle_or_cut(&stop, || lane.waiting() == 3);
+        drop(held);
+    });
+    let order: Vec<(String, usize)> = log
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .filter(|(cmd, _)| cmd != "echo done")
+        .cloned()
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("echo in-high".to_string(), 1),
+            ("echo in-normal".to_string(), 1),
+            ("low".to_string(), 1),
+        ]
+    );
+}
+
+#[test]
+fn a_paused_lane_holds_a_block_until_its_capacity_lets_it_in() {
+    // At capacity 0 nobody holds the lane, yet the block waits; a capacity set, the call
+    // `daemon.set_capacity` and `afkd queue` both end in, lets it in, and it then fills the
+    // place it took like any run.
+    let h = lane_run(
+        "$ echo before\nwith queue(heavy) {\n  $ echo inside\n}\n$ echo after",
+        0,
+    );
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    let ctx = h.ctx();
+    let signal = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_over(&probe, &ctx));
+        settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+        std::thread::sleep(crate::sync::STOP_POLL * 2);
+        assert_eq!(lane.held(), 0, "the paused lane granted a place");
+        assert_eq!(probe.seen(), [("echo before".to_string(), 0)]);
+        lane.set_capacity(1);
+        run.join().unwrap()
+    });
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(
+        probe.seen(),
+        [
+            ("echo before".to_string(), 0),
+            ("echo inside".to_string(), 1),
+            ("echo after".to_string(), 0),
+        ]
+    );
+}
+
+#[test]
+fn a_lane_the_run_holds_takes_no_second_place() {
+    // On a lane of one, held elsewhere: a run whose context holds the lane, its service's
+    // own, goes straight through its block, with no node, no wait and nothing reported.
+    let h = lane_run("with queue(heavy) {\n  $ echo in\n}\n$ echo out", 1);
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    let ctx = h.ctx().with_lane_held("heavy");
+    let held = lane.hold();
+    let signal = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_over(&probe, &ctx));
+        settle_or_cut(&ctx.stop, || run.is_finished());
+        run.join().unwrap()
+    });
+    drop(held);
+    assert_eq!(signal, Signal::Proceed);
+    assert_eq!(probe.seen().len(), 2, "{:?}", probe.seen());
+    assert!(
+        !h.opened()
+            .iter()
+            .any(|(.., kind, _)| matches!(kind, NodeKind::Queue | NodeKind::QueueWait)),
+        "{:?}",
+        h.opened()
+    );
+    assert!(!h
+        .reporter
+        .snapshot()
+        .iter()
+        .any(|e| e.starts_with("run_queue")));
+
+    // A block inside a block on the same lane, and `parallel` branches inside it, each on
+    // the lane again: every step runs on the one place the outer block took, and the run
+    // ends rather than deadlocking the lane of one on itself.
+    let h = lane_run(
+        "with queue(heavy) {\n  with queue(heavy) {\n    $ echo inner\n  }\n  parallel {\n    with queue(heavy) {\n      $ echo 'a — 並列'\n    }\n    with queue(heavy) {\n      $ echo b\n    }\n  }\n}\n$ echo out",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    let ctx = h.ctx();
+    let signal = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_over(&probe, &ctx));
+        settle_or_cut(&ctx.stop, || run.is_finished());
+        run.join().unwrap()
+    });
+    assert_eq!(signal, Signal::Proceed);
+    let mut seen = probe.seen();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            ("echo 'a — 並列'".to_string(), 1),
+            ("echo b".to_string(), 1),
+            ("echo inner".to_string(), 1),
+            ("echo out".to_string(), 0),
+        ]
+    );
+    let queues = h
+        .opened()
+        .into_iter()
+        .filter(|(.., kind, _)| *kind == NodeKind::Queue)
+        .count();
+    assert_eq!(queues, 1, "a block on a held lane opened a node");
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+}
+
+#[test]
+fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
+    // A drain or a service stop winds the run down while its block waits: the wait ends, the
+    // run fails at the `with` with its block not run, the wait closes killed and is reported
+    // over, and the line is left empty for the runs behind it.
+    let h = lane_run(
+        "$ echo before\nwith queue(heavy) {\n  $ echo never\n}\n$ echo after",
+        1,
+    );
+    let lane = h.lane("heavy");
+    let probe = LaneProbe::new(Arc::clone(&lane));
+    let ctx = h.ctx();
+    let held = lane.hold();
+    let signal = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_over(&probe, &ctx));
+        settle_or_cut(&ctx.stop, || lane.waiting() == 1);
+        ctx.stop.wind_down();
+        run.join().unwrap()
+    });
+    drop(held);
+    assert_eq!(
+        signal,
+        h.fault("with queue(heavy)", "stopped while waiting on queue heavy")
+    );
+    assert_eq!(probe.seen(), [("echo before".to_string(), 1)]);
+    assert_eq!(h.closed("heavy").0, NodeStatus::Killed);
+    assert_eq!(h.node("heavy").2, NodeKind::QueueWait);
+    let lane_events: Vec<String> = h
+        .reporter
+        .snapshot()
+        .into_iter()
+        .filter(|e| e.starts_with("run_queue"))
+        .collect();
+    assert_eq!(
+        lane_events,
+        ["run_queued:site:heavy", "run_queue_entered:site"]
+    );
+    assert_eq!((lane.held(), lane.waiting()), (0, 0));
+
+    // A stop cuts the wait, not the block: on a free lane a wound-down run still takes its
+    // place and runs its block to the end, as it runs every other statement.
+    let h = lane_run(
+        "$ echo before\nwith queue(heavy) {\n  $ echo inside\n}\n$ echo after",
+        1,
+    );
+    let probe = LaneProbe::new(h.lane("heavy"));
+    let ctx = h.ctx();
+    ctx.stop.wind_down();
+    assert_eq!(h.run_over(&probe, &ctx), Signal::Proceed);
+    assert_eq!(probe.seen()[1], ("echo inside".to_string(), 1));
 }

@@ -42,6 +42,10 @@ pub enum NodeKind {
     Sandbox,
     /// A worktree scope.
     Worktree,
+    /// A `with queue(…)` block holding its place on a lane.
+    Queue,
+    /// A `with queue(…)` block's wait for a place on a lane, opened only when it waits.
+    QueueWait,
     /// A guard decision.
     Guard,
     /// A `parallel` block.

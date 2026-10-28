@@ -653,6 +653,18 @@ fn a_steps_frame_is_the_service_slot_the_formatter_cuts_out() {
 }
 
 #[test]
+fn a_queue_block_frames_its_lane_once() {
+    // A steps fence's `with queue(lane)` brings the lane it takes, once however often the
+    // fragment names it; a lane of another package is defined there, and the prose of a
+    // `$` line frames nothing.
+    let steps = "with queue(gpu) {\n  $ ./render.sh --scene \"夜景 ✓\" queue(nothing)\n}\n\
+                 with queue(ops.heavy) {\n  $ ./build.sh\n}\n";
+    assert_eq!(frame_definitions(steps), "gpu :: queue\n");
+    let resized = format!("{steps}_ = daemon.set_capacity(gpu, 2)\nwith queue(gpu) {{\n}}\n");
+    assert_eq!(frame_definitions(&resized), "gpu :: queue\n");
+}
+
+#[test]
 fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
     // The raw rest of the line after `:=`, `=` or `return`, and the line a `\` continues,
     // name nothing, as on a `$` line; a `#{…}` inside the command is still read as code.

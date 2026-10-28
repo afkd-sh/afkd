@@ -357,7 +357,7 @@ impl Evaluator<'_, '_> {
                 Ok(Val::Session(Box::new(Session { agent, key })))
             }
             // The withables are values only `with` takes, which reads them itself.
-            (None, "sandbox") | (Some("git"), "worktree") | (Some("env"), "vars") => {
+            (None, "sandbox" | "queue") | (Some("git"), "worktree") | (Some("env"), "vars") => {
                 Err(frame.fault("a core.Scope is only valid directly after with (lang-v2 §15.1)"))
             }
             (ns, name) => {

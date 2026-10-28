@@ -24,7 +24,9 @@ use crate::treeview::{self, TreeRow};
 ///
 /// [`Queued`](Badge::Queued) and [`Checking`](Badge::Checking) are a poller's pre-run detour,
 /// `Idle → Queued → Checking → Busy`, or back to `Idle` when the check finds nothing. They only
-/// ever displace `Idle`, so they need no record of what they displaced. `Starting` and
+/// ever displace `Idle`, so they need no record of what they displaced. A running run whose
+/// `with queue(…)` block waits for a place reads `Queued` too, `Busy → Queued → Busy`, its run
+/// clock running on through the wait. `Starting` and
 /// `Stopping` are set optimistically by the dashboard and confirmed by the engine's events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Badge {
@@ -34,7 +36,8 @@ pub enum Badge {
     Idle,
     /// Parked at a `queue NAME` lane's door. Nothing has run, so the elapsed is the wait's
     /// dwell. It promises a turn, not a run: the beat takes the lane before it looks at its
-    /// board, and may find nothing.
+    /// board, and may find nothing. Also a running run whose `with queue(…)` block waits for
+    /// a place on a lane, [`CardModel::waiting_on`].
     Queued,
     /// Asking the vendor for work: the identity resolve, the stale-claim reap and the
     /// poll and claim, which can take tens of seconds. It burns no run clock either.
@@ -248,6 +251,9 @@ pub struct CardModel {
     /// The lane's live capacity, which `+`/`-` compute their absolute target from; moved on
     /// every card sharing the lane. `None` when the daemon sent none.
     pub queue_capacity: Option<u32>,
+    /// The lane a running run's `with queue(…)` block is waiting on; empty while no block
+    /// waits. The run's own lane stays [`queue`](Self::queue).
+    pub waiting_on: String,
     /// The current state badge.
     pub badge: Badge,
     /// The most recent breadcrumb: the step last entered, or the last failure reason.
@@ -416,6 +422,7 @@ impl CardModel {
             queue: String::new(),
             queue_priority: String::new(),
             queue_capacity: None,
+            waiting_on: String::new(),
             badge: Badge::Starting,
             breadcrumb: String::new(),
             runs: 0,
@@ -449,11 +456,13 @@ impl CardModel {
         }
     }
 
-    /// Whether the card has a run a forced shutdown would interrupt: a run is live, and a
-    /// card stopped mid-run keeps its stamp while `Stopping`. A run in flight also still holds
-    /// its lane slot.
+    /// Whether the card has a run a forced shutdown would interrupt: a run is live, a run
+    /// parked mid-run on a `with queue(…)` lane reads `Queued` and is live too, and a card
+    /// stopped mid-run keeps its stamp while `Stopping`. A run in flight also still holds its
+    /// lane slot. A `Queued` card waiting to start its run carries no stamp.
     fn is_in_flight(&self) -> bool {
-        self.in_flight_since.is_some() && matches!(self.badge, Badge::Busy | Badge::Stopping)
+        self.in_flight_since.is_some()
+            && matches!(self.badge, Badge::Busy | Badge::Queued | Badge::Stopping)
     }
 
     /// Whether the service is executing its own code right now, `init`, a run or its cleanup,
@@ -631,9 +640,10 @@ pub(crate) struct QueueLane<'a> {
     pub(crate) lane: &'a str,
     /// The lane's live capacity, `None` when no member reported one.
     pub(crate) capacity: Option<u32>,
-    /// Lane-mates holding a slot (`Busy` or `Checking`, or with a run in flight).
+    /// Lane-mates holding a slot (`Busy` or `Checking`, or with a run in flight, one whose
+    /// block waits on another lane included).
     pub(crate) held: usize,
-    /// Lane-mates waiting at the door (`Queued`).
+    /// Lane-mates waiting at the door (`Queued` with no run in flight).
     pub(crate) waiting: usize,
 }
 
@@ -1661,27 +1671,29 @@ impl DashboardModel {
 
     /// The cards visible under the needle and the busy lens, in config order. The needle
     /// matches a service or its group name, case-insensitively; the lens keeps the cards
-    /// running something of their own plus the `Crashed` alarm, since a lens that can hide an
-    /// alarm is a trap. Filtering in this one funnel reaches the rows, a group's rollup and
-    /// the selection at once.
+    /// running something of their own, a run waiting mid-run on a lane included, plus the
+    /// `Crashed` alarm, since a lens that can hide an alarm is a trap. Filtering in this one
+    /// funnel reaches the rows, a group's rollup and the selection at once.
     pub fn visible_cards(&self) -> impl Iterator<Item = &CardModel> {
         let busy_only = self.ui.busy_only;
-        self.needle_cards()
-            .filter(move |c| !busy_only || c.badge.is_working() || c.badge == Badge::Crashed)
+        self.needle_cards().filter(move |c| {
+            !busy_only || c.badge.is_working() || c.is_in_flight() || c.badge == Badge::Crashed
+        })
     }
 
     /// The distinct queue lanes on the board, sorted by name, folded from every card rather
     /// than the visible ones: hiding `ops.gpu` because no service name matched would hide
     /// the lever the operator went looking for. Capacity is the `max` over members, so one
     /// `None` cannot blank a row; `held` counts `Busy` and `Checking` members and any still
-    /// draining a run, `waiting` the `Queued` ones. Board counts, never the daemon's slot
-    /// totals, so the section and the rows above it cannot disagree.
+    /// running a run, `waiting` the `Queued` ones whose run has not started. A member whose
+    /// run waits mid-run on another lane still holds its own. Board counts, never the daemon's
+    /// slot totals, so the section and the rows above it cannot disagree.
     pub(crate) fn queue_lanes(&self) -> Vec<QueueLane<'_>> {
         let mut lanes: Vec<QueueLane<'_>> = Vec::new();
         for card in self.cards.iter().filter(|c| !c.queue.is_empty()) {
             let held = (matches!(card.badge, Badge::Busy | Badge::Checking) || card.is_in_flight())
                 as usize;
-            let waiting = matches!(card.badge, Badge::Queued) as usize;
+            let waiting = (card.badge == Badge::Queued && !card.is_in_flight()) as usize;
             match lanes.iter_mut().find(|l| l.lane == card.queue) {
                 Some(lane) => {
                     lane.capacity = lane.capacity.max(card.queue_capacity);
@@ -2989,6 +3001,28 @@ impl DashboardModel {
                     card.enter(Badge::Busy, at);
                     card.in_flight_since = Some(at);
                     card.breadcrumb.clear();
+                    card.waiting_on.clear();
+                }
+            }
+            ServiceEvent::RunQueueWaiting { service, queue } => {
+                if let Some(card) = self.card_mut(&service) {
+                    // Only a running run waits mid-run. `in_flight_since` and the card's own
+                    // lane stay, so the run's clock runs on through the wait.
+                    if card.in_flight_since.is_some() {
+                        card.waiting_on = queue;
+                        card.enter(Badge::Queued, at);
+                    }
+                }
+            }
+            ServiceEvent::RunQueueEntered { service } => {
+                if let Some(card) = self.card_mut(&service) {
+                    card.waiting_on.clear();
+                    // Back to `Busy` dated from the run's start, as if it had never waited;
+                    // a card a stop moved on stays where it is.
+                    if card.badge == Badge::Queued && card.in_flight_since.is_some() {
+                        card.enter(Badge::Busy, at);
+                        card.state_entered_at = card.in_flight_since;
+                    }
                 }
             }
             ServiceEvent::StepEntered {
@@ -3002,9 +3036,11 @@ impl DashboardModel {
             ServiceEvent::RunOk { service, elapsed } => {
                 if let Some(card) = self.card_mut(&service) {
                     card.runs += 1;
+                    let mid_wait = card.badge == Badge::Queued && card.in_flight_since.is_some();
                     Self::complete_run(card, at, LastRunOutcome::Ok, elapsed);
-                    // Only from `Busy`: a card stopped mid-run keeps draining.
-                    if card.badge == Badge::Busy {
+                    // Only from a running run, `Busy` or waiting mid-run on a lane: a card
+                    // stopped mid-run keeps draining.
+                    if card.badge == Badge::Busy || mid_wait {
                         card.enter(Badge::Idle, at);
                     }
                 }
@@ -3019,8 +3055,9 @@ impl DashboardModel {
                     card.runs += 1;
                     card.fail += 1;
                     card.faulted_since_arm = true;
+                    let mid_wait = card.badge == Badge::Queued && card.in_flight_since.is_some();
                     Self::complete_run(card, at, LastRunOutcome::Failed, elapsed);
-                    if card.badge == Badge::Busy {
+                    if card.badge == Badge::Busy || mid_wait {
                         card.enter(Badge::Idle, at);
                     }
                     card.breadcrumb.clone_from(&reason);
@@ -3073,6 +3110,7 @@ impl DashboardModel {
                     }
                     card.enter(Badge::Crashed, at);
                     card.in_flight_since = None;
+                    card.waiting_on.clear();
                     // Set-only here: only the `Paused(true)` reclaim lifts a poison.
                     if poisoned {
                         card.poisoned = true;
@@ -3208,6 +3246,7 @@ impl DashboardModel {
             });
         }
         card.in_flight_since = None;
+        card.waiting_on.clear();
     }
 
     /// Posts a transient flash at `now`, replacing any other and resetting the expiry.
@@ -4676,6 +4715,11 @@ mod tests {
             reason: "afkd: board unreachable".into(),
         };
         let armed = ServiceEvent::Armed { service: svc() };
+        let lane_wait = ServiceEvent::RunQueueWaiting {
+            service: svc(),
+            queue: "ops.重い".into(),
+        };
+        let lane_entered = ServiceEvent::RunQueueEntered { service: svc() };
         let ghost = ServiceSpec {
             trigger_label: "interval 2h".into(),
             group: "new".into(),
@@ -4815,6 +4859,45 @@ mod tests {
                 Some(Folded {
                     badge: Badge::Stopping,
                     in_flight: true,
+                    ..seed.clone()
+                }),
+            ),
+            (
+                "a run's block waits on a lane",
+                vec![started.clone(), lane_wait.clone()],
+                Some(Folded {
+                    badge: Badge::Queued,
+                    in_flight: true,
+                    ..seed.clone()
+                }),
+            ),
+            (
+                "a run's block takes its place",
+                vec![started.clone(), lane_wait.clone(), lane_entered.clone()],
+                Some(Folded {
+                    badge: Badge::Busy,
+                    in_flight: true,
+                    ..seed.clone()
+                }),
+            ),
+            (
+                "a run ends while its block waits",
+                vec![started.clone(), lane_wait.clone(), failed.clone()],
+                Some(Folded {
+                    badge: Badge::Idle,
+                    counts: (1, 1, 0),
+                    breadcrumb: "boom".into(),
+                    last_error: Some("boom".into()),
+                    last_run: Some((LastRunOutcome::Failed, s(3))),
+                    busy_total: s(3),
+                    ..seed.clone()
+                }),
+            ),
+            (
+                "a lane wait with no run in flight",
+                vec![armed.clone(), lane_wait.clone(), lane_entered.clone()],
+                Some(Folded {
+                    badge: Badge::Idle,
                     ..seed.clone()
                 }),
             ),
@@ -8790,11 +8873,150 @@ mod tests {
                 },
                 1,
             ),
+            // A run whose `with queue` block waits mid-run is still in flight, and a forced
+            // stop would interrupt it.
+            (
+                ServiceEvent::RunStarted {
+                    service: "poll_inbox".into(),
+                },
+                2,
+            ),
+            (
+                ServiceEvent::RunQueueWaiting {
+                    service: "poll_inbox".into(),
+                    queue: "ops.重い".into(),
+                },
+                2,
+            ),
+            (
+                ServiceEvent::RunQueueEntered {
+                    service: "poll_inbox".into(),
+                },
+                2,
+            ),
+            (
+                ServiceEvent::RunQueueWaiting {
+                    service: "poll_inbox".into(),
+                    queue: "ops.重い".into(),
+                },
+                2,
+            ),
+            (
+                ServiceEvent::RunOk {
+                    service: "poll_inbox".into(),
+                    elapsed: Duration::ZERO,
+                },
+                1,
+            ),
+            // A run waiting at its lane's door has not started: nothing to interrupt.
+            (
+                ServiceEvent::Queued {
+                    service: "standup_prep".into(),
+                    queue: "ops.重い".into(),
+                },
+                1,
+            ),
         ] {
             let what = format!("{event:?}");
             fold(&mut m, event);
             assert_eq!(m.in_flight_count(), want, "after {what}");
         }
+    }
+
+    #[test]
+    fn a_mid_run_lane_wait_keeps_the_run_its_clock_and_its_own_lane() {
+        // A running run whose block waits on another lane reads `Queued` from the wait's
+        // start, naming the lane it waits on, while its run clock and its own lane stay; the
+        // place taken, it is `Busy` again, dated from the run's start as if it never waited.
+        let mut m = queue_board();
+        let at = |secs| m.started + Duration::from_secs(secs);
+        let (t10, t20, t50) = (at(10), at(20), at(50));
+        let svc = || "shipping.io-sync".to_string();
+        m.apply(ServiceEvent::RunStarted { service: svc() }, t10);
+        m.apply(
+            ServiceEvent::RunQueueWaiting {
+                service: svc(),
+                queue: "ops.gpu".into(),
+            },
+            t20,
+        );
+        let card = m.cards.iter().find(|c| c.name == svc()).unwrap();
+        assert_eq!(card.badge, Badge::Queued);
+        assert_eq!(
+            card.in_flight_since,
+            Some(t10),
+            "the wait restarted the run clock"
+        );
+        assert_eq!(card.state_entered_at, Some(t20));
+        assert_eq!(card.waiting_on, "ops.gpu");
+        assert_eq!(card.queue, "ops.io", "the wait renamed the card's own lane");
+
+        m.apply(ServiceEvent::RunQueueEntered { service: svc() }, t50);
+        let card = m.cards.iter().find(|c| c.name == svc()).unwrap();
+        assert_eq!(card.badge, Badge::Busy);
+        assert_eq!(card.in_flight_since, Some(t10));
+        assert_eq!(card.state_entered_at, Some(t10));
+        assert!(card.waiting_on.is_empty());
+    }
+
+    #[test]
+    fn queue_lanes_count_a_mid_run_waiter_held_not_waiting() {
+        // A lane member whose run waits mid-run on another lane still holds its own lane's
+        // place and waits at no door of it; a member waiting to start its run is the one
+        // that waits.
+        let mut m = queue_board();
+        let lane = |m: &DashboardModel, name: &str| {
+            let lanes = m.queue_lanes();
+            let lane = lanes.iter().find(|l| l.lane == name).unwrap();
+            (lane.held, lane.waiting)
+        };
+        let gpu = lane(&m, "ops.gpu");
+        assert_eq!(gpu.1, 1, "the pre-run Queued member waits");
+        let svc = || "shipping.io-sync".to_string();
+        let t = m.started;
+        m.apply(ServiceEvent::RunStarted { service: svc() }, t);
+        m.apply(
+            ServiceEvent::RunQueueWaiting {
+                service: svc(),
+                queue: "ops.gpu".into(),
+            },
+            t,
+        );
+        assert_eq!(lane(&m, "ops.io"), (1, 0));
+        assert_eq!(
+            lane(&m, "ops.gpu"),
+            gpu,
+            "a block's wait is not a lane member's"
+        );
+    }
+
+    #[test]
+    fn the_busy_lens_keeps_a_run_waiting_on_a_lane() {
+        // The lens keeps a running run while its block waits on a lane, though it reads
+        // `Queued`: the run is still something of the service's own in flight. A card
+        // `Queued` before its run starts stays out, as the lens has always left it.
+        let mut m = every_badge_board();
+        let t = m.started;
+        m.apply(
+            ServiceEvent::RunStarted {
+                service: "lunchbox.reports_📈_début".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::RunQueueWaiting {
+                service: "lunchbox.reports_📈_début".into(),
+                queue: "ops.重い".into(),
+            },
+            t,
+        );
+        m.apply_intent(UiIntent::FilterBusyToggle);
+        let names = visible_names(&m);
+        assert!(
+            names.iter().any(|n| n == "lunchbox.reports_📈_début"),
+            "{names:?}"
+        );
+        assert!(!names.iter().any(|n| n == "afkd.builder"), "{names:?}");
     }
 
     #[test]

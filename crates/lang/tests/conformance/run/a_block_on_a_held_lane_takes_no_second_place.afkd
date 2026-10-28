@@ -1,0 +1,28 @@
+// case: run
+// spec: 15.2
+// A block on a lane the run already holds takes no second place: a block inside a block on
+// the same lane, and `parallel` branches inside it, all run on the one place the outer
+// block took, so a lane of one never waits on itself.
+import "core"; import "core:manual"
+
+heavy :: queue
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    with queue(heavy) {
+      $ echo "outer ✓"
+      with queue(heavy) {
+        $ echo "inner 重い"
+      }
+      parallel(max=1) {
+        with queue(heavy) {
+          $ echo "branch a"
+        }
+        with queue(heavy) {
+          $ echo "branch b"
+        }
+      }
+    }
+    $ echo done
+  }
+}

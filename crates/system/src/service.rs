@@ -18,14 +18,14 @@ use afkd_engine::eval::Interpreter;
 use afkd_engine::filesystem::FileSystem;
 use afkd_engine::log::{JsonlTraceSink, RunFileLog, RunFileTee};
 use afkd_engine::logclock::LogClock;
-use afkd_engine::queue::QueueRegistry;
+use afkd_engine::queue::{Lane, QueueRegistry};
 use afkd_engine::run_id::{run_id, RunKind};
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
 use afkd_engine::step::{Body, RunFacts, StepsRunner};
 use afkd_engine::worker::Worker;
-use afkd_lang::{Agent, EnvBinding, Workflow};
+use afkd_lang::{Agent, EnvBinding, QueuePriority, Workflow};
 
 use crate::clock::SystemClock;
 use crate::command::ShellCommandRunner;
@@ -100,6 +100,10 @@ pub struct ServiceRunner {
     /// The process-wide lane registry `daemon.reset_capacity` reads. Read per run, not
     /// snapshotted, since a reload that only edits a capacity keeps this runner.
     queues: Arc<QueueRegistry>,
+    /// The service's own lane, whose place every run holds, so a `with queue(…)` on it inside
+    /// `on_run` goes straight through; its level is the one every `with queue(…)` block of the
+    /// service waits at. `None` for a service on no lane.
+    lane: Option<Lane>,
     /// The seam a plugin action no trigger child serves runs through; the default faults
     /// every call.
     plugin_calls: Arc<dyn PluginCalls + Send + Sync>,
@@ -146,6 +150,7 @@ impl std::fmt::Debug for ServiceRunner {
             .field("service_env", &self.service_env.keys())
             .field("skill_prep", &self.skill_prep)
             .field("queues", &self.queues)
+            .field("lane", &self.lane)
             .field("worker_capture", &self.worker_capture)
             .field("narration", &self.narration)
             .field("run_log", &self.run_log)
@@ -195,6 +200,7 @@ impl ServiceRunner {
             service_env,
             skill_prep: SkillPrep::default(),
             queues: QueueRegistry::new(),
+            lane: None,
             plugin_calls: Arc::new(NoPluginCalls),
             worker_capture: None,
             narration: None,
@@ -220,6 +226,12 @@ impl ServiceRunner {
     /// Sets the lane registry `daemon.reset_capacity` restores a declared capacity from.
     pub fn with_queues(mut self, queues: Arc<QueueRegistry>) -> Self {
         self.queues = queues;
+        self
+    }
+
+    /// Sets the service's own lane, the one its runs hold a place on.
+    pub fn with_lane(mut self, lane: Option<Lane>) -> Self {
+        self.lane = lane;
         self
     }
 
@@ -421,6 +433,10 @@ impl ServiceRunner {
         }
         let started = self.clock.now();
         let declared = self.queues.declared();
+        let priority = self
+            .lane
+            .as_ref()
+            .map_or(QueuePriority::Normal, Lane::priority);
         let facts = Interpreter::new(
             &*self.worker,
             &self.commands,
@@ -435,6 +451,7 @@ impl ServiceRunner {
             &self.skill_prep,
         )
         .with_queues(&declared)
+        .with_lanes(&self.queues, priority)
         .with_plugin_calls(&*self.plugin_calls)
         .run(body, ctx);
         if let Some(sink) = sink {
@@ -503,7 +520,7 @@ impl StepsRunner for ServiceRunner {
 
     fn run_once_facts(&self, base: &RunContext) -> RunFacts {
         // `duration` stays zero: the `ReportingRunner` stamps the authoritative span.
-        self.run_in(base, &self.on_trigger)
+        self.run_in(base, &self.on_trigger, true)
     }
 
     fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
@@ -512,7 +529,7 @@ impl StepsRunner for ServiceRunner {
         if body.is_empty() {
             return Signal::Proceed;
         }
-        self.run_in(base, body).outcome
+        self.run_in(base, body, false).outcome
     }
 }
 
@@ -520,11 +537,18 @@ impl ServiceRunner {
     /// Runs `body` once from `base`, the path a run and an `init`/`cleanup` body share, so a
     /// lifecycle spawn is confined exactly as a run's: derives the context, opens the run's
     /// files and registers its token for the body's extent, interprets, disposes of the run dir.
-    fn run_in(&self, base: &RunContext, body: &Body) -> RunFacts {
+    /// `on_lane` is whether `body` holds the service's lane: a run does, and `init`/`cleanup`
+    /// never take it.
+    fn run_in(&self, base: &RunContext, body: &Body, on_lane: bool) -> RunFacts {
         let ctx = match self.context_for(base) {
             Ok(ctx) => ctx,
             // An unresolvable run-injected reference faults the run before any step.
             Err(msg) => return RunFacts::of(Signal::Fault(msg)),
+        };
+        // Stamped on the derived context: the `PerRunSubdir` arm rebuilds it from scratch.
+        let ctx = match (&self.lane, on_lane) {
+            (Some(lane), true) => ctx.with_lane_held(lane.name()),
+            _ => ctx,
         };
         // Captured before the guards so the reap can find it after they drop.
         let run_dir = ctx.scratch_dir.clone();
@@ -1836,5 +1860,164 @@ $ touch never"#;
             "ünï 日本\nzwei"
         );
         assert!(!work.path().join("never").exists());
+    }
+    /// `daemon.afkd` declaring the lane `heavy`, one place wide, and service `site`, on that
+    /// lane when `on_lane`, whose run takes it for one block between two marker files.
+    fn lane_site(on_lane: bool) -> String {
+        let queue = if on_lane { "  queue heavy\n\n" } else { "" };
+        format!(
+            "import \"core\"; import \"core:manual\"\n\n\
+             heavy :: queue\n\n\
+             site :: service(manual) {{\n{queue}  on_run proc(run: core.Run) {{\n    \
+             $ touch before\n    \
+             with queue(heavy) {{\n      $ touch 'inside — 重い'\n    }}\n  }}\n}}\n"
+        )
+    }
+
+    /// Holds `lane` on a thread of its own until `release` flips or a bound runs out, so a
+    /// regression reds rather than hangs.
+    fn hold_elsewhere<'s>(
+        scope: &'s std::thread::Scope<'s, '_>,
+        lane: &'s afkd_engine::queue::QueueSlot,
+        release: &'s std::sync::atomic::AtomicBool,
+    ) {
+        scope.spawn(move || {
+            let _held = lane.hold();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !release.load(std::sync::atomic::Ordering::SeqCst)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        while lane.held() == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Waits up to five seconds for `cond`, winding `stop` down if it never holds, so a run
+    /// parked on a lane ends and the test's assertions say what went wrong.
+    fn settle_or_wind_down(stop: &afkd_engine::sync::StopToken, cond: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !cond() {
+            if std::time::Instant::now() >= deadline {
+                stop.wind_down();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// A run holds its service's own lane, so a `with queue` on it inside `on_run` takes no
+    /// second place: on a lane of one held by the run's own guard, here another thread's, the
+    /// block runs straight through. The same code as an `init`/`cleanup` body holds no lane,
+    /// so there the block waits for its place like any other taker.
+    #[test]
+    fn a_run_holds_its_own_lane_and_its_lifecycle_bodies_do_not() {
+        use afkd_engine::queue::Lane;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let config = v2_config(&lane_site(true));
+        let queues = QueueRegistry::new();
+        queues.apply_capacity(&config.queues);
+        let slot = queues.slot("heavy");
+        let work = TempDir::new().unwrap();
+        let runner = site_runner(&work, &config)
+            .with_queues(Arc::clone(&queues))
+            .with_lane(Some(Lane::new(
+                Arc::clone(&slot),
+                afkd_lang::QueuePriority::High,
+            )))
+            .with_naming_clock(fixed_clock());
+        let base = base_in(&work);
+        let inside = work.path().join("inside — 重い");
+
+        let release = AtomicBool::new(false);
+        let ran = std::thread::scope(|scope| {
+            hold_elsewhere(scope, &slot, &release);
+            let run = scope.spawn(|| runner.run_once(&base));
+            settle_or_wind_down(&base.stop, || run.is_finished());
+            let signal = run.join().unwrap();
+            release.store(true, Ordering::SeqCst);
+            signal
+        });
+        assert_eq!(ran, Signal::Proceed, "the run waited on its own lane");
+        assert!(inside.exists());
+        std::fs::remove_file(&inside).unwrap();
+
+        let site = config.services.iter().find(|s| s.name == "site").unwrap();
+        let body = Body::new(site.on_trigger.clone());
+        let release = AtomicBool::new(false);
+        let lifecycle = std::thread::scope(|scope| {
+            hold_elsewhere(scope, &slot, &release);
+            let run = scope.spawn(|| runner.run_body(&base, &body));
+            settle_or_wind_down(&base.stop, || slot.waiting() == 1);
+            assert!(
+                !inside.exists(),
+                "the lifecycle body ran its block without a place"
+            );
+            release.store(true, Ordering::SeqCst);
+            run.join().unwrap()
+        });
+        assert_eq!(lifecycle, Signal::Proceed);
+        assert!(inside.exists());
+        assert_eq!((slot.held(), slot.waiting()), (0, 0));
+    }
+
+    /// The wait for a block's place is part of the run: the run's own end record, which
+    /// `afkd runs` reads its time from, spans it, and the trace holds the wait as a
+    /// `queue_wait` node closed ok beside the block's `queue` node.
+    #[test]
+    fn the_lane_wait_is_inside_the_runs_span() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let config = v2_config(&lane_site(false));
+        let queues = QueueRegistry::new();
+        queues.apply_capacity(&config.queues);
+        let slot = queues.slot("heavy");
+        let work = TempDir::new().unwrap();
+        let trace = Arc::new(JsonlTraceSink::new());
+        let runner = site_runner(&work, &config)
+            .with_queues(Arc::clone(&queues))
+            .with_naming_clock(fixed_clock())
+            .with_trace_sink(Some(Arc::clone(&trace)));
+        let base = base_in(&work).with_trace(afkd_engine::trace::TraceHandle::new(
+            Arc::clone(&trace) as Arc<dyn afkd_engine::trace::TraceSink>,
+            "site",
+            fixed_clock(),
+        ));
+
+        let release = AtomicBool::new(false);
+        let signal = std::thread::scope(|scope| {
+            hold_elsewhere(scope, &slot, &release);
+            let run = scope.spawn(|| runner.run_once(&base));
+            settle_or_wind_down(&base.stop, || slot.waiting() == 1);
+            std::thread::sleep(Duration::from_millis(200));
+            release.store(true, Ordering::SeqCst);
+            run.join().unwrap()
+        });
+        assert_eq!(signal, Signal::Proceed);
+        let written = std::fs::read_to_string(
+            work.path()
+                .join(format!("scratch/{FIXED_NAME}/{TRACE_FILE}")),
+        )
+        .unwrap();
+        let ended = written
+            .lines()
+            .find_map(|l| l.strip_prefix("{\"ev\":\"ended\",\"outcome\":\"ok\",\"elapsed_ms\":"))
+            .unwrap_or_else(|| panic!("no ok end record: {written}"));
+        let elapsed_ms: u64 = ended.trim_end_matches('}').parse().unwrap();
+        assert!(
+            elapsed_ms >= 200,
+            "the run's span left the wait out: {written}"
+        );
+        for kind in ["\"kind\":\"queue_wait\"", "\"kind\":\"queue\""] {
+            assert!(
+                written
+                    .lines()
+                    .any(|l| l.contains(kind) && l.contains("\"label\":\"heavy\"")),
+                "no {kind} node: {written}"
+            );
+        }
     }
 }

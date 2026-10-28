@@ -1356,6 +1356,11 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"core:manual\"\njail :: sandbox { network off }\n\nsite :: service(manual) {\n  on_run proc(run: core.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
         ),
         main_case(
+            "check/whole_run_in_one_queue",
+            "every run of service \"nightly\" runs inside queue(heavy)",
+            "import \"core\"; import \"core:daily\"\nheavy :: queue { capacity 2 }\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run proc(run: core.Run) {\n    with queue(heavy) {\n      $ ./build.sh --tag \"重い ✓\"\n    }\n  }\n}\n",
+        ),
+        main_case(
             "check/named_only_proc_not_a_value",
             "its parameter ~via is named-only",
             "notify :: proc(text: string, ~via := \"slack — 通知\") {\n}\n\ngo :: proc() {\n  f := notify\n}\n",
@@ -1374,6 +1379,11 @@ fn cases() -> Vec<Case> {
             "check/prelude_not_a_value",
             "prelude function \"sh\" is not a value",
             "go :: proc() {\n  run_it := sh\n}\n",
+        ),
+        main_case(
+            "check/prelude_read_as_a_namespace",
+            "prelude function \"queue\" is not a value",
+            "import \"core\"; import \"core:daemon\"\nheavy :: queue\n\ngo :: proc() {\n  queue.set_capacity(heavy, 2)\n}\n",
         ),
         main_case(
             "check/range_binds_one_name",
@@ -2467,7 +2477,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 327;
+const SITES: usize = 329;
 
 #[test]
 fn the_catalogue_covers_every_site() {

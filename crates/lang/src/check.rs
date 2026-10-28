@@ -27,8 +27,8 @@ use crate::package::{
 };
 use crate::parser::MAX_DEPTH;
 use crate::resolve::{
-    and_list, flatten, identity, member_key, member_span, reads, slot_identity, type_not_value,
-    Origin, Resolved, Target, INSTANCE_FIXED, PRELUDE,
+    and_list, flatten, identity, member_key, member_span, reads, slot_identity, std_member_hint,
+    type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
@@ -911,6 +911,7 @@ impl<'a> Checker<'a> {
                 self.def_settings(sc, decl, def);
                 if let (DefKind::Service, Some(body)) = (def.kind, &def.body) {
                     self.slot_wrap(sc, decl, body);
+                    self.run_wrap(sc, decl, body);
                 }
             }
             DeclValue::Proc(proc) => self.proc(sc, decl, proc),
@@ -1088,6 +1089,77 @@ impl<'a> Checker<'a> {
                 "use the service's {setting} setting, which applies the {scope} to every slot"
             )),
         );
+    }
+
+    /// §15.1: a service whose `on_run` is wrapped entirely in one `queue(…)` belongs on the
+    /// lane through its own `queue` setting. Only `on_run` is read, since only a run takes a
+    /// place on a lane; a wrap on a lane other than the service's own is the one way to hold
+    /// two lanes for a whole run, and stays legal.
+    fn run_wrap(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, body: &'a Body) {
+        let setting = |key: &str| body.settings.iter().find(|s| s.key.name == key);
+        let (block, params) = match setting("on_run").map(|s| &s.value) {
+            Some(SettingValue::Block(block)) => (block, &[][..]),
+            Some(SettingValue::Slot(slot)) => (&slot.body, slot.params.as_slice()),
+            _ => return,
+        };
+        let [Stmt {
+            kind: StmtKind::With { scope, .. },
+            ..
+        }] = block.stmts.as_slice()
+        else {
+            return;
+        };
+        let Some((call, arg)) = self.queue_scope(sc.file, scope) else {
+            return;
+        };
+        // A slot parameter of the same name hides the lane; the walk reports that read.
+        let (root, _) = flatten(arg);
+        if let ExprKind::Name(name) = &root.kind {
+            if params.iter().any(|p| p.name.name == *name) {
+                return;
+            }
+        }
+        let Some(lane) = self.def_ref(sc, arg) else {
+            return;
+        };
+        let lane_text = self.text(sc.file, arg.span);
+        let hint = match setting("queue").map(|s| &s.value) {
+            None => format!("write queue {lane_text} on the service, which puts every run on the lane"),
+            Some(SettingValue::Expr(own)) => match self.def_ref(sc, own) {
+                Some(own) if std::ptr::eq(own, lane) => format!(
+                    "remove the with: the service's queue setting already puts every run on {lane_text}"
+                ),
+                _ => return,
+            },
+            Some(_) => return,
+        };
+        let name = &decl.name;
+        let shown = self.text(sc.file, call.span);
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                name.span,
+                format!("every run of service \"{}\" runs inside {shown}", name.name),
+            )
+            .hint(hint),
+        );
+    }
+
+    /// The prelude `queue(q)` call `expr` enters, parens stripped, and its one argument.
+    fn queue_scope(&self, file: FileId, expr: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+        let call = strip_parens(expr);
+        let ExprKind::Call { callee, args } = &call.kind else {
+            return None;
+        };
+        let ExprKind::Name(name) = &callee.kind else {
+            return None;
+        };
+        let (Some(Target::Prelude("queue")), [arg]) =
+            (self.lookup(file, name, callee.span), args.as_slice())
+        else {
+            return None;
+        };
+        Some((call, &arg.value))
     }
 
     /// `sandbox(…)` or `env.vars(…)`, the scope `expr` enters, if it is one of them.
@@ -4599,6 +4671,22 @@ impl<'a> Checker<'a> {
                 (Some(Target::Prelude(p)), []) => {
                     let f = stdlib::lookup(None, p).expect("every prelude function is typed");
                     return Callee::Std(f);
+                }
+                // A prelude function read as a namespace, as an old `queue.set_capacity()`
+                // writes it: the std function of that name is the fix.
+                (Some(Target::Prelude(p)), [(Member::Name(member), _)]) => {
+                    let std = resolved.files.get(&sc.file).map(|scope| &scope.std);
+                    if let Some(hint) = std.and_then(|std| std_member_hint(&member.name, std)) {
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
+                                root.span,
+                                format!("prelude function \"{p}\" is not a value"),
+                            )
+                            .hint(hint),
+                        );
+                        return Callee::Open;
+                    }
                 }
                 (Some(Target::Decl { decl, .. }), []) => return self.decl_callee(sc, decl, callee),
                 (Some(Target::Package(pkg)), [(member, _), rest @ ..]) if rest.len() <= 1 => {

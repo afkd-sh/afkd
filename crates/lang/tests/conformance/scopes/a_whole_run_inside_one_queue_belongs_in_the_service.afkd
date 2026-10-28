@@ -1,0 +1,57 @@
+// case: fail
+// spec: 15.1
+// A run wrapped whole in one `queue(…)` belongs on the lane through the service's own
+// `queue` setting, or already is there. A wrap on another lane holds two lanes for the
+// whole run, and a part of a run or an `on_start` takes no place of the service's, so
+// those stay.
+import "core"; import "core:manual"
+
+heavy :: queue { capacity 2 }
+light :: queue
+
+nightly :: service(manual) { // error: every run of service "nightly" runs inside queue(heavy) // hint: write queue heavy on the service, which puts every run on the lane
+  on_run proc(run: core.Run) {
+    with queue(heavy) {
+      $ ./build.sh "重い ✓"
+    }
+  }
+}
+
+doubled :: service(manual) { // error: every run of service "doubled" runs inside queue(heavy) // hint: remove the with: the service's queue setting already puts every run on heavy
+  queue heavy
+  on_run proc(run: core.Run) {
+    with (queue(heavy)) {
+      $ ./build.sh
+    }
+  }
+}
+
+both :: service(manual) {
+  queue light
+  on_run proc(run: core.Run) {
+    with queue(heavy) {
+      $ ./build.sh
+    }
+  }
+}
+
+partial :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ ./fetch.sh
+    with queue(heavy) {
+      $ ./build.sh
+    }
+    $ ./report.sh
+  }
+}
+
+warmup :: service(manual) {
+  on_start proc() {
+    with queue(heavy) {
+      $ ./warm.sh
+    }
+  }
+  on_run proc(run: core.Run) {
+    $ ./run.sh
+  }
+}

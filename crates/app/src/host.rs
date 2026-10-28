@@ -894,6 +894,12 @@ impl BroadcastReporter {
         let poison = matches!(&event, Event::ServiceCrashed { poisoned: true, .. });
         // …and lifted on the reclaim, the one route a poisoned service takes to `stopped`.
         let reclaim = matches!(&event, Event::ServicePaused { paused: true, .. });
+        // A block's lane wait is made durable on the entry, so a late attach reads it.
+        let waiting_on = match &event {
+            Event::RunQueueWaiting { queue, .. } => Some(Some(queue.clone())),
+            Event::RunQueueEntered { .. } => Some(None),
+            _ => None,
+        };
         let line = framed(&Frame::Event(event));
         let mut inner = lock(&self.shared);
         if let Some(only_if) = only_if {
@@ -904,6 +910,28 @@ impl BroadcastReporter {
                 .any(|s| s.name == service && s.state == only_if)
             {
                 return;
+            }
+        }
+        let state = match waiting_on {
+            // A block waits mid-run only in a run: an `on_start` block's wait moves no state.
+            Some(Some(_)) if !inner.run_started_at.contains_key(service) => None,
+            // Its close ends only the wait it opened, never a stop that moved the service on.
+            Some(None)
+                if !inner
+                    .services
+                    .iter()
+                    .any(|s| s.name == service && s.state == "queued") =>
+            {
+                None
+            }
+            _ => state,
+        };
+        if let (Some(waiting_on), Some(entry)) = (
+            waiting_on,
+            inner.services.iter_mut().find(|s| s.name == service),
+        ) {
+            if waiting_on.is_none() || state.is_some() {
+                entry.waiting_on = waiting_on;
             }
         }
         if let Some((turns, tokens, cost)) = usage {
@@ -959,6 +987,10 @@ impl BroadcastReporter {
                 }
                 "armed" | "starting" | "stopped" | "crashed" => {
                     inner.run_started_at.remove(service);
+                    // A run that ended mid-wait waits on nothing.
+                    if let Some(entry) = inner.services.iter_mut().find(|s| s.name == service) {
+                        entry.waiting_on = None;
+                    }
                 }
                 _ => {}
             }
@@ -1050,6 +1082,31 @@ impl Reporter for BroadcastReporter {
             Event::ServiceQueued {
                 service: service.to_string(),
                 queue: queue.to_string(),
+            },
+        );
+    }
+
+    fn run_queue_waiting(&self, service: &str, queue: &str) {
+        self.inner.run_queue_waiting(service, queue);
+        // `queued` leaves `run_started_at` alone, so the run's clock runs on through the wait.
+        self.emit(
+            service,
+            Some("queued"),
+            Event::RunQueueWaiting {
+                service: service.to_string(),
+                queue: queue.to_string(),
+            },
+        );
+    }
+
+    fn run_queue_entered(&self, service: &str) {
+        self.inner.run_queue_entered(service);
+        // Back to `busy`, whose `or_insert_with` keeps the run's first start.
+        self.emit(
+            service,
+            Some("busy"),
+            Event::RunQueueEntered {
+                service: service.to_string(),
             },
         );
     }
@@ -1402,6 +1459,8 @@ fn kind_to_wire(kind: EngineNodeKind) -> NodeKind {
         EngineNodeKind::Tool => NodeKind::Tool,
         EngineNodeKind::Sandbox => NodeKind::Sandbox,
         EngineNodeKind::Worktree => NodeKind::Worktree,
+        EngineNodeKind::Queue => NodeKind::Queue,
+        EngineNodeKind::QueueWait => NodeKind::QueueWait,
         EngineNodeKind::Guard => NodeKind::Guard,
         EngineNodeKind::Parallel => NodeKind::Parallel,
         EngineNodeKind::Repeat => NodeKind::Repeat,
@@ -2311,6 +2370,7 @@ mod tests {
             queue: String::new(),
             queue_priority: String::new(),
             queue_capacity: None,
+            waiting_on: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3222,6 +3282,7 @@ mod tests {
             queue: "ops.heavy".into(),
             queue_priority: "high".into(),
             queue_capacity: None,
+            waiting_on: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -3326,6 +3387,7 @@ mod tests {
             queue: String::new(),
             queue_priority: String::new(),
             queue_capacity: None,
+            waiting_on: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -4016,6 +4078,94 @@ mod tests {
     }
 
     #[test]
+    fn a_mid_run_lane_wait_reads_queued_on_the_runs_own_clock() {
+        // A run's `with queue` block waiting for a place, on the wire: the wait broadcasts its
+        // own event and folds `queued` with the lane it waits on, and unlike a wait at the
+        // run's door it keeps the run's clock, since the wait is part of the run. The place
+        // taken folds back to `busy` on the same clock, and the run's end clears the lane.
+        let (host, path, _rx, _dir) = started(&["web"]);
+        let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        observer.run_started("web");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::RunStarted {
+                service: "web".into()
+            })
+        );
+        let started_at = lock(&host.shared).run_started_at.get("web").copied();
+        assert!(started_at.is_some());
+
+        observer.run_queue_waiting("web", "ops.重い-heavy");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::RunQueueWaiting {
+                service: "web".into(),
+                queue: "ops.重い-heavy".into(),
+            })
+        );
+        let waiting = snapshot_service(&path, "web");
+        assert_eq!(waiting.state, "queued");
+        assert_eq!(waiting.waiting_on.as_deref(), Some("ops.重い-heavy"));
+        assert_eq!(
+            lock(&host.shared).run_started_at.get("web").copied(),
+            started_at,
+            "the wait restarted the run's clock"
+        );
+
+        observer.run_queue_entered("web");
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Event(Event::RunQueueEntered {
+                service: "web".into()
+            })
+        );
+        let entered = snapshot_service(&path, "web");
+        assert_eq!(entered.state, "busy");
+        assert_eq!(entered.waiting_on, None);
+        assert_eq!(
+            lock(&host.shared).run_started_at.get("web").copied(),
+            started_at
+        );
+
+        // A stop that lands during the wait keeps its `stopping` past the wait's close.
+        observer.run_queue_waiting("web", "ops.重い-heavy");
+        observer.service_stopping("web");
+        observer.run_queue_entered("web");
+        let stopping = snapshot_service(&path, "web");
+        assert_eq!(
+            (stopping.state.as_str(), stopping.waiting_on),
+            ("stopping", None)
+        );
+
+        // A run that ends while its block waits leaves nothing waiting.
+        observer.run_queue_waiting("web", "ops.重い-heavy");
+        observer.run_failed(
+            "web",
+            "stopped while waiting on queue ops.重い-heavy",
+            Duration::ZERO,
+        );
+        let ended = snapshot_service(&path, "web");
+        assert_eq!((ended.state.as_str(), ended.waiting_on), ("armed", None));
+
+        // An `on_start` block waits outside any run: no state, no lane, no run clock.
+        observer.service_paused("web", false);
+        observer.run_queue_waiting("web", "ops.重い-heavy");
+        observer.run_queue_entered("web");
+        let starting = snapshot_service(&path, "web");
+        assert_eq!(
+            (
+                starting.state.as_str(),
+                starting.waiting_on,
+                starting.busy_ms
+            ),
+            ("starting", None, 0)
+        );
+        drop(host);
+    }
+
+    #[test]
     fn a_checks_close_never_re_emits_armed_nor_resurrects_a_stopped_service() {
         // The compare-and-set, driven over the three orderings the `CheckWindow` guard
         // actually produces. The guard drops *after* whatever the check started, so the
@@ -4389,6 +4539,7 @@ mod tests {
                 queue: String::new(),
                 queue_priority: String::new(),
                 queue_capacity: None,
+                waiting_on: None,
                 orphan: false,
                 stale: false,
                 next_ms: None,

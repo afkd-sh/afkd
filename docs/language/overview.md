@@ -1453,7 +1453,7 @@ Full rules: [sessions](../lang-v2.md#94-sessions) and [session values](../lang-v
 
 ## Sandboxes and scopes
 
-A sandbox confines what commands and agents can reach. `with` runs a block inside a scope: a sandbox, a git worktree or an env overlay, set up before the block and torn down after it.
+A sandbox confines what commands and agents can reach. `with` runs a block inside a scope: a sandbox, a place on a queue lane, a git worktree or an env overlay, set up before the block and torn down after it.
 
 ### Sandboxes
 
@@ -1496,7 +1496,7 @@ Full rules: [sandboxes](../lang-v2.md#10-sandboxes), [settings](../lang-v2.md#10
 
 ### `with`
 
-`with` takes exactly one `core.Scope`, `sandbox(s)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. `with sandbox(s)` confines just its block; when the same scope would wrap every slot of a service, use the service's `sandbox` or `env` setting instead, since wrapping them all is a load error.
+`with` takes exactly one `core.Scope`, `sandbox(s)`, `queue(q)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. `with sandbox(s)` confines just its block, and `with queue(q)` runs just its block on one place of lane `q`. When the same scope would wrap every slot of a service, use the service's `sandbox` or `env` setting instead, since wrapping them all is a load error; a whole `on_run` in one `queue(…)` is the service's `queue` setting, and an error too.
 
 ```afkd
 import "core"

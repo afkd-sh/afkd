@@ -1427,7 +1427,7 @@ verify :: service(manual) {
 
 ## 8. Scopes with `with`
 
-`with` runs a block inside a scope: the scope's setup runs before the block, and its teardown after it, always. Chapter 7's `sandbox(…)` is one scope. This chapter adds the other two the language has built in, a throwaway git worktree and environment variables, so that the fixer works on a copy of the checkout.
+`with` runs a block inside a scope: the scope's setup runs before the block, and its teardown after it, always. Chapter 7's `sandbox(…)` is one scope. This chapter adds two more the language has built in, a throwaway git worktree and environment variables, so that the fixer works on a copy of the checkout. The last, `queue(…)`, runs a block on one place of a lane, and comes with lanes in [11.4](#114-sharing-between-packages).
 
 ### 8.1 A throwaway worktree: `git.worktree`
 
@@ -2206,7 +2206,31 @@ build/services.afkd:44:19: error: package shared has no name "hevy"
 - Package paths are written from the config's directory: `build/services.afkd` writes `import "shared"`, never a path relative to itself.
 - A package cannot import `main`, and two packages cannot import each other. What both need goes in a third package, as `heavy` does here.
 
-Full rules: [`import`](reference.md#124-import), [queues](reference.md#9-queues).
+A run that needs the lane for one step, a build or a GPU job, need not put the whole run on it. `with queue(heavy) { … }` takes one place for one block: the block waits for a place, holds it while it runs, and gives it back when it ends, whatever ended it. The steps around the block stay off the lane:
+
+```afkd
+import "core"
+import "core:daily"
+
+heavy :: queue { capacity 2 }
+
+nightly :: service(daily) {
+  at "03:00"
+
+  on_run proc(run: core.Run) {
+    $ ./fetch.sh
+    with queue(heavy) {
+      $ ./build.sh
+    }
+    $ ./report.sh
+  }
+}
+```
+
+- While the block waits, `afkd top` shows `nightly` as `Queued`, waiting on `heavy`, and `afkd runs` lists its run as `waiting on heavy`. The wait is part of the run's time.
+- A block on a lane the run already holds goes straight through, so `with queue(heavy)` in a service that has `queue heavy` takes no second place. Wrapping the whole of `on_run` in one `with queue(…)` is a load error: the `queue` setting says it once.
+
+Full rules: [`import`](reference.md#124-import), [queues](reference.md#9-queues), [a block on a lane](reference.md#94-a-block-on-a-lane).
 
 ### 11.5 The whole config
 

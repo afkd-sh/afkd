@@ -256,6 +256,9 @@ pub(crate) struct RunEntry {
     pub(crate) at: Option<SystemTime>,
     /// `(succeeded, elapsed_ms)`, `None` for a run that has not ended.
     pub(crate) verdict: Option<(bool, u64)>,
+    /// The lane an unended run's `with queue(…)` block is waiting on, the newest one opened
+    /// and not closed; `None` for an ended run or one waiting on nothing.
+    pub(crate) waiting: Option<String>,
 }
 
 /// A service's newest `n` run-bearing dirs, newest first: the reader behind `afkd runs`, from
@@ -267,14 +270,19 @@ pub(crate) fn run_listing(service_runs: &Path, n: usize) -> Vec<RunEntry> {
         .rev()
         .filter(|dir| records_a_run(dir))
         .take(n)
-        .map(|dir| RunEntry {
-            run: dir
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            at: recorded_activity_at(&dir),
-            verdict: run_verdict(&dir),
+        .map(|dir| {
+            let (events, span) = tracefile::read_trace_and_span(&dir.join(TRACE_FILE));
+            let verdict = verdict_of(&events, span);
+            RunEntry {
+                run: dir
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                at: recorded_activity_at(&dir),
+                waiting: verdict.is_none().then(|| waiting_lane(&events)).flatten(),
+                verdict,
+            }
         })
         .collect()
 }
@@ -353,6 +361,11 @@ pub(crate) fn run_history_seed(
 /// failed or was killed, uncountable if any never closed.
 fn run_verdict(dir: &Path) -> Option<(bool, u64)> {
     let (events, span) = tracefile::read_trace_and_span(&dir.join(TRACE_FILE));
+    verdict_of(&events, span)
+}
+
+/// [`run_verdict`] over a run dir's trace already read.
+fn verdict_of(events: &[TraceEvent], span: RunSpan) -> Option<(bool, u64)> {
     if !events.iter().any(is_run_node) {
         return None;
     }
@@ -362,7 +375,7 @@ fn run_verdict(dir: &Path) -> Option<(bool, u64)> {
         RunSpan::Unrecorded => {}
     }
     let mut roots: Vec<(u64, Option<(NodeStatus, u64)>)> = Vec::new();
-    for ev in &events {
+    for ev in events {
         match ev {
             TraceEvent::Opened { node, .. } if node.parent.is_none() => {
                 roots.push((node.id, None));
@@ -392,6 +405,22 @@ fn run_verdict(dir: &Path) -> Option<(bool, u64)> {
         succeeded &= !matches!(status, NodeStatus::Failed | NodeStatus::Killed);
     }
     Some((succeeded, elapsed_ms))
+}
+
+/// The lane of the newest `QueueWait` node `events` opened and never closed: what a run that
+/// has not ended is waiting on, or `None`.
+fn waiting_lane(events: &[TraceEvent]) -> Option<String> {
+    let mut open: Vec<(u64, &str)> = Vec::new();
+    for ev in events {
+        match ev {
+            TraceEvent::Opened { node, .. } if node.kind == NodeKind::QueueWait => {
+                open.push((node.id, &node.label));
+            }
+            TraceEvent::Closed { id, .. } => open.retain(|(wait, _)| wait != id),
+            _ => {}
+        }
+    }
+    open.last().map(|(_, lane)| (*lane).to_string())
 }
 
 #[cfg(test)]
@@ -439,6 +468,7 @@ mod tests {
             queue: String::new(),
             queue_priority: String::new(),
             queue_capacity: None,
+            waiting_on: None,
             orphan: false,
             stale: false,
             is_poller: false,
@@ -1829,6 +1859,67 @@ mod tests {
             assert_eq!(listed.len(), 1, "{label}: {listed:?}");
             assert_eq!(listed[0].run, run, "{label}");
             assert_eq!(listed[0].verdict, want, "{label}");
+            assert_eq!(listed[0].waiting, None, "{label}: no block waits");
+        }
+    }
+
+    #[test]
+    fn an_unended_runs_open_lane_wait_is_what_it_waits_on() {
+        // A run whose `with queue` block waits lists the lane of its newest wait still open;
+        // a wait closed, or a run ended, waits on nothing.
+        let wait = |id: u64, lane: &str| open_kind_ev(id, None, NodeKind::QueueWait, lane);
+        let rows = [
+            (
+                "waiting",
+                vec![
+                    open_ev(1, None, "./fetch.sh"),
+                    close_ev(1),
+                    wait(2, "ops.重い-heavy"),
+                ],
+                None,
+                Some("ops.重い-heavy"),
+            ),
+            (
+                "a second wait after the first was taken",
+                vec![
+                    wait(1, "ops.light"),
+                    close_ev(1),
+                    open_kind_ev(2, None, NodeKind::Queue, "ops.light"),
+                    wait(3, "ops.重い-heavy"),
+                ],
+                None,
+                Some("ops.重い-heavy"),
+            ),
+            (
+                "the place taken",
+                vec![
+                    wait(1, "ops.heavy"),
+                    close_ev(1),
+                    open_ev(2, None, "./build.sh"),
+                ],
+                None,
+                None,
+            ),
+            (
+                "ended mid-wait",
+                vec![wait(1, "ops.heavy")],
+                Some((false, 9_000)),
+                None,
+            ),
+        ];
+        for (label, events, ended, want) in rows {
+            let scratch = tempfile::tempdir().expect("tempdir");
+            write_bracketed_run(
+                scratch.path(),
+                "lun.blocker",
+                "261028-101500-1",
+                &events,
+                ended,
+            );
+            let listed = run_listing(&scratch.path().join(RUNS_LEAF).join("lun.blocker"), 10);
+            assert_eq!(listed.len(), 1, "{label}: {listed:?}");
+            assert_eq!(listed[0].waiting.as_deref(), want, "{label}");
+            assert_eq!(listed[0].verdict, ended, "{label}");
         }
     }
 

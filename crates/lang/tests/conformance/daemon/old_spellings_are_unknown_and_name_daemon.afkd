@@ -23,8 +23,8 @@ upkeep :: service(manual) {
     svc.stop(web) // error: unknown name "svc" // hint: did you mean "daemon.stop()"?
     svc.restart(web) // error: unknown name "svc" // hint: did you mean "daemon.restart()"?
     svc.run(web) // error: unknown name "svc" // hint: did you mean "daemon.run()"?
-    queue.set_capacity(heavy, 1) // error: unknown name "queue" // hint: did you mean "daemon.set_capacity()"?
-    queue.reset_capacity(heavy) // error: unknown name "queue" // hint: did you mean "daemon.reset_capacity()"?
+    queue.set_capacity(heavy, 1) // error: prelude function "queue" is not a value // hint: did you mean "daemon.set_capacity()"?
+    queue.reset_capacity(heavy) // error: prelude function "queue" is not a value // hint: did you mean "daemon.reset_capacity()"?
     afkd.reload() // error: unknown name "afkd" // hint: did you mean "daemon.reload()"?
     afkd.quit() // error: unknown name "afkd" // hint: did you mean "daemon.quit()"?
   }

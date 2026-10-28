@@ -173,6 +173,20 @@ pub trait Reporter: Send + Sync {
         self.queue_waiting(service, queue);
     }
 
+    /// A run in flight has a `with queue(…)` block waiting in the line for `queue`; emitted
+    /// only when the block's acquire actually waits. Always closed by
+    /// [`run_queue_entered`](Reporter::run_queue_entered), whether the block took its place or
+    /// a stop cut the wait.
+    fn run_queue_waiting(&self, service: &str, queue: &str) {
+        let _ = (service, queue);
+    }
+
+    /// The wait [`run_queue_waiting`](Reporter::run_queue_waiting) announced has ended: the
+    /// block took its place, or a stop cut the wait. The run is still in flight.
+    fn run_queue_entered(&self, service: &str) {
+        let _ = service;
+    }
+
     /// A poller's beat is about to touch its vendor (identity, reap, poll and claim are all
     /// network), so this is a check, not a run. Also closes any preceding
     /// [`queue_waiting_to_poll`](Reporter::queue_waiting_to_poll); always followed by
@@ -271,6 +285,16 @@ impl ReportHandle {
     /// Forwards [`Reporter::queue_waiting_to_poll`] for the bound service.
     pub fn queue_waiting_to_poll(&self, queue: &str) {
         self.reporter.queue_waiting_to_poll(&self.service, queue);
+    }
+
+    /// Forwards [`Reporter::run_queue_waiting`] for the bound service.
+    pub fn run_queue_waiting(&self, queue: &str) {
+        self.reporter.run_queue_waiting(&self.service, queue);
+    }
+
+    /// Forwards [`Reporter::run_queue_entered`] for the bound service.
+    pub fn run_queue_entered(&self) {
+        self.reporter.run_queue_entered(&self.service);
     }
 
     /// Forwards [`Reporter::check_started`] for the bound service.
@@ -483,6 +507,18 @@ mod tests {
                 .unwrap()
                 .push(format!("queued:{service}:{queue}"));
         }
+        fn run_queue_waiting(&self, service: &str, queue: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("run_queued:{service}:{queue}"));
+        }
+        fn run_queue_entered(&self, service: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("run_queue_entered:{service}"));
+        }
         fn check_started(&self, service: &str) {
             self.0.lock().unwrap().push(format!("checking:{service}"));
         }
@@ -509,6 +545,8 @@ mod tests {
         handle.next_run(None);
         handle.queue_waiting("ops.heavy");
         handle.queue_waiting_to_poll("ops.heavy");
+        handle.run_queue_waiting("ops.重い");
+        handle.run_queue_entered();
         handle.check_started();
         handle.check_finished();
         assert_eq!(
@@ -534,6 +572,9 @@ mod tests {
                 // The pre-poll wait forwards too, and `Recorder` takes the default, which
                 // draws it as the plain wait.
                 "queued:svc:ops.heavy",
+                // A mid-run block's wait forwards its lane, and its close carries none.
+                "run_queued:svc:ops.重い",
+                "run_queue_entered:svc",
                 // The check pair carries no lane — only the bound service, on both edges.
                 "checking:svc",
                 "check_done:svc",

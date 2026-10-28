@@ -280,6 +280,7 @@ static FUNCTIONS: &[StdFn] = &[
         &[pos("s", StdTy::Sandbox)],
         Some(StdTy::Scope),
     ),
+    fun(None, "queue", &[pos("q", StdTy::Queue)], Some(StdTy::Scope)),
     fun(None, "len", &[pos("x", StdTy::Sized)], Some(StdTy::Int)),
     fun(
         None,

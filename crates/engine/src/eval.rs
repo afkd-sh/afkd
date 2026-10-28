@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use afkd_lang::ast::{AssignOp, DefKind};
 use afkd_lang::ir::{self, Arg, Iter, Part, StmtKind};
-use afkd_lang::{Agent, Queue, Value, Workflow};
+use afkd_lang::{Agent, Queue, QueuePriority, Value, Workflow};
 
 use crate::action::{NoPluginCalls, PluginCalls};
 use crate::clock::Clock;
@@ -20,6 +20,7 @@ use crate::control::ServiceControl;
 use crate::filesystem::FileSystem;
 use crate::narrate::signal_name;
 use crate::process::ProcessGroups;
+use crate::queue::QueueRegistry;
 use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
 use crate::skills::SkillPrep;
@@ -83,6 +84,12 @@ pub struct Interpreter<'a> {
     skill_prep: &'a SkillPrep,
     /// The declared queue lanes, whose capacity `daemon.reset_capacity` restores.
     queues: &'a [Queue],
+    /// The daemon's lanes a `with queue(…)` block takes its place on; `None` outside the
+    /// daemon, where no lane exists.
+    lanes: Option<&'a QueueRegistry>,
+    /// The level a `with queue(…)` block waits at: the service's own lane's, `normal` when
+    /// it has none.
+    lane_priority: QueuePriority,
     /// Runs a plugin action no trigger child in the context serves, in a child of its own.
     plugin_calls: &'a (dyn PluginCalls + Sync),
 }
@@ -95,6 +102,8 @@ impl std::fmt::Debug for Interpreter<'_> {
             .field("sandboxes", &self.sandboxes)
             .field("skill_prep", &self.skill_prep)
             .field("queues", &self.queues)
+            .field("lanes", &self.lanes)
+            .field("lane_priority", &self.lane_priority)
             .finish_non_exhaustive()
     }
 }
@@ -128,6 +137,8 @@ impl<'a> Interpreter<'a> {
             sandboxes,
             skill_prep,
             queues: &[],
+            lanes: None,
+            lane_priority: QueuePriority::Normal,
             plugin_calls: &NoPluginCalls,
         }
     }
@@ -135,6 +146,14 @@ impl<'a> Interpreter<'a> {
     /// This interpreter over the declared queue lanes `queues`.
     pub fn with_queues(mut self, queues: &'a [Queue]) -> Self {
         self.queues = queues;
+        self
+    }
+
+    /// This interpreter taking a `with queue(…)` block's place on the lanes of `lanes`,
+    /// waiting at `priority`.
+    pub fn with_lanes(mut self, lanes: &'a QueueRegistry, priority: QueuePriority) -> Self {
+        self.lanes = Some(lanes);
+        self.lane_priority = priority;
         self
     }
 

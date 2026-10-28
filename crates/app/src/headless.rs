@@ -1276,6 +1276,20 @@ impl Reporter for HeadlessReporter {
         self.daemon.service(service, "queued", Some(queue));
     }
 
+    fn run_queue_waiting(&self, service: &str, queue: &str) {
+        if let Some(status) = self.status.get() {
+            status.run_queued(service, queue);
+        }
+        // As a pre-run wait writes it: a mid-run wait is as rare and as worth a line.
+        self.daemon.service(service, "queued", Some(queue));
+    }
+
+    fn run_queue_entered(&self, service: &str) {
+        if let Some(status) = self.status.get() {
+            status.run_unqueued(service);
+        }
+    }
+
     fn check_started(&self, service: &str) {
         if let Some(status) = self.status.get() {
             status.checking(service);
@@ -1890,6 +1904,7 @@ mod tests {
             queue: "ops.heavy".into(),
             queue_priority: "normal".into(),
             queue_capacity: None,
+            waiting_on: None,
             orphan: false,
             stale: false,
             next_ms: None,

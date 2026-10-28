@@ -1121,6 +1121,11 @@ daemon.afkd:4:1: error: every slot of service "site" runs inside the same sandbo
 site :: service(manual) {
 ^^^^
   hint: use the service's sandbox setting, which applies the sandbox to every slot
+== check/whole_run_in_one_queue ==
+daemon.afkd:4:1: error: every run of service "nightly" runs inside queue(heavy)
+nightly :: service(daily) {
+^^^^^^^
+  hint: write queue heavy on the service, which puts every run on the lane
 == check/named_only_proc_not_a_value ==
 daemon.afkd:5:8: error: proc "notify" is not a value: its parameter ~via is named-only
   f := notify
@@ -1141,6 +1146,11 @@ daemon.afkd:2:13: error: prelude function "sh" is not a value
   run_it := sh
             ^^
   hint: call it: sh(…)
+== check/prelude_read_as_a_namespace ==
+daemon.afkd:5:3: error: prelude function "queue" is not a value
+  queue.set_capacity(heavy, 2)
+  ^^^^^
+  hint: did you mean "daemon.set_capacity()"?
 == check/range_binds_one_name ==
 daemon.afkd:2:10: error: a range binds one name
   for i, j in 0..<3 {
@@ -1195,7 +1205,7 @@ daemon.afkd:4:13: error: "on_done" is a slot of Target, called rather than read
 daemon.afkd:2:8: error: with takes a core.Scope, found core.Process_Result
   with sh("make") {
        ^^^^^^^^^^
-  hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
+  hint: with enters a scope, such as sandbox(…), queue(…), git.worktree(…) or env.vars(…)
 == check/break_leaves_a_branch ==
 daemon.afkd:4:7: error: break cannot leave a parallel branch
       break

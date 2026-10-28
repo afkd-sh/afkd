@@ -632,6 +632,17 @@ shows `◎ Checking <elapsed>` (`checking`) while it asks its board, then `▶ B
 to `● Idle`. None of that is billed as run time. The info view (`i`) names the lane on a
 `Queue` row, `shared.heavy (normal) · capacity 2`.
 
+A run that needs the lane for one step takes it for one block: `with queue(heavy) { … }`
+waits for a place in the same line, at its service's `priority`, holds it while the block
+runs, and gives it back however the block ends; the steps around it stay off the lane. A
+block on a lane the run already holds — its service's own, or an enclosing block's — goes
+straight through, so a lane of one never waits on itself. Wrapping a whole `on_run` in one
+`with queue(…)` is a load error: write `queue heavy` on the service. While a block waits,
+its service reads `▷ Queued` in `afkd top`, `(waiting on heavy)` on its info page, and
+`afkd runs` lists the run as `waiting on heavy`; unlike a wait at the door, this wait is part
+of the run and counts as run time. A stop during it fails the run at the `with`, its block
+not run.
+
 ```conf
 import "core"
 import "core:daemon"

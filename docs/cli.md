@@ -408,6 +408,9 @@ lunchbox.develop  260905-074410-card-0uVBm0aV-1  5h51m ago  4m19s   failed
 lunchbox.develop  260905-071002-card-Ef1Xj2xH-1  6h22m ago  -       unfinished
 ```
 
+A run that has not ended reads `unfinished`, or `waiting on <lane>` while one of its
+`with queue(…)` blocks waits for a place on that lane.
+
 The `SERVICE` and `RUN` cells concatenate into the argument
 [`afkd trace`](#afkd-trace-path--re-render-a-past-run) takes, so reading a run's
 tree is a copy of two columns:
@@ -1304,6 +1307,11 @@ the strip also answers "is anything switched off?" — trouble outranks off, tho
 stopped service that failed since it armed keeps 🔸 rather than hiding the alarm, and a
 draining one is still executing, so it keeps 🔷 until the drain ends. A custom `icon` is
 left as chosen — never recolored or resized.
+
+`Queued` is a run waiting at its lane's door, or a run already running whose
+`with queue(…)` block waits for a place on a lane: its run clock keeps counting, its `i`
+page reads `Queued for 2m (waiting on <lane>)`, and the `b` lens keeps it, since its run is
+in flight. The block's wait and its place show in the run view's tree as `⏳` and `🚦`.
 
 A service that runs as copies (`instances 3`, or an `instances auto` pool) is **one row**,
 named by its base and followed by its live copy count: `develop ×3`, never `develop.0`.

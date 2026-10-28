@@ -554,6 +554,7 @@ mod tests {
             queue: String::new(),
             queue_priority: String::new(),
             queue_capacity: None,
+            waiting_on: None,
             orphan: false,
             stale: false,
             next_ms: None,

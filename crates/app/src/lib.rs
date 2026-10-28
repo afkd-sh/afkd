@@ -1381,6 +1381,8 @@ fn build_service(
     // The same registry boot and every accepted reload apply capacities to, so a reset
     // restores the latest declared one.
     .with_queues(Arc::clone(queues))
+    // The lane every run holds, so a `with queue(…)` on it goes straight through.
+    .with_lane(queue.clone())
     // The plugins root is the wiring's knowledge, not the engine's. Spawns nothing until
     // such a call runs.
     .with_plugin_calls(Arc::new(plugincall::PluginCallAdapter::new(

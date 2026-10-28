@@ -953,6 +953,15 @@ impl Reporter for Autoscale {
         );
     }
 
+    fn run_queue_waiting(&self, service: &str, queue: &str) {
+        // Forward only: a copy whose run waits mid-run on a lane is still occupied, not spare.
+        self.inner.run_queue_waiting(service, queue);
+    }
+
+    fn run_queue_entered(&self, service: &str) {
+        self.inner.run_queue_entered(service);
+    }
+
     fn check_started(&self, service: &str) {
         self.inner.check_started(service);
         // A poll is not occupation. It also closes a `queue_waiting_to_poll`, keeping the

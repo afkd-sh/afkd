@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::eval::Interpreter;
 use afkd_engine::log::{LogSink, LogStream};
+use afkd_engine::queue::QueueRegistry;
 use afkd_engine::sandbox::SandboxPolicy;
 use afkd_engine::signal::Signal;
 use afkd_engine::skills::SkillPrep;
@@ -24,7 +25,7 @@ use afkd_engine::step::Body;
 use afkd_engine::testutil::{MockWorktrees, RecordingWorker};
 use afkd_lang::fence::{build_tree, Plugins, DOC_HOME, ENTRY_FILE};
 use afkd_lang::ir;
-use afkd_lang::Config;
+use afkd_lang::{Config, QueuePriority};
 
 use afkd_system::clock::SystemClock;
 use afkd_system::command::ShellCommandRunner;
@@ -169,6 +170,9 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
     let clock = SystemClock;
     let unix = SystemWallClock;
     let skill_prep = SkillPrep::default();
+    // The case's lanes at their declared capacities, as the daemon applies them at boot.
+    let lanes = QueueRegistry::new();
+    lanes.apply_capacity(&config.queues);
     let interp = Interpreter::new(
         &worker,
         &commands,
@@ -182,7 +186,8 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
         &sandboxes,
         &skill_prep,
     )
-    .with_queues(&config.queues);
+    .with_queues(&config.queues)
+    .with_lanes(&lanes, QueuePriority::Normal);
     let ctx = RunContext::new(&work, &scratch, RunToken::new(RUN_TOKEN)).with_service(name);
     let signal = interp
         .run(&Body::new(service.on_trigger.clone()), &ctx)

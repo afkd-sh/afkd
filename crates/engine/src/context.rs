@@ -122,6 +122,10 @@ pub struct RunContext {
     /// What the trigger passes its run slots after `run`: an `fswatch`'s changes, a
     /// `webhook`'s request, a tracker's claimed item.
     pub payload: Option<Payload>,
+    /// The lanes this run holds a place on, by identity: its service's own lane while it runs
+    /// `on_run`, and every enclosing `with queue(…)` block's. A block on one of them takes no
+    /// second place; a `parallel` branch's context is a clone, so it holds them too.
+    pub lanes_held: Vec<String>,
     /// The run's `parallel` branch counter, shared by every clone, so no two branches in one
     /// run share a token.
     pub(crate) branch_seq: Arc<AtomicUsize>,
@@ -155,6 +159,7 @@ impl std::fmt::Debug for RunContext {
             .field("actions", &self.actions)
             .field("post_run", &self.post_run)
             .field("payload", &self.payload)
+            .field("lanes_held", &self.lanes_held)
             .field("branch_seq", &self.branch_seq)
             .field("session_seq", &self.session_seq)
             .finish()
@@ -189,6 +194,7 @@ impl RunContext {
             actions: ActionHandle::noop(),
             post_run: None,
             payload: None,
+            lanes_held: Vec::new(),
             branch_seq: Arc::new(AtomicUsize::new(0)),
             session_seq: Arc::new(AtomicUsize::new(0)),
         }
@@ -257,6 +263,22 @@ impl RunContext {
     pub fn with_payload(mut self, payload: Payload) -> Self {
         self.payload = Some(payload);
         self
+    }
+
+    /// A copy of this context holding a place on the lane `lane`, so a `with queue(…)` on it
+    /// inside goes straight through.
+    pub fn with_lane_held(&self, lane: &str) -> Self {
+        let mut lanes_held = self.lanes_held.clone();
+        lanes_held.push(lane.to_string());
+        Self {
+            lanes_held,
+            ..self.clone()
+        }
+    }
+
+    /// Whether this run already holds a place on the lane `lane`.
+    pub fn holds_lane(&self, lane: &str) -> bool {
+        self.lanes_held.iter().any(|held| held == lane)
     }
 
     /// A copy of this context with `id` as the current trace node, the parent of every node

@@ -1976,6 +1976,14 @@ impl Reporter for RecordingReporter {
         // tell the beat's pre-poll wait from a due run's.
         self.push(format!("queued_to_poll:{service}:{queue}"));
     }
+    fn run_queue_waiting(&self, service: &str, queue: &str) {
+        // Recorded unconditionally, like `queue_waiting`: the pair fires only when a
+        // `with queue(…)` block genuinely parks on a contended lane.
+        self.push(format!("run_queued:{service}:{queue}"));
+    }
+    fn run_queue_entered(&self, service: &str) {
+        self.push(format!("run_queue_entered:{service}"));
+    }
     fn check_started(&self, service: &str) {
         // Recorded unconditionally, like `queue_waiting`: the pair fires on every beat of
         // a poller — an *uncontended* one included — but only ever from a forge trigger's

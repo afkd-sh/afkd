@@ -722,6 +722,8 @@ fn event_repaint(event: &Event) -> Repaint {
         | Event::ServiceChecking { .. }
         | Event::ServiceCheckDone { .. }
         | Event::RunStarted { .. }
+        | Event::RunQueueWaiting { .. }
+        | Event::RunQueueEntered { .. }
         | Event::RunOk { .. }
         | Event::RunFailed { .. }
         | Event::ServiceError { .. }
@@ -1531,6 +1533,8 @@ pub(crate) fn seed_from_snapshot(
             // steps from the runtime number, not the declared one.
             card.queue_priority.clone_from(&svc.queue_priority);
             card.queue_capacity = svc.queue_capacity;
+            // A run whose block waits on a lane at attach reads `Queued (waiting on …)`.
+            card.waiting_on = svc.waiting_on.clone().unwrap_or_default();
             // The reconcile markers ride the snapshot, so a cold attach and a reconnect light
             // them too, not only a client attached at the reload instant.
             card.orphan = svc.orphan;
@@ -1663,6 +1667,10 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
             service,
             breadcrumb,
         },
+        Event::RunQueueWaiting { service, queue } => {
+            ServiceEvent::RunQueueWaiting { service, queue }
+        }
+        Event::RunQueueEntered { service } => ServiceEvent::RunQueueEntered { service },
         Event::RunOk {
             service,
             elapsed_ms,
@@ -1781,6 +1789,8 @@ fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
         NodeKind::Tool => EngineNodeKind::Tool,
         NodeKind::Sandbox => EngineNodeKind::Sandbox,
         NodeKind::Worktree => EngineNodeKind::Worktree,
+        NodeKind::Queue => EngineNodeKind::Queue,
+        NodeKind::QueueWait => EngineNodeKind::QueueWait,
         NodeKind::Guard => EngineNodeKind::Guard,
         NodeKind::Parallel => EngineNodeKind::Parallel,
         NodeKind::Repeat => EngineNodeKind::Repeat,
@@ -1884,6 +1894,7 @@ mod tests {
             queue: String::new(),
             queue_priority: String::new(),
             queue_capacity: None,
+            waiting_on: None,
             orphan: false,
             stale: false,
             next_ms: None,
@@ -2176,6 +2187,8 @@ mod tests {
             | ServiceEvent::CheckDone { .. }
             | ServiceEvent::RunStarted { .. }
             | ServiceEvent::StepEntered { .. }
+            | ServiceEvent::RunQueueWaiting { .. }
+            | ServiceEvent::RunQueueEntered { .. }
             | ServiceEvent::RunOk { .. }
             | ServiceEvent::RunFailed { .. }
             | ServiceEvent::AgentFinished { .. }
@@ -3375,6 +3388,34 @@ mod tests {
         };
         let model = seed_from_snapshot(&services, "9.9.9", &tcp, None, 0, None);
         assert_eq!(model.target.as_deref(), Some("198.51.100.4:7777"));
+    }
+
+    #[test]
+    fn a_run_waiting_mid_run_on_a_lane_seeds_waiting_on_its_runs_clock() {
+        // A late attach to a run whose `with queue` block waits reads it `Queued` on the lane
+        // it waits on, its run clock back-dated as any running run's, and its own lane kept.
+        let services = vec![ServiceState {
+            name: "lun.blocker".into(),
+            state: "queued".into(),
+            busy_ms: 90_000,
+            queue: "ops.light".into(),
+            waiting_on: Some("ops.重い-heavy".into()),
+            ..seed_service()
+        }];
+        let model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            None,
+            0,
+            None,
+        );
+        let card = &model.cards[0];
+        assert_eq!(card.badge, Badge::Queued);
+        assert_eq!(card.waiting_on, "ops.重い-heavy");
+        assert_eq!(card.queue, "ops.light");
+        let since = card.in_flight_since.expect("the run is in flight");
+        assert!(model.started.duration_since(since) >= Duration::from_secs(89));
     }
 
     #[test]

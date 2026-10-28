@@ -58,6 +58,20 @@ pub enum ServiceEvent {
         /// The render-agnostic breadcrumb label.
         breadcrumb: String,
     },
+    /// [`Reporter::run_queue_waiting`]: the running run has a `with queue(…)` block waiting
+    /// for a place on a lane, until a [`RunQueueEntered`](ServiceEvent::RunQueueEntered).
+    RunQueueWaiting {
+        /// The service whose run is waiting mid-run.
+        service: String,
+        /// The resolved lane the block is waiting on.
+        queue: String,
+    },
+    /// [`Reporter::run_queue_entered`]: the block's wait ended, its place taken or the wait
+    /// cut by a stop; the run goes on.
+    RunQueueEntered {
+        /// The service whose run waits no longer.
+        service: String,
+    },
     /// [`Reporter::run_ok`].
     RunOk {
         /// The service whose run finished cleanly.
@@ -232,6 +246,8 @@ impl ServiceEvent {
             | ServiceEvent::CheckDone { service }
             | ServiceEvent::RunStarted { service }
             | ServiceEvent::StepEntered { service, .. }
+            | ServiceEvent::RunQueueWaiting { service, .. }
+            | ServiceEvent::RunQueueEntered { service }
             | ServiceEvent::RunOk { service, .. }
             | ServiceEvent::RunFailed { service, .. }
             | ServiceEvent::AgentFinished { service, .. }

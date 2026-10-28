@@ -13,12 +13,14 @@ use super::stdlib::{def, string};
 use super::{vars, Ctl, Evaluator, Fault, Interpreter};
 use crate::context::RunContext;
 use crate::signal::Signal;
-use crate::trace::NodeKind;
+use crate::trace::{NodeKind, NodeStatus};
 
 /// A scope `with` enters (§15.2), its argument evaluated.
 pub(super) enum Withable {
     /// `sandbox(s)`: the sandbox's identity.
     Sandbox(String),
+    /// `queue(q)`: the lane's identity.
+    Queue(String),
     /// `git.worktree(rev)`: the revision the worktree is cut from.
     Worktree(String),
     /// `env.vars(vars)`: the variables overlaid.
@@ -57,6 +59,7 @@ impl Evaluator<'_, '_> {
         };
         let signal = match withable {
             Withable::Sandbox(name) => self.seams.in_sandbox(&name, ctx, run),
+            Withable::Queue(lane) => self.seams.in_queue(&lane, ctx, run),
             Withable::Worktree(rev) => self.seams.in_worktree(&rev, ctx, run),
             // Dropping the overlaid context is the teardown.
             Withable::Env(vars) => run(&ctx.with_env(&vars)),
@@ -90,6 +93,13 @@ impl Evaluator<'_, '_> {
             } => {
                 let [sandbox] = self.bind(frame, args, ["s"], ctx)?;
                 Ok(Withable::Sandbox(def(frame, sandbox, DefKind::Sandbox)?))
+            }
+            Callee::Std {
+                ns: None,
+                name: "queue",
+            } => {
+                let [queue] = self.bind(frame, args, ["q"], ctx)?;
+                Ok(Withable::Queue(def(frame, queue, DefKind::Queue)?))
             }
             Callee::Std {
                 ns: Some("git"),
@@ -178,6 +188,73 @@ impl Interpreter<'_> {
         .signal
     }
 
+    /// Runs `body` on one place of the lane `lane` for `with queue(q)` (lang-v2 §15.2): a
+    /// `Queue` node and its narration around `body`, the place given back however `body`
+    /// ends. A lane the run already holds, through its service or an enclosing block, is
+    /// gone straight through, taking no second place.
+    ///
+    /// A block that has to wait opens a `QueueWait` node and announces the wait to the
+    /// reporter until its place is taken. A stop that cuts the wait fails at the `with`,
+    /// `body` not run.
+    pub(super) fn in_queue(
+        &self,
+        lane: &str,
+        ctx: &RunContext,
+        body: impl FnOnce(&RunContext) -> Signal,
+    ) -> Signal {
+        if ctx.holds_lane(lane) {
+            return body(ctx);
+        }
+        // `validate` refuses a queue declaration outside the daemon, so a miss is a wiring bug.
+        let Some(lanes) = self.lanes else {
+            return Signal::Fault(format!("queue({lane}) has no lanes outside the daemon"));
+        };
+        let slot = lanes.slot(lane);
+        let mut wait = None;
+        let guard = slot.acquire_notifying(self.lane_priority, &ctx.stop, || {
+            let id = ctx.trace.opened(
+                ctx.trace_node,
+                NodeKind::QueueWait,
+                lane.to_string(),
+                String::new(),
+            );
+            self.narrate(&ctx.with_node(id), "queue", &format!("wait {lane}"));
+            ctx.report.run_queue_waiting(lane);
+            wait = Some((id, self.clock.now()));
+        });
+        if let Some((id, started)) = wait {
+            let status = match guard {
+                Some(_) => NodeStatus::Ok,
+                None => NodeStatus::Killed,
+            };
+            let waited = self.clock.now().saturating_duration_since(started);
+            ctx.trace.closed(
+                id,
+                status,
+                waited.as_millis() as u64,
+                None,
+                None,
+                None,
+                None,
+            );
+            ctx.report.run_queue_entered();
+        }
+        // Held to the end of this call, so the place is given back however `body` ends.
+        let Some(_place) = guard else {
+            return Signal::Fault(format!("stopped while waiting on queue {lane}"));
+        };
+        let node = (NodeKind::Queue, lane.to_string(), String::new());
+        self.traced(Some(node), ctx, |ctx| {
+            ctx.report.step_entered(&format!("queue {lane}"));
+            self.narrate(ctx, "queue", &format!("enter {lane}"));
+            let flow = Flow::of(body(&ctx.with_lane_held(lane)));
+            self.narrate(ctx, "queue", &format!("leave {lane}"));
+            flow
+        })
+        .0
+        .signal
+    }
+
     /// The body of a worktree scope.
     fn worktree_scope(
         &self,
@@ -245,6 +322,7 @@ mod tests {
     use super::*;
     use crate::command::CommandRunner;
     use crate::eval::fixture::{ctx, Parts};
+    use crate::queue::QueueRegistry;
     use crate::report::ReportHandle;
     use crate::sandbox::SandboxPolicy;
     use crate::testutil::{MockWorktrees, RecordingReporter};
@@ -323,6 +401,60 @@ mod tests {
                 "[svc] [sbox] leave repo-only",
             ]
         );
+    }
+
+    // ---- with queue ----------------------------------------------------------
+
+    /// A block that waits narrates the wait, then enters and leaves the lane around its
+    /// body, as the other scopes narrate theirs.
+    #[test]
+    fn a_queue_scope_narrates_its_wait_enter_and_leave() {
+        let mut p = Parts::new();
+        let lanes = QueueRegistry::new();
+        let lane = lanes.slot("ops.重い-lane");
+        // Paused, so the block waits until the capacity lets it in.
+        lane.set_capacity(0);
+        p.lanes = Some(lanes);
+        let lines = p.narrated(|interp, c| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while lane.waiting() == 0 && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    lane.set_capacity(1);
+                });
+                interp.in_queue("ops.重い-lane", c, |inner| {
+                    interp.narrate(inner, "OK", "inside");
+                    Signal::Proceed
+                });
+            });
+        });
+        assert_eq!(
+            lines,
+            [
+                "[svc] [queue] wait ops.重い-lane",
+                "[svc] [queue] enter ops.重い-lane",
+                "[svc] [OK] inside",
+                "[svc] [queue] leave ops.重い-lane",
+            ]
+        );
+        assert_eq!(lane.held(), 0);
+    }
+
+    /// No program outside the daemon can name a lane, so an interpreter wired with none
+    /// faults rather than run the block off the lane.
+    #[test]
+    fn a_queue_scope_without_lanes_faults() {
+        let p = Parts::new();
+        let signal = p
+            .interp()
+            .in_queue("heavy", &ctx(), |inner| run(&p, "x", inner));
+        assert_eq!(
+            signal,
+            Signal::Fault("queue(heavy) has no lanes outside the daemon".into())
+        );
+        assert!(p.commands.seen().is_empty(), "the block ran off the lane");
     }
 
     // ---- with sandbox (ADR-0015 §2) -----------------------------------------

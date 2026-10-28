@@ -385,6 +385,8 @@ fn node_kind_str(kind: NodeKind) -> &'static str {
         NodeKind::Tool => "tool",
         NodeKind::Sandbox => "sandbox",
         NodeKind::Worktree => "worktree",
+        NodeKind::Queue => "queue",
+        NodeKind::QueueWait => "queue_wait",
         NodeKind::Guard => "guard",
         NodeKind::Parallel => "parallel",
         NodeKind::Repeat => "repeat",

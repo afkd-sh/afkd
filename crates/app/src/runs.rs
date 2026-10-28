@@ -51,6 +51,9 @@ pub struct RunRow {
     /// Whether the run succeeded, or `None` for a run whose spine never closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ok: Option<bool>,
+    /// The lane an unfinished run's `with queue(…)` block is waiting on, or `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 /// Why a run corpus could not be listed: each reason points at a different next step.
@@ -159,6 +162,7 @@ fn rows_for(base: &Path, segment: &str, n: usize) -> Vec<RunRow> {
                 .map_or(0, |since| since.as_millis() as u64),
             took_ms: entry.verdict.map(|(_, elapsed_ms)| elapsed_ms),
             ok: entry.verdict.map(|(succeeded, _)| succeeded),
+            waiting: entry.waiting,
         })
         .collect()
 }
@@ -215,13 +219,13 @@ fn cells(row: &RunRow, now_ms: u64) -> [String; 5] {
         },
         row.took_ms
             .map_or_else(|| UNKNOWN.to_string(), human_duration),
-        match row.ok {
-            Some(true) => "ok",
-            Some(false) => "failed",
+        match (row.ok, &row.waiting) {
+            (Some(true), _) => "ok".to_string(),
+            (Some(false), _) => "failed".to_string(),
+            (None, Some(lane)) => format!("waiting on {lane}"),
             // Not ended: the very run an operator most wants to `trace`.
-            None => "unfinished",
-        }
-        .to_string(),
+            (None, None) => "unfinished".to_string(),
+        },
     ]
 }
 
@@ -450,6 +454,7 @@ mod tests {
                 at_ms: NOW - (2 * 3600 + 14 * 60) * 1000,
                 took_ms: Some(1_082_000),
                 ok: Some(true),
+                waiting: None,
             },
             RunRow {
                 service: "web".to_string(),
@@ -457,6 +462,7 @@ mod tests {
                 at_ms: NOW - 5 * 3600 * 1000,
                 took_ms: None,
                 ok: None,
+                waiting: None,
             },
         ];
         let report = render_runs(&rows, NOW, None);
@@ -505,6 +511,57 @@ mod tests {
         assert_eq!(remote.lines[1..], report.lines[..]);
         let one = render_runs(&rows[..1], NOW, Some("orion:8788"));
         assert_eq!(one.lines[0], "afkd@orion:8788: 1 run across 1 service");
+    }
+
+    #[test]
+    fn a_run_waiting_on_a_lane_names_the_lane_as_its_outcome() {
+        // An unfinished run whose `with queue(…)` block waits reads `waiting on <lane>`, its
+        // OUTCOME column measured in cells over a wide lane; a verdict outranks a stale lane,
+        // and the field crosses the wire both ways.
+        let row = |run: &str, ok: Option<bool>, waiting: Option<&str>| RunRow {
+            service: "lun.blocker".to_string(),
+            run: run.to_string(),
+            at_ms: NOW - 90_000,
+            took_ms: ok.map(|_| 4_000),
+            ok,
+            waiting: waiting.map(str::to_string),
+        };
+        let rows = vec![
+            row("261028-101500-1", None, Some("ops.重い-heavy")),
+            row("261028-101400-1", Some(true), Some("ops.heavy")),
+            row("261028-101300-1", None, None),
+        ];
+        let report = render_runs(&rows, NOW, None);
+        assert!(
+            report.lines[1].ends_with("waiting on ops.重い-heavy"),
+            "{:?}",
+            report.lines
+        );
+        assert!(report.lines[2].ends_with("ok"), "{:?}", report.lines);
+        assert!(
+            report.lines[3].ends_with("unfinished"),
+            "{:?}",
+            report.lines
+        );
+        let outcome = report.lines[0].find("OUTCOME").expect("the header");
+        let column = report.lines[0][..outcome].width();
+        for line in &report.lines[1..] {
+            let tail = at_column(line, column);
+            assert!(
+                ["waiting on", "ok", "unfinished"]
+                    .iter()
+                    .any(|o| tail.starts_with(o)),
+                "the OUTCOME cell does not start at column {column}: {line:?}"
+            );
+        }
+        let wire = serde_json::to_string(&rows[0]).expect("serialize");
+        assert!(wire.contains(r#""waiting":"ops.重い-heavy""#), "{wire}");
+        assert_eq!(
+            serde_json::from_str::<RunRow>(&wire).expect("decode"),
+            rows[0]
+        );
+        let bare = serde_json::to_string(&rows[2]).expect("serialize");
+        assert!(!bare.contains("waiting"), "{bare}");
     }
 
     /// The tail of `line` beginning at terminal cell `column` — how the alignment case reads a

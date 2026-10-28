@@ -270,7 +270,7 @@
       "patterns": [
         { "match": "\\b(sh|len|delete_key|has_key|contains|fail)\\b", "name": "support.function.afkd" },
         { "match": "\\b(int|float)(?=\\s*\\()", "name": "support.function.afkd" },
-        { "match": "\\b(sandbox)(?=\\s*\\()", "name": "support.function.afkd" }
+        { "match": "\\b(sandbox|queue)(?=\\s*\\()", "name": "support.function.afkd" }
       ]
     },
 

@@ -46,7 +46,7 @@ daemon.afkd:2:6: error: a condition is a bool, found int
 6. [Procs](#6-procs): [declaring a proc](#61-declaring-a-proc), [parameters](#62-parameters), [calling a proc](#63-calling-a-proc), [procs as values](#64-procs-as-values), [context and tracing](#65-context-and-tracing)
 7. [Agents and replies](#7-agents-and-replies): [declaring an agent](#71-declaring-an-agent), [agent settings](#72-agent-settings), [sending](#73-sending), [replies](#74-replies), [sessions](#75-sessions)
 8. [Sandboxes](#8-sandboxes): [declaring a sandbox](#81-declaring-a-sandbox), [applying a sandbox](#82-applying-a-sandbox)
-9. [Queues](#9-queues): [declaring a queue](#91-declaring-a-queue), [joining a queue](#92-joining-a-queue), [capacity at run time](#93-capacity-at-run-time)
+9. [Queues](#9-queues): [declaring a queue](#91-declaring-a-queue), [joining a queue](#92-joining-a-queue), [capacity at run time](#93-capacity-at-run-time), [a block on a lane](#94-a-block-on-a-lane)
 10. [Services](#10-services): [declaring a service](#101-declaring-a-service), [service settings](#102-service-settings), [slots](#103-slots), [lifecycle](#104-lifecycle), [kept runs](#105-kept-runs), [instances](#106-instances), [`self` and service values](#107-self-and-service-values)
 11. [Triggers](#11-triggers): [trigger kinds](#111-trigger-kinds), [`interval`](#112-interval), [`daily`](#113-daily), [`hourly`](#114-hourly), [`monthly`](#115-monthly), [`fswatch`](#116-fswatch), [`webhook`](#117-webhook), [`manual`](#118-manual), [plugin trigger kinds](#119-plugin-trigger-kinds)
 
@@ -259,7 +259,7 @@ send_request :: proc(request: Http_Request, retry_count: int) -> bool {
 | Definition kinds | `agent` `sandbox` `queue` `service` |
 | Prelude | `sh` `len` `delete_key` `has_key` `contains` `int` `float` `fail` |
 
-`sandbox` is both a definition kind and the prelude's withable `sandbox(…)` (§4.12).
+`sandbox` and `queue` are each both a definition kind and a prelude withable, `sandbox(…)` and `queue(…)` (§4.12).
 
 - No reserved word may be declared: not as a constant, definition, proc, parameter, local, loop variable or field, not as an `import … as` name, and not as a package directory's name.
 - Nothing else is reserved. The std packages, `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io` and the trigger kinds, are bound only in a file that imports them, and are free names anywhere else. `daemon { … }` is the daemon's settings block wherever it stands, read by the word and the brace after it.
@@ -1725,11 +1725,12 @@ with_stmt = 'with' expr block
 `with` runs a block inside a scope: its setup runs before the block, and its teardown after it, always.
 
 - `with` takes exactly one expression of type `core.Scope`, then a block. A `core.Scope` comes only from a withable, and is valid only directly after `with`: a withable as a statement, assigned or passed is an error.
-- The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.4's and §14.5's.
+- The withables are the prelude's `sandbox(s)`, which confines the block to a sandbox; the prelude's `queue(q)`, which runs the block on one place of lane `q` (§9.4); `git.worktree(rev)`, which cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch at teardown; `env.vars(vars)`, which overlays environment variables for child processes; and the withables a plugin declares (§13.8). Their parameters are §14.2's, §14.4's and §14.5's.
 - Teardown runs when the block ends for any reason: success, `return`, `break`, `fail(…)`, a failure of the run, a timeout or a stop.
 - Scopes nest, and an inner scope sees the outer ones: sandboxes meet, env overlays stack with the inner value winning, and the current directory moves into a worktree.
 - Everything called inside the block runs in the scope, procs and agent sends included.
 - When every slot of a service is wrapped whole in the same `with sandbox(…)` or `with env.vars(…)`, it is an error: the service's own `sandbox` or `env` setting does that (§10.2). Wrapping only some slots stays legal.
+- When a service's `on_run` is wrapped whole in one `with queue(…)`, it is an error: the service's own `queue` setting puts every run on the lane (§9.2). It stays legal when the service's `queue` names another lane, which holds both lanes for the whole run, and in `on_start` and `on_stop`, which never take the service's lane.
 
 ```afkd
 import "core"
@@ -1758,11 +1759,12 @@ deploy :: service(manual) {
 
 **Errors**
 
-- `with takes a core.Scope, found <type>`. Hint: `with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)`.
+- `with takes a core.Scope, found <type>`. Hint: `with enters a scope, such as sandbox(…), queue(…), git.worktree(…) or env.vars(…)`.
 - `a core.Scope is valid only directly after with`. Hint: `enter it: with git.worktree("origin/master") { … }`.
 - `` expected `{`, found `,` ``, for two scopes after one `with`: nest them instead.
 - `expected core.Sandbox, found string`, and the like, for a withable's argument of the wrong type.
 - `every slot of service "<name>" runs inside the same sandbox(<sandbox>)`. Hint: `use the service's sandbox setting, which applies the sandbox to every slot`. For `env.vars(…)` the hint is `use the service's env setting, which applies the env overlay to every slot`.
+- `every run of service "<name>" runs inside queue(<lane>)`. Hint: `write queue <lane> on the service, which puts every run on the lane`, or, when the service's `queue` already names that lane, `remove the with: the service's queue setting already puts every run on <lane>`.
 
 ### 4.13 Failure rules
 
@@ -2851,7 +2853,7 @@ frozen :: queue { capacity 0 }
 
 - A service joins at most one lane with its `queue` setting, `queue heavy`, or `queue shared.heavy` for a lane of another package (§10.2).
 - `priority` orders the runs waiting on the lane: `low`, `normal` or `high`, `normal` by default. A `priority` without a `queue` is an error.
-- **What counts.** Every run of a service on the lane holds one of its places while it runs. `on_start` and `on_stop` never do.
+- **What counts.** Every run of a service on the lane holds one of its places while it runs, and so does every `with queue(…)` block on it (§9.4). `on_start` and `on_stop` never take their service's lane.
 - **Who goes next.** When a run leaves the lane, the waiting run with the highest priority starts, and of equal priorities the one that arrived first. Nothing is preempted, so a `low` service may wait as long as higher ones keep arriving.
 - **One pending run.** A service has at most one run waiting, so a paused lane holds one run per service, not one per missed trigger.
 - A service's instance copies share its lane and priority (§10.6).
@@ -2909,6 +2911,46 @@ _ = daemon.reset_capacity(heavy)
 **Errors**
 
 - `capacity must be 0 to 32, not 33`, at the argument, for a capacity known at load.
+
+### 9.4 A block on a lane
+
+`with queue(q) { … }` runs one block of a run on one place of lane `q`, so a run that needs the lane for one step, a build or a GPU job, takes it for that step alone and the rest of the run stays off it.
+
+- **Wait, hold, give back.** The block waits for a place on the lane, holds it while it runs, and gives it back when it ends for any reason, as every withable's teardown runs (§4.12): success, `return`, `break`, `fail(…)`, a failure, a timeout or a stop.
+- **Order.** A waiting block is ordered as a waiting run is (§9.2), in the same line: by its service's `priority`, `normal` when the service has none, then by arrival.
+- **Capacity.** A block holding a place counts against the lane's capacity as a run does. A paused lane holds the block, and a capacity set by `daemon.set_capacity`, the CLI or the dashboard lets it in (§9.3).
+- **A lane the run holds.** A block on a lane the run already holds, through its service's `queue` or an enclosing `with queue(…)`, goes straight through and takes no second place, so a lane of capacity 1 never waits on itself. The `parallel` branches inside such a block hold it too. `on_start` and `on_stop` hold no lane, so a block in them waits for its place.
+- **The wait is part of the run.** The run has started when its block waits, so the wait counts in the run's time, in `afkd runs` and the dashboard alike, and it has no bound of its own. A stop or a drain during the wait ends it: the run fails at the `with` with `stopped while waiting on queue <lane>`, and the block does not run. A block whose lane is free still runs after a stop, as every other statement does (§17.6).
+- **What shows the wait.** While a block waits, `afkd top` shows its service `Queued`, with `waiting on <lane>` on its info page, `afkd status` shows it `queued` on the lane, `afkd runs` lists the run's outcome as `waiting on <lane>`, and the run tree holds a `⏳` node for the wait beside the block's `🚦` node (§17.7).
+- **Two lanes.** Two runs that take two lanes in opposite orders can each wait for the other's place for ever. Take lanes in one order everywhere.
+
+```afkd
+import "core"
+import "core:daily"
+
+heavy :: queue { capacity 2 }
+
+nightly :: service(daily) {
+  at "03:00"
+
+  on_run proc(run: core.Run) {
+    $ ./fetch.sh
+    with queue(heavy) {
+      $ ./build.sh --target "x86_64 — 夜間"
+    }
+    $ ./report.sh
+  }
+}
+```
+
+`./fetch.sh` and `./report.sh` run off the lane; only `./build.sh` waits for, and takes, one of `heavy`'s two places.
+
+**Errors**
+
+- `expected core.Queue, found core.Sandbox`, with the note `parameter q of queue takes a core.Queue`.
+- `a core.Scope is valid only directly after with` (§4.12).
+- `every run of service "<name>" runs inside queue(<lane>)`, at the service's name (§4.12). Hint: `write queue <lane> on the service, which puts every run on the lane`.
+- `stopped while waiting on queue <lane>`, the run's fault when a stop ends the wait.
 
 ## 10. Services
 
@@ -4134,6 +4176,7 @@ The prelude is built in. Everything else is a std package of the `core` or `vend
 | --- | --- |
 | `sh(cmd, ~timeout := 10m, ~detached := false, ~capture := true, ~cwd := ".", ~env: map[string] = { }) -> core.Process_Result` | runs a command, `cmd` a `string` or a `list[string]` |
 | `sandbox(s: core.Sandbox) -> core.Scope` | a withable: confines its block to `s` (§8.2) |
+| `queue(q: core.Queue) -> core.Scope` | a withable: runs its block on one place of lane `q` (§9.4) |
 | `len(x) -> int` | the items of a list, the entries of a map, the characters of a string (§2.2) |
 | `delete_key(m, key)` | removes `key`, a `string` or an enum value, from a map that a local holds (§4.4); a statement only |
 | `has_key(m, key) -> bool` | whether map `m` holds `key` (§3.3) |
@@ -4917,6 +4960,7 @@ deploy :: service(manual) {
 - **Teardown.** Every open `with` scope tears down when its block ends, for any reason: success, `return`, `break`, `fail(…)`, a fault, a timeout or a stop. Nested scopes tear down innermost first (§4.12).
 - **Deferred actions.** `daemon.stop(self)`, `daemon.restart(self)` and `daemon.run(self)` are queued, and sent when the slot's code ends, whether it ended well or not (§14.6). A proc has no service of its own, so a call in a proc on the service that runs it is sent when the slot that called the proc ends.
 - **Stops drain.** A stop or a restart of a service during a run, from `afkd stop`, the dashboard or `daemon.stop`, and a quit of the daemon, let the run finish. The step that is running is not signalled and runs to its end, and so does every statement after it. A `time.sleep`, and a `daemon.*` call's wait, return at once. No further attempt, poll or claim starts. The run decides its own outcome, and a tracker's hooks run as they would have. Then `on_stop` runs to its end, and the service stops, or starts again after a restart.
+- **Lane waits.** A `with queue(…)` block waiting for its place is a wait too: a stop or a drain ends it, and the run fails at the `with` with `stopped while waiting on queue <lane>`, its block not run (§9.4).
 - **Cutting a run.** Only `afkd stop --abandon`, on a service that is already stopping, and a second interrupt during a quit cut a run short. An abandon kills the run's process groups, and the run fails with `stopped` at its next statement.
 - **Timeouts.** A command's timeout signals that command only: SIGTERM to its process group, then SIGKILL 10 seconds later. Whether that fails the run is §4.13's rule: a `$` line on its own does, and a call's result only says so. A send that runs past its agent's `timeout` is a reply whose `error` is not `nil` (§7.3).
 - **Parallel branches.** The first branch to fail cancels the others: no further branch starts, each running one fails with `stopped` at its next statement, and their commands and agents get SIGTERM, then SIGKILL 10 seconds later (§4.11).
@@ -4960,6 +5004,7 @@ Each run records a tree of what it did, one node per:
 | `time.sleep` | `sleep` and its duration |
 | `daemon.start`, `stop`, `restart` and `run` | `daemon.<verb> <service>`, a deferred one closed at once |
 | `with sandbox(…)` and `with git.worktree(…)` | the sandbox, or the worktree |
+| `with queue(…)`, `🚦`, and its wait for a place, `⏳`, opened only when it waits | the lane |
 | `parallel`, and each branch it started | `parallel` or `parallel(max=N)`, and `branch <i>`, counted from 1 |
 
 - A node holds its children, its wall time and its outcome: ok, failed, killed or skipped. A command's node holds its output's size in lines.

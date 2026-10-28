@@ -7,10 +7,13 @@ use std::sync::{Arc, Mutex};
 
 use afkd_lang::{Agent, Workflow};
 
+use afkd_lang::QueuePriority;
+
 use super::Interpreter;
 use crate::context::{RunContext, RunToken};
 use crate::log::{CapturedOutput, LogSink};
 use crate::logclock::EpochLogClock;
+use crate::queue::QueueRegistry;
 use crate::sandbox::SandboxPolicy;
 use crate::skills::SkillPrep;
 use crate::testutil::{
@@ -38,6 +41,9 @@ pub(super) struct Parts {
     pub(super) agents: Vec<Agent>,
     pub(super) sandboxes: Vec<(String, SandboxPolicy)>,
     pub(super) skill_prep: SkillPrep,
+    /// The lanes a `with queue(…)` block takes its place on; `None`, as outside the daemon,
+    /// unless a test wires them.
+    pub(super) lanes: Option<Arc<QueueRegistry>>,
 }
 
 impl Parts {
@@ -63,6 +69,7 @@ impl Parts {
             sandboxes: Vec::new(),
             // Empty: no roots, no kinds ⇒ skill staging is a no-op (ADR-0017).
             skill_prep: SkillPrep::default(),
+            lanes: None,
         }
     }
 
@@ -74,7 +81,7 @@ impl Parts {
     /// [`Self::interp`] with `worker` in place of the mock worker — for a send whose
     /// worker has to act (block past a deadline, capture its task).
     pub(super) fn interp_with<'a>(&'a self, worker: &'a (dyn Worker + Sync)) -> Interpreter<'a> {
-        Interpreter::new(
+        let interp = Interpreter::new(
             worker,
             &self.commands,
             &self.fs,
@@ -86,7 +93,11 @@ impl Parts {
             &self.unix,
             &self.sandboxes,
             &self.skill_prep,
-        )
+        );
+        match &self.lanes {
+            Some(lanes) => interp.with_lanes(lanes, QueuePriority::Normal),
+            None => interp,
+        }
     }
 
     /// Runs `f` against a context carrying a recording narration channel, returning

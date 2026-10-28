@@ -388,3 +388,209 @@ media_ingest :: service(interval) {
 
     drain(daemon);
 }
+
+// --- `with queue(…)`: a block on one place of a lane ----------------------------------------
+
+/// The no-lane service whose run takes [`LANE`] for its one middle block, between markers.
+const BLOCKER: &str = r#"import "core"; import "core:manual"
+blocker :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ touch before.marker
+    with queue(ops.heavy) {
+      $ touch "inside 重い.marker"
+    }
+    $ touch after.marker
+  }
+}
+"#;
+
+/// `afkd runs blocker`'s newest row's OUTCOME, once `wanted` holds of it, up to [`BUDGET`].
+fn blocker_outcome(dir: &std::path::Path, wanted: impl Fn(&str) -> bool) -> String {
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        let (_, out, _) = afkd(dir, &["runs", "blocker"]);
+        let row = out.lines().nth(1).unwrap_or_default().to_string();
+        if wanted(&row) || std::time::Instant::now() >= deadline {
+            return row;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// While a lane member holds the lane, the run's step before the block has run, the block's
+/// has not, and every surface reads the run as waiting on the lane: the daemon's transcript,
+/// `afkd runs`' OUTCOME, `status.json` and the `afkd status` line. Released, the block runs
+/// and so does the step after it, and the run ends ok.
+#[test]
+fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
+    let (dir, daemon) = daemon_with(
+        BLOCKER,
+        &[
+            (
+                "lun",
+                holder(
+                    "    $ touch held.marker\n    \
+                     $ for _ in $(seq 200); do [ -f release.marker ] && break; sleep 0.05; done\n",
+                ),
+            ),
+            ("ops", ops(1)),
+        ],
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "lun.holder"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the holder's run was accepted; stderr=\n{err}"
+    );
+    assert!(
+        wait_for(&dir.path().join("held.marker"), BUDGET),
+        "the holder never took the lane; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "blocker"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the blocker's run was accepted; stderr=\n{err}"
+    );
+    assert!(wait_for(&dir.path().join("before.marker"), BUDGET));
+    assert!(
+        wait_for_log(dir.path(), &format!("service blocker: queued ({LANE})")),
+        "the block never waited on the lane; log=\n{}",
+        log(dir.path())
+    );
+    assert!(
+        !dir.path().join("inside 重い.marker").exists(),
+        "the block ran on a lane its holder still held"
+    );
+
+    let row = blocker_outcome(dir.path(), |row| {
+        row.ends_with(&format!("waiting on {LANE}"))
+    });
+    assert!(
+        row.ends_with(&format!("waiting on {LANE}")),
+        "`afkd runs` does not read the run as waiting: {row:?}"
+    );
+    let status: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(state_dir(dir.path()).join("status.json")).unwrap(),
+    )
+    .unwrap();
+    let entry = status["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "blocker")
+        .expect("the blocker's status entry");
+    assert_eq!(entry["state"], "queued", "{entry}");
+    assert_eq!(entry["breadcrumb"], format!("queue {LANE}"), "{entry}");
+    assert!(entry["run_started_ms"].as_u64().is_some(), "{entry}");
+    let (code, out, err) = afkd(dir.path(), &["status"]);
+    assert_eq!(code, Some(0), "stderr=\n{err}");
+    let line = out
+        .lines()
+        .find(|l| l.contains("blocker"))
+        .unwrap_or_else(|| panic!("no blocker line: {out}"));
+    assert!(line.contains(&format!("[queue {LANE}]")), "{line}");
+
+    std::fs::write(dir.path().join("release.marker"), "").unwrap();
+    assert!(
+        wait_for(&dir.path().join("after.marker"), BUDGET),
+        "the released block never ran; log=\n{}",
+        log(dir.path())
+    );
+    assert!(dir.path().join("inside 重い.marker").exists());
+    let row = blocker_outcome(dir.path(), |row| row.ends_with("ok"));
+    assert!(row.ends_with("ok"), "the run did not end ok: {row:?}");
+
+    drain(daemon);
+}
+
+/// A block on a paused lane waits though nobody holds the lane, and `afkd queue` lets it in:
+/// the same capacity call `daemon.set_capacity` ends in.
+#[test]
+fn a_with_queue_block_on_a_paused_lane_waits_for_afkd_queue() {
+    let (dir, daemon) = daemon_with(BLOCKER, &[("lun", holder("    $ true\n")), ("ops", ops(0))]);
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "blocker"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the blocker's run was accepted; stderr=\n{err}"
+    );
+    assert!(
+        wait_for_log(dir.path(), &format!("service blocker: queued ({LANE})")),
+        "the block never waited on the paused lane; log=\n{}",
+        log(dir.path())
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !dir.path().join("inside 重い.marker").exists(),
+        "the paused lane admitted the block"
+    );
+
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE, "1"]);
+    assert_eq!(code, Some(0), "the release exits 0; stderr=\n{err}");
+    assert_eq!(out, format!("{LANE}: capacity 1"));
+    assert!(
+        wait_for(&dir.path().join("after.marker"), BUDGET),
+        "the released lane never admitted the block; log=\n{}",
+        log(dir.path())
+    );
+    assert!(dir.path().join("inside 重い.marker").exists());
+
+    drain(daemon);
+}
+
+/// A service on the lane of one runs a `with queue` on that same lane, and `parallel` branches
+/// inside it on the lane again: the run already holds the lane, so every block goes straight
+/// through and the run ends instead of waiting on itself.
+#[test]
+fn a_with_queue_block_on_the_services_own_lane_takes_no_second_place() {
+    let (dir, daemon) = daemon_with(
+        "",
+        &[
+            (
+                "lun",
+                holder(
+                    "    $ true\n    \
+                     with queue(ops.heavy) {\n      \
+                       parallel {\n        \
+                         with queue(ops.heavy) {\n          $ touch a.marker\n        }\n        \
+                         with queue(ops.heavy) {\n          $ touch \"b ✓.marker\"\n        }\n      \
+                       }\n    \
+                     }\n",
+                ),
+            ),
+            ("ops", ops(1)),
+        ],
+    );
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "lun.holder"]);
+    assert_eq!(code, Some(0), "the run was accepted; stderr=\n{err}");
+    assert!(
+        wait_for(&dir.path().join("a.marker"), BUDGET)
+            && wait_for(&dir.path().join("b ✓.marker"), BUDGET),
+        "a block on the run's own lane waited on itself; log=\n{}",
+        log(dir.path())
+    );
+    assert!(
+        !log(dir.path()).contains("service lun.holder: queued"),
+        "the run waited on its own lane; log=\n{}",
+        log(dir.path())
+    );
+
+    drain(daemon);
+}

@@ -70,6 +70,7 @@ nightly :: service(kanban.board) {
     if reply.error != nil { fail("build failed: #{reply.error.message}") }
     daemon.set_capacity(heavy, 2)
     with sandbox(repo_only) { sh("ls") }
+    with queue(heavy) { sh("make") }
     for i in 0..<len(hooks) { time.sleep(1s) }
     if reply.verdict == .blocked { return false }
     seen := has_key({ k: 1 }, "日本") && !contains(hooks, "lint")
@@ -150,6 +151,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("with", 0, Structure),
         ("sandbox", 1, Identity),
         ("sh", 1, Identity),
+        ("queue", 1, Identity),
         ("for", 0, Structure),
         (" in ", 0, Structure),
         ("..<", 0, Structure),

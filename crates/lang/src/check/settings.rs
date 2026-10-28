@@ -964,7 +964,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The definition a setting's value names: `lane`, `pkg.lane`.
-    fn def_ref(&self, sc: &Scope<'a>, expr: &Expr) -> Option<&'a ast::Decl> {
+    pub(super) fn def_ref(&self, sc: &Scope<'a>, expr: &Expr) -> Option<&'a ast::Decl> {
         match &expr.kind {
             ExprKind::Name(name) if sc.local(name).is_none() => {
                 match self.lookup(sc.file, name, expr.span)? {

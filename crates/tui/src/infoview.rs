@@ -360,6 +360,9 @@ fn state_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> Strin
     let word = card.badge.label();
     match card.badge {
         Badge::Busy => format!("{word} {elapsed} (running)"),
+        Badge::Queued if !card.waiting_on.is_empty() => {
+            format!("{word} for {elapsed} (waiting on {})", card.waiting_on)
+        }
         Badge::Queued if !card.queue.is_empty() => {
             format!("{word} for {elapsed} (waiting on {})", card.queue)
         }
@@ -1053,6 +1056,43 @@ i/Esc back  ? help  q quit",
             let v = info_view_stock(&m, m.started + Duration::from_secs(192)).expect("open");
             assert_eq!(row_value(&v, "State"), want);
         }
+    }
+
+    #[test]
+    fn a_mid_run_lane_wait_names_the_lane_it_waits_on() {
+        // Through the real fold: a running run whose block waits on another lane reads the
+        // lane it waits on, not its own, for the wait's dwell; once the place is taken it is
+        // `Busy` on the run's clock again.
+        let mut m = five();
+        m.cards[0].queue = "ops.heavy".into();
+        let t = m.started;
+        m.apply(
+            ServiceEvent::RunStarted {
+                service: "deploy_stage".into(),
+            },
+            t,
+        );
+        m.apply(
+            ServiceEvent::RunQueueWaiting {
+                service: "deploy_stage".into(),
+                queue: "重い.lane".into(),
+            },
+            t + Duration::from_secs(60),
+        );
+        open_info(&mut m);
+        let v = info_view_stock(&m, t + Duration::from_secs(252)).expect("open");
+        assert_eq!(
+            row_value(&v, "State"),
+            "Queued for 3m 12s (waiting on 重い.lane)"
+        );
+        m.apply(
+            ServiceEvent::RunQueueEntered {
+                service: "deploy_stage".into(),
+            },
+            t + Duration::from_secs(252),
+        );
+        let v = info_view_stock(&m, t + Duration::from_secs(300)).expect("open");
+        assert_eq!(row_value(&v, "State"), "Busy 5m (running)");
     }
 
     /// The list's badge elapsed for `name` at `now`, if its row draws one.

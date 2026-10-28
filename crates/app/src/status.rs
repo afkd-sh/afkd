@@ -252,6 +252,31 @@ impl StatusHandle {
         });
     }
 
+    /// A running run's `with queue(…)` block waits for a place on `queue`: `queued`, the lane
+    /// as its breadcrumb. The run clock runs on, since the wait is part of the run. A block
+    /// outside a run, in `on_start`, moves nothing.
+    pub(crate) fn run_queued(&self, service: &str, queue: &str) {
+        self.update(|m| {
+            let s = m.service_mut(service);
+            if s.run_started_ms.is_some() {
+                s.state = "queued".to_string();
+                s.breadcrumb = Some(format!("queue {queue}"));
+            }
+        });
+    }
+
+    /// The block's wait is over: back to `busy`, but only if still `queued`, since a stop may
+    /// have moved the service on.
+    pub(crate) fn run_unqueued(&self, service: &str) {
+        self.update(|m| {
+            let s = m.service_mut(service);
+            if s.state == "queued" {
+                s.state = "busy".to_string();
+                s.breadcrumb = None;
+            }
+        });
+    }
+
     /// A breadcrumb-worthy step was entered inside the current run.
     pub(crate) fn step_entered(&self, service: &str, breadcrumb: &str) {
         self.update(|m| m.service_mut(service).breadcrumb = Some(breadcrumb.to_string()));
@@ -655,6 +680,68 @@ mod tests {
         let done = read_service(&path, "reindexer").expect("present");
         assert_eq!(done["state"], "idle");
         assert_eq!(done["busy_ms"], 1_200, "only the body is billed");
+    }
+
+    #[test]
+    fn a_mid_run_lane_wait_reads_queued_and_keeps_the_run_clock() {
+        // A running run whose `with queue(…)` block waits: the line reads `queued` with the
+        // lane as its breadcrumb, and unlike a pre-run wait the run clock started at
+        // `run_started` keeps running, since the wait is part of the run. Its close goes back
+        // to `busy` on the same clock.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("status.json");
+        let handle = StatusHandle::new(
+            path.clone(),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &["lun.blocker".to_string()],
+        );
+        handle.armed("lun.blocker");
+        handle.run_started("lun.blocker");
+        let started = read_service(&path, "lun.blocker").expect("present")["run_started_ms"]
+            .as_u64()
+            .expect("the run clock started");
+        handle.run_queued("lun.blocker", "ops.重い-heavy");
+
+        let waiting = read_service(&path, "lun.blocker").expect("present");
+        assert_eq!(waiting["state"], "queued");
+        assert_eq!(waiting["breadcrumb"], "queue ops.重い-heavy");
+        assert_eq!(
+            waiting["run_started_ms"], started,
+            "the wait restarted the run clock"
+        );
+        let snapshot = std::fs::read_to_string(&path).unwrap();
+        let report = render_status(Some(&snapshot), Some(7), now_ms() + 600_000, None);
+        let line = report
+            .lines
+            .iter()
+            .find(|l| l.contains("lun.blocker"))
+            .expect("the service line");
+        assert!(line.contains("queued"), "{line:?}");
+        assert!(line.contains("[queue ops.重い-heavy]"), "{line:?}");
+        assert!(
+            line.contains("run 10m"),
+            "the wait is billed as run time: {line:?}"
+        );
+
+        handle.run_unqueued("lun.blocker");
+        let entered = read_service(&path, "lun.blocker").expect("present");
+        assert_eq!(entered["state"], "busy");
+        assert!(entered["breadcrumb"].is_null(), "{entered:?}");
+        assert_eq!(entered["run_started_ms"], started);
+
+        // A close that lands after the run moved on leaves it where it is.
+        handle.run_ok("lun.blocker", 1_200);
+        handle.run_unqueued("lun.blocker");
+        assert_eq!(
+            read_service(&path, "lun.blocker").expect("present")["state"],
+            "idle"
+        );
+
+        // An `on_start` block's wait is no run's: the service stays where it is.
+        handle.run_queued("lun.blocker", "ops.重い-heavy");
+        let idle = read_service(&path, "lun.blocker").expect("present");
+        assert_eq!(idle["state"], "idle");
+        assert!(idle["breadcrumb"].is_null(), "{idle:?}");
     }
 
     #[test]

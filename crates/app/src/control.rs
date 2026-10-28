@@ -235,6 +235,8 @@ fn event_service(event: &Event) -> Option<&str> {
         | Event::ServiceCheckDone { service }
         | Event::RunStarted { service }
         | Event::StepEntered { service, .. }
+        | Event::RunQueueWaiting { service, .. }
+        | Event::RunQueueEntered { service }
         | Event::RunOk { service, .. }
         | Event::RunFailed { service, .. }
         | Event::AgentFinished { service, .. }

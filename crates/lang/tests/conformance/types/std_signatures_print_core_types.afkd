@@ -16,7 +16,7 @@ site :: service(manual) {
   on_run proc(run: core.Run) {
     daemon.stop(builder) // warning: the daemon.Error? that daemon.stop returns is never used // hint: check it, as in err := daemon.stop(…) then if err != nil { fail(err.message) }, or drop it with _ = daemon.stop(…) // error: expected core.Service, found claude.Agent // note: parameter s of daemon.stop takes a core.Service
     x := git.worktree("main") // error: a core.Scope is valid only directly after with // hint: enter it: with git.worktree("main") { … }
-    with 3 { // error: with takes a core.Scope, found int // hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
+    with 3 { // error: with takes a core.Scope, found int // hint: with enters a scope, such as sandbox(…), queue(…), git.worktree(…) or env.vars(…)
       $ echo never
     }
   }

@@ -30,9 +30,10 @@ use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::Type;
 
 /// The prelude functions (§14.1).
-pub(crate) const PRELUDE: [&str; 9] = [
+pub(crate) const PRELUDE: [&str; 10] = [
     "sh",
     "sandbox",
+    "queue",
     "len",
     "delete_key",
     "has_key",
@@ -2803,7 +2804,7 @@ pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
 /// A did-you-mean naming the one std function called `member`, as a file with std
 /// imports `std` reads it, for an unknown name read as `name.member` or a bare unknown
 /// `member`: `svc.stop()` is `daemon.stop()`, and `read_line()` is `io.read_line()`.
-fn std_member_hint(member: &str, std: &StdBindings) -> Option<String> {
+pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String> {
     match stdlib::namespaces_of(member)[..] {
         [ns] => {
             let ns = std.namespace_name(ns);
