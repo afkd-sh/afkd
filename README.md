@@ -225,7 +225,9 @@ subject is one line of at most 72 characters with no full stop at the end, and
 says what the change does. A blank line follows it, then a body of a few lines
 on why, wrapped before column 80, when the subject does not say it all; without
 that blank line git reads the whole first paragraph as the subject. Trailers
-such as `Co-Authored-By:` come last, after a blank line of their own.
+such as `Co-Authored-By:` come last, after a blank line of their own. `tools/commit-msg`
+refuses a message that strays from this; link it in with
+`ln -s ../../tools/commit-msg .git/hooks/commit-msg`.
 
 The part no contributor guesses: **the prose is under test.**
 `crates/cli/tests/config_manuals.rs` drives every `conf` fence in this file, in

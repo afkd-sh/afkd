@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -eu
+# The commit-msg hook: refuses a message that is not laid out the way README.md's
+# *Working on the code* says. The subject is a Conventional Commit in lower case of at
+# most 72 characters with no full stop at the end, and a blank line follows it. What
+# git writes itself while a branch is worked on, a merge and a fixup!, squash! or
+# amend!, passes as it is. Linked in with `ln -s ../../tools/commit-msg
+# .git/hooks/commit-msg`, where a global core.hooksPath that runs a repo's own hook
+# after its own reaches it too. Git's comments and a verbose commit's diff below the
+# scissors line are not part of the message, and an empty one is left to git.
+export LC_ALL=C.UTF-8
+
+message=$(sed '/^# -\{24\} >8 -\{24\}$/,$d' "$1" | git stripspace --strip-comments)
+[ -n "$message" ] || exit 0
+subject=${message%%$'\n'*}
+rest=${message#"$subject"}
+case "$subject" in
+  "Merge "* | "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
+esac
+
+types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test'
+problems=()
+if ! [[ $subject =~ ^($types)(\([a-z0-9][a-z0-9,._/-]*\))?!?:\ [^[:space:]] ]]; then
+  problems+=("the subject is not a Conventional Commit: <type>(<crates>): <what it does>")
+fi
+if [ "${#subject}" -gt 72 ]; then
+  problems+=("the subject is ${#subject} characters, at most 72 fit")
+fi
+if [[ $subject == *. ]]; then
+  problems+=("the subject ends in a full stop")
+fi
+if [[ $rest == $'\n'[^$'\n']* ]]; then
+  problems+=("no blank line follows the subject, so git reads the body as part of it")
+fi
+[ "${#problems[@]}" -gt 0 ] || exit 0
+
+echo "commit-msg: refused \"$subject\":" >&2
+printf '  %s\n' "${problems[@]}" >&2
+echo "The rule is in README.md under Working on the code." >&2
+exit 1
