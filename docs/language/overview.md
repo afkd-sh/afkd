@@ -85,7 +85,7 @@ nightly :: service(daily) {
     r := sh("cargo test", timeout=30m)
     if r.error != nil {
       fix := fixer <- "Fix the tests:\n#{r.stderr}"
-      if fix.error != nil { fail("fixer: #{fix.error.message}") }
+      if fix.error != nil { fail(fix.error.message) }
       $ git commit -am "fix tests"
       $ git push
     }
