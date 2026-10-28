@@ -265,10 +265,8 @@ finishes or fails.
 ```
 
 The prompts are checked in under [`docs/agents/`](docs/agents/), starting with
-[`00-conventions.md`](docs/agents/00-conventions.md);
-[`docs/agents/run-excerpt.md`](docs/agents/run-excerpt.md) is one real rung of the
-pipeline as the daemon narrated it. [`skills/`](skills/) holds the bundled skill
-an agent gets handed — `telegram`; a tracker's skill ships inside its plugin —
+[`00-conventions.md`](docs/agents/00-conventions.md). [`skills/`](skills/) holds
+the bundled skill an agent gets handed — `telegram`; a tracker's skill ships inside its plugin —
 reconciled into place per
 [ADR-0062](docs/adr/0062-two-tier-bundled-skills.md).
 

@@ -4,7 +4,7 @@
 //! the card a change came from, explains the code by its history on a board the reader
 //! may never see, so the comment names the behaviour instead. The rest of that rule (no
 //! "used to", no acceptance-criterion tags, no "before this change") needs a reader's
-//! judgement and lives in `docs/agents/00-conventions.md` § *Comments*; only the three
+//! judgement and lives in `docs/agents/10-code.md` § *Comments*; only the three
 //! card shapes are mechanical enough for a gate:
 //!
 //! - the words `this` and `card` side by side, as whole words, in any case;
@@ -159,7 +159,7 @@ fn no_comment_in_crates_or_tools_names_a_card() {
         hits.is_empty(),
         "comments that name a tracker card, in crates/ or tools/:\n{}\n\nName the behaviour \
          the code has, not the card it came from: a reader may never see the board \
-         (docs/agents/00-conventions.md § Comments).",
+         (docs/agents/10-code.md § Comments).",
         hits.join("\n")
     );
 }

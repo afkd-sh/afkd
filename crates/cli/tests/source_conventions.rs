@@ -1,7 +1,7 @@
 //! The Rust conventions a line scan can hold, over every file under `crates/` that git
 //! tracks or would track (`git ls-files --cached --others --exclude-standard`), so a new
 //! file is read before it is added. Clippy and rustdoc gate the rest;
-//! `docs/agents/00-conventions.md` § *Code-quality bar* names each source and what it leaves
+//! `docs/agents/10-code.md`, the code-quality bar, names each source and what it leaves
 //! to afkd. The checks, each with the source it holds:
 //!
 //! - a full-line comment fits the code's margin, `rustfmt.toml`'s `max_width` (the style
@@ -412,7 +412,7 @@ fn every_full_line_comment_fits_the_margin() {
     assert!(
         hits.is_empty(),
         "comments wider than rustfmt.toml's max_width of {margin}:\n{}\n\nRewrap them at a \
-         word boundary: code and comments share one margin (docs/agents/00-conventions.md \
+         word boundary: code and comments share one margin (docs/agents/10-code.md \
          § Comments).",
         hits.join("\n")
     );
@@ -424,7 +424,7 @@ fn inner_doc_comments_open_a_file_only() {
         inner_docs_past_the_opening,
         "`//!` lines past a file's opening block",
         "Document an inline module with `///` above its `mod` line, before its attributes \
-         (RFC 1574; docs/agents/00-conventions.md § Documentation).",
+         (RFC 1574; docs/agents/10-code.md § Documentation).",
     );
 }
 
@@ -434,7 +434,7 @@ fn no_function_returns_a_unit_error() {
         unit_errors,
         "functions whose error is `()`",
         "Return the error the caller can read, `io::Result<T>` or a type of its own \
-         (C-GOOD-ERR; docs/agents/00-conventions.md § Types, traits and errors).",
+         (C-GOOD-ERR; docs/agents/10-code.md § Types, traits and errors).",
     );
 }
 
@@ -444,7 +444,7 @@ fn readers_and_writers_are_taken_by_value() {
         readers_by_mut_ref,
         "readers or writers taken by `&mut`",
         "Take `impl Read`/`R: Read` by value: a caller holding one passes `&mut reader`, \
-         since `&mut R` reads too (C-RW-VALUE; docs/agents/00-conventions.md § Types, traits \
+         since `&mut R` reads too (C-RW-VALUE; docs/agents/10-code.md § Types, traits \
          and errors).",
     );
 }
@@ -470,7 +470,7 @@ fn member_manifests_inherit_from_the_workspace() {
     assert!(
         faults.is_empty(),
         "member manifests that depart from the workspace:\n{}\n\nSee \
-         docs/agents/00-conventions.md § Project layout.",
+         docs/agents/10-code.md § Project layout.",
         faults.join("\n")
     );
 }
