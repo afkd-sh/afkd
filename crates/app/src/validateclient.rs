@@ -113,6 +113,7 @@ mod tests {
                 quitting_ms: None,
                 uptime_ms: 8_040_000,
                 view: None,
+                lanes: None,
             }),
             Frame::Backfill(Trace {
                 service: "lunchbox.develop".into(),

@@ -5,14 +5,17 @@
 //! stdout/stderr, its exit code, the daemon's transcript (`<state dir>/daemon.log`, ADR-0065 —
 //! which records every control it is handed *before* it acts, so the log is also how "no
 //! command was sent at all" is proved), and — the one this verb adds — **markers on disk**,
-//! since a lane's capacity is only meaningful through the runs it admits.
+//! since a lane's capacity is only meaningful through the runs it admits. The reads answer off
+//! the daemon's lane table, so a lane only `with queue(…)` blocks reach is listed and read, and
+//! the table the `Queues` band seeds from counts a block's hold and wait — read here off a raw
+//! attach's snapshot and its live `meta.lanes` broadcast.
 //!
 //! ## What is not driven here
 //!
-//! A daemon that reports no capacity at all (a build predating the wire's
-//! `ServiceState::queue_capacity`) cannot be spawned from this tree: there is one binary,
-//! and it stamps the field unconditionally. That skew is exercised where absence is actually
-//! interpreted — `queueclient`'s own fold, over a snapshot omitting the key.
+//! A daemon that sends no lane table (a build predating the snapshot's `lanes`) cannot be
+//! spawned from this tree: there is one binary, and it sends the table unconditionally. That
+//! skew is exercised where absence is actually interpreted — `queueclient`'s own reads, over a
+//! snapshot omitting the key.
 
 use std::time::Duration;
 
@@ -591,6 +594,155 @@ fn a_with_queue_block_on_the_services_own_lane_takes_no_second_place() {
         "the run waited on its own lane; log=\n{}",
         log(dir.path())
     );
+
+    drain(daemon);
+}
+
+/// The card's config: two lanes declared in the main package, `heavy` held by a member's run
+/// and `gpu` reached by nothing but a `with queue(gpu)` block, and a run on no lane whose
+/// block waits on `heavy`.
+const TWO_LANES: &str = r#"import "core"; import "core:manual"
+
+heavy :: queue
+gpu :: queue
+
+holder :: service(manual) {
+  queue heavy
+  on_run proc(run: core.Run) {
+    $ touch held.marker
+    $ for _ in $(seq 200); do [ -f release.marker ] && break; sleep 0.05; done
+  }
+}
+
+blocker :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ true
+    with queue(heavy) {
+      $ touch "inside 重い.marker"
+    }
+    with queue(gpu) {
+      $ touch after.marker
+    }
+  }
+}
+"#;
+
+/// Reads one frame off a raw attach, as JSON.
+fn next_frame(mut reader: impl std::io::BufRead) -> serde_json::Value {
+    let mut line = String::new();
+    assert!(
+        reader.read_line(&mut line).expect("read a frame") > 0,
+        "the daemon hung up"
+    );
+    serde_json::from_str(line.trim()).expect("a frame is one JSON line")
+}
+
+/// The lanes a frame carries, as `(name, capacity, held, waiting)`.
+fn lanes_of(frame: &serde_json::Value) -> Vec<(String, u64, u64, u64)> {
+    frame["lanes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no lanes on {frame}"))
+        .iter()
+        .map(|lane| {
+            let count = |key: &str| lane[key].as_u64().expect("a count");
+            (
+                lane["name"].as_str().expect("a name").to_string(),
+                count("capacity"),
+                count("held"),
+                count("waiting"),
+            )
+        })
+        .collect()
+}
+
+/// The lane readings come off the daemon's registry, not the services' `queue` settings: a
+/// lane only a `with queue(…)` block reaches is listed and read, and a block waiting on a
+/// lane is counted on it, in the attach snapshot the `Queues` band seeds from. Released, the
+/// live `meta.lanes` broadcast brings every count back to zero.
+#[test]
+fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
+    use std::io::{BufReader, Write as _};
+
+    let (dir, daemon) = daemon_with(TWO_LANES, &[]);
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "holder"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the holder's run was accepted; stderr=\n{err}"
+    );
+    assert!(
+        wait_for(&dir.path().join("held.marker"), BUDGET),
+        "the holder never took the lane; log=\n{}",
+        log(dir.path())
+    );
+    let (code, _, err) = afkd(dir.path(), &["run", "blocker"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the blocker's run was accepted; stderr=\n{err}"
+    );
+    assert!(
+        wait_for_log(dir.path(), "service blocker: queued (heavy)"),
+        "the block never waited on the lane; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = afkd(dir.path(), &["queue"]);
+    assert_eq!(code, Some(0), "the listing exits 0; stderr=\n{err}");
+    assert_eq!(out, "gpu    capacity 1\nheavy  capacity 1");
+    let (code, out, err) = afkd(dir.path(), &["queue", "gpu"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a lane only a block reaches reads; stderr=\n{err}"
+    );
+    assert_eq!(out, "1");
+
+    let stream = std::os::unix::net::UnixStream::connect(socket_path(dir.path()))
+        .expect("connect to the daemon's control socket");
+    stream
+        .set_read_timeout(Some(BUDGET))
+        .expect("bound the read");
+    let mut writer = stream.try_clone().expect("clone the socket for writing");
+    let mut reader = BufReader::new(stream);
+    writeln!(writer, r#"{{"afkd":"hello","proto":1}}"#).expect("send the hello");
+    assert_eq!(next_frame(&mut reader)["afkd"], "welcome");
+    let snapshot = next_frame(&mut reader);
+    assert_eq!(snapshot["meta"], "snapshot", "{snapshot}");
+    assert_eq!(
+        lanes_of(&snapshot),
+        [("gpu".to_string(), 1, 0, 0), ("heavy".to_string(), 1, 1, 1)],
+        "the snapshot does not count the block's wait"
+    );
+    assert!(!dir.path().join("inside 重い.marker").exists());
+
+    std::fs::write(dir.path().join("release.marker"), "").unwrap();
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no lanes broadcast read the released lanes; log=\n{}",
+            log(dir.path())
+        );
+        let frame = next_frame(&mut reader);
+        if frame["meta"] == "lanes"
+            && lanes_of(&frame) == [("gpu".to_string(), 1, 0, 0), ("heavy".to_string(), 1, 0, 0)]
+        {
+            break;
+        }
+    }
+    assert!(
+        wait_for(&dir.path().join("after.marker"), BUDGET),
+        "the released blocks never ran; log=\n{}",
+        log(dir.path())
+    );
+    assert!(dir.path().join("inside 重い.marker").exists());
+    drop(writer);
 
     drain(daemon);
 }

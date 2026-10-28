@@ -546,6 +546,7 @@ mod tests {
         m.cards[0].badge = Badge::Idle;
         m.cards[0].queue = "ops.gpu".to_string();
         m.cards[0].queue_capacity = Some(3);
+        crate::model::testkit::set_lane(&mut m, "ops.gpu", 3, 0, 0);
         m.select_initial();
         m.apply_intent(UiIntent::SelectLast);
         crate::layout::list_view(&m, m.started, keys).footer

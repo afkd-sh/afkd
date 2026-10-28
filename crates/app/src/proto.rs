@@ -416,6 +416,10 @@ pub enum Meta {
         /// The last [`Frame::View`] any client pushed, so a re-attach restores its fold.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<ViewState>,
+        /// Every lane the daemon declares, sorted by name, read off its registry at attach.
+        /// `None` from an older daemon; `Some` and empty when the daemon declares no lane.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lanes: Option<Vec<LaneState>>,
     },
     /// The daemon crossed its drain edge, broadcast once so every drain reads `Quitting`.
     Quitting,
@@ -552,6 +556,12 @@ pub enum Meta {
         #[serde(rename = "parallelism")]
         capacity: u32,
     },
+    /// The daemon's whole lane table, the live twin of the snapshot's `lanes`: sampled on the
+    /// host-load tick and broadcast only when it differs from the last one sent.
+    Lanes {
+        /// Every declared lane, sorted by name.
+        lanes: Vec<LaneState>,
+    },
     /// An unrecognised meta tag, ignored.
     #[serde(other)]
     Unknown,
@@ -599,6 +609,20 @@ pub struct ViewState {
 /// from a peer that never knew the field.
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// One declared lane as the daemon's registry holds it: its capacity, and how many places are
+/// held and how many takers wait, a `with queue(…)` block's alike.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneState {
+    /// The lane's resolved canonical name.
+    pub name: String,
+    /// How many takers the lane admits at once; `0` is a pause.
+    pub capacity: u32,
+    /// How many places are held; may exceed `capacity` while a narrowing drains.
+    pub held: u32,
+    /// How many takers are parked at the door.
+    pub waiting: u32,
 }
 
 /// One service's seed fields in the attach [`Snapshot`](Meta::Snapshot): everything a card
@@ -1223,6 +1247,28 @@ mod tests {
                 }),
                 format!(r#"{{"type":"meta","meta":"queue_parallelism","queue":"{lane}","parallelism":1}}"#),
             ),
+            // The whole lane table: a lane held past a narrowing with a block waiting, and a
+            // paused one, each count on its own key.
+            (
+                "the lanes table",
+                Frame::Meta(Meta::Lanes {
+                    lanes: vec![
+                        LaneState {
+                            name: lane.into(),
+                            capacity: 1,
+                            held: 2,
+                            waiting: 1,
+                        },
+                        LaneState {
+                            name: "paused".into(),
+                            capacity: 0,
+                            held: 0,
+                            waiting: 0,
+                        },
+                    ],
+                }),
+                format!(r#"{{"type":"meta","meta":"lanes","lanes":[{{"name":"{lane}","capacity":1,"held":2,"waiting":1}},{{"name":"paused","capacity":0,"held":0,"waiting":0}}]}}"#),
+            ),
             // A reading no test machine could produce — a saturated CPU on a 7 TiB box moving
             // GiB/s — so each field is pinned to its own key by value.
             (
@@ -1675,7 +1721,8 @@ mod tests {
         // stands still (ADR-0060 §3). The level sits directly after the lane it qualifies.
         // The lane's **capacity**, the next run, the idle-since, the state age and the drain
         // age take the opposite posture: `None` is an omitted key, which is exactly the
-        // "the daemon sent none" shape each reader degrades on.
+        // "the daemon sent none" shape each reader degrades on. So does the lane table, which
+        // spells an empty table `[]`: a daemon that declares no lane, not one that sent none.
         let service = ServiceState {
             name: "web".into(),
             state: "busy".into(),
@@ -1711,6 +1758,7 @@ mod tests {
             quitting_ms: None,
             uptime_ms: 3_600_000,
             view: None,
+            lanes: None,
         }));
         assert_eq!(
             line,
@@ -1740,6 +1788,12 @@ mod tests {
             quitting_ms: Some(11_045),
             uptime_ms: 43_620_000,
             view: None,
+            lanes: Some(vec![LaneState {
+                name: "重い.heavy".into(),
+                capacity: 1,
+                held: 1,
+                waiting: 1,
+            }]),
         });
         let line = to_line(&present);
         assert!(
@@ -1748,10 +1802,20 @@ mod tests {
         );
         assert!(line.contains(r#""poisoned":true"#), "{line}");
         assert!(
-            line.ends_with(r#""quitting_ms":11045,"uptime_ms":43620000}"#),
+            line.ends_with(r#""quitting_ms":11045,"uptime_ms":43620000,"lanes":[{"name":"重い.heavy","capacity":1,"held":1,"waiting":1}]}"#),
             "{line}"
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), present);
+        let declares_none = Frame::Meta(Meta::Snapshot {
+            services: Vec::new(),
+            quitting_ms: None,
+            uptime_ms: 0,
+            view: None,
+            lanes: Some(Vec::new()),
+        });
+        let line = to_line(&declares_none);
+        assert!(line.ends_with(r#""uptime_ms":0,"lanes":[]}"#), "{line}");
+        assert_eq!(from_line::<Frame>(&line).unwrap(), declares_none);
     }
 
     #[test]
@@ -1789,6 +1853,7 @@ mod tests {
             quitting_ms: None,
             uptime_ms: 0,
             view: Some(view.clone()),
+            lanes: None,
         });
         let line = to_line(&snapshot);
         assert_eq!(from_line::<Frame>(&line).unwrap(), snapshot);
@@ -1892,7 +1957,8 @@ mod tests {
         // `Avg run time`/`Stats` read `n/a`, degraded but not broken) — the additive
         // `#[serde(default)]` forward-compat rule, missing-field direction. A snapshot line
         // with no top-level `uptime_ms` likewise
-        // decodes `0`, so the header falls back to the attach instant (no crash) — the same
+        // decodes `0`, so the header falls back to the attach instant (no crash), and one with
+        // no `lanes` decodes `None`, which the queue reads report as no table — the same
         // additive discipline, no `PROTO_VERSION` bump.
         let line =
             r#"{"type":"meta","meta":"snapshot","services":[{"name":"web","state":"armed"}]}"#;
@@ -1932,6 +1998,7 @@ mod tests {
                 quitting_ms: None,
                 uptime_ms: 0,
                 view: None,
+                lanes: None,
             })
         );
 

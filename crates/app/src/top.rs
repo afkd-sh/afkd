@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use afkd_engine::log::{LogSink, LogStream as EngineLogStream};
 use afkd_engine::logclock::StampTime;
+use afkd_engine::queue::LaneReading;
 use afkd_engine::trace::{
     NodeKind as EngineNodeKind, NodeStatus as EngineNodeStatus, OutSize as EngineOutSize,
     TraceEvent as EngineTraceEvent, TraceNode as EngineTraceNode,
@@ -36,8 +37,8 @@ use afkd_tui::{
 use crate::endpoint::with_default_port;
 use crate::host::ControlStream;
 use crate::proto::{
-    self, Command, Event, Frame, Handshake, LogStream, Meta, NodeKind, NodeStatus, OutSize,
-    ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, PROTO_VERSION,
+    self, Command, Event, Frame, Handshake, LaneState, LogStream, Meta, NodeKind, NodeStatus,
+    OutSize, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp, PROTO_VERSION,
 };
 use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
 
@@ -175,6 +176,9 @@ pub(crate) struct Attached {
     /// The fold state the daemon held at attach, restored so a reconnect keeps its expanded
     /// groups and open peeks. `None` when nobody pushed one (or the daemon restarted).
     view: Option<proto::ViewState>,
+    /// The daemon's declared lanes at attach, the one table `afkd queue` and the Queues band
+    /// read. `None` from an older daemon.
+    pub(crate) lanes: Option<Vec<LaneState>>,
 }
 
 /// Why an [`attach`] failed: a retryable transport fault (the daemon is not up yet) or a
@@ -267,6 +271,7 @@ struct Seed {
     quitting_ms: Option<u64>,
     uptime_ms: u64,
     view: Option<proto::ViewState>,
+    lanes: Option<Vec<LaneState>>,
 }
 
 /// Classifies the seed-snapshot frame: any other frame is fatal (a protocol breach), a read
@@ -278,11 +283,13 @@ fn classify_snapshot(reply: Result<Frame, io::Error>) -> Result<Seed, AttachErro
             quitting_ms,
             uptime_ms,
             view,
+            lanes,
         })) => Ok(Seed {
             services,
             quitting_ms,
             uptime_ms,
             view,
+            lanes,
         }),
         Ok(_) => Err(AttachError::fatal("daemon did not send an attach snapshot")),
         Err(err) => Err(AttachError::retryable(format!(
@@ -337,6 +344,7 @@ pub(crate) fn attach(target: &Target) -> Result<Attached, AttachError> {
         daemon,
         daemon_uptime_ms: seed.uptime_ms,
         view: seed.view,
+        lanes: seed.lanes,
     })
 }
 
@@ -928,6 +936,11 @@ where
             model.apply(ServiceEvent::QueueCapacity { queue, capacity }, now);
             Repaint::Now
         }
+        // The daemon's lane table, sent only when it changed, so every frame moves the band.
+        Frame::Meta(Meta::Lanes { lanes }) => {
+            model.set_lanes(lane_readings(&lanes));
+            Repaint::Now
+        }
         // The daemon host's load, stamped with this client's `Instant` so the layout can age
         // it: under `afkd @host:port top` that is not this machine. `Coalesced` buys no paint
         // between heartbeats, since the run view, the one place it would, has no strip.
@@ -1493,6 +1506,7 @@ fn attached_model(attached: &Attached, target: &Target) -> DashboardModel {
         attached.quitting_ms,
         attached.daemon_uptime_ms,
         attached.view.as_ref(),
+        attached.lanes.as_deref().unwrap_or_default(),
     );
     if target.is_local() {
         crate::backfill::backfill_latest_runs(
@@ -1508,7 +1522,8 @@ fn attached_model(attached: &Attached, target: &Target) -> DashboardModel {
 /// daemon re-seeds cleanly. A draining daemon moves the model straight into `Quitting`,
 /// back-dated by the drain's age (the `Meta::Quitting` broadcast is transient), and a held
 /// `view` restores the expanded groups and open peeks, here so no call site can skip it.
-/// `pub(crate)` so `crate::parity` drives the real remote seam.
+/// `lanes` is the daemon's lane table the Queues band reads. `pub(crate)` so `crate::parity`
+/// drives the real remote seam.
 pub(crate) fn seed_from_snapshot(
     services: &[ServiceState],
     daemon: &str,
@@ -1516,6 +1531,7 @@ pub(crate) fn seed_from_snapshot(
     quitting_ms: Option<u64>,
     daemon_uptime_ms: u64,
     view: Option<&proto::ViewState>,
+    lanes: &[LaneState],
 ) -> DashboardModel {
     let now = Instant::now();
     let cards = services
@@ -1596,6 +1612,7 @@ pub(crate) fn seed_from_snapshot(
         .checked_sub(Duration::from_millis(daemon_uptime_ms))
         .unwrap_or(now);
     model.version = daemon.to_string();
+    model.set_lanes(lane_readings(lanes));
     // Back-dated on the client's clock as `up_since` is.
     if let Some(quitting_ms) = quitting_ms {
         model.begin_quitting(
@@ -1610,6 +1627,19 @@ pub(crate) fn seed_from_snapshot(
         model.restore_view_state(&view_from_wire(view));
     }
     model
+}
+
+/// The wire's lane table as the model holds it, in the daemon's order.
+pub(crate) fn lane_readings(lanes: &[LaneState]) -> Vec<LaneReading> {
+    lanes
+        .iter()
+        .map(|lane| LaneReading {
+            name: lane.name.clone(),
+            capacity: lane.capacity as usize,
+            held: lane.held as usize,
+            waiting: lane.waiting as usize,
+        })
+        .collect()
 }
 
 /// The model's view state as its wire twin; both vectors keep `BTreeSet` order.
@@ -2408,6 +2438,33 @@ mod tests {
             at.elapsed() < Duration::from_secs(5),
             "stamped when it lands"
         );
+        // The lane table is sent only when it changed, and it moves the band, so it paints.
+        assert_eq!(
+            fold(
+                Frame::Meta(Meta::Lanes {
+                    lanes: vec![LaneState {
+                        name: "ops.重い".into(),
+                        capacity: 2,
+                        held: 2,
+                        waiting: 1,
+                    }],
+                }),
+                &mut model,
+            ),
+            Repaint::Now
+        );
+        assert!(
+            model.visible_rows().iter().any(|row| matches!(
+                row,
+                afkd_tui::model::VisibleRow::Queue {
+                    lane: "ops.重い",
+                    held: 2,
+                    waiting: 1,
+                    ..
+                }
+            )),
+            "the table folded"
+        );
         // A future daemon's `Meta::Unknown` (the §3 skew catch-all) folds to nothing.
         assert_eq!(fold(Frame::Meta(Meta::Unknown), &mut model), Repaint::None);
         assert_eq!(
@@ -2861,11 +2918,11 @@ mod tests {
         let order: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
         let target = Target::Uds("/tmp/sock".into());
 
-        let mut booted = seed_from_snapshot(&all, "9.9.9", &target, None, 0, None);
+        let mut booted = seed_from_snapshot(&all, "9.9.9", &target, None, 0, None, &[]);
 
         let (added, before): (Vec<ServiceState>, Vec<ServiceState>) =
             all.iter().cloned().partition(|s| s.group == "lunchbox");
-        let mut reloaded = seed_from_snapshot(&before, "9.9.9", &target, None, 0, None);
+        let mut reloaded = seed_from_snapshot(&before, "9.9.9", &target, None, 0, None, &[]);
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         apply_frame(
             Frame::Meta(Meta::Reloaded {
@@ -2920,6 +2977,7 @@ mod tests {
             quitting_ms: None,
             uptime_ms: 0,
             view: Some(view.clone()),
+            lanes: None,
         })))
         .expect("a snapshot yields its seed");
         assert_eq!(
@@ -2935,6 +2993,7 @@ mod tests {
             None,
             0,
             seed.view.as_ref(),
+            &[],
         );
         assert_eq!(
             row_labels(&model),
@@ -2960,6 +3019,7 @@ mod tests {
             None,
             0,
             None,
+            &[],
         );
         assert_eq!(
             row_labels(&cold),
@@ -3199,6 +3259,98 @@ mod tests {
         );
     }
 
+    /// The `Queues` band's rows as `lane c<capacity> h<held> w<waiting>`, in render order.
+    fn band(model: &DashboardModel) -> Vec<String> {
+        model
+            .visible_rows()
+            .iter()
+            .filter_map(|row| match row {
+                afkd_tui::model::VisibleRow::Queue {
+                    lane,
+                    capacity,
+                    held,
+                    waiting,
+                } => Some(format!(
+                    "{lane} c{} h{held} w{waiting}",
+                    capacity.map_or("?".to_string(), |c| c.to_string())
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_band_counts_a_blocks_hold_and_wait_off_the_snapshots_lanes() {
+        // The services as the daemon serves them while `blocker`, on no lane of its own, is
+        // mid-run: an earlier `with queue(gpu)` block still holds `gpu`, and its
+        // `with queue(重い.heavy)` block waits behind `holder`'s run. No card badge says a
+        // block holds or waits, so only the snapshot's lane table can count them.
+        let services = vec![
+            ServiceState {
+                name: "holder".into(),
+                state: "busy".into(),
+                busy_ms: 4_000,
+                queue: "重い.heavy".into(),
+                queue_priority: "normal".into(),
+                queue_capacity: Some(1),
+                ..seed_service()
+            },
+            ServiceState {
+                name: "blocker".into(),
+                state: "queued".into(),
+                busy_ms: 1_500,
+                waiting_on: Some("重い.heavy".into()),
+                ..seed_service()
+            },
+            ServiceState {
+                name: "lunchbox.reports_📈_début".into(),
+                state: "armed".into(),
+                ..seed_service()
+            },
+        ];
+        let lane = |name: &str, capacity, held, waiting| LaneState {
+            name: name.to_string(),
+            capacity,
+            held,
+            waiting,
+        };
+        let mut model = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            None,
+            0,
+            None,
+            &[lane("gpu", 1, 1, 0), lane("重い.heavy", 1, 1, 1)],
+        );
+        assert_eq!(band(&model), ["gpu c1 h1 w0", "重い.heavy c1 h1 w1"]);
+
+        // The block is admitted and gives `gpu` back: the next table moves the band.
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let repaint = apply_frame(
+            Frame::Meta(Meta::Lanes {
+                lanes: vec![lane("gpu", 1, 0, 0), lane("重い.heavy", 1, 1, 0)],
+            }),
+            &mut model,
+            &no_sink,
+            &mut sinks,
+        );
+        assert_eq!(repaint, Repaint::Now);
+        assert_eq!(band(&model), ["gpu c1 h0 w0", "重い.heavy c1 h1 w0"]);
+
+        // A daemon that declares no lane, or an older one that sends no table, draws no band.
+        let bare = seed_from_snapshot(
+            &services,
+            "9.9.9",
+            &Target::Uds("/tmp/sock".into()),
+            None,
+            0,
+            None,
+            &[],
+        );
+        assert!(band(&bare).is_empty());
+    }
+
     #[test]
     fn seed_from_snapshot_carries_every_card_field() {
         // `seed_from_snapshot` is both the cold attach and the reconnect reseed, so every
@@ -3257,6 +3409,7 @@ mod tests {
             None,
             0,
             None,
+            &[],
         );
         assert!(
             !model.is_quitting(),
@@ -3386,7 +3539,7 @@ mod tests {
             addr: "198.51.100.4:7777".into(),
             password: Some("pw".into()),
         };
-        let model = seed_from_snapshot(&services, "9.9.9", &tcp, None, 0, None);
+        let model = seed_from_snapshot(&services, "9.9.9", &tcp, None, 0, None, &[]);
         assert_eq!(model.target.as_deref(), Some("198.51.100.4:7777"));
     }
 
@@ -3409,6 +3562,7 @@ mod tests {
             None,
             0,
             None,
+            &[],
         );
         let card = &model.cards[0];
         assert_eq!(card.badge, Badge::Queued);
@@ -3509,6 +3663,7 @@ mod tests {
             Some(DRAIN.as_millis() as u64),
             UPTIME.as_millis() as u64,
             None,
+            &[],
         );
         let after = Instant::now();
         let card = |name: &str| model.cards.iter().find(|c| c.name == name).unwrap();
@@ -3616,6 +3771,7 @@ mod tests {
             None,
             0,
             None,
+            &[],
         );
         assert!(Instant::now().saturating_duration_since(model.up_since) < Duration::from_secs(1));
     }
@@ -3637,7 +3793,7 @@ mod tests {
             ok_run_time_total_ms: 240_000,
             ..seed_service()
         };
-        let model = seed_from_snapshot(&[first], "9.9.9", &target, None, 3_600_000, None);
+        let model = seed_from_snapshot(&[first], "9.9.9", &target, None, 3_600_000, None, &[]);
         assert_eq!((model.total_tokens(), model.cards[0].runs), (100, 5));
 
         let second = ServiceState {
@@ -3649,7 +3805,7 @@ mod tests {
             ok_run_time_total_ms: 480_000,
             ..seed_service()
         };
-        let mut model = seed_from_snapshot(&[second], "9.9.9", &target, None, 3_720_000, None);
+        let mut model = seed_from_snapshot(&[second], "9.9.9", &target, None, 3_720_000, None, &[]);
         assert!(
             Instant::now().saturating_duration_since(model.up_since) >= Duration::from_secs(3720),
             "the header jumps to the larger uptime"
@@ -4743,6 +4899,8 @@ mod tests {
         );
     }
 
+    /// The daemon's table carries the lane at `capacity`, and carries none when the cards
+    /// show none.
     fn lane_board(capacity: Option<u32>) -> DashboardModel {
         let mut model = model_with(
             ["媒体.encode", "媒体.thumbs", "媒体.render", "solo"]
@@ -4754,6 +4912,15 @@ mod tests {
             c.queue_priority = "normal".to_string();
             c.queue_capacity = capacity;
         }
+        let lanes: Vec<LaneState> = capacity
+            .map(|capacity| LaneState {
+                name: "ops.媒体-gpu".into(),
+                capacity,
+                ..LaneState::default()
+            })
+            .into_iter()
+            .collect();
+        model.set_lanes(lane_readings(&lanes));
         model.apply_intent(UiIntent::SelectFirst);
         model
     }
@@ -4792,9 +4959,9 @@ mod tests {
         // — the key does not care which row the cursor is on, only which lane it names. The
         // target is absolute, not a delta: two dashboards pressing `+` in the same second
         // converge on one value instead of stacking. And the client owns **no** bound: a lane
-        // at 1 still writes a `-` of 0, one showing nothing (`None`: skew, or a husk) is read
-        // as the default lane of one, and one at `Some(0)` steps off the zero; the daemon
-        // clamps and answers.
+        // at 1 still writes a `-` of 0, a member showing nothing (`None`: skew, or a husk) is
+        // read as the default lane of one, and one at `Some(0)` steps off the zero; the daemon
+        // clamps and answers. The `Queues` row always shows the daemon's own capacity.
         enum Row {
             Member(&'static str),
             Lane,
@@ -4807,12 +4974,7 @@ mod tests {
         for (showing, widen, narrow) in [(Some(1), 2, 0), (Some(0), 1, 0), (None, 2, 0)] {
             rows.push((Row::Member("媒体.encode"), showing, widen, narrow));
         }
-        for (showing, widen, narrow) in [
-            (Some(2), 3, 1),
-            (Some(1), 2, 0),
-            (Some(0), 1, 0),
-            (None, 2, 0),
-        ] {
+        for (showing, widen, narrow) in [(Some(2), 3, 1), (Some(1), 2, 0), (Some(0), 1, 0)] {
             rows.push((Row::Lane, showing, widen, narrow));
         }
         rows.push((Row::Family, Some(2), 3, 1));
@@ -5148,6 +5310,7 @@ mod tests {
             quitting_ms: None,
             uptime_ms: 3_600_000,
             view: None,
+            lanes: None,
         })))
         .expect("a snapshot yields its services");
         assert_eq!(seed.services, services);
@@ -5170,6 +5333,7 @@ mod tests {
             quitting_ms: Some(11_045),
             uptime_ms: 0,
             view: None,
+            lanes: None,
         })))
         .expect("a snapshot yields its services");
         assert_eq!(

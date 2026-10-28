@@ -6869,6 +6869,8 @@ mod tests {
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue = lane.to_string();
         }
+        crate::model::testkit::drop_lane(&mut m, "ops.io");
+        crate::model::testkit::set_lane(&mut m, lane, 1, 0, 0);
         m.set_list_content_width(w);
         m
     }
@@ -6961,10 +6963,11 @@ mod tests {
     #[test]
     fn the_section_fills_a_fixed_screen_through_a_lane_handover() {
         // The stretch over time rather than over widths: one fixed screen, and a one-wide lane
-        // whose slot is taken, waited on, released and granted again. The section folds what
-        // the lanes hold into every frame, so each frame has to come out at the screen's width
-        // whatever the counts read — a section that fitted its own content would draw a
-        // short line into a full-width band and nothing else on the screen would notice.
+        // whose slot is taken, waited on, released and granted again. The section reads what
+        // the daemon says the lanes hold into every frame, so each frame has to come out at
+        // the screen's width whatever the counts read — a section that fitted its own content
+        // would draw a short line into a full-width band and nothing else on the screen would
+        // notice.
         // 97 is a fixed screen width off `STRETCH_WIDTHS`' ladder.
         const FIXED_SCREEN: usize = 97;
         let mut m = stretched_at(FIXED_SCREEN);
@@ -6975,26 +6978,43 @@ mod tests {
         backfill.queue_capacity = Some(1);
         m.cards.push(backfill);
         let run = Duration::from_secs(42);
+        // Each event beside the lane's held and waiting counts as the daemon's slot reads them
+        // once it lands.
         let reel = [
-            ServiceEvent::RunStarted {
-                service: "shipping.io-sync".to_string(),
-            },
-            ServiceEvent::Queued {
-                service: "shipping.io-backfill".to_string(),
-                queue: "ops.io".to_string(),
-            },
+            (
+                ServiceEvent::RunStarted {
+                    service: "shipping.io-sync".to_string(),
+                },
+                (1, 0),
+            ),
+            (
+                ServiceEvent::Queued {
+                    service: "shipping.io-backfill".to_string(),
+                    queue: "ops.io".to_string(),
+                },
+                (1, 1),
+            ),
             // The handover gap: the slot is free and one member is still waiting at the door.
-            ServiceEvent::RunOk {
-                service: "shipping.io-sync".to_string(),
-                elapsed: run,
-            },
-            ServiceEvent::RunStarted {
-                service: "shipping.io-backfill".to_string(),
-            },
-            ServiceEvent::RunOk {
-                service: "shipping.io-backfill".to_string(),
-                elapsed: run,
-            },
+            (
+                ServiceEvent::RunOk {
+                    service: "shipping.io-sync".to_string(),
+                    elapsed: run,
+                },
+                (0, 1),
+            ),
+            (
+                ServiceEvent::RunStarted {
+                    service: "shipping.io-backfill".to_string(),
+                },
+                (1, 0),
+            ),
+            (
+                ServiceEvent::RunOk {
+                    service: "shipping.io-backfill".to_string(),
+                    elapsed: run,
+                },
+                (0, 0),
+            ),
         ];
         let mut held_waiting = Vec::new();
         let mut frame = |m: &DashboardModel, step: &str| {
@@ -7044,9 +7064,10 @@ mod tests {
             held_waiting.push(io);
         };
         frame(&m, "the base board");
-        for event in reel {
+        for (event, (held, waiting)) in reel {
             let step = format!("after {event:?}");
             m.apply(event, m.started);
+            crate::model::testkit::set_lane(&mut m, "ops.io", 1, held, waiting);
             frame(&m, &step);
         }
         // The reel really moved what the lane holds, so the width held across every count
@@ -7226,12 +7247,14 @@ mod tests {
         let renamed_lane = queue_board_named(w, "ops.a-lane-name-fully-forty-two-cells-wide");
         let mut dropped = stretched_at(w);
         dropped.cards.retain(|c| c.queue != "ops.io");
+        crate::model::testkit::drop_lane(&mut dropped, "ops.io");
         let mut added = stretched_at(w);
         let mut extra = CardModel::seed("ops.new-hand", "Every 5m", false);
         extra.group = "ops".to_string();
         extra.queue = "ops.an-added-lane".to_string();
         extra.queue_capacity = Some(4);
         added.cards.push(extra);
+        crate::model::testkit::set_lane(&mut added, "ops.an-added-lane", 4, 0, 0);
         let mut renamed_service = stretched_at(w);
         for card in renamed_service
             .cards

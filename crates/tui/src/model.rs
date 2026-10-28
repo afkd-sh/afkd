@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use afkd_engine::logclock::StampTime;
+use afkd_engine::queue::LaneReading;
 use afkd_engine::trace::NodeKind;
 
 use crate::event::{ServiceEvent, ServiceSpec};
@@ -618,32 +619,33 @@ pub enum VisibleRow<'a> {
     Spacer,
     /// The non-selectable `Queues` section header, when the board holds a lane.
     QueuesHeader,
-    /// One queue lane row, folded by [`queue_lanes`](DashboardModel::queue_lanes). Selectable,
-    /// since `h`/`l` move it, but not a card, so every operator verb is inert on it.
+    /// One queue lane row, read by [`queue_lanes`](DashboardModel::queue_lanes) off the
+    /// daemon's lane table. Selectable, since `h`/`l` move it, but not a card, so every
+    /// operator verb is inert on it.
     Queue {
         /// The lane's canonical name, its identity across a reload.
         lane: &'a str,
-        /// The lane's live capacity, the `max` over its members so one `None` cannot blank it.
+        /// The lane's live capacity, `None` when the daemon reported none.
         capacity: Option<u32>,
-        /// Lane-mates holding a slot: `Busy` or `Checking`, since a claim-bearing trigger takes
-        /// the lane before it polls, or with a run in flight under `Stopping`.
+        /// Places held: a run on the lane, a claim-bearing poll, or a `with queue(…)` block,
+        /// as the daemon's slot counts them.
         held: usize,
-        /// Lane-mates waiting at the door (`Queued`).
+        /// Takers parked at the door, runs and blocks alike.
         waiting: usize,
     },
 }
 
-/// One lane of the `Queues` section, as [`queue_lanes`](DashboardModel::queue_lanes) folds it.
+/// One lane of the `Queues` section, as [`queue_lanes`](DashboardModel::queue_lanes) reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct QueueLane<'a> {
     /// The lane's canonical name.
     pub(crate) lane: &'a str,
-    /// The lane's live capacity, `None` when no member reported one.
+    /// The lane's live capacity, `None` when the daemon reported none.
     pub(crate) capacity: Option<u32>,
-    /// Lane-mates holding a slot (`Busy` or `Checking`, or with a run in flight, one whose
-    /// block waits on another lane included).
+    /// Places held: a run on the lane, a claim-bearing poll, or a `with queue(…)` block, as
+    /// the daemon's slot counts them.
     pub(crate) held: usize,
-    /// Lane-mates waiting at the door (`Queued` with no run in flight).
+    /// Takers parked at the door, runs and blocks alike.
     pub(crate) waiting: usize,
 }
 
@@ -1309,6 +1311,9 @@ pub struct DashboardModel {
     /// The recent readings, oldest first, for the trend lanes: the client's own memory, with
     /// [`set_host_load`](Self::set_host_load) its one write site.
     host_load_history: Ring<(HostLoad, Instant)>,
+    /// The daemon's declared lanes and its slot counts, the table the `Queues` section reads.
+    /// Empty until the attach snapshot or a lanes broadcast sets it.
+    lanes: Vec<LaneReading>,
 }
 
 /// One host-load reading of the daemon's machine. A third spelling of the five numbers, on
@@ -1354,6 +1359,7 @@ impl DashboardModel {
             confirm: None,
             host_load: None,
             host_load_history: Ring::new(crate::layout::TREND_MAX_CELLS),
+            lanes: Vec::new(),
         };
         model.regroup_families();
         model.seed_expanded_groups();
@@ -1511,6 +1517,11 @@ impl DashboardModel {
     pub fn set_host_load(&mut self, load: HostLoad, at: Instant) {
         self.host_load = Some((load, at));
         self.host_load_history.push((load, at));
+    }
+
+    /// Replaces the daemon's lane table, as the attach snapshot or a lanes broadcast carries it.
+    pub fn set_lanes(&mut self, lanes: Vec<LaneReading>) {
+        self.lanes = lanes;
     }
 
     /// The latest host-load reading and when it landed. Not the freshness gate: the layout
@@ -1681,33 +1692,21 @@ impl DashboardModel {
         })
     }
 
-    /// The distinct queue lanes on the board, sorted by name, folded from every card rather
-    /// than the visible ones: hiding `ops.gpu` because no service name matched would hide
-    /// the lever the operator went looking for. Capacity is the `max` over members, so one
-    /// `None` cannot blank a row; `held` counts `Busy` and `Checking` members and any still
-    /// running a run, `waiting` the `Queued` ones whose run has not started. A member whose
-    /// run waits mid-run on another lane still holds its own. Board counts, never the daemon's
-    /// slot totals, so the section and the rows above it cannot disagree.
+    /// The daemon's declared lanes and its slot counts, sorted by name, a `with queue(…)`
+    /// block's hold or wait included. The needle and the lens leave them be: hiding `ops.gpu`
+    /// because no service name matched would hide the lever the operator went looking for. The
+    /// daemon counts, never the board, since no card's badge says a block holds a lane.
     pub(crate) fn queue_lanes(&self) -> Vec<QueueLane<'_>> {
-        let mut lanes: Vec<QueueLane<'_>> = Vec::new();
-        for card in self.cards.iter().filter(|c| !c.queue.is_empty()) {
-            let held = (matches!(card.badge, Badge::Busy | Badge::Checking) || card.is_in_flight())
-                as usize;
-            let waiting = (card.badge == Badge::Queued && !card.is_in_flight()) as usize;
-            match lanes.iter_mut().find(|l| l.lane == card.queue) {
-                Some(lane) => {
-                    lane.capacity = lane.capacity.max(card.queue_capacity);
-                    lane.held += held;
-                    lane.waiting += waiting;
-                }
-                None => lanes.push(QueueLane {
-                    lane: card.queue.as_str(),
-                    capacity: card.queue_capacity,
-                    held,
-                    waiting,
-                }),
-            }
-        }
+        let mut lanes: Vec<QueueLane<'_>> = self
+            .lanes
+            .iter()
+            .map(|lane| QueueLane {
+                lane: lane.name.as_str(),
+                capacity: Some(u32::try_from(lane.capacity).unwrap_or(u32::MAX)),
+                held: lane.held,
+                waiting: lane.waiting,
+            })
+            .collect();
         // Byte order is alphabetical for the resolved `package.name` spellings.
         lanes.sort_unstable_by_key(|l| l.lane);
         lanes
@@ -3219,6 +3218,10 @@ impl DashboardModel {
                     // The broadcast always names a capacity the lane holds.
                     card.queue_capacity = Some(capacity);
                 }
+                // Move the band on the same frame; a lane the table lacks gains no row.
+                if let Some(lane) = self.lanes.iter_mut().find(|l| l.name == queue) {
+                    lane.capacity = capacity as usize;
+                }
             }
         }
     }
@@ -3273,6 +3276,8 @@ impl DashboardModel {
 pub(crate) mod testkit {
     use std::time::Instant;
 
+    use afkd_engine::queue::LaneReading;
+
     use super::{Badge, CardModel, DashboardModel};
 
     /// Six services across four packages and `main`, deliberately adversarial: the `afkd`
@@ -3321,7 +3326,7 @@ pub(crate) mod testkit {
     /// - `selfdev.discuss`, idle;
     /// - `selfdev.develop.0`/`.1`/`.2` — an `instances 3` pool. Copies 0 and 1 are busy, copy 0
     ///   the longer-running (since the seed instant, copy 1 since 70s later), copy 2 idle; all
-    ///   three wait on the `selfdev.gpu` lane, two holding it;
+    ///   three are on the `selfdev.gpu` lane, two holding it, as the daemon's table reads it;
     /// - `selfdev.review`, idle;
     /// - `harbour.夜間_backup.0` — an `instances auto` pool down to its copy 0, busy since 2m
     ///   after the seed: a wide-unicode family of one, the shape a pool takes before it mints.
@@ -3347,7 +3352,7 @@ pub(crate) mod testkit {
             c.queue_capacity = Some(2);
             c
         };
-        DashboardModel::seed(
+        let mut m = DashboardModel::seed(
             "daemon.afkd",
             started,
             vec![
@@ -3358,7 +3363,9 @@ pub(crate) mod testkit {
                 card("selfdev.review", "selfdev", Badge::Idle, None),
                 card("harbour.夜間_backup.0", "harbour", Badge::Busy, Some(120)),
             ],
-        )
+        );
+        set_lane(&mut m, "selfdev.gpu", 2, 2, 0);
+        m
     }
 
     /// Seven services under a **v2** config (lang-v2 §3.6), where every identity is
@@ -3470,8 +3477,10 @@ pub(crate) mod testkit {
     ///   live; `ops.io` at 1 with an idle member, drawing a shorter bar and no pip at all;
     ///   and `wide` at 12 — a bar longer than the field's own floor, so the fitted fold and its
     ///   `+N` are live on the fixture, into the same columns;
-    /// - one member of `ops.gpu` carrying **no capacity at all**, so the lane's `max` fold is
-    ///   exercised rather than assumed;
+    /// - one member of `ops.gpu` carrying **no capacity at all**, a husk whose card has no
+    ///   say in the band, which reads the daemon's table;
+    /// - the daemon's lane table matching the cards: `ops.gpu` 3 wide with 2 held and 1
+    ///   waiting, `ops.io` 1 and `wide` 12, both free;
     /// - lanes named **out of alphabetical order** in config order (`wide` first), so the
     ///   sort is not vacuous, and lane names spelling a package's `.`;
     /// - a **grouped** board with a long, wide-CJK service name that sets the `Service`
@@ -3505,8 +3514,8 @@ pub(crate) mod testkit {
                 super::Badge::Checking,
             ),
             // The husk: a card that learned its lane from a live `Queued` event and never
-            // saw config metadata, so it reports no capacity. The lane's `max` keeps the row
-            // at 3.
+            // saw config metadata, so it reports no capacity. The daemon's table keeps the
+            // row at 3.
             (
                 "ops.gpu-thumb",
                 "ops",
@@ -3534,10 +3543,43 @@ pub(crate) mod testkit {
         })
         .collect();
         let mut m = DashboardModel::seed("root.conf", Instant::now(), cards);
+        set_lane(&mut m, "wide", 12, 0, 0);
+        set_lane(&mut m, "ops.gpu", 3, 2, 1);
+        set_lane(&mut m, "ops.io", 1, 0, 0);
         m.apply_intent(super::UiIntent::ViewToggle); // the grouped board
         m.apply_intent(super::UiIntent::GroupExpandAll);
         m.select_initial();
         m
+    }
+
+    /// Sets the daemon's reading of lane `name` in `m`'s table, adding the lane when the
+    /// table lacks it, so a fixture reshapes the band as the daemon would.
+    pub(crate) fn set_lane(
+        m: &mut DashboardModel,
+        name: &str,
+        capacity: usize,
+        held: usize,
+        waiting: usize,
+    ) {
+        let reading = LaneReading {
+            name: name.to_string(),
+            capacity,
+            held,
+            waiting,
+        };
+        let mut lanes = m.lanes.clone();
+        match lanes.iter_mut().find(|l| l.name == name) {
+            Some(lane) => *lane = reading,
+            None => lanes.push(reading),
+        }
+        m.set_lanes(lanes);
+    }
+
+    /// Takes lane `name` out of `m`'s table, as a reload that stops declaring it would.
+    pub(crate) fn drop_lane(m: &mut DashboardModel, name: &str) {
+        let mut lanes = m.lanes.clone();
+        lanes.retain(|l| l.name != name);
+        m.set_lanes(lanes);
     }
 }
 
@@ -8960,18 +9002,26 @@ mod tests {
     }
 
     #[test]
-    fn queue_lanes_count_a_mid_run_waiter_held_not_waiting() {
-        // A lane member whose run waits mid-run on another lane still holds its own lane's
-        // place and waits at no door of it; a member waiting to start its run is the one
-        // that waits.
+    fn queue_lanes_read_the_daemons_table_not_the_badges() {
+        // The section is the daemon's census, so what no badge says still counts: a lane only
+        // a `with queue(…)` block reaches, which no card names, lists, and a block holding
+        // `ops.io` and another waiting on it read beside a member whose card is `Idle`.
         let mut m = queue_board();
-        let lane = |m: &DashboardModel, name: &str| {
-            let lanes = m.queue_lanes();
-            let lane = lanes.iter().find(|l| l.lane == name).unwrap();
-            (lane.held, lane.waiting)
-        };
-        let gpu = lane(&m, "ops.gpu");
-        assert_eq!(gpu.1, 1, "the pre-run Queued member waits");
+        testkit::set_lane(&mut m, "gpu.only", 2, 1, 0);
+        testkit::set_lane(&mut m, "ops.io", 1, 1, 1);
+        assert_eq!(card(&m, "shipping.io-sync").badge, Badge::Idle);
+        assert_eq!(
+            lane_rows(&m),
+            [
+                "gpu.only c2 h1 w0",
+                "ops.gpu c3 h2 w1",
+                "ops.io c1 h1 w1",
+                "wide c12 h0 w0"
+            ]
+        );
+
+        // A member's own run starting and its block waiting mid-run move no count by
+        // themselves: the daemon's next table does.
         let svc = || "shipping.io-sync".to_string();
         let t = m.started;
         m.apply(ServiceEvent::RunStarted { service: svc() }, t);
@@ -8982,11 +9032,30 @@ mod tests {
             },
             t,
         );
-        assert_eq!(lane(&m, "ops.io"), (1, 0));
+        assert_eq!(lane_rows(&m)[1..3], ["ops.gpu c3 h2 w1", "ops.io c1 h1 w1"]);
+
+        // A table without `wide` drops its row though its member's card stands.
+        testkit::drop_lane(&mut m, "wide");
+        assert!(m.cards.iter().any(|c| c.queue == "wide"));
         assert_eq!(
-            lane(&m, "ops.gpu"),
-            gpu,
-            "a block's wait is not a lane member's"
+            lane_rows(&m),
+            ["gpu.only c2 h1 w0", "ops.gpu c3 h2 w1", "ops.io c1 h1 w1"]
+        );
+
+        // A capacity broadcast moves the table's lane on the same frame, and one for a lane the
+        // table lacks adds no row.
+        for (queue, capacity) in [("gpu.only", 5), ("wide", 7)] {
+            m.apply(
+                ServiceEvent::QueueCapacity {
+                    queue: queue.into(),
+                    capacity,
+                },
+                t,
+            );
+        }
+        assert_eq!(
+            lane_rows(&m),
+            ["gpu.only c5 h1 w0", "ops.gpu c3 h2 w1", "ops.io c1 h1 w1"]
         );
     }
 
@@ -9675,103 +9744,8 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_mate_stopped_mid_run_holds_its_slot_until_the_run_settles() {
-        // `held` counts a `Stopping` member whose run is still in flight, drops it the moment
-        // the run settles (ok or failed), and never counts a stop that had no run at all.
-        // Both stop paths land the same `Stopping`: the operator's optimistic `x` and the
-        // engine's quit drain.
-        let lane = "shared.develop";
-        let svc = |name: &str| name.to_string();
-        let stops: [fn(String) -> ServiceEvent; 2] = [
-            |service| ServiceEvent::Stopping { service },
-            |service| ServiceEvent::Draining { service },
-        ];
-        let settles: [fn(String) -> ServiceEvent; 2] = [
-            |service| ServiceEvent::RunOk {
-                service,
-                elapsed: Duration::from_secs(461),
-            },
-            |service| ServiceEvent::RunFailed {
-                service,
-                reason: "attempt 2/3: claude exited 143 (SIGTERM) mid-tool-call".into(),
-                elapsed: Duration::from_secs(461),
-            },
-        ];
-        for stop in stops {
-            for settle in settles {
-                let at = Instant::now();
-                let cards = ["website.develop", "webshop.develop", "selfdev.develop"]
-                    .into_iter()
-                    .map(|name| {
-                        let mut card = CardModel::seed(name, "Every 5m", false);
-                        card.queue = lane.to_string();
-                        card.queue_capacity = Some(4);
-                        card
-                    })
-                    .collect();
-                let mut m = DashboardModel::seed("afkd.conf", at, cards);
-                m.apply(
-                    ServiceEvent::RunStarted {
-                        service: svc("website.develop"),
-                    },
-                    at,
-                );
-                m.apply(
-                    ServiceEvent::RunStarted {
-                        service: svc("webshop.develop"),
-                    },
-                    at,
-                );
-                m.apply(
-                    ServiceEvent::Armed {
-                        service: svc("selfdev.develop"),
-                    },
-                    at,
-                );
-                assert_eq!(lane_rows(&m), [format!("{lane} c4 h2 w0")]);
-
-                // Stopped mid-run: the run still holds the slot while the card drains.
-                m.apply(stop(svc("webshop.develop")), at + Duration::from_secs(1));
-                let webshop = card(&m, "webshop.develop");
-                assert_eq!(webshop.badge, Badge::Stopping);
-                assert!(
-                    webshop.in_flight_since.is_some(),
-                    "its run is still in flight"
-                );
-                assert_eq!(
-                    lane_rows(&m),
-                    [format!("{lane} c4 h2 w0")],
-                    "the draining run still holds its slot"
-                );
-
-                // The run settles: the card keeps draining (its cleanup), the slot is free.
-                m.apply(settle(svc("webshop.develop")), at + Duration::from_secs(5));
-                let webshop = card(&m, "webshop.develop");
-                assert_eq!(webshop.badge, Badge::Stopping);
-                assert_eq!(webshop.in_flight_since, None);
-                assert_eq!(
-                    lane_rows(&m),
-                    [format!("{lane} c4 h1 w0")],
-                    "a settled run holds nothing, Stopping or not"
-                );
-
-                // An armed mate stopped without ever running holds nothing either.
-                m.apply(stop(svc("selfdev.develop")), at + Duration::from_secs(6));
-                let selfdev = card(&m, "selfdev.develop");
-                assert_eq!(selfdev.badge, Badge::Stopping);
-                assert_eq!(selfdev.in_flight_since, None);
-                assert_eq!(
-                    lane_rows(&m),
-                    [format!("{lane} c4 h1 w0")],
-                    "a stop with no run in flight holds no slot"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn a_board_with_no_visible_service_row_opens_on_the_header_not_a_blank_line() {
-        // The section folds over every card, not the visible ones, so a `/` needle that
+        // The section reads the daemon's table, not the visible cards, so a `/` needle that
         // matches no service leaves the lanes standing — and the board must then open on the
         // bold word, never on a leading blank line with nothing above it to separate.
         let mut m = queue_board();
@@ -9864,8 +9838,8 @@ mod tests {
 
         // The other two halves. The cursor is an identity, so a reload that adds and removes
         // services keeps it on `ops.io` — and a `QueueCapacity` frame arriving with no
-        // keypress here (a second dashboard pressing `l`) re-stamps every member, so the row
-        // the fold derives from them moves too.
+        // keypress here (a second dashboard pressing `l`) re-stamps the lane's row and every
+        // member on one frame.
         let mut m = queue_board();
         m.apply_intent(UiIntent::SelectLast);
         m.apply_intent(UiIntent::SelectUp);
@@ -9907,7 +9881,7 @@ mod tests {
             Some(("ops.io", Some(4))),
             "a broadcast moves the row with no keypress here"
         );
-        // …and every member moved with it — the row is derived from them, never stamped apart.
+        // …and every member moved with it, so the info view and the row read one number.
         for card in m.cards.iter().filter(|c| c.queue == "ops.io") {
             assert_eq!(card.queue_capacity, Some(4), "{} moved too", card.name);
         }
@@ -9918,15 +9892,17 @@ mod tests {
         let mut m = queue_board();
         m.apply_intent(UiIntent::SelectLast);
         assert_eq!(m.selected_queue().map(|(l, _)| l), Some("wide"));
+        // A reload that drops the lane's last member and its declaration.
         m.apply(
             ServiceEvent::Dropped {
                 service: "backup.夜間".to_string(),
             },
             m.started,
         );
+        testkit::drop_lane(&mut m, "wide");
         assert!(
             !lane_rows(&m).iter().any(|r| r.starts_with("wide ")),
-            "the lane went with its last member: {:?}",
+            "the lane went with the daemon's table: {:?}",
             lane_rows(&m)
         );
         let rows = m.visible_rows();

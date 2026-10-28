@@ -10671,6 +10671,14 @@ mod tests {
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue = "ops.an-extremely-long-lane-name-indeed-yes".to_string();
         }
+        crate::model::testkit::drop_lane(&mut m, "ops.io");
+        crate::model::testkit::set_lane(
+            &mut m,
+            "ops.an-extremely-long-lane-name-indeed-yes",
+            1,
+            0,
+            0,
+        );
         m
     }
 
@@ -10682,17 +10690,20 @@ mod tests {
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.gpu") {
             card.queue = "bulk".to_string();
         }
+        crate::model::testkit::drop_lane(&mut m, "ops.gpu");
+        crate::model::testkit::set_lane(&mut m, "bulk", 3, 2, 1);
         m
     }
 
     /// The queue fixture whose `ops.io` lane is **paused** — `capacity 0` (65c087f6), a
     /// capacity the lane really holds, so the number reads `0` and only the bar goes. No fixture
-    /// on the board carries one otherwise, and it is the second of the two bar-less shapes.
+    /// on the board carries one otherwise, and it is the bar-less shape.
     fn paused_lane_board(w: u16) -> crate::model::DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue_capacity = Some(0);
         }
+        crate::model::testkit::set_lane(&mut m, "ops.io", 0, 0, 0);
         m
     }
 
@@ -10705,6 +10716,7 @@ mod tests {
             card.queue_capacity = Some(0);
             card.badge = Badge::Queued;
         }
+        crate::model::testkit::set_lane(&mut m, "ops.io", 0, 0, 1);
         m
     }
 
@@ -10718,18 +10730,7 @@ mod tests {
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.gpu") {
             card.queue_capacity = Some(1);
         }
-        m
-    }
-
-    /// The queue fixture whose `ops.io` lane has **no capacity at all** — every member reports
-    /// `None` (wire skew, or a card that learned its lane from a live `Queued` event), so the
-    /// lane reads `?` under `Capacity`. The first of the two bar-less shapes, and the one no
-    /// other fixture on the board carries.
-    fn no_capacity_lane_board(w: u16) -> crate::model::DashboardModel {
-        let mut m = stamped_queue_board(w);
-        for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
-            card.queue_capacity = None;
-        }
+        crate::model::testkit::set_lane(&mut m, "ops.gpu", 1, 2, 1);
         m
     }
 
@@ -10816,8 +10817,8 @@ mod tests {
         // and the looks that must differ are asserted pairwise-distinct in the same row so a
         // whole-line tint cannot pass. One row per lane shape: a package-qualified and a
         // separator-less lane, one narrowed under its holders (its extra `▮` paints like the one
-        // beside it), a paused one with a waiter (the door and its pip, nothing inside), the two
-        // bar-less shapes holding nothing (no hue at all), and the selected lane on its bar.
+        // beside it), a paused one with a waiter (the door and its pip, nothing inside), a paused
+        // one holding nothing (no hue at all), and the selected lane on its bar.
         let (w, h) = (110u16, 21u16);
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
         let held = run(crate::layout::QUEUE_CELL_HELD, 2);
@@ -10854,13 +10855,6 @@ mod tests {
                 false,
                 (Some(0), 0),
                 ["", "", door, pip],
-            ),
-            (
-                no_capacity_lane_board(w),
-                "ops.io",
-                false,
-                (None, 0),
-                ["", "", "", ""],
             ),
             (
                 paused_lane_board(w),

@@ -527,7 +527,8 @@ running daemon.
 ### Widening a lane from the dashboard
 
 The capacity is also a **runtime** lever, for the 2am case where you want to let one
-more through for the next hour while you watch. Every lane the board knows is listed in its
+more through for the next hour while you watch. Every lane the daemon declares, whether a
+service's `queue` names it or only a `with queue(…)` block reaches it, is listed in its
 own small **queue table** one blank line under the last service row, a header row and then
 one row per lane:
 
@@ -544,10 +545,12 @@ Queue        Usage              Capacity   Held   Waiting
 🧵 bulk      ▯▯▯▯ +28           32         0      0
 ```
 
-Under `Usage`, a tall solid cell is a run **holding** the lane and a tall hollow one free
-capacity; past the `╎` fence — the lane's door, drawn only when somebody is standing at it —
-each round `∙` is one service **waiting**. There is one solid cell per run holding the lane, so the bar can
-run past the lane's own number while a narrowed lane drains — the second row above is of
+Under `Usage`, a tall solid cell is a run or a `with queue(…)` block **holding** a place on
+the lane and a tall hollow one free capacity; past the `╎` fence — the lane's door, drawn
+only when somebody is standing at it — each round `∙` is one run or block **waiting**. The
+counts are the daemon's own, sent when they change and at most once a second, so the table
+can trail the service rows above it by up to a second. There is one solid cell per place
+held, so the bar can run past the lane's own number while a narrowed lane drains — the second row above is of
 capacity 1 and holding two — and the solid run always matches the `Held` count beside it. Both
 runs are fitted to the column, and a run the field cannot hold whole ends in ` +N` naming
 exactly how many it could not draw (the last row). The numbers to the right are never fitted

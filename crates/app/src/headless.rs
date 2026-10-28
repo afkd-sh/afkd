@@ -368,13 +368,13 @@ pub fn run_headless(
         thread::spawn(move || autoscale.run_ticks(&stop))
     };
 
-    // The host-load sampler, one reading a second to every attached client, only when the
-    // socket bound; stopped and joined beside the pool tick.
+    // The host sampler, one load reading a second and the lane table when it changed, to every
+    // attached client, only when the socket bound; stopped and joined beside the pool tick.
     let hostload_stop = StopToken::new();
     let hostload_tick = socket_host.as_ref().map(|host| {
         let host = Arc::clone(host);
         let stop = hostload_stop.clone();
-        thread::spawn(move || sample_host_load_until(&host, &SystemClock, &stop))
+        thread::spawn(move || sample_host_until(&host, &SystemClock, &stop))
     });
 
     // Each SIGHUP wakes the main loop. Detached; it dies with the process.
@@ -483,20 +483,22 @@ pub fn run_headless(
     Ok(outcome)
 }
 
-/// How often the daemon samples its host's load: the shell's own heartbeat, so the strip
-/// ticks with every other `now`-fed cell.
+/// How often the daemon samples its host's load and its lanes' counts: the shell's own
+/// heartbeat, so the strip ticks with every other `now`-fed cell.
 const SAMPLE_TICK: Duration = Duration::from_secs(1);
 
-/// Samples the host once per [`SAMPLE_TICK`] and broadcasts each reading until `stop`. Primed
-/// first, so the first reading is a one-second delta, and sampled every tick whoever is
-/// attached, so a delta after a quiet stretch is still "now". A failed read sends no frame.
-fn sample_host_load_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
+/// Samples the host once per [`SAMPLE_TICK`] until `stop`: broadcasts each load reading, and
+/// the lane table when it changed. Primed first, so the first load reading is a one-second
+/// delta, and sampled every tick whoever is attached, so a delta after a quiet stretch is still
+/// "now". A failed load read sends no load frame, and leaves the lanes' broadcast be.
+fn sample_host_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
     let mut sampler = HostLoadSampler::default();
     let _ = sampler.sample();
     while clock.wait(SAMPLE_TICK, stop) == WaitOutcome::Elapsed {
         if let Some(load) = sampler.sample() {
             host.broadcast_host_load(load);
         }
+        host.broadcast_lanes();
     }
 }
 

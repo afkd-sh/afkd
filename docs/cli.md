@@ -678,13 +678,14 @@ many runs a [queue](configuration.md#queues) lane admits at once — its capacit
 sets it. Three forms, chosen by how much you type:
 
 ```sh
-afkd queue                  # every lane this daemon's services name, and its capacity
+afkd queue                  # every lane this daemon declares, and its capacity
 afkd queue ops.heavy        # one lane's current capacity, the number alone
 afkd queue ops.heavy 3      # set it, and print what the lane ended up at
 afkd @orion queue ops.heavy 3
 ```
 
-The listing is one plain row per lane, sorted, with no header — and a read is the
+The listing is one plain row per lane, sorted, with no header — a lane only a
+`with queue(…)` block reaches is listed like one a service is on — and a read is the
 bare number, so it drops straight into a script:
 
 ```text
@@ -727,9 +728,9 @@ prints, and the same rule the five service verbs state for a service name. The
 reads come off the daemon's live registry, not the config file, so a number set here
 is what the next read returns.
 
-Every other outcome is a one-line reason on stderr at exit `1`: a lane no service is
-on, a daemon whose services name no lane at all, a lane the daemon does not have
-(which is refused, never created), and a daemon that could not be reached. A daemon
+Every other outcome is a one-line reason on stderr at exit `1`: a read of a lane the
+daemon does not declare, a daemon that declares no lane, a set of a lane the daemon does
+not have (which is refused, never created), and a daemon that could not be reached. A daemon
 that is quitting still takes the number: its lanes keep running work until their
 services' band of the quit is reached. A number that is not a whole number from 0 to 32 is a usage error at exit
 `2`, refused before anything dials — the daemon would otherwise clamp it and hand

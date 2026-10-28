@@ -534,8 +534,9 @@ fn stderr_lines(err: &str) -> Vec<&str> {
 /// The config's warnings belong to the config commands and the run, not to every verb that
 /// reads the config dir for its `top.afkd` defaults. Run from the daemon's own home — so the
 /// client reads the very tree that warns — `status`, `queue`, `runs` and `restart` each exit
-/// as they always have with no `stray` line on stderr, while `reload` prints the warning
-/// exactly once, on stderr, ahead of its unchanged verdict line on stdout.
+/// as they always have with no `stray` line on stderr (`queue` listing the declared lane the
+/// warning is about), while `reload` prints the warning exactly once, on stderr, ahead of its
+/// unchanged verdict line on stdout.
 #[test]
 fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
     let dir = dir_with_tree("", &[("lunchbox", DEVELOP)]);
@@ -553,7 +554,7 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
 
     for (args, want) in [
         (&["status"][..], Some(0)),
-        (&["queue"][..], Some(1)),
+        (&["queue"][..], Some(0)),
         (&["runs", SVC][..], Some(1)),
         (&["restart", SVC][..], Some(0)),
     ] {
@@ -564,7 +565,7 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
             "{args:?} printed the local config's warning; stderr=\n{err}"
         );
     }
-    // Nothing precedes the one diagnostic `runs` and `queue` do print: no run, no lanes.
+    // Nothing precedes the one diagnostic `runs` prints: no run.
     let (_, _, err) = control(dir.path(), &["runs", SVC]);
     assert_eq!(
         stderr_lines(&err),
@@ -575,16 +576,11 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
         .as_str()],
         "stderr=\n{err}"
     );
-    let (_, _, err) = control(dir.path(), &["queue"]);
-    assert_eq!(
-        stderr_lines(&err),
-        vec![format!(
-            "afkd queue: the daemon at {} has no queues",
-            socket_path(dir.path()).display()
-        )
-        .as_str()],
-        "stderr=\n{err}"
-    );
+    // `queue` lists the paused lane nothing runs on, since the daemon declares it, and says
+    // nothing on stderr.
+    let (_, out, err) = control(dir.path(), &["queue"]);
+    assert_eq!(out, "stray_lane  capacity 0");
+    assert!(stderr_lines(&err).is_empty(), "stderr=\n{err}");
 
     let (code, out, err) = control(dir.path(), &["reload"]);
     assert_eq!(

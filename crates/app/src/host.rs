@@ -51,9 +51,9 @@ use crate::backfill;
 use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
 use crate::logfile;
 use crate::proto::{
-    self, Auth, BackfillLog, Command, Event, Frame, Handshake, Log, LogStream, Meta, NodeKind,
-    NodeStatus, OutSize, ReloadOutcome, ServiceState, Trace, TraceEvent, TraceNode, TraceStamp,
-    MAX_LINE, PROTO_VERSION,
+    self, Auth, BackfillLog, Command, Event, Frame, Handshake, LaneState, Log, LogStream, Meta,
+    NodeKind, NodeStatus, OutSize, ReloadOutcome, ServiceState, Trace, TraceEvent, TraceNode,
+    TraceStamp, MAX_LINE, PROTO_VERSION,
 };
 use crate::reconcile::OrphanStash;
 use crate::DaemonLog;
@@ -90,6 +90,21 @@ impl Triggers {
 /// that lane.
 fn lane_capacity(lanes: &QueueRegistry, lane: &str) -> Option<u32> {
     lanes.existing(lane).map(|slot| slot.capacity() as u32)
+}
+
+/// Every declared lane's reading as the wire carries it, sorted by name.
+fn lane_states(lanes: &QueueRegistry) -> Vec<LaneState> {
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    lanes
+        .readings()
+        .into_iter()
+        .map(|reading| LaneState {
+            name: reading.name,
+            capacity: count(reading.capacity),
+            held: count(reading.held),
+            waiting: count(reading.waiting),
+        })
+        .collect()
 }
 
 /// Sets the lane's capacity, clamped into `0..=MAX_QUEUE_CAPACITY`, and returns what it now
@@ -326,6 +341,10 @@ struct Inner {
     status: Option<Arc<crate::status::StatusHandle>>,
     /// The live queue lanes a [`Command::QueueCapacity`] moves and the snapshot reads.
     lanes: Option<Arc<QueueRegistry>>,
+    /// The lane table the last [`Meta::Lanes`] carried, so a tick that finds it unchanged
+    /// sends nothing. `None` once an attach snapshot read another table, so the next tick
+    /// re-sends the table to everyone.
+    lanes_sent: Option<Vec<LaneState>>,
     /// The last host-load frame broadcast, already serialized, replayed after the attach
     /// `Snapshot` so a new client is not blank for a cadence. The very bytes the fan-out
     /// sent, so the seed cannot drift.
@@ -472,6 +491,7 @@ impl SocketHost {
             daemon_log,
             status: None,
             lanes: None,
+            lanes_sent: None,
             host_load: None,
             config_path: None,
             doctor_running: Arc::new(AtomicBool::new(false)),
@@ -790,6 +810,24 @@ impl SocketHost {
     /// lane the runs wait on.
     pub(crate) fn set_lanes(&self, lanes: Arc<QueueRegistry>) {
         lock(&self.shared).lanes = Some(lanes);
+    }
+
+    /// Broadcasts the declared lanes' readings as [`Meta::Lanes`] when they differ from the
+    /// last table sent, and nothing without a registry. Read under the host lock, so it is
+    /// ordered against every attach snapshot.
+    pub(crate) fn broadcast_lanes(&self) {
+        let mut inner = lock(&self.shared);
+        let Some(lanes) = inner.lanes.as_deref().map(lane_states) else {
+            return;
+        };
+        if inner.lanes_sent.as_ref() == Some(&lanes) {
+            return;
+        }
+        let line = framed(&Frame::Meta(Meta::Lanes {
+            lanes: lanes.clone(),
+        }));
+        inner.broadcast(&line);
+        inner.lanes_sent = Some(lanes);
     }
 
     /// Broadcasts one lane's effective capacity as [`Meta::QueueCapacity`], so every
@@ -1769,6 +1807,13 @@ fn handle_connection(
         // A duration on the daemon's own clock, the same `now`.
         let uptime_ms = now.saturating_duration_since(inner.started_at).as_millis() as u64;
         let view = inner.view_state.clone();
+        // Under the host lock, as every lanes broadcast is, so no broadcast this client sees
+        // can carry an older table. A reading the last broadcast did not carry is caught
+        // mid-change, so the next tick re-sends the table rather than let it outlive the change.
+        let lanes = inner.lanes.as_deref().map(lane_states);
+        if inner.lanes_sent != lanes {
+            inner.lanes_sent = None;
+        }
         // Cloned before `services` moves into the frame.
         backfill_targets = services
             .iter()
@@ -1779,6 +1824,7 @@ fn handle_connection(
             quitting_ms,
             uptime_ms,
             view,
+            lanes,
         }));
         if seed_tx.try_send(snapshot).is_err() {
             return; // the writer already went away — do not register
@@ -5609,6 +5655,121 @@ mod tests {
     }
 
     #[test]
+    fn the_snapshot_and_the_lanes_broadcast_read_the_declared_lanes() {
+        // One table, read off the real registry: every declared lane at its slot's counts,
+        // sorted, and never a slot no config declares, however busy. The snapshot reads it at
+        // attach; the broadcast sends it only when it changed, and once more after an attach
+        // whose snapshot read a table the last broadcast did not carry.
+        let declared = |name: &str, capacity| afkd_lang::Queue {
+            name: name.to_string(),
+            namespace: String::new(),
+            capacity,
+            line: 1,
+            file: PathBuf::new(),
+            order: 0,
+        };
+        let lane = |name: &str, capacity, held, waiting| LaneState {
+            name: name.to_string(),
+            capacity,
+            held,
+            waiting,
+        };
+        let snapshot_lanes = |client: &mut TestClient| {
+            client.hello(PROTO_VERSION);
+            let _welcome: Handshake = client.read();
+            match client.read::<Frame>() {
+                Frame::Meta(Meta::Snapshot { lanes, .. }) => lanes,
+                other => panic!("not a snapshot: {other:?}"),
+            }
+        };
+        let queues = afkd_engine::queue::QueueRegistry::new();
+        queues.apply_capacity(&[declared("重い.heavy", 1), declared("gpu", 2)]);
+        let ghost = queues.slot("ghost");
+        let _ghost_held = ghost.hold();
+        let (host, path, _rx, _dir) = started(&[]);
+        host.set_lanes(Arc::clone(&queues));
+
+        let mut client = TestClient::connect(&path);
+        assert_eq!(
+            snapshot_lanes(&mut client),
+            Some(vec![lane("gpu", 2, 0, 0), lane("重い.heavy", 1, 0, 0)])
+        );
+
+        let heavy = queues.existing("重い.heavy").expect("a declared lane");
+        let held = heavy.hold();
+        let table = vec![lane("gpu", 2, 0, 0), lane("重い.heavy", 1, 1, 0)];
+        host.broadcast_lanes();
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Lanes {
+                lanes: table.clone()
+            })
+        );
+        // Unchanged, so nothing: the next frame is the sentinel sent after it.
+        host.broadcast_lanes();
+        host.broadcast_queue_capacity("gpu", 2);
+        assert!(
+            matches!(
+                client.read::<Frame>(),
+                Frame::Meta(Meta::QueueCapacity { .. })
+            ),
+            "an unchanged table was sent again"
+        );
+
+        // A late attach reading the table everyone holds needs nothing re-sent.
+        let mut late = TestClient::connect(&path);
+        assert_eq!(snapshot_lanes(&mut late), Some(table.clone()));
+        host.broadcast_lanes();
+        host.broadcast_queue_capacity("gpu", 2);
+        for reader in [&mut client, &mut late] {
+            assert!(matches!(
+                reader.read::<Frame>(),
+                Frame::Meta(Meta::QueueCapacity { .. })
+            ));
+        }
+
+        // One whose snapshot caught a reading that is gone by the tick is sent the table
+        // again, though it equals the last broadcast, and so is everyone else.
+        let gpu = queues.existing("gpu").expect("a declared lane");
+        let passing = gpu.hold();
+        let mut caught = TestClient::connect(&path);
+        assert_eq!(
+            snapshot_lanes(&mut caught),
+            Some(vec![lane("gpu", 2, 1, 0), lane("重い.heavy", 1, 1, 0)])
+        );
+        drop(passing);
+        host.broadcast_lanes();
+        for reader in [&mut client, &mut late, &mut caught] {
+            assert_eq!(
+                reader.read::<Frame>(),
+                Frame::Meta(Meta::Lanes {
+                    lanes: table.clone()
+                })
+            );
+        }
+        drop(held);
+        host.broadcast_lanes();
+        assert_eq!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::Lanes {
+                lanes: vec![lane("gpu", 2, 0, 0), lane("重い.heavy", 1, 0, 0)]
+            })
+        );
+        drop(host);
+
+        // A host with no registry reports no table, and broadcasts none.
+        let (bare, path, _rx, _dir) = started(&[]);
+        let mut client = TestClient::connect(&path);
+        assert_eq!(snapshot_lanes(&mut client), None);
+        bare.broadcast_lanes();
+        bare.broadcast_queue_capacity("gpu", 2);
+        assert!(matches!(
+            client.read::<Frame>(),
+            Frame::Meta(Meta::QueueCapacity { .. })
+        ));
+    }
+
+    #[test]
     fn a_late_attach_is_seeded_with_the_latest_sample_after_its_snapshot() {
         // ADR-0080's two fan-out halves on a real host. A client already attached hears each
         // reading live; a client attaching between ticks is seeded with the latest one, so
@@ -6300,6 +6461,7 @@ mod tests {
             daemon_log,
             status: None,
             lanes: None,
+            lanes_sent: None,
             host_load: None,
             config_path: None,
             doctor_running: Arc::new(AtomicBool::new(false)),

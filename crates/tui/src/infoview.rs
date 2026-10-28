@@ -1371,7 +1371,7 @@ i/Esc back  ? help  q quit",
         //
         // Anchored on the fold deliberately: before it the two legitimately differ, since a
         // member holding `None` renders no capacity at all while the lane row shows the
-        // `max` over its members — and the fold is the only way the number moves.
+        // daemon's number — and the fold moves both on the one frame.
         let mut m = crate::model::testkit::queue_board();
         for target in [7u32, 2] {
             m.apply(

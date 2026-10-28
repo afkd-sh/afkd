@@ -16,6 +16,10 @@
 //! same thread, which is why [`QueueSlot`] is re-entrant per owning thread. The waiting line is
 //! bounded by structure: each service has at most one run waiting, so a paused lane banks
 //! one run per member. The lane is process-local.
+//!
+//! Every taker counts alike: a run on a member service, a claim-bearing poll and a
+//! `with queue(…)` block each hold a place or wait for one. [`QueueRegistry::readings`] is
+//! the one census of the declared lanes the daemon's clients read.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
@@ -176,7 +180,8 @@ impl QueueSlot {
     }
 
     /// How many callers are in the waiting line, so a test can assert a service is blocked
-    /// as a fact rather than a sleep. No production path reads it.
+    /// as a fact rather than a sleep. Production reads the count through
+    /// [`reading`](Self::reading).
     pub fn waiting(&self) -> usize {
         lock(&self.state).waiting.len()
     }
@@ -190,6 +195,18 @@ impl QueueSlot {
     /// drains.
     pub fn held(&self) -> usize {
         lock(&self.state).held
+    }
+
+    /// The lane's capacity, held places and waiting takers, read under one lock so the three
+    /// agree with each other.
+    pub fn reading(&self) -> LaneReading {
+        let state = lock(&self.state);
+        LaneReading {
+            name: self.name.clone(),
+            capacity: state.capacity,
+            held: state.held,
+            waiting: state.waiting.len(),
+        }
     }
 
     /// Sets how many runs may hold this lane at once and wakes the line, so a widen frees its
@@ -227,6 +244,20 @@ impl std::fmt::Debug for QueueSlot {
             .field("capacity", &state.capacity)
             .finish()
     }
+}
+
+/// One lane at a moment: its capacity and how many places are held and how many takers wait,
+/// as [`QueueSlot::reading`] takes them together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneReading {
+    /// The lane's resolved canonical name.
+    pub name: String,
+    /// How many takers the lane admits at once; `0` is a pause.
+    pub capacity: usize,
+    /// How many places are held; may exceed `capacity` while a narrowing drains.
+    pub held: usize,
+    /// How many takers are parked at the door.
+    pub waiting: usize,
 }
 
 /// Takes the next ticket and joins the back of the line at `priority`.
@@ -402,6 +433,20 @@ impl QueueRegistry {
     /// The lanes the last apply declared; a clone, so no caller holds the lock.
     pub fn declared(&self) -> Vec<afkd_lang::Queue> {
         lock(&self.declared).clone()
+    }
+
+    /// Each declared lane's reading, sorted by name. A lane [`slot`](Self::slot) minted that no
+    /// config declares, or one a reload dropped, is left out.
+    pub fn readings(&self) -> Vec<LaneReading> {
+        // Read the names first and each slot after, so no two of these locks are held at once.
+        let mut readings: Vec<LaneReading> = self
+            .declared()
+            .iter()
+            .filter_map(|queue| self.existing(&queue.name))
+            .map(|slot| slot.reading())
+            .collect();
+        readings.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        readings
     }
 }
 
@@ -1472,5 +1517,56 @@ mod tests {
         assert_eq!(live.capacity(), 2);
         registry.apply_capacity(&[declared("ops.媒体-cold", 0)]);
         assert_eq!(registry.slot("ops.媒体-cold").capacity(), 0);
+    }
+
+    #[test]
+    fn readings_list_the_declared_lanes_with_their_slot_counts() {
+        // The census the daemon's clients read: every declared lane, a lane no service's
+        // `queue` names included, with the slot's own held and waiting counts. A slot
+        // `slot()` minted that no config declares is no lane to report.
+        let registry = QueueRegistry::new();
+        registry.apply_capacity(&[declared("重い.heavy", 1), declared("gpu", 2)]);
+        let ghost = registry.slot("ghost");
+        let reading = |name: &str, capacity, held, waiting| LaneReading {
+            name: name.to_string(),
+            capacity,
+            held,
+            waiting,
+        };
+        assert_eq!(
+            registry.readings(),
+            [reading("gpu", 2, 0, 0), reading("重い.heavy", 1, 0, 0)],
+            "sorted by name, the undeclared mint left out"
+        );
+
+        let heavy = registry.existing("重い.heavy").expect("a declared lane");
+        let held = heavy.hold();
+        let _ghost_held = ghost.hold();
+        let stop = StopToken::new();
+        thread::scope(|scope| {
+            let waiter = {
+                let heavy = Arc::clone(&heavy);
+                let stop = stop.clone();
+                scope.spawn(move || heavy.acquire(QueuePriority::Normal, &stop).is_some())
+            };
+            wait_until(|| heavy.waiting() == 1);
+            assert_eq!(
+                registry.readings(),
+                [reading("gpu", 2, 0, 0), reading("重い.heavy", 1, 1, 1)],
+                "a held place and a parked taker are counted on their lane"
+            );
+            drop(held);
+            assert!(waiter.join().unwrap(), "the waiter never got the lane");
+        });
+        assert_eq!(
+            registry.readings(),
+            [reading("gpu", 2, 0, 0), reading("重い.heavy", 1, 0, 0)],
+            "the admitted taker gave its place back"
+        );
+
+        // A reload that drops a lane drops it from the census, though its slot lives on.
+        registry.apply_capacity(&[declared("重い.heavy", 0)]);
+        assert_eq!(registry.readings(), [reading("重い.heavy", 0, 0, 0)]);
+        assert!(registry.existing("gpu").is_some());
     }
 }

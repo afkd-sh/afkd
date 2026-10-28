@@ -111,7 +111,10 @@
 //!     promise is that a script reads the number the operator watching `afkd top` sees, so the
 //!     two are folded off one shared frame ([`queue_lane_fixture`]) and the **numbers**
 //!     compared — the wording is deliberately not pinned, since the footer's phrasing is the
-//!     dashboard's own.
+//!     dashboard's own. The band row reads the same number. Its sibling,
+//!     [`the_queue_reads_and_the_band_read_one_lane_table`], holds the two read surfaces of the
+//!     snapshot's lane table to one set of lanes: `afkd queue` lists what the `Queues` band
+//!     draws, at the same capacities, and the band's counts are the table's, not the badges'.
 //!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
@@ -131,7 +134,7 @@ use afkd_tui::{CardModel, DashboardModel, TraceTree};
 
 use crate::backfill::backfill_latest_runs;
 use crate::paths::RUNS_LEAF;
-use crate::proto::{Frame, Meta, ReloadOutcome, ServiceState};
+use crate::proto::{Frame, LaneState, Meta, ReloadOutcome, ServiceState};
 use crate::tracefile::read_trace_events;
 use crate::{ProbeFinding, ProbeOutcome, ReadinessReport};
 
@@ -1671,6 +1674,7 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
         None,
         0,
         None,
+        &[],
     );
     // Local: the same seed, then the real on-attach backfill over the disk above.
     let mut local = crate::top::seed_from_snapshot(
@@ -1680,6 +1684,7 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
         None,
         0,
         None,
+        &[],
     );
     backfill_latest_runs(&mut local, std::slice::from_ref(&wire), Some(home.path()));
 
@@ -1726,6 +1731,7 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
         None,
         0,
         None,
+        &[],
     );
     let mut local_blank = crate::top::seed_from_snapshot(
         std::slice::from_ref(&blank),
@@ -1734,6 +1740,7 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
         None,
         0,
         None,
+        &[],
     );
     backfill_latest_runs(
         &mut local_blank,
@@ -1833,6 +1840,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
         None,
         0,
         None,
+        &[],
     );
     // Local: the same seed, then the real on-attach backfill over the disk above.
     let mut local = crate::top::seed_from_snapshot(
@@ -1842,6 +1850,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
         None,
         0,
         None,
+        &[],
     );
     backfill_latest_runs(&mut local, std::slice::from_ref(&wire), Some(home.path()));
 
@@ -2577,6 +2586,18 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
 
     let now = std::time::Instant::now();
     let mut model = DashboardModel::seed("/sock", now, Vec::new());
+    model.set_lanes(crate::top::lane_readings(&[
+        LaneState {
+            name: "build".into(),
+            capacity: 1,
+            ..LaneState::default()
+        },
+        LaneState {
+            name: lane.clone(),
+            capacity: 1,
+            ..LaneState::default()
+        },
+    ]));
     for svc in &services {
         model.apply(
             afkd_tui::ServiceEvent::Added {
@@ -2645,6 +2666,126 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
     // The verb's own half of that guard: a broadcast for a lane it did not ask about reports
     // no capacity at all, so it is never mistaken for this command's answer.
     assert_eq!(crate::queueclient::answered_capacity(&frame, "build"), None);
+    // The band's row for the lane moved on the same frame, and the other lane's did not.
+    assert_eq!(
+        band_lanes(&model),
+        [
+            ("build".to_string(), Some(1), 0, 0),
+            (lane.clone(), Some(scripted), 0, 0)
+        ]
+    );
+}
+
+/// The `Queues` band's rows as (lane, capacity, held, waiting), in render order.
+fn band_lanes(model: &DashboardModel) -> Vec<(String, Option<u32>, usize, usize)> {
+    model
+        .visible_rows()
+        .iter()
+        .filter_map(|row| match row {
+            afkd_tui::model::VisibleRow::Queue {
+                lane,
+                capacity,
+                held,
+                waiting,
+            } => Some(((*lane).to_string(), *capacity, *held, *waiting)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_queue_reads_and_the_band_read_one_lane_table() {
+    // One table, the daemon's, read by `afkd queue` and by the `Queues` band. Adversarial
+    // where a second census would split from it: a wide-unicode qualified lane, a paused lane
+    // with a taker waiting at the door, a lane held past a narrowing, and a lane no service's
+    // `queue` names, which only a `with queue(…)` block reaches. Every card's badge is idle, so
+    // a band that counted badges would read zero everywhere.
+    let lane = |name: &str, capacity, held, waiting| LaneState {
+        name: name.to_string(),
+        capacity,
+        held,
+        waiting,
+    };
+    let lanes = vec![
+        lane("gpu", 1, 1, 0),
+        lane("ops.媒体-重い", 2, 1, 1),
+        lane("over", 1, 2, 0),
+        lane("paused", 0, 0, 1),
+    ];
+    let services = vec![
+        ServiceState {
+            name: "ops.encode".into(),
+            group: "ops".into(),
+            queue: "ops.媒体-重い".into(),
+            queue_capacity: Some(2),
+            ..blank_state()
+        },
+        ServiceState {
+            name: "over.held".into(),
+            queue: "over".into(),
+            queue_capacity: Some(1),
+            ..blank_state()
+        },
+        ServiceState {
+            name: "paused.ingest".into(),
+            queue: "paused".into(),
+            queue_capacity: Some(0),
+            ..blank_state()
+        },
+        ServiceState {
+            name: "lunchbox.blocker".into(),
+            group: "lunchbox".into(),
+            ..blank_state()
+        },
+    ];
+    let model = crate::top::seed_from_snapshot(
+        &services,
+        "9.9.9",
+        &crate::top::Target::Uds("/sock".into()),
+        None,
+        0,
+        None,
+        &lanes,
+    );
+    assert!(model.cards.iter().all(|c| c.badge == afkd_tui::Badge::Idle));
+    let band = band_lanes(&model);
+
+    // The listing names the band's lanes in the band's order, at the band's capacities.
+    let listing = crate::queueclient::list_report(Some(&lanes), "/sock");
+    assert!(listing.ok, "{listing:?}");
+    let listed: Vec<(String, Option<u32>)> = listing
+        .line
+        .lines()
+        .map(|row| {
+            let (name, capacity) = row.split_once("  ").expect("a lane and its capacity");
+            let capacity = capacity
+                .trim()
+                .strip_prefix("capacity ")
+                .expect("a capacity");
+            (name.to_string(), capacity.parse().ok())
+        })
+        .collect();
+    let drawn: Vec<(String, Option<u32>)> = band
+        .iter()
+        .map(|(name, c, _, _)| (name.clone(), *c))
+        .collect();
+    assert_eq!(listed, drawn);
+    // Each read form answers the capacity its band row draws.
+    for (name, capacity, _, _) in &band {
+        let read = crate::queueclient::read_report(Some(&lanes), name, "/sock");
+        assert_eq!(
+            read.line,
+            capacity.expect("the daemon reports one").to_string()
+        );
+    }
+    // The band's counts are the table's, whatever the badges say.
+    let counts: Vec<(usize, usize)> = band.iter().map(|(_, _, h, w)| (*h, *w)).collect();
+    let table: Vec<(usize, usize)> = lanes
+        .iter()
+        .map(|l| (l.held as usize, l.waiting as usize))
+        .collect();
+    assert_eq!(counts, table);
+    assert_eq!(band.len(), 4, "the lane only a block reaches is drawn");
 }
 
 /// One host-readiness report as a real pass produces one — the fixture criterion 20 sends

@@ -1,12 +1,12 @@
 //! `afkd queue [NAME] [CAPACITY]`: the scripted twin of the dashboard's `+`/`-`. The two read
-//! forms send no frame: the attach snapshot already carries each service's lane and its live
-//! capacity, so they answer off it, a drain in progress included. A missing capacity is
-//! reported as the silence it is, never as `0`. The set form's answer is broadcast, so
-//! [`classify`] matches on the lane, and a concurrent set of the same lane reads as this one's
-//! answer, which is why the wire is absolute. A lane no service names is invisible to the reads
-//! but reachable by the set: the reads report the lanes work is queued on.
+//! forms send no frame: the attach snapshot already carries the daemon's lane table, every
+//! declared lane at its live capacity, so they answer off it, a drain in progress included. A
+//! lane only `with queue(…)` blocks reach is listed like any other, and a lane no config
+//! declares is invisible to the reads. A daemon that sends no table is reported as the silence
+//! it is, never as `0`. The set form's answer is broadcast, so [`classify`] matches on the
+//! lane, and a concurrent set of the same lane reads as this one's answer, which is why the
+//! wire is absolute.
 
-use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::client;
 use crate::control::Report;
-use crate::proto::{Command, Frame, Meta, ServiceState};
+use crate::proto::{Command, Frame, LaneState, Meta};
 use crate::top::{write_frame, Attached, Target};
 use crate::{socket_path, DefaultConfigPathError, Outcome};
 
@@ -54,14 +54,15 @@ pub fn run_queue(
         }
         // The read forms answer off the snapshot in hand: no frame, no wait.
         (queue, _) => {
-            let services = match client::dial(&mut target) {
-                Ok(attached) => attached.services,
+            let lanes = match client::dial(&mut target) {
+                Ok(attached) => attached.lanes,
                 Err(message) => return Ok(refuse(&message)),
             };
+            let lanes = lanes.as_deref();
             let endpoint = target.label();
-            match queue.map(|written| canonical_lane(&services, written)) {
-                None => list_report(&services, &endpoint),
-                Some(queue) => read_report(&services, &queue, &endpoint),
+            match queue.map(|written| canonical_lane(lanes, written)) {
+                None => list_report(lanes, &endpoint),
+                Some(queue) => read_report(lanes, &queue, &endpoint),
             }
         }
     };
@@ -86,11 +87,11 @@ pub(crate) fn request_capacity(
     let Attached {
         reader,
         mut write_half,
-        services,
+        lanes,
         ..
     } = client::dial(target)?;
     // Canonicalized before the frame, so the answer matches on the daemon's spelling.
-    let queue = canonical_lane(&services, written);
+    let queue = canonical_lane(lanes.as_deref(), written);
     let command = match capacity {
         Some(capacity) => Command::QueueCapacity {
             queue: queue.clone(),
@@ -106,80 +107,60 @@ pub(crate) fn request_capacity(
     Ok(drive(&frames, ANSWER_WAIT, &queue, &target.label()))
 }
 
-/// The operand as the daemon spells it: the snapshot lane whose name folds equal to
-/// `written`, else `written` as typed, so a refusal quotes the operator. Done once, for the
-/// read, the frame and the answer match alike, so the daemon never folds a lane.
-fn canonical_lane(services: &[ServiceState], written: String) -> String {
-    lanes(services)
-        .into_iter()
-        .map(|(lane, _)| lane)
-        .find(|lane| fold_name(lane) == fold_name(&written))
+/// The operand as the daemon spells it: the table's lane whose name folds equal to `written`,
+/// else `written` as typed, so a refusal quotes the operator. Done once, for the read, the
+/// frame and the answer match alike, so the daemon never folds a lane.
+fn canonical_lane(lanes: Option<&[LaneState]>, written: String) -> String {
+    lanes
+        .unwrap_or_default()
+        .iter()
+        .find(|lane| fold_name(&lane.name) == fold_name(&written))
+        .map(|lane| lane.name.clone())
         .unwrap_or(written)
 }
 
-/// Every lane the snapshot's services name, sorted, each at the largest capacity its services
-/// report: a husk reporting nothing beside a real card's `3` is still `3`, and `None` ranks
-/// below `Some(0)`. The empty name is no lane.
-fn lanes(services: &[ServiceState]) -> Vec<(String, Option<u32>)> {
-    let mut capacities: BTreeMap<&str, Option<u32>> = BTreeMap::new();
-    for service in services.iter().filter(|s| !s.queue.is_empty()) {
-        let capacity = capacities.entry(service.queue.as_str()).or_default();
-        *capacity = (*capacity).max(service.queue_capacity);
-    }
-    capacities
-        .into_iter()
-        .map(|(lane, capacity)| (lane.to_string(), capacity))
-        .collect()
-}
-
-/// The bare `afkd queue` listing, or the reason there is none. Any unknown capacity refuses
-/// the whole listing, since a table that dropped a lane would break its promise.
-fn list_report(services: &[ServiceState], endpoint: &str) -> Report {
-    let lanes = lanes(services);
+/// The bare `afkd queue` listing, one row per declared lane in the daemon's order, or the
+/// reason there is none. `pub(crate)` for the parity test against the Queues band.
+pub(crate) fn list_report(lanes: Option<&[LaneState]>, endpoint: &str) -> Report {
+    let Some(lanes) = lanes else {
+        return Report::fail(unreported(endpoint));
+    };
     if lanes.is_empty() {
         return Report::fail(format!(
             "afkd queue: the daemon at {endpoint} has no queues"
         ));
     }
-    // Every capacity or nothing, decided before a row is formatted.
-    let Some(lanes): Option<Vec<(&str, u32)>> = lanes
-        .iter()
-        .map(|(lane, capacity)| capacity.map(|capacity| (lane.as_str(), capacity)))
-        .collect()
-    else {
-        return Report::fail(unreported(endpoint));
-    };
     // Terminal cells, so a wide lane name cannot shear the column.
     let column = lanes
         .iter()
-        .map(|(lane, _)| lane.width())
+        .map(|lane| lane.name.width())
         .max()
         .unwrap_or_default();
     let rows: Vec<String> = lanes
         .iter()
-        .map(|(lane, capacity)| {
-            let pad = " ".repeat(column.saturating_sub(lane.width()) + GUTTER);
-            format!("{lane}{pad}capacity {capacity}")
+        .map(|lane| {
+            let pad = " ".repeat(column.saturating_sub(lane.name.width()) + GUTTER);
+            format!("{}{pad}capacity {}", lane.name, lane.capacity)
         })
         .collect();
     Report::ok(rows.join("\n"))
 }
 
 /// One lane's capacity as a bare number, what `$(afkd queue heavy)` captures, matched
-/// byte-exact against the canonicalized operand.
-fn read_report(services: &[ServiceState], queue: &str, endpoint: &str) -> Report {
-    let Some((_, capacity)) = lanes(services).into_iter().find(|(lane, _)| lane == queue) else {
-        return Report::fail(format!(
-            "afkd queue: no service on the daemon at {endpoint} is on queue {queue}"
-        ));
-    };
-    let Some(capacity) = capacity else {
+/// byte-exact against the canonicalized operand. `pub(crate)` for the parity test.
+pub(crate) fn read_report(lanes: Option<&[LaneState]>, queue: &str, endpoint: &str) -> Report {
+    let Some(lanes) = lanes else {
         return Report::fail(unreported(endpoint));
     };
-    Report::ok(capacity.to_string())
+    let Some(lane) = lanes.iter().find(|lane| lane.name == queue) else {
+        return Report::fail(format!(
+            "afkd queue: the daemon at {endpoint} has no queue {queue}"
+        ));
+    };
+    Report::ok(lane.capacity.to_string())
 }
 
-/// The reason a read has no number: the daemon stamped no capacity at all.
+/// The reason a read has no number: the daemon sent no lane table at all.
 fn unreported(endpoint: &str) -> String {
     format!("afkd queue: the daemon at {endpoint} does not report queue capacities")
 }
@@ -253,45 +234,39 @@ mod tests {
         (tx, rx)
     }
 
-    /// A snapshot entry on `queue`, at the capacity the daemon stamped (`None` = it stamped
-    /// none at all).
-    fn on(name: &str, queue: &str, capacity: Option<u32>) -> ServiceState {
-        ServiceState {
+    /// A lane as the daemon's table carries it.
+    fn lane(name: &str, capacity: u32, held: u32, waiting: u32) -> LaneState {
+        LaneState {
             name: name.to_string(),
-            queue: queue.to_string(),
-            queue_capacity: capacity,
-            ..seed()
+            capacity,
+            held,
+            waiting,
         }
     }
 
     #[test]
-    fn the_listing_folds_one_row_per_lane_sorted_and_aligned_in_cells() {
-        // The adversarial snapshot a real daemon serves: two services sharing a
-        // wide-unicode packaged lane at different stamps (one husk entry reporting
-        // nothing), a second lane whose one service is flat, and a lane-less service
-        // whose `""` must not become a row.
-        let services = vec![
-            on("ops.holder", "ops.媒体", Some(3)),
-            on("ops.waiter", "ops.媒体", None),
-            on("packer", "build", Some(1)),
-            on("lunchbox.develop", "", None),
+    fn the_listing_prints_every_declared_lane_aligned_in_cells() {
+        // The adversarial table a real daemon serves: a wide-unicode packaged lane held past a
+        // narrowing, a lane only a `with queue(…)` block reaches, with a block waiting on it,
+        // and a paused one. Every row is a lane the daemon declares, whoever reaches it.
+        let lanes = [
+            lane("build", 1, 0, 0),
+            lane("gpu", 1, 0, 1),
+            lane("ops.媒体", 3, 4, 0),
+            lane("paused", 0, 0, 2),
         ];
-        assert_eq!(
-            lanes(&services),
-            vec![
-                ("build".to_string(), Some(1)),
-                ("ops.媒体".to_string(), Some(3))
-            ],
-            "the fold is sorted, deduplicated, widest-wins, and drops the lane-less service"
-        );
-
-        let report = list_report(&services, ENDPOINT);
+        let report = list_report(Some(&lanes), ENDPOINT);
         assert!(report.ok, "a listable daemon is exit 0: {report:?}");
         let rows: Vec<&str> = report.line.lines().collect();
         assert_eq!(
             rows,
-            vec!["build     capacity 1", "ops.媒体  capacity 3"],
-            "the listing prints one plain row per lane, no header"
+            vec![
+                "build     capacity 1",
+                "gpu       capacity 1",
+                "ops.媒体  capacity 3",
+                "paused    capacity 0",
+            ],
+            "the listing prints one plain row per lane, no header, no counts"
         );
         // Aligned in **terminal cells**: `ops.媒体` is 8 cells over 6 chars, so a
         // byte/char-counted pad would shear the column by two.
@@ -300,31 +275,29 @@ mod tests {
                 .map(|byte| row[..byte].width())
                 .expect("every row names its capacity")
         };
-        assert_eq!(
-            column(rows[0]),
-            column(rows[1]),
+        assert!(
+            rows.iter().all(|row| column(row) == column(rows[0])),
             "the capacity column is not aligned in cells: {rows:?}"
         );
     }
 
     #[test]
-    fn a_lane_reads_as_a_bare_number_and_an_unnamed_one_as_a_reason() {
+    fn a_lane_reads_as_a_bare_number_and_an_undeclared_one_as_a_reason() {
         // The form a script captures: `$(afkd queue ops.媒体)` must be the number alone,
-        // with nothing to strip. And the lane is matched **byte-exact** against the
-        // daemon's own spelling — this client resolves no namespace — so the bare leaf of a
-        // qualified lane is a miss that names the lane as typed.
-        let services = vec![
-            on("ops.holder", "ops.媒体", Some(3)),
-            on("packer", "build", Some(1)),
-        ];
+        // with nothing to strip, whether a service or only a block is on the lane. The lane
+        // is matched **byte-exact** against the daemon's own spelling — this client resolves
+        // no namespace — so the bare leaf of a qualified lane is a miss that names the lane
+        // as typed.
+        let lanes = [lane("gpu", 1, 1, 0), lane("ops.媒体", 3, 0, 0)];
         assert_eq!(
-            read_report(&services, "ops.媒体", ENDPOINT),
+            read_report(Some(&lanes), "ops.媒体", ENDPOINT),
             Report::ok("3")
         );
+        assert_eq!(read_report(Some(&lanes), "gpu", ENDPOINT), Report::ok("1"));
         assert_eq!(
-            read_report(&services, "媒体", ENDPOINT),
+            read_report(Some(&lanes), "媒体", ENDPOINT),
             Report::fail(format!(
-                "afkd queue: no service on the daemon at {ENDPOINT} is on queue 媒体"
+                "afkd queue: the daemon at {ENDPOINT} has no queue 媒体"
             ))
         );
     }
@@ -335,23 +308,20 @@ mod tests {
         // `ops.媒体`. One canonicalization has to fix all three surfaces the operand feeds
         // — the read, the command frame, and the answer match — so all three are asserted
         // off the same rebind rather than three hand-written cases.
-        let services = vec![
-            on("ops.holder", "ops.媒体", Some(3)),
-            on("packer", "Build", Some(1)),
-        ];
+        let lanes = [lane("Build", 1, 0, 0), lane("ops.媒体", 3, 1, 1)];
         for (typed, canonical) in [
             ("OPS.媒体", "ops.媒体"),
             ("ops.媒体", "ops.媒体"),
             ("build", "Build"),
             ("BUILD", "Build"),
         ] {
-            let queue = canonical_lane(&services, typed.to_string());
+            let queue = canonical_lane(Some(&lanes), typed.to_string());
             assert_eq!(queue, canonical, "`{typed}` must canonicalize");
 
             // 1. The read answers the lane's capacity.
             let expected = if canonical == "Build" { "1" } else { "3" };
             assert_eq!(
-                read_report(&services, &queue, ENDPOINT),
+                read_report(Some(&lanes), &queue, ENDPOINT),
                 Report::ok(expected)
             );
 
@@ -378,80 +348,61 @@ mod tests {
             );
         }
 
-        // A lane the snapshot does not name is left exactly as typed, so the refusal quotes
-        // the operator rather than a spelling nobody wrote.
-        let queue = canonical_lane(&services, "媒体".to_string());
-        assert_eq!(queue, "媒体");
+        // A lane the table does not name is left exactly as typed, so the refusal quotes the
+        // operator rather than a spelling nobody wrote; with no table at all, likewise.
+        for table in [Some(&lanes[..]), None] {
+            assert_eq!(canonical_lane(table, "媒体".to_string()), "媒体");
+        }
         assert_eq!(
-            read_report(&services, &queue, ENDPOINT),
+            read_report(Some(&lanes), "媒体", ENDPOINT),
             Report::fail(format!(
-                "afkd queue: no service on the daemon at {ENDPOINT} is on queue 媒体"
+                "afkd queue: the daemon at {ENDPOINT} has no queue 媒体"
             ))
         );
     }
 
     #[test]
-    fn a_daemon_that_reports_no_capacity_is_a_reason_while_a_reported_zero_is_a_capacity() {
-        // The skew direction the wire's `Option` creates: a daemon predating the field omits
+    fn a_daemon_that_reports_no_table_is_a_reason_while_a_reported_zero_is_a_capacity() {
+        // The skew direction the wire's `Option` creates: a daemon predating the table omits
         // the key, which decodes to `None`. That is not a capacity at all, so a read that
         // printed one would hand a script a number off nothing.
-        let stale = vec![
-            on("ops.holder", "ops.媒体", None),
-            on("packer", "build", None),
-        ];
         for report in [
-            list_report(&stale, ENDPOINT),
-            read_report(&stale, "build", ENDPOINT),
+            list_report(None, ENDPOINT),
+            read_report(None, "build", ENDPOINT),
         ] {
             assert_eq!(report, Report::fail(unreported(ENDPOINT)));
             assert!(!report.line.contains('0'), "no `0` reaches the operator");
         }
-        // A lane every member reports as **zero** is the opposite case: `0` is a capacity, so it
+        // A lane the daemon reports at **zero** is the opposite case: `0` is a capacity, so it
         // lists and reads like any other — which is the whole distinction the `Option` buys
         // (ADR-0079 §2h). It is exit 0 on both forms, and the bare `0` is what a script gets.
-        let zero = vec![
-            on("ops.holder", "ops.媒体", Some(0)),
-            on("ops.waiter", "ops.媒体", Some(0)),
-        ];
-        let listed = list_report(&zero, ENDPOINT);
+        let zero = [lane("ops.媒体", 0, 0, 1)];
+        let listed = list_report(Some(&zero), ENDPOINT);
         assert!(listed.ok, "a zero-wide lane is listable: {listed:?}");
         assert_eq!(listed.line, "ops.媒体  capacity 0");
-        assert_eq!(read_report(&zero, "ops.媒体", ENDPOINT), Report::ok("0"));
-        // The mixed case is neither: one service on a lane reporting nothing beside a
-        // lane-mate reporting 3 is a husk entry, and the lane's truth is 3.
-        let mixed = vec![
-            on("ops.holder", "ops.媒体", Some(3)),
-            on("ops.waiter", "ops.媒体", None),
-        ];
-        assert_eq!(read_report(&mixed, "ops.媒体", ENDPOINT), Report::ok("3"));
-        assert!(list_report(&mixed, ENDPOINT).ok);
-        // …and a husk beside a **zero** still folds to the zero, since absence ranks below
-        // every capacity including it.
-        let husked_zero = vec![
-            on("ops.holder", "ops.媒体", Some(0)),
-            on("ops.waiter", "ops.媒体", None),
-        ];
         assert_eq!(
-            read_report(&husked_zero, "ops.媒体", ENDPOINT),
+            read_report(Some(&zero), "ops.媒体", ENDPOINT),
             Report::ok("0")
         );
     }
 
     #[test]
-    fn a_daemon_whose_services_name_no_lane_is_a_reason_not_an_empty_table() {
+    fn a_daemon_that_declares_no_lane_is_a_reason_not_an_empty_table() {
         // `runsclient`'s rule, one layer down: there is nothing to list, and a bare header
         // (or nothing at all at exit 0) would let `afkd queue | wc -l` read a daemon with no
         // lanes as one whose lanes it merely failed to see.
-        let services = vec![on("lunchbox.develop", "", None), on("solo", "", None)];
-        let report = list_report(&services, ENDPOINT);
         assert_eq!(
-            report,
+            list_report(Some(&[]), ENDPOINT),
             Report::fail(format!(
                 "afkd queue: the daemon at {ENDPOINT} has no queues"
             ))
         );
-        // …and so is a daemon serving no services at all.
-        assert!(!list_report(&[], ENDPOINT).ok);
+        assert_eq!(
+            read_report(Some(&[]), "gpu", ENDPOINT),
+            Report::fail(format!(
+                "afkd queue: the daemon at {ENDPOINT} has no queue gpu"
+            ))
+        );
     }
 
     #[test]
@@ -474,6 +425,7 @@ mod tests {
                 quitting_ms: None,
                 uptime_ms: 8_040_000,
                 view: None,
+                lanes: None,
             }),
             Frame::Backfill(Trace {
                 service: "lunchbox.develop".into(),
@@ -534,41 +486,6 @@ mod tests {
             let started = std::time::Instant::now();
             assert_eq!(drive(&rx, wait, &lane, ENDPOINT), want, "{label}");
             assert_eq!(started.elapsed() >= wait, waits, "{label}");
-        }
-    }
-
-    /// A blank wire snapshot entry, for the fields a case does not name — the ones the daemon
-    /// omits.
-    fn seed() -> ServiceState {
-        ServiceState {
-            name: String::new(),
-            state: "armed".into(),
-            trigger_label: "Every 1h".into(),
-            trigger_detail: "interval · every 1h".into(),
-            trigger_fields: Vec::new(),
-            confined: false,
-            busy_ms: 0,
-            group: String::new(),
-            icon: String::new(),
-            description: String::new(),
-            queue: String::new(),
-            queue_priority: String::new(),
-            queue_capacity: None,
-            waiting_on: None,
-            orphan: false,
-            stale: false,
-            next_ms: None,
-            last_activity_ms: None,
-            state_ms: None,
-            is_poller: false,
-            tokens: 0,
-            cost: 0.0,
-            turns: 0,
-            poisoned: false,
-            runs_total: 0,
-            run_failures_total: 0,
-            run_time_total_ms: 0,
-            ok_run_time_total_ms: 0,
         }
     }
 }

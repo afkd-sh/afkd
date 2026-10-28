@@ -1329,7 +1329,7 @@ families:
 
 | `type` | Direction | What it carries |
 |---|---|---|
-| `meta` | out, and one answer per query | the attach snapshot, host load, reload outcomes, and the answers to `status`/`runs`/`doctor`/`validate` |
+| `meta` | out, and one answer per query | the attach snapshot, host load, the queue lanes, reload outcomes, and the answers to `status`/`runs`/`doctor`/`validate` |
 | `event` | out | one supervisor event — a service armed, a run started, an agent finished |
 | `log` | out | one already-prefixed child output line, tagged with its service and stream |
 | `trace` | out | one run-tree node opening or closing |
