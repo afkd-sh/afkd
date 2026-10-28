@@ -219,6 +219,14 @@ everywhere because `Cargo.lock` is committed. There are
 **250+ test files across the workspace**, most of them colocated `#[cfg(test)]`
 modules rather than integration tests.
 
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
+in lower case, as `git log` shows them: `<type>(<crates>): <what it does>`. The
+subject is one line of at most 72 characters with no full stop at the end, and
+says what the change does. A blank line follows it, then a body of a few lines
+on why, wrapped before column 80, when the subject does not say it all; without
+that blank line git reads the whole first paragraph as the subject. Trailers
+such as `Co-Authored-By:` come last, after a blank line of their own.
+
 The part no contributor guesses: **the prose is under test.**
 `crates/cli/tests/config_manuals.rs` drives every `conf` fence in this file, in
 both config manuals and in the LLM primer linked above through the *real*
