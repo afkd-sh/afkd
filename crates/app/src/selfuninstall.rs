@@ -97,7 +97,7 @@ impl Layout {
         let unset = |family| DefaultConfigPathError::HomeUnset { family };
         let config_dir = paths::config_dir().ok_or(unset(Family::Config))?;
         let state_dir = paths::state_dir().ok_or(unset(Family::State))?;
-        let mut layout = Layout {
+        let mut layout = Self {
             temp_runs: crate::ephemeral_runs_base(&std::env::temp_dir()),
             temp_trees: Vec::new(),
             runs_dir: None,

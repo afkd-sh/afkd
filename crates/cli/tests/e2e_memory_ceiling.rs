@@ -131,7 +131,7 @@ struct Unit {
 }
 
 impl Unit {
-    fn start() -> Unit {
+    fn start() -> Self {
         static SEQ: AtomicU32 = AtomicU32::new(0);
         let home = tempfile::TempDir::new().expect("a home");
         let afkd = home.path().join("afkd");
@@ -158,7 +158,7 @@ impl Unit {
             .status()
             .expect("run systemd-run");
         assert!(status.success(), "systemd-run could not start {name}");
-        let unit = Unit { name, home };
+        let unit = Self { name, home };
         assert!(
             wait_for(&unit.afkd_home().join("sock"), BUDGET),
             "{} never bound its control socket; daemon.log:\n{}",

@@ -122,14 +122,14 @@ impl ConfigWarning {
     /// The `<file>:<line>` locating this warning.
     pub fn location(&self) -> String {
         match self {
-            ConfigWarning::UnknownModel { file, line, .. }
-            | ConfigWarning::MonthlyDayOvershoot { file, line, .. }
-            | ConfigWarning::MonthlyOrdinalOvershoot { file, line, .. }
-            | ConfigWarning::AutoInstancesWithoutClaims { file, line, .. }
-            | ConfigWarning::WeakWebhookId { file, line, .. }
-            | ConfigWarning::KeySteal { file, line, .. }
-            | ConfigWarning::UnbundledSkill { file, line, .. }
-            | ConfigWarning::Lang { file, line, .. } => {
+            Self::UnknownModel { file, line, .. }
+            | Self::MonthlyDayOvershoot { file, line, .. }
+            | Self::MonthlyOrdinalOvershoot { file, line, .. }
+            | Self::AutoInstancesWithoutClaims { file, line, .. }
+            | Self::WeakWebhookId { file, line, .. }
+            | Self::KeySteal { file, line, .. }
+            | Self::UnbundledSkill { file, line, .. }
+            | Self::Lang { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -139,15 +139,15 @@ impl ConfigWarning {
     /// completed at the one wiring seam that owns the root config path.
     pub fn with_source_file(mut self, source: PathBuf) -> Self {
         match &mut self {
-            ConfigWarning::UnknownModel { file, .. }
-            | ConfigWarning::MonthlyDayOvershoot { file, .. }
-            | ConfigWarning::MonthlyOrdinalOvershoot { file, .. }
-            | ConfigWarning::AutoInstancesWithoutClaims { file, .. }
-            | ConfigWarning::WeakWebhookId { file, .. }
-            | ConfigWarning::KeySteal { file, .. }
-            | ConfigWarning::UnbundledSkill { file, .. } => *file = source,
+            Self::UnknownModel { file, .. }
+            | Self::MonthlyDayOvershoot { file, .. }
+            | Self::MonthlyOrdinalOvershoot { file, .. }
+            | Self::AutoInstancesWithoutClaims { file, .. }
+            | Self::WeakWebhookId { file, .. }
+            | Self::KeySteal { file, .. }
+            | Self::UnbundledSkill { file, .. } => *file = source,
             // A v2 warning is located by the program that raised it, never stamped.
-            ConfigWarning::Lang { .. } => {}
+            Self::Lang { .. } => {}
         }
         self
     }
@@ -156,11 +156,11 @@ impl ConfigWarning {
     /// consequence. Sentence case, unless the first token is something the reader wrote.
     pub fn card_body(&self) -> String {
         match self {
-            ConfigWarning::UnknownModel { agent, model, .. } => format!(
+            Self::UnknownModel { agent, model, .. } => format!(
                 "Unrecognized model `{model}` in agent `{agent}` — forwarded to the worker \
                  as written"
             ),
-            ConfigWarning::MonthlyDayOvershoot { service, days, .. } => {
+            Self::MonthlyDayOvershoot { service, days, .. } => {
                 let joined = days
                     .iter()
                     .map(|d| d.to_string())
@@ -172,7 +172,7 @@ impl ConfigWarning {
                      those months are shorter"
                 )
             }
-            ConfigWarning::MonthlyOrdinalOvershoot {
+            Self::MonthlyOrdinalOvershoot {
                 service, tokens, ..
             } => {
                 let joined = tokens.join(" ");
@@ -182,17 +182,17 @@ impl ConfigWarning {
                      fifth {weekdays}"
                 )
             }
-            ConfigWarning::AutoInstancesWithoutClaims { service, kind, .. } => format!(
+            Self::AutoInstancesWithoutClaims { service, kind, .. } => format!(
                 "Service `{service}` grows an `instances auto` pool behind a `{kind}` \
                  trigger — a minted copy runs its own schedule, adding runs, not capacity"
             ),
-            ConfigWarning::WeakWebhookId {
+            Self::WeakWebhookId {
                 service, id_len, ..
             } => format!(
                 "Webhook id in `{service}` is {id_len} characters — the id is the only \
                  credential the trigger has"
             ),
-            ConfigWarning::KeySteal {
+            Self::KeySteal {
                 key,
                 loser,
                 winner,
@@ -204,7 +204,7 @@ impl ConfigWarning {
             ),
             // A namespaced name reads like a child of its first segment's skill and is not
             // one: a skills root must hold the whole relative path.
-            ConfigWarning::UnbundledSkill { agent, skill, .. } => {
+            Self::UnbundledSkill { agent, skill, .. } => {
                 let prefix = format!("Skill `{skill}` in agent `{agent}` is not bundled");
                 match namespace_head(skill) {
                     Some(head) => format!(
@@ -214,7 +214,7 @@ impl ConfigWarning {
                     None => format!("{prefix} — nothing is staged and the agent improvises"),
                 }
             }
-            ConfigWarning::Lang { message, .. } => message.clone(),
+            Self::Lang { message, .. } => message.clone(),
         }
     }
 
@@ -222,32 +222,30 @@ impl ConfigWarning {
     /// no near match to suggest.
     pub fn card_fix(&self) -> String {
         match self {
-            ConfigWarning::UnknownModel { suggestion, .. } => match suggestion {
+            Self::UnknownModel { suggestion, .. } => match suggestion {
                 Some(s) => format!("Did you mean `{s}`?"),
                 None => String::new(),
             },
             // `last` is the one numeric spelling that never overshoots.
-            ConfigWarning::MonthlyDayOvershoot { .. } => {
+            Self::MonthlyDayOvershoot { .. } => {
                 "Use `day last` to run on the final day of every month".to_owned()
             }
             // Every month has a `last-<wd>`, the always-present twin.
-            ConfigWarning::MonthlyOrdinalOvershoot { tokens, .. } => {
+            Self::MonthlyOrdinalOvershoot { tokens, .. } => {
                 let joined = last_tokens(tokens).join(" ");
                 format!("Use `day {joined}` to run in every month")
             }
             // A pool only helps a claim-bearing trigger, so the fix is the count meant.
-            ConfigWarning::AutoInstancesWithoutClaims { .. } => {
+            Self::AutoInstancesWithoutClaims { .. } => {
                 "Drop `instances auto`, or set a fixed count".to_owned()
             }
-            ConfigWarning::WeakWebhookId { .. } => {
-                "Use a random id of at least 32 characters".to_owned()
-            }
-            ConfigWarning::KeySteal { .. } => "Drop one binding, or rebind one action".to_owned(),
-            ConfigWarning::UnbundledSkill { skill, .. } => {
+            Self::WeakWebhookId { .. } => "Use a random id of at least 32 characters".to_owned(),
+            Self::KeySteal { .. } => "Drop one binding, or rebind one action".to_owned(),
+            Self::UnbundledSkill { skill, .. } => {
                 format!("Provide `<root>/{skill}/SKILL.md`, or use a bundled name")
             }
             // The hints ride inside the rendered block.
-            ConfigWarning::Lang { .. } => String::new(),
+            Self::Lang { .. } => String::new(),
         }
     }
 }
@@ -324,7 +322,7 @@ impl std::fmt::Display for ConfigWarning {
     /// card's own cells so the two cannot drift; the arrow tail is elided with no fix. A
     /// [`ConfigWarning::Lang`] displays as its §18.1 headline instead.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let ConfigWarning::Lang { rendered, .. } = self {
+        if let Self::Lang { rendered, .. } = self {
             return f.write_str(crate::error::headline(rendered));
         }
         let fix = self.card_fix();

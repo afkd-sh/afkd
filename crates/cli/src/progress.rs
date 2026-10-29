@@ -168,7 +168,7 @@ impl Progress {
                 }
             })
             .ok();
-        Progress {
+        Self {
             screen,
             stop: Some(stop),
             ticker,

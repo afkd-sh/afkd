@@ -23,8 +23,8 @@ pub struct Float(f64);
 
 impl Float {
     /// `value` as a `Float`, or `None` when it is NaN or infinite.
-    pub fn new(value: f64) -> Option<Float> {
-        value.is_finite().then_some(Float(value))
+    pub fn new(value: f64) -> Option<Self> {
+        value.is_finite().then_some(Self(value))
     }
 
     /// The double this holds.
@@ -33,8 +33,8 @@ impl Float {
     }
 
     /// `float(n)`: the nearest double to `n`, which is `n` exactly up to 2^53.
-    pub fn from_int(n: i64) -> Float {
-        Float(n as f64)
+    pub fn from_int(n: i64) -> Self {
+        Self(n as f64)
     }
 
     /// `int(f)`: the whole part of `f`, rounded toward zero, or `None` when that is
@@ -48,7 +48,7 @@ impl Float {
 }
 
 impl PartialEq for Float {
-    fn eq(&self, other: &Float) -> bool {
+    fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
     }
 }
@@ -57,13 +57,13 @@ impl PartialEq for Float {
 impl Eq for Float {}
 
 impl PartialOrd for Float {
-    fn partial_cmp(&self, other: &Float) -> Option<Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for Float {
-    fn cmp(&self, other: &Float) -> Ordering {
+    fn cmp(&self, other: &Self) -> Ordering {
         self.0
             .partial_cmp(&other.0)
             .expect("a finite float is ordered against every other")

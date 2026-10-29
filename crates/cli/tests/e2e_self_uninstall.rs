@@ -45,7 +45,7 @@ struct Sandbox {
 impl Sandbox {
     /// Empty directories, the stub `systemctl`, and no afkd yet.
     fn new() -> Self {
-        let sandbox = Sandbox {
+        let sandbox = Self {
             home: TempDir::new().expect("home"),
             repo: TempDir::new().expect("repo"),
             markers: TempDir::new().expect("markers"),

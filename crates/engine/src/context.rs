@@ -41,8 +41,8 @@ impl RunToken {
 
     /// The token of this run's (or branch's) `n`th `parallel` branch: `run1+3`, and
     /// `run1+3+5` for a branch nested inside it (lang-v2 §7.7).
-    pub fn branch(&self, n: usize) -> RunToken {
-        RunToken(format!("{}+{n}", self.0))
+    pub fn branch(&self, n: usize) -> Self {
+        Self(format!("{}+{n}", self.0))
     }
 
     /// Whether `token` is `owner` or a branch token derived from it at any depth, so

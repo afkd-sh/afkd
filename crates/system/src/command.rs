@@ -130,8 +130,8 @@ impl HostStage {
     /// The narration phrase naming what the host could not do.
     fn describe(&self) -> &'static str {
         match self {
-            HostStage::Spawn => "could not launch /bin/sh",
-            HostStage::Reap => "could not reap the child",
+            Self::Spawn => "could not launch /bin/sh",
+            Self::Reap => "could not reap the child",
         }
     }
 }

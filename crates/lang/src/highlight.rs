@@ -32,28 +32,28 @@ pub enum Role {
 
 impl Role {
     /// Every role.
-    pub const ALL: [Role; 8] = [
-        Role::Aside,
-        Role::Structure,
-        Role::Identity,
-        Role::String,
-        Role::Literal,
-        Role::Deferred,
-        Role::Operator,
-        Role::Plain,
+    pub const ALL: [Self; 8] = [
+        Self::Aside,
+        Self::Structure,
+        Self::Identity,
+        Self::String,
+        Self::Literal,
+        Self::Deferred,
+        Self::Operator,
+        Self::Plain,
     ];
 
     /// The role's name: the theme's for the seven, `plain` for its ink.
     pub fn as_str(self) -> &'static str {
         match self {
-            Role::Aside => "aside",
-            Role::Structure => "structure",
-            Role::Identity => "identity",
-            Role::String => "string",
-            Role::Literal => "literal",
-            Role::Deferred => "deferred",
-            Role::Operator => "operator",
-            Role::Plain => "plain",
+            Self::Aside => "aside",
+            Self::Structure => "structure",
+            Self::Identity => "identity",
+            Self::String => "string",
+            Self::Literal => "literal",
+            Self::Deferred => "deferred",
+            Self::Operator => "operator",
+            Self::Plain => "plain",
         }
     }
 }

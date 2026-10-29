@@ -59,14 +59,14 @@ impl Badge {
     /// `Preparing`, because most checks find nothing.
     pub fn label(self) -> &'static str {
         match self {
-            Badge::Starting => "Starting",
-            Badge::Idle => "Idle",
-            Badge::Queued => "Queued",
-            Badge::Checking => "Checking",
-            Badge::Busy => "Busy",
-            Badge::Stopping => "Stopping",
-            Badge::Stopped => "Stopped",
-            Badge::Crashed => "Crashed",
+            Self::Starting => "Starting",
+            Self::Idle => "Idle",
+            Self::Queued => "Queued",
+            Self::Checking => "Checking",
+            Self::Busy => "Busy",
+            Self::Stopping => "Stopping",
+            Self::Stopped => "Stopped",
+            Self::Crashed => "Crashed",
         }
     }
 
@@ -74,20 +74,20 @@ impl Badge {
     /// its most urgent copy's badge, so a crash never hides behind a busy sibling.
     pub fn urgency(self) -> u8 {
         match self {
-            Badge::Crashed => 0,
-            Badge::Busy => 1,
-            Badge::Queued => 2,
-            Badge::Checking => 3,
-            Badge::Starting => 4,
-            Badge::Stopping => 5,
-            Badge::Idle => 6,
-            Badge::Stopped => 7,
+            Self::Crashed => 0,
+            Self::Busy => 1,
+            Self::Queued => 2,
+            Self::Checking => 3,
+            Self::Starting => 4,
+            Self::Stopping => 5,
+            Self::Idle => 6,
+            Self::Stopped => 7,
         }
     }
 
     /// Whether `s` applies: only a stopped or crashed service starts.
     pub fn can_start(self) -> bool {
-        matches!(self, Badge::Stopped | Badge::Crashed)
+        matches!(self, Self::Stopped | Self::Crashed)
     }
 
     /// Whether `x` applies: any live, not yet stopping state. A `starting` one too: its thread
@@ -96,14 +96,14 @@ impl Badge {
     pub fn can_stop(self) -> bool {
         matches!(
             self,
-            Badge::Starting | Badge::Idle | Badge::Queued | Badge::Checking | Badge::Busy
+            Self::Starting | Self::Idle | Self::Queued | Self::Checking | Self::Busy
         )
     }
 
     /// Whether `t` applies: only an idle service runs. The one source both the footer hint
     /// and the dispatch read. A queued or checking beat is already awake.
     pub fn can_run(self) -> bool {
-        matches!(self, Badge::Idle)
+        matches!(self, Self::Idle)
     }
 
     /// Whether the service counts toward the header's `up` tally: everything but `Stopped`
@@ -111,12 +111,12 @@ impl Badge {
     pub(crate) fn is_alive(self) -> bool {
         matches!(
             self,
-            Badge::Starting
-                | Badge::Idle
-                | Badge::Queued
-                | Badge::Checking
-                | Badge::Busy
-                | Badge::Stopping
+            Self::Starting
+                | Self::Idle
+                | Self::Queued
+                | Self::Checking
+                | Self::Busy
+                | Self::Stopping
         )
     }
 
@@ -125,7 +125,7 @@ impl Badge {
     /// board of pollers spends most of its time in them, so a lens keeping them would separate
     /// nothing. Not `!is_alive`, which would keep every idle row and hide the crash.
     pub(crate) fn is_working(self) -> bool {
-        matches!(self, Badge::Starting | Badge::Busy | Badge::Stopping)
+        matches!(self, Self::Starting | Self::Busy | Self::Stopping)
     }
 
     /// The leading status glyph: circles arm (`◌ ● ▷ ◎ ▶`) and squares tear down (`■ □`),
@@ -134,14 +134,14 @@ impl Badge {
     /// common default.
     pub fn glyph(self) -> char {
         match self {
-            Badge::Starting => '◌',
-            Badge::Idle => '●',
-            Badge::Queued => '▷',
-            Badge::Checking => '◎',
-            Badge::Busy => '▶',
-            Badge::Stopping => '■',
-            Badge::Stopped => '□',
-            Badge::Crashed => '✕',
+            Self::Starting => '◌',
+            Self::Idle => '●',
+            Self::Queued => '▷',
+            Self::Checking => '◎',
+            Self::Busy => '▶',
+            Self::Stopping => '■',
+            Self::Stopped => '□',
+            Self::Crashed => '✕',
         }
     }
 }
@@ -177,8 +177,8 @@ impl LastRunOutcome {
     /// The lowercase outcome word for the info view's `Last run` row.
     pub fn word(self) -> &'static str {
         match self {
-            LastRunOutcome::Ok => "ok",
-            LastRunOutcome::Failed => "failed",
+            Self::Ok => "ok",
+            Self::Failed => "failed",
         }
     }
 }
@@ -684,51 +684,51 @@ impl Filter {
     /// The needle to filter by, `None` when off.
     pub fn needle(&self) -> Option<&str> {
         match self {
-            Filter::Off => None,
-            Filter::Typing(s) | Filter::Active(s) => Some(s.as_str()),
+            Self::Off => None,
+            Self::Typing(s) | Self::Active(s) => Some(s.as_str()),
         }
     }
 
     /// Whether the filter is mid-typing.
     pub(crate) fn is_typing(&self) -> bool {
-        matches!(self, Filter::Typing(_))
+        matches!(self, Self::Typing(_))
     }
 
     /// Begins typing an empty filter; a no-op if already typing.
     fn begin(&mut self) {
         if !self.is_typing() {
-            *self = Filter::Typing(String::new());
+            *self = Self::Typing(String::new());
         }
     }
 
     /// Appends a character while typing.
     fn push(&mut self, c: char) {
-        if let Filter::Typing(s) = self {
+        if let Self::Typing(s) = self {
             s.push(c);
         }
     }
 
     /// Deletes the last character while typing.
     fn pop(&mut self) {
-        if let Filter::Typing(s) = self {
+        if let Self::Typing(s) = self {
             s.pop();
         }
     }
 
     /// Confirms the typed filter, or turns it off if the needle is empty.
     fn confirm(&mut self) {
-        if let Filter::Typing(s) = self {
+        if let Self::Typing(s) = self {
             *self = if s.is_empty() {
-                Filter::Off
+                Self::Off
             } else {
-                Filter::Active(std::mem::take(s))
+                Self::Active(std::mem::take(s))
             };
         }
     }
 
     /// Clears the filter, from either typing or active.
     fn clear(&mut self) {
-        *self = Filter::Off;
+        *self = Self::Off;
     }
 }
 
@@ -767,8 +767,8 @@ impl ViewMode {
     /// [`is_log`](Self::is_log) and [`is_tree`](Self::is_tree).
     pub(crate) fn run_service(&self) -> Option<&str> {
         match self {
-            ViewMode::Run { service, .. } => Some(service.as_str()),
-            ViewMode::List | ViewMode::Info { .. } => None,
+            Self::Run { service, .. } => Some(service.as_str()),
+            Self::List | Self::Info { .. } => None,
         }
     }
 
@@ -776,7 +776,7 @@ impl ViewMode {
     pub(crate) fn is_log(&self) -> bool {
         matches!(
             self,
-            ViewMode::Run {
+            Self::Run {
                 focus: Pane::Log,
                 ..
             }
@@ -786,21 +786,21 @@ impl ViewMode {
     /// The service being detailed, if in the info view.
     pub(crate) fn info_service(&self) -> Option<&str> {
         match self {
-            ViewMode::Info { service } => Some(service.as_str()),
-            ViewMode::List | ViewMode::Run { .. } => None,
+            Self::Info { service } => Some(service.as_str()),
+            Self::List | Self::Run { .. } => None,
         }
     }
 
     /// Whether the info view is active.
     pub(crate) fn is_info(&self) -> bool {
-        matches!(self, ViewMode::Info { .. })
+        matches!(self, Self::Info { .. })
     }
 
     /// Whether the run view's tree pane is focused.
     pub(crate) fn is_tree(&self) -> bool {
         matches!(
             self,
-            ViewMode::Run {
+            Self::Run {
                 focus: Pane::Tree,
                 ..
             }
@@ -809,14 +809,14 @@ impl ViewMode {
 
     /// Whether the run view is open, whichever pane is focused.
     pub(crate) fn is_run(&self) -> bool {
-        matches!(self, ViewMode::Run { .. })
+        matches!(self, Self::Run { .. })
     }
 
     /// The focused [`Pane`] when the run view is open.
     pub(crate) fn run_focus(&self) -> Option<Pane> {
         match self {
-            ViewMode::Run { focus, .. } => Some(*focus),
-            ViewMode::List | ViewMode::Info { .. } => None,
+            Self::Run { focus, .. } => Some(*focus),
+            Self::List | Self::Info { .. } => None,
         }
     }
 }
@@ -838,7 +838,7 @@ pub(crate) enum LogScroll {
 impl LogScroll {
     /// Whether the view is following the live bottom.
     pub(crate) fn is_following(&self) -> bool {
-        matches!(self, LogScroll::Following)
+        matches!(self, Self::Following)
     }
 
     /// The greatest valid top-line offset for `lines` in a `viewport`.
@@ -851,8 +851,8 @@ impl LogScroll {
     pub(crate) fn top_line(&self, lines: usize, viewport: usize) -> usize {
         let max = Self::max_top(lines, viewport);
         match self {
-            LogScroll::Following => max,
-            LogScroll::Frozen { top } => (*top).min(max),
+            Self::Following => max,
+            Self::Frozen { top } => (*top).min(max),
         }
     }
 
@@ -860,7 +860,7 @@ impl LogScroll {
     fn scroll_up_by(&mut self, n: usize, lines: usize, viewport: usize) {
         // From the effective top, so a scroll up from a followed view steps off the bottom.
         let cur = self.top_line(lines, viewport);
-        *self = LogScroll::Frozen {
+        *self = Self::Frozen {
             top: cur.saturating_sub(n),
         };
     }
@@ -871,9 +871,9 @@ impl LogScroll {
         let cur = self.top_line(lines, viewport);
         let next = cur.saturating_add(n).min(max);
         *self = if next >= max {
-            LogScroll::Following
+            Self::Following
         } else {
-            LogScroll::Frozen { top: next }
+            Self::Frozen { top: next }
         };
     }
 
@@ -881,28 +881,28 @@ impl LogScroll {
     /// content: each drop-oldest push shifts every line down by one. A no-op while following.
     fn on_evict(&mut self, n: usize) {
         match self {
-            LogScroll::Frozen { top } => *top = top.saturating_sub(n),
-            LogScroll::Following => {}
+            Self::Frozen { top } => *top = top.saturating_sub(n),
+            Self::Following => {}
         }
     }
 
     /// Jumps to the top, disengaging follow.
     fn jump_top(&mut self) {
-        *self = LogScroll::Frozen { top: 0 };
+        *self = Self::Frozen { top: 0 };
     }
 
     /// Jumps to the bottom and engages follow.
     fn jump_bottom(&mut self) {
-        *self = LogScroll::Following;
+        *self = Self::Following;
     }
 
     /// Toggles follow; disengaging freezes the current top, so the view does not jump.
     fn toggle_follow(&mut self, lines: usize, viewport: usize) {
         *self = match self {
-            LogScroll::Following => LogScroll::Frozen {
+            Self::Following => Self::Frozen {
                 top: self.top_line(lines, viewport),
             },
-            LogScroll::Frozen { .. } => LogScroll::Following,
+            Self::Frozen { .. } => Self::Following,
         };
     }
 }
@@ -925,7 +925,7 @@ pub(crate) enum TreeScroll {
 impl TreeScroll {
     /// Whether the view is following the live frontier.
     pub(crate) fn is_following(&self) -> bool {
-        matches!(self, TreeScroll::Following)
+        matches!(self, Self::Following)
     }
 }
 
@@ -1251,11 +1251,11 @@ impl ConfirmVerb {
     /// The operator [`Verb`] this modal carries out, read by its title and its ack alike.
     pub fn verb(&self) -> Verb {
         match self {
-            ConfirmVerb::Force => Verb::ForceStop,
-            ConfirmVerb::Run { .. } => Verb::Run,
-            ConfirmVerb::Start { .. } => Verb::Start,
-            ConfirmVerb::Stop { .. } => Verb::Stop,
-            ConfirmVerb::Restart { .. } => Verb::Restart,
+            Self::Force => Verb::ForceStop,
+            Self::Run { .. } => Verb::Run,
+            Self::Start { .. } => Verb::Start,
+            Self::Stop { .. } => Verb::Stop,
+            Self::Restart { .. } => Verb::Restart,
         }
     }
 }

@@ -73,18 +73,16 @@ impl std::fmt::Debug for ServiceControl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The recipe is opaque, so only the variant and name print.
         match self {
-            ServiceControl::Start { name, recipe } => f
+            Self::Start { name, recipe } => f
                 .debug_struct("Start")
                 .field("name", name)
                 .field("recipe", &recipe.as_ref().map(|_| "<recipe>"))
                 .finish(),
-            ServiceControl::Stop(name) => f.debug_tuple("Stop").field(name).finish(),
-            ServiceControl::Restart { name } => {
-                f.debug_struct("Restart").field("name", name).finish()
-            }
-            ServiceControl::Run { name } => f.debug_struct("Run").field("name", name).finish(),
-            ServiceControl::Force(name) => f.debug_tuple("Force").field(name).finish(),
-            ServiceControl::Crashed {
+            Self::Stop(name) => f.debug_tuple("Stop").field(name).finish(),
+            Self::Restart { name } => f.debug_struct("Restart").field("name", name).finish(),
+            Self::Run { name } => f.debug_struct("Run").field("name", name).finish(),
+            Self::Force(name) => f.debug_tuple("Force").field(name).finish(),
+            Self::Crashed {
                 name,
                 reason,
                 thread,
@@ -94,9 +92,9 @@ impl std::fmt::Debug for ServiceControl {
                 .field("reason", reason)
                 .field("thread", thread)
                 .finish(),
-            ServiceControl::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
-            ServiceControl::Remove(name) => f.debug_tuple("Remove").field(name).finish(),
-            ServiceControl::Restage { name, .. } => f
+            Self::Insert(svc) => f.debug_tuple("Insert").field(&svc.name).finish(),
+            Self::Remove(name) => f.debug_tuple("Remove").field(name).finish(),
+            Self::Restage { name, .. } => f
                 .debug_struct("Restage")
                 .field("name", name)
                 .field("recipe", &"<recipe>")
@@ -199,7 +197,7 @@ impl std::fmt::Debug for AckWaiter {
 impl AckWaiter {
     /// Mints a connected pair whose wake is a child of `stop`, so a daemon shutdown flips it
     /// without the supervisor knowing this wait exists.
-    pub fn pair(stop: &StopToken) -> (AckSender, AckWaiter) {
+    pub fn pair(stop: &StopToken) -> (AckSender, Self) {
         let inner = Arc::new(AckInner {
             outcome: Mutex::new(None),
             wake: stop.child(),
@@ -208,7 +206,7 @@ impl AckWaiter {
             AckSender {
                 inner: Some(Arc::clone(&inner)),
             },
-            AckWaiter { inner },
+            Self { inner },
         )
     }
 

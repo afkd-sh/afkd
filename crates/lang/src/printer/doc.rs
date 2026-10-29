@@ -42,11 +42,11 @@ pub(super) enum Doc {
     /// Text printed only when its group breaks: a trailing comma.
     IfBreak(&'static str),
     /// Documents one after another.
-    Concat(Vec<Doc>),
+    Concat(Vec<Self>),
     /// Its document one level deeper: the lines it breaks start [`INDENT`] further in.
-    Indent(Box<Doc>),
+    Indent(Box<Self>),
     /// Its document aligned: the lines it breaks start this many columns further in.
-    Align(usize, Box<Doc>),
+    Align(usize, Box<Self>),
     /// A choice between one line and breaking its own lines.
     Group(Box<Group>),
     /// A backtick string.
@@ -88,47 +88,49 @@ pub(super) struct Shift {
 }
 
 impl Doc {
-    pub(super) fn text(text: impl Into<String>) -> Doc {
-        Doc::Text(text.into())
+    pub(super) fn text(text: impl Into<String>) -> Self {
+        Self::Text(text.into())
     }
 
-    pub(super) fn indent(doc: Doc) -> Doc {
-        Doc::Indent(Box::new(doc))
+    pub(super) fn indent(doc: Self) -> Self {
+        Self::Indent(Box::new(doc))
     }
 
     /// A group around `doc`, broken if anything in it forces a break.
-    pub(super) fn group(doc: Doc) -> Doc {
+    pub(super) fn group(doc: Self) -> Self {
         let hard = doc.is_hard();
-        Doc::Group(Box::new(Group { doc, hard }))
+        Self::Group(Box::new(Group { doc, hard }))
     }
 
     /// Whether `self` holds a line break of its own: a [`Doc::HardLine`] or multi-line
     /// [`Doc::Raw`] text, in any group.
     pub(super) fn breaks_line(&self) -> bool {
         match self {
-            Doc::HardLine => true,
-            Doc::Raw(text) => text.contains('\n'),
-            Doc::Concat(docs) => docs.iter().any(Doc::breaks_line),
-            Doc::Indent(doc) | Doc::Align(_, doc) => doc.breaks_line(),
-            Doc::Group(group) => group.hard && group.doc.breaks_line(),
-            Doc::Text(_)
-            | Doc::Line
-            | Doc::SoftLine
-            | Doc::BreakParent
-            | Doc::IfBreak(_)
-            | Doc::Fenced(_) => false,
+            Self::HardLine => true,
+            Self::Raw(text) => text.contains('\n'),
+            Self::Concat(docs) => docs.iter().any(Self::breaks_line),
+            Self::Indent(doc) | Self::Align(_, doc) => doc.breaks_line(),
+            Self::Group(group) => group.hard && group.doc.breaks_line(),
+            Self::Text(_)
+            | Self::Line
+            | Self::SoftLine
+            | Self::BreakParent
+            | Self::IfBreak(_)
+            | Self::Fenced(_) => false,
         }
     }
 
     /// Whether `self`, outside any group of its own, forces a break.
     pub(super) fn is_hard(&self) -> bool {
         match self {
-            Doc::HardLine | Doc::BreakParent => true,
-            Doc::Raw(text) => text.contains('\n'),
-            Doc::Concat(docs) => docs.iter().any(Doc::is_hard),
-            Doc::Indent(doc) | Doc::Align(_, doc) => doc.is_hard(),
-            Doc::Group(group) => group.hard,
-            Doc::Text(_) | Doc::Line | Doc::SoftLine | Doc::IfBreak(_) | Doc::Fenced(_) => false,
+            Self::HardLine | Self::BreakParent => true,
+            Self::Raw(text) => text.contains('\n'),
+            Self::Concat(docs) => docs.iter().any(Self::is_hard),
+            Self::Indent(doc) | Self::Align(_, doc) => doc.is_hard(),
+            Self::Group(group) => group.hard,
+            Self::Text(_) | Self::Line | Self::SoftLine | Self::IfBreak(_) | Self::Fenced(_) => {
+                false
+            }
         }
     }
 }

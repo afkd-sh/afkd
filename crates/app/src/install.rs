@@ -612,7 +612,7 @@ fn same_release_directory(recorded: &str, listed: &str) -> bool {
 
 impl From<FetchFault> for PluginVerbError {
     fn from(fault: FetchFault) -> Self {
-        PluginVerbError::Fetch(fault.to_string())
+        Self::Fetch(fault.to_string())
     }
 }
 
@@ -690,7 +690,7 @@ impl Requested {
         // `recorded` is the whole probe: `Ok` is a URL, or a path that is really there.
         match direct.recorded() {
             // Used as typed, with no request made.
-            Ok(recorded) => Ok(Requested {
+            Ok(recorded) => Ok(Self {
                 word: word.to_owned(),
                 source: direct,
                 recorded,
@@ -715,7 +715,7 @@ impl Requested {
         let source = PluginSource::classify(&resolve(&index, name)?);
         // The index refuses a non-URL source, but this goes through the same door.
         let recorded = source.recorded()?;
-        Ok(Requested {
+        Ok(Self {
             word: name.to_owned(),
             source,
             recorded,

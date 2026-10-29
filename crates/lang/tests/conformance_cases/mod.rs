@@ -140,8 +140,8 @@ impl Case {
         files: Vec<(String, String)>,
         header: Header,
         plugins: Vec<StandIn>,
-    ) -> Case {
-        Case {
+    ) -> Self {
+        Self {
             path,
             shown,
             files,
@@ -186,10 +186,10 @@ pub(crate) enum Part {
 impl Part {
     fn as_str(self) -> &'static str {
         match self {
-            Part::Error => "error",
-            Part::Warning => "warning",
-            Part::Hint => "hint",
-            Part::Note => "note",
+            Self::Error => "error",
+            Self::Warning => "warning",
+            Self::Hint => "hint",
+            Self::Note => "note",
         }
     }
 }

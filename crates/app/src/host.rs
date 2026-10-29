@@ -79,7 +79,7 @@ pub(crate) struct Triggers {
 impl Triggers {
     /// Triggers that do nothing, for a host whose test sends neither command.
     pub(crate) fn inert() -> Self {
-        Triggers {
+        Self {
             reload: Arc::new(|| {}),
             quit: Arc::new(|| {}),
         }
@@ -129,18 +129,18 @@ pub(crate) enum ControlStream {
 
 impl ControlStream {
     /// Clones the socket handle for the writer half; the reader keeps the original.
-    pub(crate) fn try_clone(&self) -> io::Result<ControlStream> {
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
         match self {
-            ControlStream::Uds(s) => s.try_clone().map(ControlStream::Uds),
-            ControlStream::Tcp(s) => s.try_clone().map(ControlStream::Tcp),
+            Self::Uds(s) => s.try_clone().map(ControlStream::Uds),
+            Self::Tcp(s) => s.try_clone().map(ControlStream::Tcp),
         }
     }
 
     /// Sets or clears the read timeout, on either transport.
     pub(crate) fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
         match self {
-            ControlStream::Uds(s) => s.set_read_timeout(dur),
-            ControlStream::Tcp(s) => s.set_read_timeout(dur),
+            Self::Uds(s) => s.set_read_timeout(dur),
+            Self::Tcp(s) => s.set_read_timeout(dur),
         }
     }
 }
@@ -148,8 +148,8 @@ impl ControlStream {
 impl Read for ControlStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
-            ControlStream::Uds(s) => s.read(buf),
-            ControlStream::Tcp(s) => s.read(buf),
+            Self::Uds(s) => s.read(buf),
+            Self::Tcp(s) => s.read(buf),
         }
     }
 }
@@ -157,15 +157,15 @@ impl Read for ControlStream {
 impl Write for ControlStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
-            ControlStream::Uds(s) => s.write(buf),
-            ControlStream::Tcp(s) => s.write(buf),
+            Self::Uds(s) => s.write(buf),
+            Self::Tcp(s) => s.write(buf),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
-            ControlStream::Uds(s) => s.flush(),
-            ControlStream::Tcp(s) => s.flush(),
+            Self::Uds(s) => s.flush(),
+            Self::Tcp(s) => s.flush(),
         }
     }
 }
@@ -210,9 +210,9 @@ pub(crate) enum AuthPolicy {
 impl std::fmt::Debug for AuthPolicy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AuthPolicy::LocalTrust => f.write_str("LocalTrust"),
-            AuthPolicy::Password(_) => f.debug_tuple("Password").finish_non_exhaustive(),
-            AuthPolicy::Open => f.write_str("Open"),
+            Self::LocalTrust => f.write_str("LocalTrust"),
+            Self::Password(_) => f.debug_tuple("Password").finish_non_exhaustive(),
+            Self::Open => f.write_str("Open"),
         }
     }
 }
@@ -444,7 +444,7 @@ impl SocketHost {
         tcp: Option<TcpEndpoint>,
         runs_base: Option<PathBuf>,
         daemon_log: Option<Arc<DaemonLog>>,
-    ) -> io::Result<SocketHost> {
+    ) -> io::Result<Self> {
         if let Some(parent) = socket_path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -586,7 +586,7 @@ impl SocketHost {
             }
         }
 
-        Ok(SocketHost {
+        Ok(Self {
             shared,
             stop,
             handles: Mutex::new(handles),

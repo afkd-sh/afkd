@@ -175,7 +175,7 @@ pub enum SettingValue {
     Word(String),
     /// A list whose items take enum words, each item a word or a value:
     /// `day 1, first_mon`.
-    List(Vec<SettingValue>),
+    List(Vec<Self>),
     /// A jittered duration, `lo~hi` (§2.6).
     Jitter(Value, Value),
     /// A sandbox or queue, by identity.
@@ -424,11 +424,11 @@ pub enum Expr {
     /// A definition, by identity: a service's instance copy `develop.1` included.
     Def(DefRef),
     /// `env.get(name)`, read when evaluated (§14.6): `nil` when the variable is unset.
-    EnvGet(Box<Expr>),
+    EnvGet(Box<Self>),
     /// `[ a, b ]`.
-    List(Vec<Expr>),
+    List(Vec<Self>),
     /// `{ key: value }`, in source order.
-    Map(Vec<(String, Expr)>),
+    Map(Vec<(String, Self)>),
     /// A string with an interpolation not known at load.
     Str(Vec<Part>),
     /// `-x` or `!x`.
@@ -436,30 +436,30 @@ pub enum Expr {
         /// The operator.
         op: UnaryOp,
         /// Its operand.
-        operand: Box<Expr>,
+        operand: Box<Self>,
     },
     /// `lhs op rhs`.
     Binary {
         /// The operator.
         op: BinaryOp,
         /// The left side.
-        lhs: Box<Expr>,
+        lhs: Box<Self>,
         /// The right side.
-        rhs: Box<Expr>,
+        rhs: Box<Self>,
     },
     /// `base.name`, a field of a value.
     Field {
         /// What the field is read from.
-        base: Box<Expr>,
+        base: Box<Self>,
         /// The field.
         name: String,
     },
     /// `base[index]`.
     Index {
         /// What is indexed.
-        base: Box<Expr>,
+        base: Box<Self>,
         /// The index.
-        index: Box<Expr>,
+        index: Box<Self>,
     },
     /// `callee(args)`.
     Call {
@@ -471,16 +471,16 @@ pub enum Expr {
     /// `agent <- prompt` (§9.3).
     Send {
         /// The agent.
-        agent: Box<Expr>,
+        agent: Box<Self>,
         /// The prompt.
-        prompt: Box<Expr>,
+        prompt: Box<Self>,
     },
     /// A `$` command as a value (§7.11): each `#{…}` quoted as one shell word, its
     /// outcome a `core.Process_Result`.
     Shell(Vec<Part>),
     /// `fail(…)` reached inside an expression (§7.10): it never gives a value, and ends
     /// the run as the statement does; `None` for `fail()`.
-    Fail(Option<Box<Expr>>),
+    Fail(Option<Box<Self>>),
 }
 
 /// A piece of a string or a `$` command.

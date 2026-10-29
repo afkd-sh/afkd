@@ -52,7 +52,7 @@ impl Schema {
 
     /// This schema's keys, then those of `other` it does not have: a key of the same
     /// name is this schema's.
-    pub fn with(mut self, other: &Schema) -> Self {
+    pub fn with(mut self, other: &Self) -> Self {
         for key in &other.keys {
             if self.key(&key.name).is_none() {
                 self.keys.push(key.clone());
@@ -130,21 +130,21 @@ pub enum ValueType {
     Enum(Vec<String>),
     /// A value of the type, or one of these bare words: `instances auto`, a monthly day
     /// token.
-    Or(Box<ValueType>, Vec<String>),
+    Or(Box<Self>, Vec<String>),
     /// A `list` of the type: a list literal, a bare comma list, a lone item, or a value
     /// that already is a list (§4.3).
-    List(Box<ValueType>),
+    List(Box<Self>),
     /// A `map` of the type, keyed as the rule says.
-    Map(Box<ValueType>, MapKeys),
+    Map(Box<Self>, MapKeys),
     /// `nil`, a value that may be `nil`, or a value the first type takes: a user
     /// schema's `list[T]?`, `map[T]?` or enum `E?` field (§5.11), of the declared type.
-    Optional(Box<ValueType>, Type),
+    Optional(Box<Self>, Type),
     /// A sandbox's name.
     Sandbox,
     /// A queue's name.
     Queue,
     /// Nested settings bodies whose leaves are of the type: `top.afkd`'s `keys`.
-    Tree(Box<ValueType>),
+    Tree(Box<Self>),
     /// A code slot: `(params) { statements }`, with its parameters and when it runs.
     Slot(SlotSig),
     /// A value of a user schema's field (§5.11), of its written type: a constant, a
@@ -165,39 +165,39 @@ pub enum ValueType {
 impl ValueType {
     /// A string that may be any text.
     pub fn string() -> Self {
-        ValueType::Str(StrRule::Any)
+        Self::Str(StrRule::Any)
     }
 
     /// Bare words `words`.
     pub fn words(words: &[&str]) -> Self {
-        ValueType::Enum(words.iter().map(|w| w.to_string()).collect())
+        Self::Enum(words.iter().map(|w| w.to_string()).collect())
     }
 
     /// A list of `item`.
-    pub fn list(item: ValueType) -> Self {
-        ValueType::List(Box::new(item))
+    pub fn list(item: Self) -> Self {
+        Self::List(Box::new(item))
     }
 
     /// The checked type a value of this key has, for typing it; `None` for what only
     /// bare words or a body make.
     pub fn ty(&self) -> Option<Type> {
         Some(match self {
-            ValueType::Int { .. } => Type::Int,
-            ValueType::Float => Type::Float,
-            ValueType::Bool => Type::Bool,
-            ValueType::Str(_) => Type::String,
-            ValueType::Duration => Type::Duration,
-            ValueType::Or(base, _) => return base.ty(),
-            ValueType::List(item) => Type::List(Box::new(item.ty().unwrap_or(Type::Unknown))),
-            ValueType::Map(item, _) => Type::Map(Box::new(item.ty().unwrap_or(Type::Unknown))),
-            ValueType::Optional(_, ty) => ty.clone(),
-            ValueType::Sandbox => Type::Sandbox,
-            ValueType::Queue => Type::Queue,
-            ValueType::Typed(ty) => ty.clone(),
-            ValueType::Unread => Type::Unknown,
+            Self::Int { .. } => Type::Int,
+            Self::Float => Type::Float,
+            Self::Bool => Type::Bool,
+            Self::Str(_) => Type::String,
+            Self::Duration => Type::Duration,
+            Self::Or(base, _) => return base.ty(),
+            Self::List(item) => Type::List(Box::new(item.ty().unwrap_or(Type::Unknown))),
+            Self::Map(item, _) => Type::Map(Box::new(item.ty().unwrap_or(Type::Unknown))),
+            Self::Optional(_, ty) => ty.clone(),
+            Self::Sandbox => Type::Sandbox,
+            Self::Queue => Type::Queue,
+            Self::Typed(ty) => ty.clone(),
+            Self::Unread => Type::Unknown,
             // What a password is written as; the daemon's `nil` is checked apart.
-            ValueType::Password { .. } => Type::String,
-            ValueType::Enum(_) | ValueType::Tree(_) | ValueType::Slot(_) => return None,
+            Self::Password { .. } => Type::String,
+            Self::Enum(_) | Self::Tree(_) | Self::Slot(_) => return None,
         })
     }
 }

@@ -25,16 +25,16 @@ impl Family {
     /// The XDG variable that relocates this family alone.
     const fn xdg_var(self) -> &'static str {
         match self {
-            Family::Config => "XDG_CONFIG_HOME",
-            Family::State => "XDG_STATE_HOME",
+            Self::Config => "XDG_CONFIG_HOME",
+            Self::State => "XDG_STATE_HOME",
         }
     }
 
     /// The family's `$HOME`-relative default, afkd's leaf appended.
     const fn home_relative(self) -> &'static str {
         match self {
-            Family::Config => ".config/afkd",
-            Family::State => ".local/state/afkd",
+            Self::Config => ".config/afkd",
+            Self::State => ".local/state/afkd",
         }
     }
 }
@@ -43,8 +43,8 @@ impl std::fmt::Display for Family {
     /// The family noun and its default spelling, so a fault shows where afkd was reaching.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let noun = match self {
-            Family::Config => "config",
-            Family::State => "state",
+            Self::Config => "config",
+            Self::State => "state",
         };
         write!(f, "afkd's {noun} directory (~/{})", self.home_relative())
     }

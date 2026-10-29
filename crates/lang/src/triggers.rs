@@ -95,8 +95,8 @@ impl DayTargetToken {
     /// The half's word as written.
     fn token(self) -> &'static str {
         match self {
-            DayTargetToken::Named(weekday) => WEEKDAY_TOKENS[usize::from(weekday)],
-            DayTargetToken::Business => DAY_CLASS_TOKENS[0],
+            Self::Named(weekday) => WEEKDAY_TOKENS[usize::from(weekday)],
+            Self::Business => DAY_CLASS_TOKENS[0],
         }
     }
 }

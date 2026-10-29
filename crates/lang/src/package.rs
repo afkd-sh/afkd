@@ -37,9 +37,9 @@ impl PluginShape {
     /// The manifest's word for it.
     pub fn as_str(self) -> &'static str {
         match self {
-            PluginShape::Provider => "provider",
-            PluginShape::Companion => "companion",
-            PluginShape::ConfPack => "conf-pack",
+            Self::Provider => "provider",
+            Self::Companion => "companion",
+            Self::ConfPack => "conf-pack",
         }
     }
 }

@@ -34,7 +34,7 @@ impl FamilyCount {
                 _ => states.push((badge, 1)),
             }
         }
-        FamilyCount {
+        Self {
             copies: members.len(),
             states,
         }
@@ -110,7 +110,7 @@ impl Family {
         // here; the first refold replaces them with the members' own.
         card.started_at = anchor.started_at;
         card.state_entered_at = anchor.state_entered_at;
-        Family {
+        Self {
             card,
             members,
             lead,

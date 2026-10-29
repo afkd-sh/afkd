@@ -168,54 +168,54 @@ pub enum Keyword {
 
 impl Keyword {
     /// Every keyword, in §2.5's order.
-    pub const ALL: [Keyword; 18] = [
-        Keyword::Package,
-        Keyword::Import,
-        Keyword::Proc,
-        Keyword::If,
-        Keyword::Else,
-        Keyword::For,
-        Keyword::In,
-        Keyword::Return,
-        Keyword::Break,
-        Keyword::With,
-        Keyword::Parallel,
-        Keyword::Struct,
-        Keyword::Enum,
-        Keyword::Schema,
-        Keyword::True,
-        Keyword::False,
-        Keyword::Nil,
-        Keyword::SelfKw,
+    pub const ALL: [Self; 18] = [
+        Self::Package,
+        Self::Import,
+        Self::Proc,
+        Self::If,
+        Self::Else,
+        Self::For,
+        Self::In,
+        Self::Return,
+        Self::Break,
+        Self::With,
+        Self::Parallel,
+        Self::Struct,
+        Self::Enum,
+        Self::Schema,
+        Self::True,
+        Self::False,
+        Self::Nil,
+        Self::SelfKw,
     ];
 
     /// The keyword's spelling.
     pub fn as_str(self) -> &'static str {
         match self {
-            Keyword::Package => "package",
-            Keyword::Import => "import",
-            Keyword::Proc => "proc",
-            Keyword::If => "if",
-            Keyword::Else => "else",
-            Keyword::For => "for",
-            Keyword::In => "in",
-            Keyword::Return => "return",
-            Keyword::Break => "break",
-            Keyword::With => "with",
-            Keyword::Parallel => "parallel",
-            Keyword::Struct => "struct",
-            Keyword::Enum => "enum",
-            Keyword::Schema => "schema",
-            Keyword::True => "true",
-            Keyword::False => "false",
-            Keyword::Nil => "nil",
-            Keyword::SelfKw => "self",
+            Self::Package => "package",
+            Self::Import => "import",
+            Self::Proc => "proc",
+            Self::If => "if",
+            Self::Else => "else",
+            Self::For => "for",
+            Self::In => "in",
+            Self::Return => "return",
+            Self::Break => "break",
+            Self::With => "with",
+            Self::Parallel => "parallel",
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+            Self::Schema => "schema",
+            Self::True => "true",
+            Self::False => "false",
+            Self::Nil => "nil",
+            Self::SelfKw => "self",
         }
     }
 
     /// The keyword spelled `word`, if it is one.
-    pub fn from_word(word: &str) -> Option<Keyword> {
-        Keyword::ALL.into_iter().find(|kw| kw.as_str() == word)
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kw| kw.as_str() == word)
     }
 }
 
@@ -236,33 +236,27 @@ pub enum DurationUnit {
 
 impl DurationUnit {
     /// The order a compound literal writes its parts in.
-    const LARGEST_FIRST: [DurationUnit; 5] = [
-        DurationUnit::D,
-        DurationUnit::H,
-        DurationUnit::M,
-        DurationUnit::S,
-        DurationUnit::Ms,
-    ];
+    const LARGEST_FIRST: [Self; 5] = [Self::D, Self::H, Self::M, Self::S, Self::Ms];
 
     /// The unit's spelling.
     pub fn as_str(self) -> &'static str {
         match self {
-            DurationUnit::Ms => "ms",
-            DurationUnit::S => "s",
-            DurationUnit::M => "m",
-            DurationUnit::H => "h",
-            DurationUnit::D => "d",
+            Self::Ms => "ms",
+            Self::S => "s",
+            Self::M => "m",
+            Self::H => "h",
+            Self::D => "d",
         }
     }
 
     /// Milliseconds in one of this unit.
     pub fn millis(self) -> u64 {
         match self {
-            DurationUnit::Ms => 1,
-            DurationUnit::S => 1_000,
-            DurationUnit::M => 60_000,
-            DurationUnit::H => 3_600_000,
-            DurationUnit::D => 86_400_000,
+            Self::Ms => 1,
+            Self::S => 1_000,
+            Self::M => 60_000,
+            Self::H => 3_600_000,
+            Self::D => 86_400_000,
         }
     }
 
@@ -280,7 +274,7 @@ impl DurationUnit {
     }
 
     /// The unit spelled `word`, if it is one.
-    fn from_word(word: &str) -> Option<DurationUnit> {
+    fn from_word(word: &str) -> Option<Self> {
         Self::LARGEST_FIRST
             .into_iter()
             .find(|unit| unit.as_str() == word)

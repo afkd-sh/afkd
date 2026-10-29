@@ -59,7 +59,7 @@ impl<T: StripSpans> StripSpans for Box<T> {
 
 impl StripSpans for Service {
     fn strip_spans(&mut self) {
-        let Service {
+        let Self {
             name: _,
             line,
             root: _,
@@ -106,7 +106,7 @@ impl StripSpans for Service {
 
 impl StripSpans for Agent {
     fn strip_spans(&mut self) {
-        let Agent {
+        let Self {
             name: _,
             // Not a span: a pure function of the kept `name`.
             namespace: _,
@@ -128,7 +128,7 @@ impl StripSpans for Agent {
 impl StripSpans for Arc<crate::ir::Code> {
     fn strip_spans(&mut self) {
         // The `Arc` is shared with every clone of the model, so it is copied first.
-        Arc::make_mut(self).strip_lines();
+        Self::make_mut(self).strip_lines();
     }
 }
 

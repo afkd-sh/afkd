@@ -1642,12 +1642,12 @@ impl Outcome {
     /// The numeric process exit code this outcome maps to.
     pub fn exit_code(&self) -> u8 {
         match self {
-            Outcome::Success => 0,
-            Outcome::Failure => 1,
-            Outcome::Usage => 2,
+            Self::Success => 0,
+            Self::Failure => 1,
+            Self::Usage => 2,
             // Distinct from 1 so automation routes config and host faults to their owners.
-            Outcome::NotReady => 3,
-            Outcome::Interrupted => 130,
+            Self::NotReady => 3,
+            Self::Interrupted => 130,
         }
     }
 }
@@ -1680,7 +1680,7 @@ pub enum InstanceLockError {
 impl std::fmt::Display for InstanceLockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            InstanceLockError::AlreadyRunning { path, pid } => {
+            Self::AlreadyRunning { path, pid } => {
                 let who = match pid {
                     Some(pid) => format!(" (pid {pid})"),
                     None => String::new(),
@@ -1692,10 +1692,10 @@ impl std::fmt::Display for InstanceLockError {
                     path.display()
                 )
             }
-            InstanceLockError::HomeUnset => {
+            Self::HomeUnset => {
                 write!(f, "{} to lock", paths::anchor_unset(Family::State))
             }
-            InstanceLockError::Io(err) => {
+            Self::Io(err) => {
                 write!(f, "could not acquire the single-instance lock: {err}")
             }
         }

@@ -38,7 +38,7 @@ pub enum ProbeOutcome {
 impl ProbeOutcome {
     /// Whether this outcome passes the readiness gate: only [`ProbeOutcome::Ready`].
     pub fn is_ready(self) -> bool {
-        matches!(self, ProbeOutcome::Ready)
+        matches!(self, Self::Ready)
     }
 }
 

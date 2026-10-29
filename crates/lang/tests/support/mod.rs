@@ -643,9 +643,9 @@ pub(crate) enum Place {
 impl Place {
     fn as_str(self) -> &'static str {
         match self {
-            Place::Leading => "leading",
-            Place::Trailing => "trailing",
-            Place::End => "end",
+            Self::Leading => "leading",
+            Self::Trailing => "trailing",
+            Self::End => "end",
         }
     }
 }

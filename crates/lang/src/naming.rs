@@ -40,9 +40,9 @@ impl Case {
     /// The case's name, spelled in itself.
     pub fn label(self) -> &'static str {
         match self {
-            Case::Lower => "lower_snake",
-            Case::Upper => "UPPER_SNAKE",
-            Case::Ada => "Ada_Case",
+            Self::Lower => "lower_snake",
+            Self::Upper => "UPPER_SNAKE",
+            Self::Ada => "Ada_Case",
         }
     }
 
@@ -52,9 +52,9 @@ impl Case {
         let words: Vec<String> = words(name)
             .into_iter()
             .map(|word| match self {
-                Case::Lower => word.to_ascii_lowercase(),
-                Case::Upper => word.to_ascii_uppercase(),
-                Case::Ada => {
+                Self::Lower => word.to_ascii_lowercase(),
+                Self::Upper => word.to_ascii_uppercase(),
+                Self::Ada => {
                     let (first, rest) = word.split_at(1);
                     first.to_ascii_uppercase() + &rest.to_ascii_lowercase()
                 }

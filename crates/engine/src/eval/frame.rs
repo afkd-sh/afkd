@@ -165,7 +165,7 @@ impl Frame {
     /// The value at `root` then `path`, to be written. With `insert`, a missing map
     /// key at the last step is added, for `=` to fill.
     fn place(&mut self, root: &str, path: &[PathStep], insert: bool) -> Result<&mut Val, Fault> {
-        let Frame {
+        let Self {
             file,
             line,
             scopes,

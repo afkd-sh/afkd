@@ -639,8 +639,8 @@ impl StdFix {
     /// What one error per file covers, so a file is told once of each.
     pub(crate) fn key(&self) -> StdFixKey {
         match self {
-            StdFix::Import { path, .. } => StdFixKey::Import(path),
-            StdFix::Rename { old, .. } => StdFixKey::Rename(old.clone()),
+            Self::Import { path, .. } => StdFixKey::Import(path),
+            Self::Rename { old, .. } => StdFixKey::Rename(old.clone()),
         }
     }
 }

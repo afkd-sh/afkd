@@ -124,10 +124,10 @@ impl LifecycleAction {
     /// The verb's keyword, the single source of the four strings.
     pub fn keyword(&self) -> &'static str {
         match self {
-            LifecycleAction::Start => "afkd_start",
-            LifecycleAction::Stop => "afkd_stop",
-            LifecycleAction::Restart => "afkd_restart",
-            LifecycleAction::Trigger => "afkd_trigger",
+            Self::Start => "afkd_start",
+            Self::Stop => "afkd_stop",
+            Self::Restart => "afkd_restart",
+            Self::Trigger => "afkd_trigger",
         }
     }
 }
@@ -407,9 +407,9 @@ impl QueuePriority {
     /// The level `word` spells, or `None`.
     pub fn from_word(word: &str) -> Option<Self> {
         match word {
-            "low" => Some(QueuePriority::Low),
-            "normal" => Some(QueuePriority::Normal),
-            "high" => Some(QueuePriority::High),
+            "low" => Some(Self::Low),
+            "normal" => Some(Self::Normal),
+            "high" => Some(Self::High),
             _ => None,
         }
     }
@@ -417,9 +417,9 @@ impl QueuePriority {
     /// The word this level is spelled with in config.
     pub fn word(self) -> &'static str {
         match self {
-            QueuePriority::Low => "low",
-            QueuePriority::Normal => "normal",
-            QueuePriority::High => "high",
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
         }
     }
 }

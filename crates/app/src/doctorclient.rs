@@ -108,7 +108,7 @@ enum WireOutcome {
 
 impl From<&ProbeFinding> for WireFinding {
     fn from(finding: &ProbeFinding) -> Self {
-        WireFinding {
+        Self {
             label: finding.label.clone(),
             target: finding.target.clone(),
             outcome: match finding.outcome {
@@ -123,7 +123,7 @@ impl From<&ProbeFinding> for WireFinding {
 
 impl From<&WireFinding> for ProbeFinding {
     fn from(finding: &WireFinding) -> Self {
-        ProbeFinding {
+        Self {
             label: finding.label.clone(),
             target: finding.target.clone(),
             outcome: match finding.outcome {

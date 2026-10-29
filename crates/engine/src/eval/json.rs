@@ -40,10 +40,10 @@ impl Want {
     /// The type as a message names it: `a string`.
     fn shown(self) -> &'static str {
         match self {
-            Want::String => "a string",
-            Want::Int => "an int",
-            Want::Float => "a float",
-            Want::Bool => "a bool",
+            Self::String => "a string",
+            Self::Int => "an int",
+            Self::Float => "a float",
+            Self::Bool => "a bool",
         }
     }
 }
@@ -63,8 +63,8 @@ impl Step {
     /// What the value this step reads into must be.
     fn needs(&self) -> &'static str {
         match self {
-            Step::Key(_) => "an object",
-            Step::Index(_) | Step::Each => "an array",
+            Self::Key(_) => "an object",
+            Self::Index(_) | Self::Each => "an array",
         }
     }
 }

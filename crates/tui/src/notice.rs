@@ -75,11 +75,11 @@ impl Verb {
     /// The present participle the ack leads with (`Starting`, `Force-stopping`).
     pub fn participle(self) -> &'static str {
         match self {
-            Verb::Start => "Starting",
-            Verb::Stop => "Stopping",
-            Verb::ForceStop => "Force-stopping",
-            Verb::Run => "Running",
-            Verb::Restart => "Restarting",
+            Self::Start => "Starting",
+            Self::Stop => "Stopping",
+            Self::ForceStop => "Force-stopping",
+            Self::Run => "Running",
+            Self::Restart => "Restarting",
         }
     }
 
@@ -87,11 +87,11 @@ impl Verb {
     /// infinitive a refusal's tail takes.
     pub fn imperative(self) -> &'static str {
         match self {
-            Verb::Start => "Start",
-            Verb::Stop => "Stop",
-            Verb::ForceStop => "Force-stop",
-            Verb::Run => "Run",
-            Verb::Restart => "Restart",
+            Self::Start => "Start",
+            Self::Stop => "Stop",
+            Self::ForceStop => "Force-stop",
+            Self::Run => "Run",
+            Self::Restart => "Restart",
         }
     }
 
@@ -99,8 +99,8 @@ impl Verb {
     /// is the wedged subset, not the selection.
     pub fn noun(self, count: usize) -> &'static str {
         match (self, count) {
-            (Verb::ForceStop, 1) => "stuck service",
-            (Verb::ForceStop, _) => "stuck services",
+            (Self::ForceStop, 1) => "stuck service",
+            (Self::ForceStop, _) => "stuck services",
             (_, 1) => "service",
             (_, _) => "services",
         }
@@ -171,23 +171,23 @@ impl Notice {
     /// Renders the line; the class glyph is prepended here and nowhere else.
     pub fn text(&self) -> String {
         match self {
-            Notice::Ack(ack) => ack.text(),
-            Notice::Refused(refusal) => format!("{REFUSED}{}", refusal.text()),
+            Self::Ack(ack) => ack.text(),
+            Self::Refused(refusal) => format!("{REFUSED}{}", refusal.text()),
             // `0` is a declared pause in the engine's lane, not a capacity, so it is named.
-            Notice::Lane { queue, capacity: 0 } => format!("Queue {queue} paused"),
-            Notice::Lane { queue, capacity } => {
+            Self::Lane { queue, capacity: 0 } => format!("Queue {queue} paused"),
+            Self::Lane { queue, capacity } => {
                 format!("Queue {queue} · capacity set to {capacity}")
             }
             // The daemon owns this sentence, the same bytes `afkd reload` prints.
-            Notice::Reload {
+            Self::Reload {
                 message,
                 failed: true,
             } => format!("{REFUSED}{message}"),
-            Notice::Reload {
+            Self::Reload {
                 message,
                 failed: false,
             } => message.clone(),
-            Notice::DaemonError(message) => format!("{REFUSED}{message}"),
+            Self::DaemonError(message) => format!("{REFUSED}{message}"),
         }
     }
 }
@@ -196,11 +196,11 @@ impl Ack {
     /// `{participle} {service}` for one, `{participle} {count} {noun}` for a fan-out.
     fn text(&self) -> String {
         match self {
-            Ack::Service { verb, service } => format!("{} {service}", verb.participle()),
-            Ack::Fanout { verb, count } => {
+            Self::Service { verb, service } => format!("{} {service}", verb.participle()),
+            Self::Fanout { verb, count } => {
                 format!("{} {count} {}", verb.participle(), verb.noun(*count))
             }
-            Ack::Reload => "Reloading config".to_owned(),
+            Self::Reload => "Reloading config".to_owned(),
         }
     }
 }
@@ -209,20 +209,20 @@ impl Refusal {
     /// The refusal's clause, without the class glyph.
     fn text(&self) -> String {
         match self {
-            Refusal::CardState { service, badge } => format!("{service} is {}", state(*badge)),
-            Refusal::Poisoned { service } => format!("{service} was force-abandoned"),
-            Refusal::NothingInGroup { group, verb } => {
+            Self::CardState { service, badge } => format!("{service} is {}", state(*badge)),
+            Self::Poisoned { service } => format!("{service} was force-abandoned"),
+            Self::NothingInGroup { group, verb } => {
                 format!("Nothing in {group} to {}", verb.imperative().to_lowercase())
             }
-            Refusal::LaneNotService { lane } => format!("{lane} is a queue, not a service"),
-            Refusal::NotOnAQueue { service } => format!("{service} is not on a queue"),
-            Refusal::GroupNotQueue => "A group is not a queue".to_owned(),
-            Refusal::NothingSelected => "Nothing is selected".to_owned(),
-            Refusal::Draining => "The daemon is shutting down".to_owned(),
-            Refusal::AlreadyInState { service, badge } => {
+            Self::LaneNotService { lane } => format!("{lane} is a queue, not a service"),
+            Self::NotOnAQueue { service } => format!("{service} is not on a queue"),
+            Self::GroupNotQueue => "A group is not a queue".to_owned(),
+            Self::NothingSelected => "Nothing is selected".to_owned(),
+            Self::Draining => "The daemon is shutting down".to_owned(),
+            Self::AlreadyInState { service, badge } => {
                 format!("{service} is already {}", state(*badge))
             }
-            Refusal::NothingToDo { service } => format!("{service} has nothing to do"),
+            Self::NothingToDo { service } => format!("{service} has nothing to do"),
         }
     }
 
@@ -231,16 +231,16 @@ impl Refusal {
     #[cfg(test)]
     fn data_lead(&self) -> Option<&str> {
         match self {
-            Refusal::CardState { service, .. }
-            | Refusal::Poisoned { service }
-            | Refusal::NotOnAQueue { service }
-            | Refusal::AlreadyInState { service, .. }
-            | Refusal::NothingToDo { service } => Some(service),
-            Refusal::LaneNotService { lane } => Some(lane),
-            Refusal::NothingInGroup { .. }
-            | Refusal::GroupNotQueue
-            | Refusal::NothingSelected
-            | Refusal::Draining => None,
+            Self::CardState { service, .. }
+            | Self::Poisoned { service }
+            | Self::NotOnAQueue { service }
+            | Self::AlreadyInState { service, .. }
+            | Self::NothingToDo { service } => Some(service),
+            Self::LaneNotService { lane } => Some(lane),
+            Self::NothingInGroup { .. }
+            | Self::GroupNotQueue
+            | Self::NothingSelected
+            | Self::Draining => None,
         }
     }
 }
@@ -317,35 +317,33 @@ pub(crate) enum Class {
 #[cfg(test)]
 impl NoticeKind {
     /// Every line shape the status line can show.
-    pub(crate) const ALL: &'static [NoticeKind] = &[
-        NoticeKind::AckService,
-        NoticeKind::AckFanout,
-        NoticeKind::AckReload,
-        NoticeKind::Lane,
-        NoticeKind::LanePaused,
-        NoticeKind::Reload,
-        NoticeKind::ReloadFailed,
-        NoticeKind::DaemonError,
-        NoticeKind::Refused(RefusalKind::CardState),
-        NoticeKind::Refused(RefusalKind::Poisoned),
-        NoticeKind::Refused(RefusalKind::NothingInGroup),
-        NoticeKind::Refused(RefusalKind::LaneNotService),
-        NoticeKind::Refused(RefusalKind::NotOnAQueue),
-        NoticeKind::Refused(RefusalKind::GroupNotQueue),
-        NoticeKind::Refused(RefusalKind::NothingSelected),
-        NoticeKind::Refused(RefusalKind::Draining),
-        NoticeKind::Refused(RefusalKind::AlreadyInState),
-        NoticeKind::Refused(RefusalKind::NothingToDo),
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::AckService,
+        Self::AckFanout,
+        Self::AckReload,
+        Self::Lane,
+        Self::LanePaused,
+        Self::Reload,
+        Self::ReloadFailed,
+        Self::DaemonError,
+        Self::Refused(RefusalKind::CardState),
+        Self::Refused(RefusalKind::Poisoned),
+        Self::Refused(RefusalKind::NothingInGroup),
+        Self::Refused(RefusalKind::LaneNotService),
+        Self::Refused(RefusalKind::NotOnAQueue),
+        Self::Refused(RefusalKind::GroupNotQueue),
+        Self::Refused(RefusalKind::NothingSelected),
+        Self::Refused(RefusalKind::Draining),
+        Self::Refused(RefusalKind::AlreadyInState),
+        Self::Refused(RefusalKind::NothingToDo),
     ];
 
     /// The grammar this line has to obey.
     fn class(self) -> Class {
         match self {
-            NoticeKind::AckService | NoticeKind::AckFanout | NoticeKind::AckReload => Class::Ack,
-            NoticeKind::Lane | NoticeKind::LanePaused | NoticeKind::Reload => Class::Report,
-            NoticeKind::ReloadFailed | NoticeKind::DaemonError | NoticeKind::Refused(_) => {
-                Class::Refusal
-            }
+            Self::AckService | Self::AckFanout | Self::AckReload => Class::Ack,
+            Self::Lane | Self::LanePaused | Self::Reload => Class::Report,
+            Self::ReloadFailed | Self::DaemonError | Self::Refused(_) => Class::Refusal,
         }
     }
 }
@@ -355,15 +353,15 @@ impl Notice {
     /// Which line shape this notice is; exhaustive, so a new variant must earn a kind.
     fn kind(&self) -> NoticeKind {
         match self {
-            Notice::Ack(Ack::Service { .. }) => NoticeKind::AckService,
-            Notice::Ack(Ack::Fanout { .. }) => NoticeKind::AckFanout,
-            Notice::Ack(Ack::Reload) => NoticeKind::AckReload,
-            Notice::Lane { capacity: 0, .. } => NoticeKind::LanePaused,
-            Notice::Lane { .. } => NoticeKind::Lane,
-            Notice::Reload { failed: true, .. } => NoticeKind::ReloadFailed,
-            Notice::Reload { failed: false, .. } => NoticeKind::Reload,
-            Notice::DaemonError(_) => NoticeKind::DaemonError,
-            Notice::Refused(refusal) => NoticeKind::Refused(match refusal {
+            Self::Ack(Ack::Service { .. }) => NoticeKind::AckService,
+            Self::Ack(Ack::Fanout { .. }) => NoticeKind::AckFanout,
+            Self::Ack(Ack::Reload) => NoticeKind::AckReload,
+            Self::Lane { capacity: 0, .. } => NoticeKind::LanePaused,
+            Self::Lane { .. } => NoticeKind::Lane,
+            Self::Reload { failed: true, .. } => NoticeKind::ReloadFailed,
+            Self::Reload { failed: false, .. } => NoticeKind::Reload,
+            Self::DaemonError(_) => NoticeKind::DaemonError,
+            Self::Refused(refusal) => NoticeKind::Refused(match refusal {
                 Refusal::CardState { .. } => RefusalKind::CardState,
                 Refusal::Poisoned { .. } => RefusalKind::Poisoned,
                 Refusal::NothingInGroup { .. } => RefusalKind::NothingInGroup,

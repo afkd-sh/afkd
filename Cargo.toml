@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.443"
+version = "0.2.444"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -83,6 +83,8 @@ missing_panics_doc = "warn"
 mod_module_files = "warn"
 # Clippy's lint list: a `&str` becomes a `String` by `to_owned()`, not `to_string()`.
 str_to_string = "warn"
+# Clippy's lint list: an impl writes its own type as `Self`, not by name.
+use_self = "warn"
 
 [workspace.lints.rustdoc]
 # Docs are built with `--document-private-items`, where a link to a private item resolves.

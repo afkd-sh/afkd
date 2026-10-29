@@ -45,7 +45,7 @@ pub enum Value {
     /// A `duration`, in milliseconds.
     Duration(i64),
     /// A `list`.
-    List(Vec<Value>),
+    List(Vec<Self>),
     /// A `map`, in byte-wise key order.
     Map(Entries),
     /// A struct (§5.8): every field of its type, in byte-wise name order.
@@ -96,17 +96,17 @@ impl Value {
     /// a duration in at most its two largest units. `None` for a value that does not interpolate.
     pub fn interp_text(&self) -> Option<String> {
         match self {
-            Value::Str(text) => Some(text.clone()),
-            Value::Int(value) => Some(value.to_string()),
-            Value::Float(value) => Some(value.to_string()),
-            Value::Bool(value) => Some(value.to_string()),
-            Value::Duration(ms) => Some(interp_duration(*ms)),
-            Value::List(_)
-            | Value::Map(_)
-            | Value::Struct { .. }
-            | Value::Instance(_)
-            | Value::Proc(_)
-            | Value::Nil => None,
+            Self::Str(text) => Some(text.clone()),
+            Self::Int(value) => Some(value.to_string()),
+            Self::Float(value) => Some(value.to_string()),
+            Self::Bool(value) => Some(value.to_string()),
+            Self::Duration(ms) => Some(interp_duration(*ms)),
+            Self::List(_)
+            | Self::Map(_)
+            | Self::Struct { .. }
+            | Self::Instance(_)
+            | Self::Proc(_)
+            | Self::Nil => None,
         }
     }
 }
@@ -180,17 +180,17 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Value::Int(value) => write!(f, "{value}"),
-            Value::Float(value) => write!(f, "{value}"),
-            Value::Bool(value) => write!(f, "{value}"),
-            Value::Str(text) => {
+            Self::Int(value) => write!(f, "{value}"),
+            Self::Float(value) => write!(f, "{value}"),
+            Self::Bool(value) => write!(f, "{value}"),
+            Self::Str(text) => {
                 f.write_str("\"")?;
                 escape(text, f)?;
                 f.write_str("\"")
             }
-            Value::Duration(ms) => f.write_str(&duration_text(*ms)),
-            Value::List(items) if items.is_empty() => f.write_str("[ ]"),
-            Value::List(items) => {
+            Self::Duration(ms) => f.write_str(&duration_text(*ms)),
+            Self::List(items) if items.is_empty() => f.write_str("[ ]"),
+            Self::List(items) => {
                 f.write_str("[ ")?;
                 for (i, item) in items.iter().enumerate() {
                     if i > 0 {
@@ -200,16 +200,16 @@ impl fmt::Display for Value {
                 }
                 f.write_str(" ]")
             }
-            Value::Map(entries) if entries.is_empty() => f.write_str("{ }"),
-            Value::Map(entries) => entries_text(entries, f),
-            Value::Struct { name, fields } => {
+            Self::Map(entries) if entries.is_empty() => f.write_str("{ }"),
+            Self::Map(entries) => entries_text(entries, f),
+            Self::Struct { name, fields } => {
                 f.write_str(name)?;
                 entries_text(fields, f)
             }
-            Value::Instance(instance) => f.write_str(&instance.identity),
-            Value::Proc(ProcRef::Named(identity)) => f.write_str(identity),
-            Value::Proc(ProcRef::Local(..)) => f.write_str("<local proc>"),
-            Value::Nil => f.write_str("nil"),
+            Self::Instance(instance) => f.write_str(&instance.identity),
+            Self::Proc(ProcRef::Named(identity)) => f.write_str(identity),
+            Self::Proc(ProcRef::Local(..)) => f.write_str("<local proc>"),
+            Self::Nil => f.write_str("nil"),
         }
     }
 }
@@ -285,8 +285,8 @@ pub(crate) enum Over {
 }
 
 impl Size {
-    fn plus(self, other: Size) -> Size {
-        Size {
+    fn plus(self, other: Self) -> Self {
+        Self {
             values: self.values.saturating_add(other.values),
             text: self.text.saturating_add(other.text),
         }
@@ -1364,8 +1364,8 @@ impl OpFault {
     /// The error's message.
     pub fn message(self) -> &'static str {
         match self {
-            OpFault::Overflow(what) => what,
-            OpFault::DivZero => "division by zero",
+            Self::Overflow(what) => what,
+            Self::DivZero => "division by zero",
         }
     }
 }

@@ -102,11 +102,11 @@ impl Column {
     /// The header label for this column, Title Case.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Column::State => "State",
-            Column::Service => "Service",
-            Column::Trigger => "Trigger",
-            Column::Liveness => "Last Activity",
-            Column::Next => "Next Run",
+            Self::State => "State",
+            Self::Service => "Service",
+            Self::Trigger => "Trigger",
+            Self::Liveness => "Last Activity",
+            Self::Next => "Next Run",
         }
     }
 
@@ -114,8 +114,8 @@ impl Column {
     /// stack, text reads left. No `_` arm, so a new column has to choose.
     pub(crate) fn align(self) -> Align {
         match self {
-            Column::Liveness | Column::Next => Align::Right,
-            Column::Service | Column::State | Column::Trigger => Align::Left,
+            Self::Liveness | Self::Next => Align::Right,
+            Self::Service | Self::State | Self::Trigger => Align::Left,
         }
     }
 }
@@ -1281,11 +1281,11 @@ impl QueueColumn {
     /// The column's Title Case header label.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            QueueColumn::Queue => "Queue",
-            QueueColumn::Usage => "Usage",
-            QueueColumn::Capacity => "Capacity",
-            QueueColumn::Held => "Held",
-            QueueColumn::Waiting => "Waiting",
+            Self::Queue => "Queue",
+            Self::Usage => "Usage",
+            Self::Capacity => "Capacity",
+            Self::Held => "Held",
+            Self::Waiting => "Waiting",
         }
     }
 
@@ -1294,12 +1294,10 @@ impl QueueColumn {
     fn width(self, cols: QueueCols) -> usize {
         use unicode_width::UnicodeWidthStr;
         match self {
-            QueueColumn::Queue => cols.name,
-            QueueColumn::Usage => cols.usage,
+            Self::Queue => cols.name,
+            Self::Usage => cols.usage,
             // Their labels are wider than the counts beneath them, so the label is the width.
-            QueueColumn::Capacity | QueueColumn::Held | QueueColumn::Waiting => {
-                UnicodeWidthStr::width(self.label())
-            }
+            Self::Capacity | Self::Held | Self::Waiting => UnicodeWidthStr::width(self.label()),
         }
     }
 }

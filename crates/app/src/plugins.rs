@@ -107,7 +107,7 @@ impl PluginKind {
     ) -> Self {
         use afkd_lang::ValueType;
         let checked = afkd_lang::schema::plugin_kind(decl, worker);
-        PluginKind {
+        Self {
             plugin: name.to_owned(),
             kind: kind.to_owned(),
             proto: PROTO_V2,
@@ -172,7 +172,7 @@ impl Plugins {
     /// names held to [`is_plugin_name`]; a plugin's name is the path it lives at, composed
     /// here since only the walk knows the scope.
     pub(crate) fn load_from(root: &Path) -> (Self, Vec<ConfigError>) {
-        let mut plugins = Plugins::default();
+        let mut plugins = Self::default();
         let mut faults: Vec<ConfigError> = Vec::new();
 
         for dir in sorted_dirs(root) {
@@ -402,7 +402,7 @@ impl Plugins {
     /// This set with each plugin `staged` holds in place of its namesake here, kinds and
     /// actions included: what the config would load against once `update` places it. The old
     /// kinds go first, so one the new version dropped no longer resolves.
-    pub(crate) fn with_staged(mut self, staged: Plugins) -> Self {
+    pub(crate) fn with_staged(mut self, staged: Self) -> Self {
         let names: Vec<String> = staged.installed.iter().map(|p| p.name.clone()).collect();
         let replaced = |plugin: &str| names.iter().any(|name| name == plugin);
         self.triggers.retain(|_, kind| !replaced(&kind.plugin));
@@ -431,8 +431,8 @@ impl Plugins {
     /// unresolvable anchor is nothing installed.
     pub(crate) fn discover() -> (Self, Vec<ConfigError>) {
         match crate::paths::config_dir() {
-            Some(dir) => Plugins::load_from(&dir.join(crate::paths::PLUGINS_SUBDIR_LEAF)),
-            None => (Plugins::default(), Vec::new()),
+            Some(dir) => Self::load_from(&dir.join(crate::paths::PLUGINS_SUBDIR_LEAF)),
+            None => (Self::default(), Vec::new()),
         }
     }
 }

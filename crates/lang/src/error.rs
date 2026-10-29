@@ -163,106 +163,103 @@ impl ConfigError {
     /// Whether this fault is fatal: the entry file is missing or not a `.afkd` file, so
     /// nothing was read. Every other variant lets the load keep collecting.
     pub fn is_fatal(&self) -> bool {
-        matches!(
-            self,
-            ConfigError::ReadMainConfig { .. } | ConfigError::NotAfkdFile { .. }
-        )
+        matches!(self, Self::ReadMainConfig { .. } | Self::NotAfkdFile { .. })
     }
 
     /// The source line this fault carries, or `None` for the variants located by path.
     pub fn line(&self) -> Option<usize> {
         match self {
-            ConfigError::ReadMainConfig { .. }
-            | ConfigError::NotAfkdFile { .. }
-            | ConfigError::PluginManifest { .. } => None,
-            ConfigError::UnknownKind { line, .. }
-            | ConfigError::InvalidSetting { line, .. }
-            | ConfigError::KeyUnknownScope { line, .. }
-            | ConfigError::KeyUnknownAction { line, .. }
-            | ConfigError::KeyUnknownToken { line, .. }
-            | ConfigError::KeySequenceUnsupported { line, .. }
-            | ConfigError::KeyCtrlUppercase { line, .. }
-            | ConfigError::KeyCollision { line, .. }
-            | ConfigError::Lang { line, .. } => Some(*line),
+            Self::ReadMainConfig { .. }
+            | Self::NotAfkdFile { .. }
+            | Self::PluginManifest { .. } => None,
+            Self::UnknownKind { line, .. }
+            | Self::InvalidSetting { line, .. }
+            | Self::KeyUnknownScope { line, .. }
+            | Self::KeyUnknownAction { line, .. }
+            | Self::KeyUnknownToken { line, .. }
+            | Self::KeySequenceUnsupported { line, .. }
+            | Self::KeyCtrlUppercase { line, .. }
+            | Self::KeyCollision { line, .. }
+            | Self::Lang { line, .. } => Some(*line),
         }
     }
 
     /// The location-free body for the findings card; the line lives in its own column.
     pub fn card_message(&self) -> String {
         match self {
-            ConfigError::ReadMainConfig { path } => {
+            Self::ReadMainConfig { path } => {
                 format!("Main config not found: {}", path.display())
             }
-            ConfigError::NotAfkdFile { path } => {
+            Self::NotAfkdFile { path } => {
                 format!("Not a .afkd config file: {}", path.display())
             }
-            ConfigError::PluginManifest { path, problem } => {
+            Self::PluginManifest { path, problem } => {
                 format!("Plugin manifest {}: {problem}", path.display())
             }
-            ConfigError::UnknownKind { role, kind, .. } => {
+            Self::UnknownKind { role, kind, .. } => {
                 format!("Unknown {role} kind `{kind}`")
             }
-            ConfigError::InvalidSetting {
+            Self::InvalidSetting {
                 kind, key, problem, ..
             } => format!("Invalid {kind} setting `{key}`: {problem}"),
-            ConfigError::KeyUnknownScope { scope, .. } => format!("Unknown keys scope `{scope}`"),
-            ConfigError::KeyUnknownAction { scope, action, .. } => {
+            Self::KeyUnknownScope { scope, .. } => format!("Unknown keys scope `{scope}`"),
+            Self::KeyUnknownAction { scope, action, .. } => {
                 format!("Unknown keys action `{action}` in `{scope}`")
             }
-            ConfigError::KeyUnknownToken { token, .. } => format!("Unknown key token `{token}`"),
-            ConfigError::KeySequenceUnsupported { atom, .. } => {
+            Self::KeyUnknownToken { token, .. } => format!("Unknown key token `{token}`"),
+            Self::KeySequenceUnsupported { atom, .. } => {
                 format!("Key sequence `{atom}` is not yet supported")
             }
-            ConfigError::KeyCtrlUppercase { chord, .. } => {
+            Self::KeyCtrlUppercase { chord, .. } => {
                 format!("Ctrl chord `{chord}` must spell its key lowercase")
             }
-            ConfigError::KeyCollision {
+            Self::KeyCollision {
                 key,
                 first,
                 second,
                 scope,
                 ..
             } => format!("Key `{key}` is bound to both `{first}` and `{second}` in `{scope}`"),
-            ConfigError::Lang { message, .. } => message.clone(),
+            Self::Lang { message, .. } => message.clone(),
         }
     }
 
     /// The `→ fix` hint for the findings card; empty when a fault has no one-line fix.
     pub fn fix_note(&self) -> String {
         match self {
-            ConfigError::ReadMainConfig { .. } => "Create it, or pass a path".to_owned(),
-            ConfigError::NotAfkdFile { .. } => {
+            Self::ReadMainConfig { .. } => "Create it, or pass a path".to_owned(),
+            Self::NotAfkdFile { .. } => {
                 "Rewrite it as daemon.afkd; afkd no longer reads a v1 config".to_owned()
             }
-            ConfigError::PluginManifest { .. } => {
+            Self::PluginManifest { .. } => {
                 "Fix the manifest, or remove the plugin directory".to_owned()
             }
             // Empty when no candidate is close enough.
-            ConfigError::UnknownKind { suggestion, .. } => suggestion
+            Self::UnknownKind { suggestion, .. } => suggestion
                 .as_ref()
                 .map(|s| format!("Did you mean `{s}`?"))
                 .unwrap_or_default(),
             // The provider's own suggestion is already folded into `problem`.
-            ConfigError::InvalidSetting { .. } => String::new(),
-            ConfigError::KeyUnknownScope { .. } => {
+            Self::InvalidSetting { .. } => String::new(),
+            Self::KeyUnknownScope { .. } => {
                 "Valid scopes: global, overview, output, info, confirm".to_owned()
             }
-            ConfigError::KeyUnknownAction { .. } => {
+            Self::KeyUnknownAction { .. } => {
                 "See examples/tour/top.afkd for the actions each scope binds".to_owned()
             }
-            ConfigError::KeyUnknownToken { .. } => {
+            Self::KeyUnknownToken { .. } => {
                 "Use a named key (up/enter/…), a printable char, or ctrl-<key>".to_owned()
             }
-            ConfigError::KeySequenceUnsupported { .. } => {
+            Self::KeySequenceUnsupported { .. } => {
                 "Bind a single key or one ctrl-<key> chord".to_owned()
             }
-            ConfigError::KeyCtrlUppercase { chord, .. } => format!(
+            Self::KeyCtrlUppercase { chord, .. } => format!(
                 "Write `{}` — the terminal cannot distinguish Ctrl+Shift",
                 chord.to_ascii_lowercase()
             ),
-            ConfigError::KeyCollision { .. } => "Rebind one of the two actions".to_owned(),
+            Self::KeyCollision { .. } => "Rebind one of the two actions".to_owned(),
             // The hints ride inside the rendered block.
-            ConfigError::Lang { .. } => String::new(),
+            Self::Lang { .. } => String::new(),
         }
     }
 }

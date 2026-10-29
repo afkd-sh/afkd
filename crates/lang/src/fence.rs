@@ -81,29 +81,29 @@ pub enum Shape {
 
 impl Shape {
     /// Every shape, including the unspellable [`Shape::Complete`].
-    pub const ALL: &'static [Shape] = &[
-        Shape::Complete,
-        Shape::Decl,
-        Shape::Steps,
-        Shape::File,
-        Shape::Companion,
-        Shape::Top,
+    pub const ALL: &'static [Self] = &[
+        Self::Complete,
+        Self::Decl,
+        Self::Steps,
+        Self::File,
+        Self::Companion,
+        Self::Top,
     ];
 
     /// Every shape a directive can name, in the order the doc table lists them. The
     /// spellings double as the "known:" list in the unknown-directive message.
-    pub const NAMED: &'static [(&'static str, Shape)] = &[
-        ("decl", Shape::Decl),
-        ("steps", Shape::Steps),
-        ("file", Shape::File),
-        ("companion", Shape::Companion),
-        ("top", Shape::Top),
+    pub const NAMED: &'static [(&'static str, Self)] = &[
+        ("decl", Self::Decl),
+        ("steps", Self::Steps),
+        ("file", Self::File),
+        ("companion", Self::Companion),
+        ("top", Self::Top),
     ];
 
     /// The shape a directive word names, or `None` for a word that is not one — which
     /// every caller turns into a hard failure, so the vocabulary cannot be extended by
     /// typo.
-    pub fn parse(word: &str) -> Option<Shape> {
+    pub fn parse(word: &str) -> Option<Self> {
         Self::NAMED
             .iter()
             .find(|(name, _)| *name == word)

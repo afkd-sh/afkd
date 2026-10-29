@@ -440,12 +440,12 @@ impl Words {
     /// with; `None` where it is not reported.
     fn note(self, param: Option<&SigParam>) -> Option<&'static str> {
         match (self, param.map(|p| &p.ty)) {
-            (Words::Resolver, _) => None,
-            (Words::Std, _) => Some("std functions take no bare enum words"),
+            (Self::Resolver, _) => None,
+            (Self::Std, _) => Some("std functions take no bare enum words"),
             // Bound to no parameter, which is reported already; or an enum's word, which
             // `bind` reports with its `.word` spelling.
-            (Words::Action, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
-            (Words::Action, Some(_)) => {
+            (Self::Action, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
+            (Self::Action, Some(_)) => {
                 Some("only an enum parameter of a plugin action or withable takes a bare word")
             }
         }

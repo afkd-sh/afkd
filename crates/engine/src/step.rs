@@ -35,7 +35,7 @@ pub struct RunFacts {
 impl RunFacts {
     /// Facts carrying only a terminal `outcome`, everything else zero or absent.
     pub fn of(outcome: Signal) -> Self {
-        RunFacts {
+        Self {
             outcome,
             duration: Duration::ZERO,
             cost: 0.0,
@@ -47,7 +47,7 @@ impl RunFacts {
 
     /// The "no run happened" value, passed to the pre-run `on_claim` dispatch.
     pub fn none() -> Self {
-        RunFacts::of(Signal::Proceed)
+        Self::of(Signal::Proceed)
     }
 
     /// Whether the run's outcome is a success rather than a fault.

@@ -97,14 +97,14 @@ impl Palette {
     /// Whether any hue is emitted at all.
     #[must_use]
     pub const fn on(self) -> bool {
-        !matches!(self, Palette::Plain)
+        !matches!(self, Self::Plain)
     }
 
     /// The colour this depth spells `role` in, or `None` under [`Palette::Plain`],
     /// where the caller keeps its `BOLD`/`DIM` baseline and lays no hue over it.
     pub(crate) const fn hue(self, role: Hue) -> Option<Color> {
         match self {
-            Palette::Plain => None,
+            Self::Plain => None,
             _ => Some(self.always_hue(role)),
         }
     }
@@ -114,8 +114,8 @@ impl Palette {
     /// is the recede, and `REVERSED` is already spent on the selection.
     pub(crate) const fn always_hue(self, role: Hue) -> Color {
         match self {
-            Palette::Plain | Palette::Ansi => ansi(role),
-            Palette::Rgb => rgb(role),
+            Self::Plain | Self::Ansi => ansi(role),
+            Self::Rgb => rgb(role),
         }
     }
 }

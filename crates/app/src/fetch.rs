@@ -70,22 +70,22 @@ impl PluginSource {
         let http = lower.starts_with("http://") || lower.starts_with("https://");
         // An archive URL is a tarball even though the clone rule would claim it too.
         if http && TARBALL_SUFFIXES.iter().any(|ext| lower.ends_with(ext)) {
-            return PluginSource::Tarball(word.to_owned());
+            return Self::Tarball(word.to_owned());
         }
         let git_scheme = ["git://", "ssh://", "git+ssh://", "file://"]
             .iter()
             .any(|scheme| lower.starts_with(scheme));
         if git_scheme || lower.ends_with(".git") || is_scp_form(word) || http {
-            return PluginSource::Git(word.to_owned());
+            return Self::Git(word.to_owned());
         }
-        PluginSource::Path(PathBuf::from(word))
+        Self::Path(PathBuf::from(word))
     }
 
     /// The installed manifest's recorded `source`, for `update` to re-resolve: a URL verbatim,
     /// a path canonicalised, which is where an unrecognised word finally fails.
     pub(crate) fn recorded(&self) -> Result<String, FetchFault> {
         match self {
-            PluginSource::Path(path) => {
+            Self::Path(path) => {
                 let resolved = fs::canonicalize(path).map_err(|_| FetchFault::UnknownSource {
                     word: path.display().to_string(),
                 })?;
@@ -96,7 +96,7 @@ impl PluginSource {
                 }
                 Ok(resolved.to_string_lossy().into_owned())
             }
-            PluginSource::Git(url) | PluginSource::Tarball(url) => Ok(url.clone()),
+            Self::Git(url) | Self::Tarball(url) => Ok(url.clone()),
         }
     }
 }

@@ -40,7 +40,7 @@ pub enum Hint {
 impl Hint {
     /// A pressable-key hint.
     pub(crate) fn key(keys: impl Into<String>, label: impl Into<String>) -> Self {
-        Hint::Key {
+        Self::Key {
             keys: keys.into(),
             label: label.into(),
             live: true,
@@ -50,7 +50,7 @@ impl Hint {
     /// The same cell for a key the selection cannot take right now: measured like a live
     /// one, painted muted.
     pub(crate) fn dim_key(keys: impl Into<String>, label: impl Into<String>) -> Self {
-        Hint::Key {
+        Self::Key {
             keys: keys.into(),
             label: label.into(),
             live: false,
@@ -59,7 +59,7 @@ impl Hint {
 
     /// A non-key legend row in the key column.
     pub(crate) fn note(glyph: impl Into<String>, label: impl Into<String>) -> Self {
-        Hint::Note {
+        Self::Note {
             glyph: glyph.into(),
             label: label.into(),
         }
@@ -67,7 +67,7 @@ impl Hint {
 
     /// A free-prose, glued hint.
     pub(crate) fn bare(s: impl Into<String>) -> Self {
-        Hint::Bare(s.into())
+        Self::Bare(s.into())
     }
 }
 

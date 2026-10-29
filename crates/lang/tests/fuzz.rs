@@ -507,13 +507,13 @@ impl Mutation {
     /// The file the edit applies to.
     fn file(&self) -> Index {
         match self {
-            Mutation::FlipBit { file, .. }
-            | Mutation::InsertByte { file, .. }
-            | Mutation::DeleteBytes { file, .. }
-            | Mutation::DeleteToken { file, .. }
-            | Mutation::DuplicateToken { file, .. }
-            | Mutation::SwapTokens { file, .. }
-            | Mutation::Splice { file, .. } => *file,
+            Self::FlipBit { file, .. }
+            | Self::InsertByte { file, .. }
+            | Self::DeleteBytes { file, .. }
+            | Self::DeleteToken { file, .. }
+            | Self::DuplicateToken { file, .. }
+            | Self::SwapTokens { file, .. }
+            | Self::Splice { file, .. } => *file,
         }
     }
 
@@ -529,30 +529,30 @@ impl Mutation {
                 .collect()
         };
         match self {
-            Mutation::FlipBit { at, bit, .. } => {
+            Self::FlipBit { at, bit, .. } => {
                 if !bytes.is_empty() {
                     bytes[at.index(text.len())] ^= 1 << bit;
                 }
             }
-            Mutation::InsertByte { at, byte, .. } => bytes.insert(at.index(text.len() + 1), *byte),
-            Mutation::DeleteBytes { at, len, .. } => {
+            Self::InsertByte { at, byte, .. } => bytes.insert(at.index(text.len() + 1), *byte),
+            Self::DeleteBytes { at, len, .. } => {
                 if !bytes.is_empty() {
                     let start = at.index(text.len());
                     bytes.drain(start..(start + len).min(text.len()));
                 }
             }
-            Mutation::DeleteToken { token, .. } => {
+            Self::DeleteToken { token, .. } => {
                 if let Some(span) = pick(&tokens(), *token) {
                     bytes.drain(span.start..span.end);
                 }
             }
-            Mutation::DuplicateToken { token, .. } => {
+            Self::DuplicateToken { token, .. } => {
                 if let Some(span) = pick(&tokens(), *token) {
                     let copy = bytes[span.start..span.end].to_vec();
                     bytes.splice(span.end..span.end, copy);
                 }
             }
-            Mutation::SwapTokens { one, two, .. } => {
+            Self::SwapTokens { one, two, .. } => {
                 let tokens = tokens();
                 if let (Some(a), Some(b)) = (pick(&tokens, *one), pick(&tokens, *two)) {
                     let (a, b) = if a.start <= b.start { (a, b) } else { (b, a) };
@@ -569,7 +569,7 @@ impl Mutation {
                     }
                 }
             }
-            Mutation::Splice {
+            Self::Splice {
                 seed, cut, from, ..
             } => {
                 let seed = &SEEDS[seed.index(SEEDS.len())];
@@ -617,45 +617,45 @@ enum Ty {
 }
 
 impl Ty {
-    const ALL: [Ty; 6] = [
-        Ty::Int,
-        Ty::Text,
-        Ty::Bool,
-        Ty::Duration,
-        Ty::Ints,
-        Ty::Texts,
+    const ALL: [Self; 6] = [
+        Self::Int,
+        Self::Text,
+        Self::Bool,
+        Self::Duration,
+        Self::Ints,
+        Self::Texts,
     ];
 
-    fn pick(index: Index) -> Ty {
-        Ty::ALL[index.index(Ty::ALL.len())]
+    fn pick(index: Index) -> Self {
+        Self::ALL[index.index(Self::ALL.len())]
     }
 
     fn spelled(self) -> &'static str {
         match self {
-            Ty::Int => "int",
-            Ty::Text => "string",
-            Ty::Bool => "bool",
-            Ty::Duration => "duration",
-            Ty::Ints => "list[int]",
-            Ty::Texts => "map[string]",
+            Self::Int => "int",
+            Self::Text => "string",
+            Self::Bool => "bool",
+            Self::Duration => "duration",
+            Self::Ints => "list[int]",
+            Self::Texts => "map[string]",
         }
     }
 
     /// The literals of the type, multi-byte text among them.
     fn literals(self) -> &'static [&'static str] {
         match self {
-            Ty::Int => &["0", "1", "42", "-7", "1_000"],
-            Ty::Text => &[
+            Self::Int => &["0", "1", "42", "-7", "1_000"],
+            Self::Text => &[
                 r#""""#,
                 r#""plain""#,
                 r#""日本 ✓""#,
                 r#""Zoë — ×2""#,
                 r#""tab\t \"quoted\" \\ ##{not}""#,
             ],
-            Ty::Bool => &["true", "false"],
-            Ty::Duration => &["1s", "250ms", "5m", "2h", "1d"],
-            Ty::Ints => &["[ 1, 2, 3 ]", "[ -1 ]"],
-            Ty::Texts => &[r#"{ k: "v", "日本": "✓" }"#, r#"{ "web-ui": "" }"#],
+            Self::Bool => &["true", "false"],
+            Self::Duration => &["1s", "250ms", "5m", "2h", "1d"],
+            Self::Ints => &["[ 1, 2, 3 ]", "[ -1 ]"],
+            Self::Texts => &[r#"{ k: "v", "日本": "✓" }"#, r#"{ "web-ui": "" }"#],
         }
     }
 }
@@ -665,8 +665,8 @@ impl Ty {
 #[derive(Debug, Clone)]
 enum Form {
     Leaf(Index),
-    Unary(Index, Box<Form>),
-    Binary(Index, Box<Form>, Box<Form>),
+    Unary(Index, Box<Self>),
+    Binary(Index, Box<Self>, Box<Self>),
 }
 
 fn form() -> impl Strategy<Value = Form> {
@@ -691,9 +691,9 @@ enum Step {
     Local(Index, Form),
     /// `v := Rec{ … }`, of the struct it picks, its fields from the forms.
     Record(Index, Vec<Form>),
-    If(Form, Vec<Step>, Vec<Step>),
+    If(Form, Vec<Self>, Vec<Self>),
     /// `for it in <list> { … }`.
-    For(Form, Vec<Step>),
+    For(Form, Vec<Self>),
     /// `$ echo #{e}`.
     Shell(Form),
     /// `v := p(…)`, of an earlier proc, its arguments from the forms.

@@ -36,7 +36,7 @@ impl Flow {
 
     /// A bare `signal` carrying no usage (a leaf fault).
     pub(super) fn of(signal: Signal) -> Self {
-        Flow {
+        Self {
             signal,
             usage: Usage::default(),
             node_status: None,

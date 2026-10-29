@@ -2021,9 +2021,9 @@ enum WireOutcome {
 impl From<WireOutcome> for UnitOutcome {
     fn from(outcome: WireOutcome) -> Self {
         match outcome {
-            WireOutcome::Clean => UnitOutcome::Clean,
-            WireOutcome::Park => UnitOutcome::Park,
-            WireOutcome::Failed => UnitOutcome::Failed,
+            WireOutcome::Clean => Self::Clean,
+            WireOutcome::Park => Self::Park,
+            WireOutcome::Failed => Self::Failed,
         }
     }
 }

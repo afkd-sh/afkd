@@ -34,16 +34,16 @@ pub enum ReadTraceError {
 impl fmt::Display for ReadTraceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ReadTraceError::HomeUnset => write!(
+            Self::HomeUnset => write!(
                 f,
                 "{} to resolve a run under its {RUNS_LEAF}/ (pass a path to the \
                  trace.jsonl instead)",
                 anchor_unset(Family::State)
             ),
-            ReadTraceError::NotFound(path) => {
+            Self::NotFound(path) => {
                 write!(f, "no trace found at {}", path.display())
             }
-            ReadTraceError::Io(err) => write!(f, "{err}"),
+            Self::Io(err) => write!(f, "{err}"),
         }
     }
 }

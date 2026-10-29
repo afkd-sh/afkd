@@ -52,7 +52,7 @@ impl StampTime {
 
     /// The best-effort milliseconds from `earlier` to this stamp, saturating at `0`. A civil
     /// difference, so a DST change could skew it by an hour; only trace durations read it.
-    pub fn millis_since(self, earlier: StampTime) -> u64 {
+    pub fn millis_since(self, earlier: Self) -> u64 {
         (self.civil_ms() - earlier.civil_ms()).max(0) as u64
     }
 

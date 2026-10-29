@@ -55,14 +55,14 @@ pub enum Weekday {
 
 impl Weekday {
     /// Every weekday, Monday first.
-    pub const ALL: [Weekday; 7] = [
-        Weekday::Mon,
-        Weekday::Tue,
-        Weekday::Wed,
-        Weekday::Thu,
-        Weekday::Fri,
-        Weekday::Sat,
-        Weekday::Sun,
+    pub const ALL: [Self; 7] = [
+        Self::Mon,
+        Self::Tue,
+        Self::Wed,
+        Self::Thu,
+        Self::Fri,
+        Self::Sat,
+        Self::Sun,
     ];
 
     /// This weekday's Monday-first `0..=6` ordinal.
@@ -71,7 +71,7 @@ impl Weekday {
     }
 
     /// The next weekday, Sunday wrapping to Monday.
-    pub(crate) fn succ(self) -> Weekday {
+    pub(crate) fn succ(self) -> Self {
         Self::ALL[(self as usize + 1) % 7]
     }
 }

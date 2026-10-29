@@ -64,16 +64,16 @@ pub struct Guide {
 
 impl Guide {
     /// The run tree's fixed [`TREE_GUIDE_W`]-cell column, the only one [`flatten`] emits.
-    pub fn fixed(bar: bool) -> Guide {
-        Guide {
+    pub fn fixed(bar: bool) -> Self {
+        Self {
             bar,
             width: TREE_GUIDE_W,
         }
     }
 
     /// A padding column of `width` cells with no bar, the peek's indent.
-    pub fn pad(width: usize) -> Guide {
-        Guide { bar: false, width }
+    pub fn pad(width: usize) -> Self {
+        Self { bar: false, width }
     }
 }
 
@@ -812,8 +812,8 @@ pub struct PeekLine {
 impl PeekLine {
     /// A [`PeekLine`] from a folded node at a known depth. Nothing sits between indent and
     /// icon, so the kind glyph is what distinguishes the rows.
-    pub fn from_node_at(node: &Node, guides: Vec<Guide>, connector: Connector) -> PeekLine {
-        PeekLine {
+    pub fn from_node_at(node: &Node, guides: Vec<Guide>, connector: Connector) -> Self {
+        Self {
             label: format!("{} {}", kind_glyph(node.kind), node_line(node)),
             rail: Rail {
                 kind: node.kind,

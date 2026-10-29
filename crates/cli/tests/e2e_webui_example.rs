@@ -289,7 +289,7 @@ struct Sse {
 
 impl Sse {
     /// Opens the stream and consumes its headers, returning them alongside.
-    fn open(port: u16) -> (Sse, Vec<String>) {
+    fn open(port: u16) -> (Self, Vec<String>) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to the stream");
         stream
             .set_read_timeout(Some(READ_TIMEOUT))
@@ -307,7 +307,7 @@ impl Sse {
             }
             headers.push(line.trim().to_owned());
         }
-        (Sse { reader }, headers)
+        (Self { reader }, headers)
     }
 
     /// The next line, or `None` once `deadline` passes or the stream ends.

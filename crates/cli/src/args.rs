@@ -137,7 +137,7 @@ pub(crate) enum Route {
 impl Route {
     /// The plain refusal, with no `→` line.
     pub(crate) fn unrecognized(words: Vec<String>) -> Self {
-        Route::Unrecognized { words, hint: None }
+        Self::Unrecognized { words, hint: None }
     }
 }
 

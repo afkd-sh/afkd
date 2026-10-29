@@ -31,11 +31,11 @@ pub enum FmtFault {
 impl fmt::Display for FmtFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FmtFault::Syntax(diagnostics) => {
+            Self::Syntax(diagnostics) => {
                 write!(f, "the file has {} syntax error(s)", diagnostics.len())
             }
-            FmtFault::Io(message) => f.write_str(message),
-            FmtFault::Unsound(check) => {
+            Self::Io(message) => f.write_str(message),
+            Self::Unsound(check) => {
                 write!(
                     f,
                     "the formatted text {check} (a printer bug); nothing written"

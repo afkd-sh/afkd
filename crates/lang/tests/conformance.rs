@@ -121,8 +121,8 @@ enum Need {
 }
 
 impl Need {
-    fn excuses(self, side: Need) -> bool {
-        self == Need::Both || self == side
+    fn excuses(self, side: Self) -> bool {
+        self == Self::Both || self == side
     }
 }
 

@@ -222,51 +222,51 @@ enum Noun {
 impl Noun {
     fn open(self) -> &'static str {
         match self {
-            Noun::List => "[",
-            Noun::Map | Noun::Fields | Noun::Members => "{",
-            Noun::Args | Noun::Params | Noun::Returns => "(",
+            Self::List => "[",
+            Self::Map | Self::Fields | Self::Members => "{",
+            Self::Args | Self::Params | Self::Returns => "(",
         }
     }
 
     fn close(self) -> TokenKind {
         match self {
-            Noun::List => TokenKind::RBracket,
-            Noun::Map | Noun::Fields | Noun::Members => TokenKind::RBrace,
-            Noun::Args | Noun::Params | Noun::Returns => TokenKind::RParen,
+            Self::List => TokenKind::RBracket,
+            Self::Map | Self::Fields | Self::Members => TokenKind::RBrace,
+            Self::Args | Self::Params | Self::Returns => TokenKind::RParen,
         }
     }
 
     fn close_str(self) -> &'static str {
         match self {
-            Noun::List => "]",
-            Noun::Map | Noun::Fields | Noun::Members => "}",
-            Noun::Args | Noun::Params | Noun::Returns => ")",
+            Self::List => "]",
+            Self::Map | Self::Fields | Self::Members => "}",
+            Self::Args | Self::Params | Self::Returns => ")",
         }
     }
 
     /// What its items are called, in "missing `,` between …".
     fn items(self) -> &'static str {
         match self {
-            Noun::List => "list items",
-            Noun::Map => "map entries",
-            Noun::Args => "arguments",
-            Noun::Params => "parameters",
-            Noun::Returns => "return types",
-            Noun::Fields => "fields",
-            Noun::Members => "members",
+            Self::List => "list items",
+            Self::Map => "map entries",
+            Self::Args => "arguments",
+            Self::Params => "parameters",
+            Self::Returns => "return types",
+            Self::Fields => "fields",
+            Self::Members => "members",
         }
     }
 
     /// What the whole is called, in "trailing `,` in a one-line …".
     fn whole(self) -> &'static str {
         match self {
-            Noun::List => "list",
-            Noun::Map => "map",
-            Noun::Args => "argument list",
-            Noun::Params => "parameter list",
-            Noun::Returns => "return type list",
-            Noun::Fields => "field list",
-            Noun::Members => "member list",
+            Self::List => "list",
+            Self::Map => "map",
+            Self::Args => "argument list",
+            Self::Params => "parameter list",
+            Self::Returns => "return type list",
+            Self::Fields => "field list",
+            Self::Members => "member list",
         }
     }
 
@@ -274,11 +274,11 @@ impl Noun {
     /// likely mistake.
     fn starts_item(self, kind: &TokenKind) -> bool {
         match self {
-            Noun::List | Noun::Args => starts_expr(kind),
-            Noun::Map => matches!(kind, TokenKind::Ident(_) | TokenKind::Str(_)),
-            Noun::Fields | Noun::Members => matches!(kind, TokenKind::Ident(_)),
-            Noun::Params => matches!(kind, TokenKind::Ident(_) | TokenKind::Tilde),
-            Noun::Returns => matches!(kind, TokenKind::Ident(_)),
+            Self::List | Self::Args => starts_expr(kind),
+            Self::Map => matches!(kind, TokenKind::Ident(_) | TokenKind::Str(_)),
+            Self::Fields | Self::Members => matches!(kind, TokenKind::Ident(_)),
+            Self::Params => matches!(kind, TokenKind::Ident(_) | TokenKind::Tilde),
+            Self::Returns => matches!(kind, TokenKind::Ident(_)),
         }
     }
 }

@@ -239,33 +239,33 @@ impl ServiceEvent {
     /// [`QueueCapacity`](Self::QueueCapacity).
     pub fn service(&self) -> Option<&str> {
         match self {
-            ServiceEvent::Armed { service }
-            | ServiceEvent::Paused { service, .. }
-            | ServiceEvent::Queued { service, .. }
-            | ServiceEvent::Checking { service }
-            | ServiceEvent::CheckDone { service }
-            | ServiceEvent::RunStarted { service }
-            | ServiceEvent::StepEntered { service, .. }
-            | ServiceEvent::RunQueueWaiting { service, .. }
-            | ServiceEvent::RunQueueEntered { service }
-            | ServiceEvent::RunOk { service, .. }
-            | ServiceEvent::RunFailed { service, .. }
-            | ServiceEvent::AgentFinished { service, .. }
-            | ServiceEvent::Errored { service, .. }
-            | ServiceEvent::Crashed { service, .. }
-            | ServiceEvent::Draining { service }
-            | ServiceEvent::QuitRequested { service }
-            | ServiceEvent::Starting { service }
-            | ServiceEvent::Stopping { service }
-            | ServiceEvent::ControlNoOp { service }
-            | ServiceEvent::ControlRefused { service, .. }
-            | ServiceEvent::Added { service, .. }
-            | ServiceEvent::Changed { service, .. }
-            | ServiceEvent::Orphaned { service }
-            | ServiceEvent::Adopted { service }
-            | ServiceEvent::Staled { service }
-            | ServiceEvent::Dropped { service } => Some(service),
-            ServiceEvent::QueueCapacity { .. } => None,
+            Self::Armed { service }
+            | Self::Paused { service, .. }
+            | Self::Queued { service, .. }
+            | Self::Checking { service }
+            | Self::CheckDone { service }
+            | Self::RunStarted { service }
+            | Self::StepEntered { service, .. }
+            | Self::RunQueueWaiting { service, .. }
+            | Self::RunQueueEntered { service }
+            | Self::RunOk { service, .. }
+            | Self::RunFailed { service, .. }
+            | Self::AgentFinished { service, .. }
+            | Self::Errored { service, .. }
+            | Self::Crashed { service, .. }
+            | Self::Draining { service }
+            | Self::QuitRequested { service }
+            | Self::Starting { service }
+            | Self::Stopping { service }
+            | Self::ControlNoOp { service }
+            | Self::ControlRefused { service, .. }
+            | Self::Added { service, .. }
+            | Self::Changed { service, .. }
+            | Self::Orphaned { service }
+            | Self::Adopted { service }
+            | Self::Staled { service }
+            | Self::Dropped { service } => Some(service),
+            Self::QueueCapacity { .. } => None,
         }
     }
 }

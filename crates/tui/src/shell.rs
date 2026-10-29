@@ -643,7 +643,7 @@ pub struct KeyContext {
 impl KeyContext {
     /// The surface `model` gives its keys to right now.
     pub fn of(model: &DashboardModel) -> Self {
-        KeyContext {
+        Self {
             confirm: model.is_confirming(),
             help: model.is_help_open(),
             typing: model.is_filter_typing(),

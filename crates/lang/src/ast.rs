@@ -82,8 +82,8 @@ impl Item {
     /// The item's span.
     pub fn span(&self) -> Span {
         match self {
-            Item::Decl(decl) => decl.span,
-            Item::Daemon(daemon) => daemon.span,
+            Self::Decl(decl) => decl.span,
+            Self::Daemon(daemon) => daemon.span,
         }
     }
 }
@@ -135,13 +135,13 @@ impl DeclValue {
     /// The value's span.
     pub fn span(&self) -> Span {
         match self {
-            DeclValue::Const(expr) => expr.span,
-            DeclValue::Def(def) => def.span,
-            DeclValue::Proc(proc) => proc.span,
-            DeclValue::Struct(decl) => decl.span,
-            DeclValue::Enum(decl) => decl.span,
-            DeclValue::Schema(decl) => decl.span,
-            DeclValue::Instance(decl) => decl.span,
+            Self::Const(expr) => expr.span,
+            Self::Def(def) => def.span,
+            Self::Proc(proc) => proc.span,
+            Self::Struct(decl) => decl.span,
+            Self::Enum(decl) => decl.span,
+            Self::Schema(decl) => decl.span,
+            Self::Instance(decl) => decl.span,
         }
     }
 }
@@ -178,10 +178,10 @@ impl DefKind {
     /// The kind's spelling.
     pub fn as_str(self) -> &'static str {
         match self {
-            DefKind::Queue => "queue",
-            DefKind::Sandbox => "sandbox",
-            DefKind::Agent => "agent",
-            DefKind::Service => "service",
+            Self::Queue => "queue",
+            Self::Sandbox => "sandbox",
+            Self::Agent => "agent",
+            Self::Service => "service",
         }
     }
 }
@@ -386,8 +386,8 @@ impl ForIter {
     /// From the expression's, or the range's `lo`, start to its end.
     pub fn span(&self) -> Span {
         match self {
-            ForIter::Expr(expr) => expr.span,
-            ForIter::Range { lo, hi } => Span::new(lo.span.start, hi.span.end),
+            Self::Expr(expr) => expr.span,
+            Self::Range { lo, hi } => Span::new(lo.span.start, hi.span.end),
         }
     }
 }
@@ -446,11 +446,11 @@ impl SettingValue {
     /// The value's span.
     pub fn span(&self) -> Span {
         match self {
-            SettingValue::Expr(expr) => expr.span,
-            SettingValue::Jitter { span, .. } => *span,
-            SettingValue::Block(block) => block.span,
-            SettingValue::Slot(slot) => slot.span,
-            SettingValue::Body(body) => body.span,
+            Self::Expr(expr) => expr.span,
+            Self::Jitter { span, .. } => *span,
+            Self::Block(block) => block.span,
+            Self::Slot(slot) => slot.span,
+            Self::Body(body) => body.span,
         }
     }
 }
@@ -602,9 +602,9 @@ impl AssignOp {
     /// The operator's spelling.
     pub fn as_str(self) -> &'static str {
         match self {
-            AssignOp::Set => "=",
-            AssignOp::Add => "+=",
-            AssignOp::Sub => "-=",
+            Self::Set => "=",
+            Self::Add => "+=",
+            Self::Sub => "-=",
         }
     }
 }
@@ -681,7 +681,7 @@ impl Expr {
     /// A call to the prelude's `fail` (lang-v2 §7.10), which ends the run: `Some` with
     /// the reason, if one is given, when this is `fail(…)`, parentheses stripped. `fail`
     /// is reserved, so the bare name can only be the prelude's.
-    pub fn fail_call(&self) -> Option<Option<&Expr>> {
+    pub fn fail_call(&self) -> Option<Option<&Self>> {
         match &self.kind {
             ExprKind::Paren(inner) => inner.fail_call(),
             ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Name(name) if name == "fail") => {
@@ -692,7 +692,7 @@ impl Expr {
     }
 
     /// This expression with every parenthesis around it stripped: `((SITES))` is `SITES`.
-    pub fn unparen(&self) -> &Expr {
+    pub fn unparen(&self) -> &Self {
         match &self.kind {
             ExprKind::Paren(inner) => inner.unparen(),
             _ => self,
@@ -716,7 +716,7 @@ impl Expr {
     /// spelling: parentheses around the root, a part of the path or a key are seen
     /// through, so `(SITES["blog"])["dir"]` is one too. `None` for a
     /// computed or name-taken key and for any other root: a call, a map literal, `self`.
-    pub fn literal_path_root(&self) -> Option<(&Expr, &str)> {
+    pub fn literal_path_root(&self) -> Option<(&Self, &str)> {
         let expr = self.unparen();
         match &expr.kind {
             ExprKind::Name(name) => Some((expr, name)),
@@ -835,8 +835,8 @@ impl UnaryOp {
     /// The operator's spelling.
     pub fn as_str(self) -> &'static str {
         match self {
-            UnaryOp::Neg => "-",
-            UnaryOp::Not => "!",
+            Self::Neg => "-",
+            Self::Not => "!",
         }
     }
 }
@@ -878,20 +878,20 @@ impl BinaryOp {
     /// The operator's spelling.
     pub fn as_str(self) -> &'static str {
         match self {
-            BinaryOp::Or => "||",
-            BinaryOp::And => "&&",
-            BinaryOp::Eq => "==",
-            BinaryOp::Ne => "!=",
-            BinaryOp::Lt => "<",
-            BinaryOp::Le => "<=",
-            BinaryOp::Gt => ">",
-            BinaryOp::Ge => ">=",
-            BinaryOp::In => "in",
-            BinaryOp::Coalesce => "??",
-            BinaryOp::Add => "+",
-            BinaryOp::Sub => "-",
-            BinaryOp::Mul => "*",
-            BinaryOp::Div => "/",
+            Self::Or => "||",
+            Self::And => "&&",
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+            Self::In => "in",
+            Self::Coalesce => "??",
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
         }
     }
 
@@ -899,13 +899,7 @@ impl BinaryOp {
     pub fn is_comparison(self) -> bool {
         matches!(
             self,
-            BinaryOp::Eq
-                | BinaryOp::Ne
-                | BinaryOp::Lt
-                | BinaryOp::Le
-                | BinaryOp::Gt
-                | BinaryOp::Ge
-                | BinaryOp::In
+            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge | Self::In
         )
     }
 }
@@ -1061,7 +1055,7 @@ struct TriviaData {
 
 impl Trivia {
     /// No comments and no blank lines.
-    pub const NONE: Trivia = Trivia(None);
+    pub const NONE: Self = Self(None);
 
     /// The comments on the lines before the node, in order.
     pub fn leading(&self) -> &[Comment] {

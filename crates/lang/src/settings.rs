@@ -61,7 +61,7 @@ pub struct SettingsError {
 impl SettingsTree {
     /// Builds a tree from its entries, in source order.
     pub fn from_entries(entries: Vec<SettingsEntry>) -> Self {
-        SettingsTree { entries }
+        Self { entries }
     }
 
     /// The block's entries, in source order.
@@ -268,7 +268,7 @@ impl SettingsTree {
     }
 
     /// The nested block of a setting, regardless of any value beside it.
-    pub fn block(&self, key: &str) -> Option<&SettingsTree> {
+    pub fn block(&self, key: &str) -> Option<&Self> {
         self.find(key).and_then(|e| e.block.as_ref())
     }
 

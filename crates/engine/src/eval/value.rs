@@ -20,9 +20,9 @@ pub(crate) enum Val {
     Str(String),
     /// Milliseconds.
     Duration(i64),
-    List(Vec<Val>),
+    List(Vec<Self>),
     /// In byte-wise key order.
-    Map(BTreeMap<String, Val>),
+    Map(BTreeMap<String, Self>),
     /// What `sh(...)`, a `$` command or `git.fetch` returned: a `core.Process_Result` (§5.4).
     Result(Box<CallResult>),
     /// A package's error (§5.4): what a fallible call other than a process returned
@@ -50,7 +50,7 @@ pub(crate) enum Val {
     /// strconv parse's, a json getter's (§14.10), an `fs.read_file`'s (§14.2) or a
     /// `git.is_merged`'s (§14.5); only a destructuring or `_ =` takes one, and it is never
     /// stored.
-    Values(Vec<Val>),
+    Values(Vec<Self>),
 }
 
 /// A `core.Process_Result` (§5.4).
@@ -77,7 +77,7 @@ pub(crate) struct CallError {
 impl CallError {
     /// An error whose `message` is `message`.
     pub(crate) fn new(message: String) -> Self {
-        CallError {
+        Self {
             fields: BTreeMap::from([("message".to_owned(), Val::Str(message))]),
         }
     }
@@ -168,30 +168,30 @@ impl Handle {
 
 impl Val {
     /// The run-time form of `value`, known at load (§19.2).
-    pub(crate) fn from_value(value: &Value) -> Val {
+    pub(crate) fn from_value(value: &Value) -> Self {
         match value {
-            Value::Int(v) => Val::Int(*v),
-            Value::Float(v) => Val::Float(*v),
-            Value::Bool(v) => Val::Bool(*v),
-            Value::Str(v) => Val::Str(v.clone()),
-            Value::Duration(v) => Val::Duration(*v),
-            Value::Nil => Val::Nil,
-            Value::List(items) => Val::List(items.iter().map(Val::from_value).collect()),
+            Value::Int(v) => Self::Int(*v),
+            Value::Float(v) => Self::Float(*v),
+            Value::Bool(v) => Self::Bool(*v),
+            Value::Str(v) => Self::Str(v.clone()),
+            Value::Duration(v) => Self::Duration(*v),
+            Value::Nil => Self::Nil,
+            Value::List(items) => Self::List(items.iter().map(Self::from_value).collect()),
             // A struct is a map at run time (§5.8): the checker keeps the two apart.
             Value::Map(entries)
             | Value::Struct {
                 fields: entries, ..
-            } => Val::Map(
+            } => Self::Map(
                 entries
                     .iter()
-                    .map(|(k, v)| (k.clone(), Val::from_value(v)))
+                    .map(|(k, v)| (k.clone(), Self::from_value(v)))
                     .collect(),
             ),
-            Value::Instance(instance) => Val::Instance(instance.clone()),
-            Value::Proc(ProcRef::Named(identity)) => Val::Proc(identity.clone()),
+            Value::Instance(instance) => Self::Instance(instance.clone()),
+            Value::Proc(ProcRef::Named(identity)) => Self::Proc(identity.clone()),
             // The IR builder names every local proc, so this never runs; a call through
             // it is an unknown proc.
-            Value::Proc(ProcRef::Local(..)) => Val::Proc(String::new()),
+            Value::Proc(ProcRef::Local(..)) => Self::Proc(String::new()),
         }
     }
 
@@ -201,20 +201,22 @@ impl Val {
     /// its plugin sent.
     pub(crate) fn to_data(&self) -> Option<Value> {
         Some(match self {
-            Val::Int(v) => Value::Int(*v),
-            Val::Float(v) => Value::Float(*v),
-            Val::Bool(v) => Value::Bool(*v),
-            Val::Str(v) => Value::Str(v.clone()),
-            Val::Duration(v) => Value::Duration(*v),
-            Val::Nil => Value::Nil,
-            Val::List(items) => Value::List(items.iter().map(Val::to_data).collect::<Option<_>>()?),
-            Val::Map(entries) => Value::Map(
+            Self::Int(v) => Value::Int(*v),
+            Self::Float(v) => Value::Float(*v),
+            Self::Bool(v) => Value::Bool(*v),
+            Self::Str(v) => Value::Str(v.clone()),
+            Self::Duration(v) => Value::Duration(*v),
+            Self::Nil => Value::Nil,
+            Self::List(items) => {
+                Value::List(items.iter().map(Self::to_data).collect::<Option<_>>()?)
+            }
+            Self::Map(entries) => Value::Map(
                 entries
                     .iter()
                     .map(|(k, v)| Some((k.clone(), v.to_data()?)))
                     .collect::<Option<_>>()?,
             ),
-            Val::Handle(handle) => {
+            Self::Handle(handle) => {
                 let mut entries = Entries::from([
                     ("id".to_owned(), Value::Str(handle.id.clone())),
                     ("key".to_owned(), Value::Str(handle.key.clone())),
@@ -226,16 +228,16 @@ impl Val {
                 }
                 Value::Map(entries)
             }
-            Val::Instance(instance) => Value::Instance(instance.clone()),
-            Val::Result(_)
-            | Val::Error(_)
-            | Val::Reply(_)
-            | Val::Def(_)
-            | Val::Session(_)
-            | Val::Time(_)
-            | Val::Proc(_)
-            | Val::Unit
-            | Val::Values(_) => return None,
+            Self::Instance(instance) => Value::Instance(instance.clone()),
+            Self::Result(_)
+            | Self::Error(_)
+            | Self::Reply(_)
+            | Self::Def(_)
+            | Self::Session(_)
+            | Self::Time(_)
+            | Self::Proc(_)
+            | Self::Unit
+            | Self::Values(_) => return None,
         })
     }
 
@@ -245,11 +247,12 @@ impl Val {
     /// the daemon's zone with whole seconds.
     pub(crate) fn interp_text(&self) -> Result<String, String> {
         match self {
-            Val::Time(time) => Ok(time.text.clone()),
-            Val::Int(_) | Val::Float(_) | Val::Bool(_) | Val::Str(_) | Val::Duration(_) => self
-                .to_data()
-                .and_then(|value| value.interp_text())
-                .ok_or_else(|| format!("{} does not interpolate", self.describe())),
+            Self::Time(time) => Ok(time.text.clone()),
+            Self::Int(_) | Self::Float(_) | Self::Bool(_) | Self::Str(_) | Self::Duration(_) => {
+                self.to_data()
+                    .and_then(|value| value.interp_text())
+                    .ok_or_else(|| format!("{} does not interpolate", self.describe()))
+            }
             _ => Err(format!("{} does not interpolate", self.describe())),
         }
     }
@@ -257,27 +260,27 @@ impl Val {
     /// How a message names the value's kind.
     pub(crate) fn describe(&self) -> &'static str {
         match self {
-            Val::Int(_) => "an int",
-            Val::Float(_) => "a float",
-            Val::Bool(_) => "a bool",
-            Val::Str(_) => "a string",
-            Val::Duration(_) => "a duration",
-            Val::List(_) => "a list",
-            Val::Map(_) => "a map",
+            Self::Int(_) => "an int",
+            Self::Float(_) => "a float",
+            Self::Bool(_) => "a bool",
+            Self::Str(_) => "a string",
+            Self::Duration(_) => "a duration",
+            Self::List(_) => "a list",
+            Self::Map(_) => "a map",
             // Not a type: every package's error is one value here, and so is every
             // kind's reply.
-            Val::Result(_) => "a call's result",
-            Val::Error(_) => "an error",
-            Val::Reply(_) => "an agent's reply",
-            Val::Handle(_) => "a handle",
-            Val::Def(_) => "a definition",
-            Val::Instance(_) => "an instance",
-            Val::Session(_) => "a session",
-            Val::Time(_) => "a time",
-            Val::Proc(_) => "a proc",
-            Val::Unit => "nothing",
-            Val::Nil => "nil",
-            Val::Values(_) => "several values",
+            Self::Result(_) => "a call's result",
+            Self::Error(_) => "an error",
+            Self::Reply(_) => "an agent's reply",
+            Self::Handle(_) => "a handle",
+            Self::Def(_) => "a definition",
+            Self::Instance(_) => "an instance",
+            Self::Session(_) => "a session",
+            Self::Time(_) => "a time",
+            Self::Proc(_) => "a proc",
+            Self::Unit => "nothing",
+            Self::Nil => "nil",
+            Self::Values(_) => "several values",
         }
     }
 }

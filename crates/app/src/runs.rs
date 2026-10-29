@@ -83,19 +83,19 @@ pub enum RunsError {
 impl fmt::Display for RunsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RunsError::AnchorUnset => {
+            Self::AnchorUnset => {
                 write!(f, "{} to list a run corpus", anchor_unset(Family::State))
             }
-            RunsError::NoRunsBase(base) => write!(f, "no run corpus at {}", base.display()),
-            RunsError::NoSuchService { service, path } => write!(
+            Self::NoRunsBase(base) => write!(f, "no run corpus at {}", base.display()),
+            Self::NoSuchService { service, path } => write!(
                 f,
                 "no runs recorded for {service}: nothing at {}",
                 path.display()
             ),
-            RunsError::NoRecordedRuns { service } => {
+            Self::NoRecordedRuns { service } => {
                 write!(f, "{service} has run dirs, but none recorded a run")
             }
-            RunsError::Empty(base) => write!(f, "no runs recorded under {}", base.display()),
+            Self::Empty(base) => write!(f, "no runs recorded under {}", base.display()),
         }
     }
 }

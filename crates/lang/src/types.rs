@@ -27,12 +27,12 @@ pub enum Type {
     /// `duration`
     Duration,
     /// `list[T]`
-    List(Box<Type>),
+    List(Box<Self>),
     /// `map[T]`
-    Map(Box<Type>),
+    Map(Box<Self>),
     /// `T?`: a `T` or `nil` (§5.7). Never of an `Optional` or of `Unknown`; build one
     /// with [`Type::optional`].
-    Optional(Box<Type>),
+    Optional(Box<Self>),
     /// An enum (§5.2): a user one, or afkd's or a plugin's set of words.
     Enum(Arc<EnumType>),
     /// A reference to an agent of the kind: `claude.Agent`, `codex.Agent`, a plugin
@@ -102,18 +102,18 @@ pub enum Type {
 
 impl Type {
     /// The checked type of a written one, `named` giving a qualified type's.
-    pub fn from_ast(ty: &ast::Type, named: &dyn Fn(&ast::QName) -> Type) -> Self {
+    pub fn from_ast(ty: &ast::Type, named: &dyn Fn(&ast::QName) -> Self) -> Self {
         match &ty.kind {
-            TypeKind::Int => Type::Int,
-            TypeKind::Float => Type::Float,
-            TypeKind::Bool => Type::Bool,
-            TypeKind::String => Type::String,
-            TypeKind::Duration => Type::Duration,
-            TypeKind::List(item) => Type::List(Box::new(Type::from_ast(item, named))),
-            TypeKind::Map(item) => Type::Map(Box::new(Type::from_ast(item, named))),
-            TypeKind::Optional(inner) => Type::optional(Type::from_ast(inner, named)),
+            TypeKind::Int => Self::Int,
+            TypeKind::Float => Self::Float,
+            TypeKind::Bool => Self::Bool,
+            TypeKind::String => Self::String,
+            TypeKind::Duration => Self::Duration,
+            TypeKind::List(item) => Self::List(Box::new(Self::from_ast(item, named))),
+            TypeKind::Map(item) => Self::Map(Box::new(Self::from_ast(item, named))),
+            TypeKind::Optional(inner) => Self::optional(Self::from_ast(inner, named)),
             TypeKind::Named(name) => named(name),
-            TypeKind::Proc(sig) => Type::Proc(Arc::new(ProcSig {
+            TypeKind::Proc(sig) => Self::Proc(Arc::new(ProcSig {
                 params: sig
                     .params
                     .iter()
@@ -121,84 +121,84 @@ impl Type {
                         let ty = param
                             .ty
                             .as_ref()
-                            .map_or(Type::Unknown, |ty| Type::from_ast(ty, named));
+                            .map_or(Self::Unknown, |ty| Self::from_ast(ty, named));
                         (param.name.name.clone(), ty)
                     })
                     .collect(),
                 rets: sig
                     .rets
                     .iter()
-                    .map(|ty| Type::from_ast(ty, named))
+                    .map(|ty| Self::from_ast(ty, named))
                     .collect(),
             })),
-            TypeKind::Error => Type::Unknown,
+            TypeKind::Error => Self::Unknown,
         }
     }
 
     /// `T?`: `ty` or `nil`. An optional or `Unknown` is returned as it is.
-    pub fn optional(ty: Type) -> Type {
+    pub fn optional(ty: Self) -> Self {
         match ty {
-            Type::Optional(_) | Type::Never | Type::Unknown => ty,
-            ty => Type::Optional(Box::new(ty)),
+            Self::Optional(_) | Self::Never | Self::Unknown => ty,
+            ty => Self::Optional(Box::new(ty)),
         }
     }
 
     /// The type a check or `??` leaves of this one: an optional's `T`, else itself.
-    pub fn non_nil(&self) -> &Type {
+    pub fn non_nil(&self) -> &Self {
         match self {
-            Type::Optional(inner) => inner,
+            Self::Optional(inner) => inner,
             ty => ty,
         }
     }
 
     /// Whether this is a `T?`.
     pub fn is_optional(&self) -> bool {
-        matches!(self, Type::Optional(_))
+        matches!(self, Self::Optional(_))
     }
 
     /// Runtime type `core.<name>`, if it is one.
-    pub fn core(name: &str) -> Option<Type> {
+    pub fn core(name: &str) -> Option<Self> {
         Some(match name {
-            "Run" => Type::Run,
-            "Outcome" => Type::Outcome,
-            "Scope" => Type::Scope,
-            "Service" => Type::Service,
-            "Sandbox" => Type::Sandbox,
-            "Queue" => Type::Queue,
-            "Process_Result" => Type::ProcessResult,
-            "Process_Error" => Type::Error(ErrorOf::Process),
-            "Error" => Type::Error(ErrorOf::Std("core")),
+            "Run" => Self::Run,
+            "Outcome" => Self::Outcome,
+            "Scope" => Self::Scope,
+            "Service" => Self::Service,
+            "Sandbox" => Self::Sandbox,
+            "Queue" => Self::Queue,
+            "Process_Result" => Self::ProcessResult,
+            "Process_Error" => Self::Error(ErrorOf::Process),
+            "Error" => Self::Error(ErrorOf::Std("core")),
             _ => return None,
         })
     }
 
     /// Whether a value of this type may stand where `expected` is wanted.
-    pub fn fits(&self, expected: &Type) -> bool {
+    pub fn fits(&self, expected: &Self) -> bool {
         match (self, expected) {
-            (Type::Unknown, _) | (_, Type::Unknown) => true,
-            (Type::Never, _) => true,
-            (Type::List(actual), Type::List(expected))
-            | (Type::Map(actual), Type::Map(expected)) => actual.fits(expected),
-            (Type::Optional(actual), Type::Optional(expected)) => actual.fits(expected),
-            (Type::Optional(_), _) => false,
-            (actual, Type::Optional(expected)) => actual.fits(expected),
-            (Type::Proc(actual), Type::Proc(expected)) => actual.same(expected),
+            (Self::Unknown, _) | (_, Self::Unknown) => true,
+            (Self::Never, _) => true,
+            (Self::List(actual), Self::List(expected))
+            | (Self::Map(actual), Self::Map(expected)) => actual.fits(expected),
+            (Self::Optional(actual), Self::Optional(expected)) => actual.fits(expected),
+            (Self::Optional(_), _) => false,
+            (actual, Self::Optional(expected)) => actual.fits(expected),
+            (Self::Proc(actual), Self::Proc(expected)) => actual.same(expected),
             (actual, expected) => actual == expected,
         }
     }
 
     /// The one type both `self` and `other` fit, for the items of a list or map and
     /// the two sides of a comparison; `None` when they have none.
-    pub fn join(&self, other: &Type) -> Option<Type> {
+    pub fn join(&self, other: &Self) -> Option<Self> {
         Some(match (self, other) {
-            (Type::Never, other) | (other, Type::Never) => other.clone(),
-            (Type::Unknown, other) | (other, Type::Unknown) => other.clone(),
+            (Self::Never, other) | (other, Self::Never) => other.clone(),
+            (Self::Unknown, other) | (other, Self::Unknown) => other.clone(),
             (a, b) if a == b => a.clone(),
-            (Type::List(a), Type::List(b)) => Type::List(Box::new(a.join(b)?)),
-            (Type::Map(a), Type::Map(b)) => Type::Map(Box::new(a.join(b)?)),
-            (Type::Proc(a), Type::Proc(b)) if a.same(b) => self.clone(),
-            (Type::Optional(_), _) | (_, Type::Optional(_)) => {
-                Type::optional(self.non_nil().join(other.non_nil())?)
+            (Self::List(a), Self::List(b)) => Self::List(Box::new(a.join(b)?)),
+            (Self::Map(a), Self::Map(b)) => Self::Map(Box::new(a.join(b)?)),
+            (Self::Proc(a), Self::Proc(b)) if a.same(b) => self.clone(),
+            (Self::Optional(_), _) | (_, Self::Optional(_)) => {
+                Self::optional(self.non_nil().join(other.non_nil())?)
             }
             _ => return None,
         })
@@ -208,16 +208,16 @@ impl Type {
     /// decide for it, which the checker judges.
     pub fn comparable(&self) -> bool {
         match self {
-            Type::Error(_)
-            | Type::ProcessResult
-            | Type::Reply(_)
-            | Type::Scope
-            | Type::Run
-            | Type::Outcome
-            | Type::WebhookRequest
-            | Type::Schema { .. }
-            | Type::Proc(_) => false,
-            Type::List(item) | Type::Map(item) | Type::Optional(item) => item.comparable(),
+            Self::Error(_)
+            | Self::ProcessResult
+            | Self::Reply(_)
+            | Self::Scope
+            | Self::Run
+            | Self::Outcome
+            | Self::WebhookRequest
+            | Self::Schema { .. }
+            | Self::Proc(_) => false,
+            Self::List(item) | Self::Map(item) | Self::Optional(item) => item.comparable(),
             _ => true,
         }
     }
@@ -226,13 +226,13 @@ impl Type {
     pub fn ordered(&self) -> bool {
         matches!(
             self,
-            Type::Int
-                | Type::Float
-                | Type::Duration
-                | Type::String
-                | Type::Time
-                | Type::Never
-                | Type::Unknown
+            Self::Int
+                | Self::Float
+                | Self::Duration
+                | Self::String
+                | Self::Time
+                | Self::Never
+                | Self::Unknown
         )
     }
 
@@ -240,21 +240,21 @@ impl Type {
     pub fn interpolates(&self) -> bool {
         matches!(
             self,
-            Type::Int
-                | Type::Float
-                | Type::Bool
-                | Type::String
-                | Type::Enum(_)
-                | Type::Duration
-                | Type::Time
-                | Type::Never
-                | Type::Unknown
+            Self::Int
+                | Self::Float
+                | Self::Bool
+                | Self::String
+                | Self::Enum(_)
+                | Self::Duration
+                | Self::Time
+                | Self::Never
+                | Self::Unknown
         )
     }
 
     /// Whether this is a string.
     pub fn is_string(&self) -> bool {
-        matches!(self, Type::String)
+        matches!(self, Self::String)
     }
 
     /// Whether this type nests deeper than `levels`, a list or map being one level more
@@ -263,11 +263,11 @@ impl Type {
     /// deep, however deep the type is.
     pub(crate) fn nests_deeper_than(&self, levels: usize) -> bool {
         match self {
-            Type::List(item) | Type::Map(item) => match levels.checked_sub(1) {
+            Self::List(item) | Self::Map(item) => match levels.checked_sub(1) {
                 Some(inner) => item.nests_deeper_than(inner),
                 None => true,
             },
-            Type::Optional(inner) => inner.nests_deeper_than(levels),
+            Self::Optional(inner) => inner.nests_deeper_than(levels),
             _ => levels == 0,
         }
     }
@@ -276,15 +276,15 @@ impl Type {
     /// was reported already, or is not typeable here.
     pub(crate) fn holds_unknown(&self) -> bool {
         match self {
-            Type::List(item) | Type::Map(item) | Type::Optional(item) => item.holds_unknown(),
-            ty => *ty == Type::Unknown,
+            Self::List(item) | Self::Map(item) | Self::Optional(item) => item.holds_unknown(),
+            ty => *ty == Self::Unknown,
         }
     }
 
     /// Whether `?` after this type needs it in parentheses: a proc type that returns
     /// something, whose `?` would bind to its last return type.
     fn parenthesized(&self) -> bool {
-        matches!(self, Type::Proc(sig) if !sig.rets.is_empty())
+        matches!(self, Self::Proc(sig) if !sig.rets.is_empty())
     }
 }
 
@@ -302,7 +302,7 @@ impl ProcSig {
     /// Whether this and `other` are one proc type: as many parameters and returns, each
     /// fitting the other's both ways, so there is no variance and an `Unknown` part,
     /// already reported, adds no mismatch.
-    pub fn same(&self, other: &ProcSig) -> bool {
+    pub fn same(&self, other: &Self) -> bool {
         let same = |a: &Type, b: &Type| a.fits(b) && b.fits(a);
         self.params.len() == other.params.len()
             && self.rets.len() == other.rets.len()
@@ -368,8 +368,8 @@ impl AgentKind {
     /// `acme.Fast_Reply`.
     pub fn type_name(&self, suffix: &str) -> String {
         match self {
-            AgentKind::Vendor(kind) => format!("{kind}.{suffix}"),
-            AgentKind::Plugin {
+            Self::Vendor(kind) => format!("{kind}.{suffix}"),
+            Self::Plugin {
                 install,
                 kind,
                 main,
@@ -381,8 +381,8 @@ impl AgentKind {
     /// plugin's one `<leaf>.Error`, which its actions return too.
     pub fn error(&self) -> ErrorOf {
         match self {
-            AgentKind::Vendor(kind) => ErrorOf::Std(kind),
-            AgentKind::Plugin { install, .. } => ErrorOf::Plugin {
+            Self::Vendor(kind) => ErrorOf::Std(kind),
+            Self::Plugin { install, .. } => ErrorOf::Plugin {
                 install: install.clone(),
             },
         }
@@ -428,9 +428,9 @@ pub enum ErrorOf {
 impl fmt::Display for ErrorOf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ErrorOf::Std(ns) => f.write_str(ns),
-            ErrorOf::Process => f.write_str("core"),
-            ErrorOf::Plugin { install } => f.write_str(leaf(install)),
+            Self::Std(ns) => f.write_str(ns),
+            Self::Process => f.write_str("core"),
+            Self::Plugin { install } => f.write_str(leaf(install)),
         }
     }
 }
@@ -458,44 +458,44 @@ impl EnumType {
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Type::Int => f.write_str("int"),
-            Type::Float => f.write_str("float"),
-            Type::Bool => f.write_str("bool"),
-            Type::String => f.write_str("string"),
-            Type::Duration => f.write_str("duration"),
+            Self::Int => f.write_str("int"),
+            Self::Float => f.write_str("float"),
+            Self::Bool => f.write_str("bool"),
+            Self::String => f.write_str("string"),
+            Self::Duration => f.write_str("duration"),
             // An empty literal where no collection was expected.
-            Type::List(item) if **item == Type::Unknown => f.write_str("list"),
-            Type::Map(item) if **item == Type::Unknown => f.write_str("map"),
-            Type::List(item) => write!(f, "list[{item}]"),
-            Type::Map(item) => write!(f, "map[{item}]"),
+            Self::List(item) if **item == Self::Unknown => f.write_str("list"),
+            Self::Map(item) if **item == Self::Unknown => f.write_str("map"),
+            Self::List(item) => write!(f, "list[{item}]"),
+            Self::Map(item) => write!(f, "map[{item}]"),
             // `?` binds to the nearest type, so a proc that returns something is
             // parenthesized: `(proc() -> bool)?`, as `afkd fmt` prints it.
-            Type::Optional(inner) if inner.parenthesized() => write!(f, "({inner})?"),
-            Type::Optional(inner) => write!(f, "{inner}?"),
-            Type::Enum(ty) => match &ty.name {
+            Self::Optional(inner) if inner.parenthesized() => write!(f, "({inner})?"),
+            Self::Optional(inner) => write!(f, "{inner}?"),
+            Self::Enum(ty) => match &ty.name {
                 Some((_, name)) => f.write_str(name),
                 None => write!(f, "enum {{ {} }}", ty.members.join(", ")),
             },
-            Type::Agent(kind) => f.write_str(&kind.type_name("Agent")),
-            Type::Sandbox => f.write_str("core.Sandbox"),
-            Type::Queue => f.write_str("core.Queue"),
-            Type::Service => f.write_str("core.Service"),
-            Type::Run => f.write_str("core.Run"),
-            Type::Outcome => f.write_str("core.Outcome"),
-            Type::WebhookRequest => f.write_str("webhook.Request"),
-            Type::Time => f.write_str("time.Time"),
-            Type::Handle { install, name } => write!(f, "{}.{name}", leaf(install)),
-            Type::Struct { name, .. } | Type::Schema { name, .. } => f.write_str(name),
-            Type::Error(ErrorOf::Process) => f.write_str("core.Process_Error"),
-            Type::Error(of) => write!(f, "{of}.Error"),
-            Type::ProcessResult => f.write_str("core.Process_Result"),
-            Type::Reply(kind) => f.write_str(&kind.type_name("Reply")),
-            Type::Session(kind) => f.write_str(&kind.type_name("Session")),
-            Type::Scope => f.write_str("core.Scope"),
-            Type::Proc(sig) => write!(f, "{sig}"),
-            Type::Never => f.write_str("never"),
+            Self::Agent(kind) => f.write_str(&kind.type_name("Agent")),
+            Self::Sandbox => f.write_str("core.Sandbox"),
+            Self::Queue => f.write_str("core.Queue"),
+            Self::Service => f.write_str("core.Service"),
+            Self::Run => f.write_str("core.Run"),
+            Self::Outcome => f.write_str("core.Outcome"),
+            Self::WebhookRequest => f.write_str("webhook.Request"),
+            Self::Time => f.write_str("time.Time"),
+            Self::Handle { install, name } => write!(f, "{}.{name}", leaf(install)),
+            Self::Struct { name, .. } | Self::Schema { name, .. } => f.write_str(name),
+            Self::Error(ErrorOf::Process) => f.write_str("core.Process_Error"),
+            Self::Error(of) => write!(f, "{of}.Error"),
+            Self::ProcessResult => f.write_str("core.Process_Result"),
+            Self::Reply(kind) => f.write_str(&kind.type_name("Reply")),
+            Self::Session(kind) => f.write_str(&kind.type_name("Session")),
+            Self::Scope => f.write_str("core.Scope"),
+            Self::Proc(sig) => write!(f, "{sig}"),
+            Self::Never => f.write_str("never"),
             // Never shown: a mismatch with it is never reported.
-            Type::Unknown => f.write_str("unknown"),
+            Self::Unknown => f.write_str("unknown"),
         }
     }
 }
@@ -733,13 +733,10 @@ impl ParamTy {
     /// `Unknown` for a kind that is no one type, which only std functions take.
     pub(crate) fn ty(&self) -> Type {
         match self {
-            ParamTy::Is(ty) => ty.clone(),
-            ParamTy::Sized
-            | ParamTy::AnyMap
-            | ParamTy::Key
-            | ParamTy::AnyList
-            | ParamTy::Item
-            | ParamTy::Command => Type::Unknown,
+            Self::Is(ty) => ty.clone(),
+            Self::Sized | Self::AnyMap | Self::Key | Self::AnyList | Self::Item | Self::Command => {
+                Type::Unknown
+            }
         }
     }
 }

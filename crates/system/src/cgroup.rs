@@ -173,20 +173,20 @@ impl MemoryCeilings {
     /// The one sentence the daemon log, `doctor` and the docs share.
     pub fn describe(&self) -> String {
         match self {
-            MemoryCeilings::Capped(tree) => format!(
+            Self::Capped(tree) => format!(
                 "each run capped at {} of memory and {} of swap by default",
                 format_size(tree.default.memory),
                 format_size(tree.default.swap)
             ),
-            MemoryCeilings::Uncapped { reason, .. } => format!("runs are not capped: {reason}"),
+            Self::Uncapped { reason, .. } => format!("runs are not capped: {reason}"),
         }
     }
 
     /// The tree's root, the unit's own cgroup, when capped, for the exit sweep.
     pub fn tree_root(&self) -> Option<&Path> {
         match self {
-            MemoryCeilings::Capped(tree) => Some(&tree.root),
-            MemoryCeilings::Uncapped { .. } => None,
+            Self::Capped(tree) => Some(&tree.root),
+            Self::Uncapped { .. } => None,
         }
     }
 }
@@ -1147,7 +1147,7 @@ mod tests {
             // The unit's slice limits swap tighter than the machine has.
             let slice = root.parent().unwrap();
             fs::write(slice.join("memory.swap.max"), "4294967296\n").unwrap();
-            Host {
+            Self {
                 dir,
                 root,
                 steer: Steer::default(),

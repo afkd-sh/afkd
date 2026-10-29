@@ -42,8 +42,8 @@ impl Row {
     /// label exactly like a `Field`.
     pub fn cells(&self) -> &[(String, String)] {
         match self {
-            Row::Field(cell) => std::slice::from_ref(cell),
-            Row::Pair(cells) => cells,
+            Self::Field(cell) => std::slice::from_ref(cell),
+            Self::Pair(cells) => cells,
         }
     }
 }

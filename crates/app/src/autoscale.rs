@@ -83,14 +83,14 @@ impl Member {
     /// When this spare's idle spell began, or `None` for a member that is no spare.
     fn spare_since(&self) -> Option<Instant> {
         match self {
-            Member::Idle { since } | Member::QueuedToPoll { since } => Some(*since),
+            Self::Idle { since } | Self::QueuedToPoll { since } => Some(*since),
             _ => None,
         }
     }
 
     /// Whether it waits at a lane's door, whichever wait it is.
     fn at_the_door(&self) -> bool {
-        matches!(self, Member::Queued | Member::QueuedToPoll { .. })
+        matches!(self, Self::Queued | Self::QueuedToPoll { .. })
     }
 }
 
@@ -302,7 +302,7 @@ struct Retained {
 pub(crate) struct Autoscale {
     /// A handle to itself, so a minted copy reports through the fold. The upgrade fails only
     /// in teardown, where abandoning the mint is correct.
-    me: Weak<Autoscale>,
+    me: Weak<Self>,
     /// The wrapped observer, forwarded every event first, untouched.
     inner: Arc<dyn Reporter>,
     /// The status snapshot: a mint seeds an entry, a retire removes one.

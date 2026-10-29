@@ -41,18 +41,18 @@ impl ControlVerb {
     /// The verb as one word, as diagnostics and the daemon transcript name it.
     pub fn word(self) -> &'static str {
         match self {
-            ControlVerb::Start => "start",
-            ControlVerb::Stop => "stop",
-            ControlVerb::Restart => "restart",
-            ControlVerb::Run => "run",
-            ControlVerb::Abandon => "abandon",
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+            Self::Run => "run",
+            Self::Abandon => "abandon",
         }
     }
 
     /// What the operator types after `afkd` for this verb, which every quoting line prints.
     pub fn invocation(self) -> &'static str {
         match self {
-            ControlVerb::Abandon => "stop --abandon",
+            Self::Abandon => "stop --abandon",
             verb => verb.word(),
         }
     }
@@ -60,21 +60,21 @@ impl ControlVerb {
     /// What the service is once the verb settles: `<service>: <past>`.
     fn past(self) -> &'static str {
         match self {
-            ControlVerb::Start => "armed",
-            ControlVerb::Stop => "stopped",
-            ControlVerb::Restart => "restarted",
-            ControlVerb::Run => "run started",
-            ControlVerb::Abandon => "abandoned",
+            Self::Start => "armed",
+            Self::Stop => "stopped",
+            Self::Restart => "restarted",
+            Self::Run => "run started",
+            Self::Abandon => "abandoned",
         }
     }
 
     /// The verb a script's lifecycle call sends: `daemon.run` is `run`.
     pub(crate) fn of(action: LifecycleAction) -> Self {
         match action {
-            LifecycleAction::Start => ControlVerb::Start,
-            LifecycleAction::Stop => ControlVerb::Stop,
-            LifecycleAction::Restart => ControlVerb::Restart,
-            LifecycleAction::Trigger => ControlVerb::Run,
+            LifecycleAction::Start => Self::Start,
+            LifecycleAction::Stop => Self::Stop,
+            LifecycleAction::Restart => Self::Restart,
+            LifecycleAction::Trigger => Self::Run,
         }
     }
 
@@ -82,11 +82,11 @@ impl ControlVerb {
     pub(crate) fn command(self, service: &str) -> proto::Command {
         let service = service.to_owned();
         match self {
-            ControlVerb::Start => proto::Command::Start { service },
-            ControlVerb::Stop => proto::Command::Stop { service },
-            ControlVerb::Restart => proto::Command::Restart { service },
-            ControlVerb::Run => proto::Command::Run { service },
-            ControlVerb::Abandon => proto::Command::Abandon { service },
+            Self::Start => proto::Command::Start { service },
+            Self::Stop => proto::Command::Stop { service },
+            Self::Restart => proto::Command::Restart { service },
+            Self::Run => proto::Command::Run { service },
+            Self::Abandon => proto::Command::Abandon { service },
         }
     }
 }
@@ -155,7 +155,7 @@ pub(crate) struct Report {
 impl Report {
     /// A success.
     pub(crate) fn ok(line: impl Into<String>) -> Self {
-        Report {
+        Self {
             line: line.into(),
             ok: true,
         }
@@ -163,7 +163,7 @@ impl Report {
 
     /// A failure.
     pub(crate) fn fail(line: impl Into<String>) -> Self {
-        Report {
+        Self {
             line: line.into(),
             ok: false,
         }
@@ -375,7 +375,7 @@ impl Member {
     /// One member, accepted at once when [`admission`] says `Drains`.
     fn new(verb: ControlVerb, name: String, pre: Pre) -> Self {
         let accepted = admission(verb, &pre) == Admission::Drains;
-        Member {
+        Self {
             name,
             pre,
             accepted,

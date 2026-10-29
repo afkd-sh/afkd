@@ -44,11 +44,11 @@ impl From<EngineNodeStatus> for NodeStatus {
     /// Maps the engine's five statuses 1:1; it cannot emit `Unknown`.
     fn from(status: EngineNodeStatus) -> Self {
         match status {
-            EngineNodeStatus::Ok => NodeStatus::Ok,
-            EngineNodeStatus::Failed => NodeStatus::Failed,
-            EngineNodeStatus::Skipped => NodeStatus::Skipped,
-            EngineNodeStatus::Killed => NodeStatus::Killed,
-            EngineNodeStatus::Running => NodeStatus::Running,
+            EngineNodeStatus::Ok => Self::Ok,
+            EngineNodeStatus::Failed => Self::Failed,
+            EngineNodeStatus::Skipped => Self::Skipped,
+            EngineNodeStatus::Killed => Self::Killed,
+            EngineNodeStatus::Running => Self::Running,
         }
     }
 }

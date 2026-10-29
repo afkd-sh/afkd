@@ -88,8 +88,8 @@ impl StopToken {
     /// be flipped on its own. A `parallel` runs each branch under one, so it can cancel the
     /// remaining siblings on the first fault. A child of a cancelled parent is born
     /// cancelled and unlinked; of a wound-down parent, born wound down and linked.
-    pub fn child(&self) -> StopToken {
-        let child = StopToken::new();
+    pub fn child(&self) -> Self {
+        let child = Self::new();
         let mut state = lock(&self.inner.state);
         if state.cancelled {
             // A born-cancelled child needs no link.

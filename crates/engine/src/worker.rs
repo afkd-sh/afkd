@@ -203,7 +203,7 @@ impl RunOutcome {
     /// A [`RunOutcome::Finished`] with every field empty, for the call sites that only care
     /// that a run finished.
     pub fn finished() -> Self {
-        RunOutcome::Finished {
+        Self::Finished {
             turns: None,
             cost: None,
             tokens: None,

@@ -60,28 +60,28 @@ impl Scope {
     /// The dotted DSL name of this scope, for diagnostics (`output.tree`, `global`).
     fn dsl_name(self) -> &'static str {
         match self {
-            Scope::Global => "global",
-            Scope::Overview => "overview",
-            Scope::Queues => "queues",
-            Scope::Output => "output",
-            Scope::OutputTree => "output.tree",
-            Scope::OutputLog => "output.log",
-            Scope::Info => "info",
-            Scope::Confirm => "confirm",
+            Self::Global => "global",
+            Self::Overview => "overview",
+            Self::Queues => "queues",
+            Self::Output => "output",
+            Self::OutputTree => "output.tree",
+            Self::OutputLog => "output.log",
+            Self::Info => "info",
+            Self::Confirm => "confirm",
         }
     }
 
     /// The dispatch contexts a binding in this scope is live in.
     fn contexts(self) -> &'static [Ctx] {
         match self {
-            Scope::Global => &[Ctx::Global],
-            Scope::Overview => &[Ctx::Overview],
-            Scope::Queues => &[Ctx::Queues],
-            Scope::Output => &[Ctx::OutputTree, Ctx::OutputLog],
-            Scope::OutputTree => &[Ctx::OutputTree],
-            Scope::OutputLog => &[Ctx::OutputLog],
-            Scope::Info => &[Ctx::Info],
-            Scope::Confirm => &[Ctx::Confirm],
+            Self::Global => &[Ctx::Global],
+            Self::Overview => &[Ctx::Overview],
+            Self::Queues => &[Ctx::Queues],
+            Self::Output => &[Ctx::OutputTree, Ctx::OutputLog],
+            Self::OutputTree => &[Ctx::OutputTree],
+            Self::OutputLog => &[Ctx::OutputLog],
+            Self::Info => &[Ctx::Info],
+            Self::Confirm => &[Ctx::Confirm],
         }
     }
 }
@@ -117,34 +117,34 @@ impl NamedKey {
     /// The bare DSL word for this key.
     fn token(self) -> &'static str {
         match self {
-            NamedKey::Up => "up",
-            NamedKey::Down => "down",
-            NamedKey::Left => "left",
-            NamedKey::Right => "right",
-            NamedKey::Enter => "enter",
-            NamedKey::Space => "space",
-            NamedKey::Esc => "esc",
-            NamedKey::Tab => "tab",
-            NamedKey::PageUp => "pageup",
-            NamedKey::PageDown => "pagedown",
-            NamedKey::Backspace => "backspace",
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Enter => "enter",
+            Self::Space => "space",
+            Self::Esc => "esc",
+            Self::Tab => "tab",
+            Self::PageUp => "pageup",
+            Self::PageDown => "pagedown",
+            Self::Backspace => "backspace",
         }
     }
 
     /// Parses a bare word into a named key, or `None` when the word is not one.
-    fn from_token(s: &str) -> Option<NamedKey> {
+    fn from_token(s: &str) -> Option<Self> {
         Some(match s {
-            "up" => NamedKey::Up,
-            "down" => NamedKey::Down,
-            "left" => NamedKey::Left,
-            "right" => NamedKey::Right,
-            "enter" => NamedKey::Enter,
-            "space" => NamedKey::Space,
-            "esc" => NamedKey::Esc,
-            "tab" => NamedKey::Tab,
-            "pageup" => NamedKey::PageUp,
-            "pagedown" => NamedKey::PageDown,
-            "backspace" => NamedKey::Backspace,
+            "up" => Self::Up,
+            "down" => Self::Down,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "enter" => Self::Enter,
+            "space" => Self::Space,
+            "esc" => Self::Esc,
+            "tab" => Self::Tab,
+            "pageup" => Self::PageUp,
+            "pagedown" => Self::PageDown,
+            "backspace" => Self::Backspace,
             _ => return None,
         })
     }
@@ -317,7 +317,7 @@ impl Default for Keymap {
             );
             bindings.insert((scope, action), chords);
         }
-        Keymap { bindings }
+        Self { bindings }
     }
 }
 
@@ -568,7 +568,7 @@ impl Merger {
                 }
             }
         }
-        Merger { keymap, ctx }
+        Self { keymap, ctx }
     }
 
     /// Merges one update, last writer wins, warning for each chord taken from a different

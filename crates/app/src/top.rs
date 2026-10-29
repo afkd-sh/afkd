@@ -58,8 +58,8 @@ impl Target {
     /// The endpoint label for the header and every diagnostic.
     pub(crate) fn label(&self) -> String {
         match self {
-            Target::Uds(path) => path.display().to_string(),
-            Target::Tcp { addr, .. } => addr.clone(),
+            Self::Uds(path) => path.display().to_string(),
+            Self::Tcp { addr, .. } => addr.clone(),
         }
     }
 
@@ -67,8 +67,8 @@ impl Target {
     /// is hidden.
     fn display(&self) -> Option<String> {
         match self {
-            Target::Uds(_) => None,
-            Target::Tcp { addr, .. } => Some(addr.clone()),
+            Self::Uds(_) => None,
+            Self::Tcp { addr, .. } => Some(addr.clone()),
         }
     }
 
@@ -76,7 +76,7 @@ impl Target {
     /// the tree half as a `Frame::Backfill` burst instead; its log pane still starts empty,
     /// since the log overlap guard is armed from the texts a local backfill pushed.
     fn is_local(&self) -> bool {
-        matches!(self, Target::Uds(_))
+        matches!(self, Self::Uds(_))
     }
 }
 
@@ -206,7 +206,7 @@ impl AttachError {
                  `daemon {{ listen }}`?"
             ),
         };
-        AttachError {
+        Self {
             message,
             retryable: true,
             challenged: false,
@@ -215,7 +215,7 @@ impl AttachError {
 
     /// A transport-level fault: the daemon is not up yet, so keep retrying.
     fn retryable(message: impl Into<String>) -> Self {
-        AttachError {
+        Self {
             message: message.into(),
             retryable: true,
             challenged: false,
@@ -225,7 +225,7 @@ impl AttachError {
     /// A permanent fault (incompatible proto / reject / malformed socket): tear the TUI
     /// down and exit 1 — retrying cannot fix it.
     fn fatal(message: impl Into<String>) -> Self {
-        AttachError {
+        Self {
             message: message.into(),
             retryable: false,
             challenged: false,
@@ -235,7 +235,7 @@ impl AttachError {
     /// The endpoint is password-gated and this dial carried none: [`run_top`] answers it
     /// with a prompt and one redial.
     fn challenged() -> Self {
-        AttachError {
+        Self {
             message: "the daemon requires a password".to_owned(),
             retryable: false,
             challenged: true,
@@ -1053,8 +1053,8 @@ impl TopCommand {
     #[cfg(test)]
     fn sent(self) -> Vec<Dispatch> {
         match self {
-            TopCommand::Send(batch) => batch,
-            TopCommand::Refused(_) => Vec::new(),
+            Self::Send(batch) => batch,
+            Self::Refused(_) => Vec::new(),
         }
     }
 }

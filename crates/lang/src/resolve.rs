@@ -398,9 +398,9 @@ enum Role {
 impl Role {
     fn noun(self) -> &'static str {
         match self {
-            Role::Param => "parameter",
-            Role::Local => "local",
-            Role::Loop => "loop variable",
+            Self::Param => "parameter",
+            Self::Local => "local",
+            Self::Loop => "loop variable",
         }
     }
 }

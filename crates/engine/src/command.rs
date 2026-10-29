@@ -114,16 +114,16 @@ impl ShellCommand {
     /// The script `/bin/sh -c` runs: the line, or `"$@"` for a program and its arguments.
     pub fn script(&self) -> &str {
         match self {
-            ShellCommand::Line(line) => line,
-            ShellCommand::Argv(_) => "\"$@\"",
+            Self::Line(line) => line,
+            Self::Argv(_) => "\"$@\"",
         }
     }
 
     /// The positional arguments the script is given; none for a line.
     pub fn items(&self) -> &[String] {
         match self {
-            ShellCommand::Line(_) => &[],
-            ShellCommand::Argv(items) => items,
+            Self::Line(_) => &[],
+            Self::Argv(items) => items,
         }
     }
 
@@ -132,8 +132,8 @@ impl ShellCommand {
     /// [shell-quoted](shell_quote): `docker stop 'my box'`.
     pub fn label(&self) -> String {
         match self {
-            ShellCommand::Line(line) => line.clone(),
-            ShellCommand::Argv(items) => items
+            Self::Line(line) => line.clone(),
+            Self::Argv(items) => items
                 .iter()
                 .enumerate()
                 .map(|(i, item)| match is_bare_word(item, i == 0) {
@@ -148,13 +148,13 @@ impl ShellCommand {
 
 impl From<String> for ShellCommand {
     fn from(line: String) -> Self {
-        ShellCommand::Line(line)
+        Self::Line(line)
     }
 }
 
 impl From<&str> for ShellCommand {
     fn from(line: &str) -> Self {
-        ShellCommand::Line(line.to_owned())
+        Self::Line(line.to_owned())
     }
 }
 

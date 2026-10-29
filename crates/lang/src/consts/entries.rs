@@ -29,7 +29,7 @@ pub struct Entries(Vec<Entry>);
 impl Entries {
     /// No entries.
     pub const fn new() -> Self {
-        Entries(Vec::new())
+        Self(Vec::new())
     }
 
     /// Entries from pairs in written order, the first of a key written twice kept, as a
@@ -40,7 +40,7 @@ impl Entries {
         pairs.dedup_by(|(later, _), (earlier, _)| later == earlier);
         // A pushed list holds four slots for one entry.
         pairs.shrink_to_fit();
-        Entries(pairs)
+        Self(pairs)
     }
 
     /// How many entries there are.
@@ -106,7 +106,7 @@ impl FromIterator<Entry> for Entries {
     fn from_iter<I: IntoIterator<Item = Entry>>(pairs: I) -> Self {
         let mut pairs: Vec<Entry> = pairs.into_iter().collect();
         pairs.reverse();
-        Entries::first_wins(pairs)
+        Self::first_wins(pairs)
     }
 }
 

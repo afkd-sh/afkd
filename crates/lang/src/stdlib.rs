@@ -59,46 +59,43 @@ enum StdTy {
 impl StdTy {
     fn param(self) -> ParamTy {
         match self {
-            StdTy::Sized => ParamTy::Sized,
-            StdTy::AnyMap => ParamTy::AnyMap,
-            StdTy::Key => ParamTy::Key,
-            StdTy::AnyList => ParamTy::AnyList,
-            StdTy::Item => ParamTy::Item,
-            StdTy::Command => ParamTy::Command,
+            Self::Sized => ParamTy::Sized,
+            Self::AnyMap => ParamTy::AnyMap,
+            Self::Key => ParamTy::Key,
+            Self::AnyList => ParamTy::AnyList,
+            Self::Item => ParamTy::Item,
+            Self::Command => ParamTy::Command,
             ty => ParamTy::Is(ty.ty()),
         }
     }
 
     fn ty(self) -> Type {
         match self {
-            StdTy::Int => Type::Int,
-            StdTy::Float => Type::Float,
-            StdTy::Bool => Type::Bool,
-            StdTy::Str => Type::String,
-            StdTy::Duration => Type::Duration,
-            StdTy::Time => Type::Time,
-            StdTy::Env => Type::Map(Box::new(Type::String)),
-            StdTy::Sandbox => Type::Sandbox,
-            StdTy::Service => Type::Service,
-            StdTy::Queue => Type::Queue,
-            StdTy::Error(ns) => Type::optional(Type::Error(ErrorOf::Std(ns))),
-            StdTy::OptStr => Type::optional(Type::String),
-            StdTy::OptBool => Type::optional(Type::Bool),
-            StdTy::OptInt => Type::optional(Type::Int),
-            StdTy::OptFloat => Type::optional(Type::Float),
-            StdTy::StrList => Type::List(Box::new(Type::String)),
-            StdTy::IntList => Type::List(Box::new(Type::Int)),
-            StdTy::ProcessResult => Type::ProcessResult,
-            StdTy::Scope => Type::Scope,
-            StdTy::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
-            StdTy::Session(kind) => Type::Session(AgentKind::Vendor(kind)),
-            StdTy::Never => Type::Never,
-            StdTy::Sized
-            | StdTy::AnyMap
-            | StdTy::Key
-            | StdTy::AnyList
-            | StdTy::Item
-            | StdTy::Command => Type::Unknown,
+            Self::Int => Type::Int,
+            Self::Float => Type::Float,
+            Self::Bool => Type::Bool,
+            Self::Str => Type::String,
+            Self::Duration => Type::Duration,
+            Self::Time => Type::Time,
+            Self::Env => Type::Map(Box::new(Type::String)),
+            Self::Sandbox => Type::Sandbox,
+            Self::Service => Type::Service,
+            Self::Queue => Type::Queue,
+            Self::Error(ns) => Type::optional(Type::Error(ErrorOf::Std(ns))),
+            Self::OptStr => Type::optional(Type::String),
+            Self::OptBool => Type::optional(Type::Bool),
+            Self::OptInt => Type::optional(Type::Int),
+            Self::OptFloat => Type::optional(Type::Float),
+            Self::StrList => Type::List(Box::new(Type::String)),
+            Self::IntList => Type::List(Box::new(Type::Int)),
+            Self::ProcessResult => Type::ProcessResult,
+            Self::Scope => Type::Scope,
+            Self::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
+            Self::Session(kind) => Type::Session(AgentKind::Vendor(kind)),
+            Self::Never => Type::Never,
+            Self::Sized | Self::AnyMap | Self::Key | Self::AnyList | Self::Item | Self::Command => {
+                Type::Unknown
+            }
         }
     }
 }

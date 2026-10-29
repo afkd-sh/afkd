@@ -28,10 +28,10 @@ pub enum FormatError {
 impl fmt::Display for FormatError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FormatError::Syntax(diagnostics) => {
+            Self::Syntax(diagnostics) => {
                 write!(f, "the file has {} syntax error(s)", diagnostics.len())
             }
-            FormatError::Unsound(check) => write!(f, "the formatted text {check}"),
+            Self::Unsound(check) => write!(f, "the formatted text {check}"),
         }
     }
 }

@@ -115,7 +115,7 @@ enum Expect {
 
 impl Adversary {
     fn new(name: &str, files: Vec<(String, Vec<u8>)>, expect: Expect) -> Self {
-        Adversary {
+        Self {
             name: name.to_owned(),
             files,
             links: Vec::new(),
@@ -1158,7 +1158,7 @@ struct Reported {
 
 impl Reported {
     /// The §18.1 object on one line of the JSON run's stderr.
-    fn parse(line: &str) -> Option<Reported> {
+    fn parse(line: &str) -> Option<Self> {
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
         let text = |key: &str| value.get(key)?.as_str().map(str::to_owned);
         let texts = |key: &str| -> Option<Vec<String>> {
@@ -1169,7 +1169,7 @@ impl Reported {
                 .map(|item| item.as_str().map(str::to_owned))
                 .collect()
         };
-        Some(Reported {
+        Some(Self {
             file: text("file")?,
             line: usize::try_from(value.get("line")?.as_u64()?).ok()?,
             severity: text("severity")?,

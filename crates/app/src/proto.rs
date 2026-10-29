@@ -86,11 +86,11 @@ pub(crate) enum Handshake {
 impl std::fmt::Debug for Handshake {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Handshake::Hello { proto, .. } => f
+            Self::Hello { proto, .. } => f
                 .debug_struct("Hello")
                 .field("proto", proto)
                 .finish_non_exhaustive(),
-            Handshake::Welcome {
+            Self::Welcome {
                 proto,
                 daemon,
                 auth,
@@ -100,15 +100,13 @@ impl std::fmt::Debug for Handshake {
                 .field("daemon", daemon)
                 .field("auth", auth)
                 .finish(),
-            Handshake::Reject { proto, message } => f
+            Self::Reject { proto, message } => f
                 .debug_struct("Reject")
                 .field("proto", proto)
                 .field("message", message)
                 .finish(),
-            Handshake::Challenge { proto } => {
-                f.debug_struct("Challenge").field("proto", proto).finish()
-            }
-            Handshake::Unknown => f.write_str("Unknown"),
+            Self::Challenge { proto } => f.debug_struct("Challenge").field("proto", proto).finish(),
+            Self::Unknown => f.write_str("Unknown"),
         }
     }
 }
@@ -571,7 +569,7 @@ impl Meta {
     /// A bare [`Reloaded`](Meta::Reloaded) with only its outcome and message, the shape a
     /// no-change or failed reload broadcasts.
     pub fn reloaded(outcome: ReloadOutcome, message: String) -> Self {
-        Meta::Reloaded {
+        Self::Reloaded {
             message,
             outcome,
             added: Vec::new(),
