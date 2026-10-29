@@ -1417,7 +1417,8 @@ mod tests {
         git(&["commit", "-qm", "seed"]);
 
         let captured = afkd_engine::testutil::RecordingSink::shared();
-        let sink: Arc<dyn afkd_engine::log::LogSink> = captured.clone();
+        let sink: Arc<dyn afkd_engine::log::LogSink> =
+            Arc::<afkd_engine::testutil::RecordingSink>::clone(&captured);
         let runner = ServiceRunner::new(
             Arc::new(RecordingWorker::new()),
             ChildProcessGroups::new(),

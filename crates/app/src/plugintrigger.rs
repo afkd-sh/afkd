@@ -295,7 +295,10 @@ fn entry_json(entry: &SettingsEntry) -> serde_json::Value {
 impl PluginSpine {
     /// Assembles the spine for `decl`, reading only the two keys afkd owns. `service_name` is
     /// the real name, a pool copy's `.1` included; the park owner is derived here.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per collaborator the spine is assembled from"
+    )]
     pub(crate) fn new(
         decl: &PluginKind,
         settings: &SettingsTree,
@@ -713,6 +716,10 @@ impl Pipe {
         groups: &ChildProcessGroups,
         kill: impl FnOnce(afkd_system::Pid),
     ) -> Option<OomKill> {
+        #[expect(
+            clippy::unneeded_field_pattern,
+            reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+        )]
         let Self {
             stdin,
             replies,
@@ -2561,7 +2568,10 @@ main = true
             )
         }
 
-        #[allow(clippy::too_many_arguments)]
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "a fixture that takes each part a spine is assembled from"
+        )]
         fn assemble(
             plugin: &Plugin,
             settings: Vec<SettingsEntry>,

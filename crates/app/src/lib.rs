@@ -10,7 +10,14 @@
 //! `ProviderRegistry::builtin`; neither `config` nor `engine` learns it exists.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "a failing test panics, so an unwrap is its assertion"
+    )
+)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::IsTerminal;
@@ -852,7 +859,10 @@ const RELOAD_NEEDS_CONFINER: &str =
 /// survive a `Q`, dodge a force-stop, or overlap the service it must not. The reload's
 /// provider settings are written into the retained table only once applied. The warnings
 /// print to the daemon's stderr on every arm.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per daemon-wide registry the built services share"
+)]
 pub(crate) fn build_reload(
     providers: &ProviderRegistry,
     path: impl AsRef<Path>,
@@ -944,7 +954,10 @@ fn collect_unbundled_skill_warnings(
 
 /// Assembles one [`SupervisedService`] per service in `config`, validating every agent and
 /// trigger through its provider.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per daemon-wide registry the built services share"
+)]
 fn build_services(
     providers: &ProviderRegistry,
     config: &Config,
@@ -973,7 +986,10 @@ fn build_services(
 /// [`build_services`] narrowed to the one service `only` names (an `instances auto` mint),
 /// so a mint does not re-run every other trigger factory. `config` stays the config of
 /// record, so the roster and the console column width still see the whole daemon.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per daemon-wide registry the built services share"
+)]
 fn build_selected(
     providers: &ProviderRegistry,
     config: &Config,

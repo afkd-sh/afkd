@@ -242,8 +242,13 @@ fn lower_plugin_config(config: &ir::PluginConfig) -> PluginConfig {
 /// keymap refuses (an unknown scope, action or chord, a collision), in the keymap's own
 /// words.
 #[derive(Debug, Default)]
-// `lower_top` and its faults are the loader's alone, and the wasm build has no loader.
-#[cfg_attr(target_family = "wasm", expect(dead_code))]
+#[cfg_attr(
+    target_family = "wasm",
+    expect(
+        dead_code,
+        reason = "`lower_top` and its faults are the loader's alone, which the wasm build lacks"
+    )
+)]
 pub(crate) struct TopFaults {
     pub(crate) lower: Vec<LowerError>,
     pub(crate) keys: Vec<Finding>,
@@ -252,8 +257,13 @@ pub(crate) struct TopFaults {
 /// Lowers `top.afkd`'s settings (§17.2), read from `file`, onto the client's model:
 /// `endpoint`, `password` and `color` as the client [`TopSetting`] (`None` when none is
 /// written), and `keys` merged onto the default [`Keymap`] by the one keymap lowering.
-// Called by the loader alone, which the wasm build compiles out.
-#[cfg_attr(target_family = "wasm", expect(dead_code))]
+#[cfg_attr(
+    target_family = "wasm",
+    expect(
+        dead_code,
+        reason = "called by the loader alone, which the wasm build compiles out"
+    )
+)]
 pub(crate) fn lower_top(
     settings: &ir::Settings,
     file: &Path,

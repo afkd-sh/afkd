@@ -3,7 +3,7 @@
 //! trees in a temp dir for the resolver's.
 
 // Each test binary compiles this module and uses only part of it.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test binary uses only part of this module")]
 
 use afkd_lang::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
@@ -1401,7 +1401,7 @@ pub(crate) fn assert_typecheck(
 /// Asserts that `actual` is `expected`.
 #[track_caller]
 pub(crate) fn assert_text(actual: &str, expected: &str) {
-    assert_eq!(actual, expected);
+    assert_eq!(actual, expected, "the text differs from the expected");
 }
 
 /// Each top-level name of package `pkg` with its identity and value, one per line:

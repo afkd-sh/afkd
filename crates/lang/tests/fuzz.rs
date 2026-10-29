@@ -1379,7 +1379,7 @@ fn a_span_off_the_file_inside_a_character_or_backwards_is_reported() {
             diagnostic = diagnostic.note_at("there", at);
         }
         Found {
-            file: file.clone(),
+            file: Arc::clone(&file),
             diagnostic,
         }
     };

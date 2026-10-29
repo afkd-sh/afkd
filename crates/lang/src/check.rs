@@ -2147,7 +2147,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Declares local `name` of `ty`.
-    fn declare(&mut self, sc: &mut Scope<'a>, name: &'a Ident, ty: Type) {
+    fn declare(&self, sc: &mut Scope<'a>, name: &'a Ident, ty: Type) {
         if name.name == "_" {
             return;
         }
@@ -3047,7 +3047,7 @@ impl<'a> Checker<'a> {
         ty
     }
 
-    fn name(&mut self, sc: &mut Scope<'a>, name: &str, span: Span, pos: Pos) -> Type {
+    fn name(&mut self, sc: &Scope<'a>, name: &str, span: Span, pos: Pos) -> Type {
         if name == "_" {
             // Reported by the resolver.
             return Type::Unknown;

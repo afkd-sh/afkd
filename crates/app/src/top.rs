@@ -701,9 +701,10 @@ pub(crate) enum Repaint {
 
 /// Whether this loop iteration paints: `Coalesced` only in the run view, so a busy
 /// service's stream paints the overview at 1 Hz, not the poll's 10 Hz.
-// The four bools are the facts the predicate combines, each passed by name at its one
-// production call, so a type over them would only rename them.
-#[allow(clippy::fn_params_excessive_bools)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the bools are the facts the predicate combines, each passed by name at its one call"
+)]
 fn should_draw(
     pending_redraw: bool,
     repaint: Repaint,
@@ -877,6 +878,10 @@ where
             model.apply_config_order(&order);
             Repaint::Now
         }
+        #[expect(
+            clippy::unneeded_field_pattern,
+            reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+        )]
         Frame::Meta(Meta::Reloaded {
             message,
             // Read only for the line's class: `Failed` kept the previous config and wears
@@ -2205,9 +2210,9 @@ mod tests {
     /// [`apply_frame`]'s `Reloaded` arm; the optimistic group (`Starting`/`Stopping`, and the
     /// `ControlNoOp`/`ControlRefused` that take one back) is minted by the control dispatch
     /// and [`apply_frame`]'s `ControlNoOp`/`ControlRefused` arms.
-    // Allowed because the guard is a *compile-time* check: it is never called, by design, so
+    // The guard is a *compile-time* check: it is never called, by design, so
     // rustc sees it as dead. Deleting it would let a new `ServiceEvent` variant land unwired.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "a compile-time guard, never called")]
     fn every_service_event_is_constructable(e: ServiceEvent) {
         match e {
             ServiceEvent::Armed { .. }

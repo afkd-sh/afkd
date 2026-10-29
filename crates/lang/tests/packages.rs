@@ -57,7 +57,11 @@ fn load_tree(dir: &TempDir, installed: &[InstalledPlugin]) -> Program {
 
 #[track_caller]
 fn assert_rendered(dir: &TempDir, installed: &[InstalledPlugin], expected: &str) {
-    assert_eq!(load_tree(dir, installed).render_diagnostics(), expected);
+    assert_eq!(
+        load_tree(dir, installed).render_diagnostics(),
+        expected,
+        "the rendered diagnostics"
+    );
 }
 
 /// The loaded packages' names.
@@ -778,7 +782,7 @@ fn file_of(bytes: usize) -> String {
     text.push_str("//");
     text.push_str(&"a".repeat(bytes - text.len() - 1));
     text.push('\n');
-    assert_eq!(text.len(), bytes);
+    assert_eq!(text.len(), bytes, "the padded text is {bytes} bytes");
     text
 }
 

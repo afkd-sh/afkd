@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.444"
+version = "0.2.445"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -65,8 +65,16 @@ missing_docs = "warn"
 # lint list; the code-quality bar (`docs/agents/10-code.md`) names the source, and
 # `clippy.toml` configures the ones that take settings.
 [workspace.lints.clippy]
+# Clippy's lint list: a lint is silenced by `#[expect]`, which fails once the lint stops firing.
+allow_attributes = "warn"
+# Clippy's lint list: every `allow` or `expect` says why in its `reason`.
+allow_attributes_without_reason = "warn"
 # Style guide, items: `extern crate`, then `use`, then `mod`, then every other item.
 arbitrary_source_item_ordering = "warn"
+# Clippy's lint list: a reference-counted pointer is cloned as `Arc::clone(&p)`, not `p.clone()`.
+clone_on_ref_ptr = "warn"
+# Clippy's lint list: no `dbg!` is left in.
+dbg_macro = "warn"
 # C-COMMON-TRAITS: a type that can be `Eq` says so.
 derive_partial_eq_without_eq = "warn"
 # RFC 1574: an identifier in prose is a code span.
@@ -76,13 +84,29 @@ fn_params_excessive_bools = "warn"
 # C-ITER: a collection with `iter()` iterates by reference in a `for` loop, and back.
 into_iter_without_iter = "warn"
 iter_without_into_iter = "warn"
+# Clippy's lint list: an assertion says what failed.
+missing_assert_message = "warn"
 # C-FAILURE: a public fn says when it returns `Err` and when it panics.
 missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 # Rust book ch. 7: a module with children is `foo.rs` beside `foo/`, never `foo/mod.rs`.
 mod_module_files = "warn"
+# Clippy's lint list: a parameter the body only reads is taken by `&`, not `&mut`.
+needless_pass_by_ref_mut = "warn"
+# Clippy's lint list: a trait method's impl keeps the trait's parameter names.
+renamed_function_params = "warn"
+# Clippy's lint list: a pattern that binds every field has no `..`.
+rest_pat_in_fully_bound_structs = "warn"
 # Clippy's lint list: a `&str` becomes a `String` by `to_owned()`, not `to_string()`.
 str_to_string = "warn"
+# Clippy's lint list: no `todo!` is left in.
+todo = "warn"
+# Clippy's lint list: an error is returned as `Err(e)`, not raised by `Err(e)?`.
+try_err = "warn"
+# Clippy's lint list: no `unimplemented!` is left in.
+unimplemented = "warn"
+# Clippy's lint list: a pattern skips a field it does not read with `..`, not `field: _`.
+unneeded_field_pattern = "warn"
 # Clippy's lint list: an impl writes its own type as `Self`, not by name.
 use_self = "warn"
 

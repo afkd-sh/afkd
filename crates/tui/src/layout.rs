@@ -5094,7 +5094,6 @@ mod tests {
     /// Opens the peek on a single top-level service carrying one **closed** node of `kind`/
     /// `status` with the given rail facts (elapsed/out/cost), so a layout test can assert the
     /// peek line's metadata rail (result/duration/output/cost) matches the run tree.
-    #[allow(clippy::too_many_arguments)]
     fn peeked_closed(
         kind: afkd_engine::trace::NodeKind,
         label: &str,

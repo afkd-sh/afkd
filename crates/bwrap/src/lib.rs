@@ -10,7 +10,14 @@
 //! access; any probe error is skipped. The tests assert the argv without running `bwrap`.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "a failing test panics, so an unwrap is its assertion"
+    )
+)]
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

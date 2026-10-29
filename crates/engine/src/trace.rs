@@ -254,7 +254,10 @@ impl TraceHandle {
     }
 
     /// Emits an [`TraceEvent::Closed`] for `id` with its terminal outcome.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per field of the `Closed` event it emits"
+    )]
     pub fn closed(
         &self,
         id: u64,

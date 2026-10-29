@@ -43,7 +43,10 @@ worker :: service(interval) {
 // The test deliberately leaks the raw `Child` without `wait()`ing it: the whole point
 // is that *nothing in the test* reaps the daemon, so a death can only be the kernel's
 // pdeathsig. The zombie is reaped by the test process at exit (its parent), or by init.
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "the test leaks the child, so only pdeathsig can kill it"
+)]
 #[test]
 fn pdeathsig_kills_a_spawned_daemon_when_its_spawner_thread_exits() {
     let dir = dir_with_config(CONFIG);

@@ -8,7 +8,14 @@
 //! dependency arrow points *into* this crate, so effectful code cannot leak back in.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "a failing test panics, so an unwrap is its assertion"
+    )
+)]
 
 pub mod action;
 pub mod active_runs;

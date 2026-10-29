@@ -9,7 +9,14 @@
 //! source, not a live binary, so each sits in one pure function pinned by its tests.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "a failing test panics, so an unwrap is its assertion"
+    )
+)]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

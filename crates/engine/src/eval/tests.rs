@@ -793,7 +793,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
     let h = Harness::files(&[("daemon.afkd", &daemon)]);
     let plugin = RecordingActions::refusing("move_to", "the board is held — 保持中");
     let mut ctx = h.ctx();
-    ctx.actions = ActionHandle::new(plugin.clone());
+    ctx.actions = ActionHandle::new(Arc::<RecordingActions>::clone(&plugin));
     let interp = h.interp(&h.commands);
     let evaluator = Evaluator {
         seams: &interp,
@@ -856,7 +856,11 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
         .find(|w| w.name == "tidy")
         .unwrap();
     assert_eq!(
-        h.run_body(&h.commands, &Body::new(Some(tidy.code.clone())), &h.ctx()),
+        h.run_body(
+            &h.commands,
+            &Body::new(Some(Arc::clone(&tidy.code))),
+            &h.ctx()
+        ),
         h.fault("tidy ::", "a proc takes parameters: call it from code")
     );
     assert!(h.commands.seen().is_empty());
@@ -5219,7 +5223,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
     )]);
     let plugin = RecordingActions::refusing("comment", "board is read-only — 読み取り専用");
     let mut ctx = h.ctx();
-    ctx.actions = ActionHandle::new(plugin.clone());
+    ctx.actions = ActionHandle::new(Arc::<RecordingActions>::clone(&plugin));
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
     let text = |t: &str| Value::Str(t.into());
     assert_eq!(
@@ -5373,7 +5377,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
     // The service's own trigger child serves its plugin: the call goes over it.
     let own = Arc::new(RecordingActions::default());
     let mut ctx = h.ctx();
-    ctx.actions = ActionHandle::new(own.clone());
+    ctx.actions = ActionHandle::new(Arc::<RecordingActions>::clone(&own));
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
     assert_eq!(own.calls().len(), 1);
     assert!(h.per_calls().is_empty(), "{:?}", h.per_calls());
@@ -5381,7 +5385,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
     // A trigger child of another plugin does not: the call gets a child of its own.
     let other = RecordingActions::serving("@test/other");
     let mut ctx = h.ctx();
-    ctx.actions = ActionHandle::new(other.clone());
+    ctx.actions = ActionHandle::new(Arc::<RecordingActions>::clone(&other));
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
     assert!(other.calls().is_empty(), "{:?}", other.calls());
     let calls = h.per_calls();

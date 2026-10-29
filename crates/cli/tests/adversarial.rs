@@ -801,7 +801,7 @@ fn file_of(bytes: usize) -> String {
     text.push_str("//");
     text.push_str(&"a".repeat(bytes - text.len() - 1));
     text.push('\n');
-    assert_eq!(text.len(), bytes);
+    assert_eq!(text.len(), bytes, "the padded text is {bytes} bytes");
     text
 }
 

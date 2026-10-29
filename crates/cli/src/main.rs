@@ -3,7 +3,14 @@
 //! headlessly; the dashboard is the separate `afkd top` client.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "a failing test panics, so an unwrap is its assertion"
+    )
+)]
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};

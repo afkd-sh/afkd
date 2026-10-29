@@ -31,7 +31,10 @@ fn assert_tiles(src: &str) {
     for (span, _) in highlight(src) {
         assert_eq!(span.start, end, "a gap or overlap at {end} in {src:?}");
         assert!(span.end > span.start, "an empty piece at {end} in {src:?}");
-        assert!(src.is_char_boundary(span.start) && src.is_char_boundary(span.end));
+        assert!(
+            src.is_char_boundary(span.start) && src.is_char_boundary(span.end),
+            "a piece splits a char at {end} in {src:?}"
+        );
         end = span.end;
     }
     assert_eq!(end, src.len(), "the pieces stop short of {src:?}'s end");

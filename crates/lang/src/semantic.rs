@@ -59,6 +59,10 @@ impl<T: StripSpans> StripSpans for Box<T> {
 
 impl StripSpans for Service {
     fn strip_spans(&mut self) {
+        #[expect(
+            clippy::unneeded_field_pattern,
+            reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+        )]
         let Self {
             name: _,
             line,
@@ -106,6 +110,10 @@ impl StripSpans for Service {
 
 impl StripSpans for Agent {
     fn strip_spans(&mut self) {
+        #[expect(
+            clippy::unneeded_field_pattern,
+            reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+        )]
         let Self {
             name: _,
             // Not a span: a pure function of the kept `name`.

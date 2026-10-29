@@ -679,7 +679,6 @@ pub struct ParkSwitch {
 
 impl ParkSwitch {
     /// A fresh, un-cancelled switch.
-    #[allow(clippy::new_ret_no_self)] // shared by a test and its clock(s), so always Arc-wrapped
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             cancelled: Mutex::new(false),

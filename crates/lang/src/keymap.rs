@@ -7,8 +7,13 @@
 //! stack by precedence, so a chord in a nearer context shadows the same chord further out
 //! rather than colliding with it.
 
-// The lowering half is reached only from the loader, which the wasm build lacks.
-#![cfg_attr(target_family = "wasm", expect(dead_code))]
+#![cfg_attr(
+    target_family = "wasm",
+    expect(
+        dead_code,
+        reason = "the lowering half is reached only from the loader, which the wasm build lacks"
+    )
+)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;

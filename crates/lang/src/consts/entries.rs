@@ -103,8 +103,8 @@ impl Entries {
 
 /// The later of a key written twice wins, as a `BTreeMap` collected keeps it.
 impl FromIterator<Entry> for Entries {
-    fn from_iter<I: IntoIterator<Item = Entry>>(pairs: I) -> Self {
-        let mut pairs: Vec<Entry> = pairs.into_iter().collect();
+    fn from_iter<I: IntoIterator<Item = Entry>>(iter: I) -> Self {
+        let mut pairs: Vec<Entry> = iter.into_iter().collect();
         pairs.reverse();
         Self::first_wins(pairs)
     }
@@ -114,9 +114,9 @@ impl FromIterator<Entry> for Entries {
 /// `BTreeMap::extend` keeps it. The entries are collected again rather than inserted one by
 /// one, since each insert moves the entries after it.
 impl Extend<Entry> for Entries {
-    fn extend<I: IntoIterator<Item = Entry>>(&mut self, pairs: I) {
+    fn extend<I: IntoIterator<Item = Entry>>(&mut self, iter: I) {
         let held = std::mem::take(&mut self.0);
-        *self = held.into_iter().chain(pairs).collect();
+        *self = held.into_iter().chain(iter).collect();
     }
 }
 
@@ -148,8 +148,8 @@ impl<'a> IntoIterator for &'a Entries {
 impl Index<&str> for Entries {
     type Output = Value;
 
-    fn index(&self, key: &str) -> &Value {
-        self.get(key).expect("no entry found for key")
+    fn index(&self, index: &str) -> &Value {
+        self.get(index).expect("no entry found for key")
     }
 }
 

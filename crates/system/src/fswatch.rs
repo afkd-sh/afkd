@@ -478,7 +478,7 @@ mod tests {
         let stop = StopToken::new();
         let gate = Arc::new(std::sync::Barrier::new(2));
         let waiter = {
-            let s = source.clone();
+            let s = Arc::clone(&source);
             let st = stop.clone();
             let gate = Arc::clone(&gate);
             std::thread::spawn(move || {

@@ -53,7 +53,7 @@
 // crate**, so a helper only some of those binaries use reads as dead in the others.
 // The allow is per-file rather than per-item because that membership changes with
 // every test file added or removed.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test binary uses only part of this module")]
 
 use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};

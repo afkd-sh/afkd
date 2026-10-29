@@ -63,11 +63,17 @@ fn load_entry_as(
 #[track_caller]
 fn refused(outcome: LoadOutcome) -> ConfigError {
     assert!(outcome.stopped_early, "a refused entry stops the load");
-    assert!(outcome.config.is_none());
-    assert!(outcome.files.is_empty() && outcome.imports.is_empty());
+    assert!(outcome.config.is_none(), "a refused entry yields no config");
+    assert!(
+        outcome.files.is_empty() && outcome.imports.is_empty(),
+        "a refused entry reads no file or import"
+    );
     assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
     let [finding] = <[_; 1]>::try_from(outcome.errors).expect("exactly one finding");
-    assert!(finding.error.is_fatal());
+    assert!(
+        finding.error.is_fatal(),
+        "a refused entry's finding is fatal"
+    );
     finding.error
 }
 

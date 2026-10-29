@@ -363,7 +363,8 @@ struct Inner {
 impl Inner {
     /// Fans one line out to every client, pruning any whose queue is full or gone.
     fn broadcast(&mut self, line: &Arc<str>) {
-        self.clients.retain(|c| c.tx.try_send(line.clone()).is_ok());
+        self.clients
+            .retain(|c| c.tx.try_send(Arc::clone(line)).is_ok());
     }
 
     /// Offers one line of `service`'s run output to every client, retaining them all: the
@@ -375,7 +376,7 @@ impl Inner {
                 .insert(service.to_owned(), Instant::now());
         }
         for client in &self.clients {
-            let _ = client.tx.try_send(line.clone());
+            let _ = client.tx.try_send(Arc::clone(line));
         }
     }
 }
@@ -658,7 +659,10 @@ impl SocketHost {
     /// live state), dropped ones are pruned, `orphan`/`stale` bits set or clears, and the
     /// registry re-sorts to `order`. The outcome is always `Applied`: reaching here means the
     /// config swapped.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per field of the reload result it broadcasts"
+    )]
     pub(crate) fn broadcast_reload_result(
         &self,
         message: String,
@@ -7004,7 +7008,6 @@ mod tests {
     /// A `Shared` whose registry carries a real `DaemonLog` over a tempdir home, plus the
     /// pieces `accept_loop` needs. The `TempDir` is returned so `daemon.log` can be read
     /// back; `_rx` keeps the control channel alive.
-    #[allow(clippy::type_complexity)]
     fn accept_loop_fixture() -> (
         Shared,
         tempfile::TempDir,

@@ -533,6 +533,10 @@ fn build_retained(
     reporter: &Arc<dyn Reporter>,
     control: &ControlSender,
 ) -> Arc<RetainedSpec> {
+    #[expect(
+        clippy::unneeded_field_pattern,
+        reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+    )]
     let SupervisedService {
         name,
         autostart: _,
@@ -1434,7 +1438,10 @@ fn dispatch_control(
 /// cancelled: every statement of `on_stop` runs while its interruptible waits return at
 /// once. Only a `Force` cancels it, and a long `cleanup` is hard-cut by the second
 /// interrupt's [`ProcessGroups::kill_all`].
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per seam of the service's loop, each borrowed from its retained spec"
+)]
 fn run_service_lifecycle(
     name: &str,
     trigger: &dyn Trigger,
@@ -7371,7 +7378,10 @@ mod tests {
     /// Spawns a supervisor over `services` with a control channel and the private
     /// [`StoppingRecorder`], returning the sender, its event log, the interrupt gate, and
     /// the run handle.
-    #[allow(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "a fixture's handles, destructured at every call"
+    )]
     fn spawn_run(
         services: Vec<SupervisedService>,
     ) -> (

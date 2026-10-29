@@ -1785,7 +1785,6 @@ mod tests {
     /// Drives `trigger` on its own thread against a fresh counting runner, and returns the
     /// runner, the per-run signal, the driver handle and its stop — the shape every
     /// watch factory test below shares.
-    #[allow(clippy::type_complexity)]
     fn drive_watch(
         trigger: &Arc<dyn Trigger + Send + Sync>,
     ) -> (

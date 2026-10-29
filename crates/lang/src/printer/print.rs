@@ -789,7 +789,7 @@ impl<'s> Printer<'s> {
         self.list_item(&param.trivia, Doc::Concat(docs))
     }
 
-    fn slot_param(&mut self, param: &SlotParam) -> ListItem {
+    fn slot_param(&self, param: &SlotParam) -> ListItem {
         let text = self.typed(&param.name, param.ty.as_ref());
         self.list_item(&param.trivia, Doc::text(text))
     }

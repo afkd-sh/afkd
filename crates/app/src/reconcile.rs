@@ -159,6 +159,10 @@ fn reach_workflow<'a>(
 /// each proc it calls or holds, in turn. Syntactic: a reference in a branch that never runs
 /// still counts. Deliberately exhaustive, no `_ =>` and no `..`: staleness must have no
 /// false negatives, so a new IR form does not build until it is classified.
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+)]
 pub(crate) fn collect_reachable_refs<'a>(
     code: &'a ir::Code,
     config: &'a Config,
@@ -186,6 +190,10 @@ pub(crate) fn collect_reachable_refs<'a>(
     block_refs(body, config, refs, seen_workflows);
 }
 
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+)]
 fn block_refs<'a>(
     block: &'a ir::Block,
     config: &'a Config,
@@ -198,6 +206,10 @@ fn block_refs<'a>(
     }
 }
 
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+)]
 fn stmt_refs<'a>(
     stmt: &'a ir::StmtKind,
     config: &'a Config,
@@ -270,6 +282,10 @@ fn if_refs<'a>(
     }
 }
 
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+)]
 fn for_refs<'a>(
     stmt: &'a ir::For,
     config: &'a Config,
@@ -291,6 +307,10 @@ fn for_refs<'a>(
     block_refs(body, config, refs, seen_workflows);
 }
 
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+)]
 fn expr_refs<'a>(
     expr: &'a ir::Expr,
     config: &'a Config,
@@ -350,6 +370,10 @@ fn expr_refs<'a>(
     }
 }
 
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+)]
 fn callee_refs<'a>(
     callee: &'a ir::Callee,
     config: &'a Config,
@@ -384,6 +408,10 @@ fn part_refs<'a>(
 }
 
 /// Walks a value known at load for the procs it holds, in a list, map, struct or instance.
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "the destructure is exhaustive, so a new field does not build until it is handled"
+)]
 fn value_refs<'a>(
     value: &'a Value,
     config: &'a Config,
@@ -466,8 +494,13 @@ pub(crate) struct Reconcile {
     pub added: Vec<String>,
     /// Ids present in both configs. The reload needs no per-id action for them, since the
     /// config-of-record is swapped whole.
-    // Read only by this module's tests and its `reconcile_matrix` child.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read only by this module's tests and its `reconcile_matrix` child"
+        )
+    )]
     pub replaced: Vec<String>,
     pub orphaned: Vec<String>,
     /// A removed id that is not running, its card dropped on apply.

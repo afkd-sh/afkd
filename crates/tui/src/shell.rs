@@ -612,7 +612,7 @@ impl Shell {
     /// # Errors
     ///
     /// Returns the [`io::Error`] of a failed read of the terminal's events.
-    pub fn poll_control(&mut self, timeout: Duration, ctx: KeyContext) -> io::Result<Control> {
+    pub fn poll_control(&self, timeout: Duration, ctx: KeyContext) -> io::Result<Control> {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
         }
@@ -1410,7 +1410,10 @@ fn render_split_header(
 }
 
 /// Renders the run view: the header, the one shown pane, and the single footer.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one piece of the run view, borrowed from its own owner for this draw"
+)]
 fn render_split(
     frame: &mut ratatui::Frame<'_>,
     header_row: &Row,

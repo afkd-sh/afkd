@@ -530,7 +530,7 @@ mod tests {
     #[test]
     fn handle_binds_the_service_name_onto_every_forwarder() {
         let rec = Arc::new(Recorder(Mutex::new(Vec::new())));
-        let handle = ReportHandle::new(rec.clone(), "svc");
+        let handle = ReportHandle::new(Arc::<Recorder>::clone(&rec), "svc");
         handle.service_armed();
         handle.service_paused(true);
         handle.service_stopping();

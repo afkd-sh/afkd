@@ -363,10 +363,10 @@ impl<'s> Parser<'s> {
         depth: usize,
         in_interp: bool,
     ) -> Self {
-        debug_assert!(matches!(
-            tokens.last().map(|t| &t.kind),
-            Some(TokenKind::Eof)
-        ));
+        debug_assert!(
+            matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Eof)),
+            "the token stream ends at `Eof`"
+        );
         Self {
             src,
             closers: closers(&tokens),

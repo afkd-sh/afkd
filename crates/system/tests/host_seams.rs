@@ -9,8 +9,6 @@
 //! adapters are proven inline beside their production code, against the same real
 //! files and real spawns.
 
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-
 use afkd_engine::context::RunToken;
 use afkd_engine::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
 use afkd_engine::sync::StopToken;

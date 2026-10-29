@@ -64,8 +64,8 @@ impl<'a, T> IntoIterator for &'a Ring<T> {
 /// Pushes each value in turn, so values past capacity evict the oldest exactly as
 /// [`Ring::push`] does.
 impl<T> Extend<T> for Ring<T> {
-    fn extend<I: IntoIterator<Item = T>>(&mut self, values: I) {
-        for value in values {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+        for value in iter {
             self.push(value);
         }
     }

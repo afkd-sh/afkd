@@ -507,8 +507,10 @@ fn sample_host_until(host: &SocketHost, clock: &dyn Clock, stop: &StopToken) {
 /// the last good config and touches nothing running. On a change, added services insert
 /// parked, a changed running service keeps its old recipe until restarted, a changed stopped
 /// one arms from the new recipe, and the config of record swaps.
-// One collaborator per concern: a wiring seam, not a data clump worth a struct.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one collaborator per concern: a wiring seam, not a data clump worth a struct"
+)]
 fn headless_reload(
     config_path: &Path,
     process_groups: &Arc<ChildProcessGroups>,

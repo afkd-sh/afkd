@@ -110,7 +110,10 @@ impl std::fmt::Debug for Interpreter<'_> {
 
 impl<'a> Interpreter<'a> {
     /// Builds an interpreter over the given seams and registries, one positional per seam.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per seam and registry the interpreter borrows"
+    )]
     pub fn new(
         worker: &'a (dyn Worker + Sync),
         commands: &'a (dyn CommandRunner + Sync),

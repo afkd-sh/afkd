@@ -5,7 +5,7 @@
 //! which reaches the evaluator and the real shell.
 
 // Each test binary compiles this module and uses only part of it.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test binary uses only part of this module")]
 
 use std::collections::BTreeSet;
 use std::fs;

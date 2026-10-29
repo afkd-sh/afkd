@@ -1201,7 +1201,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Bare `name` at `span` (§3.5).
-    fn name(&mut self, cx: &mut Cx<'_>, name: &str, span: Span) -> Expr {
+    fn name(&mut self, cx: &Cx<'_>, name: &str, span: Span) -> Expr {
         if cx.is_local(name) {
             return Expr::Local(name.to_owned());
         }

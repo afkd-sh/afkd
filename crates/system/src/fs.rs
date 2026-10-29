@@ -207,10 +207,14 @@ pub fn free_bytes(path: &Path) -> io::Result<u64> {
         .find(|p| !p.as_os_str().is_empty() && matches!(p.try_exists(), Ok(true)))
         .unwrap_or(path);
     let st = nix::sys::statvfs::statvfs(probe).map_err(io::Error::from)?;
-    // `fsblkcnt_t`/`c_ulong` are not `u64` on every target.
-    #[allow(clippy::unnecessary_cast, trivial_numeric_casts)]
-    let free = (st.blocks_available() as u64).saturating_mul(st.fragment_size() as u64);
+    let free = widen(st.blocks_available()).saturating_mul(widen(st.fragment_size()));
     Ok(free)
+}
+
+/// Widens a C count to `u64`: `fsblkcnt_t` and `c_ulong` are `u32` or `u64` by target, and
+/// `From` takes either without loss.
+fn widen(n: impl Into<u64>) -> u64 {
+    n.into()
 }
 
 #[cfg(test)]

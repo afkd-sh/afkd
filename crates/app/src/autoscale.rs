@@ -331,7 +331,10 @@ pub(crate) struct Autoscale {
 impl Autoscale {
     /// Wraps `inner` in a controller seeded from `config`'s pools. Installed with or without
     /// pools, since a reload may add an `auto` service.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per collaborator the controller holds"
+    )]
     pub(crate) fn install(
         inner: Arc<dyn Reporter>,
         status: Arc<HeadlessReporter>,
@@ -344,7 +347,7 @@ impl Autoscale {
     ) -> Arc<Self> {
         let pools = pools_of(&config, &BTreeMap::new());
         Arc::new_cyclic(|me| Self {
-            me: me.clone(),
+            me: Weak::clone(me),
             inner,
             status,
             control,

@@ -9,8 +9,6 @@
 //! evaluator ([`afkd_engine`], which depends on the language) and the real shell are both
 //! reachable; the case reader and verdict are the lang crate's own, shared by path.
 
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
