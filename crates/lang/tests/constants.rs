@@ -921,7 +921,7 @@ fn wrapping(form: &str, n: usize, leaf: &str) -> String {
 
 /// "nesting deeper than 256" at the constant on `line`, `text`.
 fn too_deep(line: usize, text: &str) -> String {
-    let marks = "^".repeat(text.find(' ').unwrap());
+    let marks = "^".repeat(text.find(' ').expect("a space in the line"));
     format!(
         "daemon.afkd:{line}:1: error: nesting deeper than 256\n{text}\n{marks}\n  \
          hint: lists, maps, structs and instances nest at most 256 deep in a constant's value \
@@ -1047,7 +1047,7 @@ fn tens() -> String {
 
 /// "value larger than …" at the constant on `line`, `text`, past `bound`.
 fn too_large(line: usize, text: &str, bound: &str) -> String {
-    let marks = "^".repeat(text.find(' ').unwrap());
+    let marks = "^".repeat(text.find(' ').expect("a space in the line"));
     format!(
         "daemon.afkd:{line}:1: error: value larger than {bound}\n{text}\n{marks}\n  \
          hint: a constant's value holds at most 100000 values and 4 MiB of text, and each \
@@ -1058,7 +1058,10 @@ fn too_large(line: usize, text: &str, bound: &str) -> String {
 /// The value line of `name` in `values`.
 fn value_line<'v>(values: &'v str, name: &str) -> &'v str {
     let lead = format!("{name} ");
-    values.lines().find(|l| l.starts_with(&lead)).unwrap()
+    values
+        .lines()
+        .find(|l| l.starts_with(&lead))
+        .expect("a value line for the name")
 }
 
 #[test]
@@ -1153,7 +1156,7 @@ fn a_reader_past_the_bound_copies_nothing() {
 
 /// "constants read more than …" at `name` on `line`, `text`, past `bound`.
 fn too_much_read(line: usize, text: &str, name: &str, bound: &str) -> String {
-    let column = text.find(name).unwrap();
+    let column = text.find(name).expect("the name in the line");
     let marks = " ".repeat(column) + &"^".repeat(name.len());
     format!(
         "daemon.afkd:{line}:{}: error: constants read more than {bound} in all\n{text}\n\
@@ -1166,7 +1169,7 @@ fn too_much_read(line: usize, text: &str, name: &str, bound: &str) -> String {
 /// The value of `name` in `values`, as it prints after its name and identity.
 fn value_of<'v>(values: &'v str, name: &str) -> &'v str {
     let line = value_line(values, name);
-    &line[line.find(" = ").unwrap() + 3..]
+    &line[line.find(" = ").expect("` = ` in the value line") + 3..]
 }
 
 /// `R1 :: AT` and `R2 :: AT`, each 100,000 values, after `tens()` and `AT`, nine `A4`:

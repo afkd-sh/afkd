@@ -129,8 +129,8 @@ impl Case {
         let dir = config_dir(&files);
         for (path, bytes) in &self.raw {
             let path = dir.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, bytes).unwrap();
+            fs::create_dir_all(path.parent().expect("file has a parent")).expect("create dir");
+            fs::write(path, bytes).expect("write file");
         }
         let installed: Vec<InstalledPlugin> = self
             .installed
@@ -217,7 +217,7 @@ fn cases() -> Vec<Case> {
     // at `R3`.
     let large_reads = format!(
         "{}X :: [ {} ]\nR1 :: X\nR2 :: X\nR3 :: X\n",
-        &large_value[..large_value.find("X ::").unwrap()],
+        &large_value[..large_value.find("X ::").expect("`X` in the value")],
         ["D"; 9].join(", ")
     );
     // Each string eight of the one before: `T5` is 2.75 MiB, so `T6` crosses 4 MiB.

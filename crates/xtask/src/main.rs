@@ -210,7 +210,13 @@ mod tests {
     fn swap_env(key: &str, val: Option<&str>) -> Option<OsString> {
         let prior = env::var_os(key);
         match val {
+            // SAFETY: std's environment lock orders this write against every `std::env` read
+            // and every `Command` spawn, and xtask reads the environment no other way: it
+            // opens no socket, so it never resolves a hostname through `getaddrinfo`, which
+            // reads the environment without the lock, and it makes no C call of its own.
             Some(v) => unsafe { env::set_var(key, v) },
+            // SAFETY: as on `swap_env`'s `set_var`: xtask resolves no hostname and makes no C
+            // call of its own.
             None => unsafe { env::remove_var(key) },
         }
         prior
@@ -218,7 +224,11 @@ mod tests {
 
     fn restore_env(key: &str, prior: Option<OsString>) {
         match prior {
+            // SAFETY: as on `swap_env`'s `set_var`: xtask resolves no hostname and makes no C
+            // call of its own.
             Some(v) => unsafe { env::set_var(key, v) },
+            // SAFETY: as on `swap_env`'s `set_var`: xtask resolves no hostname and makes no C
+            // call of its own.
             None => unsafe { env::remove_var(key) },
         }
     }

@@ -236,6 +236,8 @@ impl Drop for Daemon {
         }
         // The daemon did not drain: a second SIGINT forces the quit, which runs
         // `kill_all` over its tracked child groups (agent worker, `bwrap`, `run_cmd`).
+        // SAFETY: `pid` is still this process's unreaped child, a zombie at worst, so it
+        // cannot have been recycled for another process, and `kill` takes no pointer.
         unsafe { libc::kill(pid, libc::SIGINT) };
         if reap_within(&mut child, DRAIN_GRACE) {
             return;
@@ -418,6 +420,9 @@ impl PtyMaster {
     pub(crate) fn write_all(&self, bytes: &[u8]) {
         let mut written = 0;
         while written < bytes.len() {
+            // SAFETY: `bytes[written..]` is a live slice of exactly `bytes.len() - written`
+            // bytes, which `write` only reads, and `self.fd` holds the master open across the
+            // call.
             let n = unsafe {
                 libc::write(
                     self.fd.as_raw_fd(),
@@ -448,6 +453,9 @@ pub(crate) fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
     let ws_ptr = winsize
         .as_ref()
         .map_or(std::ptr::null(), |w| w as *const libc::winsize);
+    // SAFETY: `master_fd` and `slave_fd` are live, writable `c_int`s, the name and termios
+    // pointers are null, which `openpty` accepts, and `ws_ptr` is null or points into
+    // `winsize`, which outlives the call.
     let rc = unsafe {
         libc::openpty(
             &mut master_fd,
@@ -459,9 +467,12 @@ pub(crate) fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
     };
     assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
     // SAFETY: `openpty` just handed us two fresh, exclusively-owned fds.
-    let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
-    let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
-    (master, slave)
+    unsafe {
+        (
+            OwnedFd::from_raw_fd(master_fd),
+            OwnedFd::from_raw_fd(slave_fd),
+        )
+    }
 }
 
 /// The terminal geometry the frame-capturing harness pins by default
@@ -715,6 +726,8 @@ pub(crate) fn spawn_captured_sized(
     let reader = std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {
+            // SAFETY: `buf` is a live, writable array of `buf.len()` bytes, and `read_master` holds
+            // the master open across the call.
             let n = unsafe {
                 libc::read(
                     read_master.as_raw_fd(),
@@ -798,6 +811,8 @@ pub(crate) fn run_with_stderr_on_pty(dir: &Path, args: &[&str]) -> PtyRun {
         let mut raw = Vec::new();
         let mut buf = [0u8; 4096];
         loop {
+            // SAFETY: `buf` is a live, writable array of `buf.len()` bytes, and `master` holds
+            // the master open across the call.
             let n = unsafe {
                 libc::read(
                     master.as_raw_fd(),

@@ -2,13 +2,12 @@
 //! no upstream concept; what an upstream's vocabulary decides lives in the plugin, which
 //! the `app` crate speaks to over the wire. Above the core, below `app`.
 
-#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![deny(clippy::expect_used)]
 #![cfg_attr(
     test,
     allow(
-        clippy::unwrap_used,
         clippy::expect_used,
-        reason = "a failing test panics, so an unwrap is its assertion"
+        reason = "a failing test panics, so an expect is its assertion"
     )
 )]
 

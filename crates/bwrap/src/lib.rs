@@ -9,13 +9,12 @@
 //! host's own top-level links with `--symlink`, which mounts nothing and so cannot widen
 //! access; any probe error is skipped. The tests assert the argv without running `bwrap`.
 
-#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![deny(clippy::expect_used)]
 #![cfg_attr(
     test,
     allow(
-        clippy::unwrap_used,
         clippy::expect_used,
-        reason = "a failing test panics, so an unwrap is its assertion"
+        reason = "a failing test panics, so an expect is its assertion"
     )
 )]
 

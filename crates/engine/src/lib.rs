@@ -7,13 +7,12 @@
 //! everything timing-related goes through a [`clock::Clock`] the tests fake. The
 //! dependency arrow points *into* this crate, so effectful code cannot leak back in.
 
-#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![deny(clippy::expect_used)]
 #![cfg_attr(
     test,
     allow(
-        clippy::unwrap_used,
         clippy::expect_used,
-        reason = "a failing test panics, so an unwrap is its assertion"
+        reason = "a failing test panics, so an expect is its assertion"
     )
 )]
 

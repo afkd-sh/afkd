@@ -1275,6 +1275,8 @@ fn piped_output_is_byte_identical_with_and_without_term() {
 fn spawn_validate_with_stdout_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (Daemon, PtyMaster) {
     let mut master_fd: libc::c_int = -1;
     let mut slave_fd: libc::c_int = -1;
+    // SAFETY: `master_fd` and `slave_fd` are live, writable `c_int`s, and the name, termios
+    // and winsize pointers are null, which `openpty` accepts.
     let rc = unsafe {
         libc::openpty(
             &mut master_fd,
@@ -1286,8 +1288,12 @@ fn spawn_validate_with_stdout_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (D
     };
     assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
     // SAFETY: `openpty` just handed us two fresh, exclusively-owned fds.
-    let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
-    let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
+    let (master, slave) = unsafe {
+        (
+            OwnedFd::from_raw_fd(master_fd),
+            OwnedFd::from_raw_fd(slave_fd),
+        )
+    };
     let mut cmd = StdCommand::new(bin_path());
     cmd.current_dir(home.path())
         .env("HOME", home.path())
@@ -1401,6 +1407,8 @@ impl PtyMaster {
         let mut out = Vec::new();
         let mut buf = [0u8; 4096];
         loop {
+            // SAFETY: `buf` is a live, writable array of `buf.len()` bytes, and `self.fd` holds
+            // the master open across the call.
             let n = unsafe {
                 libc::read(
                     self.fd.as_raw_fd(),
@@ -1827,7 +1835,7 @@ fn serve_capturing(
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let port = listener.local_addr().unwrap().port();
+    let port = listener.local_addr().expect("listener address").port();
     let captured = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&captured);
     let replies = responses.to_vec();
@@ -1863,7 +1871,7 @@ fn serve_capturing(
                 buf.extend_from_slice(&body_buf);
             }
             sink.lock()
-                .unwrap()
+                .expect("captured requests lock")
                 .push(String::from_utf8_lossy(&buf).into_owned());
             let reply = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1881,7 +1889,9 @@ fn serve_capturing(
 /// script never connected).
 fn serve_once_capturing(status: &'static str, body: &'static str) -> (String, impl Fn() -> String) {
     let (base, captured) = serve_capturing(&[(status, body)]);
-    (base, move || captured.lock().unwrap().concat())
+    (base, move || {
+        captured.lock().expect("captured requests lock").concat()
+    })
 }
 
 const OK: &str = r#"{"ok":true}"#;
@@ -2397,7 +2407,7 @@ fn list_messages(
         .args(args)
         .output()
         .expect("run list_messages.py");
-    let requests = captured.lock().unwrap().clone();
+    let requests = captured.lock().expect("captured requests lock").clone();
     (out, requests)
 }
 

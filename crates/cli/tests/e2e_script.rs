@@ -84,8 +84,12 @@ impl Place {
     /// The executable `script` run through its `#!` line with `args`, the test binary's
     /// `afkd` first on `PATH`.
     fn exec(&self, script: &Path, args: &[&str]) -> Output {
-        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let bin_dir = bin_path().parent().unwrap().to_path_buf();
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755))
+            .expect("make the script executable");
+        let bin_dir = bin_path()
+            .parent()
+            .expect("the binary has a parent")
+            .to_path_buf();
         let path = format!(
             "{}:{}",
             bin_dir.display(),
@@ -748,7 +752,7 @@ impl Place {
             let _ = std::io::Read::read_to_end(&mut echo, &mut sink);
         });
         let child = self
-            .command(cwd, &[script.to_str().unwrap()], &[])
+            .command(cwd, &[script.to_str().expect("a UTF-8 script path")], &[])
             .stdin(Stdio::from(slave))
             .spawn()
             .expect("spawn the script");
@@ -807,7 +811,11 @@ impl Place {
     /// `afkd script` run in the script's dir with `input` piped to its stdin, then closed.
     fn run_piped(&self, script: &Path, input: &[u8]) -> Output {
         let mut child = self
-            .command(self.files.path(), &[script.to_str().unwrap()], &[])
+            .command(
+                self.files.path(),
+                &[script.to_str().expect("a UTF-8 script path")],
+                &[],
+            )
             .stdin(Stdio::piped())
             .spawn()
             .expect("spawn the script");

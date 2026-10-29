@@ -469,7 +469,7 @@ fn expansion() -> Vec<Adversary> {
                 crossing = Some(16 + i + 1);
             }
         }
-        (text, crossing.unwrap())
+        (text, crossing.expect("the reads cross the bound"))
     };
     let too_much_read = format!("constants read more than {READS} values in all");
     let (alias, alias_at) = readers(|c| c.to_owned());
@@ -477,7 +477,11 @@ fn expansion() -> Vec<Adversary> {
     let (indexed, indexed_at) = readers(|c| format!("{c}[0]"));
     // How many reads of `each` values, after the load has read `spent`, the first read
     // past [`READS`] is.
-    let crossing = |spent: usize, each: usize| (1..).find(|n| spent + n * each > READS).unwrap();
+    let crossing = |spent: usize, each: usize| {
+        (1..)
+            .find(|n| spent + n * each > READS)
+            .expect("some read count crosses the bound")
+    };
     // `C0` to `C15` as above, read 131,038, then a proc that reads `C0` 1,000 times, one
     // read a line from line 18, each copied into the program.
     let in_code = {

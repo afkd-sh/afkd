@@ -36,3 +36,8 @@ module-item-order-groupings = [
         "fn",
     ]],
 ]
+
+# `unwrap_used` reads only code outside tests: a failing test panics, so a `#[test]` fn or a
+# `#[cfg(test)]` module may unwrap. A helper outside both, as in `tests/`, says what failed
+# with `expect`.
+allow-unwrap-in-tests = true

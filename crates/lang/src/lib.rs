@@ -120,41 +120,41 @@ mod trivia;
 pub mod types;
 
 // The runtime config model and its load keep the bar they were written to: no
-// `unwrap` or `expect` outside tests.
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+// `expect` outside tests; the workspace's `unwrap_used` holds the rest.
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod canon;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod duration;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod env;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod error;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod glob;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod keymap;
 #[cfg(not(target_family = "wasm"))]
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod loader;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod lower;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod model;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod namespace;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod report;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod semantic;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod settings;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod size;
 #[cfg(test)]
 mod testload;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod triggers;
-#[cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#[cfg_attr(not(test), deny(clippy::expect_used))]
 mod warning;
 
 /// Repo-wide proptest sample count, four times proptest's stock 256. `PROPTEST_CASES`

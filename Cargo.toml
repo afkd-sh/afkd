@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.445"
+version = "0.2.446"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -103,10 +103,14 @@ str_to_string = "warn"
 todo = "warn"
 # Clippy's lint list: an error is returned as `Err(e)`, not raised by `Err(e)?`.
 try_err = "warn"
+# Clippy's lint list: every `unsafe` block says why it is sound in a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "warn"
 # Clippy's lint list: no `unimplemented!` is left in.
 unimplemented = "warn"
 # Clippy's lint list: a pattern skips a field it does not read with `..`, not `field: _`.
 unneeded_field_pattern = "warn"
+# Clippy's lint list: code outside a test does not `unwrap`; `clippy.toml` lets a test.
+unwrap_used = "warn"
 # Clippy's lint list: an impl writes its own type as `Self`, not by name.
 use_self = "warn"
 

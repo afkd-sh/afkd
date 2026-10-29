@@ -9,13 +9,12 @@
 //! composition can only restrict, never widen. The meet is per axis, commutative and
 //! associative, so the stack's order serves only diagnostics.
 
-#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![deny(clippy::expect_used)]
 #![cfg_attr(
     test,
     allow(
-        clippy::unwrap_used,
         clippy::expect_used,
-        reason = "a failing test panics, so an unwrap is its assertion"
+        reason = "a failing test panics, so an expect is its assertion"
     )
 )]
 

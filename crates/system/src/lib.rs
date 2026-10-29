@@ -4,13 +4,12 @@
 //! testable with no real effects and the vendor crates build on these rather than
 //! re-implementing them.
 
-#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![deny(clippy::expect_used)]
 #![cfg_attr(
     test,
     allow(
-        clippy::unwrap_used,
         clippy::expect_used,
-        reason = "a failing test panics, so an unwrap is its assertion"
+        reason = "a failing test panics, so an expect is its assertion"
     )
 )]
 

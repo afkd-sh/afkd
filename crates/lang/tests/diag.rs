@@ -129,17 +129,17 @@ fn positions_count_characters_and_clamp() {
 /// `severity`, `message`, the `source` line, and each label's rendered text.
 fn read_text(text: &str) -> serde_json::Value {
     let mut lines = text.lines();
-    let headline = lines.next().unwrap();
+    let headline = lines.next().expect("a headline");
     let mut parts = headline.splitn(3, ": ");
-    let place = parts.next().unwrap();
-    let severity = parts.next().unwrap();
-    let message = parts.next().unwrap();
+    let place = parts.next().expect("a place");
+    let severity = parts.next().expect("a severity");
+    let message = parts.next().expect("a message");
     let mut place = place.rsplitn(3, ':');
-    let col: usize = place.next().unwrap().parse().unwrap();
-    let line: usize = place.next().unwrap().parse().unwrap();
-    let file = place.next().unwrap();
-    let source = lines.next().unwrap();
-    let _carets = lines.next().unwrap();
+    let col: usize = place.next().expect("a column").parse().expect("a number");
+    let line: usize = place.next().expect("a line").parse().expect("a number");
+    let file = place.next().expect("a file");
+    let source = lines.next().expect("a source line");
+    let _carets = lines.next().expect("a caret line");
     let labels: Vec<_> = lines.collect();
     let of = |kind: &str| -> Vec<String> {
         labels

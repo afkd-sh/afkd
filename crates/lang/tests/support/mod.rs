@@ -575,12 +575,15 @@ pub(crate) fn settings_files(dir: &Path, out: &mut Vec<PathBuf>) {
     fn walk(dir: &Path, in_plugins: bool, out: &mut Vec<PathBuf>) {
         const SKIPPED: [&str; 4] = ["target", "node_modules", "dist", "conformance"];
         let mut entries: Vec<_> = fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
+            .expect("read dir")
+            .map(|entry| entry.expect("a directory entry").path())
             .collect();
         entries.sort();
         for path in entries {
-            let name = path.file_name().unwrap().to_string_lossy();
+            let name = path
+                .file_name()
+                .expect("an entry has a name")
+                .to_string_lossy();
             if path.is_dir() {
                 if !(name.starts_with('.') || SKIPPED.contains(&&*name)) {
                     walk(&path, in_plugins || name == "plugins", out);
@@ -600,12 +603,15 @@ pub(crate) fn settings_files(dir: &Path, out: &mut Vec<PathBuf>) {
 pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
     const SKIPPED: [&str; 5] = ["target", "node_modules", "dist", "plugins", "conformance"];
     let mut entries: Vec<_> = fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
+        .expect("read dir")
+        .map(|entry| entry.expect("a directory entry").path())
         .collect();
     entries.sort();
     for path in entries {
-        let name = path.file_name().unwrap().to_string_lossy();
+        let name = path
+            .file_name()
+            .expect("an entry has a name")
+            .to_string_lossy();
         if path.is_dir() {
             if !(name.starts_with('.') || SKIPPED.contains(&&*name)) {
                 v2_files(&path, out);
@@ -991,8 +997,8 @@ pub(crate) fn config_dir(files: &[(&str, &str)]) -> TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");
     for (path, text) in files {
         let path = dir.path().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
+        fs::create_dir_all(path.parent().expect("file has a parent")).expect("create dir");
+        fs::write(path, text).expect("write file");
     }
     dir
 }

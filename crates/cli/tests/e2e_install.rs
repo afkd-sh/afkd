@@ -1058,8 +1058,12 @@ impl ReleaseHost {
                 let read = socket.read(&mut request).unwrap_or(0);
                 let head = String::from_utf8_lossy(&request[..read]);
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
-                *counts.lock().unwrap().entry(path.clone()).or_default() += 1;
-                let body = stock.lock().unwrap().get(&path).cloned();
+                *counts
+                    .lock()
+                    .expect("hits lock")
+                    .entry(path.clone())
+                    .or_default() += 1;
+                let body = stock.lock().expect("assets lock").get(&path).cloned();
                 let (status, body) = match body {
                     Some(body) => ("200 OK", body),
                     None => ("404 Not Found", Vec::new()),
@@ -1089,7 +1093,10 @@ impl ReleaseHost {
 
     /// Serves `body` at `path` from now on, replacing whatever was there.
     fn stock(&self, path: &str, body: Vec<u8>) {
-        self.assets.lock().unwrap().insert(path.to_owned(), body);
+        self.assets
+            .lock()
+            .expect("assets lock")
+            .insert(path.to_owned(), body);
     }
 
     /// Serves an index listing each `(name, source)` at [`INDEX_PATH`].
@@ -1104,12 +1111,17 @@ impl ReleaseHost {
 
     /// How many requests asked for `path`.
     fn hits(&self, path: &str) -> usize {
-        self.hits.lock().unwrap().get(path).copied().unwrap_or(0)
+        self.hits
+            .lock()
+            .expect("hits lock")
+            .get(path)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// How many requests arrived at all.
     fn total(&self) -> usize {
-        self.hits.lock().unwrap().values().sum()
+        self.hits.lock().expect("hits lock").values().sum()
     }
 }
 

@@ -358,6 +358,9 @@ pub(crate) fn prompt_password() -> io::Result<String> {
 
     let fd = io::stdin().as_raw_fd();
     // On a non-tty this fails and the read keeps its echo.
+    // SAFETY: `termios` is a plain C struct, for which all zeroes is a valid value.
+    // `tcgetattr` writes into the live `term` and `tcsetattr` only reads `quiet`; both take
+    // stdin's fd by value and fail without touching memory when it is not a terminal.
     let saved = unsafe {
         let mut term = std::mem::zeroed::<libc::termios>();
         if libc::tcgetattr(fd, &mut term) == 0 {
@@ -374,6 +377,8 @@ pub(crate) fn prompt_password() -> io::Result<String> {
     let read = io::stdin().lock().read_line(&mut line);
 
     if let Some(term) = saved {
+        // SAFETY: `term` is the `termios` that `tcgetattr` filled for this same `fd`, and
+        // `tcsetattr` only reads it.
         unsafe {
             libc::tcsetattr(fd, libc::TCSANOW, &term);
         }

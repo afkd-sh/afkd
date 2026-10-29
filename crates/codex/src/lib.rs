@@ -8,13 +8,12 @@
 //! ([`home`]). The flags and event fields are read from the vendor's 0.147.0 docs and
 //! source, not a live binary, so each sits in one pure function pinned by its tests.
 
-#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![deny(clippy::expect_used)]
 #![cfg_attr(
     test,
     allow(
-        clippy::unwrap_used,
         clippy::expect_used,
-        reason = "a failing test panics, so an unwrap is its assertion"
+        reason = "a failing test panics, so an expect is its assertion"
     )
 )]
 

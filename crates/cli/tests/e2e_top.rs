@@ -1077,6 +1077,8 @@ fn wedged_busy_daemon_with(
     let fifo = dir.path().join("wedge.fifo");
     let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("fifo path");
     assert_eq!(
+        // SAFETY: `cpath` is a NUL-terminated `CString` that lives across the call, and
+        // `mkfifo` only reads it.
         unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) },
         0,
         "mkfifo failed"
@@ -1710,6 +1712,8 @@ wedged :: service(manual) {
     let fifo = dir.path().join("wedge.fifo");
     let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("fifo path");
     assert_eq!(
+        // SAFETY: `cpath` is a NUL-terminated `CString` that lives across the call, and
+        // `mkfifo` only reads it.
         unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) },
         0,
         "mkfifo failed"
@@ -1978,6 +1982,8 @@ wedged :: service(manual) {
     let fifo = dir.path().join("wedge.fifo");
     let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("fifo path");
     assert_eq!(
+        // SAFETY: `cpath` is a NUL-terminated `CString` that lives across the call, and
+        // `mkfifo` only reads it.
         unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) },
         0,
         "mkfifo failed"

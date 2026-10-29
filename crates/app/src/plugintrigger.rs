@@ -3257,8 +3257,8 @@ main = true
         let pids = plugin.pids();
         assert_eq!(pids.len(), 1, "exactly the first child hung: {pids:?}");
         let pid = pids[0];
-        // SAFETY: `kill` with signal 0 is the standard liveness probe — it sends nothing.
         assert!(
+            // SAFETY: `kill` with signal 0 is the standard liveness probe — it sends nothing.
             wait_until(|| unsafe { libc::kill(pid, 0) } != 0),
             "the hung plugin's process group survived the miss (pid {pid})"
         );

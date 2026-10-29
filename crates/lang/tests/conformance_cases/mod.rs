@@ -640,7 +640,11 @@ pub(crate) fn tree(
         .map_err(|err| format!("{}: {err}", dir.display()))?;
     entries.sort();
     for path in entries {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let name = path
+            .file_name()
+            .expect("a case has a name")
+            .to_string_lossy()
+            .into_owned();
         let relative = format!("{prefix}{name}");
         if path.is_dir() {
             tree(&path, &format!("{relative}/"), files)?;
@@ -655,7 +659,10 @@ pub(crate) fn tree(
 
 /// One case from `path`, a file or directory in a topic folder under `root`.
 pub(crate) fn case(root: &Path, path: &Path) -> Result<Case, String> {
-    let relative = path.strip_prefix(root).unwrap().to_string_lossy();
+    let relative = path
+        .strip_prefix(root)
+        .expect("a file under the case")
+        .to_string_lossy();
     let shown = format!("{SHOWN_ROOT}/{relative}");
     let mut plugins = Vec::new();
     let files = match path.is_dir() {
@@ -681,7 +688,11 @@ pub(crate) fn case(root: &Path, path: &Path) -> Result<Case, String> {
         }
         false => return Err(format!("{shown}: a case is a `.afkd` file or a directory")),
     };
-    let entry = &files.iter().find(|(path, _)| path == ENTRY_FILE).unwrap().1;
+    let entry = &files
+        .iter()
+        .find(|(path, _)| path == ENTRY_FILE)
+        .expect("the case's entry file")
+        .1;
     let header = match path.is_dir() {
         true => header(&format!("{shown}/{ENTRY_FILE}"), entry)?,
         false => header(&shown, entry)?,
@@ -707,7 +718,10 @@ pub(crate) fn cases(root: &Path) -> Vec<Result<Case, String>> {
             continue;
         }
         if !topic.is_dir() {
-            let name = topic.file_name().unwrap().to_string_lossy();
+            let name = topic
+                .file_name()
+                .expect("a topic has a name")
+                .to_string_lossy();
             cases.push(Err(format!(
                 "{SHOWN_ROOT}/{name}: every case sits in a topic folder"
             )));
@@ -729,7 +743,10 @@ pub(crate) fn cases(root: &Path) -> Vec<Result<Case, String>> {
                 }
                 Some(_) => continue,
             };
-            let relative = golden.strip_prefix(root).unwrap().to_string_lossy();
+            let relative = golden
+                .strip_prefix(root)
+                .expect("a golden under the root")
+                .to_string_lossy();
             cases.push(Err(format!("{SHOWN_ROOT}/{relative}: {problem}")));
         }
         cases.extend(read);

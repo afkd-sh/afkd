@@ -103,7 +103,7 @@ impl LoopbackBuilder {
     /// Binds `127.0.0.1:0` and starts the accept loop.
     pub(crate) fn start(self) -> Loopback {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let port = listener.local_addr().unwrap().port();
+        let port = listener.local_addr().expect("listener address").port();
         let captured = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let router = Arc::new(self.router);

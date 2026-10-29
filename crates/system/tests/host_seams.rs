@@ -36,7 +36,7 @@ const SENTINEL: &str = "zzz-drain-sentinel";
 /// watch is registered (`notify`'s `watch()` waits for its event loop's reply), so
 /// a write issued after construction cannot be missed.
 fn events_during(dir: &std::path::Path, op: impl FnOnce()) -> Vec<PathEvent> {
-    let source = SystemFsWatch::new(&[dir.to_path_buf()]).unwrap();
+    let source = SystemFsWatch::new(&[dir.to_path_buf()]).expect("watch the dir");
     let stop = StopToken::new();
     op();
     let seen = drain_to_sentinel(&source, &stop, &dir.join(SENTINEL), || {});
@@ -54,7 +54,7 @@ fn drain_to_sentinel(
     op: impl FnOnce(),
 ) -> Vec<PathEvent> {
     op();
-    std::fs::write(sentinel, b"").unwrap();
+    std::fs::write(sentinel, b"").expect("write the sentinel");
     let mut seen = Vec::new();
     while let WatchOutcome::Events(batch) = source.next_events(stop) {
         assert!(!batch.is_empty(), "a returned batch is never empty");

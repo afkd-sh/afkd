@@ -68,7 +68,13 @@ impl TestSchemas {
             required: !named_only,
             default: None,
         };
-        let card_param = || param("card", ParamType::Handle(item().unwrap()), false);
+        let card_param = || {
+            param(
+                "card",
+                ParamType::Handle(item().expect("a card type")),
+                false,
+            )
+        };
         let text = |name: &str| param(name, ParamType::Value(ValueType::string()), false);
         let at = param(
             "at",
