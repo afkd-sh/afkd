@@ -184,7 +184,7 @@ mod tests {
             PromptDelivery,
             Vec<&'a str>,
         );
-        let cases: Vec<Case> = vec![
+        let cases: Vec<Case<'_>> = vec![
             // No default floor: afkd emits no tool-permission flag and no
             // `--permission-mode` the operator did not write, so the vendor CLI's own
             // default stands and the agent's authority is the operator's to set

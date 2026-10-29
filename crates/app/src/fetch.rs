@@ -576,7 +576,7 @@ mod tests {
     fn a_path_that_is_not_a_directory_is_named_in_the_refusal() {
         let root = tempfile::tempdir().expect("tempdir");
         let file = root.path().join("afkd-plugin.toml");
-        std::fs::write(&file, "name = \"linear\"\n").expect("write");
+        fs::write(&file, "name = \"linear\"\n").expect("write");
 
         // A file, not a directory: the fault must name the word as typed.
         let fault = PluginSource::classify(&file.to_string_lossy())
@@ -599,20 +599,20 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let src = root.path().join("src");
         let nested = src.join("lib").join("skills");
-        std::fs::create_dir_all(&nested).expect("mk nested");
-        std::fs::create_dir_all(src.join(".git").join("objects")).expect("mk .git");
-        std::fs::write(src.join(".git").join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        fs::create_dir_all(&nested).expect("mk nested");
+        fs::create_dir_all(src.join(".git").join("objects")).expect("mk .git");
+        fs::write(src.join(".git").join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
 
-        std::fs::write(src.join("afkd-plugin.toml"), "name = \"linear\"\n").expect("manifest");
+        fs::write(src.join("afkd-plugin.toml"), "name = \"linear\"\n").expect("manifest");
         let exec = src.join("afkd-linear");
-        std::fs::write(&exec, "#!/bin/sh\nexec cat\n").expect("exec");
-        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("+x");
+        fs::write(&exec, "#!/bin/sh\nexec cat\n").expect("exec");
+        fs::set_permissions(&exec, fs::Permissions::from_mode(0o755)).expect("+x");
         // A nested `.git` is a real directory name inside a plugin's own tree (a vendored
         // fixture); only the TOP-level one is the checkout being dropped.
-        std::fs::create_dir_all(nested.join(".git")).expect("mk nested .git");
-        std::fs::write(nested.join(".git").join("keep"), "kept\n").expect("keep");
+        fs::create_dir_all(nested.join(".git")).expect("mk nested .git");
+        fs::write(nested.join(".git").join("keep"), "kept\n").expect("keep");
         // A unicode filename, because a plugin's tree is a stranger's tree.
-        std::fs::write(nested.join("説明書.md"), "# 説明\n").expect("cjk file");
+        fs::write(nested.join("説明書.md"), "# 説明\n").expect("cjk file");
 
         let dst = root.path().join("stage");
         copy_tree(&src, &dst).expect("copy");
@@ -624,10 +624,10 @@ mod tests {
             "a nested .git is part of the plugin's own tree"
         );
         assert_eq!(
-            std::fs::read_to_string(dst.join("lib/skills/説明書.md")).expect("read cjk"),
+            fs::read_to_string(dst.join("lib/skills/説明書.md")).expect("read cjk"),
             "# 説明\n"
         );
-        let mode = std::fs::metadata(dst.join("afkd-linear"))
+        let mode = fs::metadata(dst.join("afkd-linear"))
             .expect("stat exec")
             .permissions()
             .mode();
@@ -655,9 +655,7 @@ mod tests {
             header.set_entry_type(tar::EntryType::Directory);
             set_raw_name(&mut header, dir);
             header.set_cksum();
-            builder
-                .append(&header, std::io::empty())
-                .expect("append dir");
+            builder.append(&header, io::empty()).expect("append dir");
         }
         for (path, body) in members {
             let mut header = tar::Header::new_gnu();
@@ -719,7 +717,7 @@ mod tests {
             ("deep", "linear/../../../opt/afkd/escaped.sh"),
         ] {
             let stage = root.path().join(label);
-            std::fs::create_dir_all(&stage).expect("mk stage");
+            fs::create_dir_all(&stage).expect("mk stage");
             let bytes = tar_gz(
                 &[
                     ("linear/afkd-plugin.toml", "name = \"linear\"\n"),
@@ -741,7 +739,7 @@ mod tests {
 
         // The negative control: the same archive without the escaping member unpacks.
         let stage = root.path().join("ok");
-        std::fs::create_dir_all(&stage).expect("mk stage");
+        fs::create_dir_all(&stage).expect("mk stage");
         let bytes = tar_gz(&[("linear/afkd-plugin.toml", "name = \"linear\"\n")], &[]);
         unpack_bytes(&bytes, &stage).expect("a contained archive unpacks");
         assert!(stage.join("linear/afkd-plugin.toml").is_file());
@@ -754,7 +752,7 @@ mod tests {
         // The shape every forge's archive endpoint serves: one wrapper directory, often
         // carrying the tag in its name.
         let wrapped = root.path().join("wrapped");
-        std::fs::create_dir_all(&wrapped).expect("mk");
+        fs::create_dir_all(&wrapped).expect("mk");
         unpack_bytes(
             &tar_gz(
                 &[
@@ -770,7 +768,7 @@ mod tests {
 
         // A `tar czf … *` archive: the manifest is at the top and there is no wrapper.
         let flat = root.path().join("flat");
-        std::fs::create_dir_all(&flat).expect("mk");
+        fs::create_dir_all(&flat).expect("mk");
         unpack_bytes(
             &tar_gz(
                 &[
@@ -790,7 +788,7 @@ mod tests {
 
         // One top-level *file* and nothing else is not a wrapper either.
         let single = root.path().join("single");
-        std::fs::create_dir_all(&single).expect("mk");
+        fs::create_dir_all(&single).expect("mk");
         unpack_bytes(&tar_gz(&[("afkd-plugin.toml", "x\n")], &[]), &single).expect("unpack");
         assert_eq!(archive_root(&single), single);
     }
@@ -851,11 +849,11 @@ mod tests {
         }
         let root = tempfile::tempdir().expect("tempdir");
         let stage = root.path().join("work");
-        std::fs::create_dir_all(&stage).expect("mk stage");
+        fs::create_dir_all(&stage).expect("mk stage");
         // A `file://` URL at a directory that is not a repository: git refuses it locally
         // and instantly, so this is hermetic on a network-blocked runner.
         let not_a_repo = root.path().join("not-a-repo");
-        std::fs::create_dir_all(&not_a_repo).expect("mk");
+        fs::create_dir_all(&not_a_repo).expect("mk");
         let url = format!("file://{}", not_a_repo.display());
 
         let groups = ChildProcessGroups::new();
@@ -874,7 +872,7 @@ mod tests {
             "the fault carries git's own words: {rendered}"
         );
         assert_eq!(
-            std::fs::read_dir(&stage).expect("read stage").count(),
+            fs::read_dir(&stage).expect("read stage").count(),
             0,
             "a refused clone leaves nothing in the stage"
         );
@@ -963,7 +961,7 @@ mod tests {
             let (url, server) = serve_tarball(status, body);
             let root = tempfile::tempdir().expect("tempdir");
             let stage = root.path().join("work");
-            std::fs::create_dir_all(&stage).expect("mk stage");
+            fs::create_dir_all(&stage).expect("mk stage");
             let seen = std::cell::RefCell::new(Vec::new());
             let fetched = fetch_into(&PluginSource::classify(&url), &stage, &groups, &|event| {
                 seen.borrow_mut().push(event)
@@ -1012,7 +1010,7 @@ mod tests {
                     );
                     assert!(fault.to_string().contains("404"), "{fault}");
                     assert_eq!(
-                        std::fs::read_dir(&stage).expect("read stage").count(),
+                        fs::read_dir(&stage).expect("read stage").count(),
                         0,
                         "a refused GET writes nothing"
                     );
@@ -1103,7 +1101,7 @@ mod tests {
                 (false, FetchFault::Http { status: 404, url }) => assert_eq!(url, &expanded),
                 _ => panic!("{path}: {fault:?}"),
             }
-            assert_eq!(std::fs::read_dir(root.path()).expect("read").count(), 0);
+            assert_eq!(fs::read_dir(root.path()).expect("read").count(), 0);
         }
     }
 }

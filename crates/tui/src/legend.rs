@@ -1419,7 +1419,7 @@ mod tests {
         }
         // The help row carries the *effective* keymap's glyph, so a rebound help key shows here
         // too: the label is what is matched, never the key.
-        let keymap = crate::keys::testkit::total_rebind();
+        let keymap = total_rebind();
         let rebound = {
             let mut m = DashboardModel::seed(
                 "lunchbox.conf",
@@ -1432,7 +1432,7 @@ mod tests {
             );
             m.cards[0].badge = Badge::Idle;
             m.select_initial();
-            crate::layout::list_view(&m, m.started, crate::keys::Keys::from(&keymap)).footer
+            crate::layout::list_view(&m, m.started, Keys::from(&keymap)).footer
         };
         let rows = hidden_rows(&rebound).expect("the rebound footer is categorised");
         match rows.last().expect("the help row").as_slice() {

@@ -243,7 +243,7 @@ watch :: service(fswatch) {
     }
 
     /// The service of `cfg` named `name`.
-    fn service<'a>(cfg: &'a Config, name: &str) -> &'a crate::model::Service {
+    fn service<'a>(cfg: &'a Config, name: &str) -> &'a Service {
         cfg.services
             .iter()
             .find(|s| s.name == name)

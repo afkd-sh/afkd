@@ -488,7 +488,7 @@ fn parse_worktree_add(line: &str) -> Option<(String, PathBuf)> {
 
 /// The directory a run worktree at `dir` was cut from, before its last `.afkd/worktrees`.
 fn repo_of(dir: &Path) -> Option<PathBuf> {
-    let parts: Vec<Component> = dir.components().collect();
+    let parts: Vec<Component<'_>> = dir.components().collect();
     let at = parts.windows(2).rposition(|pair| {
         pair[0].as_os_str() == WORKTREE_NAMESPACE[0] && pair[1].as_os_str() == WORKTREE_NAMESPACE[1]
     })?;

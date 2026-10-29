@@ -391,7 +391,7 @@ mod tests {
             Option<&'a str>,
             Option<&'a str>,
         );
-        let cases: Vec<Case> = vec![
+        let cases: Vec<Case<'_>> = vec![
             (
                 vec![THREAD_STARTED, ITEM_STARTED, ITEM_COMPLETED, TURN_COMPLETED],
                 Some("…"),

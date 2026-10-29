@@ -310,7 +310,7 @@ pub fn load_settings(path: &Path, display: &str) -> Option<SettingsFile> {
 }
 
 /// [`load_settings`] from `files`.
-fn load_settings_in(files: Tree, path: &Path, display: &str) -> Option<SettingsFile> {
+fn load_settings_in(files: Tree<'_>, path: &Path, display: &str) -> Option<SettingsFile> {
     let (source, body, diagnostics) = match files.read(path) {
         Ok(text) => {
             let source = SourceFile::new(display, text);
@@ -340,14 +340,14 @@ fn load_settings_in(files: Tree, path: &Path, display: &str) -> Option<SettingsF
 }
 
 /// Loads the packages the entry file `entry` reaches (§3).
-pub fn load(entry: &Path, opts: &LoadOptions) -> Program {
+pub fn load(entry: &Path, opts: &LoadOptions<'_>) -> Program {
     load_from(Tree::Disk, entry, opts)
 }
 
 /// Loads the packages the entry file `entry` reaches (§3), reading every file and
 /// directory from `files`. A script (§3.7) is loaded alone: nothing else in its
 /// directory is read.
-pub fn load_from(files: Tree, entry: &Path, opts: &LoadOptions) -> Program {
+pub fn load_from(files: Tree<'_>, entry: &Path, opts: &LoadOptions<'_>) -> Program {
     let root = match entry.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => PathBuf::from("."),

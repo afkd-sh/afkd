@@ -3785,7 +3785,7 @@ fn product_crates() -> (Vec<String>, usize, usize) {
 /// test-file claim is a floor for. It gets its own walker rather than reusing
 /// [`sweepable_files`]: that one skips [`SWEEP_EXEMPT`], which carves out *this* file, and
 /// this file carries tests, so it would undercount by one and drift with the exempt list.
-fn test_files(dir: &std::path::Path) -> usize {
+fn test_files(dir: &Path) -> usize {
     let entries = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
         .map(|entry| entry.expect("dir entry").path());
@@ -4840,7 +4840,7 @@ worker :: service(interval) {
 /// Every readable file under `dir`, recursively, minus the [`SWEEP_EXEMPT`] prefixes —
 /// the walking idiom `dead_code_allows.rs` uses, widened from `crates/` to the repo and
 /// from `.rs` to every text file (the stale literals live in prose as much as in code).
-fn sweepable_files(root: &std::path::Path, dir: &std::path::Path, into: &mut Vec<PathBuf>) {
+fn sweepable_files(root: &Path, dir: &Path, into: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
         .map(|entry| entry.expect("dir entry").path());
@@ -4894,7 +4894,7 @@ fn home_anchored_afkd_paths(line: &str) -> Vec<String> {
 
 /// Every sweepable file, sorted, with the walk's own reach asserted so a broken traversal
 /// cannot make a negative guard pass by finding nothing.
-fn sweepable_tree(root: &std::path::Path) -> Vec<PathBuf> {
+fn sweepable_tree(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     sweepable_files(root, root, &mut files);
     files.sort();

@@ -793,7 +793,7 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
 /// Renders the neutral [`ListView`]: the pinned title band (title, host-load strip, spacer),
 /// the flexing table, and the pinned footer; no outer frame.
 fn render_list(
-    frame: &mut ratatui::Frame,
+    frame: &mut ratatui::Frame<'_>,
     view: &ListView,
     table_state: &mut TableState,
     run_state: RunState,
@@ -864,7 +864,7 @@ fn render_list(
         .style(Style::default().add_modifier(Modifier::BOLD));
 
     // The selected row carries a background bar; the per-cell status fgs stay on top of it.
-    let body: Vec<TableRow> = view
+    let body: Vec<TableRow<'_>> = view
         .rows
         .iter()
         .enumerate()
@@ -904,9 +904,9 @@ fn render_list(
 }
 
 /// Renders a view's wrapped footer `rows` into `area`.
-fn render_footer(frame: &mut ratatui::Frame, rows: &[Vec<Hint>], area: Rect, palette: Palette) {
+fn render_footer(frame: &mut ratatui::Frame<'_>, rows: &[Vec<Hint>], area: Rect, palette: Palette) {
     let dim = Style::default().add_modifier(Modifier::DIM);
-    let footer: Vec<Line> = rows
+    let footer: Vec<Line<'_>> = rows
         .iter()
         .map(|row| hint_line(row, dim, palette))
         .collect();
@@ -918,7 +918,7 @@ fn render_footer(frame: &mut ratatui::Frame, rows: &[Vec<Hint>], area: Rect, pal
 /// top, one for the column header, then its distance below the scroll `offset`. The `empty`
 /// placeholder has no rail and is not overpainted.
 fn render_peek_rails(
-    frame: &mut ratatui::Frame,
+    frame: &mut ratatui::Frame<'_>,
     view: &ListView,
     table: Rect,
     offset: usize,
@@ -960,7 +960,7 @@ fn render_peek_rails(
 /// first would invalidate the byte offsets [`UsageRanges`] address. Each row keeps its
 /// selection style, so a selected lane wears the bar across the whole width.
 fn render_queue_rows(
-    frame: &mut ratatui::Frame,
+    frame: &mut ratatui::Frame<'_>,
     view: &ListView,
     table: Rect,
     offset: usize,
@@ -1126,12 +1126,12 @@ fn pane_title(label: &str) -> Paragraph<'static> {
 }
 
 /// Paints the `░` track and `█` thumb down the 1-col `bar_area`; `None` draws nothing.
-fn render_scrollbar(frame: &mut ratatui::Frame, scrollbar: Option<Scrollbar>, bar_area: Rect) {
+fn render_scrollbar(frame: &mut ratatui::Frame<'_>, scrollbar: Option<Scrollbar>, bar_area: Rect) {
     let Some(bar) = scrollbar else {
         return;
     };
     let rows = bar_area.height as usize;
-    let bar_lines: Vec<Line> = (0..rows)
+    let bar_lines: Vec<Line<'_>> = (0..rows)
         .map(|r| {
             let glyph = if r >= bar.thumb_start && r < bar.thumb_start + bar.thumb_len {
                 "█"
@@ -1149,7 +1149,7 @@ fn render_scrollbar(frame: &mut ratatui::Frame, scrollbar: Option<Scrollbar>, ba
 
 /// Renders the run view's log pane: a scope-aware `Log · <node>` title, then the lines with
 /// the scrollbar on the right.
-fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect) {
+fn render_log_pane(frame: &mut ratatui::Frame<'_>, view: &LogView, area: Rect) {
     let chunks =
         Layout::vertical([Constraint::Length(PANE_TITLE_ROWS), Constraint::Min(0)]).split(area);
     let label = match &view.scope {
@@ -1163,7 +1163,7 @@ fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect) {
     let text_area = cols[0];
     let bar_area = cols[1];
 
-    let lines: Vec<Line> = view.lines.iter().map(|l| Line::from(l.clone())).collect();
+    let lines: Vec<Line<'_>> = view.lines.iter().map(|l| Line::from(l.clone())).collect();
     frame.render_widget(Paragraph::new(lines), text_area);
     render_scrollbar(frame, view.scrollbar, bar_area);
 }
@@ -1171,7 +1171,7 @@ fn render_log_pane(frame: &mut ratatui::Frame, view: &LogView, area: Rect) {
 /// Renders the info view: a pinned title, the sections as a grid of bordered panels, and the
 /// footer. A second column opens at [`INFO_TWO_COL_MIN_WIDTH`], with a fixed section
 /// assignment; a long value ellipsizes inside its panel rather than collapsing the page.
-fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
+fn render_info(frame: &mut ratatui::Frame<'_>, view: &InfoView, palette: Palette) {
     let area = frame.area();
     let footer = footer_rows(&view.footer, area.width, area.height);
 
@@ -1221,7 +1221,7 @@ fn render_info(frame: &mut ratatui::Frame, view: &InfoView, palette: Palette) {
             .title(Span::styled(format!(" {ABOUT_HEADER} "), bold));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let lines: Vec<Line> = rows.iter().map(|row| Line::from(row.clone())).collect();
+        let lines: Vec<Line<'_>> = rows.iter().map(|row| Line::from(row.clone())).collect();
         frame.render_widget(Paragraph::new(lines), inner);
     }
 
@@ -1320,7 +1320,7 @@ fn section_body_lines(
         .max()
         .unwrap_or(0);
 
-    let mut lines: Vec<Line> = Vec::new();
+    let mut lines: Vec<Line<'_>> = Vec::new();
     for row in &section.rows {
         match row {
             InfoRow::Field((label, value)) => {
@@ -1360,7 +1360,7 @@ fn section_body_lines(
 
 /// Renders the run view's tree pane: its title, then one full-width line per visible row,
 /// with the scrollbar on the right.
-fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, palette: Palette) {
+fn render_tree_pane(frame: &mut ratatui::Frame<'_>, view: &TreeView, area: Rect, palette: Palette) {
     let chunks =
         Layout::vertical([Constraint::Length(PANE_TITLE_ROWS), Constraint::Min(0)]).split(area);
     frame.render_widget(pane_title("Tree"), chunks[0]);
@@ -1373,7 +1373,7 @@ fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, pal
     let bar_area = cols[1];
     let pane_w = text_area.width as usize;
 
-    let rows: Vec<Line> = view
+    let rows: Vec<Line<'_>> = view
         .rows
         .iter()
         .map(|row| match row {
@@ -1390,7 +1390,7 @@ fn render_tree_pane(frame: &mut ratatui::Frame, view: &TreeView, area: Rect, pal
 /// line, so it cannot drift from the row it mirrors. `area.width` is the terminal width,
 /// so it sheds exactly what the list sheds.
 fn render_split_header(
-    frame: &mut ratatui::Frame,
+    frame: &mut ratatui::Frame<'_>,
     header_row: &Row,
     cols: &[Column],
     area: Rect,
@@ -1412,7 +1412,7 @@ fn render_split_header(
 /// Renders the run view: the header, the one shown pane, and the single footer.
 #[allow(clippy::too_many_arguments)]
 fn render_split(
-    frame: &mut ratatui::Frame,
+    frame: &mut ratatui::Frame<'_>,
     header_row: &Row,
     cols: &[Column],
     tree: &TreeView,
@@ -1536,7 +1536,7 @@ fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
 /// The tail every draw closure ends with: the capturing overlay, then the wide-glyph pin,
 /// which must see the finished frame.
 fn finish_frame(
-    frame: &mut ratatui::Frame,
+    frame: &mut ratatui::Frame<'_>,
     model: &DashboardModel,
     palette: Palette,
     keys: Keys<'_>,
@@ -1567,7 +1567,7 @@ fn pin_wide_glyph_widths(buf: &mut ratatui::buffer::Buffer) {
 /// Draws the active capturing overlay over the base frame. [`finish_frame`] calls it last in
 /// every draw closure, so `?` layers over every view: a second `terminal.draw` could not.
 fn render_overlays(
-    frame: &mut ratatui::Frame,
+    frame: &mut ratatui::Frame<'_>,
     model: &DashboardModel,
     palette: Palette,
     keys: Keys<'_>,
@@ -1580,14 +1580,14 @@ fn render_overlays(
     } else if let Some(pending) = model.pending_confirm() {
         // The confirm modal; the verb picks the wording. The keys whiten through
         // `hint_line`, so a service name above them can never dress as a key.
-        let (title, lines): (std::borrow::Cow<str>, Vec<Line>) = match &pending.verb {
+        let (title, lines): (std::borrow::Cow<'_, str>, Vec<Line<'_>>) = match &pending.verb {
             ConfirmVerb::Force => {
                 // Two honesty lines before `y`: how many stuck services it hits, and that it
                 // kills the running work but abandons a wedged thread, which keeps the
                 // service poisoned until that thread finishes.
                 let verb = pending.verb.verb();
                 let count = pending.targets.len();
-                let mut lines: Vec<Line> = vec![
+                let mut lines: Vec<Line<'_>> = vec![
                     Line::from(format!(
                         "{} {count} {}?",
                         verb.imperative(),
@@ -1666,7 +1666,7 @@ fn fanout_confirm_modal<'a>(
 ) -> (std::borrow::Cow<'a, str>, Vec<Line<'a>>) {
     const NAME_CAP: usize = 10;
     let count = targets.len();
-    let mut lines: Vec<Line> = Vec::new();
+    let mut lines: Vec<Line<'_>> = Vec::new();
     for name in targets.iter().take(NAME_CAP) {
         lines.push(confirm_target_line(model, name));
     }
@@ -1737,7 +1737,12 @@ fn help_overlay_lines(hints: &[Hint], palette: Palette) -> Vec<Line<'static>> {
 /// `Block` titled `title` with a two-column, one-row gutter. Every popup goes through here,
 /// so they all center, pad and recede alike. Call sites never pad their own `lines`: two
 /// gutters would stack. `title` is Sentence case.
-fn render_popup(frame: &mut ratatui::Frame, title: &str, lines: Vec<Line<'_>>, palette: Palette) {
+fn render_popup(
+    frame: &mut ratatui::Frame<'_>,
+    title: &str,
+    lines: Vec<Line<'_>>,
+    palette: Palette,
+) {
     let content_w = lines
         .iter()
         .map(Line::width)
@@ -2986,7 +2991,7 @@ mod tests {
     /// value is deliberate: it gives the span/pad assertions a long segment to measure. The
     /// short end (`Quitting 0s`, where the pad is widest) is pinned by
     /// [`the_header_row_is_drawn_exactly_as_measured`] off this same fixture.
-    fn quitting_board() -> (crate::model::DashboardModel, Instant) {
+    fn quitting_board() -> (DashboardModel, Instant) {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
@@ -3027,7 +3032,7 @@ mod tests {
     /// The header's drain segment as drawn: the `[start, end)` column range covering the dot
     /// **and** the left rest, taken from [`plan_header`] over the very view being rendered —
     /// never a re-typed string, so the assertion measures what the shell measured.
-    fn drain_segment_cols(view: &crate::layout::ListView, w: u16) -> (u16, u16) {
+    fn drain_segment_cols(view: &ListView, w: u16) -> (u16, u16) {
         use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
         let p = plan_header(&view.header, w as usize);
         let start = UnicodeWidthStr::width(p.prefix.as_str())
@@ -3050,7 +3055,7 @@ mod tests {
         // text — the whole-segment tint is bounded to the tearing-down state on purpose.
         let (w, h) = (120u16, 12u16);
         let (mut m, now) = quitting_board();
-        let view = crate::layout::list_view(&m, now, stock());
+        let view = list_view(&m, now, stock());
         let list = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = list.backend().buffer();
         let row0 = row_text(buf, 0, w);
@@ -3096,7 +3101,7 @@ mod tests {
         );
 
         m.run_state = RunState::Running; // the same rich board, before `q`
-        let view = crate::layout::list_view(&m, now, stock());
+        let view = list_view(&m, now, stock());
         let list = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = list.backend().buffer();
         let (start, end) = drain_segment_cols(&view, w);
@@ -3129,7 +3134,7 @@ mod tests {
             (wedged, "■ Quitting 3h 10m (1 busy)"),
             (m.started, "■ Quitting 0s (1 busy)"),
         ] {
-            let view = crate::layout::list_view(&m, now, stock());
+            let view = list_view(&m, now, stock());
             let list = render_list_buf_at(&m, now, w, h, Palette::Plain);
             let buf = list.backend().buffer();
             let row0 = row_text(buf, 0, w);
@@ -3240,7 +3245,7 @@ mod tests {
         m.apply_intent(UiIntent::FilterConfirm);
         let v = list_view(&m, m.started, stock());
         assert!(
-            crate::legend::render_text(&v.footer).contains("(esc)"),
+            legend::render_text(&v.footer).contains("(esc)"),
             "the affordance is present: {:?}",
             v.footer
         );
@@ -3344,7 +3349,7 @@ mod tests {
         // No bracket glyph renders anywhere, and the spans reproduce the bracket-free footer.
         let joined: String = line.spans.iter().map(|s| s.content.to_string()).collect();
         assert!(!joined.contains('['), "no bracket renders: {joined:?}");
-        assert_eq!(joined, crate::legend::render_text(&v.footer));
+        assert_eq!(joined, legend::render_text(&v.footer));
 
         // Under `NO_COLOR` the whole line reads unhued, and nothing asks for a colour on
         // either path: a live key degrades to the BOLD baseline, and the recede to "the key is
@@ -3383,7 +3388,7 @@ mod tests {
     /// The one-service model with its service armed to `Idle`, so the contextual footer
     /// advertises the full legend (the idle service's `t run now`/`r restart` plus every
     /// global key) — the long legend the wrap tests exercise.
-    fn idle_service_model() -> crate::model::DashboardModel {
+    fn idle_service_model() -> DashboardModel {
         use crate::event::ServiceEvent;
         let mut m = one_service_model();
         m.apply(
@@ -3407,8 +3412,8 @@ mod tests {
     /// shape that still reaches [`legend::wrap_hints`] and its truncation.
     fn info_footer() -> Vec<Hint> {
         let mut m = idle_service_model();
-        m.apply_intent(crate::model::UiIntent::InfoToggle);
-        crate::infoview::info_view(&m, m.started, stock())
+        m.apply_intent(UiIntent::InfoToggle);
+        info_view(&m, m.started, stock())
             .expect("the info view opens")
             .footer
     }
@@ -3457,7 +3462,7 @@ mod tests {
 
     /// The armed one-service model under a wide-glyph, namespace-qualified, non-ASCII name —
     /// the shape the row's display-column math has to survive.
-    fn idle_unicode_model() -> crate::model::DashboardModel {
+    fn idle_unicode_model() -> DashboardModel {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
@@ -3521,7 +3526,7 @@ mod tests {
             }
             let text = rows
                 .iter()
-                .map(|r| crate::legend::render_text(r))
+                .map(|r| legend::render_text(r))
                 .collect::<Vec<_>>()
                 .join("\n");
             let keys = [
@@ -3624,27 +3629,27 @@ mod tests {
         ] {
             let mut m = idle_service_model();
             m.cards[0].badge = badge;
-            footers.push(crate::layout::list_view(&m, m.started, stock()).footer);
+            footers.push(list_view(&m, m.started, stock()).footer);
         }
         let mut poisoned = idle_service_model();
         poisoned.cards[0].badge = Badge::Crashed;
         poisoned.cards[0].poisoned = true;
-        footers.push(crate::layout::list_view(&poisoned, poisoned.started, stock()).footer);
+        footers.push(list_view(&poisoned, poisoned.started, stock()).footer);
         let mut grouped = multi_service_model();
         for card in &mut grouped.cards {
             card.group = "web.conf".to_string();
             card.badge = Badge::Idle;
         }
-        grouped.apply_intent(crate::model::UiIntent::ViewToggle);
+        grouped.apply_intent(UiIntent::ViewToggle);
         grouped.select_initial(); // the group header row
-        footers.push(crate::layout::list_view(&grouped, grouped.started, stock()).footer);
+        footers.push(list_view(&grouped, grouped.started, stock()).footer);
         let mut unmatched = idle_service_model();
-        unmatched.apply_intent(crate::model::UiIntent::FilterBegin);
+        unmatched.apply_intent(UiIntent::FilterBegin);
         for c in "zzz".chars() {
-            unmatched.apply_intent(crate::model::UiIntent::FilterPush(c));
+            unmatched.apply_intent(UiIntent::FilterPush(c));
         }
-        unmatched.apply_intent(crate::model::UiIntent::FilterConfirm);
-        footers.push(crate::layout::list_view(&unmatched, unmatched.started, stock()).footer);
+        unmatched.apply_intent(UiIntent::FilterConfirm);
+        footers.push(list_view(&unmatched, unmatched.started, stock()).footer);
         for focus in [Pane::Tree, Pane::Log] {
             footers.push(treeview::split_footer(focus, true, None, stock()));
         }
@@ -3677,7 +3682,7 @@ mod tests {
         let mut m = idle_service_model();
         m.cards[0].badge = Badge::Crashed;
         m.cards[0].poisoned = true;
-        let footer = crate::layout::list_view(&m, m.started, stock()).footer;
+        let footer = list_view(&m, m.started, stock()).footer;
         assert_eq!(legend::grid_rows(&footer, 44), None, "44 is under the rung");
         assert_eq!(
             legend::grid_rows(&legend::shed_dim(&footer), 44),
@@ -3841,7 +3846,7 @@ mod tests {
         let h = 20u16;
         let mut seen: Vec<(usize, usize)> = Vec::new();
         for w in [80u16, 105, 168] {
-            let footer = crate::layout::list_view(&m, m.started, stock()).footer;
+            let footer = list_view(&m, m.started, stock()).footer;
             let terminal = render_list_buf(&m, w, h, Palette::Plain);
             let whole = whole_buf(terminal.backend().buffer(), w, h);
             let painted = (0..17)
@@ -3908,13 +3913,13 @@ mod tests {
             card.group = "web.conf".to_string();
             // Park the members: a bare seed is `Badge::Starting`, which now renders the *large*
             // executing diamond 🔷; this test pins the small 🔹, so hold them armed/idle.
-            card.badge = crate::model::Badge::Idle;
+            card.badge = Badge::Idle;
         }
         // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
         // flip it; the group stamps land after `seed`, so the collapse set is empty.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
+        m.apply_intent(UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the web.conf header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
+        m.apply_intent(UiIntent::ToggleCollapse); // expand it
         let (w, h) = (120u16, 12u16);
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
@@ -3970,7 +3975,7 @@ mod tests {
     /// - `harbour.夜間_backup` — a wide-unicode leaf on an **orphan** (ADR-0028) whose group is
     ///   gone, so it is a *top-level* qualified row and its cell carries the 🪦 marker ahead of
     ///   the name: the composed prefix a naive whole-cell split would misread.
-    fn namespaced_fixture() -> crate::model::DashboardModel {
+    fn namespaced_fixture() -> DashboardModel {
         use crate::model::{Badge, CardModel, DashboardModel};
         let card = |name: &str, group: &str, orphan: bool| {
             let mut c = CardModel::seed(name, "monthly", false);
@@ -4024,15 +4029,15 @@ mod tests {
         // BOLD.
         let flat = crate::model::testkit::packages();
         let mut grouped = flat.clone();
-        grouped.apply_intent(crate::model::UiIntent::ViewToggle);
+        grouped.apply_intent(UiIntent::ViewToggle);
         let (w, h) = (120u16, 16u16);
-        let header_row = crate::layout::service_row(
+        let header_row = layout::service_row(
             &grouped,
             grouped
                 .row_card("selfdev.develop")
                 .expect("the pool's row card"),
             "",
-            crate::layout::NameStyle::Qualified,
+            layout::NameStyle::Qualified,
             grouped.started,
         );
         // The lane row is found by kind, never by its name: the `ops.gpu-render` *service* row
@@ -4146,7 +4151,7 @@ mod tests {
     /// the vocabulary. Both cards are stamped a **fresh** `last_activity_at` so the age cell holds
     /// real text — and, on the selected leg, so the only cells [`recede_style`] would leave dim
     /// (a stale age, a far `Next`) are provably absent.
-    fn stopped_row_fixture() -> crate::model::DashboardModel {
+    fn stopped_row_fixture() -> DashboardModel {
         use crate::model::{Badge, CardModel, DashboardModel};
         let mut idle = CardModel::seed("harbour_dev", "Monthly at 09:15", false);
         idle.badge = Badge::Idle;
@@ -4159,9 +4164,9 @@ mod tests {
         }
         // The board boots flat (ADR-0066 amendment) and these tests render the grouped tree, so
         // flip it; the group stamps land after `seed`, so the collapse set is empty.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
+        m.apply_intent(UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the harbour.conf header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
+        m.apply_intent(UiIntent::ToggleCollapse); // expand it
         m
     }
 
@@ -4318,7 +4323,7 @@ mod tests {
         let mut m = stopped_row_fixture();
         let stopped = STOPPED_MEMBER_HEAD;
         while m.selected_card().map(|c| c.name.as_str()) != Some(STOPPED_MEMBER) {
-            m.apply_intent(crate::model::UiIntent::SelectDown);
+            m.apply_intent(UiIntent::SelectDown);
         }
         let (w, h) = (stopped_row_width(), 12u16);
         let now = m.started + Duration::from_secs(27);
@@ -4378,7 +4383,7 @@ mod tests {
 
         // Walk the cursor back off: the recede returns on the very next paint, at the badge's
         // weight again (the equality above, re-read after the move).
-        m.apply_intent(crate::model::UiIntent::SelectUp);
+        m.apply_intent(UiIntent::SelectUp);
         for palette in [Palette::Ansi, Palette::Plain] {
             let terminal = render_list_buf_at(&m, now, w, h, palette);
             let buf = terminal.backend().buffer();
@@ -4416,13 +4421,13 @@ mod tests {
         );
         for card in &mut m.cards {
             card.group = long.to_string();
-            card.badge = crate::model::Badge::Idle;
+            card.badge = Badge::Idle;
         }
         // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
         // flip it; the group stamps land after `seed`, so the collapse set is empty.
-        m.apply_intent(crate::model::UiIntent::ViewToggle);
+        m.apply_intent(UiIntent::ViewToggle);
         m.select_initial(); // row 0 — the group header
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // expand it
+        m.apply_intent(UiIntent::ToggleCollapse); // expand it
         let now = m.started;
 
         // The header cell reads `⊟ 📜 <long>.conf`; the content-fit width folds it, so the
@@ -4973,8 +4978,8 @@ mod tests {
     /// cells. Scoping a content assertion to these is what keeps it honest — the column-header
     /// row and the peek rails sit outside the band, so a whole-buffer needle would report a
     /// name as un-clipped on a neighbouring surface's strength.
-    fn body_rows(m: &crate::model::DashboardModel, now: Instant, w: u16, h: u16) -> Vec<String> {
-        let view = crate::layout::list_view(m, now, stock());
+    fn body_rows(m: &DashboardModel, now: Instant, w: u16, h: u16) -> Vec<String> {
+        let view = list_view(m, now, stock());
         let footer_h = footer_rows(&view.footer, w, h).len() as u16;
         let terminal = render_list_buf_at(m, now, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
@@ -5033,7 +5038,7 @@ mod tests {
         ))
     }
 
-    fn header_row(m: &crate::model::DashboardModel, w: u16) -> String {
+    fn header_row(m: &DashboardModel, w: u16) -> String {
         let terminal = render_list_buf(m, w, 24, Palette::Plain);
         header_line(terminal.backend().buffer(), w)
     }
@@ -5130,7 +5135,7 @@ mod tests {
     /// the `State` cell and a `Trigger` label too long for its 16-cell reserve. The rendered
     /// tokens are [`DURATION_BANDS`]; returned with the `now` they are measured against, so a
     /// render through [`render_list_buf_at`] is deterministic.
-    fn duration_band_model() -> (crate::model::DashboardModel, Instant) {
+    fn duration_band_model() -> (DashboardModel, Instant) {
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
             "afkd.conf",
@@ -5688,7 +5693,7 @@ mod tests {
             // Fixture health: the widest cell is genuinely *fitted*, not clamped to `avail` — a
             // clamped column would hug nothing and the equality below would pass for the wrong
             // reason.
-            let widest = crate::layout::list_view(&m, m.started, stock())
+            let widest = list_view(&m, m.started, stock())
                 .rows
                 .iter()
                 .filter(|r| r.service.contains(name))
@@ -5750,7 +5755,7 @@ mod tests {
         // Fixture health: the longest name genuinely outgrows the column at this width, so a
         // content-fit `Service` would be pinned at its `avail` clamp and the equalities below
         // could not tell a width-pure column from a saturated one.
-        let view = crate::layout::list_view(&m, now, stock());
+        let view = list_view(&m, now, stock());
         assert!(
             view.service_content_width > service_col_width(0, w),
             "the {}-cell board outgrows the {}-cell Service column at {w} cols",
@@ -5927,7 +5932,7 @@ mod tests {
         let svc = m.cards[0].name.clone();
         m.apply(ServiceEvent::RunStarted { service: svc }, m.started);
         m.apply_intent(UiIntent::InfoToggle);
-        let view = info_view(&m, m.started + std::time::Duration::from_secs(8), stock())
+        let view = info_view(&m, m.started + Duration::from_secs(8), stock())
             .expect("the info view is open");
         for (palette, fg) in [(Palette::Ansi, Color::Cyan), (Palette::Plain, Color::Reset)] {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -5973,7 +5978,7 @@ mod tests {
             ("every".into(), "30s".into()),
         ];
         let service = m.cards[0].name.clone();
-        let elapsed = std::time::Duration::from_secs(4);
+        let elapsed = Duration::from_secs(4);
         let at = m.started + elapsed;
         m.apply(
             ServiceEvent::RunStarted {
@@ -6508,7 +6513,7 @@ mod tests {
     }
 
     /// A one-service list model for the render tests (selection on row 0).
-    fn one_service_model() -> crate::model::DashboardModel {
+    fn one_service_model() -> DashboardModel {
         use crate::model::{CardModel, DashboardModel};
         DashboardModel::seed(
             "afkd.conf",
@@ -6518,7 +6523,7 @@ mod tests {
     }
 
     /// A three-service list model for the first-open filter render tests.
-    fn multi_service_model() -> crate::model::DashboardModel {
+    fn multi_service_model() -> DashboardModel {
         use crate::model::{CardModel, DashboardModel};
         DashboardModel::seed(
             "afkd.conf",
@@ -7019,7 +7024,7 @@ mod tests {
         let (w, h) = (100u16, 44u16);
         let probes = dialog_probes(w, h);
         let titles: Vec<&str> = probes.iter().map(|(_, p)| p.title.as_str()).collect();
-        crate::legend::assert_sentence_case_titles(&titles);
+        legend::assert_sentence_case_titles(&titles);
         let force_title = &probes
             .iter()
             .find(|(what, _)| *what == "force")
@@ -7743,10 +7748,10 @@ mod tests {
 
     /// Pushes that window onto `m` one second apart, ending at the instant the render helpers
     /// use for `now` (`m.started`) — the app's own one-write-site fold, replayed.
-    fn seed_load_history(m: &mut crate::model::DashboardModel) -> Vec<crate::model::HostLoad> {
+    fn seed_load_history(m: &mut DashboardModel) -> Vec<crate::model::HostLoad> {
         let (window, started) = (load_window_fixture(), m.started);
         for (i, load) in window.iter().enumerate() {
-            let age = std::time::Duration::from_secs((window.len() - 1 - i) as u64);
+            let age = Duration::from_secs((window.len() - 1 - i) as u64);
             m.set_host_load(*load, started - age);
         }
         window
@@ -7755,7 +7760,7 @@ mod tests {
     /// Renders the list view of `m` to a `TestBackend` of `w`×`h`, with a fresh
     /// [`TableState`] (the common case).
     fn render_list_buf(
-        m: &crate::model::DashboardModel,
+        m: &DashboardModel,
         w: u16,
         h: u16,
         palette: Palette,
@@ -7769,7 +7774,7 @@ mod tests {
     /// state (selection + scroll offset). Lets a test render successive frames (e.g. two
     /// `/`-opens) through the *same* state and prove they carry no first-run divergence.
     fn render_list_buf_with_state(
-        m: &crate::model::DashboardModel,
+        m: &DashboardModel,
         w: u16,
         h: u16,
         palette: Palette,
@@ -7841,11 +7846,11 @@ mod tests {
         // Row 0 is the `web.conf` header; expand it, then peek the last member (select its row
         // and toggle).
         m.select_initial();
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        m.apply_intent(UiIntent::ToggleCollapse);
         while m.selected_card().map(|c| c.name.as_str()) != Some("nightly") {
-            m.apply_intent(crate::model::UiIntent::SelectDown);
+            m.apply_intent(UiIntent::SelectDown);
         }
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        m.apply_intent(UiIntent::ToggleCollapse);
         let (w, h) = (120u16, 12u16);
         m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
@@ -7860,8 +7865,7 @@ mod tests {
             .find(|&y| row_text(buf, y, w).contains("tools/bcx"))
             .expect("the peek row renders");
         let name_x = text_col(buf, name_y, w, "nightly").expect("the member name renders");
-        let icon_x =
-            first_glyph_col(buf, name_y, w, crate::layout::DEFAULT_ICON).expect("the 🔹 renders");
+        let icon_x = first_glyph_col(buf, name_y, w, layout::DEFAULT_ICON).expect("the 🔹 renders");
         // The body bar sits under the icon's **last** cell (`icon_x + 1` for a 2-cell diamond),
         // which is `name_x − 2` — only the icon's second cell and the separator space sit to the
         // bar's right, so the content just past the 2-cell `▏ ` bar lands exactly on the name.
@@ -7874,7 +7878,7 @@ mod tests {
             row_text(buf, peek_y, w)
         );
         assert_eq!(
-            bar_x + crate::layout::TREE_BODY_BAR.width() as u16,
+            bar_x + TREE_BODY_BAR.width() as u16,
             name_x,
             "the peek content starts under the name (name col {name_x}, bar col {bar_x}): {:?} / {:?}",
             row_text(buf, name_y, w),
@@ -7931,7 +7935,7 @@ mod tests {
             },
         );
         m.select_initial();
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse); // peek it
+        m.apply_intent(UiIntent::ToggleCollapse); // peek it
         let (w, h) = (120u16, 12u16);
         m.set_list_content_width(usize::from(w));
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
@@ -7983,7 +7987,7 @@ mod tests {
     /// plus three leaves) whose tail is `LASTLEAF`. Returned selected-on-`charlie` and expanded,
     /// so the caller renders the exact repro: the last service's peek tail sits below the last
     /// selectable row. `set_list_content_width` is left to the render helper's caller.
-    fn last_service_peeked_model() -> crate::model::DashboardModel {
+    fn last_service_peeked_model() -> DashboardModel {
         use crate::model::UiIntent;
         use afkd_engine::logclock::StampTime;
         use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
@@ -8359,7 +8363,7 @@ mod tests {
             "an expanded chevron renders: {screen}"
         );
         assert!(
-            screen.contains(crate::treeview::kind_glyph(NodeKind::Workflow)),
+            screen.contains(treeview::kind_glyph(NodeKind::Workflow)),
             "the workflow kind icon renders: {screen}"
         );
         assert!(
@@ -8382,8 +8386,8 @@ mod tests {
     }
 
     /// A fixed civil `now` for the run-tree rail render tests.
-    fn tree_stamp() -> afkd_engine::logclock::StampTime {
-        afkd_engine::logclock::StampTime {
+    fn tree_stamp() -> StampTime {
+        StampTime {
             year: 2026,
             month: 7,
             day: 14,
@@ -8452,7 +8456,7 @@ mod tests {
     /// Renders the run-tree view of `m` to a `TestBackend` of `w`×`h` at the fixed
     /// [`tree_stamp`] `now`, mirroring [`Shell::draw_tree`]'s hand-off into `tree_view`.
     fn render_tree_buf(
-        m: &crate::model::DashboardModel,
+        m: &DashboardModel,
         w: u16,
         h: u16,
         palette: Palette,
@@ -8651,7 +8655,7 @@ mod tests {
     /// two draws at the same instant and move across two draws at different instants — the
     /// clock-pin freeze proof.
     fn render_list_buf_at(
-        m: &crate::model::DashboardModel,
+        m: &DashboardModel,
         now: Instant,
         w: u16,
         h: u16,
@@ -8731,7 +8735,7 @@ mod tests {
         );
         let strip = row_text(buf, 1, w);
         assert!(
-            strip.starts_with(crate::layout::LOAD_CPU_LABEL) && strip.contains('%'),
+            strip.starts_with(layout::LOAD_CPU_LABEL) && strip.contains('%'),
             "row 1 is the host-load strip, not a blank: {strip:?}",
         );
         assert_eq!(row_text(buf, 2, w).trim(), "", "row 2 is the list's spacer");
@@ -8744,12 +8748,12 @@ mod tests {
         // the **first live key's** leading glyph (read off the view's own hints, so a keymap
         // change moves the assertion), and the terminal's last row is the grid's bottom row,
         // verbatim (read off `footer_rows`, so a rung change cannot make this vacuous).
-        let footer = crate::layout::list_view(&m, m.started, stock()).footer;
+        let footer = list_view(&m, m.started, stock()).footer;
         let rows = footer_rows(&footer, w, h);
         let first_key = footer
             .iter()
             .find_map(|h| match h {
-                legend::Hint::Key { keys, .. } => keys.chars().next(),
+                Hint::Key { keys, .. } => keys.chars().next(),
                 _ => None,
             })
             .expect("the footer advertises at least one key");
@@ -9019,7 +9023,7 @@ mod tests {
     /// (`None` = the hidden default socket, `Some(addr)` = a named remote endpoint). The
     /// seeded target is **overwritten** by the parameter on the next line, so `None` really
     /// is `None` at render time — no seed literal can put a target on the header.
-    fn split_header_model(target: Option<String>) -> crate::model::DashboardModel {
+    fn split_header_model(target: Option<String>) -> DashboardModel {
         use crate::event::ServiceEvent;
         use crate::model::{CardModel, DashboardModel};
         let mut m = DashboardModel::seed(
@@ -9137,7 +9141,7 @@ mod tests {
         // Flat, at every rung of the shed ladder — the honest reading of "every rendered width",
         // since below 30 cols every `Length` clips together by design (`service_col_width`).
         // The needles are prefixes the narrowest rung's clip cannot eat.
-        let view = crate::layout::list_view(&m, m.started, stock());
+        let view = list_view(&m, m.started, stock());
         assert_eq!(
             view.rows
                 .iter()
@@ -9358,7 +9362,7 @@ mod tests {
             m.set_list_content_width(usize::from(w));
             let terminal = render_list_buf(&m, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
-            let want = crate::layout::plan_load_strip(&window, usize::from(w))
+            let want = layout::plan_load_strip(&window, usize::from(w))
                 .map(|strip| {
                     strip
                         .spans
@@ -9419,7 +9423,7 @@ mod tests {
         // The lit *columns* are the plan's lit runs, cell for cell: the four newest trend
         // cells and the four values they produced. Everything else — labels, arrows,
         // connectors and older cells — stays dim.
-        let plan = crate::layout::plan_load_strip(&window, usize::from(w))
+        let plan = layout::plan_load_strip(&window, usize::from(w))
             .expect("a hundred-cell pane draws the trend rung");
         let mut want = Vec::new();
         let mut column = 0u16;
@@ -9748,7 +9752,7 @@ mod tests {
     /// running service). `quitting` picks whether the model also took the drain edge; the two
     /// frames are otherwise byte-identical, which is what makes the parity comparison below a
     /// statement about quitting alone.
-    fn drain_paint_model(quitting: bool) -> crate::model::DashboardModel {
+    fn drain_paint_model(quitting: bool) -> DashboardModel {
         use crate::model::{CardModel, DashboardModel};
         let names = [
             "深夜_リリース",
@@ -9898,28 +9902,23 @@ mod tests {
     /// The run view's `focus`-aware footer for `m` as of `now` — [`run_footer`], the one
     /// [`Shell::draw_split`] composes, so a test's geometry and its needles read the same
     /// source the render does.
-    fn run_footer_at(m: &crate::model::DashboardModel, now: Instant) -> Vec<Hint> {
+    fn run_footer_at(m: &DashboardModel, now: Instant) -> Vec<Hint> {
         let focus = m.run_focus().expect("the run view is open");
         run_footer(m, focus, now, stock())
     }
 
     /// [`run_footer_at`] now — the footer of a model with no flash posted.
-    fn run_footer_of(m: &crate::model::DashboardModel) -> Vec<Hint> {
+    fn run_footer_of(m: &DashboardModel) -> Vec<Hint> {
         run_footer_at(m, Instant::now())
     }
 
     /// The bands [`render_split_buf`] draws into at `w`×`h` — the shown pane owns the body.
-    fn split_geom(m: &crate::model::DashboardModel, w: u16, h: u16) -> SplitGeometry {
+    fn split_geom(m: &DashboardModel, w: u16, h: u16) -> SplitGeometry {
         split_geom_at(m, Instant::now(), w, h)
     }
 
     /// [`split_geom`] as of `now`, whose live flash (if any) sizes the footer band.
-    fn split_geom_at(
-        m: &crate::model::DashboardModel,
-        now: Instant,
-        w: u16,
-        h: u16,
-    ) -> SplitGeometry {
+    fn split_geom_at(m: &DashboardModel, now: Instant, w: u16, h: u16) -> SplitGeometry {
         let footer_h = footer_rows(&run_footer_at(m, now), w, h).len() as u16;
         split_geometry(
             Rect::new(0, 0, w, h),
@@ -9931,7 +9930,7 @@ mod tests {
     /// Renders the combined run view full-frame via [`render_split`], mirroring
     /// [`Shell::draw_split`]'s geometry + viewport stamps — the run-view render-test harness.
     fn render_split_buf(
-        m: &crate::model::DashboardModel,
+        m: &DashboardModel,
         w: u16,
         h: u16,
         palette: Palette,
@@ -9942,7 +9941,7 @@ mod tests {
     /// [`render_split_buf`] at a caller-chosen `now` — the clock [`run_footer`] reads a flash's
     /// expiry against, threaded through the footer, the geometry and the log pane alike.
     fn render_split_buf_at(
-        m: &crate::model::DashboardModel,
+        m: &DashboardModel,
         now: Instant,
         w: u16,
         h: u16,
@@ -10446,7 +10445,7 @@ mod tests {
         finish: bool,
     ) -> (ratatui::buffer::Buffer, ratatui::buffer::Buffer) {
         use ratatui::backend::TestBackend;
-        let tail = |frame: &mut ratatui::Frame, model: &DashboardModel| {
+        let tail = |frame: &mut ratatui::Frame<'_>, model: &DashboardModel| {
             if finish {
                 finish_frame(frame, model, Palette::Plain, stock());
             } else {
@@ -10657,7 +10656,7 @@ mod tests {
     /// frame. Without the stamp the section's name column floors at its minimum and every lane
     /// name renders elided — a *vacuous* green, not a red, which is why every render assertion
     /// below stamps per width.
-    fn stamped_queue_board(w: u16) -> crate::model::DashboardModel {
+    fn stamped_queue_board(w: u16) -> DashboardModel {
         let mut m = crate::model::testkit::queue_board();
         m.set_list_content_width(usize::from(w));
         m
@@ -10666,7 +10665,7 @@ mod tests {
     /// The queue fixture whose `ops.io` lane is renamed to something far longer than any
     /// service name on the board — a shape that could hold the `Service` column at its cap,
     /// and must leave it alone.
-    fn long_lane_board(w: u16) -> crate::model::DashboardModel {
+    fn long_lane_board(w: u16) -> DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue = "ops.an-extremely-long-lane-name-indeed-yes".to_string();
@@ -10685,7 +10684,7 @@ mod tests {
     /// The queue fixture whose `ops.gpu` lane — the one lane that draws all three runs — is
     /// renamed to a **separator-less** name, the way `long_lane_board` renames `ops.io`, so
     /// the bar's hues are read on a plain lane name as well as a package-qualified one.
-    fn sepless_lane_board(w: u16) -> crate::model::DashboardModel {
+    fn sepless_lane_board(w: u16) -> DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.gpu") {
             card.queue = "bulk".to_string();
@@ -10698,7 +10697,7 @@ mod tests {
     /// The queue fixture whose `ops.io` lane is **paused** — `capacity 0` (65c087f6), a
     /// capacity the lane really holds, so the number reads `0` and only the bar goes. No fixture
     /// on the board carries one otherwise, and it is the bar-less shape.
-    fn paused_lane_board(w: u16) -> crate::model::DashboardModel {
+    fn paused_lane_board(w: u16) -> DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue_capacity = Some(0);
@@ -10710,7 +10709,7 @@ mod tests {
     /// [`paused_lane_board`]'s sibling, with its one lane-mate badged `▷ Queued` too: a paused
     /// lane held `0`, waiting `1`. The board's `ops.io` members are all `Idle` otherwise, so
     /// no other fixture puts a waiter behind a bar-less lane — the shape under test.
-    fn paused_lane_with_waiters_board(w: u16) -> crate::model::DashboardModel {
+    fn paused_lane_with_waiters_board(w: u16) -> DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue_capacity = Some(0);
@@ -10725,7 +10724,7 @@ mod tests {
     /// dropped to `1`, the shape `QueueSlot::set_capacity` leaves behind ("narrowing never
     /// touches a live guard"). No other fixture on the board is over its capacity, and it is the
     /// one shape whose bar runs past the capacity the lane declares.
-    fn over_held_lane_board(w: u16) -> crate::model::DashboardModel {
+    fn over_held_lane_board(w: u16) -> DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.gpu") {
             card.queue_capacity = Some(1);
@@ -10821,11 +10820,11 @@ mod tests {
         // one holding nothing (no hue at all), and the selected lane on its bar.
         let (w, h) = (110u16, 21u16);
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
-        let held = run(crate::layout::QUEUE_CELL_HELD, 2);
-        let free = run(crate::layout::QUEUE_CELL_FREE, 1);
-        let pip = run(crate::layout::QUEUE_PIP_WAITING, 1);
+        let held = run(layout::QUEUE_CELL_HELD, 2);
+        let free = run(layout::QUEUE_CELL_FREE, 1);
+        let pip = run(layout::QUEUE_PIP_WAITING, 1);
         let (held, free, pip) = (held.as_str(), free.as_str(), pip.as_str());
-        let (fence, door) = (crate::layout::QUEUE_FENCE, crate::layout::QUEUE_FENCE_LEAD);
+        let (fence, door) = (layout::QUEUE_FENCE, layout::QUEUE_FENCE_LEAD);
         // (board, lane, selected, the model's (capacity, held) fold, [held, free, fence, waiting])
         let cases = [
             (
@@ -11065,7 +11064,7 @@ mod tests {
         }
         // The section's own ladder, folded off the board the way `list_view` folds it: the
         // widest lane name and the stamped content width, never a literal.
-        let cols = crate::layout::queue_cols(
+        let cols = layout::queue_cols(
             m.list_content_width(),
             m.queue_lanes()
                 .iter()
@@ -11073,7 +11072,7 @@ mod tests {
                 .max()
                 .expect("the fixture's lanes"),
         );
-        let section = crate::layout::queue_header_line(cols);
+        let section = layout::queue_header_line(cols);
         let header = painted
             .iter()
             .position(|l| *l == section)
@@ -11199,7 +11198,7 @@ mod tests {
             .position(|r| matches!(r, crate::model::VisibleRow::Service { card, .. } if card.name == "lonely"))
             .expect("the un-namespaced service row");
         m.select_index(lonely);
-        m.apply_intent(crate::model::UiIntent::ToggleCollapse);
+        m.apply_intent(UiIntent::ToggleCollapse);
         let view = list_view(&m, m.started, stock());
         let terminal = render_list_buf(&m, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
@@ -11259,7 +11258,7 @@ mod tests {
         // Driven on the adversarial fixture *and* on the long-named variant, whose lane name
         // could hold the `Service` column at its cap — each at its own floor, derived below
         // from that fixture's own lane names.
-        let painted = |m: &crate::model::DashboardModel, w: u16| -> Vec<String> {
+        let painted = |m: &DashboardModel, w: u16| -> Vec<String> {
             let view = list_view(m, m.started, stock());
             let terminal = render_list_buf(m, w, 24, Palette::Plain);
             let buf = terminal.backend().buffer();
@@ -11280,9 +11279,7 @@ mod tests {
                 .map(|lane| lane.lane.width())
                 .max()
                 .expect("the fixture's lanes");
-            let floor = (crate::layout::QUEUE_LANE_PREFIX_W
-                + widest
-                + crate::layout::queue_floor_cols()) as u16;
+            let floor = (layout::QUEUE_LANE_PREFIX_W + widest + layout::queue_floor_cols()) as u16;
             for w in [floor, floor + 1, 200] {
                 let m = build(w);
                 let lanes = painted(&m, w);
@@ -11350,7 +11347,7 @@ mod tests {
             "the longest lane name widened the `Service` column"
         );
         // …and the rendered grid agrees: the `State` column's screen x does not move.
-        let state_x = |m: &crate::model::DashboardModel| {
+        let state_x = |m: &DashboardModel| {
             let terminal = render_list_buf(m, w, h, Palette::Plain);
             header_line(terminal.backend().buffer(), w)
                 .find("State")
@@ -11361,7 +11358,7 @@ mod tests {
         // slides `Usage` — the sink opens after the longest lane name — and moves none of
         // the three counts, whose origins are a function of the width alone. A content-fit
         // table would move whole on this rename, counts included.
-        let section = |m: &crate::model::DashboardModel| {
+        let section = |m: &DashboardModel| {
             let terminal = render_list_buf(m, w, h, Palette::Plain);
             let buf = terminal.backend().buffer();
             (0..h)
@@ -11449,7 +11446,7 @@ mod tests {
 
     /// The family board's body rows at `w` columns, 250s after its seed — copy 0 of
     /// `selfdev.develop` has run `4m 10s` — each trimmed of its trailing blank cells.
-    fn family_body(m: &crate::model::DashboardModel, w: u16) -> Vec<String> {
+    fn family_body(m: &DashboardModel, w: u16) -> Vec<String> {
         body_rows(m, m.started + Duration::from_secs(250), w, 14)
             .into_iter()
             .map(|row| row.trim_end().to_string())
@@ -11458,9 +11455,9 @@ mod tests {
 
     /// The `State` cell of every body row of `m` at `w` columns, `now`, sliced off the grid at
     /// the `State` header's x and trimmed; `""` on a row without one (a group header, the lane).
-    fn state_cells(m: &crate::model::DashboardModel, now: Instant, w: u16) -> Vec<String> {
+    fn state_cells(m: &DashboardModel, now: Instant, w: u16) -> Vec<String> {
         let h = 14;
-        let view = crate::layout::list_view(m, now, stock());
+        let view = list_view(m, now, stock());
         let footer_h = footer_rows(&view.footer, w, h).len() as u16;
         let terminal = render_list_buf_at(m, now, w, h, Palette::Plain);
         let buf = terminal.backend().buffer();
@@ -11495,7 +11492,7 @@ mod tests {
             ]
         );
         let mut grouped = flat.clone();
-        grouped.apply_intent(crate::model::UiIntent::ViewToggle);
+        grouped.apply_intent(UiIntent::ViewToggle);
         assert_eq!(
             family_body(&grouped, 100)[..6],
             [
@@ -11508,10 +11505,10 @@ mod tests {
             ]
         );
         // The header counts the family as one service, up by its folded badge.
-        let header = crate::layout::list_view(&flat, flat.started, stock()).header;
+        let header = list_view(&flat, flat.started, stock()).header;
         assert_eq!(
             header.status,
-            crate::layout::HeaderStatus::Counts { alive: 4, total: 4 }
+            layout::HeaderStatus::Counts { alive: 4, total: 4 }
         );
         let mut down = flat.clone();
         for card in down
@@ -11523,10 +11520,10 @@ mod tests {
             card.in_flight_since = None;
         }
         down.regroup_families();
-        let header = crate::layout::list_view(&down, down.started, stock()).header;
+        let header = list_view(&down, down.started, stock()).header;
         assert_eq!(
             header.status,
-            crate::layout::HeaderStatus::Counts { alive: 3, total: 4 }
+            layout::HeaderStatus::Counts { alive: 3, total: 4 }
         );
     }
 
@@ -11617,7 +11614,7 @@ mod tests {
         // A family's State cell is a single service's, so a board that holds one reserves no
         // extra State width: every column starts where it does on the same board with the
         // family folded down to one service.
-        let header_xs = |m: &crate::model::DashboardModel, w: u16| -> Vec<Option<usize>> {
+        let header_xs = |m: &DashboardModel, w: u16| -> Vec<Option<usize>> {
             let t = render_list_buf_at(m, m.started, w, 14, Palette::Plain);
             ["State", "Trigger", "Last Activity", "Next Run"]
                 .iter()
@@ -11645,8 +11642,8 @@ mod tests {
     fn a_family_footer_gates_each_key_on_any_copy() {
         // On the family row, a key is live when any copy can take it: two busy copies and an
         // idle one leave `t run now` live. With every copy busy it dims, as a busy service's.
-        let live = |m: &crate::model::DashboardModel, label: &str| {
-            crate::layout::list_view(m, m.started, stock())
+        let live = |m: &DashboardModel, label: &str| {
+            list_view(m, m.started, stock())
                 .footer
                 .iter()
                 .find_map(|h| match h {
@@ -11656,7 +11653,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("a {label} cell"))
         };
         let mut m = crate::model::testkit::family_board();
-        m.apply_intent(crate::model::UiIntent::SelectDown);
+        m.apply_intent(UiIntent::SelectDown);
         assert_eq!(m.selected_card().unwrap().name, "selfdev.develop");
         assert!(live(&m, "run now"));
         assert!(live(&m, "stop") && live(&m, "restart") && !live(&m, "start"));

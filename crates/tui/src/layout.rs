@@ -1004,8 +1004,8 @@ pub(crate) fn liveness_cell(
     // Computed once, so the text and the freshness bit read the same instant.
     let elapsed = last_activity_at.map(|a| now.saturating_duration_since(a));
     // A sub-second age reads `now`; thresholded on the raw duration, not the string.
-    let age_text = |e: std::time::Duration| {
-        if e < std::time::Duration::from_secs(1) {
+    let age_text = |e: Duration| {
+        if e < Duration::from_secs(1) {
             "now".to_string()
         } else {
             format_elapsed(e)
@@ -1039,16 +1039,15 @@ pub(crate) struct LivenessCell {
 
 /// How recent a last output must be for its `Last Activity` cell to keep full weight; older
 /// ones dim.
-pub(crate) const ACTIVITY_FRESH_WINDOW: std::time::Duration =
-    std::time::Duration::from_secs(5 * 60);
+pub(crate) const ACTIVITY_FRESH_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 /// How soon a parked service's next run must be for its `Next` cell to keep full weight;
 /// farther ones dim, through the same recede style.
-pub(crate) const NEXT_SOON_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+pub(crate) const NEXT_SOON_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 /// The `Next` cell: the two-unit countdown to an `Idle` card's `next_run_at`, blank in every
 /// other case, plus whether it is further than [`NEXT_SOON_WINDOW`] out.
-fn next_cell(card: &crate::model::CardModel, now: Instant) -> NextCell {
+fn next_cell(card: &CardModel, now: Instant) -> NextCell {
     match card.next_run_at {
         Some(deadline) if card.badge == Badge::Idle => {
             let countdown = deadline.saturating_duration_since(now);
@@ -1122,7 +1121,7 @@ pub(crate) fn reconcile_marker(orphan: bool, stale: bool) -> &'static str {
 /// a stopped card. Trouble outranks stopped and executing outranks both, so a receding glyph
 /// never swallows an alarm or a live drain. An empty icon from an older daemon counts as the
 /// default.
-pub(crate) fn card_icon(card: &crate::model::CardModel) -> &str {
+pub(crate) fn card_icon(card: &CardModel) -> &str {
     if card.icon.is_empty() || card.icon == DEFAULT_ICON {
         // A crash leaves `faulted_since_arm` untouched but is as much a fault; both clear on
         // the next arm.
@@ -1534,7 +1533,7 @@ pub(crate) fn format_two_units(hi: u64, hi_unit: char, lo: u64, lo_unit: char) -
 
 /// An elapsed duration in its two largest units: `45s`, `1m 2s`, `4h 3m`, `3d 4h`, a whole
 /// unit dropping the zero. Shared by every board duration but the log view's clock form.
-pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
+pub(crate) fn format_elapsed(d: Duration) -> String {
     let secs = d.as_secs();
     if secs < 60 {
         format!("{secs}s")
@@ -2660,7 +2659,7 @@ mod tests {
         // (case, s1's (badge, running, faulted) set by hand, or `None`; the events folded onto
         // it → the one status glyph its cell wears).
         type Case<'a> = (&'a str, Option<(Badge, bool, bool)>, &'a [Event], &'a str);
-        let cases: [Case; 13] = [
+        let cases: [Case<'_>; 13] = [
             (
                 "parked, clean",
                 Some((Badge::Idle, false, false)),
@@ -3308,7 +3307,7 @@ mod tests {
         // invariant over the queue fixture — width-stamped, or the name column would floor at
         // its minimum and every lane name would render elided (which the invariant still
         // holds for, but vacuously against the *canonical* name it is meant to address).
-        let mut m = crate::model::testkit::queue_board();
+        let mut m = queue_board();
         m.set_list_content_width(110);
         for flat in [false, true] {
             if flat {
@@ -3777,7 +3776,7 @@ mod tests {
         m.cards[0].queue = "ops.heavy".to_string();
 
         m.apply(
-            crate::event::ServiceEvent::Queued {
+            ServiceEvent::Queued {
                 service: "svc".into(),
                 queue: "ops.heavy".into(),
             },
@@ -3822,7 +3821,7 @@ mod tests {
 
         // The lane frees and the run begins, at that same instant.
         m.apply(
-            crate::event::ServiceEvent::RunStarted {
+            ServiceEvent::RunStarted {
                 service: "svc".into(),
             },
             waited,
@@ -5528,7 +5527,7 @@ mod tests {
 
     /// A strip's drawn width, measured the way the terminal measures it.
     fn strip_width(strip: &LoadStrip) -> usize {
-        unicode_width::UnicodeWidthStr::width(strip_text(strip).as_str())
+        UnicodeWidthStr::width(strip_text(strip).as_str())
     }
 
     /// The strip's lit runs, in paint order — the four newest trend cells and the four values
@@ -6437,7 +6436,7 @@ mod tests {
     /// name column at `QUEUE_NAME_COL_MIN`, which
     /// `an_unstamped_model_still_composes_a_whole_line` pins.
     fn stamped_queue_board() -> DashboardModel {
-        let mut m = crate::model::testkit::queue_board();
+        let mut m = queue_board();
         m.set_list_content_width(
             QUEUE_LANE_PREFIX_W + UnicodeWidthStr::width("ops.gpu") + queue_floor_cols(),
         );
@@ -6453,7 +6452,7 @@ mod tests {
 
     /// The queue fixture stamped at content width `w`.
     fn stretched_at(w: usize) -> DashboardModel {
-        let mut m = crate::model::testkit::queue_board();
+        let mut m = queue_board();
         m.set_list_content_width(w);
         m
     }
@@ -6865,7 +6864,7 @@ mod tests {
     /// `lane` — how the adversarial lane names (long, wide-CJK, one cell) are put through the
     /// whole fold → view → row path rather than only through the composer.
     fn queue_board_named(w: usize, lane: &str) -> DashboardModel {
-        let mut m = crate::model::testkit::queue_board();
+        let mut m = queue_board();
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
             card.queue = lane.to_string();
         }
@@ -8057,7 +8056,7 @@ mod tests {
         // stamped a width on yet reads `list_content_width() == 0`, which floors the name
         // column at its minimum instead of panicking on an inverted clamp. The name elides —
         // and every number still paints, which is the whole point of the floor.
-        let m = crate::model::testkit::queue_board();
+        let m = queue_board();
         assert_eq!(m.list_content_width(), 0);
         assert_eq!(
             cols_of(&m),

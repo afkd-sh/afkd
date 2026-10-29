@@ -635,7 +635,7 @@ mod tests {
     /// The service root's entries, sorted — one reading of what the runs wrote, so a
     /// `run_id` assertion can be compared against the directories themselves rather
     /// than against a second hand-written literal.
-    fn run_dirs_in(root: &std::path::Path) -> Vec<String> {
+    fn run_dirs_in(root: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(root)
             .expect("the service root holds this run's run dir")
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -1118,7 +1118,7 @@ mod tests {
         assert!((facts.cost - 0.15).abs() < 1e-9, "cost {}", facts.cost);
         assert_eq!(facts.turns, Some(5));
         assert_eq!(facts.tokens, Some(350));
-        assert_eq!(facts.duration, std::time::Duration::ZERO);
+        assert_eq!(facts.duration, Duration::ZERO);
     }
 
     #[test]
@@ -1622,7 +1622,7 @@ mod tests {
             Option<(&'a str, &'a str, Option<&'a str>)>,
             &'a [&'a str],
         );
-        let cases: [Case; 4] = [
+        let cases: [Case<'_>; 4] = [
             // Plain: a run that steps, then `fail`s, records the fault beside the step that went
             // well, and says why on the console and in `run.log`.
             (
@@ -1924,10 +1924,7 @@ $ touch never"#;
         let work = TempDir::new().unwrap();
         let runner = site_runner(&work, &config)
             .with_queues(Arc::clone(&queues))
-            .with_lane(Some(Lane::new(
-                Arc::clone(&slot),
-                afkd_lang::QueuePriority::High,
-            )))
+            .with_lane(Some(Lane::new(Arc::clone(&slot), QueuePriority::High)))
             .with_naming_clock(fixed_clock());
         let base = base_in(&work);
         let inside = work.path().join("inside — 重い");

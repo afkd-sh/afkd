@@ -50,7 +50,7 @@ impl Evaluator<'_, '_> {
                 other => return Err(frame.fault(expected("max", "an int", &other))),
             },
         };
-        let branches: Vec<Branch> = match body {
+        let branches: Vec<Branch<'_>> = match body {
             ParallelBody::Block(block) => block.stmts.iter().map(Branch::Stmt).collect(),
             ParallelBody::For(stmt) => {
                 let pairs = match &stmt.iter {

@@ -2328,12 +2328,12 @@ main = true
 
     /// The `linear` trigger declaration discovered under `root`, registered as the flat
     /// plugin's `@local/linear.linear`.
-    fn declared(root: &std::path::Path) -> PluginKind {
+    fn declared(root: &Path) -> PluginKind {
         discovered(root, "@local/linear.linear")
     }
 
     /// Trigger kind `kind` as discovery registers it under `root`.
-    fn discovered(root: &std::path::Path, kind: &str) -> PluginKind {
+    fn discovered(root: &Path, kind: &str) -> PluginKind {
         let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
         plugins

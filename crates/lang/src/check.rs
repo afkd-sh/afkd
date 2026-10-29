@@ -87,7 +87,11 @@ impl std::fmt::Debug for CheckOptions<'_> {
 
 /// Type-checks `program`, which `resolved` resolved, and checks its settings, its
 /// `daemon` block and its companions' and providers' config files against their schemas.
-pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOptions) -> Checked {
+pub fn check<'p>(
+    program: &'p Program,
+    resolved: &Resolved<'p>,
+    opts: &CheckOptions<'_>,
+) -> Checked {
     let mut checker = Checker::new(program, resolved, opts);
     checker.walk_all();
     checker.script_rules();
@@ -660,7 +664,14 @@ impl<'a> Checker<'a> {
     /// `expected {expected}, found {found}` at `expr`, with the note `why` gives and the
     /// hint the two types call for. A constant, local or parameter already reported as
     /// the wrong type for `expected` is not reported again (§18.1).
-    fn mismatch(&mut self, sc: &Scope<'a>, expr: &Expr, expected: &Type, found: &Type, why: Why) {
+    fn mismatch(
+        &mut self,
+        sc: &Scope<'a>,
+        expr: &Expr,
+        expected: &Type,
+        found: &Type,
+        why: Why<'_>,
+    ) {
         let binding = self.binding(sc, expr);
         if let Some((file, at, _)) = &binding {
             if !self
@@ -689,7 +700,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The note under a mismatch that says why `expected` is wanted.
-    fn why_note(&self, sc: &Scope<'a>, expected: &Type, why: &Why) -> Option<String> {
+    fn why_note(&self, sc: &Scope<'a>, expected: &Type, why: &Why<'_>) -> Option<String> {
         match why {
             Why::Plain => None,
             Why::Param { param, callee } => Some(match param.at {
@@ -769,7 +780,7 @@ impl<'a> Checker<'a> {
     /// local, a name of the file's package, an import, a std namespace or a prelude
     /// function (§18.1).
     fn near_name(&self, sc: &Scope<'a>, name: &str) -> Option<String> {
-        let mut candidates: Vec<(&str, Origin)> = sc
+        let mut candidates: Vec<(&str, Origin<'_>)> = sc
             .frames
             .iter()
             .map(|local| (local.name, Origin::At(self.at(sc.file, local.span))))
@@ -2876,7 +2887,7 @@ impl<'a> Checker<'a> {
         expr: &'a Expr,
         expected: &Type,
         pos: Pos,
-        why: Why,
+        why: Why<'_>,
     ) -> Type {
         if is_nil(expr) && !matches!(expected, Type::Optional(_) | Type::Unknown) {
             self.nil_mismatch(sc, expr, expected, why);
@@ -3809,7 +3820,7 @@ impl<'a> Checker<'a> {
 
     /// `nil` where a plain `expected`, which is never nil, is wanted, with the note `why`
     /// gives (§5.7).
-    fn nil_mismatch(&mut self, sc: &Scope<'a>, expr: &Expr, expected: &Type, why: Why) {
+    fn nil_mismatch(&mut self, sc: &Scope<'a>, expr: &Expr, expected: &Type, why: Why<'_>) {
         let mut diag = Diagnostic::error(expr.span, format!("expected {expected}, found nil"));
         if let Some(note) = self.why_note(sc, expected, &why) {
             diag = diag.note(note);

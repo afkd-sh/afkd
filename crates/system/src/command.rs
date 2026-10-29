@@ -141,7 +141,7 @@ const HOST_ERROR_MAX: usize = 200;
 
 /// An `io::Error`'s message made one bounded narration line: newlines collapse to spaces
 /// and it is cut at `HOST_ERROR_MAX` chars, since a confinement error can be long.
-fn host_error_text(err: &std::io::Error) -> String {
+fn host_error_text(err: &io::Error) -> String {
     let flat: String = err
         .to_string()
         .chars()
@@ -724,7 +724,7 @@ mod tests {
     #[test]
     fn an_oom_killed_step_names_its_ceiling() {
         use crate::cgroup::{fake, Ceiling, MemoryCeilings};
-        let dir = tempfile::TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let (tree, runs, _steer) = fake::capped(
             dir.path(),
             Ceiling {
@@ -760,7 +760,7 @@ mod tests {
         // `sh(...)` reads it as the kernel's SIGKILL, and a calm step beside it is untouched.
         assert_eq!(
             runner.run_shell(&sh(&hog), &ctx).end,
-            ShellEnd::Signalled(nix::sys::signal::Signal::SIGKILL as i32)
+            ShellEnd::Signalled(Signal::SIGKILL as i32)
         );
         assert!(runner.run("echo 穏やか", None, &ctx).status.succeeded());
         assert_eq!(
@@ -815,21 +815,20 @@ mod tests {
     fn host_error_text_flattens_and_bounds_the_message() {
         // The narration budget is one bounded line per event, but an `io::Error` from a
         // confiner carries arbitrary text: multi-line, unicode, or very long.
-        let multi =
-            std::io::Error::other("seccomp: rule 3 rejected\nnote: `öppna` blocked\r\ndone");
+        let multi = io::Error::other("seccomp: rule 3 rejected\nnote: `öppna` blocked\r\ndone");
         assert_eq!(
             host_error_text(&multi),
             "seccomp: rule 3 rejected note: `öppna` blocked  done",
         );
 
         // Wide chars are counted as chars, and the cut lands on a char boundary.
-        let long = std::io::Error::other("äpple ".repeat(300));
+        let long = io::Error::other("äpple ".repeat(300));
         let bounded = host_error_text(&long);
         assert_eq!(bounded.chars().count(), HOST_ERROR_MAX + 1);
         assert!(bounded.ends_with('…'));
 
         // A real OS error is well under the bound and passes through verbatim.
-        let plain = std::io::Error::from_raw_os_error(2);
+        let plain = io::Error::from_raw_os_error(2);
         assert_eq!(
             host_error_text(&plain),
             "No such file or directory (os error 2)"
@@ -1166,7 +1165,7 @@ mod tests {
             String,
             &'a [&'a str],
         );
-        let cases: Vec<Case> = vec![
+        let cases: Vec<Case<'_>> = vec![
             (
                 in_dir(&sub, sh("pwd; echo $#")),
                 &[],

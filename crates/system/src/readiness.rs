@@ -524,7 +524,7 @@ mod tests {
             Option<&'a str>,
             Reason,
         );
-        let cases: Vec<Case> = vec![
+        let cases: Vec<Case<'_>> = vec![
             (
                 skill_row(&[hit.clone(), shadowed], false),
                 None,
@@ -730,7 +730,7 @@ mod tests {
             String,
             (ProbeOutcome, &'a str),
         );
-        let cases: [Case; 6] = [
+        let cases: [Case<'_>; 6] = [
             (
                 &host,
                 Some(&AlwaysConfines),

@@ -2,7 +2,7 @@
 //! the pre-config load banner, the generic unexpected-error path, and the run-mode
 //! lines. All styling lives here; `afkd-app` stays free of terminal concerns.
 
-use afkd_app::afkd_lang::{ConfigError, ConfigWarning, Finding};
+use afkd_app::afkd_lang::{ConfigError, ConfigWarning, Finding, MAX_QUEUE_CAPACITY};
 use afkd_app::{
     BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
     InstalledFile, PluginUpdate, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport,
@@ -625,7 +625,7 @@ pub(crate) fn queue_usage() {
 
 /// The exact `afkd queue` capacity refusal, its bound read from `MAX_QUEUE_CAPACITY`.
 pub(crate) fn queue_usage_line() -> String {
-    let max = afkd_app::afkd_lang::MAX_QUEUE_CAPACITY;
+    let max = MAX_QUEUE_CAPACITY;
     format!(
         "afkd: queue capacity must be a whole number from 0 to {max}: \
          afkd queue NAME [0-{max}]"
@@ -984,7 +984,7 @@ pub(crate) fn error(err: &anyhow::Error) {
 }
 
 /// Writes the bold-red "Could not load configuration:" banner with `err`'s message.
-fn config_message(err: &dyn std::fmt::Display) {
+fn config_message(err: &dyn Display) {
     let mut out = stderr_stream();
     bold_red(&mut out, "Could not load configuration:");
     let _ = writeln!(out, " {err}");
@@ -1192,7 +1192,7 @@ mod tests {
         error(&boot_home);
         let boot_io: anyhow::Error = BootstrapError::Io {
             path: "/nope/.config/afkd".into(),
-            source: std::io::Error::other("disk gone"),
+            source: io::Error::other("disk gone"),
         }
         .into();
         error(&boot_io);
@@ -1509,7 +1509,7 @@ mod tests {
         // `(paths, stopped_early, root_dir, the lines it renders)`.
         type Row<'a> = (&'a [&'a str], bool, Option<&'a str>, &'a [&'a str]);
         let root = Some("/home/u/.config/afkd");
-        let rows: [Row; 7] = [
+        let rows: [Row<'_>; 7] = [
             (
                 &[
                     "/home/u/.config/afkd/afkd.conf",
@@ -1566,7 +1566,7 @@ mod tests {
             service: "hook".to_string(),
             id_len: 6,
             line,
-            file: std::path::PathBuf::from(file),
+            file: PathBuf::from(file),
         }
     }
 
@@ -1575,7 +1575,7 @@ mod tests {
     /// An error finding at `file:line` carrying `error`.
     fn err_finding(file: &str, error: ConfigError) -> Finding {
         Finding {
-            file: std::path::PathBuf::from(file),
+            file: PathBuf::from(file),
             error,
         }
     }
@@ -1619,7 +1619,7 @@ mod tests {
             service: "s".into(),
             days: vec![31],
             line: 27,
-            file: std::path::PathBuf::from("afkd.conf"),
+            file: PathBuf::from("afkd.conf"),
         }];
         let rows = findings_rows(&errors, &warnings, "afkd.conf");
         assert_eq!(rows.len(), 4);
@@ -1781,25 +1781,25 @@ mod tests {
                 model: "opus-4-8".to_string(),
                 line: 3,
                 suggestion: Some("claude-opus-4-8".to_string()),
-                file: std::path::PathBuf::from("model.afkd"),
+                file: PathBuf::from("model.afkd"),
             },
             ConfigWarning::MonthlyDayOvershoot {
                 service: "媒体-billing".to_string(),
                 days: vec![31],
                 line: 4,
-                file: std::path::PathBuf::from("monthly.afkd"),
+                file: PathBuf::from("monthly.afkd"),
             },
             ConfigWarning::MonthlyOrdinalOvershoot {
                 service: "billing".to_string(),
                 tokens: vec!["fifth-mon".to_string()],
                 line: 5,
-                file: std::path::PathBuf::from("monthly.afkd"),
+                file: PathBuf::from("monthly.afkd"),
             },
             ConfigWarning::AutoInstancesWithoutClaims {
                 service: "媒体-sweep".to_string(),
                 kind: "interval".to_string(),
                 line: 6,
-                file: std::path::PathBuf::from("pool.afkd"),
+                file: PathBuf::from("pool.afkd"),
             },
             weak_id("hook.afkd", 7),
             ConfigWarning::KeySteal {
@@ -1808,13 +1808,13 @@ mod tests {
                 winner: "service_run".to_string(),
                 scope: "overview".to_string(),
                 line: 8,
-                file: std::path::PathBuf::from("keys.afkd"),
+                file: PathBuf::from("keys.afkd"),
             },
             ConfigWarning::UnbundledSkill {
                 agent: "編集者".to_string(),
                 skill: "kanban/commenting".to_string(),
                 line: 11,
-                file: std::path::PathBuf::from("skill.afkd"),
+                file: PathBuf::from("skill.afkd"),
             },
         ]
     }

@@ -779,7 +779,7 @@ pub(crate) enum FirstBuild {
 pub(crate) fn build_first(
     providers: &ProviderRegistry,
     config: &Config,
-    sink_for: Option<SinkFor>,
+    sink_for: Option<SinkFor<'_>>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
     ceilings: Arc<MemoryCeilings>,
@@ -860,7 +860,7 @@ pub(crate) fn build_reload(
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
     provider_settings: &Arc<ProviderSettings>,
-    sink_for: Option<SinkFor>,
+    sink_for: Option<SinkFor<'_>>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
@@ -952,7 +952,7 @@ fn build_services(
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
     provider_settings: &Arc<ProviderSettings>,
-    sink_for: Option<SinkFor>,
+    sink_for: Option<SinkFor<'_>>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
@@ -982,7 +982,7 @@ fn build_selected(
     active_runs: &Arc<ActiveRuns>,
     queues: &Arc<QueueRegistry>,
     provider_settings: &Arc<ProviderSettings>,
-    sink_for: Option<SinkFor>,
+    sink_for: Option<SinkFor<'_>>,
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<Vec<SupervisedService>, ConfigError> {
@@ -1108,7 +1108,7 @@ fn child_output_sink(
 /// Builds one supervised service: its trigger provider wrapped in a [`ServiceRunner`] over
 /// the shared router.
 fn build_service(
-    shared: &ConfigWiring,
+    shared: &ConfigWiring<'_>,
     service: &Service,
 ) -> Result<SupervisedService, ConfigError> {
     let ConfigWiring {
@@ -1168,7 +1168,7 @@ fn build_service(
                     stdio_sink(),
                 )),
             };
-            let tapped = crate::host::tap_log_broadcast(&service.name, base);
+            let tapped = host::tap_log_broadcast(&service.name, base);
             // The tap sees the raw `[name]` line first, then the base renders, then the
             // tee's own `StampingSink` writes the stamped copy to `run.log`.
             if running {
@@ -1198,7 +1198,7 @@ fn build_service(
             } else {
                 // Tapped so an attached client gets each child line tagged with its node,
                 // while the file half still keeps it off the journal.
-                crate::host::tap_log_broadcast(&service.name, base)
+                host::tap_log_broadcast(&service.name, base)
             }
         }
         None => Arc::clone(&sink),
@@ -1211,15 +1211,11 @@ fn build_service(
         Some(_) => {
             let sink = Arc::new(afkd_engine::log::JsonlTraceSink::new());
             // The broadcast forwards to the file sink first, so `trace.jsonl` is unchanged.
-            let handle_sink = crate::host::tap_trace_broadcast(
+            let handle_sink = host::tap_trace_broadcast(
                 &service.name,
                 Arc::clone(&sink) as Arc<dyn afkd_engine::trace::TraceSink>,
             );
-            let handle = afkd_engine::trace::TraceHandle::new(
-                handle_sink,
-                &service.name,
-                Arc::clone(stamp_clock),
-            );
+            let handle = TraceHandle::new(handle_sink, &service.name, Arc::clone(stamp_clock));
             (Some(sink), handle)
         }
         None => (None, TraceHandle::noop()),
@@ -1491,7 +1487,7 @@ fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> Path
 /// The per-service scratch root `<runs-base>/<service>`, where a finished run's dir
 /// persists to be inspected. A `persist_runs false` service mints live scratch under
 /// [`ephemeral_scratch_root`] and relocates its faulted runs here.
-fn scratch_root(config: &Config, service: &Service) -> std::path::PathBuf {
+fn scratch_root(config: &Config, service: &Service) -> PathBuf {
     runs_base(config, paths::state_dir().as_deref(), &service.root)
         .join(name_segment(&service.name))
 }
@@ -1513,12 +1509,12 @@ fn service_roster(config: &Config) -> Vec<String> {
 /// The ephemeral scratch base a `persist_runs false` service's runs are minted under,
 /// `<temp>/afkd/runs/<service>`, so its live scratch rides tmpfs. `runs_dir` does not enter:
 /// it repoints the persistent base. `temp` is a parameter, so this is testable.
-fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf {
+fn ephemeral_scratch_root(temp: &Path, service: &Service) -> PathBuf {
     ephemeral_runs_base(temp).join(name_segment(&service.name))
 }
 
 /// The shared parent of every [`ephemeral_scratch_root`], which `self-uninstall` reads.
-pub(crate) fn ephemeral_runs_base(temp: &Path) -> std::path::PathBuf {
+pub(crate) fn ephemeral_runs_base(temp: &Path) -> PathBuf {
     temp.join(TEMP_RUNS_SUBDIR)
 }
 
@@ -1697,7 +1693,7 @@ impl std::fmt::Display for InstanceLockError {
                 )
             }
             InstanceLockError::HomeUnset => {
-                write!(f, "{} to lock", paths::anchor_unset(paths::Family::State))
+                write!(f, "{} to lock", paths::anchor_unset(Family::State))
             }
             InstanceLockError::Io(err) => {
                 write!(f, "could not acquire the single-instance lock: {err}")
@@ -1802,7 +1798,7 @@ pub(crate) fn state_path(leaf: &str) -> Result<PathBuf, DefaultConfigPathError> 
     paths::state_dir()
         .map(|state| state.join(leaf))
         .ok_or(DefaultConfigPathError::HomeUnset {
-            family: paths::Family::State,
+            family: Family::State,
         })
 }
 
@@ -2155,7 +2151,7 @@ mod tests {
 
     /// [`service_src`], the service named `name`.
     fn named_service_src(name: &str, kind: &str, settings: &str) -> String {
-        let imports = crate::testconfig::kind_imports(kind);
+        let imports = testconfig::kind_imports(kind);
         format!(
             "{imports}\n\n{name} :: service({kind}) {{\n  {settings}\n  \
              work_dir \"/repo\"\n  on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
@@ -2365,9 +2361,9 @@ mod tests {
         }
         fn recording(
             settings: &SettingsTree,
-            ctx: &factories::ServiceCtx,
+            ctx: &ServiceCtx,
             groups: &Arc<ChildProcessGroups>,
-        ) -> Result<factories::BuiltTrigger, ConfigError> {
+        ) -> Result<BuiltTrigger, ConfigError> {
             HANDED.with(|handed| handed.borrow_mut().push(Arc::clone(&ctx.service_roster)));
             let Some(TriggerProvision::Builtin(manual)) =
                 ProviderRegistry::builtin().trigger(MANUAL_KIND)
@@ -3248,7 +3244,7 @@ mod tests {
 
     /// The live case, verbatim: an agent declaring the namespaced near-miss
     /// `telegram/commenting` of the bundled `telegram`, with the given `work_dir`.
-    fn unbundled_skill_src(work_dir: &std::path::Path) -> String {
+    fn unbundled_skill_src(work_dir: &Path) -> String {
         format!(
             "import \"core\"; import \"core:interval\"; import \"vendor:claude\"\n\n\
              bot :: agent(claude) {{ skills [ \"telegram/commenting\" ] }}\n\n\

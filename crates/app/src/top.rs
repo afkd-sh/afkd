@@ -1035,7 +1035,7 @@ fn refused_now(model: &DashboardModel, control: &Control) -> bool {
 }
 
 /// One wire command plus the optimistic model edge it folds, if any.
-type Dispatch = (proto::Command, Option<ServiceEvent>);
+type Dispatch = (Command, Option<ServiceEvent>);
 
 /// What [`top_command`] decided for one key. An enum, so "a refusal exactly when nothing is
 /// sent" is the type's, not a convention.
@@ -1265,7 +1265,7 @@ fn command_for_card(control: &Control, card: &CardModel) -> Result<Dispatch, Ref
 
 /// The service a per-service wire [`Command`] names — `Reload` and the read-only queries, the
 /// global ones, name none (nor does the lane verb, which names a queue, nor an unknown tag).
-fn command_service(command: &proto::Command) -> Option<&str> {
+fn command_service(command: &Command) -> Option<&str> {
     match command {
         Command::Start { service }
         | Command::Stop { service }
@@ -1959,7 +1959,7 @@ mod tests {
         let good = proto::to_line(&Frame::Meta(Meta::Quitting));
         wire.extend_from_slice(good.as_bytes());
         wire.push(b'\n');
-        let mut reader = io::BufReader::new(io::Cursor::new(wire));
+        let mut reader = BufReader::new(io::Cursor::new(wire));
 
         // (a) The over-cap line is truncated to at most `MAX_LINE` bytes — bounded, not buffered
         // whole.
@@ -2425,7 +2425,7 @@ mod tests {
         let (load, at) = model.host_load().expect("the frame folded");
         assert_eq!(
             load,
-            afkd_tui::HostLoad {
+            HostLoad {
                 cpu_pct: 97,
                 mem_used: 7_600_000_000_000,
                 mem_total: 8 * 1024 * 1024 * 1024 * 1024,
@@ -4094,9 +4094,7 @@ mod tests {
     /// A dispatch writer that records the [`Command`]s a keystroke put on the wire, ignoring
     /// every other frame kind (the fold-state push, which these tests are not about — the
     /// tests that *are* record whole frames instead).
-    fn record_commands(
-        into: &mut Vec<proto::Command>,
-    ) -> impl FnMut(&Frame) -> io::Result<()> + '_ {
+    fn record_commands(into: &mut Vec<Command>) -> impl FnMut(&Frame) -> io::Result<()> + '_ {
         move |frame: &Frame| {
             if let Frame::Command(command) = frame {
                 into.push(command.clone());
@@ -4112,8 +4110,8 @@ mod tests {
         control: Control,
         model: &mut DashboardModel,
         now: Instant,
-    ) -> (Dispatched, Vec<proto::Command>) {
-        let mut recorded: Vec<proto::Command> = Vec::new();
+    ) -> (Dispatched, Vec<Command>) {
+        let mut recorded: Vec<Command> = Vec::new();
         let dispatched = {
             let mut writer = record_commands(&mut recorded);
             dispatch_top_control(
@@ -4128,7 +4126,7 @@ mod tests {
     }
 
     /// [`dispatch_at`] now, keeping only what reached the wire.
-    fn dispatch_recording(control: Control, model: &mut DashboardModel) -> Vec<proto::Command> {
+    fn dispatch_recording(control: Control, model: &mut DashboardModel) -> Vec<Command> {
         dispatch_at(control, model, Instant::now()).1
     }
 
@@ -4142,7 +4140,7 @@ mod tests {
     }
 
     /// The verb and service each command names, in order.
-    fn named(commands: &[proto::Command]) -> Vec<(&'static str, String)> {
+    fn named(commands: &[Command]) -> Vec<(&'static str, String)> {
         commands
             .iter()
             .map(|c| match c {
@@ -5604,9 +5602,8 @@ mod tests {
                 password_none: true,
                 line: 1,
             };
-            let bound =
-                crate::host::parse_tcp_endpoint(&bind, std::path::Path::new("/tmp/afkd.conf"))
-                    .unwrap_or_else(|e| panic!("the bind side should accept `{addr}`: {e}"));
+            let bound = crate::host::parse_tcp_endpoint(&bind, Path::new("/tmp/afkd.conf"))
+                .unwrap_or_else(|e| panic!("the bind side should accept `{addr}`: {e}"));
             assert_eq!(
                 bound.listen.to_string(),
                 resolved(addr),
@@ -5648,7 +5645,7 @@ mod tests {
             panic!("a TCP target yields a TCP stream");
         };
         let mut value: i32 = -1;
-        let mut len = std::mem::size_of::<i32>() as libc::socklen_t;
+        let mut len = size_of::<i32>() as libc::socklen_t;
         // SAFETY: a live socket fd + valid integer out-params, per `getsockopt`'s contract.
         let rc = unsafe {
             libc::getsockopt(

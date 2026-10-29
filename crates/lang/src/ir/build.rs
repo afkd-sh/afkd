@@ -40,7 +40,7 @@ pub fn build<'p>(
     program: &'p package::Program,
     resolved: &Resolved<'p>,
     checked: &Checked,
-    opts: &CheckOptions,
+    opts: &CheckOptions<'_>,
 ) -> Result<Program, Vec<FileDiagnostic>> {
     let errors: Vec<FileDiagnostic> = program
         .diagnostics
@@ -291,7 +291,7 @@ impl<'a> Builder<'a> {
         self.resolved.lookup(self.program, file, name, span)
     }
 
-    fn item(&mut self, pkg: &str, file: &LoadedFile, item: &ast::Item) {
+    fn item(&mut self, pkg: &str, file: &LoadedFile, item: &Item) {
         match item {
             Item::Decl(decl) => {
                 let resolved = self.resolved;
@@ -361,7 +361,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn decl(&mut self, pkg: &str, file: &LoadedFile, decl: &ast::Decl, declared: &Declared) {
+    fn decl(&mut self, pkg: &str, file: &LoadedFile, decl: &ast::Decl, declared: &Declared<'_>) {
         let mut cx = Cx {
             file: file.id,
             path: &file.path,
@@ -1228,7 +1228,7 @@ impl<'a> Builder<'a> {
     /// What `declared`, read as the text at `span`, is as a value: a constant's or an
     /// instance's value, or a definition or proc by identity. A value is copied whole,
     /// a read the checker counted against the load's read bound (§4.1).
-    fn declared(&mut self, file: FileId, span: Span, declared: &Declared) -> Expr {
+    fn declared(&mut self, file: FileId, span: Span, declared: &Declared<'_>) -> Expr {
         match &declared.decl.value {
             DeclValue::Const(_) | DeclValue::Instance(_) => match &declared.value {
                 Some(value) => Expr::Value(value.clone()),
@@ -1254,7 +1254,7 @@ impl<'a> Builder<'a> {
     /// a constant's value, its local procs named, or a hoisted definition or proc. A
     /// value is copied whole, a read the checker counted against the load's read bound
     /// (§4.1).
-    fn local(&mut self, cx: &Cx<'_>, span: Span, local: &LocalDef) -> Expr {
+    fn local(&mut self, cx: &Cx<'_>, span: Span, local: &LocalDef<'_>) -> Expr {
         let decl = local.decl;
         match &decl.value {
             DeclValue::Const(_) => match local.value.clone() {
@@ -1493,7 +1493,7 @@ impl<'a> Builder<'a> {
         members: &[(&Member, Span)],
     ) -> Option<Callee> {
         let (resolved, file) = (self.resolved, cx.file);
-        let proc = |declared: &Declared| match declared.decl.value {
+        let proc = |declared: &Declared<'_>| match declared.decl.value {
             DeclValue::Proc(_) => Some(Callee::Proc(declared.identity.clone())),
             _ => None,
         };

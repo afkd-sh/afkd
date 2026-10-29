@@ -367,7 +367,7 @@ fn kill_with(child: &std::process::Child, signum: libc::c_int) {
 }
 
 /// Polls for `path` to exist, up to `budget`. Returns whether it appeared.
-fn wait_path(path: &std::path::Path, budget: Duration) -> bool {
+fn wait_path(path: &Path, budget: Duration) -> bool {
     let deadline = std::time::Instant::now() + budget;
     loop {
         if path.exists() {
@@ -1380,7 +1380,7 @@ fn no_color_suppresses_colour_on_a_tty_stdout() {
 // `afkd top` client's front-end for the same supervisor contract, ADR-0060 [D3].)
 
 /// The path to the freshly built `afkd` binary.
-fn bin_path() -> std::path::PathBuf {
+fn bin_path() -> PathBuf {
     assert_cmd::cargo::cargo_bin("afkd")
 }
 

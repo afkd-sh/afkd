@@ -85,7 +85,7 @@ mod tests {
             Vec<&'a str>,
             Vec<&'a str>,
         );
-        let cases: Vec<Case> = vec![
+        let cases: Vec<Case<'_>> = vec![
             (None, None, None, "do the thing", vec![], vec![]),
             (
                 Some("gpt-5.1-codex"),

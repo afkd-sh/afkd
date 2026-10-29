@@ -715,7 +715,7 @@ mod tests {
         let task = WorkerTask {
             run_token: "run-cap".into(),
             log_capture: Some(afkd_engine::log::CapturedOutput {
-                sink: Arc::clone(&captured) as Arc<dyn afkd_engine::log::LogSink>,
+                sink: Arc::clone(&captured) as Arc<dyn LogSink>,
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
             }),

@@ -527,8 +527,7 @@ name = "lock"
                 "{install}"
             );
         }
-        let bare =
-            manifest::read(HEADER, "@examples/web_ui", PluginShape::Companion).expect("reads");
+        let bare = read(HEADER, "@examples/web_ui", PluginShape::Companion).expect("reads");
         assert_eq!(bare.schema.config, None);
         assert_eq!(kanban().schema.config, None);
     }

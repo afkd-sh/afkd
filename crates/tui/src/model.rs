@@ -980,7 +980,7 @@ pub(crate) const PACKAGE_SEP: char = '.';
 /// Whether a flattened row is a selection target: a group header, a service or a lane, never
 /// a peek, the spacer or the `Queues` header, which the cursor jumps over. A `matches!` over
 /// the selectable variants, so a new variant defaults to non-selectable silently.
-fn is_selectable(row: &VisibleRow) -> bool {
+fn is_selectable(row: &VisibleRow<'_>) -> bool {
     matches!(
         row,
         VisibleRow::Group { .. } | VisibleRow::Service { .. } | VisibleRow::Queue { .. }
@@ -1021,7 +1021,7 @@ enum SelectStep {
 }
 
 /// The [`RowKey`] of a flattened row, or `None` for a non-selectable one.
-fn row_key(row: &VisibleRow) -> Option<RowKey> {
+fn row_key(row: &VisibleRow<'_>) -> Option<RowKey> {
     match row {
         VisibleRow::Group { name, .. } => Some(RowKey::Group((*name).to_string())),
         VisibleRow::Service { card, .. } => Some(RowKey::Service(card.name.clone())),
@@ -1032,7 +1032,7 @@ fn row_key(row: &VisibleRow) -> Option<RowKey> {
 
 /// The nearest selectable row to `from`, searching `prefer_down` first, else `from` itself:
 /// where the cursor lands when its key vanished, and how `j`/`k` jump over a peek block.
-fn nearest_selectable(rows: &[VisibleRow], from: usize, prefer_down: bool) -> usize {
+fn nearest_selectable(rows: &[VisibleRow<'_>], from: usize, prefer_down: bool) -> usize {
     if is_selectable(&rows[from]) {
         return from;
     }
@@ -2137,7 +2137,7 @@ impl DashboardModel {
     /// follow rides a new tool call and holds when it closes. A node hidden under a collapsed
     /// ancestor resolves to that nearest visible ancestor.
     fn tree_frontier(&self, rows: &[treeview::TreeVisibleRow]) -> Option<(usize, u64)> {
-        let visible: std::collections::HashMap<u64, usize> = rows
+        let visible: HashMap<u64, usize> = rows
             .iter()
             .enumerate()
             .filter_map(|(i, row)| match row {
@@ -3492,45 +3492,21 @@ pub(crate) mod testkit {
     pub(crate) fn queue_board() -> DashboardModel {
         let cards = [
             // (name, group, lane, capacity, badge)
-            (
-                "backup.夜間",
-                "backup",
-                "wide",
-                Some(12),
-                super::Badge::Idle,
-            ),
-            (
-                "ops.gpu-render",
-                "ops",
-                "ops.gpu",
-                Some(3),
-                super::Badge::Busy,
-            ),
-            (
-                "ops.gpu-encode",
-                "ops",
-                "ops.gpu",
-                Some(3),
-                super::Badge::Checking,
-            ),
+            ("backup.夜間", "backup", "wide", Some(12), Badge::Idle),
+            ("ops.gpu-render", "ops", "ops.gpu", Some(3), Badge::Busy),
+            ("ops.gpu-encode", "ops", "ops.gpu", Some(3), Badge::Checking),
             // The husk: a card that learned its lane from a live `Queued` event and never
             // saw config metadata, so it reports no capacity. The daemon's table keeps the
             // row at 3.
-            (
-                "ops.gpu-thumb",
-                "ops",
-                "ops.gpu",
-                None,
-                super::Badge::Queued,
-            ),
+            ("ops.gpu-thumb", "ops", "ops.gpu", None, Badge::Queued),
             (
                 "shipping.io-sync",
                 "shipping",
                 "ops.io",
                 Some(1),
-                super::Badge::Idle,
+                Badge::Idle,
             ),
-            ("lonely", "", "", None, super::Badge::Idle),
+            ("lonely", "", "", None, Badge::Idle),
         ]
         .into_iter()
         .map(|(name, group, lane, capacity, badge)| {
@@ -3628,7 +3604,7 @@ mod tests {
                 node: afkd_engine::trace::TraceNode {
                     id,
                     parent,
-                    kind: afkd_engine::trace::NodeKind::Cmd,
+                    kind: NodeKind::Cmd,
                     label: label.into(),
                     detail: String::new(),
                 },
@@ -3645,7 +3621,7 @@ mod tests {
         service: &str,
         id: u64,
         parent: Option<u64>,
-        kind: afkd_engine::trace::NodeKind,
+        kind: NodeKind,
         label: &str,
     ) {
         m.apply_trace(
@@ -3689,7 +3665,7 @@ mod tests {
     fn tpush(m: &mut DashboardModel, service: &str, node: Option<u64>, text: &str) {
         m.apply_log(LogLine {
             service: service.into(),
-            stream: afkd_engine::log::LogStream::Stdout,
+            stream: LogStream::Stdout,
             stamp: tstamp(),
             line: text.into(),
             node,
@@ -3826,14 +3802,7 @@ mod tests {
     /// and a wide viewport/width stamped.
     fn scope_fixture() -> DashboardModel {
         let mut m = model();
-        topen_kind(
-            &mut m,
-            "svc",
-            1,
-            None,
-            afkd_engine::trace::NodeKind::Workflow,
-            "deploy web",
-        );
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "deploy web");
         topen(
             &mut m,
             "svc",
@@ -3972,14 +3941,7 @@ mod tests {
         // *scoped* physical-row space, so a non-scoped eviction shifts the anchor by 0 and a
         // scoped eviction by exactly that entry's rows; both keep the same content visible.
         let mut m = model();
-        topen_kind(
-            &mut m,
-            "svc",
-            1,
-            None,
-            afkd_engine::trace::NodeKind::Workflow,
-            "root",
-        );
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "root");
         topen(&mut m, "svc", 2, Some(1), "leaf-two");
         topen(&mut m, "svc", 3, Some(1), "leaf-three");
         // A small ring so eviction is cheap: front is a node-3 line, then four node-2 lines.
@@ -4068,7 +4030,7 @@ mod tests {
             ("an expanded body", body, 5),
             ("an opened agent", agent, 3),
         ] {
-            let render = crate::treeview::tree_view(&m, 10, tstamp(), 80).expect("the tree");
+            let render = treeview::tree_view(&m, 10, tstamp(), 80).expect("the tree");
             assert_eq!(
                 (m.tree_rows().len(), render.rows.len()),
                 (rows, rows),
@@ -4197,14 +4159,7 @@ mod tests {
         // folds every parent to the root row.
         use afkd_engine::trace::NodeKind;
         let mut m = model();
-        topen_kind(
-            &mut m,
-            "svc",
-            1,
-            None,
-            afkd_engine::trace::NodeKind::Workflow,
-            "wf",
-        );
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
         topen_kind(&mut m, "svc", 3, Some(2), NodeKind::Tool, "Bash");
         m.apply_intent(UiIntent::TreeOpen);
@@ -4424,7 +4379,7 @@ mod tests {
         }
         // (case, the run, the agents' folds → the frontier).
         type Case<'a> = (&'a str, fn(&mut DashboardModel), &'a [(u64, bool)], u64);
-        let cases: [Case; 4] = [
+        let cases: [Case<'_>; 4] = [
             ("the newest tool", a_newer_tool, &[(2, false)], 4),
             ("a closed tool holds", agent_and_tool, &[(2, false)], 3),
             ("the next node", the_next_node, &[(2, false)], 4),
@@ -4510,7 +4465,7 @@ mod tests {
         // Node A's lines age out of a tiny ring; expanding A shows ZERO body rows — never
         // node B's lines (the filtered walk cannot surface stale lines).
         let mut m = model();
-        m.cards[0].log = crate::logring::LogRing::new(2);
+        m.cards[0].log = LogRing::new(2);
         topen(&mut m, "svc", 1, None, "greet");
         topen(&mut m, "svc", 2, Some(1), "node-a");
         topen(&mut m, "svc", 3, Some(1), "node-b");
@@ -5969,7 +5924,7 @@ mod tests {
         use UiIntent::*;
         // (case, the row the cursor rests on, the folds → the rows, the cursor's row).
         type Case<'a> = (&'a str, &'a str, &'a [UiIntent], Vec<&'a str>, &'a str);
-        let cases: [Case; 2] = [
+        let cases: [Case<'_>; 2] = [
             (
                 "H under a member",
                 "service s1 ",
@@ -6329,14 +6284,7 @@ mod tests {
         // level only.
         use afkd_engine::trace::NodeKind;
         let mut m = peekable();
-        topen_kind(
-            &mut m,
-            "svc",
-            1,
-            None,
-            afkd_engine::trace::NodeKind::Workflow,
-            "wf",
-        );
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Cmd, "tools/bcx");
         topen_kind(&mut m, "svc", 3, Some(1), NodeKind::Fs, "Cargo.toml");
         topen_kind(&mut m, "svc", 4, Some(1), NodeKind::Tool, "Bash: cat");
@@ -6525,14 +6473,7 @@ mod tests {
             },
             Instant::now(),
         );
-        topen_kind(
-            &mut m,
-            "svc",
-            1,
-            None,
-            afkd_engine::trace::NodeKind::Workflow,
-            "wf",
-        );
+        topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Tool, "Bash: seeded");
         m.select_initial();
         m.apply_intent(UiIntent::ToggleCollapse); // open the peek
@@ -8731,7 +8672,7 @@ mod tests {
                 node: afkd_engine::trace::TraceNode {
                     id: 1,
                     parent: None,
-                    kind: afkd_engine::trace::NodeKind::Workflow,
+                    kind: NodeKind::Workflow,
                     label: "🚀 部署 selfdev".into(),
                     detail: String::new(),
                 },
@@ -8744,7 +8685,7 @@ mod tests {
                 node: afkd_engine::trace::TraceNode {
                     id: 2,
                     parent: Some(1),
-                    kind: afkd_engine::trace::NodeKind::Cmd,
+                    kind: NodeKind::Cmd,
                     label: "set -e; \\\n    git pull --ff-only".into(),
                     detail: String::new(),
                 },
@@ -9978,7 +9919,7 @@ mod tests {
                 node: afkd_engine::trace::TraceNode {
                     id,
                     parent,
-                    kind: afkd_engine::trace::NodeKind::Cmd,
+                    kind: NodeKind::Cmd,
                     label: label.into(),
                     detail: String::new(),
                 },

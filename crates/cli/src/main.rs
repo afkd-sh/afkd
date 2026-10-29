@@ -10,6 +10,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use afkd_app::afkd_lang::MAX_QUEUE_CAPACITY;
 use afkd_app::{default_config_path, plan_run, Item, ItemKind, Outcome, RunPlan};
 use anyhow::Result;
 
@@ -332,7 +333,7 @@ fn queue_mode(
 ) -> Result<Outcome> {
     let capacity = match capacity {
         Some(word) => {
-            let max = afkd_app::afkd_lang::MAX_QUEUE_CAPACITY as u32;
+            let max = MAX_QUEUE_CAPACITY as u32;
             match word.parse::<u32>() {
                 Ok(capacity) if (0..=max).contains(&capacity) => Some(capacity),
                 _ => {

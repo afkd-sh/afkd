@@ -1552,14 +1552,14 @@ mod tests {
     /// the [`CountingRunner`] sibling of [`wait_for`] for a run that lands on the
     /// supervisor thread (a manual `Run` routed into the drive loop).
     fn wait_for_runs(runner: &CountingRunner, n: usize) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while runner.runs() < n {
             assert!(
                 std::time::Instant::now() < deadline,
                 "timed out waiting for {n} run(s); saw {}",
                 runner.runs()
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -1617,7 +1617,7 @@ mod tests {
     /// A generous deadline for a `supervisor.run()` join — matching the
     /// [`wait_for`] poll deadline. A run that has not returned within this is a
     /// deadlock, not a slow test.
-    const RUN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+    const RUN_DEADLINE: Duration = Duration::from_secs(5);
 
     /// Joins `handle` within `deadline`, polling `is_finished` in short sleeps; on
     /// expiry `panic!` loudly instead of blocking forever. This is the watchdog:
@@ -1626,14 +1626,14 @@ mod tests {
     /// `run` still holds the sender, the never-posted-wake picture the leak fix
     /// removes — into a fast, loud `cargo test` failure rather than an unbounded
     /// hang that can wedge CI (which runs the suite with no per-test timeout).
-    fn join_within<T>(handle: thread::JoinHandle<T>, deadline: std::time::Duration) -> T {
+    fn join_within<T>(handle: thread::JoinHandle<T>, deadline: Duration) -> T {
         let expiry = std::time::Instant::now() + deadline;
         while !handle.is_finished() {
             assert!(
                 std::time::Instant::now() < expiry,
                 "supervisor.run() did not return within {deadline:?} — deadlock",
             );
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            thread::sleep(Duration::from_millis(25));
         }
         handle.join().unwrap()
     }
@@ -1961,7 +1961,7 @@ mod tests {
         unix: FakeUnixClock,
         workflows: Vec<Workflow>,
         agents: Vec<Agent>,
-        sandboxes: Vec<(String, crate::sandbox::SandboxPolicy)>,
+        sandboxes: Vec<(String, SandboxPolicy)>,
         skill_prep: crate::skills::SkillPrep,
     }
 
@@ -2166,7 +2166,7 @@ mod tests {
             // assertion is only that the measured span is non-zero, and host load can
             // only lengthen this pause — never shorten it — so there is no schedule
             // under which it passes for the wrong reason.
-            std::thread::sleep(Duration::from_millis(2));
+            thread::sleep(Duration::from_millis(2));
             self.0.clone()
         }
         fn run_body(&self, _base: &RunContext, _body: &Body) -> Signal {
@@ -2272,7 +2272,7 @@ mod tests {
         stop_on_error: bool,
     ) -> (
         ReportingRunner,
-        std::sync::mpsc::Receiver<ControlRequest>,
+        mpsc::Receiver<ControlRequest>,
         Arc<RecordingSink>,
         Arc<RecordingReporter>,
     ) {
@@ -2295,7 +2295,7 @@ mod tests {
     /// through `ServiceControl`'s own `Debug` (`Stop("svc")`) — the enum is not `PartialEq`
     /// (it carries an opaque recipe), and the hand-written `Debug` is exactly the
     /// variant-plus-service rendering these assertions are about.
-    fn drain(rx: &std::sync::mpsc::Receiver<ControlRequest>) -> Vec<String> {
+    fn drain(rx: &mpsc::Receiver<ControlRequest>) -> Vec<String> {
         rx.try_iter()
             .map(|req| format!("{:?}", req.command))
             .collect()
@@ -2550,7 +2550,7 @@ mod tests {
     /// called, then yields one interrupt per release — a controllable shutdown so a
     /// test can run control commands first, then end the run on demand.
     struct GatedSignals {
-        pending: std::sync::Mutex<std::collections::VecDeque<Interrupt>>,
+        pending: Mutex<std::collections::VecDeque<Interrupt>>,
         woken: std::sync::Condvar,
         /// How many times `next_interrupt` has been entered: the forwarder entering it
         /// again means it has posted everything it read before.
@@ -2560,7 +2560,7 @@ mod tests {
     impl GatedSignals {
         fn new() -> Self {
             Self {
-                pending: std::sync::Mutex::new(std::collections::VecDeque::new()),
+                pending: Mutex::new(std::collections::VecDeque::new()),
                 woken: std::sync::Condvar::new(),
                 reads: AtomicUsize::new(0),
             }
@@ -2569,10 +2569,10 @@ mod tests {
         /// Blocks until `next_interrupt` has been entered at least `n` times.
         #[track_caller]
         fn await_reads(&self, n: usize) {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while self.reads.load(SeqCst) < n {
                 assert!(std::time::Instant::now() < deadline, "{n} reads never came");
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                thread::sleep(Duration::from_millis(5));
             }
         }
 
@@ -2608,8 +2608,8 @@ mod tests {
 
     /// Spins until `events` contains `needle`, up to a generous deadline (the control
     /// transition runs on the supervisor thread; the test polls its event log).
-    fn wait_for(events: &std::sync::Arc<Mutex<Vec<String>>>, needle: &str) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    fn wait_for(events: &Arc<Mutex<Vec<String>>>, needle: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             if events.lock().unwrap().iter().any(|e| e == needle) {
                 return;
@@ -2619,15 +2619,15 @@ mod tests {
                 "timed out waiting for {needle:?}; saw {:?}",
                 *events.lock().unwrap()
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
     }
 
     /// Spins until `events` contains at least `n` occurrences of `needle`, up to a
     /// generous deadline — the count-based sibling of [`wait_for`] (factors the
     /// open-coded `filter(...).count() == n` poll loops the control tests share).
-    fn wait_for_count(events: &std::sync::Arc<Mutex<Vec<String>>>, needle: &str, n: usize) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    fn wait_for_count(events: &Arc<Mutex<Vec<String>>>, needle: &str, n: usize) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             if events
                 .lock()
@@ -2644,7 +2644,7 @@ mod tests {
                 "timed out waiting for {n}× {needle:?}; saw {:?}",
                 *events.lock().unwrap()
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -3399,7 +3399,7 @@ mod tests {
     /// The deadline a fixture handshake must be signalled within — the
     /// [`RUN_DEADLINE`] sibling for the `(Mutex<bool>, Condvar)` pairs. A flag still
     /// unset by now is a missed rendezvous, not a slow test.
-    const FLAG_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+    const FLAG_DEADLINE: Duration = Duration::from_secs(5);
 
     /// Blocks until the boolean flag behind a `(Mutex<bool>, Condvar)` pair is set, within
     /// [`FLAG_DEADLINE`]. `what` names the handshake so a rendezvous the fixture never
@@ -3414,11 +3414,7 @@ mod tests {
     /// [`wait_flag`] with an explicit deadline — the seam the deadline's own test drives
     /// without waiting out the full [`FLAG_DEADLINE`].
     #[track_caller]
-    fn wait_flag_within(
-        pair: &(Mutex<bool>, std::sync::Condvar),
-        what: &str,
-        deadline: std::time::Duration,
-    ) {
+    fn wait_flag_within(pair: &(Mutex<bool>, std::sync::Condvar), what: &str, deadline: Duration) {
         let (lock, cv) = pair;
         let expiry = std::time::Instant::now() + deadline;
         let mut set = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -3428,7 +3424,7 @@ mod tests {
                 "the {what:?} handshake was never signalled within {deadline:?}",
             );
             set = cv
-                .wait_timeout(set, std::time::Duration::from_millis(50))
+                .wait_timeout(set, Duration::from_millis(50))
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
@@ -3485,12 +3481,12 @@ mod tests {
     /// flip is the deterministic Stop-was-processed signal, and a flip that never
     /// comes is itself the failure. Returns `true` once flipped.
     fn await_stop_flip(stop: &StopToken) -> bool {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !stop.is_stopped() {
             // A short, capped wait on the token itself (not a bare sleep): it returns
             // the instant the token flips, so there is no timing slack in the common
             // path — only the deadline guards against a never-flip.
-            let _ = stop.wait_timeout(std::time::Duration::from_millis(50));
+            let _ = stop.wait_timeout(Duration::from_millis(50));
             if std::time::Instant::now() >= deadline {
                 return false;
             }
@@ -3692,9 +3688,7 @@ mod tests {
         // NOT completed — it still waits for the `Stopping` A. A drain that returned
         // `Graceful` after B would fail this assertion.
         assert!(
-            done_rx
-                .recv_timeout(std::time::Duration::from_millis(300))
-                .is_err(),
+            done_rx.recv_timeout(Duration::from_millis(300)).is_err(),
             "the drain must keep waiting for the Stopping service A after B has drained",
         );
 
@@ -3702,7 +3696,7 @@ mod tests {
         // joins, the detached joiner posts `Event::Stopped(A)`, `remaining` empties.
         set_flag(&gate_a);
         let outcome = done_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(5))
             .expect("the drain must complete once A's pending stop-join finishes");
         assert_eq!(outcome, Shutdown::Graceful);
         run.join().unwrap();
@@ -3764,8 +3758,8 @@ mod tests {
         }
         fn run_started(&self, _service: &str) {}
         fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-        fn run_ok(&self, _service: &str, _elapsed: std::time::Duration) {}
-        fn run_failed(&self, _service: &str, _reason: &str, _elapsed: std::time::Duration) {}
+        fn run_ok(&self, _service: &str, _elapsed: Duration) {}
+        fn run_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
         fn agent_finished(
             &self,
             _service: &str,
@@ -3865,7 +3859,7 @@ mod tests {
         // Release A's gate so its pending stop-join finishes and the drain completes.
         set_flag(&gate_a);
         let outcome = done_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(5))
             .expect("the drain must complete once A's pending stop-join finishes");
         assert_eq!(outcome, Shutdown::Graceful);
         run.join().unwrap();
@@ -3958,7 +3952,7 @@ mod tests {
                     std::time::Instant::now() < deadline,
                     "the probe's init never published its stop token",
                 );
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                thread::sleep(Duration::from_millis(5));
             }
         }
 
@@ -4045,16 +4039,16 @@ mod tests {
             std::time::Instant::now()
         }
 
-        fn wait(&self, _dur: std::time::Duration, stop: &StopToken) -> crate::clock::WaitOutcome {
-            stop.wait_timeout(std::time::Duration::from_millis(5))
+        fn wait(&self, _dur: Duration, stop: &StopToken) -> WaitOutcome {
+            stop.wait_timeout(Duration::from_millis(5))
         }
     }
 
     /// The run times the quit fixture orders by: each service's last run, in memory.
-    struct FixedTimes(HashMap<String, std::time::Duration>);
+    struct FixedTimes(HashMap<String, Duration>);
 
     impl FixedTimes {
-        fn new(times: &[(&str, std::time::Duration)]) -> Arc<Self> {
+        fn new(times: &[(&str, Duration)]) -> Arc<Self> {
             Arc::new(Self(
                 times
                     .iter()
@@ -4065,18 +4059,18 @@ mod tests {
     }
 
     impl RunTimes for FixedTimes {
-        fn recorded(&self, _service: &str, _n: usize) -> Vec<std::time::Duration> {
+        fn recorded(&self, _service: &str, _n: usize) -> Vec<Duration> {
             Vec::new()
         }
 
-        fn last(&self, service: &str) -> Option<std::time::Duration> {
+        fn last(&self, service: &str) -> Option<Duration> {
             self.0.get(service).copied()
         }
     }
 
-    const HOURS_3: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
-    const MINUTES_45: std::time::Duration = std::time::Duration::from_secs(45 * 60);
-    const MINUTE_1: std::time::Duration = std::time::Duration::from_secs(60);
+    const HOURS_3: Duration = Duration::from_secs(3 * 3600);
+    const MINUTES_45: Duration = Duration::from_secs(45 * 60);
+    const MINUTE_1: Duration = Duration::from_secs(60);
 
     /// The quit fixture's reporter: [`StoppingRecorder`]'s edges plus the two a later band
     /// reports while it keeps working — `run_started:<svc>` and
@@ -4110,7 +4104,7 @@ mod tests {
         fn draining(&self) {
             self.push("draining".to_string());
         }
-        fn service_next_run(&self, service: &str, remaining: Option<std::time::Duration>) {
+        fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
             let some = if remaining.is_some() { "some" } else { "none" };
             self.push(format!("next_run:{service}:{some}"));
         }
@@ -4118,8 +4112,8 @@ mod tests {
             self.push(format!("run_started:{service}"));
         }
         fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
-        fn run_ok(&self, _service: &str, _elapsed: std::time::Duration) {}
-        fn run_failed(&self, _service: &str, _reason: &str, _elapsed: std::time::Duration) {}
+        fn run_ok(&self, _service: &str, _elapsed: Duration) {}
+        fn run_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
         fn agent_finished(
             &self,
             _service: &str,
@@ -4342,7 +4336,7 @@ mod tests {
                 "fast stopped firing during the quit: {:?}",
                 rig.events.lock().unwrap()[quit_at..].to_vec(),
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
         assert!(
             rig.events.lock().unwrap()[quit_at..]
@@ -4392,7 +4386,7 @@ mod tests {
         let deadline = std::time::Instant::now() + FLAG_DEADLINE;
         while log_count(&log, "fast: run") == 0 {
             assert!(std::time::Instant::now() < deadline, "fast never ran");
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
 
         assert_eq!(
@@ -4486,7 +4480,7 @@ mod tests {
                 "notes {:?}",
                 rig.notes()
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(
             slow_probe.sink_lines(),
@@ -4554,7 +4548,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "no refusal on long's log"
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(
             long_probe.sink_lines(),
@@ -4979,7 +4973,7 @@ mod tests {
 
         fn run_body(&self, _base: &RunContext, _body: &Body) -> Signal {
             self.bump();
-            std::thread::yield_now();
+            thread::yield_now();
             self.active.fetch_sub(1, SeqCst);
             Signal::Proceed
         }
@@ -5130,7 +5124,7 @@ mod tests {
 
     /// How many times `needle` was observed — the un-blocking sibling of
     /// [`wait_for_count`], for asserting an event did **not** repeat.
-    fn count_of(events: &std::sync::Arc<Mutex<Vec<String>>>, needle: &str) -> usize {
+    fn count_of(events: &Arc<Mutex<Vec<String>>>, needle: &str) -> usize {
         events
             .lock()
             .unwrap()
@@ -5142,7 +5136,7 @@ mod tests {
     /// Every `armed:`/`paused:` event for `service`, in order — the lifecycle-transition
     /// stream a `Restart` is defined by (`paused:false` then `armed`, and never a
     /// `paused:true`, because a restart does not park).
-    fn lifecycle_of(events: &std::sync::Arc<Mutex<Vec<String>>>, service: &str) -> Vec<String> {
+    fn lifecycle_of(events: &Arc<Mutex<Vec<String>>>, service: &str) -> Vec<String> {
         let armed = format!("armed:{service}");
         let paused = format!("paused:{service}:");
         events
@@ -5186,7 +5180,7 @@ mod tests {
     /// already been dispatched. That lets a gated-run test open its gate only once the
     /// controls under test have landed, which is what makes "a `Stop` reached the service
     /// while it was still `Restarting`" a deterministic fact rather than a timing hope.
-    fn barrier(sender: &ControlSender, events: &std::sync::Arc<Mutex<Vec<String>>>) {
+    fn barrier(sender: &ControlSender, events: &Arc<Mutex<Vec<String>>>) {
         sender.send(ServiceControl::Stop("probe".into()));
         wait_for(events, "paused:probe:true");
     }
@@ -5363,7 +5357,7 @@ mod tests {
     /// alone by every clear.
     const DUE_OWNER: &str = "lunchbox.reports";
     const DUE_SIBLING: &str = "lunchbox.sweep";
-    const DUE_GAP: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
+    const DUE_GAP: Duration = Duration::from_secs(12 * 3600);
 
     /// A journal holding a record for both services, as a previous run left it.
     fn seeded_due() -> Arc<RecordingDueJournal> {
@@ -5580,7 +5574,7 @@ mod tests {
     /// The period the mid-run owner's trigger re-anchors to after its run — distinct
     /// from the seeded [`DUE_GAP`], so *pre-run*, *post-run* and *absent* are three
     /// telling-apart values and no assertion below can pass vacuously.
-    const DUE_PERIOD: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+    const DUE_PERIOD: Duration = Duration::from_secs(24 * 3600);
 
     /// The `catch_up` twin of [`gated_service`]: the same gate-blocked run, but on a real
     /// `every 24h` [`IntervalTrigger`] bound to `journal` under `name`. So the arm restores
@@ -5992,7 +5986,7 @@ mod tests {
         let settled = match waiter.wait(
             &FakeClock::new(vec![Tick::Elapsed]),
             &StopToken::new(),
-            Some(std::time::Duration::ZERO),
+            Some(Duration::ZERO),
         ) {
             LifecycleOutcome::TimedOut => None,
             other => Some(other),
@@ -8383,7 +8377,7 @@ mod tests {
             if let Some(gate) = &self.gate {
                 gate.wait();
             }
-            thread::sleep(std::time::Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(20));
             self.live.fetch_sub(1, SeqCst);
             lock(&self.log).push(format!("exit {tag}"));
             Signal::Proceed
@@ -8431,7 +8425,7 @@ mod tests {
                     "{needle:?} never landed: {:?}",
                     self.entries()
                 );
-                thread::sleep(std::time::Duration::from_millis(5));
+                thread::sleep(Duration::from_millis(5));
             }
         }
 
@@ -8590,7 +8584,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "both runs never ran: {seen:?}"
             );
-            thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
         signals.release();
         assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
@@ -9097,7 +9091,7 @@ mod tests {
                 "the faulted `init`'s cleanup never ran on the held lane: {:?}",
                 bad_init_log.lock().unwrap()
             );
-            thread::sleep(std::time::Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
         assert!(
             !events.lock().unwrap().iter().any(|e| e == "armed:bad_init"),

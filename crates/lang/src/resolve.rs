@@ -258,7 +258,7 @@ pub struct ImportedPlugin {
 }
 
 /// Resolves every name of `program`, and evaluates its constants.
-pub fn resolve<'p>(program: &'p Program, opts: &ResolveOptions) -> Resolved<'p> {
+pub fn resolve<'p>(program: &'p Program, opts: &ResolveOptions<'_>) -> Resolved<'p> {
     let mut resolver = Resolver::new(program, opts);
     for package in program.packages.values() {
         for file in &package.files {
@@ -1252,7 +1252,7 @@ impl<'p> Resolver<'p, '_> {
         } else if let Some(hint) = habit_hint(name) {
             diag = diag.hint(hint);
         } else {
-            let mut candidates: Vec<(&str, Origin)> = locals
+            let mut candidates: Vec<(&str, Origin<'_>)> = locals
                 .iter()
                 .map(|(local, at)| (*local, Origin::At(self.at(file, *at))))
                 .collect();

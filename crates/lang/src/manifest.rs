@@ -432,7 +432,7 @@ fn read_handle(decl: &HandleDecl) -> Result<HandleSchema, String> {
 }
 
 /// One `[[kind]]`'s schema, and whether it is a worker.
-fn read_kind(decl: &KindDecl, handles: &Handles) -> Result<(KindSchema, bool), String> {
+fn read_kind(decl: &KindDecl, handles: &Handles<'_>) -> Result<(KindSchema, bool), String> {
     let name = &decl.name;
     let owner = format!(" on kind `{name}`");
     let worker = match decl.role.as_str() {
@@ -581,7 +581,7 @@ fn read_kind(decl: &KindDecl, handles: &Handles) -> Result<(KindSchema, bool), S
 fn read_slot(
     slot: &SlotDecl,
     claims: bool,
-    handles: &Handles,
+    handles: &Handles<'_>,
     owner: &str,
 ) -> Result<(Timing, Vec<SlotParam>), String> {
     let name = &slot.name;
@@ -704,7 +704,7 @@ fn param_name(name: &str, owner: &str) -> Result<(), String> {
 /// One `[[action]]`'s or `[[withable]]`'s parameters, held to §8.1's order: required
 /// positionals, then defaulted ones, then the named-only ones. A handle param comes first
 /// of them all: the item the call acts on (§16.3).
-fn read_call(decl: &CallDecl, what: &str, handles: &Handles) -> Result<CallSchema, String> {
+fn read_call(decl: &CallDecl, what: &str, handles: &Handles<'_>) -> Result<CallSchema, String> {
     let owner = format!(" on {what} `{}`", decl.name);
     let mut params: Vec<ParamSchema> = Vec::with_capacity(decl.param.len());
     for param in &decl.param {

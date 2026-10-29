@@ -1593,7 +1593,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
 
     // Parity, half three: the card itself — the seed fields a mint must not blank, read off
     // both models the same way.
-    let card_of = |model: &afkd_tui::DashboardModel| {
+    let card_of = |model: &DashboardModel| {
         let card = model
             .cards
             .iter()
@@ -2624,8 +2624,7 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
 
     // Both cards on the lane read exactly what the script prints — including the husk, which
     // was carrying no capacity at all a moment ago.
-    let on_lane: Vec<&afkd_tui::CardModel> =
-        model.cards.iter().filter(|c| c.queue == lane).collect();
+    let on_lane: Vec<&CardModel> = model.cards.iter().filter(|c| c.queue == lane).collect();
     assert_eq!(
         on_lane.len(),
         2,

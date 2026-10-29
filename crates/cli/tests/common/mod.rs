@@ -269,7 +269,7 @@ fn reap_within(child: &mut Child, budget: Duration) -> bool {
 /// prefer [`proc_live`] (a lingering zombie still answers `kill 0`).
 pub(crate) fn pid_present(pid: i32) -> bool {
     // SAFETY: signal 0 performs error checking without sending a signal.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    unsafe { libc::kill(pid, 0) == 0 }
 }
 
 /// Whether `pid` names a **live** (non-zombie) process, read from `/proc/<pid>/stat`. A

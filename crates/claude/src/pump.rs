@@ -203,7 +203,7 @@ mod tests {
         // ending, whether the pipe is broken, extra messages delivered, every text the
         // pipe received).
         type Case<'a> = (Vec<&'a str>, bool, bool, u64, Vec<&'a str>);
-        let cases: Vec<Case> = vec![
+        let cases: Vec<Case<'_>> = vec![
             // Nothing arrives: the prompt is the whole conversation and the first turn
             // boundary closes the pipe.
             (vec![], false, false, 0, vec!["do the thing"]),

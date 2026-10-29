@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.441"
+version = "0.2.442"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -39,6 +39,17 @@ repository = "https://github.com/afkd-sh/afkd"
 publish = false
 
 [workspace.lints.rust]
+# The Edition Guide's Rust 2018 idioms: a path type shows its lifetime (`Formatter<'_>`).
+rust_2018_idioms = { level = "warn", priority = -1 }
+# rustc's lint listing: a path the scope already reaches is written without its prefix.
+unused_qualifications = "warn"
+# rustc's lint listing: no `as` cast to the type the value already has.
+trivial_numeric_casts = "warn"
+# rustc's lint listing: a single import has no braces, `use a::b;` not `use a::{b};`.
+unused_import_braces = "warn"
+# rustc's lint listing: no lifetime parameter that nothing uses, or that equals another.
+unused_lifetimes = "warn"
+redundant_lifetimes = "warn"
 # A `pub` item no caller outside its crate can reach overstates its audience, and
 # in a workspace of many small crates that is exactly what makes "load-bearing vs.
 # leftover" hard to read. `warn` rather than `deny` so a local `cargo build` stays
@@ -51,8 +62,8 @@ missing_debug_implementations = "warn"
 missing_docs = "warn"
 
 # Each lint holds one item of the Rust API guidelines, RFC 1574 or the style guide; the
-# conventions doc (`docs/agents/00-conventions.md` § *Code-quality bar*) names the source,
-# and `clippy.toml` configures the ones that take settings.
+# code-quality bar (`docs/agents/10-code.md`) names the source, and `clippy.toml` configures
+# the ones that take settings.
 [workspace.lints.clippy]
 # Style guide, items: `extern crate`, then `use`, then `mod`, then every other item.
 arbitrary_source_item_ordering = "warn"

@@ -1185,7 +1185,7 @@ mod tests {
         );
         assert_eq!(cfg.glob, vec!["**/*.md", "**/*.scss"]);
         assert_eq!(cfg.ignore, vec![".git", "node_modules", "*.tmp"]);
-        assert_eq!(cfg.debounce, std::time::Duration::from_millis(500));
+        assert_eq!(cfg.debounce, Duration::from_millis(500));
     }
 
     #[test]
@@ -1260,7 +1260,7 @@ mod tests {
             scalar("debounce", "1500ms"),
         ]))
         .expect("valid");
-        assert_eq!(cfg.debounce, std::time::Duration::from_millis(1500));
+        assert_eq!(cfg.debounce, Duration::from_millis(1500));
         let cfg = fswatch_config(&tree(vec![scalar("paths", "content")])).expect("valid");
         assert_eq!(cfg.debounce, WatchConfig::DEFAULT_DEBOUNCE);
     }
@@ -1295,7 +1295,7 @@ mod tests {
             cfg.events,
             vec![EventKindToken::Create, EventKindToken::Modify]
         );
-        assert_eq!(cfg.debounce, std::time::Duration::from_millis(200));
+        assert_eq!(cfg.debounce, Duration::from_millis(200));
         assert!(cfg.ignore.is_empty());
     }
 

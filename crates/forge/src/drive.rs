@@ -275,7 +275,7 @@ pub trait ForgeUnits: Send + Sync {
         &self,
         _unit: &Self::Unit,
         _scratch: &Path,
-        _memory: crate::watch::ClaimMemory,
+        _memory: ClaimMemory,
     ) -> Option<Box<dyn crate::watch::UnitWatcher>> {
         None
     }
@@ -1480,7 +1480,7 @@ mod tests {
             &self,
             _unit: &ScriptUnit,
             scratch: &Path,
-            memory: crate::watch::ClaimMemory,
+            memory: ClaimMemory,
         ) -> Option<Box<dyn crate::watch::UnitWatcher>> {
             let seen: Vec<String> = lock(&self.script.comments)
                 .iter()

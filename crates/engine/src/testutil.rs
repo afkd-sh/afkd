@@ -352,7 +352,7 @@ pub struct RecordingWorker {
     peak: AtomicUsize,
     /// What [`Worker::blank_reply_fields`] answers, by worker kind; a kind absent here
     /// has none, as every compiled-in kind has none.
-    blank_fields: Mutex<BTreeMap<String, BTreeMap<String, afkd_lang::Value>>>,
+    blank_fields: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
 }
 
 impl RecordingWorker {
@@ -400,11 +400,7 @@ impl RecordingWorker {
 
     /// Gives `worker_kind` the extra reply fields `fields`, each at the value a send of it
     /// that did not finish reads — what a plugin kind's worker declares from its manifest.
-    pub fn set_blank_reply_fields(
-        &self,
-        worker_kind: &str,
-        fields: BTreeMap<String, afkd_lang::Value>,
-    ) {
+    pub fn set_blank_reply_fields(&self, worker_kind: &str, fields: BTreeMap<String, Value>) {
         lock(&self.blank_fields).insert(worker_kind.to_string(), fields);
     }
 }
@@ -426,7 +422,7 @@ impl Worker for RecordingWorker {
         outcome
     }
 
-    fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, afkd_lang::Value> {
+    fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, Value> {
         lock(&self.blank_fields)
             .get(worker_kind)
             .cloned()
@@ -472,7 +468,7 @@ pub struct ShellCall {
     /// The context's working dir.
     pub working_dir: PathBuf,
     /// The context's environment additions.
-    pub extra_env: std::collections::BTreeMap<String, String>,
+    pub extra_env: BTreeMap<String, String>,
 }
 
 impl MockCommands {

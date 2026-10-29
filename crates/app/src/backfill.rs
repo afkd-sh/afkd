@@ -220,7 +220,7 @@ fn recent_run_dirs(service_runs: &Path, n: usize) -> Vec<PathBuf> {
     let Ok(read) = std::fs::read_dir(service_runs) else {
         return Vec::new();
     };
-    let mut dirs: Vec<(std::time::SystemTime, std::ffi::OsString, PathBuf)> = Vec::new();
+    let mut dirs: Vec<(SystemTime, std::ffi::OsString, PathBuf)> = Vec::new();
     for entry in read.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         if !is_real_run_dir(&entry.path()) {
@@ -449,7 +449,7 @@ mod tests {
     /// seeds before the backfill folds into it.
     fn model_with_card(service: &str) -> DashboardModel {
         let card = CardModel::seed(service.to_string(), "interval 1h", false);
-        DashboardModel::seed("/sock", std::time::Instant::now(), vec![card])
+        DashboardModel::seed("/sock", Instant::now(), vec![card])
     }
 
     /// A not-busy [`ServiceState`] for `service`.
@@ -931,7 +931,7 @@ mod tests {
     /// name order non-chronological, so [`recent_run_dirs`] keys on mtime instead.
     fn set_mtime(dir: &Path, secs_since_epoch: u64) {
         let f = std::fs::File::open(dir).expect("open dir");
-        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs_since_epoch))
+        f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs_since_epoch))
             .expect("set mtime");
     }
 

@@ -1251,7 +1251,7 @@ impl<'a> Checker<'a> {
     /// Constant or instance `decl`'s value, when it evaluated, and its size (§4.1).
     pub(super) fn const_entry(&self, decl: &ast::Decl) -> Option<(&'a Value, Size)> {
         let site = self.sites.get(&key(decl))?;
-        let resolved: &'a crate::resolve::Resolved<'a> = self.resolved;
+        let resolved: &'a Resolved<'a> = self.resolved;
         // A local one's (§4.4).
         if let Some(local) = resolved.local(site.file, decl) {
             return Some((local.value.as_ref()?, local.size));

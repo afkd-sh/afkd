@@ -1180,7 +1180,7 @@ mod tests {
             Report,
             Waited,
         );
-        let mut rows: Vec<Row> = vec![
+        let mut rows: Vec<Row<'_>> = vec![
             // The daemon's live chatter for this service and its neighbours, then the edge:
             // only the edge resolves, not the neighbour's or the trailing armed.
             (
@@ -1649,7 +1649,7 @@ mod tests {
             Duration,
             Result<LifecycleOutcome, String>,
         );
-        let mut rows: Vec<Row> = vec![
+        let mut rows: Vec<Row<'_>> = vec![
             (
                 "the settle edge",
                 ControlVerb::Stop,

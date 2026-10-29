@@ -546,7 +546,7 @@ mod tests {
         sink.install(Box::new(move || {
             std::fs::File::create(&target)
                 .ok()
-                .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+                .map(|f| Box::new(f) as Box<dyn io::Write + Send>)
         }));
         // A workflow root with two run_cmd children, all closed Ok — the shape
         // `parity::remote_served_tree_equals_local_backfilled_tree` folds off the wire.
@@ -598,7 +598,7 @@ mod tests {
         sink.install(Box::new(move || {
             std::fs::File::create(&target)
                 .ok()
-                .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+                .map(|f| Box::new(f) as Box<dyn io::Write + Send>)
         }));
         if ended.is_some() {
             sink.run_began();
@@ -824,7 +824,7 @@ mod tests {
         sink.install(Box::new(move || {
             std::fs::File::create(&target)
                 .ok()
-                .map(|f| Box::new(f) as Box<dyn std::io::Write + Send>)
+                .map(|f| Box::new(f) as Box<dyn io::Write + Send>)
         }));
         let events = [
             opened(1, None, "wf", "a détail\nspanning\nlines"),

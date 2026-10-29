@@ -100,7 +100,7 @@ mod tests {
     /// the very reader the daemon runs and serialized by the very writer it uses.
     fn document() -> String {
         let home = run_corpus();
-        let rows = runs::collect(Some(&home.path().join(RUNS_LEAF)), None, crate::RUNS_LIMIT)
+        let rows = runs::collect(Some(&home.path().join(RUNS_LEAF)), None, RUNS_LIMIT)
             .expect("the corpus lists");
         runs::to_document(&rows)
     }

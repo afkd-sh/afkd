@@ -690,7 +690,7 @@ mod tests {
     /// stands in for the real backend, which returns a real isolation launcher.
     struct MarkingConfiner {
         seen: Arc<StdMutex<Vec<ResolvedPolicy>>>,
-        launcher: std::path::PathBuf,
+        launcher: PathBuf,
     }
 
     impl Confiner for MarkingConfiner {
@@ -713,7 +713,7 @@ mod tests {
     /// window in which a concurrent fork could inherit a still-open write fd to
     /// the script (the `ETXTBSY` race); the bounded retry in
     /// [`ChildProcessGroups::spawn_in_group`] closes the rest of that window.
-    fn write_launcher(dir: &std::path::Path, marker: &std::path::Path) -> std::path::PathBuf {
+    fn write_launcher(dir: &std::path::Path, marker: &std::path::Path) -> PathBuf {
         use std::io::Write as _;
         use std::os::unix::fs::PermissionsExt;
         let script = dir.join("fake-confiner");
@@ -1181,7 +1181,7 @@ mod tests {
             Vec<Signal>,
             Vec<Duration>,
         );
-        let cases: [Case; 6] = [
+        let cases: [Case<'_>; 6] = [
             (
                 &ESCALATION,
                 &GRACES,
@@ -1377,7 +1377,7 @@ mod tests {
     /// held open on it. Linux `execve` returns `ETXTBSY` while any process holds a
     /// write fd to the target, so this deterministically reproduces the
     /// write-then-exec race the chokepoint's retry absorbs — no timing dependence.
-    fn busy_script(dir: &std::path::Path) -> (std::path::PathBuf, std::fs::File) {
+    fn busy_script(dir: &std::path::Path) -> (PathBuf, std::fs::File) {
         use std::io::Write as _;
         use std::os::unix::fs::PermissionsExt;
         let script = dir.join("busy-exec");

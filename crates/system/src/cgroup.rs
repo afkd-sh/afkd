@@ -983,7 +983,7 @@ mod tests {
         // `concat!` splits each `user@`/`afkd@` unit name at its `@`, so the email guard
         // on commits does not read it as an address.
         type Case<'a> = (&'a str, Option<(Manager, &'a str, &'a str)>);
-        let cases: [Case; 9] = [
+        let cases: [Case<'_>; 9] = [
             (
                 "/system.slice/afkd.service",
                 Some((System, "afkd.service", "/system.slice/afkd.service")),
@@ -1226,7 +1226,7 @@ mod tests {
             Vec<(Manager, String)>,
         );
         let unit = |m: Manager| vec![(m, "afkd.service".to_string())];
-        let refusals: Vec<Refusal> = vec![
+        let refusals: Vec<Refusal<'_>> = vec![
             (
                 "unmanaged never asks",
                 SYSTEM,

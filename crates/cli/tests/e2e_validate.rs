@@ -24,7 +24,7 @@ const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 const MIN_SHIPPED_EXAMPLES: usize = 26;
 
 /// `afkd validate` over the seeded default config, returning `(stdout, stderr, code)`.
-fn validate(dir: &std::path::Path) -> (String, String, Option<i32>) {
+fn validate(dir: &Path) -> (String, String, Option<i32>) {
     let out = run_subcommand(dir, "validate");
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),

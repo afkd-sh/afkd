@@ -208,7 +208,7 @@ pub fn free_bytes(path: &Path) -> io::Result<u64> {
         .unwrap_or(path);
     let st = nix::sys::statvfs::statvfs(probe).map_err(io::Error::from)?;
     // `fsblkcnt_t`/`c_ulong` are not `u64` on every target.
-    #[allow(clippy::unnecessary_cast)]
+    #[allow(clippy::unnecessary_cast, trivial_numeric_casts)]
     let free = (st.blocks_available() as u64).saturating_mul(st.fragment_size() as u64);
     Ok(free)
 }
@@ -223,7 +223,7 @@ mod tests {
 
     /// The names in `dir`, sorted.
     fn listing(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir)
+        let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
@@ -240,9 +240,9 @@ mod tests {
         let notes = dir.path().join("notes ünï.md");
 
         fs.write(&notes, NOTES).unwrap();
-        assert_eq!(std::fs::read_to_string(&notes).unwrap(), NOTES);
+        assert_eq!(fs::read_to_string(&notes).unwrap(), NOTES);
         fs.write(&notes, "short").unwrap();
-        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "short");
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "short");
         assert_eq!(
             listing(dir.path()),
             ["notes ünï.md"],
@@ -250,12 +250,12 @@ mod tests {
         );
 
         // An existing file keeps its mode; a new one gets the mode `fs::write` gives.
-        std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o640)).unwrap();
+        fs::set_permissions(&notes, fs::Permissions::from_mode(0o640)).unwrap();
         fs.write(&notes, NOTES).unwrap();
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode(&notes), 0o640);
         let sibling = dir.path().join("sibling");
-        std::fs::write(&sibling, "x").unwrap();
+        fs::write(&sibling, "x").unwrap();
         let fresh = dir.path().join("fresh");
         fs.write(&fresh, "x").unwrap();
         assert_eq!(mode(&fresh), mode(&sibling));
@@ -269,8 +269,8 @@ mod tests {
         );
 
         let sub = dir.path().join("sub");
-        std::fs::create_dir(&sub).unwrap();
-        std::fs::write(sub.join("kept"), "x").unwrap();
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("kept"), "x").unwrap();
         let err = fs.write(&sub, NOTES).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
         assert_eq!(listing(&sub), ["kept"], "the directory is untouched");
@@ -280,10 +280,7 @@ mod tests {
         std::os::unix::fs::symlink("notes ünï.md", &link).unwrap();
         fs.write(&link, "through the link\n").unwrap();
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
-        assert_eq!(
-            std::fs::read_to_string(&notes).unwrap(),
-            "through the link\n"
-        );
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "through the link\n");
         assert_eq!(
             listing(dir.path()),
             ["fresh", "link.md", "notes ünï.md", "sibling", "sub"]
@@ -297,8 +294,8 @@ mod tests {
         // delete a tree the author only asked to remove if empty.
         let dir = TempDir::new().unwrap();
         let tree = dir.path().join("ビルド — out");
-        std::fs::create_dir_all(tree.join("deep")).unwrap();
-        std::fs::write(tree.join("deep/kept.txt"), "x").unwrap();
+        fs::create_dir_all(tree.join("deep")).unwrap();
+        fs::write(tree.join("deep/kept.txt"), "x").unwrap();
         assert!(
             RealFileSystem.remove_dir(&tree).is_err(),
             "a non-empty rmdir errors"
@@ -314,17 +311,16 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let locked = dir.path().join("locked");
-        std::fs::create_dir(&locked).unwrap();
+        fs::create_dir(&locked).unwrap();
         let notes = locked.join("notes.md");
-        std::fs::write(&notes, NOTES).unwrap();
-        let set_mode = |mode| {
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap()
-        };
+        fs::write(&notes, NOTES).unwrap();
+        let set_mode =
+            |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
         set_mode(0o555);
         // Root writes into a read-only directory anyway, so there is no failure to see.
         let probe = locked.join("probe");
-        if std::fs::write(&probe, "").is_ok() {
-            std::fs::remove_file(&probe).unwrap();
+        if fs::write(&probe, "").is_ok() {
+            fs::remove_file(&probe).unwrap();
             set_mode(0o755);
             return;
         }
@@ -332,7 +328,7 @@ mod tests {
         let written = RealFileSystem.write(&notes, "new\n");
         set_mode(0o755);
         assert_eq!(written.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(std::fs::read_to_string(&notes).unwrap(), NOTES);
+        assert_eq!(fs::read_to_string(&notes).unwrap(), NOTES);
         assert_eq!(listing(&locked), ["notes.md"]);
     }
 
@@ -343,13 +339,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let fs = RealFileSystem;
         let src = dir.path().join("skill-src");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("SKILL.md"), "do a thing").unwrap();
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("SKILL.md"), "do a thing").unwrap();
         // An executable helper (skills ship these, e.g. a skill's `*.py`); the exec
         // bit must survive the copy or the helper silently stops running.
         let helper = src.join("helper.py");
-        std::fs::write(&helper, "#!/usr/bin/env python3\n").unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&helper, "#!/usr/bin/env python3\n").unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
         // An internal link is copied *through* (ADR-0062 amendment), unlike the run-dir
         // move's link-preserving copy: a staged skill points at nothing outside scratch.
         std::os::unix::fs::symlink("helper.py", src.join("alias.py")).unwrap();
@@ -358,19 +354,16 @@ mod tests {
         fs.link_skill(&src, &dst).unwrap();
         assert!(dst.exists());
         assert_eq!(
-            std::fs::read_to_string(dst.join("SKILL.md")).unwrap(),
+            fs::read_to_string(dst.join("SKILL.md")).unwrap(),
             "do a thing"
         );
         // The helper's content and exec bit both came across.
         let staged_helper = dst.join("helper.py");
         assert_eq!(
-            std::fs::read_to_string(&staged_helper).unwrap(),
+            fs::read_to_string(&staged_helper).unwrap(),
             "#!/usr/bin/env python3\n"
         );
-        let mode = std::fs::metadata(&staged_helper)
-            .unwrap()
-            .permissions()
-            .mode();
+        let mode = fs::metadata(&staged_helper).unwrap().permissions().mode();
         assert_ne!(
             mode & 0o111,
             0,
@@ -383,7 +376,7 @@ mod tests {
             "the staged alias is a real file"
         );
         assert_eq!(
-            std::fs::read_to_string(&alias).unwrap(),
+            fs::read_to_string(&alias).unwrap(),
             "#!/usr/bin/env python3\n"
         );
         assert_ne!(meta.permissions().mode() & 0o111, 0, "with the exec bit");
@@ -396,11 +389,11 @@ mod tests {
 
         // A second link to a different src must not overwrite the existing leaf.
         let other = dir.path().join("other-src");
-        std::fs::create_dir_all(&other).unwrap();
-        std::fs::write(other.join("SKILL.md"), "different").unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("SKILL.md"), "different").unwrap();
         fs.link_skill(&other, &dst).unwrap();
         assert_eq!(
-            std::fs::read_to_string(dst.join("SKILL.md")).unwrap(),
+            fs::read_to_string(dst.join("SKILL.md")).unwrap(),
             "do a thing",
             "existing skill leaf must be left untouched"
         );
@@ -409,9 +402,9 @@ mod tests {
     /// A kept run dir as an agent leaves it: a multi-line CJK brief, a nested dir with a
     /// wide name, and every link shape — relative to a dir, to a file, dangling, absolute.
     fn plant_run_dir(run: &Path) -> Vec<(&'static str, &'static str)> {
-        std::fs::create_dir_all(run.join("sub/深い")).unwrap();
-        std::fs::write(run.join("task.md"), "# 課題 🦀\n\nline two\n").unwrap();
-        std::fs::write(run.join("sub/深い/file.txt"), "ネスト\n").unwrap();
+        fs::create_dir_all(run.join("sub/深い")).unwrap();
+        fs::write(run.join("task.md"), "# 課題 🦀\n\nline two\n").unwrap();
+        fs::write(run.join("sub/深い/file.txt"), "ネスト\n").unwrap();
         let links = vec![
             ("link_dir", "sub"),
             ("link_file", "task.md"),
@@ -443,14 +436,14 @@ mod tests {
                 path.symlink_metadata().unwrap().file_type().is_symlink(),
                 "{link} arrives as a symlink",
             );
-            assert_eq!(std::fs::read_link(&path).unwrap(), Path::new(target));
+            assert_eq!(fs::read_link(&path).unwrap(), Path::new(target));
         }
         assert_eq!(
-            std::fs::read_to_string(kept.join("task.md")).unwrap(),
+            fs::read_to_string(kept.join("task.md")).unwrap(),
             "# 課題 🦀\n\nline two\n"
         );
         assert_eq!(
-            std::fs::read_to_string(kept.join("sub/深い/file.txt")).unwrap(),
+            fs::read_to_string(kept.join("sub/深い/file.txt")).unwrap(),
             "ネスト\n"
         );
         assert!(
@@ -471,7 +464,7 @@ mod tests {
         let run = root.join("260928-014500-card-a-1");
         let sibling = root.join("260928-014501-card-b-1");
         plant_run_dir(&run);
-        std::fs::create_dir_all(&sibling).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
         let persist = dir.path().join("runs/svc");
 
         // A clean run is never copied, keep root or not.
@@ -493,7 +486,7 @@ mod tests {
         // A kept run already on the persistent tree stays where it is.
         dispose_run_dir(&run, None, false);
         assert_eq!(
-            std::fs::read_to_string(run.join("task.md")).unwrap(),
+            fs::read_to_string(run.join("task.md")).unwrap(),
             "# 課題 🦀\n\nline two\n",
         );
         // `/` has no last component: the `file_name()` guard is all that stands between

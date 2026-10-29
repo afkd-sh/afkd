@@ -1406,7 +1406,7 @@ pub(crate) fn assert_text(actual: &str, expected: &str) {
 
 /// Each top-level name of package `pkg` with its identity and value, one per line:
 /// `NAME [identity] = value`, and `-` for no value.
-pub(crate) fn values(resolved: &Resolved, pkg: &str) -> String {
+pub(crate) fn values(resolved: &Resolved<'_>, pkg: &str) -> String {
     let show = |value: &Option<afkd_lang::Value>| {
         value
             .as_ref()

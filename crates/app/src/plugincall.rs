@@ -1300,7 +1300,7 @@ mod tests {
         let (end, tracked) = call(tmp.path(), &body, "note", vec![(None, text("x"))]);
         assert!(end.expect("a clean answer").ok);
         assert_eq!(tracked, 0);
-        std::thread::sleep(Duration::from_secs(5));
+        thread::sleep(Duration::from_secs(5));
         assert!(
             !marker.exists(),
             "the background grandchild survived the call's teardown"

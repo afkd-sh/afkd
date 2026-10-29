@@ -137,7 +137,7 @@ mod tests {
         // stamp and the node; its text is date-free, label-free and sanitized.
         let hostile = "[kanban] \x1b[31m部署\x1b[0m foo\rbar \u{202e}EVIL\u{202c}\tdone\n";
         type Case<'a> = (&'a str, LogStream, &'a [u8], Option<u64>, Vec<&'a str>);
-        let cases: Vec<Case> = vec![
+        let cases: Vec<Case<'_>> = vec![
             (
                 "a plain line",
                 LogStream::Stdout,

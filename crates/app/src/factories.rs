@@ -1787,16 +1787,16 @@ mod tests {
     /// watch factory test below shares.
     #[allow(clippy::type_complexity)]
     fn drive_watch(
-        trigger: &Arc<dyn afkd_engine::trigger::Trigger + Send + Sync>,
+        trigger: &Arc<dyn Trigger + Send + Sync>,
     ) -> (
         Arc<CountingSteps>,
         std::sync::mpsc::Receiver<()>,
         std::thread::JoinHandle<()>,
-        afkd_engine::sync::StopToken,
+        StopToken,
     ) {
         let (counting, ran) = CountingSteps::new();
         let runner = Arc::new(counting);
-        let stop = afkd_engine::sync::StopToken::new();
+        let stop = StopToken::new();
         let driver = {
             let trigger = Arc::clone(trigger);
             let runner = Arc::clone(&runner);

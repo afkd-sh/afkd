@@ -865,15 +865,15 @@ mod tests {
         }
     }
     impl StepsRunner for ReentrantRunner {
-        fn run_once(&self, _base: &RunContext) -> crate::signal::Signal {
+        fn run_once(&self, _base: &RunContext) -> Signal {
             let n = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if n == 0 {
                 (self.on_first)();
             }
-            crate::signal::Signal::Proceed
+            Signal::Proceed
         }
-        fn run_body(&self, _base: &RunContext, _body: &crate::step::Body) -> crate::signal::Signal {
-            crate::signal::Signal::Proceed
+        fn run_body(&self, _base: &RunContext, _body: &crate::step::Body) -> Signal {
+            Signal::Proceed
         }
     }
 
@@ -1466,7 +1466,7 @@ mod tests {
             Vec<Tick>,
             Duration,
         );
-        let rows: [Row; 2] = [
+        let rows: [Row<'_>; 2] = [
             (
                 "interval",
                 Box::new(interval_with_due(&interval_journal)),
@@ -2217,8 +2217,8 @@ mod tests {
 
     /// A `WallClock` forwarding to a shared [`FakeWallClock`] so a test can inspect
     /// the recorded zones after the (boxed, moved-in) trigger has driven.
-    struct WallClockProbe(std::sync::Arc<FakeWallClock>);
-    impl crate::wallclock::WallClock for WallClockProbe {
+    struct WallClockProbe(Arc<FakeWallClock>);
+    impl WallClock for WallClockProbe {
         fn civil_now(&self, tz: &str) -> CivilTime {
             self.0.civil_now(tz)
         }

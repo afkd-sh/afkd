@@ -1,5 +1,5 @@
 # Settings for the lints in `[workspace.lints.clippy]` (Cargo.toml) and the default set. Each
-# key holds a rule of the source the conventions doc (`docs/agents/00-conventions.md`) links.
+# key holds a rule of the source the code-quality bar (`docs/agents/10-code.md`) links.
 
 # The naming lints (C-CASE, C-CONV) skip `pub` items by default, to spare a published API a
 # breaking rename. Nothing in this workspace is published, so they read every item.

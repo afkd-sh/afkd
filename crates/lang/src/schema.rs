@@ -1724,7 +1724,7 @@ impl FileCx<'_> {
             return None;
         };
         match (&base.kind, member) {
-            (ExprKind::Name(ns), crate::ast::Member::Name(var))
+            (ExprKind::Name(ns), Member::Name(var))
                 if ns == "env" && stdlib::lookup(Some("env"), &var.name).is_none() =>
             {
                 Some(&var.name)
@@ -1742,7 +1742,7 @@ impl FileCx<'_> {
             return None;
         };
         match (&base.kind, member, args.as_slice()) {
-            (ExprKind::Name(ns), crate::ast::Member::Name(f), [arg])
+            (ExprKind::Name(ns), Member::Name(f), [arg])
                 if ns == "env"
                     && f.name == "get"
                     && arg.name.as_ref().is_none_or(|name| name.name == "name") =>
@@ -1787,7 +1787,7 @@ impl FileCx<'_> {
             }
             ExprKind::Paren(inner) => self.typed(inner, expected),
             ExprKind::Unary {
-                op: crate::ast::UnaryOp::Neg,
+                op: ast::UnaryOp::Neg,
                 operand,
             } if matches!(
                 operand.kind,
@@ -1815,7 +1815,7 @@ impl FileCx<'_> {
             // `left ?? right` (§6.4): the left side is a `string?`, and the right side the
             // string it falls back to, or a `string?` that chains on to another `??`.
             ExprKind::Binary {
-                op: crate::ast::BinaryOp::Coalesce,
+                op: ast::BinaryOp::Coalesce,
                 lhs,
                 rhs,
                 ..

@@ -279,7 +279,7 @@ pub fn instance_split(name: &str) -> Option<(&str, usize)> {
     let (base, tail) = name.rsplit_once('.')?;
     let index: usize = tail.parse().ok()?;
     let canonical = !base.is_empty() && tail == index.to_string();
-    (canonical && index < crate::MAX_INSTANCES).then_some((base, index))
+    (canonical && index < MAX_INSTANCES).then_some((base, index))
 }
 
 /// The base a name would be a copy of, or `None`: [`instance_split`] without the index.
@@ -541,7 +541,7 @@ mod tests {
             "shard_worker",
             "Afkd.Develop",
         ] {
-            for index in 0..crate::MAX_INSTANCES {
+            for index in 0..MAX_INSTANCES {
                 let name = instance_name(base, index);
                 assert_eq!(instance_split(&name), Some((base, index)), "{name}");
                 assert_eq!(instance_base(&name), Some(base), "{name}");

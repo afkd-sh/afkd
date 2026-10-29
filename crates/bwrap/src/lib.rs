@@ -292,7 +292,7 @@ mod tests {
         // The expected argv is PREFIX, the net flag, `flag P P` per entry in fs
         // order, then `--`. A path is user data and the chokepoint execs this vector
         // with no shell, so each path must stay ONE element.
-        let cases: &[Case] = &[
+        let cases: &[Case<'_>] = &[
             (
                 "the full documented order",
                 NetworkMode::Off,
@@ -406,7 +406,7 @@ mod tests {
             Vec<(&'a str, FsMode)>,
             Option<(&'a str, &'a str)>,
         );
-        let cases: Vec<Case> = vec![
+        let cases: Vec<Case<'_>> = vec![
             // The real merged-host form, relative, emitted verbatim.
             (
                 "bin",

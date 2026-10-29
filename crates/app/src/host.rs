@@ -2006,7 +2006,7 @@ pub(crate) fn served_backfill_lines(
     for (service, busy) in services {
         // The same name folding `scratch_root` wrote with.
         let service_runs = runs_base.join(afkd_lang::name_segment(service));
-        let window = crate::backfill::tree_backfill_window(&service_runs);
+        let window = backfill::tree_backfill_window(&service_runs);
         for event in window.events {
             lines.push(framed(&Frame::Backfill(Trace {
                 service: service.clone(),
@@ -2549,7 +2549,7 @@ mod tests {
     /// A `BindSetting` whose block carries the given scalar entries (`listen`/`password`),
     /// each stamped with a source line — for the `parse_tcp_endpoint` unit tests. The
     /// bare-word `password none` sentinel is off; [`bind_block_open`] is its twin.
-    fn bind_block(entries: &[(&str, &str, usize)]) -> afkd_lang::BindSetting {
+    fn bind_block(entries: &[(&str, &str, usize)]) -> BindSetting {
         use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
         let entries = entries
             .iter()
@@ -2560,7 +2560,7 @@ mod tests {
                 block: None,
             })
             .collect();
-        afkd_lang::BindSetting {
+        BindSetting {
             settings: SettingsTree::from_entries(entries),
             password_none: false,
             line: 1,
@@ -2570,8 +2570,8 @@ mod tests {
     /// [`bind_block`] with the bare-word `password none` sentinel set — the shape the
     /// grammar produces for `bind { listen "…"; password none }`: the flag on, and **no**
     /// `password` entry in the tree at all.
-    fn bind_block_open(entries: &[(&str, &str, usize)]) -> afkd_lang::BindSetting {
-        afkd_lang::BindSetting {
+    fn bind_block_open(entries: &[(&str, &str, usize)]) -> BindSetting {
+        BindSetting {
             password_none: true,
             ..bind_block(entries)
         }
@@ -2626,7 +2626,7 @@ mod tests {
         }
 
         /// Sends any serializable wire message as one JSONL line.
-        fn send<T: serde::Serialize>(&mut self, msg: &T) {
+        fn send<T: Serialize>(&mut self, msg: &T) {
             self.writer
                 .write_all(proto::to_line(msg).as_bytes())
                 .unwrap();
@@ -4483,7 +4483,7 @@ mod tests {
     ) -> PathBuf {
         let dir = crate::parity::run_dir(home, service, run);
         crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
-        std::fs::write(
+        fs::write(
             dir.join(RUN_LOG_FILE),
             "260722 19:58:51.021 [web] 🚀 部署 cargo build --release\n",
         )
@@ -4492,7 +4492,7 @@ mod tests {
         // so the `boot − age` re-anchor never underflows `CLOCK_MONOTONIC`.
         let at = std::time::SystemTime::now() - Duration::from_secs(age_secs);
         for file in [RUN_LOG_FILE, afkd_engine::log::TRACE_FILE] {
-            std::fs::File::open(dir.join(file))
+            fs::File::open(dir.join(file))
                 .expect("open run file")
                 .set_modified(at)
                 .expect("age run file");
@@ -4506,7 +4506,7 @@ mod tests {
     /// what collapsed every row onto the daemon's boot.
     fn plant_arming_dir(home: &Path, service: &str, run: &str, dir_mtime: u64) -> PathBuf {
         let dir = crate::parity::run_dir(home, service, run);
-        std::fs::write(dir.join(RUN_LOG_FILE), b"").expect("empty run.log");
+        fs::write(dir.join(RUN_LOG_FILE), b"").expect("empty run.log");
         crate::parity::set_mtime(&dir, dir_mtime);
         dir
     }
@@ -4551,14 +4551,14 @@ mod tests {
                 },
             ],
         );
-        std::fs::write(
+        fs::write(
             dir.join(RUN_LOG_FILE),
             "260724 07:39:49.788 [lunchbox.digest] \n",
         )
         .expect("write run.log");
         let at = std::time::SystemTime::now() - Duration::from_secs(age_secs);
         for file in [RUN_LOG_FILE, afkd_engine::log::TRACE_FILE] {
-            std::fs::File::open(dir.join(file))
+            fs::File::open(dir.join(file))
                 .expect("open run file")
                 .set_modified(at)
                 .expect("age run file");
@@ -5189,7 +5189,7 @@ mod tests {
         host.set_status(status);
         host.set_config_path(&config_path);
         let lane = "ops.媒体-gpu";
-        let queues = afkd_engine::queue::QueueRegistry::new();
+        let queues = QueueRegistry::new();
         queues.slot(lane).set_capacity(2);
         host.set_lanes(Arc::clone(&queues));
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
@@ -5587,18 +5587,13 @@ mod tests {
     /// registry), so these tests drive the production routing rather than a stub.
     fn started_with_lanes(
         lanes: &[(&str, usize)],
-    ) -> (
-        SocketHost,
-        PathBuf,
-        Arc<afkd_engine::queue::QueueRegistry>,
-        tempfile::TempDir,
-    ) {
+    ) -> (SocketHost, PathBuf, Arc<QueueRegistry>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
         let host =
             SocketHost::start(&path, sender, Triggers::inert(), &[], None, None, None).unwrap();
-        let queues = afkd_engine::queue::QueueRegistry::new();
+        let queues = QueueRegistry::new();
         for (name, capacity) in lanes {
             queues.slot(name).set_capacity(*capacity);
         }
@@ -5682,7 +5677,7 @@ mod tests {
                 other => panic!("not a snapshot: {other:?}"),
             }
         };
-        let queues = afkd_engine::queue::QueueRegistry::new();
+        let queues = QueueRegistry::new();
         queues.apply_capacity(&[declared("重い.heavy", 1), declared("gpu", 2)]);
         let ghost = queues.slot("ghost");
         let _ghost_held = ghost.hold();
@@ -5911,7 +5906,7 @@ mod tests {
         .collect();
         let host =
             SocketHost::start(&path, sender, Triggers::inert(), &seed, None, None, None).unwrap();
-        let queues = afkd_engine::queue::QueueRegistry::new();
+        let queues = QueueRegistry::new();
         queues.slot(lane).set_capacity(3);
         host.set_lanes(Arc::clone(&queues));
 
@@ -6033,11 +6028,11 @@ mod tests {
         // has no frame left to block on and the wait re-reads the file — the one condition
         // `wait_until` spins over I/O rather than an in-memory read.
         wait_until(|| {
-            std::fs::read_to_string(&log)
+            fs::read_to_string(&log)
                 .map(|b| b.contains("detached"))
                 .unwrap_or(false)
         });
-        let body = std::fs::read_to_string(&log).unwrap();
+        let body = fs::read_to_string(&log).unwrap();
         assert!(
             body.contains("client #0: attached (none)"),
             "attach (auth none) logged: {body}"
@@ -6056,7 +6051,7 @@ mod tests {
     /// A host over a tempdir home with a `DaemonLog`, its quit trigger counting into the
     /// returned counter, and the home (kept for `daemon.log`), socket dir and socket path.
     fn audited_host(
-        lanes: Option<Arc<afkd_engine::queue::QueueRegistry>>,
+        lanes: Option<Arc<QueueRegistry>>,
     ) -> (
         SocketHost,
         Arc<std::sync::atomic::AtomicUsize>,
@@ -6094,7 +6089,7 @@ mod tests {
     /// The `control from client` lines of `home`'s `daemon.log`, once `want` of them landed.
     fn audited(home: &Path, want: usize) -> Vec<String> {
         let lines = || -> Vec<String> {
-            std::fs::read_to_string(home.join("daemon.log"))
+            fs::read_to_string(home.join("daemon.log"))
                 .unwrap_or_default()
                 .lines()
                 .filter_map(|l| {
@@ -6141,7 +6136,7 @@ mod tests {
         // after a set. A lane no queue declares is refused to the asker alone, in a daemon
         // body's own words, even one a service's mint made live.
         let lane = "ops.媒体-gpu";
-        let queues = afkd_engine::queue::QueueRegistry::new();
+        let queues = QueueRegistry::new();
         queues.apply_capacity(&[afkd_lang::Queue {
             name: lane.to_string(),
             namespace: String::new(),
@@ -6250,7 +6245,7 @@ mod tests {
         // `refuse` writes the `Reject` to the wire, and the file sink flushes per line — so
         // the line is on disk by the time the blocking read above returned.
         let log = home.path().join("daemon.log");
-        let body = std::fs::read_to_string(&log).unwrap();
+        let body = fs::read_to_string(&log).unwrap();
         assert!(
             body.contains("client: refused (expected a hello handshake)"),
             "the handshake refusal is logged with no client id: {body}"
@@ -6604,7 +6599,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dir = crate::parity::run_dir(home.path(), "web", "260716-093015-m");
         crate::parity::write_trace_jsonl(&dir, &crate::parity::parity_events());
-        std::fs::write(
+        fs::write(
             dir.join(RUN_LOG_FILE),
             "260716 09:30:15.250 [web] \x1b[32mCompiling\x1b[0m afkd\n\
              260716 09:30:15.251 [web] cat wedge.fifo",
@@ -6764,9 +6759,9 @@ mod tests {
             (Some("260716 09:30:15.250 [web] polling\n"), false, 1),
         ] {
             match run_log {
-                Some(text) => std::fs::write(dir.join(RUN_LOG_FILE), text).unwrap(),
+                Some(text) => fs::write(dir.join(RUN_LOG_FILE), text).unwrap(),
                 None => {
-                    let _ = std::fs::remove_file(dir.join(RUN_LOG_FILE));
+                    let _ = fs::remove_file(dir.join(RUN_LOG_FILE));
                 }
             }
             let frames = served_frames(&base, &[("web".to_string(), busy)]);
@@ -6910,7 +6905,7 @@ mod tests {
             panic!("a TCP listener yields a TCP stream");
         };
         let mut value: i32 = -1;
-        let mut len = std::mem::size_of::<i32>() as libc::socklen_t;
+        let mut len = size_of::<i32>() as libc::socklen_t;
         // SAFETY: a live socket fd + valid integer out-params, per `getsockopt`'s contract.
         let rc = unsafe {
             libc::getsockopt(
@@ -7031,7 +7026,7 @@ mod tests {
 
     /// `daemon.log`'s lines that this loop wrote, in order.
     fn accept_lines(home: &Path) -> Vec<String> {
-        std::fs::read_to_string(home.join("daemon.log"))
+        fs::read_to_string(home.join("daemon.log"))
             .unwrap()
             .lines()
             .filter(|l| l.contains("accept "))

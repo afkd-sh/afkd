@@ -868,7 +868,7 @@ mod tests {
     fn the_stamping_sink_stamps_each_physical_line() {
         use LogStream::{Stderr, Stdout};
         type Lines<'a> = &'a [(LogStream, &'a [u8])];
-        let rows: &[(&str, bool, Lines, Lines)] = &[
+        let rows: &[(&str, bool, Lines<'_>, Lines<'_>)] = &[
             (
                 "prefixed",
                 false,

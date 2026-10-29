@@ -274,7 +274,7 @@ fn nesting() -> Vec<Adversary> {
     let depth = 10_000;
     let mut out = Vec::new();
     // A literal that crosses the bound is one error on its line.
-    let one_line: [(&str, Nest); 4] = [
+    let one_line: [(&str, Nest<'_>); 4] = [
         ("parens", &parens),
         ("lists", &lists),
         ("maps", &maps),
@@ -290,7 +290,7 @@ fn nesting() -> Vec<Adversary> {
     // The service and its `on_run` take two levels, so the statements cross the bound
     // one level sooner: at the opener on line `4 + crossing`.
     let crossing = NESTING - 1;
-    let statements: [(&str, Nest); 2] = [("ifs", &ifs), ("blocks", &blocks)];
+    let statements: [(&str, Nest<'_>); 2] = [("ifs", &ifs), ("blocks", &blocks)];
     for (form, write) in statements {
         out.push(Adversary::new(
             &format!("nesting/{form}_{depth}_deep"),

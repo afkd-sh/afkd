@@ -223,7 +223,7 @@ fn a_bad_capacity_refuses_before_anything_dials() {
     let expected = format!(
         "afkd: queue capacity must be a whole number from 0 to {max}: \
          afkd queue NAME [0-{max}]",
-        max = afkd_app::afkd_lang::MAX_QUEUE_CAPACITY
+        max = afkd_lang::MAX_QUEUE_CAPACITY
     );
     for capacity in ["33", "three", "2.5", ""] {
         let (code, out, err) = afkd(dir.path(), &["queue", LANE, capacity]);

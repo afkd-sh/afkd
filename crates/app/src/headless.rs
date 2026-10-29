@@ -1470,7 +1470,7 @@ mod tests {
             Arc::new(DaemonLog::disabled()),
         );
         let reader = || {
-            let (tx, rx) = std::sync::mpsc::channel();
+            let (tx, rx) = mpsc::channel();
             let listener = Arc::clone(&listener);
             let handle = thread::spawn(move || {
                 listener.next_reload();
@@ -1823,7 +1823,7 @@ mod tests {
     /// A registry holding two installed trigger kinds under `root`: `helpdesk`'s main kind
     /// and `ops_feed`'s, registered as `@local/helpdesk.helpdesk` and
     /// `@local/ops_feed.ops_feed`.
-    fn presenting_registry(root: &std::path::Path) -> ProviderRegistry {
+    fn presenting_registry(root: &Path) -> ProviderRegistry {
         for name in ["helpdesk", "ops_feed"] {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).expect("mk the plugin dir");
@@ -1875,8 +1875,8 @@ mod tests {
             HOURLY_KIND,
             MONTHLY_KIND,
             FSWATCH_KIND,
-            crate::MANUAL_KIND,
-            crate::WEBHOOK_KIND,
+            MANUAL_KIND,
+            WEBHOOK_KIND,
         ] {
             assert!(!is_poller(kind, &providers), "{kind} is not a poller");
         }

@@ -47,7 +47,7 @@ fn set_sockopt(fd: i32, level: i32, name: i32, value: i32) -> io::Result<()> {
             level,
             name,
             &value as *const i32 as *const libc::c_void,
-            std::mem::size_of::<i32>() as libc::socklen_t,
+            size_of::<i32>() as libc::socklen_t,
         )
     };
     if rc == 0 {
@@ -66,7 +66,7 @@ mod tests {
     /// [`set_sockopt`]) so a test can assert what `arm_tcp_keepalive` armed.
     fn get_sockopt(fd: i32, level: i32, name: i32) -> i32 {
         let mut value: i32 = -1;
-        let mut len = std::mem::size_of::<i32>() as libc::socklen_t;
+        let mut len = size_of::<i32>() as libc::socklen_t;
         // SAFETY: `fd` is a live socket, and `&mut value`/`&mut len` are valid
         // out-params of the sizes `getsockopt` expects for an integer option.
         let rc = unsafe {

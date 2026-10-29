@@ -474,7 +474,7 @@ mod tests {
         // `next_events_returns_a_batch_a_stop_or_a_drain`, so a regression to
         // a plain blocking `recv()` hangs this test either way.
         let (tx, rx) = std::sync::mpsc::channel::<PathEvent>();
-        let source = std::sync::Arc::new(source_from(rx));
+        let source = Arc::new(source_from(rx));
         let stop = StopToken::new();
         let gate = Arc::new(std::sync::Barrier::new(2));
         let waiter = {
