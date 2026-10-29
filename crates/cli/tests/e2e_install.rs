@@ -91,7 +91,7 @@ fn listed_version(dir: &Path, name: &str) -> Option<String> {
     let (out, _, _) = run(dir, &["plugins"]);
     out.lines()
         .find(|line| line.split_whitespace().next() == Some(name))
-        .and_then(|line| line.split_whitespace().nth(1).map(str::to_string))
+        .and_then(|line| line.split_whitespace().nth(1).map(str::to_owned))
 }
 
 /// The `SOURCE` cell `afkd plugins` reports for `name` — the last column, so it survives a
@@ -100,7 +100,7 @@ fn listed_source(dir: &Path, name: &str) -> Option<String> {
     let (out, _, _) = run(dir, &["plugins"]);
     out.lines()
         .find(|line| line.split_whitespace().next() == Some(name))
-        .and_then(|line| line.split_whitespace().last().map(str::to_string))
+        .and_then(|line| line.split_whitespace().last().map(str::to_owned))
 }
 
 /// The staging root a verb works in — absent between verbs, and the thing every
@@ -382,7 +382,7 @@ cards :: service(linear) {
   }
 }
 "#
-    .to_string()
+    .to_owned()
 }
 
 #[test]
@@ -1057,7 +1057,7 @@ impl ReleaseHost {
                 let mut request = [0u8; 4096];
                 let read = socket.read(&mut request).unwrap_or(0);
                 let head = String::from_utf8_lossy(&request[..read]);
-                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
                 *counts.lock().unwrap().entry(path.clone()).or_default() += 1;
                 let body = stock.lock().unwrap().get(&path).cloned();
                 let (status, body) = match body {
@@ -1089,7 +1089,7 @@ impl ReleaseHost {
 
     /// Serves `body` at `path` from now on, replacing whatever was there.
     fn stock(&self, path: &str, body: Vec<u8>) {
-        self.assets.lock().unwrap().insert(path.to_string(), body);
+        self.assets.lock().unwrap().insert(path.to_owned(), body);
     }
 
     /// Serves an index listing each `(name, source)` at [`INDEX_PATH`].
@@ -1223,7 +1223,7 @@ fn placed_source(home: &Path, name: &str) -> String {
         .find_map(|line| line.strip_prefix("source = \""))
         .and_then(|rest| rest.strip_suffix('"'))
         .expect("a source line")
-        .to_string()
+        .to_owned()
 }
 
 /// A directory to stand for `PATH` with nothing on it: no `cargo`, no `rustc`, no `sh`.

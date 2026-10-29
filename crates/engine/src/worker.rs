@@ -157,7 +157,7 @@ impl WorkerTask {
         }
         let raw = setting?;
         if !raw.contains(crate::run_ref::THREAD_REF) {
-            return Some(raw.to_string());
+            return Some(raw.to_owned());
         }
         Some(raw.replace(crate::run_ref::THREAD_REF, self.claim.as_deref()?))
     }
@@ -362,8 +362,8 @@ mod tests {
         ];
         for (setting, claim, session, expected) in rows {
             let task = WorkerTask {
-                claim: claim.map(str::to_string),
-                session: session.map(str::to_string),
+                claim: claim.map(str::to_owned),
+                session: session.map(str::to_owned),
                 ..sample_task()
             };
             assert_eq!(

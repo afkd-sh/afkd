@@ -495,7 +495,7 @@ fn collect_wiring_errors(
                         ConfigWarning::AutoInstancesWithoutClaims {
                             service: instance_base(&service.name)
                                 .unwrap_or(&service.name)
-                                .to_string(),
+                                .to_owned(),
                             kind: service.trigger.kind.clone(),
                             line: service.line,
                             file: PathBuf::new(),
@@ -539,7 +539,7 @@ fn build_trigger(
     let provision = providers
         .trigger(kind)
         .ok_or_else(|| ConfigError::UnknownKind {
-            role: "trigger".to_string(),
+            role: "trigger".to_owned(),
             suggestion: afkd_lang::nearest_keyword(kind, &providers.trigger_kinds())
                 .map(str::to_owned),
             kind: kind.clone(),
@@ -870,7 +870,7 @@ pub(crate) fn build_reload(
         ConfinerSelection::Refused(why) => Ok(ReloadBuild::Refused(why.message())),
         // Refuse rather than half-apply: a confiner cannot be hot-swapped.
         ConfinerSelection::Confiner(_) if !process_groups.has_confiner() => {
-            Ok(ReloadBuild::Refused(RELOAD_NEEDS_CONFINER.to_string()))
+            Ok(ReloadBuild::Refused(RELOAD_NEEDS_CONFINER.to_owned()))
         }
         // An empty policy composes to identity on any chokepoint.
         ConfinerSelection::Unconfined | ConfinerSelection::Confiner(_) => {
@@ -900,7 +900,7 @@ fn resolved_agents(config: &Config) -> Vec<Agent> {
     let mut agents = config.agents.clone();
     for agent in &mut agents {
         if agent.worker_kind.is_empty() {
-            agent.worker_kind = DEFAULT_WORKER_KIND.to_string();
+            agent.worker_kind = DEFAULT_WORKER_KIND.to_owned();
         }
     }
     agents
@@ -1307,8 +1307,8 @@ fn build_service(
             let programs = skill_prep
                 .skill_executables(&resolved, *fs)
                 .map_err(|err| ConfigError::InvalidSetting {
-                    kind: "skill".to_string(),
-                    key: SKILL_REQUIRES_EXECUTABLES_KEY.to_string(),
+                    kind: "skill".to_owned(),
+                    key: SKILL_REQUIRES_EXECUTABLES_KEY.to_owned(),
                     line: 0,
                     problem: format!("{} ({})", err.problem(), err.dir().display()),
                 })?;
@@ -1319,7 +1319,7 @@ fn build_service(
                 if !already {
                     host_requirements.push(HostRequirement::Executable {
                         program,
-                        probe_args: vec![SKILL_PROBE_ARG.to_string()],
+                        probe_args: vec![SKILL_PROBE_ARG.to_owned()],
                     });
                 }
             }
@@ -1502,7 +1502,7 @@ fn service_roster(config: &Config) -> Vec<String> {
         .iter()
         .map(|service| instance_base(&service.name).unwrap_or(&service.name))
         .filter(|base| seen.insert(*base))
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -1540,11 +1540,11 @@ fn skill_prep_at(root: &Path, providers: &ProviderRegistry) -> afkd_engine::skil
     }
     let mut staging_subdirs: HashMap<String, PathBuf> = HashMap::new();
     staging_subdirs.insert(
-        afkd_claude::WORKER_KIND.to_string(),
+        afkd_claude::WORKER_KIND.to_owned(),
         afkd_claude::skill_staging_subdir().to_path_buf(),
     );
     staging_subdirs.insert(
-        afkd_codex::WORKER_KIND.to_string(),
+        afkd_codex::WORKER_KIND.to_owned(),
         afkd_codex::skill_staging_subdir().to_path_buf(),
     );
     // The app owns `include_dir!` and the plugins root; the engine stays blind to both.
@@ -1559,10 +1559,10 @@ fn checked_sandbox_registry(config: &Config) -> Result<Vec<(String, SandboxPolic
     let registry = sandbox_registry(&config.sandboxes);
     let all_stack = SandboxStack(registry.iter().map(|(_, p)| p.clone()).collect());
     afkd_sandbox::validate(&all_stack).map_err(|err| ConfigError::InvalidSetting {
-        kind: "sandbox".to_string(),
-        key: "sandbox".to_string(),
+        kind: "sandbox".to_owned(),
+        key: "sandbox".to_owned(),
         line: err.line(),
-        problem: err.message().to_string(),
+        problem: err.message().to_owned(),
     })?;
     Ok(registry)
 }
@@ -2026,7 +2026,7 @@ mod tests {
                     }
                 } else if path.file_name().and_then(|n| n.to_str()) == Some("daemon.afkd") {
                     let relative = path.strip_prefix(root).expect("under the examples root");
-                    out.insert(relative.to_str().expect("utf-8 path").to_string());
+                    out.insert(relative.to_str().expect("utf-8 path").to_owned());
                 }
             }
         }
@@ -2050,7 +2050,7 @@ mod tests {
         let on_disk = discover_shipped_configs();
         let in_manifest: std::collections::BTreeSet<String> = SHIPPED_EXAMPLES
             .iter()
-            .map(|e| e.entry.to_string())
+            .map(|e| e.entry.to_owned())
             .collect();
         let unlisted: Vec<&String> = on_disk.difference(&in_manifest).collect();
         let missing: Vec<&String> = in_manifest.difference(&on_disk).collect();
@@ -2309,8 +2309,7 @@ mod tests {
                 (
                     "selfdev/selfdev.afkd",
                     "import \"core\"; import \"core:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
-                     on_run proc(run: core.Run) {\n    $ true\n  }\n}\n"
-                        .to_string(),
+                     on_run proc(run: core.Run) {\n    $ true\n  }\n}\n".to_owned(),
                 ),
             ])
         };
@@ -2341,7 +2340,7 @@ mod tests {
             );
             assert_eq!(
                 env("AFKD_INSTANCE_COUNT"),
-                Some("3".to_string()),
+                Some("3".to_owned()),
                 "{}",
                 svc.name
             );
@@ -2435,7 +2434,7 @@ mod tests {
         load_tree(&[
             (
                 "daemon.afkd",
-                "\n\nimport \"deploy\"\n\ndaemon {\n  runs_dir \"/central\"\n}\n".to_string(),
+                "\n\nimport \"deploy\"\n\ndaemon {\n  runs_dir \"/central\"\n}\n".to_owned(),
             ),
             (
                 "deploy/deploy.afkd",
@@ -2479,8 +2478,8 @@ mod tests {
         assert_eq!(
             plan,
             [
-                ("work".to_string(), "manual".to_string()),
-                ("tick".to_string(), "interval".to_string())
+                ("work".to_owned(), "manual".to_owned()),
+                ("tick".to_owned(), "interval".to_owned())
             ]
         );
         assert_eq!(
@@ -2505,7 +2504,7 @@ mod tests {
             .code()
             .cloned()
             .map(Arc::new);
-        let locked = Some("locked".to_string());
+        let locked = Some("locked".to_owned());
 
         let empty = wrap_service_sandbox(&locked, &None);
         assert!(
@@ -2730,7 +2729,7 @@ mod tests {
                         if depth == 0 {
                             for alt in group.split('|') {
                                 if is_pure_literal(alt) {
-                                    out.insert(alt.to_string());
+                                    out.insert(alt.to_owned());
                                 }
                             }
                         }
@@ -2792,12 +2791,12 @@ mod tests {
             authoritative.insert(kind.to_string());
         }
         for name in afkd_lang::std_names() {
-            authoritative.insert(name.to_string());
+            authoritative.insert(name.to_owned());
         }
         for word in afkd_lang::type_words() {
-            authoritative.insert(word.to_string());
+            authoritative.insert(word.to_owned());
         }
-        authoritative.insert(afkd_lang::IMPORT_AS.to_string());
+        authoritative.insert(afkd_lang::IMPORT_AS.to_owned());
 
         // The Proof direction: a reserved word or kind the grammar does not highlight.
         let missing: Vec<&String> = authoritative.difference(&grammar_words).collect();
@@ -3437,7 +3436,7 @@ mod tests {
         let mut push_top = |dotted: &str| {
             if let Some(top) = dotted.split('.').next() {
                 if !top.is_empty() {
-                    modules.push(top.to_string());
+                    modules.push(top.to_owned());
                 }
             }
         };
@@ -4168,7 +4167,7 @@ from . import helper
         // about.
         let (dir, path) = write_tree(&[
             ("daemon.afkd", service_src("interval", "every 1s")),
-            ("queues.afkd", "hold :: queue { capacity 0 }\n".to_string()),
+            ("queues.afkd", "hold :: queue { capacity 0 }\n".to_owned()),
         ]);
         match build_reload(
             &ProviderRegistry::builtin(),
@@ -4233,7 +4232,7 @@ from . import helper
               }
             }
             "#
-        .to_string();
+        .to_owned();
         let unconfined = service_src("interval", "every 1s");
         let bwrap = || ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner));
         for (what, groups, src, ready) in [
@@ -4386,9 +4385,9 @@ role = "worker"
             errors: vec![Finding {
                 file: PathBuf::from("/etc/afkd.conf"),
                 error: ConfigError::UnknownKind {
-                    role: "trigger".to_string(),
+                    role: "trigger".to_owned(),
                     suggestion: None,
-                    kind: "linear".to_string(),
+                    kind: "linear".to_owned(),
                     line: 3,
                 },
             }],
@@ -4405,7 +4404,7 @@ role = "worker"
                     path: manifest.clone(),
                     problem: "declares plugin protocol 3; this afkd requires manifest v2 \
                               (proto = 2)"
-                        .to_string(),
+                        .to_owned(),
                 },
             }],
         );
@@ -4427,16 +4426,16 @@ role = "worker"
         use afkd_lang::SettingsEntry;
 
         let agent = Agent {
-            name: "reviewer".to_string(),
+            name: "reviewer".to_owned(),
             namespace: String::new(),
             line: 2,
-            worker_kind: "claude".to_string(),
+            worker_kind: "claude".to_owned(),
             timeout: std::time::Duration::from_secs(1),
             skills: Vec::new(),
             settings: SettingsTree::from_entries(vec![SettingsEntry {
-                key: "session".to_string(),
+                key: "session".to_owned(),
                 line: 3,
-                value: Some(SettingsValue::Scalar("@{run:thread}".to_string())),
+                value: Some(SettingsValue::Scalar("@{run:thread}".to_owned())),
                 block: None,
             }]),
             plugin_settings: Vec::new(),

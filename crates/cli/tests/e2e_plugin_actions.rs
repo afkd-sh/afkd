@@ -280,7 +280,7 @@ fn an_action_runs_from_any_slot_over_a_child_of_its_own_or_its_trigger_child() {
         l["request"]["args"]["labels"][0]
             .as_str()
             .unwrap_or_default()
-            .to_string()
+            .to_owned()
     };
     assert_eq!(
         calls.iter().map(|l| label(l)).collect::<BTreeSet<_>>(),

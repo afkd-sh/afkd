@@ -492,7 +492,7 @@ impl Place {
         let out = run_subcommand_args(self.home.path(), args);
         (
             out.status.success(),
-            text(&out.stdout).trim_end().to_string(),
+            text(&out.stdout).trim_end().to_owned(),
         )
     }
 
@@ -510,7 +510,7 @@ fn status_row(place: &Place) -> String {
         .lines()
         .find(|line| line.trim_start().starts_with(&format!("{SVC} ")))
         .unwrap_or_else(|| panic!("no {SVC} row:\n{status}"))
-        .to_string()
+        .to_owned()
 }
 
 /// A script printing each `daemon.*` call's error on its own line, `nil` for none, then the
@@ -541,7 +541,7 @@ fn a_script_stops_a_service_and_sets_a_lane() {
         "{}",
         status_row(&place)
     );
-    assert_eq!(place.ask(&["queue", LANE]), (true, "1".to_string()));
+    assert_eq!(place.ask(&["queue", LANE]), (true, "1".to_owned()));
 
     let out = place.run(&[script.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
@@ -552,7 +552,7 @@ fn a_script_stops_a_service_and_sets_a_lane() {
         "{}",
         status_row(&place)
     );
-    assert_eq!(place.ask(&["queue", LANE]), (true, "2".to_string()));
+    assert_eq!(place.ask(&["queue", LANE]), (true, "2".to_owned()));
     let log = place.daemon_log();
     for control in [
         format!(": stop {SVC}"),
@@ -611,7 +611,7 @@ fn a_script_starts_runs_restarts_and_resets_through_the_daemon() {
     );
     let row = status_row(&place);
     assert!(row.contains(" idle ") && row.contains("runs 1"), "{row}");
-    assert_eq!(place.ask(&["queue", LANE]), (true, "1".to_string()));
+    assert_eq!(place.ask(&["queue", LANE]), (true, "1".to_owned()));
     let log = place.daemon_log();
     for control in [
         format!(": start {SVC}"),

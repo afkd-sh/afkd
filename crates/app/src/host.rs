@@ -242,7 +242,7 @@ pub(crate) fn parse_tcp_endpoint(
     let listen = settings.scalar("listen").map_err(|_| {
         stamp(
             "listen",
-            "a `bind` block requires a `listen` address".to_string(),
+            "a `bind` block requires a `listen` address".to_owned(),
         )
     })?;
     // A portless address binds `DEFAULT_TOP_PORT`, as the client's does. The bind needs a
@@ -267,8 +267,7 @@ pub(crate) fn parse_tcp_endpoint(
     if password.is_empty() {
         return Err(stamp(
             "password",
-            "a TCP `bind` requires a non-empty `password` (the TCP endpoint stays disabled without one)"
-                .to_string(),
+            "a TCP `bind` requires a non-empty `password` (the TCP endpoint stays disabled without one)".to_owned(),
         ));
     }
     Ok(TcpEndpoint {
@@ -373,7 +372,7 @@ impl Inner {
     fn offer_run_output(&mut self, service: &str, line: &Arc<str>) {
         if self.run_started_at.contains_key(service) {
             self.last_activity_at
-                .insert(service.to_string(), Instant::now());
+                .insert(service.to_owned(), Instant::now());
         }
         for client in &self.clients {
             let _ = client.tx.try_send(line.clone());
@@ -990,12 +989,12 @@ impl BroadcastReporter {
             if changed {
                 inner
                     .state_entered_at
-                    .insert(service.to_string(), Instant::now());
+                    .insert(service.to_owned(), Instant::now());
             }
             // A reload-added service the seed never saw is appended name-and-state only.
             match inner.services.iter_mut().find(|s| s.name == service) {
                 Some(entry) => {
-                    entry.state = state.to_string();
+                    entry.state = state.to_owned();
                     // The poison lasts exactly as long as the abandoned thread.
                     if poison {
                         entry.poisoned = true;
@@ -1006,8 +1005,8 @@ impl BroadcastReporter {
                 // A husk has no config metadata and no run history; its runs count from
                 // here.
                 None => inner.services.push(ServiceState {
-                    name: service.to_string(),
-                    state: state.to_string(),
+                    name: service.to_owned(),
+                    state: state.to_owned(),
                     poisoned: poison,
                     ..ServiceState::default()
                 }),
@@ -1020,7 +1019,7 @@ impl BroadcastReporter {
                 "busy" => {
                     inner
                         .run_started_at
-                        .entry(service.to_string())
+                        .entry(service.to_owned())
                         .or_insert_with(Instant::now);
                 }
                 "armed" | "starting" | "stopped" | "crashed" => {
@@ -1073,7 +1072,7 @@ impl Reporter for BroadcastReporter {
             service,
             Some("armed"),
             Event::ServiceArmed {
-                service: service.to_string(),
+                service: service.to_owned(),
             },
         );
     }
@@ -1087,7 +1086,7 @@ impl Reporter for BroadcastReporter {
             service,
             Some(state),
             Event::ServicePaused {
-                service: service.to_string(),
+                service: service.to_owned(),
                 paused,
             },
         );
@@ -1106,7 +1105,7 @@ impl Reporter for BroadcastReporter {
             service,
             Some("stopping"),
             Event::ServiceStopping {
-                service: service.to_string(),
+                service: service.to_owned(),
             },
         );
     }
@@ -1118,8 +1117,8 @@ impl Reporter for BroadcastReporter {
             service,
             Some("queued"),
             Event::ServiceQueued {
-                service: service.to_string(),
-                queue: queue.to_string(),
+                service: service.to_owned(),
+                queue: queue.to_owned(),
             },
         );
     }
@@ -1131,8 +1130,8 @@ impl Reporter for BroadcastReporter {
             service,
             Some("queued"),
             Event::RunQueueWaiting {
-                service: service.to_string(),
-                queue: queue.to_string(),
+                service: service.to_owned(),
+                queue: queue.to_owned(),
             },
         );
     }
@@ -1144,7 +1143,7 @@ impl Reporter for BroadcastReporter {
             service,
             Some("busy"),
             Event::RunQueueEntered {
-                service: service.to_string(),
+                service: service.to_owned(),
             },
         );
     }
@@ -1156,7 +1155,7 @@ impl Reporter for BroadcastReporter {
             service,
             Some("checking"),
             Event::ServiceChecking {
-                service: service.to_string(),
+                service: service.to_owned(),
             },
         );
     }
@@ -1171,7 +1170,7 @@ impl Reporter for BroadcastReporter {
             Some("checking"),
             Some("armed"),
             Event::ServiceCheckDone {
-                service: service.to_string(),
+                service: service.to_owned(),
             },
         );
     }
@@ -1182,7 +1181,7 @@ impl Reporter for BroadcastReporter {
             service,
             Some("busy"),
             Event::RunStarted {
-                service: service.to_string(),
+                service: service.to_owned(),
             },
         );
     }
@@ -1193,8 +1192,8 @@ impl Reporter for BroadcastReporter {
             service,
             None,
             Event::StepEntered {
-                service: service.to_string(),
-                breadcrumb: breadcrumb.to_string(),
+                service: service.to_owned(),
+                breadcrumb: breadcrumb.to_owned(),
             },
         );
     }
@@ -1205,7 +1204,7 @@ impl Reporter for BroadcastReporter {
             service,
             Some("armed"),
             Event::RunOk {
-                service: service.to_string(),
+                service: service.to_owned(),
                 elapsed_ms: elapsed.as_millis() as u64,
             },
         );
@@ -1217,8 +1216,8 @@ impl Reporter for BroadcastReporter {
             service,
             Some("armed"),
             Event::RunFailed {
-                service: service.to_string(),
-                reason: reason.to_string(),
+                service: service.to_owned(),
+                reason: reason.to_owned(),
                 elapsed_ms: elapsed.as_millis() as u64,
             },
         );
@@ -1236,7 +1235,7 @@ impl Reporter for BroadcastReporter {
             service,
             None,
             Event::AgentFinished {
-                service: service.to_string(),
+                service: service.to_owned(),
                 turns,
                 tokens,
                 cost,
@@ -1250,8 +1249,8 @@ impl Reporter for BroadcastReporter {
             service,
             None,
             Event::ServiceError {
-                service: service.to_string(),
-                reason: reason.to_string(),
+                service: service.to_owned(),
+                reason: reason.to_owned(),
             },
         );
     }
@@ -1262,8 +1261,8 @@ impl Reporter for BroadcastReporter {
             service,
             Some("crashed"),
             Event::ServiceCrashed {
-                service: service.to_string(),
-                reason: reason.to_string(),
+                service: service.to_owned(),
+                reason: reason.to_owned(),
                 poisoned: false,
             },
         );
@@ -1276,8 +1275,8 @@ impl Reporter for BroadcastReporter {
             service,
             Some("crashed"),
             Event::ServiceCrashed {
-                service: service.to_string(),
-                reason: reason.to_string(),
+                service: service.to_owned(),
+                reason: reason.to_owned(),
                 poisoned: true,
             },
         );
@@ -1319,7 +1318,7 @@ impl Reporter for BroadcastReporter {
         // attached client re-anchors each beat rather than decaying to `0s`.
         let next_ms = remaining.map(|d| d.as_millis() as u64);
         let line = framed(&Frame::Event(Event::ServiceNextRun {
-            service: service.to_string(),
+            service: service.to_owned(),
             next_ms,
         }));
         let mut inner = lock(&self.shared);
@@ -1327,7 +1326,7 @@ impl Reporter for BroadcastReporter {
             Some(d) => {
                 inner
                     .next_run_at
-                    .insert(service.to_string(), Instant::now() + d);
+                    .insert(service.to_owned(), Instant::now() + d);
             }
             None => {
                 inner.next_run_at.remove(service);
@@ -1347,7 +1346,7 @@ static LOG_BROADCAST: OnceLock<Shared> = OnceLock::new();
 pub(crate) fn tap_log_broadcast(service: &str, inner: Arc<dyn LogSink>) -> Arc<dyn LogSink> {
     match LOG_BROADCAST.get() {
         Some(shared) => Arc::new(BroadcastLogSink {
-            service: service.to_string(),
+            service: service.to_owned(),
             inner,
             shared: Arc::clone(shared),
         }),
@@ -1376,7 +1375,7 @@ impl BroadcastLogSink {
         let line = framed(&Frame::Log(Log {
             service: self.service.clone(),
             stream,
-            line: trimmed.to_string(),
+            line: trimmed.to_owned(),
             node,
         }));
         lock(&self.shared).offer_run_output(&self.service, &line);
@@ -1416,7 +1415,7 @@ impl LogSink for BroadcastLogSink {
 pub(crate) fn tap_trace_broadcast(service: &str, inner: Arc<dyn TraceSink>) -> Arc<dyn TraceSink> {
     match LOG_BROADCAST.get() {
         Some(shared) => Arc::new(BroadcastTraceSink {
-            service: service.to_string(),
+            service: service.to_owned(),
             inner,
             shared: Arc::clone(shared),
         }),
@@ -1747,7 +1746,7 @@ fn handle_connection(
         // Test-only seam: e2e runs daemon and client from one binary, so this forces a
         // version skew it can observe.
         daemon: std::env::var("AFKD_DAEMON_VERSION")
-            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string()),
+            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned()),
         auth: auth_used,
     });
     if seed_tx.try_send(welcome).is_err() {
@@ -2041,7 +2040,7 @@ fn refuse(stream: &mut ControlStream, daemon: Option<&DaemonLog>, message: &str)
         stream,
         &Handshake::Reject {
             proto: PROTO_VERSION,
-            message: message.to_string(),
+            message: message.to_owned(),
         },
     );
 }
@@ -2233,8 +2232,8 @@ fn command_label(command: &Command) -> Option<String> {
         Command::Restart { service } => format!("restart {service}"),
         Command::Run { service } => format!("run {service}"),
         Command::Abandon { service } => format!("abandon {service}"),
-        Command::Reload => "reload".to_string(),
-        Command::Quit => "quit".to_string(),
+        Command::Reload => "reload".to_owned(),
+        Command::Quit => "quit".to_owned(),
         // On the transcript, since the change lives only in memory: the line that widened a
         // lane is its only explanation the next morning.
         Command::QueueCapacity { queue, capacity } => queue_capacity_label(queue, *capacity),
@@ -2327,7 +2326,7 @@ fn spawn_ack_watch(
                 LifecycleOutcome::NoOp => Meta::ControlNoOp { service },
                 LifecycleOutcome::Refused => Meta::ControlRefused {
                     service,
-                    message: DRAINING_REFUSAL.to_string(),
+                    message: DRAINING_REFUSAL.to_owned(),
                 },
                 _ => return,
             };
@@ -2364,7 +2363,7 @@ fn carry_run_history(entry: &ServiceState, fresh: ServiceState) -> ServiceState 
 /// narrates the drop with `reason`. One path for the orphan stop and the pool retire.
 fn drop_card(shared: &Shared, service: &str, reason: &str) {
     let line = framed(&Frame::Meta(Meta::Dropped {
-        service: service.to_string(),
+        service: service.to_owned(),
     }));
     let daemon = {
         let mut inner = lock(shared);
@@ -2381,7 +2380,7 @@ fn drop_card(shared: &Shared, service: &str, reason: &str) {
 /// holds a `Shared`, reaches the same broadcaster.
 fn broadcast_lane(shared: &Shared, queue: &str, capacity: u32) {
     let line = framed(&Frame::Meta(Meta::QueueCapacity {
-        queue: queue.to_string(),
+        queue: queue.to_owned(),
         capacity,
     }));
     lock(shared).broadcast(&line);
@@ -2403,8 +2402,8 @@ mod tests {
     /// through a `..service_state_seed(..)` spread.
     fn service_state_seed(name: &str) -> ServiceState {
         ServiceState {
-            name: name.to_string(),
-            state: "stopped".to_string(),
+            name: name.to_owned(),
+            state: "stopped".to_owned(),
             trigger_label: String::new(),
             trigger_detail: String::new(),
             trigger_fields: Vec::new(),
@@ -2621,7 +2620,7 @@ mod tests {
         fn hello_with_password(&mut self, proto: u32, password: &str) {
             self.send(&Handshake::Hello {
                 proto,
-                password: Some(password.to_string()),
+                password: Some(password.to_owned()),
             });
         }
 
@@ -2639,7 +2638,7 @@ mod tests {
             let mut line = String::new();
             match self.reader.read_line(&mut line) {
                 Ok(0) | Err(_) => None,
-                Ok(_) => Some(line.trim_end().to_string()),
+                Ok(_) => Some(line.trim_end().to_owned()),
             }
         }
 
@@ -2764,7 +2763,7 @@ mod tests {
             };
             client.send(&Handshake::Hello {
                 proto,
-                password: password.map(str::to_string),
+                password: password.map(str::to_owned),
             });
             let got = match client.read::<Handshake>() {
                 Handshake::Welcome { proto, auth, .. } if proto == PROTO_VERSION => {
@@ -3151,7 +3150,7 @@ mod tests {
             ..service_state_seed("web")
         };
         host.broadcast_reload_result(
-            "Config reloaded · 1 added".to_string(),
+            "Config reloaded · 1 added".to_owned(),
             vec![readded.clone()],
             Vec::new(),
             Vec::new(),
@@ -3226,7 +3225,7 @@ mod tests {
             ..service_state_seed("web")
         };
         host.broadcast_reload_result(
-            "Config reloaded · 2 added".to_string(),
+            "Config reloaded · 2 added".to_owned(),
             vec![worker.clone(), web.clone()],
             Vec::new(),
             vec!["gone".into()],
@@ -3345,7 +3344,7 @@ mod tests {
             ok_run_time_total_ms: 0,
         };
         host.broadcast_reload_result(
-            "config reloaded (1 change(s) applied)".to_string(),
+            "config reloaded (1 change(s) applied)".to_owned(),
             Vec::new(),
             vec![changed.clone()],
             Vec::new(),
@@ -3383,7 +3382,7 @@ mod tests {
         assert_eq!(web.trigger_detail, "interval · every 2h");
         assert_eq!(
             web.trigger_fields,
-            vec![("every".to_string(), "2h".to_string())],
+            vec![("every".to_owned(), "2h".to_owned())],
             "the new structured trigger merged onto the durable entry — a late attach reads \
              the fresh block, not the stale boot seed"
         );
@@ -3454,10 +3453,10 @@ mod tests {
         // and the order names it nowhere.
         let order: Vec<String> = ["afkd.selfdev", "lunchbox.develop", "printouts"]
             .iter()
-            .map(|n| (*n).to_string())
+            .map(|n| (*n).to_owned())
             .collect();
         host.broadcast_reload_result(
-            "Config reloaded · 1 added, 1 orphaned".to_string(),
+            "Config reloaded · 1 added, 1 orphaned".to_owned(),
             vec![added],
             Vec::new(),
             vec!["older.chore".into()],
@@ -3511,14 +3510,14 @@ mod tests {
             inner.last_activity_at.insert("worker".into(), rewound(5));
         }
         host.broadcast_reload_result(
-            "Config reloaded · 1 removed".to_string(),
+            "Config reloaded · 1 removed".to_owned(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            vec!["worker".to_string()],
+            vec!["worker".to_owned()],
             Vec::new(),
-            vec!["web".to_string()],
+            vec!["web".to_owned()],
             Vec::new(),
         );
         assert_eq!(
@@ -3555,7 +3554,7 @@ mod tests {
                     .keys()
                     .cloned()
                     .collect::<BTreeSet<_>>(),
-                BTreeSet::from(["web".to_string()]),
+                BTreeSet::from(["web".to_owned()]),
                 "the reload pruned the departed name's activity stamp, and only it",
             );
             assert!(
@@ -3601,7 +3600,7 @@ mod tests {
         let def = crate::reconcile::effective_def(&config, &config.services[0]);
         let defs = stashed
             .iter()
-            .map(|name| ((*name).to_string(), def.clone()))
+            .map(|name| ((*name).to_owned(), def.clone()))
             .collect();
 
         let dir = tempfile::tempdir().unwrap();
@@ -3643,8 +3642,8 @@ mod tests {
             .find(|s| s.name == "older.chore_backup")
             .expect("the fixture defines the base");
         let copy = ServiceState {
-            name: "older.chore_backup.1".to_string(),
-            state: "starting".to_string(),
+            name: "older.chore_backup.1".to_owned(),
+            state: "starting".to_owned(),
             ..base
         };
         // The pool-spliced order: config order with the copy directly after its base.
@@ -3657,7 +3656,7 @@ mod tests {
             "solo",
         ]
         .into_iter()
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect();
         fx.host.broadcast_spawned(copy.clone(), order.clone());
 
@@ -3736,7 +3735,7 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServicePaused {
-                service: STOPPED_ORPHAN.to_string(),
+                service: STOPPED_ORPHAN.to_owned(),
                 paused: true,
             }),
             "the stop settles on the wire first"
@@ -3744,7 +3743,7 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Meta(Meta::Dropped {
-                service: STOPPED_ORPHAN.to_string(),
+                service: STOPPED_ORPHAN.to_owned(),
             }),
             "…and the card is pulled straight after, out of band from any reload"
         );
@@ -3778,7 +3777,7 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServicePaused {
-                service: STOPPED_ORPHAN.to_string(),
+                service: STOPPED_ORPHAN.to_owned(),
                 paused: true,
             }),
             "the repeat still settles…"
@@ -3786,7 +3785,7 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServiceArmed {
-                service: "solo".to_string(),
+                service: "solo".to_owned(),
             }),
             "…but the next frame is the marker, not a second drop"
         );
@@ -3808,7 +3807,7 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServicePaused {
-                service: "older.chore_backup".to_string(),
+                service: "older.chore_backup".to_owned(),
                 paused: true,
             }),
         );
@@ -3817,7 +3816,7 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServiceArmed {
-                service: "solo".to_string(),
+                service: "solo".to_owned(),
             }),
             "a configured service's stop broadcasts no drop"
         );
@@ -3851,14 +3850,14 @@ mod tests {
         assert_eq!(
             client.read::<Frame>(),
             Frame::Event(Event::ServiceCrashed {
-                service: STOPPED_ORPHAN.to_string(),
-                reason: "run_cmd exited 137".to_string(),
+                service: STOPPED_ORPHAN.to_owned(),
+                reason: "run_cmd exited 137".to_owned(),
                 poisoned: false,
             }),
             "a crash broadcasts the crash, and nothing else"
         );
         assert!(
-            registry_names(&fx.host).contains(&STOPPED_ORPHAN.to_string()),
+            registry_names(&fx.host).contains(&STOPPED_ORPHAN.to_owned()),
             "the crashed orphan keeps its card as evidence"
         );
         assert!(
@@ -3889,7 +3888,7 @@ mod tests {
         };
 
         host.broadcast_reload_result(
-            "Config reloaded · 1 changed, 1 orphaned".to_string(),
+            "Config reloaded · 1 changed, 1 orphaned".to_owned(),
             Vec::new(),
             Vec::new(),
             vec!["victim".into()],
@@ -3903,7 +3902,7 @@ mod tests {
         assert_eq!(bits("web"), (false, true), "the stale bit is durable");
 
         host.broadcast_reload_result(
-            "Config reloaded · 1 adopted".to_string(),
+            "Config reloaded · 1 adopted".to_owned(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -4357,10 +4356,10 @@ mod tests {
         // positive age proves the same thing.
         let (host, path, _rx, _dir) = started(&["afkd.discuss"]);
         let copy = ServiceState {
-            state: "idle".to_string(),
+            state: "idle".to_owned(),
             ..service_state_seed("afkd.discuss.2")
         };
-        let order = vec!["afkd.discuss".to_string(), copy.name.clone()];
+        let order = vec!["afkd.discuss".to_owned(), copy.name.clone()];
         host.broadcast_spawned(copy.clone(), order.clone());
         // Both the copy and its base have emitted from a run, exactly as the broadcasting
         // log/trace sinks stamp them.
@@ -4572,9 +4571,9 @@ mod tests {
         names
             .iter()
             .map(|name| ServiceState {
-                name: (*name).to_string(),
-                state: "armed".to_string(),
-                trigger_label: "Daily".to_string(),
+                name: (*name).to_owned(),
+                state: "armed".to_owned(),
+                trigger_label: "Daily".to_owned(),
                 trigger_detail: String::new(),
                 trigger_fields: Vec::new(),
                 confined: false,
@@ -4892,7 +4891,7 @@ mod tests {
         let mut client = TestClient::connect(&path);
         client.attach();
 
-        let service = || "bosse.0".to_string();
+        let service = || "bosse.0".to_owned();
         for (command, verb) in [
             (Command::Start { service: service() }, "start"),
             (Command::Stop { service: service() }, "stop"),
@@ -4941,7 +4940,7 @@ mod tests {
         let mut observer = TestClient::connect(&path);
         observer.attach();
 
-        let service = || "lunchbox.develop".to_string();
+        let service = || "lunchbox.develop".to_owned();
         for (command, outcome, answered) in [
             (
                 Command::Start { service: service() },
@@ -5024,12 +5023,12 @@ mod tests {
             );
         }
         // The daemon-wide controls a script sends are audited like the verbs.
-        assert_eq!(command_label(&Command::Quit), Some("quit".to_string()));
+        assert_eq!(command_label(&Command::Quit), Some("quit".to_owned()));
         assert_eq!(
             command_label(&Command::QueueReset {
                 queue: "ops.媒体-gpu".into()
             }),
-            Some("queue ops.媒体-gpu capacity reset".to_string())
+            Some("queue ops.媒体-gpu capacity reset".to_owned())
         );
         // A read-only query is not a control, so it stays out of the audit.
         for query in [
@@ -5158,7 +5157,7 @@ mod tests {
         let status = Arc::new(crate::status::StatusHandle::new(
             home.path().join("status.json"),
             Path::new("/h/.config/afkd/afkd.conf"),
-            &["lunchbox.develop".to_string()],
+            &["lunchbox.develop".to_owned()],
         ));
         status.stopping("lunchbox.develop");
         let corpus = crate::parity::run_corpus();
@@ -5265,12 +5264,12 @@ mod tests {
         let runs_base = corpus.path().join(crate::paths::RUNS_LEAF);
         let (with_corpus, corpus_path, _corpus_rx, _corpus_dir) =
             started_with_runs(&[], Some(runs_base.clone()));
-        let no_config = "this daemon has no config to check".to_string();
+        let no_config = "this daemon has no config to check".to_owned();
         for (path, command, message) in [
             (
                 &bare_path,
                 Command::Status,
-                "this daemon has no status snapshot".to_string(),
+                "this daemon has no status snapshot".to_owned(),
             ),
             (
                 &bare_path,
@@ -5282,10 +5281,10 @@ mod tests {
             (
                 &corpus_path,
                 Command::Runs {
-                    service: Some("lunchbox.absent".to_string()),
+                    service: Some("lunchbox.absent".to_owned()),
                 },
                 crate::RunsError::NoSuchService {
-                    service: "lunchbox.absent".to_string(),
+                    service: "lunchbox.absent".to_owned(),
                     path: runs_base.join("lunchbox.absent"),
                 }
                 .to_string(),
@@ -5335,7 +5334,7 @@ mod tests {
         // Narrowing crosses too, and is resolved against the daemon's corpus, not the
         // client's.
         client.send(&Frame::Command(Command::Runs {
-            service: Some(crate::parity::CORPUS_QUALIFIED.to_string()),
+            service: Some(crate::parity::CORPUS_QUALIFIED.to_owned()),
         }));
         let Frame::Meta(Meta::Runs { json, .. }) = client.read::<Frame>() else {
             panic!("a narrowed query is answered with the run listing");
@@ -5522,9 +5521,9 @@ mod tests {
         // sides, for both served documents.
         let finding = |i: usize| crate::ProbeFinding {
             label: format!("probe-{i:04}"),
-            target: Some("a-policy-name-of-realistic-length".to_string()),
+            target: Some("a-policy-name-of-realistic-length".to_owned()),
             outcome: crate::ProbeOutcome::NotReady,
-            reason: "no confinement backend on this host · München".to_string(),
+            reason: "no confinement backend on this host · München".to_owned(),
         };
         let report = |n: usize| crate::ReadinessReport {
             findings: (0..n).map(finding).collect(),
@@ -5533,18 +5532,18 @@ mod tests {
             glyph: '✗',
             loc: format!("/home/u/.config/afkd/services/team/fragment-{i:04}.conf:42"),
             body: format!("Unknown step `run_agnt` in service `münchen.deploy-{i:04}`"),
-            fix: "Did you mean `run_agent`?".to_string(),
-            trail: " (included by /home/u/.config/afkd/afkd.conf)".to_string(),
+            fix: "Did you mean `run_agent`?".to_owned(),
+            trail: " (included by /home/u/.config/afkd/afkd.conf)".to_owned(),
             block: String::new(),
             json: String::new(),
         };
         let card = |n: usize| crate::ValidateCard {
-            config_path: "/home/u/.config/afkd/afkd.conf".to_string(),
+            config_path: "/home/u/.config/afkd/afkd.conf".to_owned(),
             rows: (0..n).map(row).collect(),
             n_errors: n,
             n_warnings: 0,
             stopped_early: false,
-            subject: "/home/u/.config/afkd/afkd.conf".to_string(),
+            subject: "/home/u/.config/afkd/afkd.conf".to_owned(),
             k_files: n,
             files: Vec::new(),
         };
@@ -5656,7 +5655,7 @@ mod tests {
         // attach; the broadcast sends it only when it changed, and once more after an attach
         // whose snapshot read a table the last broadcast did not carry.
         let declared = |name: &str, capacity| afkd_lang::Queue {
-            name: name.to_string(),
+            name: name.to_owned(),
             namespace: String::new(),
             capacity,
             line: 1,
@@ -5664,7 +5663,7 @@ mod tests {
             order: 0,
         };
         let lane = |name: &str, capacity, held, waiting| LaneState {
-            name: name.to_string(),
+            name: name.to_owned(),
             capacity,
             held,
             waiting,
@@ -5897,7 +5896,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(name, queue)| ServiceState {
-            queue: queue.to_string(),
+            queue: queue.to_owned(),
             // The config-derived seed never carries a capacity (`headless::service_state`
             // spells `None`); everything below has to come off the registry.
             queue_capacity: None,
@@ -6094,7 +6093,7 @@ mod tests {
                 .lines()
                 .filter_map(|l| {
                     l.split_once("control from client ")
-                        .map(|(_, c)| c.to_string())
+                        .map(|(_, c)| c.to_owned())
                 })
                 .collect()
         };
@@ -6138,7 +6137,7 @@ mod tests {
         let lane = "ops.媒体-gpu";
         let queues = QueueRegistry::new();
         queues.apply_capacity(&[afkd_lang::Queue {
-            name: lane.to_string(),
+            name: lane.to_owned(),
             namespace: String::new(),
             capacity: 2,
             line: 1,
@@ -6351,7 +6350,7 @@ mod tests {
     /// `OnceLock` never leaks into the `build_service` tests sharing this binary.
     fn log_sink(service: &str, host: &SocketHost) -> BroadcastLogSink {
         BroadcastLogSink {
-            service: service.to_string(),
+            service: service.to_owned(),
             inner: RecordingSink::shared(),
             shared: Arc::clone(&host.shared),
         }
@@ -6560,7 +6559,7 @@ mod tests {
     /// is the zero-cost noop (no on-disk file in these wire-only tests).
     fn trace_sink(service: &str, host: &SocketHost) -> BroadcastTraceSink {
         BroadcastTraceSink {
-            service: service.to_string(),
+            service: service.to_owned(),
             inner: Arc::new(afkd_engine::trace::NoopTraceSink),
             shared: Arc::clone(&host.shared),
         }
@@ -6764,7 +6763,7 @@ mod tests {
                     let _ = fs::remove_file(dir.join(RUN_LOG_FILE));
                 }
             }
-            let frames = served_frames(&base, &[("web".to_string(), busy)]);
+            let frames = served_frames(&base, &[("web".to_owned(), busy)]);
             assert!(
                 frames.iter().any(|f| matches!(f, Frame::Backfill(_))),
                 "{run_log:?}: the tree burst is served"
@@ -6807,7 +6806,7 @@ mod tests {
         for (bind, listen, open) in [
             (
                 bind_block(&[("listen", "0.0.0.0:8787", 2), ("password", "s3cret", 3)]),
-                "0.0.0.0:8787".to_string(),
+                "0.0.0.0:8787".to_owned(),
                 false,
             ),
             (
@@ -6817,7 +6816,7 @@ mod tests {
             ),
             (
                 bind_block(&[("listen", "0.0.0.0:9000", 2), ("password", "s3cret", 3)]),
-                "0.0.0.0:9000".to_string(),
+                "0.0.0.0:9000".to_owned(),
                 false,
             ),
             (
@@ -6827,7 +6826,7 @@ mod tests {
             ),
             (
                 bind_block(&[("listen", "[::1]:9000", 2), ("password", "s3cret", 3)]),
-                "[::1]:9000".to_string(),
+                "[::1]:9000".to_owned(),
                 false,
             ),
             (
@@ -6837,7 +6836,7 @@ mod tests {
             ),
             (
                 bind_block_open(&[("listen", "198.51.100.4:7777", 2)]),
-                "198.51.100.4:7777".to_string(),
+                "198.51.100.4:7777".to_owned(),
                 true,
             ),
         ] {
@@ -7030,7 +7029,7 @@ mod tests {
             .unwrap()
             .lines()
             .filter(|l| l.contains("accept "))
-            .map(str::to_string)
+            .map(str::to_owned)
             .collect()
     }
 

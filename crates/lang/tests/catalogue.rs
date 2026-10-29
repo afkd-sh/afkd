@@ -176,11 +176,11 @@ impl Case {
 /// `p1`, which imports `p2`, down to `p<depth>`.
 fn import_chain(depth: usize) -> Vec<(String, String)> {
     let import = |i: usize| format!("import \"p{i}\"\n");
-    std::iter::once((D.to_string(), import(1)))
+    std::iter::once((D.to_owned(), import(1)))
         .chain((1..=depth).map(|i| {
             let text = match i < depth {
                 true => import(i + 1),
-                false => "X :: 1\n".to_string(),
+                false => "X :: 1\n".to_owned(),
             };
             (format!("p{i}/p{i}.afkd"), text)
         }))
@@ -210,7 +210,7 @@ fn cases() -> Vec<Case> {
         .windows(2)
         .map(|w| format!("{} :: [ {} ]\n", w[1], [w[0]; 10].join(", ")))
         .fold(
-            "A :: [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 ]\n".to_string(),
+            "A :: [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 ]\n".to_owned(),
             |text, line| text + &line,
         );
     // `X` nine of `D`, 100,000 values, read three times: the load's reads pass 400,000

@@ -136,14 +136,14 @@ pub(crate) fn collect(
     let dir = base.join(&segment);
     if !dir.is_dir() {
         return Err(RunsError::NoSuchService {
-            service: service.to_string(),
+            service: service.to_owned(),
             path: dir,
         });
     }
     let rows = rows_for(base, &segment, n);
     if rows.is_empty() {
         return Err(RunsError::NoRecordedRuns {
-            service: service.to_string(),
+            service: service.to_owned(),
         });
     }
     Ok(rows)
@@ -154,7 +154,7 @@ fn rows_for(base: &Path, segment: &str, n: usize) -> Vec<RunRow> {
     backfill::run_listing(&base.join(segment), n)
         .into_iter()
         .map(|entry| RunRow {
-            service: segment.to_string(),
+            service: segment.to_owned(),
             run: entry.run,
             at_ms: entry
                 .at
@@ -214,17 +214,17 @@ fn cells(row: &RunRow, now_ms: u64) -> [String; 5] {
         row.service.clone(),
         row.run.clone(),
         match row.at_ms {
-            0 => UNKNOWN.to_string(),
+            0 => UNKNOWN.to_owned(),
             at_ms => format!("{} ago", human_duration(now_ms.saturating_sub(at_ms))),
         },
         row.took_ms
-            .map_or_else(|| UNKNOWN.to_string(), human_duration),
+            .map_or_else(|| UNKNOWN.to_owned(), human_duration),
         match (row.ok, &row.waiting) {
-            (Some(true), _) => "ok".to_string(),
-            (Some(false), _) => "failed".to_string(),
+            (Some(true), _) => "ok".to_owned(),
+            (Some(false), _) => "failed".to_owned(),
             (None, Some(lane)) => format!("waiting on {lane}"),
             // Not ended: the very run an operator most wants to `trace`.
-            (None, None) => "unfinished".to_string(),
+            (None, None) => "unfinished".to_owned(),
         },
     ]
 }
@@ -402,7 +402,7 @@ mod tests {
                 Some(base(&corpus)),
                 Some("lunchbox.absent"),
                 RunsError::NoSuchService {
-                    service: "lunchbox.absent".to_string(),
+                    service: "lunchbox.absent".to_owned(),
                     path: base(&corpus).join("lunchbox.absent"),
                 },
                 base(&corpus).join("lunchbox.absent").display().to_string(),
@@ -411,9 +411,9 @@ mod tests {
                 Some(parked.clone()),
                 Some("parked"),
                 RunsError::NoRecordedRuns {
-                    service: "parked".to_string(),
+                    service: "parked".to_owned(),
                 },
-                "parked".to_string(),
+                "parked".to_owned(),
             ),
             (
                 Some(parked.clone()),
@@ -449,16 +449,16 @@ mod tests {
         // char-counted pad shears every column to the right of a CJK name.
         let rows = vec![
             RunRow {
-                service: "lunchbox.eu-1.部署2".to_string(),
-                run: "260905-101831-card-DW0mkCWQ-1".to_string(),
+                service: "lunchbox.eu-1.部署2".to_owned(),
+                run: "260905-101831-card-DW0mkCWQ-1".to_owned(),
                 at_ms: NOW - (2 * 3600 + 14 * 60) * 1000,
                 took_ms: Some(1_082_000),
                 ok: Some(true),
                 waiting: None,
             },
             RunRow {
-                service: "web".to_string(),
-                run: "260905-074410-1".to_string(),
+                service: "web".to_owned(),
+                run: "260905-074410-1".to_owned(),
                 at_ms: NOW - 5 * 3600 * 1000,
                 took_ms: None,
                 ok: None,
@@ -519,12 +519,12 @@ mod tests {
         // OUTCOME column measured in cells over a wide lane; a verdict outranks a stale lane,
         // and the field crosses the wire both ways.
         let row = |run: &str, ok: Option<bool>, waiting: Option<&str>| RunRow {
-            service: "lun.blocker".to_string(),
-            run: run.to_string(),
+            service: "lun.blocker".to_owned(),
+            run: run.to_owned(),
             at_ms: NOW - 90_000,
             took_ms: ok.map(|_| 4_000),
             ok,
-            waiting: waiting.map(str::to_string),
+            waiting: waiting.map(str::to_owned),
         };
         let rows = vec![
             row("261028-101500-1", None, Some("ops.重い-heavy")),

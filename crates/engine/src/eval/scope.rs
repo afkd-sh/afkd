@@ -165,7 +165,7 @@ impl Interpreter<'_> {
         ctx: &RunContext,
         body: impl FnOnce(&RunContext) -> Signal,
     ) -> Signal {
-        let node = (NodeKind::Worktree, rev.to_string(), String::new());
+        let node = (NodeKind::Worktree, rev.to_owned(), String::new());
         self.traced(Some(node), ctx, |ctx| {
             self.worktree_scope(rev, ctx, |inner| Flow::of(body(inner)))
         })
@@ -215,7 +215,7 @@ impl Interpreter<'_> {
             let id = ctx.trace.opened(
                 ctx.trace_node,
                 NodeKind::QueueWait,
-                lane.to_string(),
+                lane.to_owned(),
                 String::new(),
             );
             self.narrate(&ctx.with_node(id), "queue", &format!("wait {lane}"));
@@ -243,7 +243,7 @@ impl Interpreter<'_> {
         let Some(_place) = guard else {
             return Signal::Fault(format!("stopped while waiting on queue {lane}"));
         };
-        let node = (NodeKind::Queue, lane.to_string(), String::new());
+        let node = (NodeKind::Queue, lane.to_owned(), String::new());
         self.traced(Some(node), ctx, |ctx| {
             ctx.report.step_entered(&format!("queue {lane}"));
             self.narrate(ctx, "queue", &format!("enter {lane}"));
@@ -309,7 +309,7 @@ impl Interpreter<'_> {
 
 /// The `Sandbox` node a sandbox scope named `name` opens.
 pub(super) fn sandbox_node(name: &str) -> Node {
-    (NodeKind::Sandbox, name.to_string(), String::new())
+    (NodeKind::Sandbox, name.to_owned(), String::new())
 }
 
 #[cfg(test)]

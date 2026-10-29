@@ -906,7 +906,7 @@ fn doctor_confines_the_shipped_example_sandboxes() {
             .lines()
             .find(|l| l.contains("sandbox") && l.contains("repo_only"))
             .unwrap_or_else(|| panic!("{file}: a row for repo_only: {combined}"))
-            .to_string();
+            .to_owned();
         if common::bwrap_available() {
             assert!(
                 row.ends_with("→ confinable on this host (run paths checked against a stand-in)"),
@@ -1169,7 +1169,7 @@ fn trace_renders_a_run_by_path_and_by_service_run() {
             cmd_in(&empty_dir()),
             fixture.display().to_string(),
         ),
-        ("by service/run", cmd_with_home(&home), run.to_string()),
+        ("by service/run", cmd_with_home(&home), run.to_owned()),
     ] {
         let out = cmd.arg("trace").arg(&target).assert().code(0);
         let stdout = String::from_utf8_lossy(&out.get_output().stdout);

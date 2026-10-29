@@ -1130,10 +1130,10 @@ mod tests {
         let bare: ServiceState =
             from_line(r#"{"name":"媒体.ingest.1","state":"starting"}"#).unwrap();
         let minted = ServiceState {
-            trigger_label: "Kanban".to_string(),
-            trigger_detail: "poll 30s".to_string(),
-            icon: "🈶".to_string(),
-            group: "媒体".to_string(),
+            trigger_label: "Kanban".to_owned(),
+            trigger_detail: "poll 30s".to_owned(),
+            icon: "🈶".to_owned(),
+            group: "媒体".to_owned(),
             is_poller: true,
             ..bare
         };
@@ -1144,7 +1144,7 @@ mod tests {
             (
                 "the drain announcement",
                 Frame::Meta(Meta::Quitting),
-                r#"{"type":"meta","meta":"quitting"}"#.to_string(),
+                r#"{"type":"meta","meta":"quitting"}"#.to_owned(),
             ),
             (
                 "the losing branch of an optimistic edge",
@@ -1590,8 +1590,8 @@ mod tests {
         // Every other field survives intact: the skew answer costs the operator nothing an
         // older daemon actually sent, including a non-ASCII service name in the order.
         assert_eq!(message, "Config reloaded: 1 added (parked), 1 orphaned");
-        assert_eq!(orphaned, vec!["older.chore".to_string()]);
-        assert_eq!(order, vec!["grp.b".to_string(), "München.清理".to_string()]);
+        assert_eq!(orphaned, vec!["older.chore".to_owned()]);
+        assert_eq!(order, vec!["grp.b".to_owned(), "München.清理".to_owned()]);
         // An unrecognised value from a *newer* daemon lands there too, rather than faulting
         // the whole frame — the `#[serde(other)]` half of the same rule.
         assert!(matches!(

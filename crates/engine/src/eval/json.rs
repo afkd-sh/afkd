@@ -166,7 +166,7 @@ fn read(value: &Value, want: Want) -> Result<Val, String> {
         (Want::Bool, Value::Bool(b)) => Ok(Val::Bool(*b)),
         (Want::Int, Value::Number(n)) => int(n).map(Val::Int).ok_or_else(|| n.to_string()),
         (Want::Float, Value::Number(n)) => float(n).map(Val::Float).ok_or_else(|| n.to_string()),
-        _ => Err(kind(value).to_string()),
+        _ => Err(kind(value).to_owned()),
     }
 }
 
@@ -205,7 +205,7 @@ fn is_not(steps: &[Step], items: &[usize], is: &str, needs: &str) -> String {
 /// `items[0].id`, `["a.b"]`, or `the document` for none.
 fn shown(steps: &[Step], items: &[usize]) -> String {
     if steps.is_empty() {
-        return "the document".to_string();
+        return "the document".to_owned();
     }
     let mut items = items.iter();
     let mut out = String::new();
@@ -576,7 +576,7 @@ mod tests {
     #[test]
     fn path_syntax() {
         use Step::{Each, Index, Key};
-        let key = |k: &str| Key(k.to_string());
+        let key = |k: &str| Key(k.to_owned());
         let parses = |path: &str| parse_path(path, true).unwrap();
         assert_eq!(parses(""), []);
         assert_eq!(parses("[0]"), [Index(0)]);

@@ -154,7 +154,7 @@ impl From<String> for ShellCommand {
 
 impl From<&str> for ShellCommand {
     fn from(line: &str) -> Self {
-        ShellCommand::Line(line.to_string())
+        ShellCommand::Line(line.to_owned())
     }
 }
 
@@ -346,7 +346,7 @@ mod tests {
     fn a_line_runs_as_written_and_a_list_as_its_positional_arguments() {
         let line = ShellCommand::from("echo #{x} $HOME");
         assert_eq!((line.script(), line.items()), ("echo #{x} $HOME", &[][..]));
-        let items = vec!["printf".to_string(), "%s".to_string(), "a b".to_string()];
+        let items = vec!["printf".to_owned(), "%s".to_owned(), "a b".to_owned()];
         let argv = ShellCommand::Argv(items.clone());
         assert_eq!((argv.script(), argv.items()), ("\"$@\"", &items[..]));
     }

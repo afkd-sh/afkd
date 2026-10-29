@@ -402,7 +402,7 @@ mod tests {
             }
             ring
         };
-        let mark_27 = "-- 2026-06-27 --".to_string();
+        let mark_27 = "-- 2026-06-27 --".to_owned();
         let cases = [
             (
                 "a rollover",
@@ -568,7 +568,7 @@ mod tests {
             !m.ui.log_scroll().is_following(),
             "never jumps to Following"
         );
-        assert_eq!(window(&m)[..2], [MARK_26.to_string(), r("line 6")]);
+        assert_eq!(window(&m)[..2], [MARK_26.to_owned(), r("line 6")]);
 
         // A following view tails the newest page across eviction.
         let mut m = model_with_small_ring("svc", cap);

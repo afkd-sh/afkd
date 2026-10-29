@@ -108,8 +108,8 @@ impl PluginKind {
         use afkd_lang::ValueType;
         let checked = afkd_lang::schema::plugin_kind(decl, worker);
         PluginKind {
-            plugin: name.to_string(),
-            kind: kind.to_string(),
+            plugin: name.to_owned(),
+            kind: kind.to_owned(),
             proto: PROTO_V2,
             exec: exec.to_path_buf(),
             repeatable: checked
@@ -258,7 +258,7 @@ impl Plugins {
             ));
         }
         if manifest.name.trim().is_empty() {
-            return Err("declares an empty `name`".to_string());
+            return Err("declares an empty `name`".to_owned());
         }
         // A conf pack's payload is config fragments, so an `exec` contradicts it; the other two
         // shapes are an executable.
@@ -267,7 +267,7 @@ impl Plugins {
                 return Err(
                     "declares `exec`, but its shape is `conf-pack`; a conf pack ships \
                      config fragments and no executable"
-                        .to_string(),
+                        .to_owned(),
                 )
             }
             (PluginShape::ConfPack, None) => None,
@@ -278,7 +278,7 @@ impl Plugins {
                 ))
             }
             (_, Some(exec)) if exec.trim().is_empty() => {
-                return Err("declares an empty `exec`".to_string())
+                return Err("declares an empty `exec`".to_owned())
             }
             (_, Some(exec)) => Some(dir.join(exec)),
         };
@@ -303,7 +303,7 @@ impl Plugins {
                 self.actions.insert(
                     install.clone(),
                     ActionProvider {
-                        plugin: expected.to_string(),
+                        plugin: expected.to_owned(),
                         install: install.clone(),
                         exec: exec.clone(),
                         proto: PROTO_V2,
@@ -316,7 +316,7 @@ impl Plugins {
         // so a refused plugin supplies no skills.
         let skills = skills_in(&dir.join(SKILLS_SUBDIR));
         self.installed.push(InstalledPlugin {
-            name: expected.to_string(),
+            name: expected.to_owned(),
             version: manifest.version,
             proto: manifest.proto,
             shape: manifest.shape,
@@ -475,7 +475,7 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
     }
     // A plugin arrives finished; a line asking this host to compile it is never run.
     if manifest.build.is_some() {
-        return Err(BUILD_REFUSAL.to_string());
+        return Err(BUILD_REFUSAL.to_owned());
     }
     Ok(ManifestFacts {
         name: manifest.name,
@@ -496,7 +496,7 @@ const LOCAL_SCOPE: &str = "@local";
 /// The name a plugin declaring `name` installs under: scoped as is, else `@local/<name>`.
 pub(crate) fn install_name(name: &str) -> String {
     match name.starts_with('@') {
-        true => name.to_string(),
+        true => name.to_owned(),
         false => format!("{LOCAL_SCOPE}/{name}"),
     }
 }
@@ -601,7 +601,7 @@ fn supplies(row: &InstalledPlugin) -> String {
         .chain(row.skills.iter().map(|skill| format!("skill {skill}")))
         .collect();
     match cells.is_empty() {
-        true => NO_SUPPLIES.to_string(),
+        true => NO_SUPPLIES.to_owned(),
         false => cells.join(", "),
     }
 }
@@ -610,7 +610,7 @@ fn supplies(row: &InstalledPlugin) -> String {
 pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> PluginsReport {
     let mut lines = Vec::with_capacity(plugins.installed().len() + 2);
     lines.push(match plugins.is_empty() {
-        true => "afkd: no plugins installed".to_string(),
+        true => "afkd: no plugins installed".to_owned(),
         false => format!(
             "afkd: {} plugin{} installed",
             plugins.installed().len(),
@@ -742,7 +742,7 @@ role = "worker"
   name = "think_time"
   type = "duration"
 "#
-        .to_string()
+        .to_owned()
     }
 
     /// A realistic companion manifest: a web UI with a required port, a plain count, a
@@ -777,7 +777,7 @@ exec = "webui"
   type = "list[string]"
 "#
         .trim_start()
-        .to_string()
+        .to_owned()
     }
 
     fn load(root: &Path) -> (Plugins, Vec<ConfigError>) {
@@ -1679,13 +1679,13 @@ settings = ["port"]
             plugins.skill_roots(),
             [
                 (
-                    "@testplugs/webui".to_string(),
+                    "@testplugs/webui".to_owned(),
                     tmp.path().join("@testplugs/webui/skills")
                 ),
-                ("linear".to_string(), tmp.path().join("linear/skills")),
-                ("plain".to_string(), tmp.path().join("plain/skills")),
-                ("recipes".to_string(), tmp.path().join("recipes/skills")),
-                ("webui".to_string(), tmp.path().join("webui/skills")),
+                ("linear".to_owned(), tmp.path().join("linear/skills")),
+                ("plain".to_owned(), tmp.path().join("plain/skills")),
+                ("recipes".to_owned(), tmp.path().join("recipes/skills")),
+                ("webui".to_owned(), tmp.path().join("webui/skills")),
             ]
         );
     }
@@ -1727,7 +1727,7 @@ source = "https://github.com/example/afkd-notes"
 # A field this afkd does not know. Tolerated on purpose (ADR-0082 §6).
 homepage = "https://example.com/afkd-notes"
 "#
-        .to_string()
+        .to_owned()
     }
 
     #[test]
@@ -1874,7 +1874,7 @@ homepage = "https://example.com/afkd-notes"
         let tmp = tempfile::tempdir().expect("tempdir");
         let (plugins, faults) = load(tmp.path());
         let report = render_plugins(&plugins, &faults);
-        assert_eq!(report.lines, vec!["afkd: no plugins installed".to_string()]);
+        assert_eq!(report.lines, vec!["afkd: no plugins installed".to_owned()]);
         assert!(report.faults.is_empty());
     }
 }

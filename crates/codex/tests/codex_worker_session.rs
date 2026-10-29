@@ -75,7 +75,7 @@ fn argv_lines(log: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -88,9 +88,9 @@ fn worker_with(
 ) -> CodexWorker {
     let mut configs = BTreeMap::new();
     configs.insert(
-        "bot".to_string(),
+        "bot".to_owned(),
         CodexAgentConfig {
-            session: session.map(str::to_string),
+            session: session.map(str::to_owned),
             ..Default::default()
         },
     );

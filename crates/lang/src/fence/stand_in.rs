@@ -349,13 +349,13 @@ pub fn stand_ins(plugins_md: &str, web_ui_manifest: &str) -> Result<Vec<StandIn>
             Vec::new(),
         ),
         (
-            "@acme/kanban".to_string(),
+            "@acme/kanban".to_owned(),
             format!("name = \"@acme/kanban\"\nexec = \"afkd-kanban\"\n{TRACKER_MANIFEST}"),
             Vec::new(),
         ),
         (
-            super::COMPANION.to_string(),
-            web_ui_manifest.to_string(),
+            super::COMPANION.to_owned(),
+            web_ui_manifest.to_owned(),
             Vec::new(),
         ),
     ];

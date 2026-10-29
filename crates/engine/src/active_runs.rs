@@ -25,9 +25,9 @@ impl ActiveRuns {
     /// future drive might allow is not silently lost.
     pub fn register(&self, service: &str, token: &str) {
         lock(&self.inner)
-            .entry(service.to_string())
+            .entry(service.to_owned())
             .or_default()
-            .push(token.to_string());
+            .push(token.to_owned());
     }
 
     /// Drops the first registration matching `(service, token)`, and the service's entry once

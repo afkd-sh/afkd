@@ -317,8 +317,8 @@ fn failures_of(text: &str) -> Vec<String> {
     };
     let case = Case::new(
         Path::new(ROOT).join("t/x.afkd"),
-        shown.to_string(),
-        vec![(ENTRY_FILE.to_string(), text.to_string())],
+        shown.to_owned(),
+        vec![(ENTRY_FILE.to_owned(), text.to_owned())],
         header,
         Vec::new(),
     );
@@ -372,7 +372,7 @@ X :: (1 +
         Vec::<String>::new(),
         "{:#?}",
         build_tree(&[(ENTRY_FILE.into(), clean.into())], &plugins(), &|name| {
-            (name == "HOME").then(|| DOC_HOME.to_string())
+            (name == "HOME").then(|| DOC_HOME.to_owned())
         })
         .0
         .iter()
@@ -713,7 +713,7 @@ From v1.
             ("20", "Migration guide", true),
         ]
     );
-    let (first, second) = (["2.1".to_string()], ["2.2".to_string()]);
+    let (first, second) = (["2.1".to_owned()], ["2.2".to_owned()]);
     // §2 has no text of its own, and §1 and §20 are not gated: nothing is asked of them.
     assert_eq!(
         gaps(
@@ -792,7 +792,7 @@ fn a_skip_line_names_its_card_and_a_reason() {
         read.skip,
         Some((
             2,
-            "AbCd1234: the code gives no error where §2.2 says it does ✗".to_string()
+            "AbCd1234: the code gives no error where §2.2 says it does ✗".to_owned()
         ))
     );
     // A skipped case that passes is stale; one that misses is quiet.

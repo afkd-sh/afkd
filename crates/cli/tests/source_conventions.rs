@@ -60,7 +60,7 @@ fn tracked(suffix: &str) -> Vec<String> {
     let files: Vec<String> = listing
         .split('\0')
         .filter(|path| path.ends_with(suffix) && root.join(path).is_file())
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect();
     assert!(
         files.len() > 10,
@@ -129,7 +129,7 @@ fn inner_docs_past_the_opening(text: &str) -> Vec<(usize, String)> {
         .enumerate()
         .skip(start)
         .filter(|(_, line)| line.trim_start().starts_with("//!"))
-        .map(|(i, line)| (i + 1, line.trim().to_string()))
+        .map(|(i, line)| (i + 1, line.trim().to_owned()))
         .collect()
 }
 
@@ -187,7 +187,7 @@ fn unit_errors(text: &str) -> Vec<(usize, String)> {
             });
             returns_unit || line.contains(&map_onto_unit)
         })
-        .map(|(i, line)| (i + 1, line.trim().to_string()))
+        .map(|(i, line)| (i + 1, line.trim().to_owned()))
         .collect()
 }
 
@@ -209,7 +209,7 @@ fn io_type_params(generics: &str) -> Vec<String> {
         .split(',')
         .filter_map(|param| param.split_once(':'))
         .filter(|(_, bounds)| bounds.split('+').any(opens_with_io_trait))
-        .map(|(name, _)| name.to_string())
+        .map(|(name, _)| name.to_owned())
         .collect()
 }
 
@@ -242,7 +242,7 @@ fn readers_by_mut_ref(text: &str) -> Vec<(usize, String)> {
             });
             by_impl || by_param
         })
-        .map(|(i, line)| (i + 1, line.trim().to_string()))
+        .map(|(i, line)| (i + 1, line.trim().to_owned()))
         .collect()
 }
 
@@ -257,10 +257,10 @@ fn tables(text: &str) -> BTreeMap<String, Vec<(String, usize, String)>> {
             continue;
         }
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            current = name.trim_matches(['[', ']']).to_string();
+            current = name.trim_matches(['[', ']']).to_owned();
             tables.entry(current.clone()).or_default();
         } else if let Some((key, value)) = line.split_once('=') {
-            let entry = (key.trim().to_string(), i + 1, value.trim().to_string());
+            let entry = (key.trim().to_owned(), i + 1, value.trim().to_owned());
             tables.entry(current.clone()).or_default().push(entry);
         }
     }
@@ -282,8 +282,8 @@ fn bin_tables(text: &str) -> Vec<(usize, BTreeMap<String, String>)> {
         } else if let (true, Some((key, value))) = (in_bin, line.split_once('=')) {
             if let Some((_, keys)) = bins.last_mut() {
                 keys.insert(
-                    key.trim().to_string(),
-                    value.trim().trim_matches('"').to_string(),
+                    key.trim().to_owned(),
+                    value.trim().trim_matches('"').to_owned(),
                 );
             }
         }
@@ -312,8 +312,8 @@ fn restates_discovery(package: &str, bin: &BTreeMap<String, String>) -> bool {
 /// A dependency entry's crate name and whether it is inherited from the workspace.
 fn dependency(key: &str, value: &str) -> (String, bool) {
     match key.strip_suffix(".workspace") {
-        Some(name) => (name.to_string(), value == "true"),
-        None => (key.to_string(), squeezed(value).contains("workspace=true")),
+        Some(name) => (name.to_owned(), value == "true"),
+        None => (key.to_owned(), squeezed(value).contains("workspace=true")),
     }
 }
 
@@ -482,7 +482,7 @@ fn a_wide_comment_is_measured_in_characters() {
     assert_eq!(fits.chars().count(), 100);
     let code = format!("let s = \"{}\"; // {}", "a".repeat(60), "b".repeat(60));
     let text = [wide.as_str(), &fits, &code, "", "//"].join("\n");
-    assert_eq!(wide_comments(&text, 100), [(1, "101 columns".to_string())]);
+    assert_eq!(wide_comments(&text, 100), [(1, "101 columns".to_owned())]);
 }
 
 #[test]
@@ -513,10 +513,10 @@ fn a_unit_error_is_found_in_any_spacing() {
         assert_eq!(unit_errors(hit).len(), 1, "{hit}");
     }
     for miss in [
-        "fn f() -> io::Result<()> {".to_string(),
+        "fn f() -> io::Result<()> {".to_owned(),
         format!("fn f() -> {result}<(), String> {{"),
         format!("fn f() -> {result}<BTreeMap<String, ()>, Error> {{"),
-        "    .map_err(|_| Error::Gone);".to_string(),
+        "    .map_err(|_| Error::Gone);".to_owned(),
     ] {
         assert!(unit_errors(&miss).is_empty(), "{miss}");
     }
@@ -534,7 +534,7 @@ fn a_reader_by_mut_ref_is_found_and_by_value_is_not() {
         assert_eq!(readers_by_mut_ref(&hit).len(), 1, "{hit}");
     }
     for miss in [
-        "fn f(mut input: impl BufRead) {".to_string(),
+        "fn f(mut input: impl BufRead) {".to_owned(),
         format!("fn f(b: {by_ref}impl Writer) {{"),
         format!("fn f<R: BufRead>(reader: R, line: {by_ref}Rope) {{"),
         format!("fn f<T: Clone>(t: {by_ref}T) {{"),
@@ -555,14 +555,14 @@ fn a_member_manifest_that_departs_is_named_at_its_line() {
     };
     let clean = [
         (
-            "crates/a/Cargo.toml".to_string(),
+            "crates/a/Cargo.toml".to_owned(),
             member(
                 "afkd-a",
                 "serde = { workspace = true, features = [\"derive\"] }",
             ),
         ),
         (
-            "crates/b/Cargo.toml".to_string(),
+            "crates/b/Cargo.toml".to_owned(),
             member("afkd-b", "anyhow = \"1\"\nserde.workspace = true"),
         ),
     ];
@@ -570,7 +570,7 @@ fn a_member_manifest_that_departs_is_named_at_its_line() {
 
     let with_bin = |bin: &str| {
         [(
-            "crates/cli/Cargo.toml".to_string(),
+            "crates/cli/Cargo.toml".to_owned(),
             format!(
                 "{}
 [[bin]]
@@ -608,11 +608,11 @@ fn a_member_manifest_that_departs_is_named_at_its_line() {
 
     let departing = [
         (
-            "crates/a/Cargo.toml".to_string(),
+            "crates/a/Cargo.toml".to_owned(),
             member("afkd-a", "tempfile = \"3\"\nserde_json = \"1\""),
         ),
         (
-            "crates/b/Cargo.toml".to_string(),
+            "crates/b/Cargo.toml".to_owned(),
             member("afkd-b", "tempfile.workspace = true")
                 .replace("Turns 日本語", "afkd-b turns")
                 .replace("publish.workspace = true\n", "")

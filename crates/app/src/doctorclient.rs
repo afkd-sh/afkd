@@ -283,7 +283,7 @@ mod tests {
         ];
         let refusal = |message: &str| {
             Frame::Meta(Meta::Error {
-                message: message.to_string(),
+                message: message.to_owned(),
             })
         };
         let unauthenticated = "this endpoint is unauthenticated (`password nil`), so it does not \
@@ -303,13 +303,13 @@ mod tests {
                 "an ungated endpoint",
                 Some(refusal(unauthenticated)),
                 false,
-                Err(unauthenticated.to_string()),
+                Err(unauthenticated.to_owned()),
             ),
             (
                 "an over-cap report",
                 Some(refusal(capped)),
                 false,
-                Err(capped.to_string()),
+                Err(capped.to_owned()),
             ),
             ("silence", None, false, unanswered.clone()),
             ("a closed connection", None, true, unanswered.clone()),

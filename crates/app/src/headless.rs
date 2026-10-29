@@ -855,15 +855,15 @@ fn reload_summary(
     .collect();
     let lanes = match lanes {
         0 => None,
-        1 => Some("1 queue restored to declared capacity".to_string()),
+        1 => Some("1 queue restored to declared capacity".to_owned()),
         n => Some(format!("{n} queues restored to declared capacity")),
     };
     match (parts.is_empty(), lanes) {
         (false, Some(lanes)) => format!("Config reloaded · {} · {lanes}", parts.join(", ")),
         (false, None) => format!("Config reloaded · {}", parts.join(", ")),
         (true, Some(lanes)) => format!("Config reloaded · {lanes}"),
-        (true, None) if applied => "Config reloaded · no service changes".to_string(),
-        (true, None) => "Config reloaded · no changes".to_string(),
+        (true, None) if applied => "Config reloaded · no service changes".to_owned(),
+        (true, None) => "Config reloaded · no changes".to_owned(),
     }
 }
 
@@ -880,7 +880,7 @@ fn added_service_states(
         .iter()
         .filter_map(|name| new.services.iter().find(|s| &s.name == name))
         .map(|svc| ServiceState {
-            state: PARKED_STATE.to_string(),
+            state: PARKED_STATE.to_owned(),
             ..service_state(new, svc, registry, providers)
         })
         .collect()
@@ -903,7 +903,7 @@ pub(crate) fn service_state(
         } else {
             PARKED_STATE
         }
-        .to_string(),
+        .to_owned(),
         trigger_label: trigger_label(svc),
         trigger_detail: trigger_detail(svc),
         trigger_fields: trigger_fields(svc),
@@ -922,7 +922,7 @@ pub(crate) fn service_state(
         queue_priority: svc
             .queue
             .as_ref()
-            .map(|q| q.priority.word().to_string())
+            .map(|q| q.priority.word().to_owned())
             .unwrap_or_default(),
         // A static property of the kind, so the tui never learns kinds exist.
         is_poller: is_poller(&svc.trigger.kind, providers),
@@ -1033,7 +1033,7 @@ fn trigger_label(service: &Service) -> String {
             many => return format!("{name} ×{}", many.len()),
         }
     }
-    name.to_string()
+    name.to_owned()
 }
 
 /// The per-kind ordered `(key, is_list)` settings table both trigger projections read, so
@@ -1085,12 +1085,12 @@ fn trigger_fields(service: &Service) -> Vec<(String, String)> {
             items.join(" ")
         } else {
             match settings.opt_scalar(key) {
-                Some(v) if !v.is_empty() => v.to_string(),
+                Some(v) if !v.is_empty() => v.to_owned(),
                 _ => continue,
             }
         };
         let key = afkd_lang::v2_trigger_key(&service.trigger.kind, key);
-        fields.push((key.to_string(), value));
+        fields.push((key.to_owned(), value));
     }
     fields
 }
@@ -1242,7 +1242,7 @@ impl HeadlessReporter {
 
 impl Reporter for HeadlessReporter {
     fn service_armed(&self, service: &str) {
-        lock(&self.running).insert(service.to_string());
+        lock(&self.running).insert(service.to_owned());
         self.daemon.service(service, "armed", None);
         if let Some(status) = self.status.get() {
             status.armed(service);
@@ -1257,7 +1257,7 @@ impl Reporter for HeadlessReporter {
             lock(&self.poisoned).remove(service);
             self.daemon.service(service, "stopped", None);
         } else {
-            lock(&self.running).insert(service.to_string());
+            lock(&self.running).insert(service.to_owned());
         }
         if let Some(status) = self.status.get() {
             status.paused(service, paused);
@@ -1360,7 +1360,7 @@ impl Reporter for HeadlessReporter {
         // A verb of its own, so the transcript tells a re-armable crash from a poisoned
         // abandon, which read alike on the wire.
         self.daemon.service(service, "abandoned", Some(reason));
-        lock(&self.poisoned).insert(service.to_string());
+        lock(&self.poisoned).insert(service.to_owned());
         // Not removed from `running`: the thread is alive, so a removed poisoned service is
         // an orphan, not a dropped one.
         if let Some(status) = self.status.get() {
@@ -1377,7 +1377,7 @@ impl Reporter for HeadlessReporter {
     fn reload_requested(&self, _service: &str) -> Result<(), String> {
         // A quitting daemon queues no reload, and says so to the body that asked.
         if self.is_quitting() {
-            return Err(QUIT_REFUSAL.to_string());
+            return Err(QUIT_REFUSAL.to_owned());
         }
         // The same coalescing channel a SIGHUP feeds; the step that asked finishes against
         // its original config.
@@ -1425,7 +1425,7 @@ mod tests {
 
     /// The one-file tree whose `daemon.afkd` is `src`.
     fn main_file(src: &str) -> Tree {
-        vec![("daemon.afkd", src.to_string())]
+        vec![("daemon.afkd", src.to_owned())]
     }
 
     /// The config-of-record a daemon holds for `files`: loaded under the installed
@@ -1490,7 +1490,7 @@ mod tests {
         assert!(reporter.is_quitting());
         assert_eq!(
             reporter.reload_requested("selfdev.develop"),
-            Err("the daemon is shutting down".to_string()),
+            Err("the daemon is shutting down".to_owned()),
         );
         // Nothing reached the reload channel: a reader stays parked until the test feeds
         // it one itself.
@@ -1748,7 +1748,7 @@ mod tests {
     fn noun_of_kind(kind: &str) -> String {
         let mut config = load_src(&trigger_src("manual", ""));
         let svc = config.services.iter_mut().find(|s| s.name == "s").unwrap();
-        svc.trigger.kind = kind.to_string();
+        svc.trigger.kind = kind.to_owned();
         trigger_label(svc)
     }
 
@@ -2007,9 +2007,9 @@ mod tests {
                   }
                 }
                 "#
-                .to_string(),
+                .to_owned(),
             ),
-            ("ops/ops.afkd", "\n\nheavy :: queue\n".to_string()),
+            ("ops/ops.afkd", "\n\nheavy :: queue\n".to_owned()),
             (
                 "lun/lun.afkd",
                 format!(
@@ -2090,14 +2090,14 @@ mod tests {
             );
             assert_eq!(
                 card(&drift[0]),
-                (fresh.0.to_string(), fresh.1.to_string()),
+                (fresh.0.to_owned(), fresh.1.to_owned()),
                 "{what}: the fresh card carries the value verbatim — untrimmed, with its \
                  doubled interior space intact",
             );
             let reverse = wire_drift(&new, &old, &[], &ProviderRegistry::builtin());
             assert_eq!(
                 card(&reverse[0]),
-                (back.0.to_string(), back.1.to_string()),
+                (back.0.to_owned(), back.1.to_owned()),
                 "{what}: a service naming none renders the default",
             );
         }
@@ -2350,7 +2350,7 @@ mod tests {
     /// fixed-cadence sibling so the countdown is asserted over more than one trigger shape.
     fn namespaced_fixture() -> Tree {
         vec![
-            ("daemon.afkd", "\n\nimport \"lun\"\n".to_string()),
+            ("daemon.afkd", "\n\nimport \"lun\"\n".to_owned()),
             (
                 "lun/lun.afkd",
                 r#"import "core"; import "core:interval"
@@ -2371,7 +2371,7 @@ mod tests {
                   }
                 }
                 "#
-                .to_string(),
+                .to_owned(),
             ),
         ]
     }
@@ -2496,8 +2496,8 @@ mod tests {
         assert_eq!(
             boot,
             vec![
-                "next_run:lun.refine:some".to_string(),
-                "next_run:lun.sweep:some".to_string(),
+                "next_run:lun.refine:some".to_owned(),
+                "next_run:lun.sweep:some".to_owned(),
             ],
             "the shared value must be the namespaced services' countdowns, not nothing",
         );
@@ -2507,7 +2507,7 @@ mod tests {
     /// rather than being the whole config.
     fn drift_fixture(autostart: bool, init: &str) -> Tree {
         vec![
-            ("daemon.afkd", "\n\nimport \"infra\"\n".to_string()),
+            ("daemon.afkd", "\n\nimport \"infra\"\n".to_owned()),
             (
                 "infra/infra.afkd",
                 format!(
@@ -2748,7 +2748,7 @@ mod tests {
         client
             .read_line(&mut line)
             .expect("a line before the timeout");
-        line.trim_end().to_string()
+        line.trim_end().to_owned()
     }
 
     /// The wire line of the lane frame naming `queue` at `capacity`.
@@ -2979,7 +2979,7 @@ mod tests {
         // The card the pool's mint already pushed: a full seed under the copy's name, at
         // its spliced position — the registry state a reload finds a grown pool in.
         let copy = ServiceState {
-            name: "bosse.1".to_string(),
+            name: "bosse.1".to_owned(),
             ..seed
                 .iter()
                 .find(|s| s.name == "bosse.0")
@@ -2989,9 +2989,9 @@ mod tests {
         host.broadcast_spawned(
             copy,
             vec![
-                "bosse.0".to_string(),
-                "bosse.1".to_string(),
-                "zulu".to_string(),
+                "bosse.0".to_owned(),
+                "bosse.1".to_owned(),
+                "zulu".to_owned(),
             ],
         );
 
@@ -3279,7 +3279,7 @@ mod tests {
         std::fs::read_to_string(home.join(crate::paths::DAEMON_LOG_FILENAME))
             .expect("the daemon log exists")
             .lines()
-            .map(str::to_string)
+            .map(str::to_owned)
             .collect()
     }
 
@@ -3306,13 +3306,13 @@ mod tests {
         reporter.set_status(Arc::new(StatusHandle::new(
             status_path.clone(),
             &home.path().join("afkd.conf"),
-            &["lunchbox.printouts".to_string()],
+            &["lunchbox.printouts".to_owned()],
         )));
         let state_of = || {
             let json: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&status_path).expect("status"))
                     .expect("valid json");
-            json["services"][0]["state"].as_str().unwrap().to_string()
+            json["services"][0]["state"].as_str().unwrap().to_owned()
         };
 
         reporter.service_armed("lunchbox.printouts");
@@ -3482,7 +3482,7 @@ mod tests {
 
         // 1. Plainly running: the plain wording, the control.
         let (commands, log) = reload_run(&old, &new, &running, |_| {});
-        assert_eq!(commands, vec!["Restage:infra.mongo".to_string()]);
+        assert_eq!(commands, vec!["Restage:infra.mongo".to_owned()]);
         assert!(
             log.iter().any(|l| l.contains("staged (restart to adopt)")),
             "a re-armable running service still hears the ordinary advice; log={log:?}"
@@ -3496,7 +3496,7 @@ mod tests {
         });
         assert_eq!(
             commands,
-            vec!["Restage:infra.mongo".to_string()],
+            vec!["Restage:infra.mongo".to_owned()],
             "the poison changes the wording, never the staging",
         );
         assert!(
@@ -3515,7 +3515,7 @@ mod tests {
             r.service_abandoned("infra.mongo", FORCE_ABANDON_REASON);
             r.service_paused("infra.mongo", true);
         });
-        assert_eq!(commands, vec!["Restage:infra.mongo".to_string()]);
+        assert_eq!(commands, vec!["Restage:infra.mongo".to_owned()]);
         assert!(
             log.iter()
                 .any(|l| l.contains("applied (takes effect on next start)")),
@@ -3532,7 +3532,7 @@ mod tests {
     /// that parks unconditionally does.
     fn parked_add_fixture() -> Tree {
         vec![
-            ("daemon.afkd", "\n\nimport \"lun\"\n".to_string()),
+            ("daemon.afkd", "\n\nimport \"lun\"\n".to_owned()),
             (
                 "lun/lun.afkd",
                 r#"import "core"; import "core:interval"
@@ -3548,8 +3548,7 @@ mod tests {
                     $ mongosh --quiet --eval 'db.serverStatus().uptime'
                   }
                 }
-                "#
-                .to_string(),
+                "#.to_owned(),
             ),
         ]
     }
@@ -3605,7 +3604,7 @@ mod tests {
             .expect("added service seeded")["state"]
             .as_str()
             .expect("coarse state")
-            .to_string()
+            .to_owned()
     }
 
     #[test]
@@ -3620,7 +3619,7 @@ mod tests {
         let name = "lun.refine";
         let wire = added_service_states(
             &config,
-            &[name.to_string()],
+            &[name.to_owned()],
             &sandbox_registry(&config.sandboxes),
             &ProviderRegistry::builtin(),
         );
@@ -3694,7 +3693,7 @@ mod tests {
             if !noticed {
                 assert_eq!(
                     commands,
-                    vec!["Restage:infra.mongo".to_string()],
+                    vec!["Restage:infra.mongo".to_owned()],
                     "{what}: the service edit must still land, or the row proves nothing",
                 );
                 assert!(

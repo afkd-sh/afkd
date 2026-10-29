@@ -388,7 +388,7 @@ pub(crate) fn write_trace_jsonl(
 /// Seeds a one-card [`DashboardModel`] for `service` — the shape a cold local attach builds
 /// before folding events into it, exactly as the live client and the backfill both do.
 fn seed_model(service: &str) -> DashboardModel {
-    let card = CardModel::seed(service.to_string(), "interval 1h", false);
+    let card = CardModel::seed(service.to_owned(), "interval 1h", false);
     DashboardModel::seed("/sock", std::time::Instant::now(), vec![card])
 }
 
@@ -536,7 +536,7 @@ pub(crate) fn set_mtime(dir: &std::path::Path, secs_since_epoch: u64) {
 /// seeds before backfill (`busy_ms == 0` for an idle service, non-zero for a mid-run one).
 fn service_state_busy(service: &str, busy_ms: u64) -> ServiceState {
     ServiceState {
-        name: service.to_string(),
+        name: service.to_owned(),
         state: "idle".into(),
         trigger_label: "Every 1h".into(),
         trigger_detail: String::new(),
@@ -658,7 +658,7 @@ fn multi_run_backfill_union_equals_live_union() {
 fn seed_models(services: &[&str]) -> DashboardModel {
     let cards = services
         .iter()
-        .map(|name| CardModel::seed((*name).to_string(), "interval 1h", false))
+        .map(|name| CardModel::seed((*name).to_owned(), "interval 1h", false))
         .collect();
     DashboardModel::seed("127.0.0.1:8788", std::time::Instant::now(), cards)
 }
@@ -1303,15 +1303,15 @@ pub(crate) const STOPPED_ORPHAN: &str = "older.chore";
 pub(crate) fn orphan_group_snapshot() -> Vec<ServiceState> {
     let entry = |name: &str, group: &str, icon: &str, label: &str, state: &str, orphan: bool| {
         ServiceState {
-            name: name.to_string(),
-            state: state.to_string(),
-            trigger_label: label.to_string(),
+            name: name.to_owned(),
+            state: state.to_owned(),
+            trigger_label: label.to_owned(),
             trigger_detail: format!("{label} · seeded by the parity fixture"),
             trigger_fields: Vec::new(),
             confined: false,
             busy_ms: 0,
-            group: group.to_string(),
-            icon: icon.to_string(),
+            group: group.to_owned(),
+            icon: icon.to_owned(),
             description: String::new(),
             queue: String::new(),
             queue_priority: String::new(),
@@ -1429,7 +1429,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
     };
 
     let (stop_edge, stop_repaint) = fold(Frame::Meta(Meta::Dropped {
-        service: STOPPED_ORPHAN.to_string(),
+        service: STOPPED_ORPHAN.to_owned(),
     }));
     let (reload, _) = fold(Frame::Meta(Meta::Reloaded {
         message: "Config reloaded · 1 removed".into(),
@@ -1439,7 +1439,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
         orphaned: Vec::new(),
         adopted: Vec::new(),
         stale: Vec::new(),
-        dropped: vec![STOPPED_ORPHAN.to_string()],
+        dropped: vec![STOPPED_ORPHAN.to_owned()],
         order: Vec::new(),
         warnings: Vec::new(),
     }));
@@ -1492,8 +1492,8 @@ fn minted_copy() -> ServiceState {
         .find(|s| s.name == "older.chore_backup")
         .expect("the fixture defines the base");
     ServiceState {
-        name: "older.chore_backup.1".to_string(),
-        state: "starting".to_string(),
+        name: "older.chore_backup.1".to_owned(),
+        state: "starting".to_owned(),
         ..base
     }
 }
@@ -1514,12 +1514,12 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     let copy = minted_copy();
     // The order the daemon's `pool_order` splices: the copy directly after its base.
     let order: Vec<String> = vec![
-        STOPPED_ORPHAN.to_string(),
-        "older.chore_backup".to_string(),
+        STOPPED_ORPHAN.to_owned(),
+        "older.chore_backup".to_owned(),
         copy.name.clone(),
-        "gamla.清理".to_string(),
-        "gamlaste.rutin".to_string(),
-        "solo".to_string(),
+        "gamla.清理".to_owned(),
+        "gamlaste.rutin".to_owned(),
+        "solo".to_owned(),
     ];
 
     let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
@@ -1610,10 +1610,10 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     assert_eq!(
         card_of(&spawn),
         (
-            "Daily".to_string(),
-            "Daily · seeded by the parity fixture".to_string(),
-            "🔹".to_string(),
-            "gamla".to_string(),
+            "Daily".to_owned(),
+            "Daily · seeded by the parity fixture".to_owned(),
+            "🔹".to_owned(),
+            "gamla".to_owned(),
         ),
         "the minted card carries its base's metadata, not a husk",
     );
@@ -2154,14 +2154,14 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
             "Config reloaded · 1 added, 1 changed, 1 removed, 1 orphaned, 1 adopted"
         }
     }
-    .to_string();
+    .to_owned();
     // A build fault reaches the clients as the **bare** frame: it reconciled nothing, so it
     // carries no verdict at all — so only the outcome key tells it from a no-change
     // reload.
     let verdicts = !matches!(outcome, ReloadOutcome::Failed);
     let names = |names: &[&str]| -> Vec<String> {
         if verdicts {
-            names.iter().map(|n| (*n).to_string()).collect()
+            names.iter().map(|n| (*n).to_owned()).collect()
         } else {
             Vec::new()
         }
@@ -2172,7 +2172,7 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
         outcome,
         added: seeds(vec![minted_copy()]),
         changed: seeds(vec![ServiceState {
-            group: "gamla".to_string(),
+            group: "gamla".to_owned(),
             ..entry("gamla.清理")
         }]),
         orphaned: names(&[STOPPED_ORPHAN]),
@@ -2203,14 +2203,14 @@ pub(crate) fn reload_warnings() -> Vec<String> {
     use std::path::PathBuf;
     [
         ConfigWarning::WeakWebhookId {
-            service: "deploy·デプロイ".to_string(),
+            service: "deploy·デプロイ".to_owned(),
             id_len: 10,
             line: 7,
             file: PathBuf::from("/srv/afkd/サービス/daemon.afkd"),
         },
         ConfigWarning::UnknownModel {
-            agent: "selfdev_critic".to_string(),
-            model: "gpt-5".to_string(),
+            agent: "selfdev_critic".to_owned(),
+            model: "gpt-5".to_owned(),
             line: 42,
             suggestion: None,
             file: PathBuf::from("/srv/afkd/サービス/daemon.afkd"),
@@ -2512,13 +2512,13 @@ fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
 /// `""` trap `model.rs:4305-4312` guards, which an unguarded match would stamp a phantom capacity
 /// onto.
 pub(crate) fn queue_lane_fixture() -> (Vec<ServiceState>, Frame, String, u32) {
-    let lane = "ops.媒体".to_string();
+    let lane = "ops.媒体".to_owned();
     let capacity = 3;
     let on = |name: &str, group: &str, queue: &str, capacity: Option<u32>| ServiceState {
-        name: name.to_string(),
-        group: group.to_string(),
-        queue: queue.to_string(),
-        queue_priority: if queue.is_empty() { "" } else { "high" }.to_string(),
+        name: name.to_owned(),
+        group: group.to_owned(),
+        queue: queue.to_owned(),
+        queue_priority: if queue.is_empty() { "" } else { "high" }.to_owned(),
         queue_capacity: capacity,
         ..blank_state()
     };
@@ -2541,9 +2541,9 @@ pub(crate) fn queue_lane_fixture() -> (Vec<ServiceState>, Frame, String, u32) {
 fn blank_state() -> ServiceState {
     ServiceState {
         name: String::new(),
-        state: "armed".to_string(),
-        trigger_label: "Every 1h".to_string(),
-        trigger_detail: "interval · every 1h".to_string(),
+        state: "armed".to_owned(),
+        trigger_label: "Every 1h".to_owned(),
+        trigger_detail: "interval · every 1h".to_owned(),
         trigger_fields: Vec::new(),
         confined: false,
         busy_ms: 0,
@@ -2669,7 +2669,7 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
     assert_eq!(
         band_lanes(&model),
         [
-            ("build".to_string(), Some(1), 0, 0),
+            ("build".to_owned(), Some(1), 0, 0),
             (lane.clone(), Some(scripted), 0, 0)
         ]
     );
@@ -2686,7 +2686,7 @@ fn band_lanes(model: &DashboardModel) -> Vec<(String, Option<u32>, usize, usize)
                 capacity,
                 held,
                 waiting,
-            } => Some(((*lane).to_string(), *capacity, *held, *waiting)),
+            } => Some(((*lane).to_owned(), *capacity, *held, *waiting)),
             _ => None,
         })
         .collect()
@@ -2700,7 +2700,7 @@ fn the_queue_reads_and_the_band_read_one_lane_table() {
     // `queue` names, which only a `with queue(…)` block reaches. Every card's badge is idle, so
     // a band that counted badges would read zero everywhere.
     let lane = |name: &str, capacity, held, waiting| LaneState {
-        name: name.to_string(),
+        name: name.to_owned(),
         capacity,
         held,
         waiting,
@@ -2761,7 +2761,7 @@ fn the_queue_reads_and_the_band_read_one_lane_table() {
                 .trim()
                 .strip_prefix("capacity ")
                 .expect("a capacity");
-            (name.to_string(), capacity.parse().ok())
+            (name.to_owned(), capacity.parse().ok())
         })
         .collect();
     let drawn: Vec<(String, Option<u32>)> = band
@@ -2800,27 +2800,27 @@ pub(crate) fn readiness_fixture() -> ReadinessReport {
     ReadinessReport {
         findings: vec![
             ProbeFinding {
-                label: "claude".to_string(),
+                label: "claude".to_owned(),
                 target: None,
                 outcome: ProbeOutcome::Ready,
-                reason: "found at /usr/local/bin/claude (1.0.128 (Claude Code))".to_string(),
+                reason: "found at /usr/local/bin/claude (1.0.128 (Claude Code))".to_owned(),
             },
             ProbeFinding {
-                label: "sandbox".to_string(),
-                target: Some("repo_only".to_string()),
+                label: "sandbox".to_owned(),
+                target: Some("repo_only".to_owned()),
                 outcome: ProbeOutcome::NotReady,
                 reason: "no confinement backend on this host:\n  bubblewrap is not on PATH"
-                    .to_string(),
+                    .to_owned(),
             },
             ProbeFinding {
-                label: "skill".to_string(),
-                target: Some("kanban/commenting".to_string()),
+                label: "skill".to_owned(),
+                target: Some("kanban/commenting".to_owned()),
                 outcome: ProbeOutcome::Indeterminate,
-                reason: "the readiness probe panicked · München · 部署 · 🚀".to_string(),
+                reason: "the readiness probe panicked · München · 部署 · 🚀".to_owned(),
             },
             ProbeFinding {
                 label: "a-very-long-worker-executable-name-that-outruns-every-column-width"
-                    .to_string(),
+                    .to_owned(),
                 target: None,
                 outcome: ProbeOutcome::NotReady,
                 reason: String::new(),

@@ -269,7 +269,7 @@ impl RunContext {
     /// inside goes straight through.
     pub fn with_lane_held(&self, lane: &str) -> Self {
         let mut lanes_held = self.lanes_held.clone();
-        lanes_held.push(lane.to_string());
+        lanes_held.push(lane.to_owned());
         Self {
             lanes_held,
             ..self.clone()
@@ -450,7 +450,7 @@ mod tests {
             .with_pushed_sandbox(SandboxPolicy::new(afkd_lang::SettingsTree::default()));
 
         c.report.run_started();
-        assert_eq!(reporter.snapshot(), vec!["run_started:svc".to_string()]);
+        assert_eq!(reporter.snapshot(), vec!["run_started:svc".to_owned()]);
         assert_eq!(c.trace_node, Some(7), "the current node survives");
         c.trace
             .opened(c.trace_node, NodeKind::Cmd, "true".into(), String::new());

@@ -25,7 +25,7 @@ fn hint_of(text: &str) -> String {
         .filter_map(|line| line.trim_start().strip_prefix("hint: "))
         .collect();
     assert_eq!(hints.len(), 1, "one hint expected:\n{out}");
-    hints[0].to_string()
+    hints[0].to_owned()
 }
 
 #[test]

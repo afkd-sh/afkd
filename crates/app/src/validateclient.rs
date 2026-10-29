@@ -138,7 +138,7 @@ mod tests {
         ];
         let refusal = |message: &str| {
             Frame::Meta(Meta::Error {
-                message: message.to_string(),
+                message: message.to_owned(),
             })
         };
         let capped = "the findings card is 70000 bytes, over the wire's 65536-byte frame limit";
@@ -156,13 +156,13 @@ mod tests {
                 "no config",
                 Some(refusal("this daemon has no config to check")),
                 false,
-                Err("this daemon has no config to check".to_string()),
+                Err("this daemon has no config to check".to_owned()),
             ),
             (
                 "an over-cap card",
                 Some(refusal(capped)),
                 false,
-                Err(capped.to_string()),
+                Err(capped.to_owned()),
             ),
             ("silence", None, false, unanswered.clone()),
             ("a closed connection", None, true, unanswered.clone()),
@@ -197,7 +197,7 @@ mod tests {
             r#"{"config_path":"/etc/afkd.conf"}"#,
         ] {
             assert_eq!(
-                answer(Ok(garbage.to_string()), ENDPOINT),
+                answer(Ok(garbage.to_owned()), ENDPOINT),
                 ValidateAnswer::Unanswered(format!(
                     "the daemon at {ENDPOINT} served a findings card this build cannot read"
                 )),

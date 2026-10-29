@@ -76,7 +76,7 @@ impl DueJournal for FileDueJournal {
     fn set_due_in(&self, owner: &str, gap: Duration) {
         let mut due = lock(&self.due);
         let at_ms = crate::status::now_ms().saturating_add(gap.as_millis() as u64);
-        due.insert(owner.to_string(), at_ms);
+        due.insert(owner.to_owned(), at_ms);
         let snapshot = due.clone();
         drop(due);
         self.flush(&snapshot);

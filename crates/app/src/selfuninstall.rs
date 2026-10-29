@@ -166,7 +166,7 @@ fn service_segments(config: &Config) -> BTreeMap<String, String> {
     for service in &config.services {
         let base = instance_base(&service.name).unwrap_or(&service.name);
         let family = (0..MAX_INSTANCES).map(|index| instance_name(base, index));
-        for name in std::iter::once(base.to_string()).chain(family) {
+        for name in std::iter::once(base.to_owned()).chain(family) {
             segments.entry(name_segment(&name)).or_insert(name);
         }
         segments
@@ -483,7 +483,7 @@ fn parse_worktree_add(line: &str) -> Option<(String, PathBuf)> {
     let (branch, rest) = rest.split_once(' ')?;
     let (dir, from) = rest.trim_end().rsplit_once(' ')?;
     let dir = PathBuf::from(dir);
-    (!branch.is_empty() && !from.is_empty() && dir.is_absolute()).then(|| (branch.to_string(), dir))
+    (!branch.is_empty() && !from.is_empty() && dir.is_absolute()).then(|| (branch.to_owned(), dir))
 }
 
 /// The directory a run worktree at `dir` was cut from, before its last `.afkd/worktrees`.
@@ -606,10 +606,10 @@ fn repo_item(repository: &Repository) -> (Option<Item>, Vec<String>) {
                 if let Some(reason) = refusal {
                     plan.refused.push(Refusal {
                         worktree: entry.path.clone(),
-                        branch: branch.to_string(),
+                        branch: branch.to_owned(),
                         reason,
                     });
-                    held.insert(branch.to_string());
+                    held.insert(branch.to_owned());
                 } else if entry.prunable {
                     details.push(format!(
                         "worktree {path} (its directory is gone) on {branch}"
@@ -632,7 +632,7 @@ fn repo_item(repository: &Repository) -> (Option<Item>, Vec<String>) {
                     "worktree {path}: outside .afkd/worktrees, so afkd did not make it, and \
                      {branch} stays with it"
                 ));
-                held.insert(branch.to_string());
+                held.insert(branch.to_owned());
             }
             (None, None) => {}
         }
@@ -683,7 +683,7 @@ fn run_branches(repo: &Path) -> Vec<String> {
     };
     out.lines()
         .filter_map(|line| line.strip_prefix("refs/heads/"))
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -846,7 +846,7 @@ fn history_item(layout: &Layout) -> Option<Item> {
     paths.extend(layout.runs_dir_trees.iter().cloned());
     paths_item(
         ItemKind::History,
-        "run history, logs and daemon state".to_string(),
+        "run history, logs and daemon state".to_owned(),
         paths,
         layout.runs_dir.iter().cloned().collect(),
         unread_note(layout, "a runs_dir it names, if any,"),
@@ -875,13 +875,13 @@ fn plugins_item(layout: &Layout) -> Option<Item> {
     paths.push(layout.config_dir.join(crate::install::STAGING_LEAF));
     let notes = vec![
         "removed even where your configuration still uses them — afkd itself is going away"
-            .to_string(),
+            .to_owned(),
         "their settings files (plugins/<name>.afkd) are configuration, and go only with it"
-            .to_string(),
+            .to_owned(),
     ];
     paths_item(
         ItemKind::Plugins,
-        "installed plugins".to_string(),
+        "installed plugins".to_owned(),
         paths,
         then_rmdir,
         notes,
@@ -1009,7 +1009,7 @@ fn runtime_item(layout: &Layout) -> Option<Item> {
         .collect();
     paths_item(
         ItemKind::Runtime,
-        "runtime files: the run lock, the control socket and temp scratch".to_string(),
+        "runtime files: the run lock, the control socket and temp scratch".to_owned(),
         paths,
         then_rmdir,
         notes,
@@ -1264,7 +1264,7 @@ fn complaint(stderr: &[u8]) -> Option<String> {
                 .unwrap_or(line)
         })
         .find(|line| !line.is_empty())
-        .map(str::to_string)
+        .map(str::to_owned)
 }
 
 /// The entries of `dir`, sorted; empty when it cannot be read.
@@ -1563,13 +1563,13 @@ mod tests {
         assert!(
             removal
                 .removed
-                .contains(&"branch afkd/run/svc/t1".to_string()),
+                .contains(&"branch afkd/run/svc/t1".to_owned()),
             "{removal:?}"
         );
         assert!(
             removal
                 .removed
-                .contains(&"branch afkd/run/svc/t3".to_string()),
+                .contains(&"branch afkd/run/svc/t3".to_owned()),
             "{removal:?}"
         );
         assert!(
@@ -1732,7 +1732,7 @@ mod tests {
         let copy = worktree(&repo, ".afkd/worktrees/alpha/tok", "afkd/run/alpha/tok");
         let mut layout = layout(root.path());
         let alpha = layout.temp_runs.join("alpha");
-        layout.temp_trees = vec![("alpha".to_string(), alpha.clone())];
+        layout.temp_trees = vec![("alpha".to_owned(), alpha.clone())];
         // A `keep_runs on_fail` run killed with its daemon: its record is in temp alone.
         run_log(&alpha, "r1", &[add_line("afkd/run/alpha/tok", &copy)]);
         let other = layout.temp_runs.join("other").join("keep");

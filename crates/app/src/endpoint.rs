@@ -59,7 +59,7 @@ mod tests {
             "orion:9000",
             "build-box.lan:8788",
         ] {
-            rows.push((ported, Some(ported.to_string())));
+            rows.push((ported, Some(ported.to_owned())));
         }
         for host in [
             "orion",
@@ -73,7 +73,7 @@ mod tests {
         ] {
             rows.push((host, Some(defaulted(host))));
         }
-        rows.push(("::1:9000", Some("[::1:9000]:8788".to_string())));
+        rows.push(("::1:9000", Some("[::1:9000]:8788".to_owned())));
         for (spelling, want) in rows {
             let resolved = with_default_port(spelling);
             assert_eq!(

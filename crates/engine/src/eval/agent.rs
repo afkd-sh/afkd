@@ -108,9 +108,7 @@ impl Evaluator<'_, '_> {
     /// The gate of the conversation `key` with agent `agent`, made on its first send.
     fn gate(&self, agent: &str, key: &str) -> Arc<Mutex<()>> {
         let mut gates = lock(&self.sessions);
-        let gate = gates
-            .entry((agent.to_string(), key.to_string()))
-            .or_default();
+        let gate = gates.entry((agent.to_owned(), key.to_owned())).or_default();
         Arc::clone(gate)
     }
 }
@@ -126,13 +124,13 @@ fn vals(fields: &BTreeMap<String, Value>) -> BTreeMap<String, Val> {
 /// Why a run that did not finish did not, in the narration's words.
 fn unfinished(outcome: &RunOutcome, timeout: Duration) -> String {
     match outcome {
-        RunOutcome::Unfinished => "stopped at its turn limit".to_string(),
+        RunOutcome::Unfinished => "stopped at its turn limit".to_owned(),
         RunOutcome::CutShort => format!("timed out after {}", spelled(timeout)),
         RunOutcome::Abandoned { pending } => {
             let noun = if *pending == 1 { "task" } else { "tasks" };
             format!("ended with {pending} background {noun} running")
         }
-        RunOutcome::NoReply | RunOutcome::Finished { .. } => "no reply".to_string(),
+        RunOutcome::NoReply | RunOutcome::Finished { .. } => "no reply".to_owned(),
     }
 }
 
@@ -185,8 +183,8 @@ impl Interpreter<'_> {
     ) -> Sent {
         let node = (
             NodeKind::Agent,
-            agent.to_string(),
-            prompt_token(&prompt).trim().to_string(),
+            agent.to_owned(),
+            prompt_token(&prompt).trim().to_owned(),
         );
         let mut end = AgentEnd::NotRun(String::new());
         let (flow, elapsed) = self.traced(Some(node), ctx, |ctx| {
@@ -224,7 +222,7 @@ impl Interpreter<'_> {
             let flow = Flow::of(Signal::Fault(format!(
                 "agent '{name}' did not finish its run: unknown agent"
             )));
-            return (flow, AgentEnd::NotRun("unknown agent".to_string()));
+            return (flow, AgentEnd::NotRun("unknown agent".to_owned()));
         };
         // The start and result lines share one label, so the reader pairs them.
         let label = format!("run_agent: {name}{}", prompt_token(&prompt));
@@ -242,7 +240,7 @@ impl Interpreter<'_> {
         let granted = ctx.backing_store.read_write.to_vec();
         let carveouts = ctx.backing_store.read_only.clone();
         let task = WorkerTask {
-            run_token: ctx.run_token.as_str().to_string(),
+            run_token: ctx.run_token.as_str().to_owned(),
             extra_env: ctx.extra_env.clone(),
             granted_dirs: granted,
             scratch_dir: Some(ctx.scratch_dir.clone()),
@@ -494,7 +492,7 @@ mod tests {
             ),
             "cut short on its own deadline"
         );
-        assert_eq!(p.process.killed_groups(), vec!["run1".to_string()]);
+        assert_eq!(p.process.killed_groups(), vec!["run1".to_owned()]);
         // The `Agent` node closes killed, with no usage: a cut-short envelope has none.
         let closed: Vec<_> = lock(&rec.0)
             .iter()
@@ -548,7 +546,7 @@ mod tests {
         });
         // The wiring's skill-prep config: one root, the test-worker kind's opaque
         // staging subdir beneath scratch (no `.claude`/`plugin.json` in the engine).
-        let subdirs = HashMap::from([("test-worker".to_string(), PathBuf::from("stage"))]);
+        let subdirs = HashMap::from([("test-worker".to_owned(), PathBuf::from("stage"))]);
         p.skill_prep = SkillPrep::new(vec![PathBuf::from("/skills-root")], subdirs);
         let worker = CapturingWorker::new();
         let sent = p

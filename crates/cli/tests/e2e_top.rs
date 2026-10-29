@@ -84,7 +84,7 @@ fn status_line_containing(dir: &std::path::Path, service: &str, needle: &str) ->
             .lines()
             .find(|l| l.contains(service))
             .unwrap_or("<no line for the service>")
-            .to_string();
+            .to_owned();
         if line.contains(needle) || std::time::Instant::now() >= deadline {
             return line;
         }

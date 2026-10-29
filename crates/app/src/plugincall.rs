@@ -330,7 +330,7 @@ impl Live {
             process_groups.kill_pgid_now(pgid);
             let _ = child.wait();
             process_groups.deregister(pgid);
-            return Err("its stdin could not be opened".to_string());
+            return Err("its stdin could not be opened".to_owned());
         };
         let (replies, framer) = spawn_framer(child.stdout.take());
         let stderr = child.stderr.take();
@@ -371,7 +371,7 @@ impl Live {
     fn call(&mut self, call: &str, line: &str, deadline: Duration) -> Result<String, String> {
         self.pipe
             .call(call, line, deadline)
-            .map_err(|failure| failure.reason().to_string())
+            .map_err(|failure| failure.reason().to_owned())
     }
 
     /// Takes the child down, on every outcome: killed outright, since it has already answered
@@ -470,9 +470,9 @@ mod tests {
     /// `kanban:42` as code passes it to an action: a map of its fields.
     fn card() -> Value {
         Value::Map(Entries::from([
-            ("id".to_string(), text("42")),
-            ("key".to_string(), text("kanban:42")),
-            ("title".to_string(), text("Fix the \"login\" page — 看板")),
+            ("id".to_owned(), text("42")),
+            ("key".to_owned(), text("kanban:42")),
+            ("title".to_owned(), text("Fix the \"login\" page — 看板")),
         ]))
     }
 
@@ -594,10 +594,8 @@ mod tests {
         let seen = tmp.path().join("calls.jsonl");
         let providers = registry(tmp.path(), &answering(&seen, r#"{"ok":true}"#));
         let first = kanban_settings("tok-1 — トークン \"q\"\nsecond line");
-        let settings = ProviderSettings::new(BTreeMap::from([(
-            "@acme/kanban".to_string(),
-            first.clone(),
-        )]));
+        let settings =
+            ProviderSettings::new(BTreeMap::from([("@acme/kanban".to_owned(), first.clone())]));
         let adapter =
             PluginCallAdapter::new(&providers, Arc::clone(&settings), ChildProcessGroups::new())
                 .with_call_deadline(Duration::from_secs(5));
@@ -616,7 +614,7 @@ mod tests {
         // reads the new file, with no rebuild.
         let second = kanban_settings("tok-2");
         let changed = settings.apply(BTreeMap::from([(
-            "@acme/kanban".to_string(),
+            "@acme/kanban".to_owned(),
             second.clone(),
         )]));
         assert_eq!(changed, ["@acme/kanban"]);
@@ -635,7 +633,7 @@ mod tests {
         let providers = registry(tmp.path(), &scoped(&seen, OK, OK));
         let held = kanban_settings("tok — 錠 ✓");
         let settings =
-            ProviderSettings::new(BTreeMap::from([("@acme/kanban".to_string(), held.clone())]));
+            ProviderSettings::new(BTreeMap::from([("@acme/kanban".to_owned(), held.clone())]));
         let groups = ChildProcessGroups::new();
         let adapter = PluginCallAdapter::new(&providers, settings, Arc::clone(&groups))
             .with_call_deadline(Duration::from_secs(5));
@@ -791,16 +789,16 @@ mod tests {
     #[test]
     fn an_oom_killed_call_names_its_ceiling() {
         let oom = Some(OomKill { ceiling: 64 << 20 });
-        let gone = || Err("it exited with status 137 before answering".to_string());
+        let gone = || Err("it exited with status 137 before answering".to_owned());
         assert_eq!(
             oom_named(gone(), oom),
-            Err("it ran out of memory (killed at its 64M memory ceiling)".to_string())
+            Err("it ran out of memory (killed at its 64M memory ceiling)".to_owned())
         );
         assert_eq!(oom_named(gone(), None), gone());
         // The child answered before any kill: its reply stands.
         assert_eq!(
             oom_named(Ok(r#"{"ok":true}"#.into()), oom),
-            Ok(r#"{"ok":true}"#.to_string())
+            Ok(r#"{"ok":true}"#.to_owned())
         );
 
         // Through a capped chokepoint: the action's child marks its own leaf killed, as the
@@ -851,7 +849,7 @@ mod tests {
         let body = format!("#!/bin/sh\n: > '{}'\n", marker.display());
         let providers = registry(tmp.path(), &body);
         let (adapter, groups) = adapter(&providers, Duration::from_secs(5));
-        let colour = || (Some("colour".to_string()), text("red"));
+        let colour = || (Some("colour".to_owned()), text("red"));
         for (install, action, args, want) in [
             (
                 "@acme/kanban",
@@ -880,7 +878,7 @@ mod tests {
         ] {
             assert_eq!(
                 adapter.call(install, action, args, &ctx(tmp.path())),
-                Err(want.to_string())
+                Err(want.to_owned())
             );
         }
         for (install, withable, args, want) in [
@@ -1083,7 +1081,7 @@ mod tests {
             .map(|line| {
                 let (pid, request) = line.split_once(' ').expect("a pid, then the request");
                 let request = serde_json::from_str(request).expect("the request is JSON");
-                (pid.to_string(), request)
+                (pid.to_owned(), request)
             })
             .collect()
     }
@@ -1184,7 +1182,7 @@ mod tests {
             let scope = adapter
                 .enter("@acme/kanban", "lock", lock_card(), &ctx(&root))
                 .unwrap_or_else(|err| panic!("`{tag}`: the scope is set up: {err}"));
-            assert_eq!(scope.exit(), Err(want.to_string()), "{tag}");
+            assert_eq!(scope.exit(), Err(want.to_owned()), "{tag}");
             assert_eq!(groups.tracked_groups(), 0, "`{tag}` left a group behind");
         }
     }
@@ -1271,7 +1269,7 @@ mod tests {
     #[test]
     fn the_pre_call_drain_refuses_a_line_written_out_of_turn() {
         assert_eq!(
-            Precall::of(Ok(ReplyLine::Line(r#"{"ok":true}"#.to_string()))),
+            Precall::of(Ok(ReplyLine::Line(r#"{"ok":true}"#.to_owned()))),
             Precall::Spoke
         );
         assert_eq!(Precall::of(Ok(ReplyLine::OverCap)), Precall::Spoke);

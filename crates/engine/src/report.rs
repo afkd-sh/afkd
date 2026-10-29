@@ -116,7 +116,7 @@ pub trait Reporter: Send + Sync {
         stop: &StopToken,
     ) -> Result<Option<LifecycleOutcome>, String> {
         let _ = (service, action, name, wait, stop);
-        Err(NAMED_BY_A_SCRIPT.to_string())
+        Err(NAMED_BY_A_SCRIPT.to_owned())
     }
 
     /// A script asked the daemon to set the lane it named `queue` to admit `capacity` runs,
@@ -133,7 +133,7 @@ pub trait Reporter: Send + Sync {
         capacity: Option<usize>,
     ) -> Result<(), String> {
         let _ = (service, queue, capacity);
-        Err(NAMED_BY_A_SCRIPT.to_string())
+        Err(NAMED_BY_A_SCRIPT.to_owned())
     }
 
     /// A body asked its user for a line, showing `prompt` (§14.11): the line without its
@@ -493,7 +493,7 @@ mod tests {
                 .push(format!("abandoned:{service}:{reason}"));
         }
         fn draining(&self) {
-            self.0.lock().unwrap().push("draining".to_string());
+            self.0.lock().unwrap().push("draining".to_owned());
         }
         fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
             self.0.lock().unwrap().push(format!(

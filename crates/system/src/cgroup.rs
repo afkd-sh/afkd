@@ -473,7 +473,7 @@ pub fn unit_properties(manager: Manager, unit: &str) -> io::Result<String> {
         return Err(io::Error::other(if first.is_empty() {
             format!("systemctl show failed ({})", output.status)
         } else {
-            first.to_string()
+            first.to_owned()
         }));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -1182,7 +1182,7 @@ mod tests {
             let asked = RefCell::new(Vec::new());
             let props = props.map(String::from).map_err(|e| e.to_string());
             let ask = |manager: Manager, unit: &str| {
-                asked.borrow_mut().push((manager, unit.to_string()));
+                asked.borrow_mut().push((manager, unit.to_owned()));
                 props.clone().map_err(io::Error::other)
             };
             let meminfo = "MemTotal:       32714604 kB\nSwapTotal:      16357300 kB\n";
@@ -1225,7 +1225,7 @@ mod tests {
             UncappedCause,
             Vec<(Manager, String)>,
         );
-        let unit = |m: Manager| vec![(m, "afkd.service".to_string())];
+        let unit = |m: Manager| vec![(m, "afkd.service".to_owned())];
         let refusals: Vec<Refusal<'_>> = vec![
             (
                 "unmanaged never asks",
@@ -1389,8 +1389,8 @@ mod tests {
         use Manager::{System, User};
         // (the unit's place, the `/proc/self/cgroup` path, the manager asked).
         let cases = [
-            (SYSTEM, SYSTEM.to_string(), System),
-            (USER, USER.to_string(), User),
+            (SYSTEM, SYSTEM.to_owned(), System),
+            (USER, USER.to_owned(), User),
             // Already in a `DelegateSubgroup=` leaf: the root is still the unit.
             (SYSTEM, format!("{SYSTEM}/daemon"), System),
         ];
@@ -1401,7 +1401,7 @@ mod tests {
                 fs::write(host.root.join("cgroup.procs"), "").unwrap();
             }
             let (verdict, asked) = host.detect(true, &format!("0::{rel}\n"), Ok(DELEGATED));
-            assert_eq!(asked, vec![(manager, "afkd.service".to_string())], "{rel}");
+            assert_eq!(asked, vec![(manager, "afkd.service".to_owned())], "{rel}");
             let MemoryCeilings::Capped(tree) = &verdict else {
                 panic!("{rel}: {}", verdict.describe());
             };

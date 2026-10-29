@@ -75,7 +75,7 @@ impl LogSink for Discard {
 /// What `case` printed, then its `fail:` line if the run failed, or every way it could
 /// not run, each as `path:line: problem`.
 fn outcome(case: &Case, plugins: &Plugins) -> Result<Vec<u8>, Vec<String>> {
-    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_string());
+    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
     let (found, built) = build_tree(&case.files, plugins, &env);
     let failures = cases::verdict(case, &found);
     if !failures.is_empty() {
@@ -252,7 +252,7 @@ fn diff(expected: &str, actual: &str) -> String {
     let lines = |text: &str| -> Vec<String> {
         text.split_inclusive('\n')
             .map(|line| match line.strip_suffix('\n') {
-                Some(line) => line.to_string(),
+                Some(line) => line.to_owned(),
                 None => format!("{line}\n\\ no line break"),
             })
             .collect()
@@ -358,8 +358,8 @@ fn case_of(text: &str) -> Case {
     let header = cases::header(shown, text).unwrap_or_else(|problem| panic!("{problem}"));
     Case::new(
         Path::new(ROOT).join("t/x.afkd"),
-        shown.to_string(),
-        vec![(ENTRY_FILE.to_string(), text.to_string())],
+        shown.to_owned(),
+        vec![(ENTRY_FILE.to_owned(), text.to_owned())],
         header,
         Vec::new(),
     )
@@ -396,7 +396,7 @@ fail("after the last line")"#,
         out,
         Ok("Zoë 日本 🦀\none line\nbracket ] ok\nno break\n\
             fail: daemon.afkd:10: after the last line\n"
-            .to_string())
+            .to_owned())
     );
     // A run that ends well prints its stdout alone, even none.
     assert_eq!(outcome_of(&site("$ true", "")), Ok(String::new()));

@@ -61,7 +61,7 @@ impl RunFacts {
         let error = match (&self.outcome, ok) {
             (_, true) => String::new(),
             (Signal::Fault(reason), false) => reason.clone(),
-            (_, false) => "failed".to_string(),
+            (_, false) => "failed".to_owned(),
         };
         PostRun {
             ok,
@@ -106,7 +106,7 @@ impl Body {
     /// records only an `[sbox]` pair.
     pub fn confined(mut self, sandbox: Option<&str>) -> Self {
         if self.code.is_some() {
-            self.sandbox = sandbox.map(str::to_string);
+            self.sandbox = sandbox.map(str::to_owned);
         }
         self
     }

@@ -71,7 +71,7 @@ impl Evaluator<'_, '_> {
         };
         let label = match max {
             Some(max) => format!("parallel(max={max})"),
-            None => "parallel".to_string(),
+            None => "parallel".to_owned(),
         };
         let id = ctx
             .trace

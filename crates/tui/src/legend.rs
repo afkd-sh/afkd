@@ -269,7 +269,7 @@ fn decompose(hints: &[Hint]) -> Option<FooterParts> {
     // ` · ` connector.
     let header = match cells.last() {
         Some(Hint::Bare(s)) => {
-            let header = s.strip_prefix(" · ").unwrap_or(s).to_string();
+            let header = s.strip_prefix(" · ").unwrap_or(s).to_owned();
             cells.pop();
             Some(header)
         }
@@ -479,7 +479,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "lunchbox.conf".to_string();
+            card.group = "lunchbox.conf".to_owned();
             card.badge = Badge::Idle;
         }
         m.apply_intent(UiIntent::ViewToggle); // the grouped board
@@ -544,7 +544,7 @@ mod tests {
             )],
         );
         m.cards[0].badge = Badge::Idle;
-        m.cards[0].queue = "ops.gpu".to_string();
+        m.cards[0].queue = "ops.gpu".to_owned();
         m.cards[0].queue_capacity = Some(3);
         crate::model::testkit::set_lane(&mut m, "ops.gpu", 3, 0, 0);
         m.select_initial();
@@ -565,25 +565,21 @@ mod tests {
     /// than silently re-shaping a footer.
     fn bands() -> Vec<(String, Vec<Hint>, [usize; 3])> {
         let mut arms = vec![
+            ("service idle".to_owned(), list_footer(|_| {}), SERVICE_BAND),
             (
-                "service idle".to_string(),
-                list_footer(|_| {}),
-                SERVICE_BAND,
-            ),
-            (
-                "service filtered".to_string(),
+                "service filtered".to_owned(),
                 filtered_footer(),
                 SERVICE_BAND,
             ),
             (
-                "service poisoned".to_string(),
+                "service poisoned".to_owned(),
                 poisoned_footer(),
                 SERVICE_BAND,
             ),
-            ("group header".to_string(), group_footer(), [73, 99, 165]),
-            ("queue row".to_string(), queue_footer(), [51, 61, 97]),
+            ("group header".to_owned(), group_footer(), [73, 99, 165]),
+            ("queue row".to_owned(), queue_footer(), [51, 61, 97]),
             (
-                "no selection".to_string(),
+                "no selection".to_owned(),
                 no_selection_footer(),
                 [43, 59, 85],
             ),
@@ -693,22 +689,22 @@ mod tests {
             }
         };
         let mut out = vec![
-            ("group header".to_string(), group_footer_in(keys, false)),
+            ("group header".to_owned(), group_footer_in(keys, false)),
             (
-                "group header, folded".to_string(),
+                "group header, folded".to_owned(),
                 group_footer_in(keys, true),
             ),
-            ("queue row".to_string(), queue_footer_in(keys)),
+            ("queue row".to_owned(), queue_footer_in(keys)),
             (
-                "filter typing".to_string(),
+                "filter typing".to_owned(),
                 list_footer_in(keys, |m| filter(m, false)),
             ),
             (
-                "filter active".to_string(),
+                "filter active".to_owned(),
                 list_footer_in(keys, |m| filter(m, true)),
             ),
             (
-                "no selection".to_string(),
+                "no selection".to_owned(),
                 list_footer_in(keys, |m| {
                     m.apply_intent(UiIntent::FilterBegin);
                     m.apply_intent(UiIntent::FilterPush('q'));
@@ -716,13 +712,13 @@ mod tests {
                 }),
             ),
             (
-                "service poisoned".to_string(),
+                "service poisoned".to_owned(),
                 list_footer_in(keys, |m| {
                     m.cards[0].badge = Badge::Crashed;
                     m.cards[0].poisoned = true;
                 }),
             ),
-            ("info".to_string(), info_footer_in(keys)),
+            ("info".to_owned(), info_footer_in(keys)),
         ];
         for badge in [
             Badge::Starting,
@@ -766,7 +762,7 @@ mod tests {
             ("help, tree", run(Pane::Tree), true, keys),
             ("help, log", run(Pane::Log), true, keys),
         ] {
-            out.push((name.to_string(), crate::help::help_lines(&view, flat, keys)));
+            out.push((name.to_owned(), crate::help::help_lines(&view, flat, keys)));
         }
         out
     }
@@ -1174,7 +1170,7 @@ mod tests {
         // `s start` and `t run now` are the two gated cells; `x stop`/`r restart` reach a
         // service still running its `init`. The row still opens flush at column 0.
         let rows = grid_rows(&starting, 80).expect("the starting grid fits 80");
-        assert_eq!(cell_offsets(&rows[0])[0], ("s start".to_string(), 0));
+        assert_eq!(cell_offsets(&rows[0])[0], ("s start".to_owned(), 0));
         let actions: Vec<(String, bool)> = starting
             .iter()
             .take_while(|h| !matches!(h, Hint::Break))
@@ -1186,12 +1182,12 @@ mod tests {
         assert_eq!(
             actions,
             vec![
-                ("s start".to_string(), false),
-                ("x stop".to_string(), true),
-                ("t run now".to_string(), false),
-                ("r restart".to_string(), true),
-                ("+ widen".to_string(), false),
-                ("- narrow".to_string(), false),
+                ("s start".to_owned(), false),
+                ("x stop".to_owned(), true),
+                ("t run now".to_owned(), false),
+                ("r restart".to_owned(), true),
+                ("+ widen".to_owned(), false),
+                ("- narrow".to_owned(), false),
             ],
             "a Starting card's actions category is part-gated: {starting:?}"
         );
@@ -1264,7 +1260,7 @@ mod tests {
         ]);
         let with = |head: &[String], grid: &[String], tail: &[String]| [head, grid, tail].concat();
         let note = vec![format!("✕ {}", crate::model::POISON_RECOVERY)];
-        let needle = vec!["/stäub (esc)".to_string()];
+        let needle = vec!["/stäub (esc)".to_owned()];
         let stopped = list_footer(|m| m.cards[0].badge = Badge::Stopped);
         let filtered = filtered_footer();
         let log = crate::treeview::split_footer(Pane::Log, false, None, stock());

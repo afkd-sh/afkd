@@ -80,7 +80,7 @@ impl ControlVerb {
 
     /// The wire command this verb sends for `service`.
     pub(crate) fn command(self, service: &str) -> proto::Command {
-        let service = service.to_string();
+        let service = service.to_owned();
         match self {
             ControlVerb::Start => proto::Command::Start { service },
             ControlVerb::Stop => proto::Command::Stop { service },
@@ -505,7 +505,7 @@ fn drive(
     accept: Duration,
     settle: Duration,
 ) -> Report {
-    let mut members = [Member::new(verb, service.to_string(), pre.clone())];
+    let mut members = [Member::new(verb, service.to_owned(), pre.clone())];
     match drive_family(verb, &mut members, frames, accept, settle, None) {
         Verdicts::Members(reports) => reports
             .into_iter()
@@ -639,7 +639,7 @@ fn script_outcome(
             .line
             .strip_prefix(&prefix)
             .unwrap_or(&report.line)
-            .to_string()
+            .to_owned()
     };
     match verdicts {
         Verdicts::Refused(_) => return Ok(LifecycleOutcome::Refused),
@@ -736,14 +736,14 @@ mod tests {
 
     fn pre(state: &str) -> Pre {
         Pre {
-            state: state.to_string(),
+            state: state.to_owned(),
             poisoned: false,
         }
     }
 
     fn poisoned(state: &str) -> Pre {
         Pre {
-            state: state.to_string(),
+            state: state.to_owned(),
             poisoned: true,
         }
     }
@@ -764,34 +764,34 @@ mod tests {
 
     fn armed(service: &str) -> Frame {
         Frame::Event(Event::ServiceArmed {
-            service: service.to_string(),
+            service: service.to_owned(),
         })
     }
 
     fn paused(service: &str, paused: bool) -> Frame {
         Frame::Event(Event::ServicePaused {
-            service: service.to_string(),
+            service: service.to_owned(),
             paused,
         })
     }
 
     fn crashed(service: &str, reason: &str, poisoned: bool) -> Frame {
         Frame::Event(Event::ServiceCrashed {
-            service: service.to_string(),
-            reason: reason.to_string(),
+            service: service.to_owned(),
+            reason: reason.to_owned(),
             poisoned,
         })
     }
 
     fn stopping(service: &str) -> Frame {
         Frame::Event(Event::ServiceStopping {
-            service: service.to_string(),
+            service: service.to_owned(),
         })
     }
 
     fn no_op(service: &str) -> Frame {
         Frame::Meta(Meta::ControlNoOp {
-            service: service.to_string(),
+            service: service.to_owned(),
         })
     }
 
@@ -1449,7 +1449,7 @@ mod tests {
     fn members(verb: ControlVerb, family: &[(&str, &str)]) -> Vec<Member> {
         family
             .iter()
-            .map(|(name, state)| Member::new(verb, (*name).to_string(), pre(state)))
+            .map(|(name, state)| Member::new(verb, (*name).to_owned(), pre(state)))
             .collect()
     }
 
@@ -1798,7 +1798,7 @@ mod tests {
             if close {
                 drop(tx);
             }
-            let mut members = [Member::new(verb, WIDE.to_string(), pre.clone())];
+            let mut members = [Member::new(verb, WIDE.to_owned(), pre.clone())];
             let started = Instant::now();
             let got = script_wait(
                 verb,

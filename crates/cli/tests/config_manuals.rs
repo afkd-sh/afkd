@@ -377,18 +377,18 @@ fn words(words: &[&str]) -> BTreeSet<String> {
 /// requirement, and a word that is both a key and a value (`host`) is harmless.
 fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
     let names = |schema: &schema::Schema| -> BTreeSet<String> {
-        schema.names().into_iter().map(str::to_string).collect()
+        schema.names().into_iter().map(str::to_owned).collect()
     };
     let mut rows = vec![
-        ("schema::queue()".to_string(), names(&schema::queue())),
-        ("schema::sandbox()".to_string(), names(&schema::sandbox())),
+        ("schema::queue()".to_owned(), names(&schema::queue())),
+        ("schema::sandbox()".to_owned(), names(&schema::sandbox())),
     ];
     for kind in schema::AGENT_KINDS {
         let agent = schema::agent(kind).expect("a compiled-in agent kind has a schema");
         rows.push((format!("schema::agent({kind:?})"), names(&agent)));
     }
     rows.push((
-        "schema::service_reserved()".to_string(),
+        "schema::service_reserved()".to_owned(),
         names(&schema::service_reserved()),
     ));
     for kind in schema::TRIGGER_KINDS {
@@ -400,17 +400,17 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
     }
     rows.extend([
         (
-            "schema::claim_common()".to_string(),
+            "schema::claim_common()".to_owned(),
             names(&schema::claim_common()),
         ),
-        ("schema::daemon()".to_string(), names(&schema::daemon())),
-        ("schema::top()".to_string(), names(&schema::top())),
+        ("schema::daemon()".to_owned(), names(&schema::daemon())),
+        ("schema::top()".to_owned(), names(&schema::top())),
         (
-            "schema::TRIGGER_KINDS".to_string(),
+            "schema::TRIGGER_KINDS".to_owned(),
             words(&schema::TRIGGER_KINDS),
         ),
         (
-            "schema::AGENT_KINDS".to_string(),
+            "schema::AGENT_KINDS".to_owned(),
             words(&schema::AGENT_KINDS),
         ),
         // `crates/lang/src/keymap.rs` — the scope block names a `keys { … }` body resolves
@@ -419,7 +419,7 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
         // schema's keys are. `keymap.rs` keeps them private, and lang-v2 §17.2 leaves them
         // unchanged.
         (
-            "keymap.rs: keys-block scopes".to_string(),
+            "keymap.rs: keys-block scopes".to_owned(),
             words(&[
                 "global", "overview", "queues", "output", "tree", "log", "info", "confirm",
             ]),
@@ -428,7 +428,7 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
         // across scopes. The chord *values* (`esc`, `g`, `ctrl-u`) are not keys and live in
         // `NON_KEY_TOKENS`.
         (
-            "keymap.rs: DEFAULT_KEYS action names".to_string(),
+            "keymap.rs: DEFAULT_KEYS action names".to_owned(),
             words(&[
                 "quit",
                 "reload",
@@ -489,10 +489,10 @@ fn feature_rows() -> Vec<(String, BTreeSet<String>)> {
 /// reserving reddens its row rather than lingering in it.
 fn language_rows() -> Vec<(String, BTreeSet<String>)> {
     let mut rows = vec![(
-        "lexer::Keyword::ALL".to_string(),
+        "lexer::Keyword::ALL".to_owned(),
         afkd_lang::Keyword::ALL
             .iter()
-            .map(|keyword| keyword.as_str().to_string())
+            .map(|keyword| keyword.as_str().to_owned())
             .collect(),
     )];
     // lang-v2 §2.5's reserved words the keyword table does not hold.
@@ -522,18 +522,18 @@ fn language_rows() -> Vec<(String, BTreeSet<String>)> {
                 "`{word}` ({source}) is no longer a reserved word — drop it from the row"
             );
         }
-        rows.push((source.to_string(), words(reserved)));
+        rows.push((source.to_owned(), words(reserved)));
     }
     rows.extend([
         // lang-v2 §3.4: the names the std imports bind (`core`, `fs`, `daemon`, …), which are
         // not reserved but are the language's own words.
         (
-            "lang-v2 §3.4: std package names".to_string(),
+            "lang-v2 §3.4: std package names".to_owned(),
             words(&afkd_lang::std_names()),
         ),
         // lang-v2 §5.1: the primitive type words, which a type position reads bare.
         (
-            "lang-v2 §5.1: primitive types".to_string(),
+            "lang-v2 §5.1: primitive types".to_owned(),
             words(&["int", "float", "bool", "string", "duration", "list", "map"]),
         ),
     ]);
@@ -592,7 +592,7 @@ fn language_words() -> BTreeSet<String> {
         .flat_map(|kind| kind.on_run)
         .chain(schema::hook_params(schema::Timing::PostRun, None));
     words.extend(slot_params.map(|param| param.name));
-    words.insert(afkd_lang::Case::Lower.label().to_string());
+    words.insert(afkd_lang::Case::Lower.label().to_owned());
     words
 }
 
@@ -720,10 +720,10 @@ fn prose_lines(doc: &str) -> Vec<(usize, &str)> {
 fn denial_unit(shape: Shape) -> Unit {
     let fence = |body: &str, path: Option<&str>| Snippet {
         line: 1,
-        body: body.to_string(),
+        body: body.to_owned(),
         shape,
         each: false,
-        path: path.map(str::to_string),
+        path: path.map(str::to_owned),
     };
     match shape {
         Shape::Complete => Unit::Fence(fence(
@@ -895,7 +895,7 @@ fn parse_directive(page: &str, at: usize, line: &str) -> Result<Directive, Strin
                 None => Ok(Directive {
                     shape: Shape::File,
                     each: false,
-                    path: Some(path.to_string()),
+                    path: Some(path.to_owned()),
                 }),
             },
             [_, "each"] => Err(format!(
@@ -1016,7 +1016,7 @@ fn each_alternatives(body: &str) -> Result<Vec<(usize, String)>, String> {
                 offset + 1
             ));
         }
-        out.push((offset, line.to_string()));
+        out.push((offset, line.to_owned()));
     }
     Ok(out)
 }
@@ -1090,7 +1090,7 @@ fn read_top(text: &str) -> Result<(), String> {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let path = dir.path().join("top.afkd");
     std::fs::write(&path, text).expect("write top.afkd");
-    match afkd_lang::load_top(&path, &|_| Some(PLACEHOLDER.to_string())) {
+    match afkd_lang::load_top(&path, &|_| Some(PLACEHOLDER.to_owned())) {
         Ok(top) => top.color_fault.map_or(Ok(()), Err),
         Err(findings) => Err(findings
             .iter()
@@ -1111,9 +1111,9 @@ fn check_fence(at: &str, shape: Shape, block: &str) -> Result<(), String> {
         Shape::Companion => {
             let path = fence::companion_path();
             let (ok, output) = validate_files(&[(ENTRY_FILE, ""), (&path, block)]);
-            (block.to_string(), ok.then_some(()).ok_or(output))
+            (block.to_owned(), ok.then_some(()).ok_or(output))
         }
-        Shape::Top => (block.to_string(), read_top(block)),
+        Shape::Top => (block.to_owned(), read_top(block)),
         Shape::File => unreachable!("a `file` fence is checked with its tree"),
     };
     verdict.map_err(|output| snippet_failure(at, shape, block, &text, &output))
@@ -1445,7 +1445,7 @@ fn inline_code_tokens(line: &str) -> Vec<String> {
     inline_code_spans(line)
         .into_iter()
         .filter(|piece| is_lower_ident(piece))
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -1499,8 +1499,8 @@ fn afkd_sh_paths(line: &str) -> Vec<String> {
             let address = &rest[..end];
             let path = address.split(['#', '?']).next().unwrap_or_default();
             match path {
-                "" | "/" => "/".to_string(),
-                _ => path.strip_suffix('/').unwrap_or(path).to_string(),
+                "" | "/" => "/".to_owned(),
+                _ => path.strip_suffix('/').unwrap_or(path).to_owned(),
             }
         })
         .collect()
@@ -1519,10 +1519,10 @@ fn published_routes() -> BTreeSet<String> {
             root.join(source).is_file(),
             "{source} is gone, so {route} is no longer a route the site publishes — drop it here"
         );
-        routes.insert(route.to_string());
+        routes.insert(route.to_owned());
     }
 
-    routes.insert("/docs".to_string());
+    routes.insert("/docs".to_owned());
     let sync_docs = std::fs::read_to_string(root.join("web/scripts/sync-docs.mjs"))
         .expect("read web/scripts/sync-docs.mjs");
     let slugs: Vec<&str> = sync_docs
@@ -1542,7 +1542,7 @@ fn published_routes() -> BTreeSet<String> {
             .map(|slug| format!("/docs/{slug}")),
     );
 
-    routes.insert("/docs/gallery".to_string());
+    routes.insert("/docs/gallery".to_owned());
     routes.extend(
         gallery_lesson_slugs()
             .into_iter()
@@ -1719,7 +1719,7 @@ fn unit_inputs(page: &str, unit: &Unit) -> Result<Vec<(String, fence::Input)>, S
     };
     let block = |source: &str| fence::Input::Block {
         shape: snippet.shape,
-        source: source.to_string(),
+        source: source.to_owned(),
     };
     if !snippet.each {
         return Ok(vec![(
@@ -2012,7 +2012,7 @@ fn one_extra_space_in_any_fence_fails_the_format_leg() {
     let mut checked = 0;
     for (page, doc, _) in SNIPPET_PAGES {
         for snippet in conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}")) {
-            let first = first_line(&snippet.body).to_string();
+            let first = first_line(&snippet.body).to_owned();
             if !snippet.each {
                 let mutated = Snippet {
                     body: with_an_extra_space(&snippet.body),
@@ -2032,7 +2032,7 @@ fn one_extra_space_in_any_fence_fails_the_format_leg() {
             }
             let alternatives = each_alternatives(&snippet.body).expect("the fence splits");
             for (offset, alternative) in alternatives {
-                let mut lines: Vec<String> = snippet.body.lines().map(str::to_string).collect();
+                let mut lines: Vec<String> = snippet.body.lines().map(str::to_owned).collect();
                 lines[offset] = format!(" {alternative}");
                 let mutated = Snippet {
                     body: format!("{}\n", lines.join("\n")),
@@ -2103,7 +2103,7 @@ fn found_hints(found: &fence::Found) -> Vec<String> {
         .as_array()
         .expect("hints are a list")
         .iter()
-        .map(|hint| hint.as_str().expect("a hint is a string").to_string())
+        .map(|hint| hint.as_str().expect("a hint is a string").to_owned())
         .collect()
 }
 
@@ -2117,7 +2117,7 @@ fn the_known_error_fence_reads_the_same_in_validate_and_in_process() {
     // node test holds the WebAssembly module to the same fixture, so the three agree.
     let fixture: serde_json::Value =
         serde_json::from_str(KNOWN_ERROR_FENCE).expect("the fixture is JSON");
-    let field = |name: &str| fixture[name].as_str().expect("a string field").to_string();
+    let field = |name: &str| fixture[name].as_str().expect("a string field").to_owned();
     let number = |name: &str| fixture[name].as_u64().expect("a number field") as usize;
     let shape = Shape::parse(&field("shape")).expect("the fixture names a shape");
     let (source, message) = (field("source"), field("message"));
@@ -2230,7 +2230,7 @@ fn a_tracker_fence_without_pick_from_is_refused_as_one_without_api_key_is() {
         let (ok, output) = validate_files(&[(ENTRY_FILE, &wrapped(Shape::Complete, source))]);
         let input = fence::Input::Block {
             shape: Shape::Complete,
-            source: source.to_string(),
+            source: source.to_owned(),
         };
         let errors: Vec<String> = fence::check(&input, &plugins)
             .iter()
@@ -2480,7 +2480,7 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
 
     assert_eq!(
         found.violations,
-        [(51, "api_server".to_string(), 58)],
+        [(51, "api_server".to_owned(), 58)],
         "exactly one violation, named with both line numbers: `daemon.restart(api_server)` \
          at :51 against `api_server ::` at :58. Anything else means the comment on :1-2, the \
          prompt on :31-33, the `$` line on :37, the map key on :10, the struct field on :13 or \
@@ -2812,13 +2812,13 @@ fn the_fence_scanner_refuses_every_malformed_page() {
     rows.push((
         "Prose.\n\n<!-- validate: decl each -->\n```conf\nnightly :: service(interval) {\n  \
          every 1h; on_run proc(run: core.Run) { }\n}\n```\n"
-            .to_string(),
+            .to_owned(),
         "page.md:4:",
         "line 1 of an `each` fence is not brace-balanced",
     ));
     // An unclosed `afkd` fence is the same failure as an unclosed `conf` one.
     rows.push((
-        "Prose.\n\n```afkd\nheavy :: queue\n".to_string(),
+        "Prose.\n\n```afkd\nheavy :: queue\n".to_owned(),
         "opened at :3",
         "page.md has an unclosed ```conf or ```afkd fence",
     ));
@@ -2878,7 +2878,7 @@ fn an_afkd_fence_is_extracted_like_a_conf_fence() {
     // reads both alike. Every fixture page — complete, `decl each`, empty, a package tree,
     // each directive — scans to the same snippets under either tag, so no shape, directive
     // or line number behaves differently for an `afkd` page.
-    let mut pages = vec![SYNTHETIC_PAGE.to_string(), TREE_PAGE.to_string()];
+    let mut pages = vec![SYNTHETIC_PAGE.to_owned(), TREE_PAGE.to_owned()];
     for directive in [
         "<!-- validate: decl -->",
         "<!-- validate: steps -->",
@@ -3192,7 +3192,7 @@ fn every_parser_key_is_documented() {
     let all: BTreeSet<&String> = rows.iter().flat_map(|(_, keys)| keys).collect();
     for live in ["capacity", "keep_runs", "secret", "on_run", "max_attempts"] {
         assert!(
-            all.contains(&live.to_string()),
+            all.contains(&live.to_owned()),
             "the inventory lost `{live}` — it is no longer reading the v2 schemas"
         );
     }
@@ -3214,7 +3214,7 @@ fn every_language_word_is_named_by_the_reference_and_the_guide() {
     let all: BTreeSet<&String> = rows.iter().flat_map(|(_, words)| words).collect();
     for live in ["proc", "has_key", "fs", "duration"] {
         assert!(
-            all.contains(&live.to_string()),
+            all.contains(&live.to_owned()),
             "the language rows lost `{live}` — a keyword, prelude, std or type row is gone"
         );
     }
@@ -3452,12 +3452,12 @@ fn concepts_names_no_v1_service_identity_or_lane_parallelism() {
     assert_eq!(
         v1_service_words(sample),
         [
-            (1, "docs::build".to_string()),
-            (1, "Docs::Build".to_string()),
-            (2, "a::b::c".to_string()),
-            (3, "Parallelism".to_string()),
-            (3, "PARALLELISM".to_string()),
-            (8, "x::y".to_string()),
+            (1, "docs::build".to_owned()),
+            (1, "Docs::Build".to_owned()),
+            (2, "a::b::c".to_owned()),
+            (3, "Parallelism".to_owned()),
+            (3, "PARALLELISM".to_owned()),
+            (8, "x::y".to_owned()),
         ]
     );
 }
@@ -3771,7 +3771,7 @@ fn product_crates() -> (Vec<String>, usize, usize) {
             continue;
         };
         if name != "xtask" {
-            names.push(name.to_string());
+            names.push(name.to_owned());
         }
     }
     assert!(
@@ -4041,12 +4041,12 @@ fn afkd_invocations(doc: &str) -> Vec<(usize, String)> {
         if in_fence {
             let text = line.trim();
             if text == "afkd" || text.starts_with("afkd ") {
-                out.push((idx + 1, text.to_string()));
+                out.push((idx + 1, text.to_owned()));
             }
         } else {
             for span in inline_code_spans(line) {
                 if span == "afkd" || span.starts_with("afkd ") {
-                    out.push((idx + 1, span.to_string()));
+                    out.push((idx + 1, span.to_owned()));
                 }
             }
         }
@@ -4080,7 +4080,7 @@ fn help_command_words(help: &str) -> BTreeSet<String> {
     section
         .lines()
         .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -4095,7 +4095,7 @@ fn option_tokens(doc: &str) -> BTreeSet<String> {
             for word in span.split_whitespace() {
                 let stem = word.split('=').next().unwrap_or(word);
                 if is_option_token(stem) {
-                    out.insert(stem.to_string());
+                    out.insert(stem.to_owned());
                 }
             }
         }
@@ -4130,7 +4130,7 @@ fn section(doc: &str, heading: &str) -> String {
         .split("\n## ")
         .next()
         .unwrap_or_default()
-        .to_string()
+        .to_owned()
 }
 
 /// The first ```` ``` ````-fenced block of language `lang` on `doc` containing `needle`,
@@ -4277,7 +4277,7 @@ fn every_command_word_the_cli_pages_name_is_a_real_command() {
                 "{name}:{line}: `{invocation}` names `{word}`, which is not one of the \
                  binary's commands {real:?}"
             );
-            named.insert(word.to_string());
+            named.insert(word.to_owned());
         }
     }
     assert_eq!(
@@ -4887,7 +4887,7 @@ fn home_anchored_afkd_paths(line: &str) -> Vec<String> {
             HOME_ANCHORS
                 .iter()
                 .any(|anchor| token.starts_with(anchor))
-                .then(|| token.to_string())
+                .then(|| token.to_owned())
         })
         .collect()
 }

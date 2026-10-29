@@ -116,7 +116,7 @@ enum Expect {
 impl Adversary {
     fn new(name: &str, files: Vec<(String, Vec<u8>)>, expect: Expect) -> Self {
         Adversary {
-            name: name.to_string(),
+            name: name.to_owned(),
             files,
             links: Vec::new(),
             expect,
@@ -125,14 +125,14 @@ impl Adversary {
     }
 
     fn link(mut self, path: &str, target: &str) -> Self {
-        self.links.push((path.to_string(), target.to_string()));
+        self.links.push((path.to_owned(), target.to_owned()));
         self
     }
 }
 
 /// A tree of the entry file alone, holding `bytes`.
 fn entry(bytes: impl Into<Vec<u8>>) -> Vec<(String, Vec<u8>)> {
-    vec![(ENTRY.to_string(), bytes.into())]
+    vec![(ENTRY.to_owned(), bytes.into())]
 }
 
 /// The tree of `files`, each a path and its bytes.
@@ -148,7 +148,7 @@ fn errors(expected: &[(&str, usize, &str)]) -> Expect {
     Expect::Marked(
         expected
             .iter()
-            .map(|&(file, line, message)| (file.to_string(), error(line, message)))
+            .map(|&(file, line, message)| (file.to_owned(), error(line, message)))
             .collect(),
     )
 }
@@ -158,7 +158,7 @@ fn error(line: usize, message: &str) -> Marker {
     Marker {
         line,
         severity: Severity::Error,
-        message: message.to_string(),
+        message: message.to_owned(),
         labels: Vec::new(),
     }
 }
@@ -168,7 +168,7 @@ fn warning(line: usize, message: &str) -> Marker {
     Marker {
         line,
         severity: Severity::Warning,
-        message: message.to_string(),
+        message: message.to_owned(),
         labels: Vec::new(),
     }
 }
@@ -201,7 +201,7 @@ fn adversary(case: cases::Case) -> Result<Adversary, String> {
         .shown
         .strip_prefix(&format!("{SHOWN_ROOT}/{ADVERSARIAL}/"))
         .expect("an adversarial case sits in its folder")
-        .to_string();
+        .to_owned();
     let refuse = |why: &str| Err(format!("{}: {why}", case.shown));
     if case.kind == Kind::Run {
         return refuse("an adversarial case is a check or a fail case: it is only validated");
@@ -326,8 +326,8 @@ fn lexical() -> Vec<Adversary> {
         Adversary::new(
             "lexical/a_package_file_that_is_not_utf8",
             tree([
-                (ENTRY.to_string(), b"import \"a\"\n".to_vec()),
-                ("a/bad.afkd".to_string(), not_utf8),
+                (ENTRY.to_owned(), b"import \"a\"\n".to_vec()),
+                ("a/bad.afkd".to_owned(), not_utf8),
             ]),
             errors(&[("a/bad.afkd", 1, "the file is not UTF-8 text")]),
         ),
@@ -409,7 +409,7 @@ fn expansion() -> Vec<Adversary> {
     // `n` constants, each the next one wrapped by `wrap`, the last one `leaf`, `depth`
     // deep, after `head`; and the line of the link whose value is one past [`NESTING`].
     let wrapping = |n: usize, head: &str, wrap: fn(&str) -> String, leaf: &str, depth: usize| {
-        let mut text = head.to_string();
+        let mut text = head.to_owned();
         for i in 0..n - 1 {
             text.push_str(&format!("C{i} :: {}\n", wrap(&format!("C{}", i + 1))));
         }
@@ -431,7 +431,7 @@ fn expansion() -> Vec<Adversary> {
     // one `leaf`, `values` values; and the line of the first link, up from the leaf,
     // whose value is past [`VALUES`].
     let doubling = |n: usize, head: &str, double: fn(&str) -> String, leaf: &str, values| {
-        let mut text = head.to_string();
+        let mut text = head.to_owned();
         for i in 0..n - 1 {
             text.push_str(&format!("C{i} :: {}\n", double(&format!("C{}", i + 1))));
         }
@@ -472,7 +472,7 @@ fn expansion() -> Vec<Adversary> {
         (text, crossing.unwrap())
     };
     let too_much_read = format!("constants read more than {READS} values in all");
-    let (alias, alias_at) = readers(|c| c.to_string());
+    let (alias, alias_at) = readers(|c| c.to_owned());
     let (wrapped, wrapped_at) = readers(|c| format!("[ {c} ]"));
     let (indexed, indexed_at) = readers(|c| format!("{c}[0]"));
     // How many reads of `each` values, after the load has read `spent`, the first read
@@ -494,7 +494,7 @@ fn expansion() -> Vec<Adversary> {
     // read 131,098, then 1,000 eight-line services from line 19 whose `ignore` setting
     // each reads `S0`, on the third line of each.
     let in_settings = {
-        let mut text = "import \"core\"\nimport \"core:fswatch\"\n".to_string();
+        let mut text = "import \"core\"\nimport \"core:fswatch\"\n".to_owned();
         text.extend((0..15).map(|i| format!("S{i} :: S{} + S{0}\n", i + 1)));
         text.push_str("S15 :: [ \"a\", \"a\" ]\n");
         for i in 0..1_000 {
@@ -511,7 +511,7 @@ fn expansion() -> Vec<Adversary> {
     // services from line 20 that each use it, their `work_dir` on the fourth line of
     // each, outside every bind.
     let shared_sandbox = {
-        let mut text = "import \"core\"\nimport \"core:interval\"\n".to_string();
+        let mut text = "import \"core\"\nimport \"core:interval\"\n".to_owned();
         text.extend((0..15).map(|i| format!("S{i} :: S{} + S{0}\n", i + 1)));
         text.push_str("S15 :: [ \"/srv/a\", \"/srv/a\" ]\njail :: sandbox { read_only S0 }\n");
         for i in 0..1_000 {
@@ -522,7 +522,7 @@ fn expansion() -> Vec<Adversary> {
         }
         let unbound = "work_dir \"/srv/w\" is not under a path the sandbox binds";
         let marked = (0..1_000)
-            .map(|i| (ENTRY.to_string(), warning(20 + 8 * i + 3, unbound)))
+            .map(|i| (ENTRY.to_owned(), warning(20 + 8 * i + 3, unbound)))
             .collect();
         (text, Expect::Marked(marked))
     };
@@ -543,7 +543,7 @@ fn expansion() -> Vec<Adversary> {
     // nested 100 deep, 101 values.
     let nested = |head: &str, n: usize, open: &str, leaf: &str, close: &str| {
         let line = format!("{}{leaf}{}\n", open.repeat(100), close.repeat(100));
-        let mut text = head.to_string();
+        let mut text = head.to_owned();
         text.extend((0..n).map(|i| format!("X{i} :: {line}")));
         text
     };
@@ -551,7 +551,7 @@ fn expansion() -> Vec<Adversary> {
     // and `close` nested 100 deep.
     let filled = |head: &str, open: &str, leaf: &str, close: &str| {
         let line = format!("{}{leaf}{}\n", open.repeat(100), close.repeat(100));
-        let mut text = head.to_string();
+        let mut text = head.to_owned();
         for i in 0.. {
             let next = format!("X{i} :: {line}");
             if text.len() + next.len() > FILE_LIMIT {
@@ -696,11 +696,11 @@ fn expansion() -> Vec<Adversary> {
 /// which imports `p2`, down to `p<depth>`.
 fn import_chain(depth: usize) -> Vec<(String, Vec<u8>)> {
     let import = |i: usize| format!("import \"p{i}\"\n");
-    let mut files = vec![(ENTRY.to_string(), import(1))];
+    let mut files = vec![(ENTRY.to_owned(), import(1))];
     files.extend((1..=depth).map(|i| {
         let text = match i < depth {
             true => import(i + 1),
-            false => "X :: 1\n".to_string(),
+            false => "X :: 1\n".to_owned(),
         };
         (format!("p{i}/p{i}.afkd"), text)
     }));
@@ -709,7 +709,7 @@ fn import_chain(depth: usize) -> Vec<(String, Vec<u8>)> {
 
 /// The error an import chain past [`IMPORT_DEPTH`] gives, as `(file, line, message)`.
 fn chain_too_deep() -> (String, usize, String) {
-    let chain: Vec<String> = std::iter::once("main".to_string())
+    let chain: Vec<String> = std::iter::once("main".to_owned())
         .chain((1..=IMPORT_DEPTH + 1).map(|i| format!("p{i}")))
         .collect();
     (
@@ -726,7 +726,7 @@ fn chain_too_deep() -> (String, usize, String) {
 /// thousands of files.
 fn packages() -> Vec<Adversary> {
     let ring = 50;
-    let mut cycle = vec![(ENTRY.to_string(), "import \"p0\"\n".to_string())];
+    let mut cycle = vec![(ENTRY.to_owned(), "import \"p0\"\n".to_owned())];
     cycle.extend((0..ring).map(|i| {
         (
             format!("p{i}/p{i}.afkd"),
@@ -734,10 +734,7 @@ fn packages() -> Vec<Adversary> {
         )
     }));
     let (deep_file, deep_line, deep) = chain_too_deep();
-    let mut many = vec![(
-        ENTRY.to_string(),
-        "import \"big\"\nY :: big.X0\n".to_string(),
-    )];
+    let mut many = vec![(ENTRY.to_owned(), "import \"big\"\nY :: big.X0\n".to_owned())];
     many.extend((0..10_000).map(|i| (format!("big/f{i:05}.afkd"), format!("X{i} :: {i}\n"))));
     vec![
         Adversary::new(
@@ -763,8 +760,8 @@ fn packages() -> Vec<Adversary> {
         Adversary::new(
             "packages/a_symlink_loop_under_a_package",
             tree([
-                (ENTRY.to_string(), "import \"a/loop/loop/loop/a\"\n"),
-                ("a/a.afkd".to_string(), "X :: 1\n"),
+                (ENTRY.to_owned(), "import \"a/loop/loop/loop/a\"\n"),
+                ("a/a.afkd".to_owned(), "X :: 1\n"),
             ]),
             errors(&[(ENTRY, 1, "no package directory \"a/loop/loop/loop/a\"")]),
         )
@@ -779,8 +776,8 @@ fn packages() -> Vec<Adversary> {
         Adversary::new(
             "packages/a_symlink_out_of_the_root",
             tree([
-                (ENTRY.to_string(), "import \"out\"\n"),
-                ("../outside/README.md".to_string(), "# 外\n"),
+                (ENTRY.to_owned(), "import \"out\"\n"),
+                ("../outside/README.md".to_owned(), "# 外\n"),
             ]),
             errors(&[(ENTRY, 1, "\"out/\" holds no .afkd file")]),
         )
@@ -796,7 +793,7 @@ fn packages() -> Vec<Adversary> {
 /// An entry file of exactly `bytes` bytes that loads clean: a declaration, then comment
 /// lines of wide and reversing text, the last one padded to the size.
 fn file_of(bytes: usize) -> String {
-    let mut text = "X :: 1\n".to_string();
+    let mut text = "X :: 1\n".to_owned();
     let line = "// 媒体 ✓ \u{202e}reversed\u{202c} 日本語 and the rest of a long comment line\n";
     while text.len() + line.len() + 3 < bytes {
         text.push_str(line);
@@ -840,8 +837,8 @@ fn size() -> Vec<Adversary> {
         Adversary::new(
             "size/a_package_file_of_5_mb",
             tree([
-                (ENTRY.to_string(), "import \"a\"\n".to_string()),
-                ("a/big.afkd".to_string(), five_mb),
+                (ENTRY.to_owned(), "import \"a\"\n".to_owned()),
+                ("a/big.afkd".to_owned(), five_mb),
             ]),
             errors(&[("a/big.afkd", 1, too_large)]),
         ),
@@ -911,7 +908,7 @@ fn size() -> Vec<Adversary> {
         Adversary::new(
             "size/a_misnamed_name_of_100000_characters",
             entry(format!("{ada} :: 1\n")),
-            Expect::Marked(vec![(ENTRY.to_string(), misnamed)]),
+            Expect::Marked(vec![(ENTRY.to_owned(), misnamed)]),
         ),
     ]
 }
@@ -927,9 +924,9 @@ fn names() -> Vec<Adversary> {
                 .collect::<String>(),
         ),
         Expect::Errors {
-            file: ENTRY.to_string(),
+            file: ENTRY.to_owned(),
             count: pairs,
-            message: "differ only in case".to_string(),
+            message: "differ only in case".to_owned(),
         },
     )]
 }
@@ -945,9 +942,9 @@ fn diagnostics() -> Vec<Adversary> {
                     .collect::<String>(),
             ),
             Expect::Errors {
-                file: ENTRY.to_string(),
+                file: ENTRY.to_owned(),
                 count,
-                message: "invalid number".to_string(),
+                message: "invalid number".to_owned(),
             },
         )
     };
@@ -1015,7 +1012,7 @@ fn stop(child: &mut Child) {
 fn short(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}… ({} bytes)", &text[..at], text.len()),
-        None => text.to_string(),
+        None => text.to_owned(),
     }
 }
 
@@ -1163,13 +1160,13 @@ impl Reported {
     /// The §18.1 object on one line of the JSON run's stderr.
     fn parse(line: &str) -> Option<Reported> {
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
-        let text = |key: &str| value.get(key)?.as_str().map(str::to_string);
+        let text = |key: &str| value.get(key)?.as_str().map(str::to_owned);
         let texts = |key: &str| -> Option<Vec<String>> {
             value
                 .get(key)?
                 .as_array()?
                 .iter()
-                .map(|item| item.as_str().map(str::to_string))
+                .map(|item| item.as_str().map(str::to_owned))
                 .collect()
         };
         Some(Reported {
@@ -1444,7 +1441,7 @@ fn under_skip(case: &Adversary, failures: Vec<String>) -> Vec<String> {
     match (&case.skip, failures.is_empty()) {
         (None, _) => failures,
         (Some(_), false) => Vec::new(),
-        (Some(_), true) => vec!["a skipped case passes: drop its skip line".to_string()],
+        (Some(_), true) => vec!["a skipped case passes: drop its skip line".to_owned()],
     }
 }
 
@@ -1595,10 +1592,10 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
     ]
     .join("\n");
     let mut marker = error(1, "invalid number");
-    marker.labels.push((Part::Hint, "媒体".to_string()));
+    marker.labels.push((Part::Hint, "媒体".to_owned()));
     let expect = Expect::Marked(vec![
-        (ENTRY.to_string(), marker),
-        (ENTRY.to_string(), error(3, "unknown name")),
+        (ENTRY.to_owned(), marker),
+        (ENTRY.to_owned(), error(3, "unknown name")),
     ]);
     let (failures, errors) = json_verdict(&expect, 1, &stderr);
     assert_eq!(
@@ -1608,14 +1605,14 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
             "unclaimed: daemon.afkd:2: error: unterminated string",
         ]
     );
-    assert_eq!(errors, BTreeMap::from([(ENTRY.to_string(), 2)]));
+    assert_eq!(errors, BTreeMap::from([(ENTRY.to_owned(), 2)]));
     let (failures, _) = json_verdict(&Expect::Clean, 1, &stderr);
     assert_eq!(failures.len(), 3, "{failures:?}");
     assert_eq!(failures[2], "exited 1, not 0");
     let count = Expect::Errors {
-        file: ENTRY.to_string(),
+        file: ENTRY.to_owned(),
         count: 3,
-        message: "invalid".to_string(),
+        message: "invalid".to_owned(),
     };
     let (failures, _) = json_verdict(&count, 1, &stderr);
     assert_eq!(
@@ -1630,7 +1627,7 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
     let headlines = |count: usize| {
         "daemon.afkd:1:6: error: invalid number `1_`\nX :: 1_\n     ^^\n".repeat(count)
     };
-    let errors = BTreeMap::from([(ENTRY.to_string(), CAP + 1)]);
+    let errors = BTreeMap::from([(ENTRY.to_owned(), CAP + 1)]);
     let text = headlines(CAP) + "... and 1 more in daemon.afkd\n";
     assert!(text_verdict(&errors, 1, 1, &text).is_empty());
     assert_eq!(text_verdict(&errors, 1, 1, &headlines(CAP)).len(), 1);

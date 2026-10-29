@@ -19,11 +19,11 @@ pub const TASK_FILE: &str = "task.md";
 /// are `&str` / `String`; anything else falls back to a generic note.
 pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
+        (*s).to_owned()
     } else if let Some(s) = payload.downcast_ref::<String>() {
         s.clone()
     } else {
-        "non-string panic payload".to_string()
+        "non-string panic payload".to_owned()
     }
 }
 
@@ -36,7 +36,7 @@ mod tests {
         // The common `&str`/`String` panic payloads render verbatim; any other payload type
         // (here an `i32`) falls back to the generic note rather than being lost.
         assert_eq!(panic_message(&"boom"), "boom");
-        assert_eq!(panic_message(&"boom".to_string()), "boom");
+        assert_eq!(panic_message(&"boom".to_owned()), "boom");
         assert_eq!(panic_message(&42i32), "non-string panic payload");
     }
 }

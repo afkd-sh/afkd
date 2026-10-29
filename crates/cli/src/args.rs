@@ -251,7 +251,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             Short('h') | Long("help") => help = true,
             Short('V') | Long("version") => version = true,
             Long("log-format") => {
-                log_format_seen = Some("--log-format".to_string());
+                log_format_seen = Some("--log-format".to_owned());
                 // A missing value refuses by the flag name, and clears `seen` so a command
                 // word does not name the flag a second time. No `?` on the error: lexopt's
                 // error would become the unexpected-error banner (exit 1), not a usage
@@ -263,7 +263,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         other => unrecognized.push(format!("--log-format={other}")),
                     },
                     Err(_) => {
-                        unrecognized.push("--log-format".to_string());
+                        unrecognized.push("--log-format".to_owned());
                         log_format_seen = None;
                     }
                 }
@@ -274,7 +274,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 // refusal [`Route::InstallFile`] carries, with no `?` for the same reason as
                 // `--log-format`'s.
                 if install_seen {
-                    unrecognized.push("--install".to_string());
+                    unrecognized.push("--install".to_owned());
                 }
                 install_seen = true;
                 if let Ok(value) = parser.value() {
@@ -300,7 +300,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         // bare sigil leaves the slot free for a real target beside it.
                         unrecognized.push(word);
                     } else {
-                        target = Some(host.to_string());
+                        target = Some(host.to_owned());
                         target_token = Some(word);
                     }
                 } else if command.is_none() && positional.is_none() {
@@ -334,13 +334,13 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         if command == Some(Command::Control(ControlVerb::Stop)) {
             command = Some(Command::Control(ControlVerb::Abandon));
         } else {
-            unrecognized.push("--abandon".to_string());
+            unrecognized.push("--abandon".to_owned());
         }
     }
     // `--check` belongs to `fmt` alone, refused by the flag name anywhere else.
     let check = check_seen && command == Some(Command::Fmt);
     if check_seen && !check {
-        unrecognized.push("--check".to_string());
+        unrecognized.push("--check".to_owned());
     }
     // `--yes`, `--config` and `--dry-run` belong to `self-uninstall` alone, refused by name
     // anywhere else.
@@ -351,7 +351,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         (dry_run_seen, "--dry-run"),
     ] {
         if seen && !self_uninstall {
-            unrecognized.push(flag.to_string());
+            unrecognized.push(flag.to_owned());
         }
     }
     // `fmt -` writes the formatted text to stdout, so it formats stdin alone: beside a path
@@ -370,10 +370,10 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // every command-less invocation below.
     if install_seen {
         if command.is_some() {
-            unrecognized.push("--install".to_string());
+            unrecognized.push("--install".to_owned());
         } else {
             if managed {
-                unrecognized.push("--managed".to_string());
+                unrecognized.push("--managed".to_owned());
             }
             unrecognized.extend(log_format_seen.take());
             unrecognized.extend(positional.take());
@@ -389,7 +389,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         }
         // `--managed` is run-only: it governs the daemon's exit-time cgroup sweep.
         if managed {
-            unrecognized.push("--managed".to_string());
+            unrecognized.push("--managed".to_owned());
         }
     }
     // A target names a daemon, so only the daemon-facing commands may consume it; anywhere
@@ -464,7 +464,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         return Ok(match host_local.or(stdin_alone) {
             Some(hint) => Route::Unrecognized {
                 words: unrecognized,
-                hint: Some(hint.to_string()),
+                hint: Some(hint.to_owned()),
             },
             None => Route::unrecognized(unrecognized),
         });
@@ -636,7 +636,7 @@ mod tests {
     }
 
     fn owned(word: Option<&str>) -> Option<String> {
-        word.map(str::to_string)
+        word.map(str::to_owned)
     }
 
     /// The implicit run of `path`, with neither run flag.
@@ -704,7 +704,7 @@ mod tests {
     fn hinted(words: &[&str], hint: &str) -> Route {
         Route::Unrecognized {
             words: words.iter().map(|w| w.to_string()).collect(),
-            hint: Some(hint.to_string()),
+            hint: Some(hint.to_owned()),
         }
     }
 

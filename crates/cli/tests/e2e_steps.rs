@@ -27,7 +27,7 @@ fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {
             body.lines()
                 .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
                 .filter(|ev| ev["ev"] == "opened" && ev["kind"] == kind)
-                .filter_map(|ev| ev["label"].as_str().map(str::to_string))
+                .filter_map(|ev| ev["label"].as_str().map(str::to_owned))
                 .collect::<Vec<_>>()
         })
         .collect()

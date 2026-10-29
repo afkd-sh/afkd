@@ -56,37 +56,37 @@ pub(crate) fn build_args(
     // One JSON event per line, streamed live into the log; the CLI rejects
     // `--print --output-format stream-json` without `--verbose`.
     let mut args = vec![
-        "-p".to_string(),
-        "--output-format".to_string(),
-        "stream-json".to_string(),
-        "--verbose".to_string(),
+        "-p".to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
+        "--verbose".to_owned(),
     ];
 
     // The input side of the framing, only for a streamed prompt: it is what lets afkd
     // speak to a run already started.
     if delivery == PromptDelivery::Streamed {
-        args.push("--input-format".to_string());
-        args.push("stream-json".to_string());
+        args.push("--input-format".to_owned());
+        args.push("stream-json".to_owned());
     }
 
     // The staged skills plugin, its manifest already written: `--plugin-dir` loads skills
     // from a dir without writing into `.claude/`. Omitted with no skill staged.
     if let Some(dir) = skill_staging_dir {
-        args.push("--plugin-dir".to_string());
+        args.push("--plugin-dir".to_owned());
         args.push(dir.to_string_lossy().into_owned());
     }
 
     // The CLI accepts an open set of models, so it passes through verbatim.
     if let Some(model) = &cfg.model {
-        args.push("--model".to_string());
+        args.push("--model".to_owned());
         args.push(model.clone());
     }
     if let Some(effort) = &cfg.effort {
-        args.push("--effort".to_string());
+        args.push("--effort".to_owned());
         args.push(effort.clone());
     }
     if let Some(mode) = &cfg.permission_mode {
-        args.push("--permission-mode".to_string());
+        args.push("--permission-mode".to_owned());
         args.push(mode.clone());
     }
 
@@ -99,13 +99,13 @@ pub(crate) fn build_args(
     if let Some(session) = session {
         match session.mode {
             SessionMode::Resume => {
-                args.push("--resume".to_string());
+                args.push("--resume".to_owned());
                 args.push(session.id.clone());
             }
             SessionMode::Create => {
-                args.push("-n".to_string());
+                args.push("-n".to_owned());
                 args.push(session.name.clone());
-                args.push("--session-id".to_string());
+                args.push("--session-id".to_owned());
                 args.push(session.id.clone());
             }
         }
@@ -114,7 +114,7 @@ pub(crate) fn build_args(
     // The agent-permission surface, not the sandbox bind set: it must hold on an
     // unconfined run too, so scratch rides here unconditionally.
     for dir in add_dirs {
-        args.push("--add-dir".to_string());
+        args.push("--add-dir".to_owned());
         args.push(dir.to_string_lossy().into_owned());
     }
 
@@ -122,9 +122,9 @@ pub(crate) fn build_args(
     // prompt as one more directory. Only on the positional path: under
     // `--input-format stream-json` the CLI rejects a positional prompt.
     if delivery == PromptDelivery::Positional {
-        args.push("--".to_string());
+        args.push("--".to_owned());
         // Verbatim, safe unescaped because no shell is involved.
-        args.push(prompt.to_string());
+        args.push(prompt.to_owned());
     }
     args
 }
@@ -134,7 +134,7 @@ fn push_list_flag(args: &mut Vec<String>, flag: &str, values: &[String]) {
     if values.is_empty() {
         return;
     }
-    args.push(flag.to_string());
+    args.push(flag.to_owned());
     args.extend(values.iter().cloned());
 }
 

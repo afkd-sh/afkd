@@ -117,10 +117,10 @@ fn parse_header(source: &str, case: &str) -> Header {
             .unwrap_or_else(|| panic!("{case}: header directive missing `:` -> `{}`", body.trim()));
         let key = key.trim();
         let value = value.trim();
-        let tokens: Vec<String> = value.split_whitespace().map(str::to_string).collect();
+        let tokens: Vec<String> = value.split_whitespace().map(str::to_owned).collect();
 
         match key {
-            "family" => family = Some(req(&tokens, 0, case, key).to_string()),
+            "family" => family = Some(req(&tokens, 0, case, key).to_owned()),
             "expect" => expect = Some(parse_expect(&tokens, case)),
             "services" => {
                 services = Some(
@@ -134,23 +134,23 @@ fn parse_header(source: &str, case: &str) -> Header {
             "sandboxes" => sandboxes = tokens,
             "procs" => procs = tokens,
             "sandbox-net" => sandbox_net.push((
-                req(&tokens, 0, case, key).to_string(),
-                req(&tokens, 1, case, key).to_string(),
+                req(&tokens, 0, case, key).to_owned(),
+                req(&tokens, 1, case, key).to_owned(),
             )),
             "sandbox-rw" => {
-                sandbox_rw.push((req(&tokens, 0, case, key).to_string(), tokens[1..].to_vec()))
+                sandbox_rw.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()))
             }
             "sandbox-ro" => {
-                sandbox_ro.push((req(&tokens, 0, case, key).to_string(), tokens[1..].to_vec()))
+                sandbox_ro.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()))
             }
             "agent-tools" => {
-                agent_tools.push((req(&tokens, 0, case, key).to_string(), tokens[1..].to_vec()))
+                agent_tools.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()))
             }
             "env" => env = tokens,
             // The message is the rest of the line verbatim: it holds quotes and spaces.
-            "message" => message = Some(value.to_string()),
+            "message" => message = Some(value.to_owned()),
             "span" => span = Some(parse_span(value, case)),
-            "file" => file = Some(req(&tokens, 0, case, key).to_string()),
+            "file" => file = Some(req(&tokens, 0, case, key).to_owned()),
             other => panic!("{case}: unknown header directive `{other}`"),
         }
     }
@@ -447,7 +447,7 @@ fn case_name(path: &Path) -> String {
     path.file_name()
         .and_then(|n| n.to_str())
         .expect("utf-8 case name")
-        .to_string()
+        .to_owned()
 }
 
 /// A case's name and its parsed header, read from its `daemon.afkd`.

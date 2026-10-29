@@ -64,7 +64,7 @@ impl Router {
                 return (r.status, r.body.clone());
             }
         }
-        (200, "[]".to_string())
+        (200, "[]".to_owned())
     }
 }
 
@@ -92,10 +92,10 @@ impl LoopbackBuilder {
     /// Answers `method path` with an explicit `status` and `body` (for error paths).
     pub(crate) fn route(mut self, method: &str, path: &str, status: u16, body: &str) -> Self {
         self.router.routes.push(Route {
-            method: method.to_string(),
-            path: path.to_string(),
+            method: method.to_owned(),
+            path: path.to_owned(),
             status,
-            body: body.to_string(),
+            body: body.to_owned(),
         });
         self
     }
@@ -154,8 +154,8 @@ fn handle_conn(
         return;
     }
     let mut parts = start.trim_end().split(' ');
-    let method = parts.next().unwrap_or("").to_string();
-    let target = parts.next().unwrap_or("").to_string();
+    let method = parts.next().unwrap_or("").to_owned();
+    let target = parts.next().unwrap_or("").to_owned();
     let mut content_length = 0usize;
     loop {
         let mut line = String::new();

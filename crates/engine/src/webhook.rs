@@ -192,7 +192,7 @@ mod tests {
         let (trigger, runner, stop) = trigger_with(script);
         assert_eq!(
             trigger.drive(&runner, &FakeClock::new([]), &stop),
-            DriveOutcome::Faulted(REASON.to_string())
+            DriveOutcome::Faulted(REASON.to_owned())
         );
         assert_eq!(runner.runs(), 0, "a source that never started never runs");
     }
@@ -207,7 +207,7 @@ mod tests {
         let (trigger, runner, stop) = trigger_with(script);
         assert_eq!(
             trigger.drive(&runner, &FakeClock::new([]), &stop),
-            DriveOutcome::Faulted(REASON.to_string())
+            DriveOutcome::Faulted(REASON.to_owned())
         );
         assert_eq!(runner.runs(), 1, "the delivery before the death still ran");
     }
@@ -218,7 +218,7 @@ mod tests {
             method: "POST".into(),
             path: "/hook/***?source=forge".into(),
             body: "{\"msg\": \"fix ünï 日本 — it's\"}\r\n".into(),
-            headers: [("x-forge-event".to_string(), "push".to_string())].into(),
+            headers: [("x-forge-event".to_owned(), "push".to_owned())].into(),
         };
         let stop = StopToken::new();
         let script = DeliveryScript::new()

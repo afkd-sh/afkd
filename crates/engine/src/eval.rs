@@ -315,7 +315,7 @@ fn record_fault(interp: &Interpreter<'_>, ctx: &RunContext, reason: &str) {
     let id = ctx.trace.opened(
         ctx.trace_node,
         NodeKind::Lifecycle,
-        reason.to_string(),
+        reason.to_owned(),
         String::new(),
     );
     interp.narrate(&ctx.with_node(id), "fail", reason);
@@ -548,7 +548,7 @@ impl Evaluator<'_, '_> {
             None if outcome.status.was_timed_out() => {
                 format!("timed out after {}", spelled(SH_TIMEOUT))
             }
-            None => "killed by a signal".to_string(),
+            None => "killed by a signal".to_owned(),
         };
         Err(frame
             .fault(format!("command failed: {line} ({error})"))
@@ -644,7 +644,7 @@ impl Evaluator<'_, '_> {
         let id = ctx.trace.opened(
             ctx.trace_node,
             NodeKind::Workflow,
-            identity.to_string(),
+            identity.to_owned(),
             String::new(),
         );
         let started = self.seams.clock.now();

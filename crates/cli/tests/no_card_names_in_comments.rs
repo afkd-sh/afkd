@@ -107,7 +107,7 @@ fn card_names(text: &str) -> Vec<(usize, String)> {
     text.lines()
         .enumerate()
         .filter(|(_, line)| comment_part(line).is_some_and(names_a_card))
-        .map(|(i, line)| (i + 1, line.trim().to_string()))
+        .map(|(i, line)| (i + 1, line.trim().to_owned()))
         .collect()
 }
 

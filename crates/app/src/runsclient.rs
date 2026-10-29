@@ -117,7 +117,7 @@ mod tests {
 
     fn answer(json: &str, now_ms: u64) -> Frame {
         Frame::Meta(Meta::Runs {
-            json: json.to_string(),
+            json: json.to_owned(),
             now_ms,
         })
     }
@@ -207,7 +207,7 @@ mod tests {
         ];
         let refusal = |message: &str| {
             Frame::Meta(Meta::Error {
-                message: message.to_string(),
+                message: message.to_owned(),
             })
         };
         let unanswered = Err(format!("the daemon at {ENDPOINT} did not answer"));
@@ -230,7 +230,7 @@ mod tests {
                 "a refusal",
                 Some(refusal(message)),
                 false,
-                Err(message.to_string()),
+                Err(message.to_owned()),
             ));
         }
         for (label, tail, close, want) in rows {

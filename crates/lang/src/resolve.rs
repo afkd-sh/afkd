@@ -765,7 +765,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             packages: names
                 .packages
                 .iter()
-                .map(|(name, p)| (name.to_string(), p.pkg.to_string()))
+                .map(|(name, p)| (name.to_string(), p.pkg.to_owned()))
                 .collect(),
             unloaded: names.unloaded.iter().map(|n| n.to_string()).collect(),
             std: names.std.clone(),
@@ -774,7 +774,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 .iter()
                 .map(|(name, p)| {
                     let plugin = ImportedPlugin {
-                        install: p.install.to_string(),
+                        install: p.install.to_owned(),
                         shape: p.index.map(|i| installed[i].shape),
                     };
                     (name.to_string(), plugin)
@@ -938,7 +938,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     .chain(names.std.names().filter_map(|name| {
                         let package = names.std.bound(name)?;
                         let span = names.std.span_of(name)?;
-                        Some((name.to_string(), span, "std package", std_rename(package)))
+                        Some((name.to_owned(), span, "std package", std_rename(package)))
                     }))
                     .filter(|(name, ..)| self.top(file.id, name).is_some())
                     .collect();
@@ -1215,7 +1215,7 @@ impl<'p> Resolver<'p, '_> {
         }
         let mut diag = Diagnostic::error(span, format!("unknown name \"{name}\""));
         if let Some((path, bound)) = names.renamed(name) {
-            let read = member.map_or(bound.to_string(), |m| format!("{bound}.{m}"));
+            let read = member.map_or(bound.to_owned(), |m| format!("{bound}.{m}"));
             diag = diag.hint(format!(
                 "this file imports \"{path}\" as {bound}: write {read}"
             ));
@@ -1640,13 +1640,13 @@ impl<'p> Resolver<'p, '_> {
                 candidates.extend(self.type_names(pkg));
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),
-                    None if used == TypeUse::Instance => SCHEMA_HINT.to_string(),
+                    None if used == TypeUse::Instance => SCHEMA_HINT.to_owned(),
                     None => {
                         "the types are int, float, bool, string, duration, list[T], map[T], an \
                              enum or struct of this package or an imported one, and qualified \
                              types: a std package's types such as claude.Agent and fs.Error, and a \
                              plugin's handle types such as kanban.Card"
-                            .to_string()
+                            .to_owned()
                     }
                 }
             }
@@ -1661,7 +1661,7 @@ impl<'p> Resolver<'p, '_> {
                     .map(|p| p.name.as_str())
                     .collect();
                 if installs.is_empty() {
-                    "a qualified type is a std package's type such as core.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo".to_string()
+                    "a qualified type is a std package's type such as core.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo".to_owned()
                 } else {
                     import_hint(first, &installs)
                 }
@@ -1693,7 +1693,7 @@ impl<'p> Resolver<'p, '_> {
             }
             _ => (
                 format!("\"{written}\" is not a schema"),
-                SCHEMA_HINT.to_string(),
+                SCHEMA_HINT.to_owned(),
             ),
         };
         self.push(file, Diagnostic::error(name.span, message).hint(hint));
@@ -2595,10 +2595,10 @@ impl<'p> Resolver<'p, '_> {
                         value,
                         size: size.unwrap_or_default(),
                     };
-                    (name.to_string(), declared)
+                    (name.to_owned(), declared)
                 })
                 .collect();
-            packages.insert(pkg.to_string(), PackageNames { names });
+            packages.insert(pkg.to_owned(), PackageNames { names });
         }
         let mains = self
             .mains
@@ -2661,7 +2661,7 @@ pub(crate) fn type_not_value(span: Span, shown: &str, decl: &DeclValue) -> Diagn
             "enum",
             match decl.members.first() {
                 Some(first) => format!("write one of its members: {shown}.{}", first.name.name),
-                None => "an enum value is one of its members".to_string(),
+                None => "an enum value is one of its members".to_owned(),
             },
         ),
         DeclValue::Schema(_) => (
@@ -2686,7 +2686,7 @@ pub fn reserved_words() -> &'static [&'static str] {
 /// The qualified identity of `name` in package `pkg` (§3.6).
 pub(crate) fn identity(pkg: &str, name: &str) -> String {
     if pkg == MAIN {
-        name.to_string()
+        name.to_owned()
     } else {
         format!("{pkg}.{name}")
     }
@@ -2695,7 +2695,7 @@ pub(crate) fn identity(pkg: &str, name: &str) -> String {
 /// The identity of the `n`th of package main's `main` procs, from 0 in load order.
 fn main_identity(n: usize) -> String {
     match n {
-        0 => MAIN.to_string(),
+        0 => MAIN.to_owned(),
         n => format!("{MAIN}#{}", n + 1),
     }
 }
@@ -2819,7 +2819,7 @@ pub(crate) fn std_member_hint(member: &str, std: &StdBindings) -> Option<String>
 /// argument list as written, or `(d)` for a read that is no call.
 fn sleep_moved(span: Span, args: &str, std: &StdBindings) -> Diagnostic {
     let args = match args.trim_start() {
-        args if args.contains('\n') => "(…)".to_string(),
+        args if args.contains('\n') => "(…)".to_owned(),
         args => shortened(args),
     };
     let call = format!("{}.sleep{args}", std.namespace_name("time"));

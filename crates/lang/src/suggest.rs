@@ -58,7 +58,7 @@ pub(crate) fn habit_hint(word: &str) -> Option<String> {
     if let Some(b) = boolean_spelling(word) {
         return Some(format!("did you mean \"{b}\"?"));
     }
-    null_word(word).then(|| NO_NULL.to_string())
+    null_word(word).then(|| NO_NULL.to_owned())
 }
 
 /// `text` cut to its first 60 characters, ending in `…` if it was longer.
@@ -73,7 +73,7 @@ pub(crate) fn shortened(text: &str) -> String {
 /// Source `text` a hint quotes back: [`shortened`] when it is one line, else `…`.
 pub(crate) fn snippet(text: &str) -> String {
     if text.contains('\n') {
-        "…".to_string()
+        "…".to_owned()
     } else {
         shortened(text)
     }

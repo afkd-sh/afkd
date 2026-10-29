@@ -72,7 +72,7 @@ pub fn classify(stdout: &str) -> RunOutcome {
                 .get("result")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
-                .to_string();
+                .to_owned();
             RunOutcome::Finished {
                 turns,
                 cost,
@@ -220,7 +220,7 @@ impl DeclaresHostNeeds for ClaudeWorker {
     fn host_requirements(&self) -> Vec<HostRequirement> {
         vec![HostRequirement::Executable {
             program: self.program.clone(),
-            probe_args: vec!["--version".to_string()],
+            probe_args: vec!["--version".to_owned()],
         }]
     }
 }
@@ -715,7 +715,7 @@ mod tests {
                 .lines()
                 .next_back()
                 .unwrap_or_default()
-                .to_string()
+                .to_owned()
         };
 
         let task = WorkerTask::new("builder", "claude", "go", dir.path());
@@ -727,8 +727,8 @@ mod tests {
 
         let mut switch_on = task.clone();
         switch_on.extra_env.insert(
-            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".to_string(),
-            "0".to_string(),
+            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".to_owned(),
+            "0".to_owned(),
         );
         assert!(matches!(
             run_until_launched(&worker, &switch_on),
@@ -781,13 +781,13 @@ mod tests {
         assert_eq!(
             stdout,
             vec![
-                "[svc] [selfdev_critic] thinking\n".to_string(),
-                "[svc] [selfdev_critic] tool: Bash(cargo check)\n".to_string(),
+                "[svc] [selfdev_critic] thinking\n".to_owned(),
+                "[svc] [selfdev_critic] tool: Bash(cargo check)\n".to_owned(),
                 // The multi-line tool_result body: the prefix on EVERY physical line,
                 // no bare continuation, each line terminated.
-                "[svc] [selfdev_critic] tool result: 167-a\n".to_string(),
-                "[svc] [selfdev_critic] 168-b\n".to_string(),
-                "[svc] [selfdev_critic] 169-c\n".to_string(),
+                "[svc] [selfdev_critic] tool result: 167-a\n".to_owned(),
+                "[svc] [selfdev_critic] 168-b\n".to_owned(),
+                "[svc] [selfdev_critic] 169-c\n".to_owned(),
             ],
             "each event decoded+tagged, one line per event, in order: {seen:?}"
         );
@@ -823,7 +823,7 @@ mod tests {
             let lines = sink.texts();
             assert_eq!(
                 lines,
-                vec!["[svc] foo\n".to_string(), "[svc] bar\n".to_string()],
+                vec!["[svc] foo\n".to_owned(), "[svc] bar\n".to_owned()],
                 "input {input:?} should split into two prefixed lines, no spurious empty",
             );
         }
@@ -973,7 +973,7 @@ done"#,
                 v["message"]["content"][0]["text"]
                     .as_str()
                     .expect("a text block")
-                    .to_string()
+                    .to_owned()
             })
             .collect()
     }
@@ -1080,7 +1080,7 @@ done"#,
         assert!(rp.fs.contains(&(granted, FsMode::ReadWrite)));
         assert_eq!(
             recorded(&record),
-            vec!["do the thing".to_string(), "and one more thing".to_string()],
+            vec!["do the thing".to_owned(), "and one more thing".to_owned()],
             "both frames crossed the launcher prefix into the confined child"
         );
     }

@@ -185,7 +185,7 @@ impl DaemonLog {
     pub(crate) fn client(&self, id: Option<u64>, verb: &str, detail: Option<&str>) {
         let who = match id {
             Some(id) => format!("client #{id}"),
-            None => "client".to_string(),
+            None => "client".to_owned(),
         };
         match detail {
             Some(detail) => self.event(&format!("{who}: {verb} ({detail})")),
@@ -232,7 +232,7 @@ impl DaemonLog {
 /// Comma-joins `names`, or `(none)`, greppable in both forms.
 fn join_or_none(names: &[&str]) -> String {
     if names.is_empty() {
-        "(none)".to_string()
+        "(none)".to_owned()
     } else {
         names.join(",")
     }
@@ -311,12 +311,12 @@ mod tests {
         // journal — carry the byte-identical line: the console stamp, the `service:"afkd"`
         // record.
         for (format, expected) in [
-            (LogFormat::Console, "260626 17:42:09.123 hi\n".to_string()),
+            (LogFormat::Console, "260626 17:42:09.123 hi\n".to_owned()),
             (
                 LogFormat::Json,
                 "{\"ts\":\"2026-06-26T17:42:09.123\",\"service\":\"afkd\",\
                  \"stream\":\"stdout\",\"message\":\"hi\"}\n"
-                    .to_string(),
+                    .to_owned(),
             ),
         ] {
             let file = RecordingSink::shared();

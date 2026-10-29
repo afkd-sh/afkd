@@ -259,7 +259,7 @@ fn misnamed(diags: &mut Vec<Diagnostic>, ident: &Ident, noun: &str, case: Case) 
     }
     let hint = match case.fix(name) {
         Some(fixed) => format!("rename it to \"{fixed}\""),
-        None => "start it with a letter".to_string(),
+        None => "start it with a letter".to_owned(),
     };
     diags.push(
         Diagnostic::error(

@@ -1079,10 +1079,10 @@ mod tests {
             &ReportHandle::noop(),
             || {
                 faulted_beats += 1;
-                PollBeat::Faulted(reason.to_string())
+                PollBeat::Faulted(reason.to_owned())
             },
         );
-        assert_eq!(outcome, DriveOutcome::Faulted(reason.to_string()));
+        assert_eq!(outcome, DriveOutcome::Faulted(reason.to_owned()));
         assert_eq!(faulted_beats, 1, "the fault ended the loop on its own beat");
 
         // The same script, idling instead: every beat runs and the loop drains on the stop.
@@ -1835,7 +1835,7 @@ mod tests {
     /// kind's vocabulary: `daily` by time-of-day, `hourly` by minute-past-the-hour inside
     /// a one-hour window, `monthly` by day-of-month plus time.
     fn resume_triggers(due: &DueTracker) -> Vec<(&'static str, Box<dyn Trigger>)> {
-        let tz = "Asia/Singapore".to_string();
+        let tz = "Asia/Singapore".to_owned();
         let wall = || Box::new(FakeWallClock::new(resume_script()));
         let daily = CalendarTrigger::new(
             Schedule::Daily(DailySchedule::new(
@@ -2056,7 +2056,7 @@ mod tests {
         report: &ReportHandle,
         due: Option<&DueTracker>,
     ) -> Vec<(&'static str, Box<dyn Trigger>)> {
-        let tz = "Europe/Lisbon".to_string();
+        let tz = "Europe/Lisbon".to_owned();
         let wall = || Box::new(FakeWallClock::new([PARITY_NOW()]));
         let daily = CalendarTrigger::new(
             Schedule::Daily(DailySchedule::new(
@@ -2183,7 +2183,7 @@ mod tests {
         kinds.extend(
             wall_clock_triggers(&ReportHandle::noop(), None)
                 .into_iter()
-                .map(|(kind, trigger)| (kind.to_string(), trigger)),
+                .map(|(kind, trigger)| (kind.to_owned(), trigger)),
         );
         // …and every timed kind again with an **already-overdue** `catch_up` record: the
         // make-up is a pending run like any other, so a stop that arrived first drains

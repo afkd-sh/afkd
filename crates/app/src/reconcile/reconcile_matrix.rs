@@ -120,7 +120,7 @@ fn drift_between(old: &Config, new: &Config) -> Vec<String> {
 }
 
 fn names(v: &[&str]) -> Vec<String> {
-    v.iter().map(|s| (*s).to_string()).collect()
+    v.iter().map(|s| (*s).to_owned()).collect()
 }
 
 // --- Axes 3 + 4 on v2: code reaches agents, sandboxes and procs -------------
@@ -353,7 +353,7 @@ reacher :: service(manual) {
         for callee in ["p", "q"] {
             Arc::make_mut(&mut q.code).body.stmts.push(ir::Stmt {
                 kind: ir::StmtKind::Expr(ir::Expr::Call {
-                    callee: ir::Callee::Proc(callee.to_string()),
+                    callee: ir::Callee::Proc(callee.to_owned()),
                     args: Vec::new(),
                 }),
                 line: 0,

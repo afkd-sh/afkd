@@ -29,7 +29,7 @@ fn block(shape: Shape, source: &str) -> Vec<Found> {
     check(
         &Input::Block {
             shape,
-            source: source.to_string(),
+            source: source.to_owned(),
         },
         &plugins(),
     )
@@ -277,7 +277,7 @@ fn a_top_block_reads_as_top_afkd() {
 fn a_hundred_thousand_errors_in_one_file_build_in_linear_time() {
     let plugins = plugins();
     let text: String = (0..100_000).map(|i| format!("X{i} :: 1_\n")).collect();
-    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_string());
+    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
     let started = Instant::now();
     let (found, built) = build_tree(&[(ENTRY_FILE.into(), text)], &plugins, &env);
     let elapsed = started.elapsed();
@@ -300,15 +300,15 @@ fn every_finding_of_one_file_shares_its_one_source() {
             .windows(2)
             .all(|w| w[0].file.text().as_ptr() == w[1].file.text().as_ptr())
     };
-    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_string());
+    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
     let tree = [
         (
-            ENTRY_FILE.to_string(),
-            "import \"tools\"\nA :: 1_\nB :: 1_\n".to_string(),
+            ENTRY_FILE.to_owned(),
+            "import \"tools\"\nA :: 1_\nB :: 1_\n".to_owned(),
         ),
         (
-            "tools/tools.afkd".to_string(),
-            "// ツール ✓\nC :: 1_\nD :: 1_\n".to_string(),
+            "tools/tools.afkd".to_owned(),
+            "// ツール ✓\nC :: 1_\nD :: 1_\n".to_owned(),
         ),
     ];
     let (found, _) = build_tree(&tree, &plugins(), &env);
@@ -391,7 +391,7 @@ fn the_stand_ins_read_with_the_shape_their_header_declares() {
         .map(|p| p.dir.display().to_string())
         .collect();
     assert!(
-        installed.contains(&"plugins/@acme/kanban".to_string()),
+        installed.contains(&"plugins/@acme/kanban".to_owned()),
         "{installed:?}"
     );
 }
@@ -459,22 +459,22 @@ fn a_malformed_check_request_is_answered_with_its_error() {
         serde_json::json!({ "shape": "file", "files": files }).to_string()
     };
     for (request, expected) in [
-        ("not json".to_string(), "the request is not JSON"),
-        ("{}".to_string(), "the request names no `shape`"),
+        ("not json".to_owned(), "the request is not JSON"),
+        ("{}".to_owned(), "the request names no `shape`"),
         (
-            r#"{"shape":"steps"}"#.to_string(),
+            r#"{"shape":"steps"}"#.to_owned(),
             "a `steps` block needs its `source`",
         ),
         (
-            r#"{"shape":"frame","source":""}"#.to_string(),
+            r#"{"shape":"frame","source":""}"#.to_owned(),
             "unknown shape `frame`; known: complete, decl, steps, file, companion, top",
         ),
         (
-            r#"{"shape":"decl","files":[],"source":""}"#.to_string(),
+            r#"{"shape":"decl","files":[],"source":""}"#.to_owned(),
             "only a `file` tree has `files`",
         ),
         (
-            r#"{"shape":"file","source":""}"#.to_string(),
+            r#"{"shape":"file","source":""}"#.to_owned(),
             "a `file` tree needs `files`",
         ),
         (
@@ -499,7 +499,7 @@ fn a_malformed_check_request_is_answered_with_its_error() {
             "`daemon.afkd` is in the tree twice",
         ),
         (
-            r#"{"shape":"file","files":[{"path":"daemon.afkd"}]}"#.to_string(),
+            r#"{"shape":"file","files":[{"path":"daemon.afkd"}]}"#.to_owned(),
             "each of `files` is `{path, source}`",
         ),
     ] {

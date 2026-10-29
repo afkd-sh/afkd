@@ -362,7 +362,7 @@ impl Evaluator<'_, '_> {
             }
             (ns, name) => {
                 let (qualified, section) = match ns {
-                    None => (name.to_string(), "14.1"),
+                    None => (name.to_owned(), "14.1"),
                     Some(ns) => (format!("{ns}.{name}"), std_section(ns, name)),
                 };
                 Err(frame.fault(format!("`{qualified}` cannot run yet (lang-v2 §{section})")))
@@ -429,7 +429,7 @@ impl Evaluator<'_, '_> {
                 ctx.trace_node,
                 NodeKind::Lifecycle,
                 label,
-                "deferred".to_string(),
+                "deferred".to_owned(),
             );
             ctx.trace
                 .closed(id, NodeStatus::Ok, 0, None, None, None, None);
@@ -565,7 +565,7 @@ fn fs_error(path: String, fault: Option<String>) -> Val {
 fn outcome_error(outcome: Option<LifecycleOutcome>, timeout: Duration) -> Option<String> {
     match outcome {
         Some(LifecycleOutcome::TimedOut) => Some(format!("timed out after {}", spelled(timeout))),
-        Some(LifecycleOutcome::Refused) => Some(QUIT_REFUSAL.to_string()),
+        Some(LifecycleOutcome::Refused) => Some(QUIT_REFUSAL.to_owned()),
         _ => None,
     }
 }
@@ -574,7 +574,7 @@ fn outcome_error(outcome: Option<LifecycleOutcome>, timeout: Duration) -> Option
 /// is `message`.
 fn daemon_error(service: &str, message: String) -> Val {
     Val::Error(Box::new(
-        CallError::new(message).with("service", service.to_string()),
+        CallError::new(message).with("service", service.to_owned()),
     ))
 }
 
@@ -582,10 +582,10 @@ fn daemon_error(service: &str, message: String) -> Val {
 /// denied`, `is a directory`, `not UTF-8 text`, else the host's own text.
 fn read_reason(err: &io::Error) -> String {
     match err.kind() {
-        io::ErrorKind::NotFound => "no such file".to_string(),
-        io::ErrorKind::PermissionDenied => "permission denied".to_string(),
-        io::ErrorKind::IsADirectory => "is a directory".to_string(),
-        io::ErrorKind::InvalidData => "not UTF-8 text".to_string(),
+        io::ErrorKind::NotFound => "no such file".to_owned(),
+        io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
+        io::ErrorKind::IsADirectory => "is a directory".to_owned(),
+        io::ErrorKind::InvalidData => "not UTF-8 text".to_owned(),
         _ => err.to_string(),
     }
 }
@@ -595,9 +595,9 @@ fn read_reason(err: &io::Error) -> String {
 /// `is a directory`, else the host's own text.
 fn write_reason(err: &io::Error) -> String {
     match err.kind() {
-        io::ErrorKind::NotFound => "no such directory".to_string(),
-        io::ErrorKind::PermissionDenied => "permission denied".to_string(),
-        io::ErrorKind::IsADirectory => "is a directory".to_string(),
+        io::ErrorKind::NotFound => "no such directory".to_owned(),
+        io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
+        io::ErrorKind::IsADirectory => "is a directory".to_owned(),
         _ => err.to_string(),
     }
 }
@@ -634,7 +634,7 @@ fn parsed(number: Result<Val, &'static str>, zero: Val) -> Val {
     Val::Values(match number {
         Ok(number) => vec![number, Val::Nil],
         Err(reason) => {
-            let error = CallError::new(reason.to_string());
+            let error = CallError::new(reason.to_owned());
             vec![zero, Val::Error(Box::new(error))]
         }
     })
@@ -827,7 +827,7 @@ mod tests {
         for (err, read, write) in rows {
             assert_eq!(
                 (read_reason(&err), write_reason(&err)),
-                (read.to_string(), write.to_string()),
+                (read.to_owned(), write.to_owned()),
                 "{err:?}"
             );
         }

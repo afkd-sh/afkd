@@ -1512,11 +1512,11 @@ impl GatedCommands {
 
 impl CommandRunner for GatedCommands {
     fn run(&self, cmd: &str, _timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
-        let token = ctx.run_token.as_str().to_string();
+        let token = ctx.run_token.as_str().to_owned();
         self.seen
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push((cmd.to_string(), token.clone()));
+            .push((cmd.to_owned(), token.clone()));
         let mut state = self.gate.lock();
         state.in_flight += 1;
         state.peak = state.peak.max(state.in_flight);
@@ -1606,8 +1606,8 @@ impl ProcessGroups for GatedGroups {
         self.terminated
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push((token.to_string(), grace));
-        self.gate.lock().terminated.push(token.to_string());
+            .push((token.to_owned(), grace));
+        self.gate.lock().terminated.push(token.to_owned());
         self.gate.changed.notify_all();
     }
 
@@ -1629,9 +1629,9 @@ fn parallel_branches_are_numbered_nodes_under_the_statement() {
     assert_eq!(
         branches,
         [
-            (Some(id), "branch 1".to_string()),
-            (Some(id), "branch 2".to_string()),
-            (Some(id), "branch 3".to_string()),
+            (Some(id), "branch 1".to_owned()),
+            (Some(id), "branch 2".to_owned()),
+            (Some(id), "branch 3".to_owned()),
         ]
     );
     assert_eq!(h.closed("parallel(max=1)").0, NodeStatus::Ok);
@@ -1968,9 +1968,9 @@ fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
     assert_eq!(
         children,
         [
-            (Some(jail), NodeKind::Agent, "builder".to_string()),
-            (Some(jail), NodeKind::Cmd, "echo 'after — 後'".to_string()),
-            (Some(jail), NodeKind::Lifecycle, reason(&fault).to_string()),
+            (Some(jail), NodeKind::Agent, "builder".to_owned()),
+            (Some(jail), NodeKind::Cmd, "echo 'after — 後'".to_owned()),
+            (Some(jail), NodeKind::Lifecycle, reason(&fault).to_owned()),
         ]
     );
     let closed = h.events().into_iter().find_map(|ev| match ev {
@@ -2087,7 +2087,7 @@ fn a_fault_is_recorded_once_as_a_failed_root() {
         let h = Harness::new(row.body, row.rest);
         let (signal, record) = h.recorded_run();
         assert_eq!(signal, h.fault(row.at, row.message), "{}", row.body);
-        let located = reason(&signal).to_string();
+        let located = reason(&signal).to_owned();
         assert_eq!(
             record.faults(),
             [(None, located.clone(), Some(NodeStatus::Failed))],
@@ -2254,7 +2254,7 @@ fn sh_passes_its_options_alike_in_either_form() {
         })
         .collect();
     let h = Harness::new(&body, "");
-    let base = BTreeMap::from([("BASE".to_string(), "x".to_string())]);
+    let base = BTreeMap::from([("BASE".to_owned(), "x".to_owned())]);
     let ctx = h.ctx().with_env(&base);
     assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
     let shells = h.commands.shells();
@@ -2310,9 +2310,9 @@ fn sh_passes_its_options_alike_in_either_form() {
         ]
     );
     let overlaid = BTreeMap::from([
-        ("A".to_string(), "1".to_string()),
-        ("B-2".to_string(), "日本\ntwo".to_string()),
-        ("BASE".to_string(), "x".to_string()),
+        ("A".to_owned(), "1".to_owned()),
+        ("B-2".to_owned(), "日本\ntwo".to_owned()),
+        ("BASE".to_owned(), "x".to_owned()),
     ]);
     assert_eq!(shells[4].extra_env, overlaid);
     for call in [&shells[0], &shells[8]] {
@@ -2725,10 +2725,10 @@ hook :: service(webhook) {
     assert_eq!(
         h.commands.seen(),
         [
-            "echo 'POST' '/hook/***?source=forge' 'push' '2'".to_string(),
+            "echo 'POST' '/hook/***?source=forge' 'push' '2'".to_owned(),
             format!("echo {}", shell_quote(body)),
-            "echo '' '' 'none' '0'".to_string(),
-            "echo ''".to_string(),
+            "echo '' '' 'none' '0'".to_owned(),
+            "echo ''".to_owned(),
         ]
     );
 }
@@ -2775,8 +2775,8 @@ fn outcome_and_item_reach_the_hooks() {
     assert_eq!(
         h.commands.seen(),
         [
-            "echo claimed '7 ✓' 'card:7 ✓'".to_string(),
-            "echo done 'card:7 ✓' 'true' '1m30s'".to_string(),
+            "echo claimed '7 ✓' 'card:7 ✓'".to_owned(),
+            "echo done 'card:7 ✓' 'true' '1m30s'".to_owned(),
             format!("echo failed 'card:7 ✓' after '1s': {}", shell_quote(error)),
         ]
     );
@@ -2787,14 +2787,14 @@ fn outcome_and_item_reach_the_hooks() {
 fn card_slots(line: &str) -> String {
     let slot = |head: &str, name: &str| format!("  {head} {{\n    $ echo {name} {line}\n  }}\n");
     [
-        "import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {\n".to_string(),
+        "import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {\n".to_owned(),
         slot("on_claim proc(card: kanban.Card)", "claim"),
-        "  on_run proc(run: core.Run, card: kanban.Card) {\n    for label in card.labels {\n      $ echo label #{label}\n    }\n".to_string(),
+        "  on_run proc(run: core.Run, card: kanban.Card) {\n    for label in card.labels {\n      $ echo label #{label}\n    }\n".to_owned(),
         format!("    $ echo run {line}\n    $ echo ran\n  }}\n"),
         slot("on_done proc(_: core.Run, card: kanban.Card, _: core.Outcome)", "done"),
         slot("on_fail proc(_: core.Run, card: kanban.Card, _: core.Outcome)", "fail"),
         slot("on_park proc(_: core.Run, card: kanban.Card, _: core.Outcome)", "park"),
-        "}\n".to_string(),
+        "}\n".to_owned(),
     ]
     .concat()
 }
@@ -2805,10 +2805,10 @@ fn card(title: Option<&str>, url: Option<&str>, labels: &[&str]) -> Payload {
     let text = |t: Option<&str>| t.map(|t| Value::Str(t.into()));
     let mut item = Item::new("c-7", "kanban:c-7");
     item.fields = BTreeMap::from([
-        ("title".to_string(), text(title)),
-        ("url".to_string(), text(url)),
+        ("title".to_owned(), text(title)),
+        ("url".to_owned(), text(url)),
         (
-            "labels".to_string(),
+            "labels".to_owned(),
             Some(Value::List(
                 labels.iter().map(|l| Value::Str((*l).into())).collect(),
             )),
@@ -2852,10 +2852,10 @@ fn a_handle_reads_the_fields_its_plugin_sent_in_every_slot() {
         h.commands.seen(),
         [
             line("claim"),
-            "echo label 'bug'".to_string(),
-            "echo label '優先 ✓'".to_string(),
+            "echo label 'bug'".to_owned(),
+            "echo label '優先 ✓'".to_owned(),
             line("run"),
-            "echo ran".to_string(),
+            "echo ran".to_owned(),
             line("done"),
             line("fail"),
             line("park"),
@@ -2942,8 +2942,8 @@ fn finished(
         turns,
         cost,
         tokens: None,
-        text: text.to_string(),
-        session: session.map(str::to_string),
+        text: text.to_owned(),
+        session: session.map(str::to_owned),
         fields: BTreeMap::new(),
     }
 }
@@ -3141,7 +3141,7 @@ fn a_failed_send_never_fails_the_run() {
             check: |h| {
                 assert_eq!(
                     session_keys(h),
-                    [Some("review ✓".to_string()), Some("review ✓".to_string())]
+                    [Some("review ✓".to_owned()), Some("review ✓".to_owned())]
                 )
             },
         },
@@ -3182,7 +3182,7 @@ fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
     let h = Harness::files(&[("daemon.afkd", &src)]);
     let session = |name: &str| {
         let agent = h.config.agents.iter().find(|a| a.name == name).unwrap();
-        agent.settings.scalar("session").ok().map(str::to_string)
+        agent.settings.scalar("session").ok().map(str::to_owned)
     };
     assert_eq!(session("cold"), None);
     assert_eq!(session("groomer").as_deref(), Some("@{run:thread}"));
@@ -3205,14 +3205,14 @@ fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
             )
         })
         .collect();
-    let claim = Some("card 42: fix ünï".to_string());
-    let site = Some("site".to_string());
+    let claim = Some("card 42: fix ünï".to_owned());
+    let site = Some("site".to_owned());
     assert_eq!(
         sent,
         [
-            (site.clone(), "cold".to_string(), claim.clone()),
-            (site.clone(), "groomer".to_string(), claim.clone()),
-            (site, "keeper".to_string(), claim),
+            (site.clone(), "cold".to_owned(), claim.clone()),
+            (site.clone(), "groomer".to_owned(), claim.clone()),
+            (site, "keeper".to_owned(), claim),
         ]
     );
 }
@@ -3284,14 +3284,14 @@ review :: proc(chat: claude.Session) {
         h.worker.push(RunOutcome::finished());
     }
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
-    let chat = Some("run1/session-1".to_string());
+    let chat = Some("run1/session-1".to_owned());
     assert_eq!(
         session_keys(&h),
         [
             chat.clone(),
             chat.clone(),
             chat,
-            Some("kanban:c-7 ✓ 日本".to_string()),
+            Some("kanban:c-7 ✓ 日本".to_owned()),
             None,
         ]
     );
@@ -3327,7 +3327,7 @@ fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
             "{run}"
         );
     }
-    let key = |k: &str| Some(k.to_string());
+    let key = |k: &str| Some(k.to_owned());
     assert_eq!(
         session_keys(&h),
         [
@@ -3409,7 +3409,7 @@ fn a_session_value_is_its_conversation_wherever_it_is_held() {
             "echo 'true' 'naïve — 素朴'"
         ]
     );
-    let chat = Some("run1/session-1".to_string());
+    let chat = Some("run1/session-1".to_owned());
     assert_eq!(session_keys(&h), [chat.clone(), chat.clone(), chat]);
 }
 
@@ -3887,7 +3887,7 @@ fn each_fs_write_ends_as_its_target_and_flags_say() {
         assert_eq!(signal, Signal::Proceed, "{}", row.call);
         let path = row.label.split_once(' ').unwrap().1;
         let (read, status, tag) = match row.error {
-            None => ("echo nil".to_string(), NodeStatus::Ok, "OK"),
+            None => ("echo nil".to_owned(), NodeStatus::Ok, "OK"),
             Some(message) => (
                 format!("echo {} — {}", shell_quote(path), shell_quote(message)),
                 NodeStatus::Failed,
@@ -4542,11 +4542,11 @@ fn io_prints_go_through_the_command_seam() {
     assert_eq!(
         h.commands.printed(),
         [
-            (LogStream::Stdout, "a ".to_string()),
-            (LogStream::Stdout, "日本 ✓\nsecond\n".to_string()),
-            (LogStream::Stdout, "\n".to_string()),
+            (LogStream::Stdout, "a ".to_owned()),
+            (LogStream::Stdout, "日本 ✓\nsecond\n".to_owned()),
+            (LogStream::Stdout, "\n".to_owned()),
             (LogStream::Stdout, String::new()),
-            (LogStream::Stderr, "done\n".to_string()),
+            (LogStream::Stderr, "done\n".to_owned()),
         ]
     );
     assert_eq!(h.commands.seen(), ["echo between"]);
@@ -4598,7 +4598,7 @@ fn a_failed_stderr_print_is_dropped() {
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.printed(),
-        [(LogStream::Stderr, "warned\n".to_string())]
+        [(LogStream::Stderr, "warned\n".to_owned())]
     );
     assert_eq!(h.commands.seen(), ["echo after"]);
 }
@@ -4679,10 +4679,7 @@ $ echo #{env.get(empty) ?? "fallback ünï"}"##,
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        [
-            format!("echo {}", shell_quote(&path)),
-            "echo ''".to_string()
-        ]
+        [format!("echo {}", shell_quote(&path)), "echo ''".to_owned()]
     );
 }
 
@@ -5109,7 +5106,7 @@ struct RecordingActions {
 impl RecordingActions {
     fn refusing(action: &str, error: &str) -> Arc<Self> {
         Arc::new(Self {
-            refused: BTreeMap::from([(action.to_string(), error.to_string())]),
+            refused: BTreeMap::from([(action.to_owned(), error.to_owned())]),
             ..Self::default()
         })
     }
@@ -5144,7 +5141,7 @@ impl PluginActions for RecordingActions {
         self.calls
             .lock()
             .unwrap()
-            .push((install.to_string(), action.to_string(), args));
+            .push((install.to_owned(), action.to_owned(), args));
         let error = self.refused.get(action).cloned().unwrap_or_default();
         Ok(ActionEnd {
             ok: error.is_empty(),
@@ -5161,7 +5158,7 @@ impl PluginActions for RecordingActions {
     ) -> Result<Box<dyn PluginScope>, String> {
         let entry = |verb: &str| {
             (
-                install.to_string(),
+                install.to_owned(),
                 format!("{verb} {withable}"),
                 args.clone(),
             )
@@ -5229,8 +5226,8 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
         plugin.calls(),
         [
             (
-                "@test/kanban".to_string(),
-                "move_to".to_string(),
+                "@test/kanban".to_owned(),
+                "move_to".to_owned(),
                 vec![
                     (None, text("In Progress — 進行中 ✓")),
                     (Some("at".into()), text("top")),
@@ -5275,7 +5272,7 @@ struct RecordingCalls {
 impl RecordingCalls {
     fn refusing(action: &str, error: &str) -> Self {
         Self {
-            refused: BTreeMap::from([(action.to_string(), error.to_string())]),
+            refused: BTreeMap::from([(action.to_owned(), error.to_owned())]),
             ..Self::default()
         }
     }
@@ -5294,8 +5291,8 @@ impl PluginCalls for RecordingCalls {
         ctx: &RunContext,
     ) -> Result<ActionEnd, String> {
         self.calls.lock().unwrap().push((
-            install.to_string(),
-            action.to_string(),
+            install.to_owned(),
+            action.to_owned(),
             args,
             ctx.working_dir.clone(),
         ));
@@ -5316,7 +5313,7 @@ impl PluginCalls for RecordingCalls {
     ) -> Result<Box<dyn PluginScope>, String> {
         let entry = |verb: &str| {
             (
-                install.to_string(),
+                install.to_owned(),
                 format!("{verb} {withable}"),
                 args.clone(),
                 ctx.working_dir.clone(),
@@ -5472,14 +5469,14 @@ fn scope_card() -> Payload {
 fn scope_card_arg() -> (Option<String>, Value) {
     let text = |t: &str| Value::Str(t.into());
     let value = Value::Map(afkd_lang::Entries::from([
-        ("id".to_string(), text("c-7")),
-        ("key".to_string(), text("kanban:c-7")),
+        ("id".to_owned(), text("c-7")),
+        ("key".to_owned(), text("kanban:c-7")),
         (
-            "title".to_string(),
+            "title".to_owned(),
             text("Fix the \"login\" page — 看板 ✓\nsecond line `$(id)`"),
         ),
         (
-            "labels".to_string(),
+            "labels".to_owned(),
             Value::List(vec![text("bug"), text("優先")]),
         ),
     ]));
@@ -5513,7 +5510,7 @@ fn a_plugin_withable_runs_its_block_inside_the_plugins_scope() {
     let plugin = Arc::new(RecordingActions::default());
     assert_eq!(h.run_over(&h.commands, &h.carded(&plugin)), Signal::Proceed);
     let text = |t: &str| Value::Str(t.into());
-    let call = |name: &str, args| ("@test/kanban".to_string(), name.to_string(), args);
+    let call = |name: &str, args| ("@test/kanban".to_owned(), name.to_owned(), args);
     assert_eq!(
         plugin.calls(),
         [
@@ -5622,7 +5619,7 @@ impl CommandRunner for LaneProbe {
         self.log
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push((cmd.to_string(), self.lane.held()));
+            .push((cmd.to_owned(), self.lane.held()));
         self.inner.run(cmd, timeout, ctx)
     }
 
@@ -5668,9 +5665,9 @@ fn a_block_holds_one_place_while_it_runs_and_none_before_or_after() {
     assert_eq!(
         probe.seen(),
         [
-            ("./fetch.sh".to_string(), 0),
-            ("./build.sh --target 'x86_64 — 重い'".to_string(), 1),
-            ("./report.sh".to_string(), 0),
+            ("./fetch.sh".to_owned(), 0),
+            ("./build.sh --target 'x86_64 — 重い'".to_owned(), 1),
+            ("./report.sh".to_owned(), 0),
         ]
     );
     let (queue, parent, kind) = h.node("heavy");
@@ -5687,7 +5684,7 @@ fn a_block_holds_one_place_while_it_runs_and_none_before_or_after() {
     assert!(h
         .reporter
         .snapshot()
-        .contains(&"step:site:queue heavy".to_string()));
+        .contains(&"step:site:queue heavy".to_owned()));
     assert!(
         !h.reporter
             .snapshot()
@@ -5716,7 +5713,7 @@ fn a_block_on_a_full_lane_waits_for_its_place_and_reports_the_wait() {
         let run = scope.spawn(|| h.run_over(&probe, &ctx));
         settle_or_cut(&ctx.stop, || lane.waiting() == 1);
         std::thread::sleep(crate::sync::STOP_POLL * 2);
-        assert_eq!(probe.seen(), [("echo before".to_string(), 1)]);
+        assert_eq!(probe.seen(), [("echo before".to_owned(), 1)]);
         assert_eq!(
             h.reporter.snapshot().last().unwrap(),
             "run_queued:site:heavy"
@@ -5728,9 +5725,9 @@ fn a_block_on_a_full_lane_waits_for_its_place_and_reports_the_wait() {
     assert_eq!(
         probe.seen(),
         [
-            ("echo before".to_string(), 1),
-            ("echo inside".to_string(), 1),
-            ("echo after".to_string(), 0),
+            ("echo before".to_owned(), 1),
+            ("echo inside".to_owned(), 1),
+            ("echo after".to_owned(), 0),
         ]
     );
     let lane_events: Vec<String> = h
@@ -5756,8 +5753,8 @@ fn a_block_on_a_full_lane_waits_for_its_place_and_reports_the_wait() {
     assert_eq!(
         kinds,
         [
-            (None, NodeKind::QueueWait, "heavy".to_string()),
-            (None, NodeKind::Queue, "heavy".to_string()),
+            (None, NodeKind::QueueWait, "heavy".to_owned()),
+            (None, NodeKind::Queue, "heavy".to_owned()),
         ]
     );
     let wait = h
@@ -5796,7 +5793,7 @@ impl StepsRunner for LowRun {
         self.0
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(("low".to_string(), self.1.held()));
+            .push(("low".to_owned(), self.1.held()));
         Signal::Proceed
     }
 
@@ -5852,9 +5849,9 @@ fn blocks_take_the_lane_by_priority_then_arrival_beside_service_runs() {
     assert_eq!(
         order,
         [
-            ("echo in-high".to_string(), 1),
-            ("echo in-normal".to_string(), 1),
-            ("low".to_string(), 1),
+            ("echo in-high".to_owned(), 1),
+            ("echo in-normal".to_owned(), 1),
+            ("low".to_owned(), 1),
         ]
     );
 }
@@ -5876,7 +5873,7 @@ fn a_paused_lane_holds_a_block_until_its_capacity_lets_it_in() {
         settle_or_cut(&ctx.stop, || lane.waiting() == 1);
         std::thread::sleep(crate::sync::STOP_POLL * 2);
         assert_eq!(lane.held(), 0, "the paused lane granted a place");
-        assert_eq!(probe.seen(), [("echo before".to_string(), 0)]);
+        assert_eq!(probe.seen(), [("echo before".to_owned(), 0)]);
         lane.set_capacity(1);
         run.join().unwrap()
     });
@@ -5884,9 +5881,9 @@ fn a_paused_lane_holds_a_block_until_its_capacity_lets_it_in() {
     assert_eq!(
         probe.seen(),
         [
-            ("echo before".to_string(), 0),
-            ("echo inside".to_string(), 1),
-            ("echo after".to_string(), 0),
+            ("echo before".to_owned(), 0),
+            ("echo inside".to_owned(), 1),
+            ("echo after".to_owned(), 0),
         ]
     );
 }
@@ -5942,10 +5939,10 @@ fn a_lane_the_run_holds_takes_no_second_place() {
     assert_eq!(
         seen,
         [
-            ("echo 'a — 並列'".to_string(), 1),
-            ("echo b".to_string(), 1),
-            ("echo inner".to_string(), 1),
-            ("echo out".to_string(), 0),
+            ("echo 'a — 並列'".to_owned(), 1),
+            ("echo b".to_owned(), 1),
+            ("echo inner".to_owned(), 1),
+            ("echo out".to_owned(), 0),
         ]
     );
     let queues = h
@@ -5981,7 +5978,7 @@ fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
         signal,
         h.fault("with queue(heavy)", "stopped while waiting on queue heavy")
     );
-    assert_eq!(probe.seen(), [("echo before".to_string(), 1)]);
+    assert_eq!(probe.seen(), [("echo before".to_owned(), 1)]);
     assert_eq!(h.closed("heavy").0, NodeStatus::Killed);
     assert_eq!(h.node("heavy").2, NodeKind::QueueWait);
     let lane_events: Vec<String> = h
@@ -6006,5 +6003,5 @@ fn a_stop_cuts_a_blocks_lane_wait_and_fails_at_the_with() {
     let ctx = h.ctx();
     ctx.stop.wind_down();
     assert_eq!(h.run_over(&probe, &ctx), Signal::Proceed);
-    assert_eq!(probe.seen()[1], ("echo inside".to_string(), 1));
+    assert_eq!(probe.seen()[1], ("echo inside".to_owned(), 1));
 }

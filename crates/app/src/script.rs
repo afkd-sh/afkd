@@ -204,7 +204,7 @@ fn watch_interrupts(
     };
     let (groups, token, stop, interrupted) = (
         Arc::clone(groups),
-        token.to_string(),
+        token.to_owned(),
         stop.clone(),
         Arc::clone(interrupted),
     );
@@ -316,7 +316,7 @@ impl Reporter for ScriptReporter {
                 .line
                 .strip_prefix("afkd reload: ")
                 .unwrap_or(&report.line)
-                .to_string()),
+                .to_owned()),
         }
     }
 
@@ -340,14 +340,14 @@ impl Reporter for ScriptReporter {
     ) -> Result<(), String> {
         // The checker and the interpreter bound it to 0 to 32.
         let capacity = capacity.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
-        let report = request_capacity(&mut Self::target()?, queue.to_string(), capacity)?;
+        let report = request_capacity(&mut Self::target()?, queue.to_owned(), capacity)?;
         match report.ok {
             true => Ok(()),
             false => Err(report
                 .line
                 .strip_prefix("afkd queue: ")
                 .unwrap_or(&report.line)
-                .to_string()),
+                .to_owned()),
         }
     }
 
@@ -360,7 +360,7 @@ impl Reporter for ScriptReporter {
         }
         // A dup of fd 0, read unbuffered, so a later `$` line sees the rest of stdin.
         let mut stdin = File::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
-        let prompt = prompt.to_string();
+        let prompt = prompt.to_owned();
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
             .name("afkd-script-stdin".into())

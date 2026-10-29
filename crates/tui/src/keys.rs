@@ -189,7 +189,7 @@ pub type Action = (Scope, &'static str);
 /// keys. Uppercasing is lossless: the binding grammar admits only `ctrl-r`, never `ctrl-R`.
 fn glyph(chord: KeyChord) -> String {
     let key = match chord.key {
-        KeyToken::Named(named) => named_glyph(named).to_string(),
+        KeyToken::Named(named) => named_glyph(named).to_owned(),
         KeyToken::Char(c) if chord.ctrl => c.to_ascii_uppercase().to_string(),
         KeyToken::Char(c) => c.to_string(),
     };
@@ -290,7 +290,7 @@ impl Keys<'_> {
     pub(crate) fn pair(&self, first: Action, second: Action) -> Option<String> {
         let (a, b) = (self.primary(first)?, self.primary(second)?);
         let b = match (a.strip_prefix("Ctrl+"), b.strip_prefix("Ctrl+")) {
-            (Some(_), Some(rest)) => rest.to_string(),
+            (Some(_), Some(rest)) => rest.to_owned(),
             _ => b,
         };
         Some(format!("{a}/{b}"))

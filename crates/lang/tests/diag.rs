@@ -145,7 +145,7 @@ fn read_text(text: &str) -> serde_json::Value {
         labels
             .iter()
             .filter_map(|l| l.strip_prefix(&format!("  {kind}: ")))
-            .map(str::to_string)
+            .map(str::to_owned)
             .collect()
     };
     serde_json::json!({

@@ -47,7 +47,7 @@ fn fake_now(value: Option<&str>) -> Option<Timestamp> {
 pub fn zone_names() -> Vec<String> {
     let mut names: Vec<String> = jiff::tz::db()
         .available()
-        .map(|name| name.as_str().to_string())
+        .map(|name| name.as_str().to_owned())
         .collect();
     names.sort();
     names
@@ -127,23 +127,23 @@ mod tests {
         let mut cases = vec![
             // New York is EDT (-04:00) in June and EST (-05:00) in January.
             (
-                "2026-06-24T12:00:00Z".to_string(),
+                "2026-06-24T12:00:00Z".to_owned(),
                 new_york.clone(),
                 civil(2026, 6, 24, 8, 0, 0, Weekday::Wed),
             ),
             (
-                "2026-01-15T12:00:00Z".to_string(),
+                "2026-01-15T12:00:00Z".to_owned(),
                 new_york,
                 civil(2026, 1, 15, 7, 0, 0, Weekday::Thu),
             ),
             (
-                "2026-06-24T09:30:45Z".to_string(),
+                "2026-06-24T09:30:45Z".to_owned(),
                 utc.clone(),
                 civil(2026, 6, 24, 9, 30, 45, Weekday::Wed),
             ),
             // A real IANA name resolves to that zone, not the system fallback.
             (
-                "2026-06-24T08:00:00Z".to_string(),
+                "2026-06-24T08:00:00Z".to_owned(),
                 resolve_zone("UTC"),
                 civil(2026, 6, 24, 8, 0, 0, Weekday::Wed),
             ),

@@ -101,7 +101,7 @@ pub fn format_settings(src: &str) -> Result<String, FormatError> {
 }
 
 fn unsound(check: &str) -> FormatError {
-    FormatError::Unsound(check.to_string())
+    FormatError::Unsound(check.to_owned())
 }
 
 /// Checks `out` holds the comments of `src`, each as often, line ends aside.

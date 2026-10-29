@@ -879,12 +879,12 @@ impl<'p> Resolver<'p, '_> {
             };
             match (&setting.value, field.slot(), &field.ty) {
                 (SettingValue::Slot(_), Some(_), _) => {
-                    slots.insert(key.to_string(), slot_identity(&identity, key));
+                    slots.insert(key.to_owned(), slot_identity(&identity, key));
                 }
                 (SettingValue::Expr(expr), None, Some(ty)) => {
                     match self.eval_field(cx, expr, ty, file) {
                         Some(value) => {
-                            fields.insert(key.to_string(), value);
+                            fields.insert(key.to_owned(), value);
                         }
                         None => ok = false,
                     }
@@ -893,7 +893,7 @@ impl<'p> Resolver<'p, '_> {
                 (SettingValue::Block(block), None, Some(ty))
                     if block.stmts.is_empty() && takes_map(ty) =>
                 {
-                    fields.insert(key.to_string(), Value::Map(Entries::new()));
+                    fields.insert(key.to_owned(), Value::Map(Entries::new()));
                 }
                 _ => ok = false,
             }
@@ -913,7 +913,7 @@ impl<'p> Resolver<'p, '_> {
             };
             match value {
                 Some(value) => {
-                    fields.insert(key.to_string(), value);
+                    fields.insert(key.to_owned(), value);
                 }
                 None => ok = false,
             }
@@ -1270,7 +1270,7 @@ impl<'p> Resolver<'p, '_> {
                     None => {
                         let noun = if items.len() == 1 { "item" } else { "items" };
                         let hint = match items.len() {
-                            0 => "the list is empty".to_string(),
+                            0 => "the list is empty".to_owned(),
                             n => format!("its indexes are 0 to {}", n - 1),
                         };
                         self.push(

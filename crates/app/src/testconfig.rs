@@ -34,7 +34,7 @@ pub(crate) fn kind_imports(kind: &str) -> String {
         "interval" | "daily" | "hourly" | "monthly" | "manual" | "fswatch" | "webhook" => {
             format!("import \"core\"; import \"core:{kind}\"")
         }
-        _ => "import \"core\"".to_string(),
+        _ => "import \"core\"".to_owned(),
     }
 }
 

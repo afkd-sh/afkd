@@ -230,12 +230,12 @@ impl ConfigError {
     /// The `→ fix` hint for the findings card; empty when a fault has no one-line fix.
     pub fn fix_note(&self) -> String {
         match self {
-            ConfigError::ReadMainConfig { .. } => "Create it, or pass a path".to_string(),
+            ConfigError::ReadMainConfig { .. } => "Create it, or pass a path".to_owned(),
             ConfigError::NotAfkdFile { .. } => {
-                "Rewrite it as daemon.afkd; afkd no longer reads a v1 config".to_string()
+                "Rewrite it as daemon.afkd; afkd no longer reads a v1 config".to_owned()
             }
             ConfigError::PluginManifest { .. } => {
-                "Fix the manifest, or remove the plugin directory".to_string()
+                "Fix the manifest, or remove the plugin directory".to_owned()
             }
             // Empty when no candidate is close enough.
             ConfigError::UnknownKind { suggestion, .. } => suggestion
@@ -245,22 +245,22 @@ impl ConfigError {
             // The provider's own suggestion is already folded into `problem`.
             ConfigError::InvalidSetting { .. } => String::new(),
             ConfigError::KeyUnknownScope { .. } => {
-                "Valid scopes: global, overview, output, info, confirm".to_string()
+                "Valid scopes: global, overview, output, info, confirm".to_owned()
             }
             ConfigError::KeyUnknownAction { .. } => {
-                "See examples/tour/top.afkd for the actions each scope binds".to_string()
+                "See examples/tour/top.afkd for the actions each scope binds".to_owned()
             }
             ConfigError::KeyUnknownToken { .. } => {
-                "Use a named key (up/enter/…), a printable char, or ctrl-<key>".to_string()
+                "Use a named key (up/enter/…), a printable char, or ctrl-<key>".to_owned()
             }
             ConfigError::KeySequenceUnsupported { .. } => {
-                "Bind a single key or one ctrl-<key> chord".to_string()
+                "Bind a single key or one ctrl-<key> chord".to_owned()
             }
             ConfigError::KeyCtrlUppercase { chord, .. } => format!(
                 "Write `{}` — the terminal cannot distinguish Ctrl+Shift",
                 chord.to_ascii_lowercase()
             ),
-            ConfigError::KeyCollision { .. } => "Rebind one of the two actions".to_string(),
+            ConfigError::KeyCollision { .. } => "Rebind one of the two actions".to_owned(),
             // The hints ride inside the rendered block.
             ConfigError::Lang { .. } => String::new(),
         }

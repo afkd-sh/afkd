@@ -99,7 +99,7 @@ impl Frame {
     /// Declares `name` in the innermost scope.
     pub(crate) fn declare(&mut self, name: &str, value: Val) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), value);
+            scope.insert(name.to_owned(), value);
         }
     }
 
@@ -236,7 +236,7 @@ pub(crate) fn out_of_range(at: i64, len: usize) -> String {
 
 /// A missing map key read without `??`, the key in the language's string form.
 pub(crate) fn missing_key(key: &str) -> String {
-    format!("no key {}", afkd_lang::Value::Str(key.to_string()))
+    format!("no key {}", afkd_lang::Value::Str(key.to_owned()))
 }
 
 #[cfg(test)]
@@ -296,7 +296,7 @@ mod tests {
                 .assign("v", &path, op, Val::Int(1))
                 .map(|()| frame.get("v").cloned().unwrap())
                 .map_err(|fault| fault.reason);
-            assert_eq!(got, expected.map_err(str::to_string), "{path:?}");
+            assert_eq!(got, expected.map_err(str::to_owned), "{path:?}");
         }
     }
 }

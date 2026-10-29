@@ -304,7 +304,7 @@ Inter-|   Receive                                                |  Transmit
         let garbled = format!("{NET_DEV}  eth1: 4\u{fffd}2 1 0 0 0 0 0 0 99 1 0 0 0 0 0 0\n");
         let lo_only: String = NET_DEV.lines().take(3).map(|l| format!("{l}\n")).collect();
         for (net_dev, expected) in [
-            (NET_DEV.to_string(), (1_500_000, 325_000)),
+            (NET_DEV.to_owned(), (1_500_000, 325_000)),
             (partial, (1_500_000, 325_000)),
             (garbled, (1_500_000, 325_000)),
             (lo_only, (0, 0)),

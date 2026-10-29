@@ -213,7 +213,7 @@ impl FileImports {
         for import in &file.imports {
             match import.kind {
                 ImportKind::Package => imports.packages.push(PackageImport {
-                    name: leaf(&import.path).to_string(),
+                    name: leaf(&import.path).to_owned(),
                     path: import.path.clone(),
                     alias: import.alias.clone(),
                     path_span: import.path_span,
@@ -789,7 +789,7 @@ impl<'a> Loader<'a> {
             let names: Vec<&str> = importable.iter().map(String::as_str).collect();
             diagnostic = diagnostic.hint(match nearest(path, &names) {
                 Some(near) => format!("did you mean import \"{near}\"?"),
-                None => "create the directory, or import one the note lists".to_string(),
+                None => "create the directory, or import one the note lists".to_owned(),
             });
             return Err(Some(diagnostic.note(importable_note(&importable))));
         }
@@ -834,7 +834,7 @@ impl<'a> Loader<'a> {
                 files
                     .iter()
                     .any(Entry::is_package_file)
-                    .then(|| name.to_string())
+                    .then(|| name.to_owned())
             })
             .collect()
     }
@@ -953,7 +953,7 @@ impl<'a> Loader<'a> {
             .stack
             .iter()
             .map(|node| self.node_name(node))
-            .chain(std::iter::once(name.to_string()))
+            .chain(std::iter::once(name.to_owned()))
             .collect();
         self.refuse(
             id,
@@ -997,7 +997,7 @@ impl<'a> Loader<'a> {
     /// `false` when its package's name is taken, so it is not loaded.
     fn load_pack(&mut self, index: usize, id: FileId, span: Span) -> bool {
         let plugin = &self.opts.installed[index];
-        let leaf = plugin.leaf().to_string();
+        let leaf = plugin.leaf().to_owned();
         let dir = plugin.dir.clone();
         if let Some(diagnostic) = self.clash(&leaf, &dir, Some(index), span) {
             self.push(id, diagnostic);
@@ -1254,7 +1254,7 @@ fn check_path(path: &str, span: Span) -> Option<Diagnostic> {
 /// (§3.1), at `span`.
 fn directory_name_error(path: &str, name: &str, span: Span) -> Diagnostic {
     let (why, hint) = if is_reserved_word(name) {
-        ("is a reserved word", "rename the directory".to_string())
+        ("is a reserved word", "rename the directory".to_owned())
     } else {
         let words: String = name
             .chars()

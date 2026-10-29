@@ -171,7 +171,7 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
     if leaf == "_" {
         return Err(
             "has the leaf `_`, the discard name; a config names a proto 2 plugin by its leaf"
-                .to_string(),
+                .to_owned(),
         );
     }
     if !is_identifier(leaf) {
@@ -201,7 +201,7 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
             return Err(
                 "declares handle type `Error`, which afkd provides for every plugin as \
                  its actions' error type; name the handle type otherwise"
-                    .to_string(),
+                    .to_owned(),
             );
         }
         claim(&mut names, &decl.name, "handle type")?;
@@ -227,7 +227,7 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
             schema.main = Some(decl.name.clone());
         }
         let written = match decl.main {
-            true => leaf.to_string(),
+            true => leaf.to_owned(),
             false => format!("{leaf}.{}", decl.name),
         };
         let role = match worker {
@@ -353,7 +353,7 @@ fn ada_case(name: &str) -> Result<(), String> {
     }
     let fix = match Case::Ada.fix(name) {
         Some(fixed) => format!("name it `{fixed}`"),
-        None => "start it with a letter".to_string(),
+        None => "start it with a letter".to_owned(),
     };
     Err(format!(
         "declares handle type `{name}`, which is not {}; {fix}",
@@ -367,7 +367,7 @@ fn claim(
     name: &str,
     what: &'static str,
 ) -> Result<(), String> {
-    match names.insert(name.to_string(), what) {
+    match names.insert(name.to_owned(), what) {
         None => Ok(()),
         Some(other) if other == what => Err(format!("declares {what} `{name}` twice")),
         Some(other) => Err(format!(
@@ -390,8 +390,8 @@ impl Handles<'_> {
     /// The type `name` names, if it is a declared handle type.
     fn get(&self, name: &str) -> Option<Type> {
         self.declared.contains_key(name).then(|| Type::Handle {
-            install: self.install.to_string(),
-            name: name.to_string(),
+            install: self.install.to_owned(),
+            name: name.to_owned(),
         })
     }
 
@@ -603,7 +603,7 @@ fn read_slot(
         (false, when) => {
             let written = match when {
                 Some(other) => format!("`when = \"{other}\"`"),
-                None => "no `when`".to_string(),
+                None => "no `when`".to_owned(),
             };
             return Err(format!(
                 "declares slot `{name}`{owner} with {written}; a slot other than `on_run` runs \
@@ -631,7 +631,7 @@ fn read_slot(
                     param.name,
                     match handles.listed() {
                         listed if listed.is_empty() => {
-                            ", or a handle type it declares, and it declares none".to_string()
+                            ", or a handle type it declares, and it declares none".to_owned()
                         }
                         listed => listed,
                     }
@@ -654,7 +654,7 @@ fn read_slot(
         let wanted: Vec<String> = want
             .iter()
             .map(|param| match &param.ty {
-                Type::Unknown => "its item's handle".to_string(),
+                Type::Unknown => "its item's handle".to_owned(),
                 ty => ty.to_string(),
             })
             .collect();
@@ -668,7 +668,7 @@ fn read_slot(
             false => "a kind that claims nothing",
         };
         let taking = match params.is_empty() {
-            true => "no parameters".to_string(),
+            true => "no parameters".to_owned(),
             false => SlotSig::new(timing, params).shown(),
         };
         let passes = match (timing, claims) {
@@ -775,13 +775,13 @@ fn handle_param(
     let problem = if let Some(first) = before.first() {
         Some(format!("after parameter `{}`", first.name))
     } else if param.named_only {
-        Some("with `named_only`".to_string())
+        Some("with `named_only`".to_owned())
     } else if param.default.is_some() {
-        Some("with a `default`".to_string())
+        Some("with a `default`".to_owned())
     } else if param.values.is_some() {
-        Some("with `values`".to_string())
+        Some("with `values`".to_owned())
     } else if !param.required {
-        Some("without `required`".to_string())
+        Some("without `required`".to_owned())
     } else {
         None
     };
@@ -872,7 +872,7 @@ fn value_type(
     };
     let unknown = || {
         let mut takes = match enums {
-            true => TYPES.to_string(),
+            true => TYPES.to_owned(),
             false => TYPES.replace(", enum", ""),
         };
         if !handles.is_empty() {

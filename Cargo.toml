@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.442"
+version = "0.2.443"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -61,9 +61,9 @@ missing_debug_implementations = "warn"
 # C-CRATE-DOC and RFC 1574: every public item, crate root included, has a doc comment.
 missing_docs = "warn"
 
-# Each lint holds one item of the Rust API guidelines, RFC 1574 or the style guide; the
-# code-quality bar (`docs/agents/10-code.md`) names the source, and `clippy.toml` configures
-# the ones that take settings.
+# Each lint holds one item of the Rust API guidelines, RFC 1574, the style guide or clippy's
+# lint list; the code-quality bar (`docs/agents/10-code.md`) names the source, and
+# `clippy.toml` configures the ones that take settings.
 [workspace.lints.clippy]
 # Style guide, items: `extern crate`, then `use`, then `mod`, then every other item.
 arbitrary_source_item_ordering = "warn"
@@ -81,6 +81,8 @@ missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 # Rust book ch. 7: a module with children is `foo.rs` beside `foo/`, never `foo/mod.rs`.
 mod_module_files = "warn"
+# Clippy's lint list: a `&str` becomes a `String` by `to_owned()`, not `to_string()`.
+str_to_string = "warn"
 
 [workspace.lints.rustdoc]
 # Docs are built with `--document-private-items`, where a link to a private item resolves.

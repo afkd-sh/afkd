@@ -237,7 +237,7 @@ mod tests {
     /// A lane as the daemon's table carries it.
     fn lane(name: &str, capacity: u32, held: u32, waiting: u32) -> LaneState {
         LaneState {
-            name: name.to_string(),
+            name: name.to_owned(),
             capacity,
             held,
             waiting,
@@ -315,7 +315,7 @@ mod tests {
             ("build", "Build"),
             ("BUILD", "Build"),
         ] {
-            let queue = canonical_lane(Some(&lanes), typed.to_string());
+            let queue = canonical_lane(Some(&lanes), typed.to_owned());
             assert_eq!(queue, canonical, "`{typed}` must canonicalize");
 
             // 1. The read answers the lane's capacity.
@@ -339,7 +339,7 @@ mod tests {
             // 3. …and the daemon's broadcast, which names that same spelling, is read as
             //    *this* invocation's answer rather than another lane's.
             let answer = Frame::Meta(Meta::QueueCapacity {
-                queue: canonical.to_string(),
+                queue: canonical.to_owned(),
                 capacity: 4,
             });
             assert_eq!(
@@ -351,7 +351,7 @@ mod tests {
         // A lane the table does not name is left exactly as typed, so the refusal quotes the
         // operator rather than a spelling nobody wrote; with no table at all, likewise.
         for table in [Some(&lanes[..]), None] {
-            assert_eq!(canonical_lane(table, "媒体".to_string()), "媒体");
+            assert_eq!(canonical_lane(table, "媒体".to_owned()), "媒体");
         }
         assert_eq!(
             read_report(Some(&lanes), "媒体", ENDPOINT),
@@ -450,7 +450,7 @@ mod tests {
         ];
         let refusal = |message: &str| {
             Frame::Meta(Meta::Error {
-                message: message.to_string(),
+                message: message.to_owned(),
             })
         };
         for (label, tail, close, want) in [

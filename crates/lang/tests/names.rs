@@ -124,13 +124,13 @@ LIMIT :: acme_client.QUOTA + 1
     assert_eq!(
         scope("daemon.afkd").into_iter().collect::<Vec<_>>(),
         [
-            ("acme_client".to_string(), "acme".to_string()),
-            ("gone".to_string(), "missing".to_string()),
+            ("acme_client".to_owned(), "acme".to_owned()),
+            ("gone".to_owned(), "missing".to_owned()),
         ]
     );
     assert_eq!(
         scope("other.afkd").into_iter().collect::<Vec<_>>(),
-        [("acme".to_string(), "acme".to_string())]
+        [("acme".to_owned(), "acme".to_owned())]
     );
 }
 

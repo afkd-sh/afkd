@@ -261,7 +261,7 @@ hog :: service(manual) {
         out.lines()
             .find(|line| line.split_whitespace().nth(1) == Some(label))
             .unwrap_or_else(|| panic!("no `{label}` row; stdout=\n{out}"))
-            .to_string()
+            .to_owned()
     };
     let sandbox = row("sandbox");
     for fragment in [

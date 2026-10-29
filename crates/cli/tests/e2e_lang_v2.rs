@@ -191,7 +191,7 @@ fn a_package_imported_under_as_runs_under_its_identity() {
         .lines()
         .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("a trace line is JSON"))
         .filter(|e| e["ev"] == "opened" && e["kind"] == "workflow")
-        .filter_map(|e| e["label"].as_str().map(str::to_string))
+        .filter_map(|e| e["label"].as_str().map(str::to_owned))
         .collect();
     assert!(labels.iter().any(|l| l == "tools.say"), "{labels:?}");
     assert!(!traces.contains("kit.say"), "{traces}");
@@ -210,7 +210,7 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
     );
     let links = 10_000;
     edit(home.path(), "daemon.afkd", |s| {
-        let mut s = s.to_string();
+        let mut s = s.to_owned();
         for i in 0..links {
             s += &format!("C{i} :: C{} + 1\n", i + 1);
         }
@@ -306,7 +306,7 @@ fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_se
     );
     edit(home.path(), "daemon.afkd", |s| {
         let line = format!("{}1{}\n", "{ a: ".repeat(100), " }".repeat(100));
-        let mut s = s.to_string();
+        let mut s = s.to_owned();
         for i in 0..5_000 {
             s += &format!("X{i} :: {line}");
         }

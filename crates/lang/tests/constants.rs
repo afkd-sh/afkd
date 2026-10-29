@@ -1253,9 +1253,9 @@ fn aliases_of_a_large_value_are_one_error_where_the_reads_cross() {
         let a4 = format!("A4 :: {}", form.replace("{}", "C0"));
         assert_text(&diagnostics, &too_much_read(21, &a4, "A4", "400000 values"));
         let expected = match form {
-            "{}" => value_of(&values, "C0").to_string(),
+            "{}" => value_of(&values, "C0").to_owned(),
             "[ {} ]" => list_of(value_of(&values, "C0"), 1),
-            _ => value_of(&values, "C1").to_string(),
+            _ => value_of(&values, "C1").to_owned(),
         };
         assert_eq!(value_of(&values, "A3"), expected, "{form}");
         assert_eq!(value_of(&values, "A4"), "-", "{form}");

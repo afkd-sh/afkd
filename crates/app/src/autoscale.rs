@@ -570,7 +570,7 @@ impl Autoscale {
     /// Drops a retired or crashed ephemeral from the supervisor, `afkd status` and the
     /// dashboard, on its `Stopped` edge, with the pool lock released.
     fn drop_member(&self, name: &str, reason: &str) {
-        self.control.send(ServiceControl::Remove(name.to_string()));
+        self.control.send(ServiceControl::Remove(name.to_owned()));
         self.status.drop_status(name);
         match &self.host {
             Some(host) => host.drop_service(name, reason),
@@ -615,7 +615,7 @@ impl Autoscale {
     /// member joins the table only when it arms.
     fn minting_order(&self, config: &Config, base: &str, index: usize) -> Vec<String> {
         let mut live = self.live_indices();
-        live.entry(base.to_string()).or_default().insert(index);
+        live.entry(base.to_owned()).or_default().insert(index);
         pool_order(config, &live)
     }
 
@@ -1176,7 +1176,7 @@ mod tests {
 
     /// A pool with `members`, no in-flight action, `taken` derived from the members.
     fn pool_with(members: &[(usize, Member)]) -> Pool {
-        let mut pool = Pool::new("bosse.0".to_string());
+        let mut pool = Pool::new("bosse.0".to_owned());
         for (index, member) in members {
             pool.members.insert(*index, *member);
             pool.taken.insert(*index);
@@ -1753,7 +1753,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Stop:bosse.1".to_string()],
+            vec!["Stop:bosse.1".to_owned()],
             "the spare cooled down though it queued on every beat",
         );
     }
@@ -1784,7 +1784,7 @@ mod tests {
         );
         h.clock.advance(Duration::from_millis(1));
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_owned()]);
     }
 
     /// Settles the retire the last tick sent: the stop's two edges, which drop the copy.
@@ -1896,7 +1896,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Stop:bosse.1".to_string()],
+            vec!["Stop:bosse.1".to_owned()],
             "the spare cooled down under its own beats",
         );
     }
@@ -1932,7 +1932,7 @@ mod tests {
         h.autoscale.run_ok("bosse.1", Duration::ZERO);
         assert_eq!(
             h.autoscale.commit_retire("bosse.0", 1),
-            Some(("bosse.1".to_string(), "idle past the cool-down")),
+            Some(("bosse.1".to_owned(), "idle past the cool-down")),
         );
         assert_eq!(h.members("bosse.0")[1], (1, Member::Retiring));
         assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(1));
@@ -1950,7 +1950,7 @@ mod tests {
         h.autoscale.queue_waiting_to_poll("bosse.1", "hold");
         assert_eq!(
             h.autoscale.commit_retire("bosse.0", 1),
-            Some(("bosse.1".to_string(), "idle past the cool-down")),
+            Some(("bosse.1".to_owned(), "idle past the cool-down")),
             "a waiter is retired as a spare",
         );
         assert_eq!(h.members("bosse.0")[1], (1, Member::Retiring));
@@ -1998,7 +1998,7 @@ mod tests {
         h.autoscale.run_started("bosse.1");
         assert_eq!(
             h.autoscale.commit_retire("bosse.0", 1),
-            Some(("bosse.1".to_string(), "pool base changed")),
+            Some(("bosse.1".to_owned(), "pool base changed")),
             "a forced drain retires a busy copy too",
         );
         assert_eq!(h.members("bosse.0")[1], (1, Member::Retiring));
@@ -2042,7 +2042,7 @@ mod tests {
         h.autoscale.service_armed("bosse.1");
         h.clock.advance(TEST_COOL_DOWN);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_owned()]);
 
         h.autoscale.service_abandoned("bosse.1", "wedged");
         assert_eq!(
@@ -2064,7 +2064,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse.2".to_string(), "Start:bosse.2".to_string()]
+            vec!["Insert:bosse.2".to_owned(), "Start:bosse.2".to_owned()]
         );
     }
 
@@ -2105,7 +2105,7 @@ mod tests {
         };
         two_cooled_spares(&h);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_owned()]);
         assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(1));
 
         // The stamp is `commit_retire`'s own clock read and nothing else: five sixths of
@@ -2122,7 +2122,7 @@ mod tests {
         // The last sixth lands on the boundary the commit set.
         h.clock.advance(RETIRE_SETTLE_LIMIT / 6);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.2".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.2".to_owned()]);
         assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(2));
         assert_eq!(said("bosse.1"), 1, "the release is narrated");
 
@@ -2151,7 +2151,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse.3".to_string(), "Start:bosse.3".to_string()],
+            vec!["Insert:bosse.3".to_owned(), "Start:bosse.3".to_owned()],
             "the mint takes a free index, and no control is re-sent to a wedged copy",
         );
         let pools = h.autoscale.pools();
@@ -2219,7 +2219,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Stop:bosse.1".to_string()],
+            vec!["Stop:bosse.1".to_owned()],
             "the copy that has idled longest goes first",
         );
         h.autoscale.tick();
@@ -2228,7 +2228,7 @@ mod tests {
         // Its terminal edge drops it and frees its index, exactly as an ordinary retire's
         // second half does.
         h.autoscale.service_paused("bosse.1", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_string()]);
+        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_owned()]);
 
         // A minute more, so the last copy is strictly past its cool-down rather than
         // sitting on the inclusive boundary — that boundary is `a_second_idle_copy_is_
@@ -2237,11 +2237,11 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Stop:bosse.2".to_string()],
+            vec!["Stop:bosse.2".to_owned()],
             "including the last copy: a parked pool keeps no spare warm",
         );
         h.autoscale.service_paused("bosse.2", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse.2".to_string()]);
+        assert_eq!(h.drain(), vec!["Remove:bosse.2".to_owned()]);
 
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new(), "and then it is done");
@@ -2265,7 +2265,7 @@ mod tests {
         h.autoscale.service_armed("bosse.1");
         let _ = h.drain();
         h.autoscale.service_paused("bosse.1", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_string()]);
+        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_owned()]);
         assert_eq!(h.members("bosse.0"), vec![(0, h.members("bosse.0")[0].1)]);
 
         // The index came back: the next mint reuses it rather than skipping to 2.
@@ -2273,7 +2273,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse.1".to_string(), "Start:bosse.1".to_string()],
+            vec!["Insert:bosse.1".to_owned(), "Start:bosse.1".to_owned()],
         );
     }
 
@@ -2290,7 +2290,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse.1".to_string(), "Start:bosse.1".to_string()],
+            vec!["Insert:bosse.1".to_owned(), "Start:bosse.1".to_owned()],
         );
 
         // Edge one: the crash itself. Nothing is removed; the member is `Crashed`, which
@@ -2305,7 +2305,7 @@ mod tests {
 
         // Edge two: the settle, once the entry is parked `Stopped`. Now it drops.
         h.autoscale.service_crashed("bosse.1", "init failed");
-        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_string()]);
+        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_owned()]);
         assert_eq!(h.members("bosse.0").len(), 1, "the crashed copy is gone");
     }
 
@@ -2321,7 +2321,7 @@ mod tests {
             h.autoscale.tick();
             assert_eq!(
                 h.drain(),
-                vec!["Insert:bosse.1".to_string(), "Start:bosse.1".to_string()],
+                vec!["Insert:bosse.1".to_owned(), "Start:bosse.1".to_owned()],
                 "attempt {attempt} must still mint",
             );
             // Both edges, so the crashed copy is fully dropped and its index freed.
@@ -2371,7 +2371,7 @@ mod tests {
             "#,
         );
         let mut live = BTreeMap::new();
-        live.insert("bosse.0".to_string(), BTreeSet::from([1, 2]));
+        live.insert("bosse.0".to_owned(), BTreeSet::from([1, 2]));
         assert_eq!(
             pool_order(&config, &live),
             ["alpha", "bosse.0", "bosse.1", "bosse.2", "zulu"],
@@ -2807,9 +2807,9 @@ mod tests {
             "#,
         );
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_owned()]);
         h.autoscale.service_paused("bosse.1", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_string()]);
+        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_owned()]);
 
         // The base goes busy again: a new copy is minted, and it carries the **new**
         // recipe (the reloaded 5m cadence), because the mint reads the config-of-record
@@ -2818,7 +2818,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse.1".to_string(), "Start:bosse.1".to_string()],
+            vec!["Insert:bosse.1".to_owned(), "Start:bosse.1".to_owned()],
             "a drained pool must grow again",
         );
         // …and it mints from the config the hand-off swapped in, not the boot one: the
@@ -2847,7 +2847,7 @@ mod tests {
             "import \"core\"; import \"core:interval\"\n\nother :: service(interval) {\n  every 9m\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_owned()]);
         // The base is never a retire target, however the reload went — and unlike a
         // base-*edit* drain, this pool stays inert once emptied: there is no base left to
         // mint from, so it never grows again.
@@ -2883,7 +2883,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse.2".to_string(), "Start:bosse.2".to_string()],
+            vec!["Insert:bosse.2".to_owned(), "Start:bosse.2".to_owned()],
             "the mint skips the live `bosse.1`",
         );
     }
@@ -3024,7 +3024,7 @@ mod tests {
                 .map(|entries| {
                     entries
                         .iter()
-                        .filter_map(|e| e["name"].as_str().map(str::to_string))
+                        .filter_map(|e| e["name"].as_str().map(str::to_owned))
                         .collect()
                 })
                 .unwrap_or_default()
@@ -3156,7 +3156,7 @@ mod tests {
             run.events.snapshot(),
         );
         assert!(
-            !run.status_names().contains(&"bosse.1".to_string()),
+            !run.status_names().contains(&"bosse.1".to_owned()),
             "`afkd status` lists no grown copy: {:?}",
             run.status_names(),
         );
@@ -3297,7 +3297,7 @@ mod tests {
         );
         // The status drop follows the table's, outside the pool lock.
         run.wait_until("`afkd status` to drop `bosse.1`", |run| {
-            !run.status_names().contains(&"bosse.1".to_string())
+            !run.status_names().contains(&"bosse.1".to_owned())
         });
         assert_eq!(
             run.autoscale.pools()["bosse.0"]
@@ -3328,7 +3328,7 @@ mod tests {
         // leave it — otherwise the dashboard drops the card and the CLI still lists it.
         let dir = tempfile::TempDir::new().unwrap();
         let h = Harness::new(POOLED);
-        with_status(&h, dir.path(), &["bosse.0".to_string()]);
+        with_status(&h, dir.path(), &["bosse.0".to_owned()]);
         h.autoscale.status.seed_status("bosse.1");
         h.autoscale.service_armed("bosse.0");
         h.autoscale.service_armed("bosse.1");

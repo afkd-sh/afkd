@@ -166,7 +166,7 @@ impl DeclaresHostNeeds for CodexWorker {
     fn host_requirements(&self) -> Vec<HostRequirement> {
         vec![HostRequirement::Executable {
             program: self.program.clone(),
-            probe_args: vec!["--version".to_string()],
+            probe_args: vec!["--version".to_owned()],
         }]
     }
 }
@@ -659,7 +659,7 @@ mod tests {
         let chosen = dir.path().join("service-chosen-home");
         let mut overridden = task.clone();
         overridden.extra_env.insert(
-            "CODEX_HOME".to_string(),
+            "CODEX_HOME".to_owned(),
             chosen.to_string_lossy().into_owned(),
         );
         assert!(matches!(
@@ -734,10 +734,10 @@ mod tests {
             stdout,
             vec![
                 // The thread/turn frames are housekeeping and stream nothing.
-                "[svc] [selfdev_critic] tool: command_execution(bash -lc ls)\n".to_string(),
-                "[svc] [selfdev_critic] デプロイ done\n".to_string(),
-                "[svc] [selfdev_critic]   - touched `src/{a,b}.rs`\n".to_string(),
-                "[svc] [selfdev_critic]   - 2 tests added\n".to_string(),
+                "[svc] [selfdev_critic] tool: command_execution(bash -lc ls)\n".to_owned(),
+                "[svc] [selfdev_critic] デプロイ done\n".to_owned(),
+                "[svc] [selfdev_critic]   - touched `src/{a,b}.rs`\n".to_owned(),
+                "[svc] [selfdev_critic]   - 2 tests added\n".to_owned(),
             ],
             "each event decoded+tagged, one line per event, in order: {seen:?}"
         );

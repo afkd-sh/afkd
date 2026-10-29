@@ -43,7 +43,7 @@ impl CgroupFs for TempCgroupFs {
         if lock(&self.0.refuse).contains(path) {
             return Err(io::Error::from_raw_os_error(Errno::EBUSY as i32));
         }
-        lock(&self.0.writes).push((path.to_path_buf(), text.to_string()));
+        lock(&self.0.writes).push((path.to_path_buf(), text.to_owned()));
         fs::write(path, text)
     }
 

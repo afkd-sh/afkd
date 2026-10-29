@@ -109,7 +109,7 @@ pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>)
     s.reject_unknown(ALLOWED_KEYS, REPEATABLE_KEYS)?;
     let mut warnings = Vec::new();
     // An unknown model forwards as-is and only pushes a nudge.
-    let model = s.opt_scalar("model").map(str::to_string);
+    let model = s.opt_scalar("model").map(str::to_owned);
     if let Some(model) = &model {
         if !KNOWN_MODELS.contains(&model.as_str()) {
             warnings.push(ConfigWarning::UnknownModel {
@@ -135,7 +135,7 @@ pub fn validate(agent: &Agent) -> Result<(ClaudeAgentConfig, Vec<ConfigWarning>)
         allowed_tools: s.list("allowed_tools"),
         disallowed_tools: s.list("disallowed_tools"),
         // Forwarded verbatim; its `@{run:thread}` resolves at run time.
-        session: s.opt_scalar("session").map(str::to_string),
+        session: s.opt_scalar("session").map(str::to_owned),
     };
     Ok((cfg, warnings))
 }

@@ -697,7 +697,7 @@ mod tests {
         );
         assert_eq!(
             trigger.drive(&runner, &FakeClock::new([]), &stop),
-            DriveOutcome::Faulted(REASON.to_string())
+            DriveOutcome::Faulted(REASON.to_owned())
         );
         assert_eq!(runner.runs(), 0, "a source that never armed cannot run");
     }
@@ -716,7 +716,7 @@ mod tests {
             trigger_with(script, filter(vec![], &["**/*.md"], &[]), [Tick::UntilStop]);
         assert_eq!(
             trigger.drive(&runner, &FakeClock::new([]), &stop),
-            DriveOutcome::Faulted(REASON.to_string())
+            DriveOutcome::Faulted(REASON.to_owned())
         );
         assert_eq!(runner.runs(), 0, "a dead watcher is not a quiet window");
     }

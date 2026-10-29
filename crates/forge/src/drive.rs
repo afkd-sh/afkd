@@ -1378,7 +1378,7 @@ mod tests {
             SpineSettings {
                 poll_interval: cfg.poll_interval,
                 max_attempts: cfg.max_attempts,
-                creds_env: BTreeMap::from([("SCRIPT_TOKEN".to_string(), "PAT".to_string())]),
+                creds_env: BTreeMap::from([("SCRIPT_TOKEN".to_owned(), "PAT".to_owned())]),
                 watch_interval: cfg.watch_interval,
             }
         }
@@ -1423,7 +1423,7 @@ mod tests {
                 .rsplit_once('#')
                 .filter(|(location, _)| !location.is_empty())?;
             let number: u64 = number.parse().ok()?;
-            let releasable = lock(&self.script.releasable).contains(&location.to_string());
+            let releasable = lock(&self.script.releasable).contains(&location.to_owned());
             if releasable {
                 lock(&self.script.reaped).push(format!("{location}#{number}"));
             }
@@ -1457,8 +1457,8 @@ mod tests {
 
         fn unit_env(&self, unit: &ScriptUnit) -> BTreeMap<String, String> {
             BTreeMap::from([
-                ("SCRIPT_REPO".to_string(), unit.location.clone()),
-                ("SCRIPT_ISSUE_NUMBER".to_string(), unit.number.to_string()),
+                ("SCRIPT_REPO".to_owned(), unit.location.clone()),
+                ("SCRIPT_ISSUE_NUMBER".to_owned(), unit.number.to_string()),
             ])
         }
 
@@ -1887,7 +1887,7 @@ mod tests {
     fn a_sweep_that_finds_something_runs_another_round_before_finish() {
         let h = Harness::with(Script::shared(), watching(1));
         // Round 1's run is spoken to; round 2's is not, so the run settles.
-        let runner = CommentingRunner::new(&h.script, [LATE.to_string()], Signal::Proceed);
+        let runner = CommentingRunner::new(&h.script, [LATE.to_owned()], Signal::Proceed);
 
         h.trigger.run_unit(
             &runner,
@@ -2026,7 +2026,7 @@ mod tests {
     fn a_stopped_run_earns_no_round_and_no_sweep() {
         for flip in [StopToken::stop, StopToken::wind_down] {
             let h = Harness::with(Script::shared(), watching(1));
-            let runner = CommentingRunner::new(&h.script, [LATE.to_string()], Signal::Proceed);
+            let runner = CommentingRunner::new(&h.script, [LATE.to_owned()], Signal::Proceed);
             let stop = StopToken::new();
             flip(&stop);
 
@@ -2089,7 +2089,7 @@ mod tests {
     }
     impl ClaimJournal for MemoryJournal {
         fn claim(&self, _owner: &str, key: &str) {
-            lock(&self.held).push(key.to_string());
+            lock(&self.held).push(key.to_owned());
         }
         fn release(&self, _owner: &str, key: &str) {
             lock(&self.held).retain(|k| k != key);
@@ -2099,7 +2099,7 @@ mod tests {
             // only if absent — `claim` already pushed the key this run started from.
             let mut held = lock(&self.held);
             if !held.iter().any(|k| k == key) {
-                held.push(key.to_string());
+                held.push(key.to_owned());
             }
         }
         fn in_flight(&self, _owner: &str) -> Vec<String> {
@@ -2127,7 +2127,7 @@ mod tests {
             .expect("claimed");
         assert_eq!(
             journal.in_flight("svc"),
-            vec!["acme/widgets#7".to_string()],
+            vec!["acme/widgets#7".to_owned()],
             "the claim is recorded BEFORE the run"
         );
 
@@ -2206,7 +2206,7 @@ mod tests {
     fn hooked(unit: ScriptUnit, claim_fault: Option<&str>) -> Arc<Script> {
         let script = Script::shared();
         script.hooks.store(true, Ordering::SeqCst);
-        *lock(&script.claim_hook_fault) = claim_fault.map(str::to_string);
+        *lock(&script.claim_hook_fault) = claim_fault.map(str::to_owned);
         script.queue([unit]);
         script
     }
@@ -2281,7 +2281,7 @@ mod tests {
         trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit, &me());
         assert_eq!(
             journal.in_flight("svc"),
-            vec!["acme/gadgets#7".to_string()],
+            vec!["acme/gadgets#7".to_owned()],
             "an unreleased claim is held"
         );
         assert!(lock(&script.reaped).is_empty());
@@ -2330,7 +2330,7 @@ mod tests {
             assert_eq!(
                 timeline[timeline.len() - 2..],
                 [
-                    "finish".to_string(),
+                    "finish".to_owned(),
                     format!("after_finish {outcome:?} issue-7-finish")
                 ],
                 "{timeline:?}"
@@ -2363,7 +2363,7 @@ mod tests {
         let run = |fault: Option<&str>| {
             let (tracker, journal) = journal();
             let script = hooked(ScriptUnit::new("acme/widgets", 7), None);
-            *lock(&script.finish_hook_fault) = fault.map(str::to_string);
+            *lock(&script.finish_hook_fault) = fault.map(str::to_owned);
             let h = Harness::new(Arc::clone(&script));
             let trigger = h.trigger.with_claim_journal(Some(tracker));
             let unit = trigger
@@ -2575,7 +2575,7 @@ mod tests {
 
         assert_eq!(
             journal.in_flight("svc"),
-            vec!["acme/widgets#7".to_string()],
+            vec!["acme/widgets#7".to_owned()],
             "a panic before `finish` is an undelivered lifecycle, not a clean end",
         );
         assert!(
@@ -2614,7 +2614,7 @@ mod tests {
         );
         assert_eq!(
             journal.in_flight("svc"),
-            vec!["acme/widgets#7".to_string()],
+            vec!["acme/widgets#7".to_owned()],
             "the first undelivered verdict holds the claim",
         );
 
@@ -2695,12 +2695,12 @@ mod tests {
 
         assert_eq!(
             lock(&h.script.reaped).clone(),
-            vec!["acme/widgets#7".to_string()],
+            vec!["acme/widgets#7".to_owned()],
             "only the reconstructable key is released on the remote"
         );
         assert_eq!(
             journal.in_flight("svc"),
-            vec!["other/repo#9".to_string()],
+            vec!["other/repo#9".to_owned()],
             "the declined release stays to retry; the unparseable key is dropped"
         );
         assert!(h.capture.saw("released a stale claim on acme/widgets#7"));
@@ -2893,12 +2893,12 @@ mod tests {
         // (b) fatal — the same script, one beat: the verdict ends the drive and travels out
         // verbatim for the supervisor to crash the service with.
         let script = Script::shared();
-        *lock(&script.claim_fatal) = Some(reason.to_string());
+        *lock(&script.claim_fatal) = Some(reason.to_owned());
         let h = Harness::new(Arc::clone(&script));
         let outcome = h
             .trigger
             .drive(&ScriptRunner::new([]), &ticks(), &StopToken::new());
-        assert_eq!(outcome, DriveOutcome::Faulted(reason.to_string()));
+        assert_eq!(outcome, DriveOutcome::Faulted(reason.to_owned()));
         assert_eq!(
             lock(&script.polls).len(),
             1,
@@ -3044,7 +3044,7 @@ mod tests {
                 report.clone(),
                 RecordingSink::shared() as Arc<dyn LogSink>,
                 ControlHandle::noop(),
-                "svc".to_string(),
+                "svc".to_owned(),
                 TraceHandle::noop(),
                 false,
             )),
@@ -3118,7 +3118,7 @@ mod tests {
             );
             assert_eq!(
                 lock(&polls).clone(),
-                vec!["free".to_string()],
+                vec!["free".to_owned()],
                 "a queued beat polled its units half, or the unqueued one did not"
             );
             assert_eq!(slot.waiting(), 2, "the unqueued beat took a ticket");
@@ -3127,7 +3127,7 @@ mod tests {
 
         assert_eq!(
             lock(&polls).clone(),
-            vec!["free".to_string(), "high".to_string(), "low".to_string()],
+            vec!["free".to_owned(), "high".to_owned(), "low".to_owned()],
             "the lane goes to the high beat first, however late it arrived"
         );
         for script in [&low, &high, &free] {
@@ -3186,7 +3186,7 @@ mod tests {
 
         assert_eq!(
             lock(&polls).clone(),
-            vec!["a".to_string(), "b".to_string(), "a".to_string()],
+            vec!["a".to_owned(), "b".to_owned(), "a".to_owned()],
             "the re-poll jumped the line instead of re-queueing behind the waiter"
         );
         assert_eq!(a.finished().len(), 2, "a drained both its units");
@@ -3247,7 +3247,7 @@ mod tests {
         // here would be a window nothing could honestly close.
         assert_eq!(
             h.recorder.snapshot(),
-            vec!["queued_to_poll:svc:heavy".to_string()],
+            vec!["queued_to_poll:svc:heavy".to_owned()],
             "a stop-cut wait announced something other than the wait itself"
         );
     }
@@ -3334,7 +3334,7 @@ mod tests {
             // the upstream for work — and the check does not leak into the park.
             assert_eq!(
                 h.recorder.snapshot(),
-                vec!["queued_to_poll:svc:ops.heavy".to_string()],
+                vec!["queued_to_poll:svc:ops.heavy".to_owned()],
                 "the wait was not reported before the poll"
             );
             drop(held);
@@ -3350,7 +3350,7 @@ mod tests {
             waits,
             vec![(
                 LogStream::Stdout,
-                "afkd: waiting for queue ops.heavy\n".to_string()
+                "afkd: waiting for queue ops.heavy\n".to_owned()
             )],
             "the whole capture was {:?}",
             h.capture.stream_texts()
@@ -3361,9 +3361,9 @@ mod tests {
         assert_eq!(
             lane_edges(h.recorder.snapshot()),
             vec![
-                "queued_to_poll:svc:ops.heavy".to_string(),
-                "checking:svc".to_string(),
-                "check_done:svc".to_string(),
+                "queued_to_poll:svc:ops.heavy".to_owned(),
+                "checking:svc".to_owned(),
+                "check_done:svc".to_owned(),
             ],
             "the narrated wait was reported as something else"
         );
@@ -3400,7 +3400,7 @@ mod tests {
         // `Idle → Checking → Busy` with no `Queued` anywhere.
         assert_eq!(
             lane_edges(hf.recorder.snapshot()),
-            vec!["checking:svc".to_string(), "check_done:svc".to_string()],
+            vec!["checking:svc".to_owned(), "check_done:svc".to_owned()],
             "an uncontended beat did not bracket its upstream window: {:?}",
             hf.recorder.snapshot()
         );
@@ -3447,11 +3447,11 @@ mod tests {
         assert_eq!(
             lane_edges(h.recorder.snapshot()),
             vec![
-                "queued_to_poll:svc:heavy".to_string(),
-                "checking:svc".to_string(),
-                "run_started:svc".to_string(),
-                "run_ok:svc".to_string(),
-                "check_done:svc".to_string(),
+                "queued_to_poll:svc:heavy".to_owned(),
+                "checking:svc".to_owned(),
+                "run_started:svc".to_owned(),
+                "run_ok:svc".to_owned(),
+                "check_done:svc".to_owned(),
             ],
             "the wait's close did not land before the run began"
         );
@@ -3754,7 +3754,7 @@ mod tests {
         assert_eq!(log.calls(), settled, "the renewal outlived the run");
         assert_eq!(
             log.finished(),
-            vec!["harbor/webapp#1048".to_string()]
+            vec!["harbor/webapp#1048".to_owned()]
         );
     }
 
@@ -3893,7 +3893,7 @@ mod tests {
         );
         assert_eq!(
             log.finished(),
-            vec!["harbor/webapp#1048".to_string()],
+            vec!["harbor/webapp#1048".to_owned()],
             "the terminal lifecycle never ran"
         );
         assert!(
@@ -4028,7 +4028,7 @@ mod tests {
         assert_eq!(outcome, UnitOutcome::Clean);
         assert_eq!(
             run_dirs(&h.scratch_root),
-            vec!["260708-094000-issue-7-1".to_string()],
+            vec!["260708-094000-issue-7-1".to_owned()],
             "only the failed attempt is kept",
         );
         let log = std::fs::read_to_string(
@@ -4054,8 +4054,8 @@ mod tests {
         assert_eq!(
             calls,
             vec![
-                ("260708-094000-issue-7-1".to_string(), false),
-                ("260708-094000-issue-7-2".to_string(), true),
+                ("260708-094000-issue-7-1".to_owned(), false),
+                ("260708-094000-issue-7-2".to_owned(), true),
             ],
             "each attempt is disposed of on its own",
         );
@@ -4086,8 +4086,8 @@ mod tests {
         assert_eq!(
             run_dirs(&h.scratch_root),
             vec![
-                "260708-094000-issue-7-1".to_string(),
-                "260708-094000-issue-7-2".to_string(),
+                "260708-094000-issue-7-1".to_owned(),
+                "260708-094000-issue-7-2".to_owned(),
             ],
             "the failed and the clean attempt both stay whole",
         );
@@ -4192,7 +4192,7 @@ mod tests {
             1,
             "the recovery is narration, not an error"
         );
-        assert_eq!(journal.in_flight("svc"), vec!["acme/widgets#7".to_string()]);
+        assert_eq!(journal.in_flight("svc"), vec!["acme/widgets#7".to_owned()]);
     }
 
     #[test]

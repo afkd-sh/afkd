@@ -218,7 +218,7 @@ pub fn load_top(
         keymap,
         color_fault: read
             .color_fault
-            .map(|d| crate::error::headline(&d.render(&file.source)).to_string()),
+            .map(|d| crate::error::headline(&d.render(&file.source)).to_owned()),
     })
 }
 

@@ -118,7 +118,7 @@ pub(crate) fn index_url() -> String {
     std::env::var(INDEX_URL_ENV)
         .ok()
         .filter(|url| !url.is_empty())
-        .unwrap_or_else(|| INDEX_URL.to_string())
+        .unwrap_or_else(|| INDEX_URL.to_owned())
 }
 
 /// GET the index, capped while it streams, on the tarball leg's budgets.
@@ -130,11 +130,11 @@ fn fetch_index(url: &str) -> Result<String, IndexFault> {
         .new_agent();
     let response = agent.get(url).call().map_err(|err| match err {
         ureq::Error::StatusCode(status) => IndexFault::Unreachable {
-            url: url.to_string(),
+            url: url.to_owned(),
             reason: format!("HTTP {status}"),
         },
         other => IndexFault::Unreachable {
-            url: url.to_string(),
+            url: url.to_owned(),
             reason: other.to_string(),
         },
     })?;
@@ -145,7 +145,7 @@ fn fetch_index(url: &str) -> Result<String, IndexFault> {
         .limit(MAX_INDEX_BYTES)
         .read_to_string()
         .map_err(|err| IndexFault::Unreadable {
-            url: url.to_string(),
+            url: url.to_owned(),
             problem: format!(
                 "its body could not be read as text within {MAX_INDEX_BYTES} bytes ({err})"
             ),
@@ -155,7 +155,7 @@ fn fetch_index(url: &str) -> Result<String, IndexFault> {
 /// Parses and validates `body` in one pure pass, so an adversarial index is a unit test.
 fn parse(url: &str, body: &str) -> Result<Index, IndexFault> {
     let unreadable = |problem: String| IndexFault::Unreadable {
-        url: url.to_string(),
+        url: url.to_owned(),
         problem,
     };
     let index: Index = serde_json::from_str(body)
@@ -192,8 +192,8 @@ fn lookup(url: &str, index: &Index, name: &str) -> Result<String, IndexFault> {
     }
     let listed: Vec<&str> = index.plugins.keys().map(String::as_str).collect();
     Err(IndexFault::NoSuchPlugin {
-        url: url.to_string(),
-        name: name.to_string(),
+        url: url.to_owned(),
+        name: name.to_owned(),
         hint: nearest_keyword(name, &listed).map(str::to_owned),
     })
 }

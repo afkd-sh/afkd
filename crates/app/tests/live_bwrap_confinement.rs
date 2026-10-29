@@ -67,7 +67,7 @@ fn stack_of(entries: Vec<(&str, SettingsValue)>) -> SandboxStack {
         entries
             .into_iter()
             .map(|(key, value)| SettingsEntry {
-                key: key.to_string(),
+                key: key.to_owned(),
                 line: 0,
                 value: Some(value),
                 block: None,
@@ -343,7 +343,7 @@ fn run_scratch_probe(
         .current_dir(work)
         .granted_dirs(Vec::new())
         .sandbox_context(std::collections::BTreeMap::from([(
-            "scratch_dir".to_string(),
+            "scratch_dir".to_owned(),
             scratch.to_string_lossy().into_owned(),
         )]))
         .stdio(SpawnStdio::PipedCapture);
@@ -853,7 +853,7 @@ fn a_backgrounded_grandchild_does_not_outlive_the_confined_step() {
         std::fs::read_to_string(&beat)
             .unwrap_or_else(|e| panic!("reading the heartbeat {when} the step: {e}"))
             .trim()
-            .to_string()
+            .to_owned()
     };
 
     // Give a survivor a couple of ticks to prove it is still running, then latch.

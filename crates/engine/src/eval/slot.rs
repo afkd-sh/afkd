@@ -115,7 +115,7 @@ fn record<const N: usize>(fields: [(&str, Val); N]) -> Val {
     Val::Map(
         fields
             .into_iter()
-            .map(|(name, value)| (name.to_string(), value))
+            .map(|(name, value)| (name.to_owned(), value))
             .collect::<BTreeMap<_, _>>(),
     )
 }

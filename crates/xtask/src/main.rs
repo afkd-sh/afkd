@@ -55,7 +55,7 @@ fn route(args: &[String]) -> Action {
     match args.first().map(String::as_str) {
         Some("install") => Action::Install,
         Some(unknown) => Action::Usage {
-            unknown: Some(unknown.to_string()),
+            unknown: Some(unknown.to_owned()),
         },
         None => Action::Usage { unknown: None },
     }
@@ -244,19 +244,19 @@ mod tests {
     #[test]
     fn route_maps_install_missing_and_unknown_subcommands() {
         // `install` selects the install action.
-        assert_eq!(route(&["install".to_string()]), Action::Install);
+        assert_eq!(route(&["install".to_owned()]), Action::Install);
         // No subcommand -> usage error with no named offender.
         assert_eq!(route(&[]), Action::Usage { unknown: None });
         // Unknown subcommand -> usage error naming the offender.
         assert_eq!(
-            route(&["bogus".to_string()]),
+            route(&["bogus".to_owned()]),
             Action::Usage {
-                unknown: Some("bogus".to_string()),
+                unknown: Some("bogus".to_owned()),
             }
         );
         // Extra args after a known subcommand are ignored (only the first counts).
         assert_eq!(
-            route(&["install".to_string(), "extra".to_string()]),
+            route(&["install".to_owned(), "extra".to_owned()]),
             Action::Install
         );
     }
@@ -313,7 +313,7 @@ mod tests {
         // A failing build action aborts before any copy happens.
         let (tmp, source) = fixture();
         let dest_dir = tmp.path().join("bin");
-        let err = install_core(|| Err("boom".to_string()), &source, &dest_dir, &|_| true)
+        let err = install_core(|| Err("boom".to_owned()), &source, &dest_dir, &|_| true)
             .expect_err("build failure aborts install");
         assert_eq!(err, "boom");
         assert!(!dest_dir.exists(), "no copy attempted after a failed build");
@@ -506,7 +506,7 @@ mod tests {
         let prior_ctd = swap_env("CARGO_TARGET_DIR", Some(target.to_str().unwrap()));
         let prior_home = swap_env("HOME", Some(home.to_str().unwrap()));
 
-        let code = run(&["install".to_string()]);
+        let code = run(&["install".to_owned()]);
 
         restore_env("CARGO", prior_cargo);
         restore_env("CARGO_TARGET_DIR", prior_ctd);
@@ -525,7 +525,7 @@ mod tests {
         // `run`'s Install arm maps it to a FAILURE exit. Covers the error arm.
         let _guard = ENV_LOCK.lock().unwrap();
         let prior_cargo = swap_env("CARGO", Some("/bin/false"));
-        let code = run(&["install".to_string()]);
+        let code = run(&["install".to_owned()]);
         restore_env("CARGO", prior_cargo);
         assert_eq!(code, ExitCode::FAILURE);
     }
@@ -535,7 +535,7 @@ mod tests {
         // No subcommand and an unknown subcommand both map to a FAILURE exit
         // (the two Usage arms). No env needed: these never reach `install`.
         assert_eq!(run(&[]), ExitCode::FAILURE);
-        assert_eq!(run(&["bogus".to_string()]), ExitCode::FAILURE);
+        assert_eq!(run(&["bogus".to_owned()]), ExitCode::FAILURE);
     }
 
     #[test]

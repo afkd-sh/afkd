@@ -108,7 +108,7 @@ impl WebhookRegistry {
     pub fn register(self: &Arc<Self>, id: &str) -> Box<dyn WebhookSource + Send + Sync> {
         let bell = {
             let mut routes = write_lock(&self.routes);
-            let route = routes.entry(id.to_string()).or_insert_with(|| {
+            let route = routes.entry(id.to_owned()).or_insert_with(|| {
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
                 Route {
                     tx,
@@ -123,7 +123,7 @@ impl WebhookRegistry {
             Arc::clone(&route.bell)
         };
         Box::new(WebhookRegistration {
-            id: id.to_string(),
+            id: id.to_owned(),
             bell,
             registry: Arc::clone(self),
         })
@@ -329,7 +329,7 @@ impl WebhookServer {
         }
         handle
             .is_finished()
-            .then(|| "the accept loop stopped unexpectedly".to_string())
+            .then(|| "the accept loop stopped unexpectedly".to_owned())
     }
 
     /// Stops the accept loop (flips the flag, then joins the thread). Idempotent.
@@ -496,7 +496,7 @@ fn read_head(reader: &mut BufReader<TcpStream>, deadline: &Deadline) -> Option<H
         }
         let line = String::from_utf8_lossy(&raw[start..])
             .trim_end_matches(['\r', '\n'])
-            .to_string();
+            .to_owned();
         if line.is_empty() {
             // A head that is only the blank line has no request line.
             return Some(if lines.is_empty() {
@@ -618,8 +618,8 @@ fn classify(
     };
     let body = read_body(reader, deadline, length)?;
     let request = WebhookRequest {
-        method: method.to_string(),
-        path: query.map_or_else(|| "/hook/***".to_string(), |q| format!("/hook/***?{q}")),
+        method: method.to_owned(),
+        path: query.map_or_else(|| "/hook/***".to_owned(), |q| format!("/hook/***?{q}")),
         body: String::from_utf8_lossy(&body).into_owned(),
         headers: header_map(headers),
     };
@@ -664,7 +664,7 @@ fn header_map(headers: &[String]) -> BTreeMap<String, String> {
                 joined.push_str(", ");
                 joined.push_str(value);
             })
-            .or_insert_with(|| value.to_string());
+            .or_insert_with(|| value.to_owned());
     }
     map
 }
@@ -896,7 +896,7 @@ mod tests {
             .unwrap();
         let mut status = String::new();
         let _ = BufReader::new(stream).read_line(&mut status);
-        status.trim_end().to_string()
+        status.trim_end().to_owned()
     }
 
     /// Sends `raw` over an already-connected socket and returns the first response line.
@@ -907,7 +907,7 @@ mod tests {
             .unwrap();
         let mut status = String::new();
         let _ = BufReader::new(stream).read_line(&mut status);
-        status.trim_end().to_string()
+        status.trim_end().to_owned()
     }
 
     /// Blocks until the server closes `peer`, returning how long that took. Panics if the
@@ -1342,12 +1342,9 @@ mod tests {
                 "a wrong id of the same length",
                 format!("/hook/{same_length}"),
             ),
-            (
-                "a wrong id of a different length",
-                "/hook/short".to_string(),
-            ),
-            ("an empty id", "/hook/".to_string()),
-            ("the bare root", "/".to_string()),
+            ("a wrong id of a different length", "/hook/short".to_owned()),
+            ("an empty id", "/hook/".to_owned()),
+            ("the bare root", "/".to_owned()),
             (
                 "an 8000-character id",
                 format!("/hook/{}", "a".repeat(8000)),
@@ -1357,7 +1354,7 @@ mod tests {
                 format!("/hook/{past_the_head_cap}"),
             ),
             ("a traversal-shaped path", format!("/hook/{ID}/../{ID}")),
-            ("a unicode id", "/hook/日本語-秘密-ключ-🔑".to_string()),
+            ("a unicode id", "/hook/日本語-秘密-ключ-🔑".to_owned()),
             (
                 "a percent-encoded id",
                 format!("/hook/{}", ID.replace('b', "%62")),

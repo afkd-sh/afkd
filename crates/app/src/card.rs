@@ -68,7 +68,7 @@ pub struct ValidateCard {
 pub fn validate_card(root: &str, report: &ValidationReport) -> ValidateCard {
     let (subject, k_files) = verdict_subject(root, &report.errors);
     ValidateCard {
-        config_path: root.to_string(),
+        config_path: root.to_owned(),
         rows: card_rows(&report.errors, &report.warnings, root),
         n_errors: report.errors.len(),
         n_warnings: report.warnings.len(),
@@ -276,7 +276,7 @@ fn trail_for(file: &str, root: &str) -> String {
 fn warning_sort_key(w: &ConfigWarning) -> (String, usize) {
     let loc = w.location();
     let (file, line) = split_loc(&loc);
-    (file.to_string(), line.unwrap_or(0))
+    (file.to_owned(), line.unwrap_or(0))
 }
 
 /// A `file:line` location split on the last `:`; with no numeric line it is all file.
@@ -300,9 +300,9 @@ fn verdict_subject(root: &str, errors: &[Finding]) -> (String, usize) {
         }
     }
     let subject = if files.iter().any(|f| f == root) {
-        root.to_string()
+        root.to_owned()
     } else {
-        files.first().cloned().unwrap_or_else(|| root.to_string())
+        files.first().cloned().unwrap_or_else(|| root.to_owned())
     };
     (subject, files.len())
 }
@@ -453,7 +453,7 @@ mod tests {
         expected.extend((1..=MAX_ERRORS_PER_FILE).map(|line| format!("✗ {a}:{line}")));
         expected.push(format!("⚠ {a}:210"));
         // Named as the blocks above it name the file, from the config root.
-        expected.push("... and 3 more in 媒体/a.afkd".to_string());
+        expected.push("... and 3 more in 媒体/a.afkd".to_owned());
         assert_eq!(lines, expected);
         // Every row is still on the card itself: only the printing caps.
         assert_eq!(rows.len(), MAX_ERRORS_PER_FILE + 6);
@@ -499,7 +499,7 @@ mod tests {
                 &[],
                 root,
                 MAX_ERRORS_PER_FILE + 1,
-                Some("... and 1 more in daemon.afkd".to_string()),
+                Some("... and 1 more in daemon.afkd".to_owned()),
             ),
             ("warnings only", vec![], &warnings[..], root, 60, None),
             (

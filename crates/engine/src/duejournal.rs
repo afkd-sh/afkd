@@ -90,7 +90,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("set:{owner}:{}s", gap.as_secs()));
-            self.due.lock().unwrap().insert(owner.to_string(), gap);
+            self.due.lock().unwrap().insert(owner.to_owned(), gap);
         }
 
         fn clear(&self, owner: &str) {

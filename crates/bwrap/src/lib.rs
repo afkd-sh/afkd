@@ -55,24 +55,24 @@ impl Confiner for BwrapConfiner {
         // - `--proc /proc` and `--dev /dev` are private and minimal, so deny-by-default holds,
         //   and mandatory: without `/dev/null` even the chokepoint's null stdin fails.
         let mut argv: Vec<String> = vec![
-            BWRAP.to_string(),
-            "--die-with-parent".to_string(),
-            "--unshare-pid".to_string(),
-            "--proc".to_string(),
-            "/proc".to_string(),
-            "--dev".to_string(),
-            "/dev".to_string(),
+            BWRAP.to_owned(),
+            "--die-with-parent".to_owned(),
+            "--unshare-pid".to_owned(),
+            "--proc".to_owned(),
+            "/proc".to_owned(),
+            "--dev".to_owned(),
+            "/dev".to_owned(),
         ];
 
         // `Loopback`'s relay is deferred, so for now it is the same isolation as `None`.
         if matches!(policy.network, NetworkMode::Off | NetworkMode::Loopback) {
-            argv.push("--unshare-net".to_string());
+            argv.push("--unshare-net".to_owned());
         }
 
         // The composed `fs` is the whole grant, structural dirs included.
         for (path, mode) in &policy.fs {
             let p = path.to_string_lossy().into_owned();
-            argv.push(bind_flag(path, *mode).to_string());
+            argv.push(bind_flag(path, *mode).to_owned());
             argv.push(p.clone());
             argv.push(p);
         }
@@ -81,13 +81,13 @@ impl Confiner for BwrapConfiner {
         // bound first. Additive and fail-tolerant.
         let fs_map: BTreeMap<PathBuf, FsMode> = policy.fs.iter().cloned().collect();
         for (target, link) in usrmerge_links(&fs_map) {
-            argv.push("--symlink".to_string());
+            argv.push("--symlink".to_owned());
             argv.push(target.to_string_lossy().into_owned());
             argv.push(link.to_string_lossy().into_owned());
         }
 
         // Everything after `--` is the program the chokepoint appends.
-        argv.push("--".to_string());
+        argv.push("--".to_owned());
         Ok(LaunchPlan {
             launcher: argv,
             env: Vec::new(),
@@ -522,7 +522,7 @@ mod tests {
                 if let Some((tgt, link)) = usrmerge_symlink(&name, &target, &fs) {
                     expected_any = true;
                     let trip = [
-                        "--symlink".to_string(),
+                        "--symlink".to_owned(),
                         tgt.to_string_lossy().into_owned(),
                         link.to_string_lossy().into_owned(),
                     ];

@@ -65,7 +65,7 @@ fn skill_under(plugin: &str, name: &str) -> Option<String> {
     let rest = name.strip_prefix(plugin)?.strip_prefix('/')?;
     match rest.is_empty() || rest.starts_with('/') {
         true => None,
-        false => Some(rest.to_string()),
+        false => Some(rest.to_owned()),
     }
 }
 
@@ -130,14 +130,14 @@ impl SkillPrep {
         for dir in self.candidate_dirs(name) {
             if fs.exists(&Self::manifest_in(&dir)) {
                 return Some(ResolvedSkill {
-                    name: name.to_string(),
+                    name: name.to_owned(),
                     source: SkillSource::Root(dir),
                 });
             }
         }
         if self.is_bundled(name) {
             return Some(ResolvedSkill {
-                name: name.to_string(),
+                name: name.to_owned(),
                 source: SkillSource::Bundled,
             });
         }
@@ -289,7 +289,7 @@ fn parse_inline_list(dir: &Path, value: &str) -> Result<Vec<String>, ManifestErr
                 "`{REQUIRES_EXECUTABLES_KEY}` has an empty program name in `{value}`"
             )));
         }
-        programs.push(program.to_string());
+        programs.push(program.to_owned());
     }
     Ok(programs)
 }
@@ -377,7 +377,7 @@ pub(crate) fn prepare_skills(
 fn log_link_failure(ctx: &RunContext, resolved: &ResolvedSkill, dst: &Path, err: &std::io::Error) {
     let source = match &resolved.source {
         SkillSource::Root(dir) => dir.display().to_string(),
-        SkillSource::Bundled => "the bundled skills".to_string(),
+        SkillSource::Bundled => "the bundled skills".to_owned(),
     };
     ctx.log_diagnostic(&format!(
         "skill '{}' from {source} could not be staged into {}: {err} (skipped)",
@@ -416,7 +416,7 @@ mod tests {
     /// scratch (this module never names `.claude` or `plugin.json`).
     fn prep(roots: &[&str]) -> SkillPrep {
         let mut map = HashMap::new();
-        map.insert("w".to_string(), PathBuf::from("stage-here"));
+        map.insert("w".to_owned(), PathBuf::from("stage-here"));
         SkillPrep::new(roots.iter().map(PathBuf::from).collect(), map)
     }
 
@@ -441,8 +441,8 @@ mod tests {
     impl MockBundled {
         fn new(name: &str, manifest: &str) -> Arc<Self> {
             Arc::new(Self {
-                name: name.to_string(),
-                manifest: manifest.to_string(),
+                name: name.to_owned(),
+                manifest: manifest.to_owned(),
                 extracted: Mutex::new(Vec::new()),
             })
         }
@@ -463,7 +463,7 @@ mod tests {
             self.extracted
                 .lock()
                 .expect("lock")
-                .push((name.to_string(), dst.to_path_buf()));
+                .push((name.to_owned(), dst.to_path_buf()));
             Ok(())
         }
     }
@@ -504,9 +504,9 @@ mod tests {
         ];
         let prep =
             prep(&["/repo/.afkd/skills", "/home/u/.config/afkd/skills"]).with_plugin_roots(vec![
-                ("inbox".to_string(), PathBuf::from("/plugins/inbox/skills")),
+                ("inbox".to_owned(), PathBuf::from("/plugins/inbox/skills")),
                 (
-                    "@testplugs/webui".to_string(),
+                    "@testplugs/webui".to_owned(),
                     PathBuf::from("/plugins/@testplugs/webui/skills"),
                 ),
             ]);
@@ -550,7 +550,7 @@ mod tests {
         );
         // With no physical roots at all the plugin tier still answers, and alone.
         let plugin_only = SkillPrep::default().with_plugin_roots(vec![(
-            "inbox".to_string(),
+            "inbox".to_owned(),
             PathBuf::from("/plugins/inbox/skills"),
         )]);
         assert_eq!(
@@ -665,7 +665,7 @@ mod tests {
                 plant(&fs, root, name);
             }
             let prep = prep(&[PROJECT, USER])
-                .with_plugin_roots(vec![("inbox".to_string(), PathBuf::from(PLUGIN))])
+                .with_plugin_roots(vec![("inbox".to_owned(), PathBuf::from(PLUGIN))])
                 .with_bundled(MockBundled::new(embedded, "---\n---\n"));
             let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
             let expected: Vec<ResolvedSkill> = expected
@@ -844,9 +844,9 @@ mod tests {
             let bundled = MockBundled::new("kanban", "---\n---\n");
             let prep = prep(&["/root1"])
                 .with_plugin_roots(vec![
-                    ("inbox".to_string(), PathBuf::from("/plugins/inbox/skills")),
+                    ("inbox".to_owned(), PathBuf::from("/plugins/inbox/skills")),
                     (
-                        "@testplugs/webui".to_string(),
+                        "@testplugs/webui".to_owned(),
                         PathBuf::from("/plugins/@testplugs/webui/skills"),
                     ),
                 ])

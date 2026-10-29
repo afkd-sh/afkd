@@ -269,12 +269,12 @@ pub(crate) fn markers(text: &str) -> Result<Vec<Marker>, Vec<(usize, String)>> {
                             Part::Error => Severity::Error,
                             _ => Severity::Warning,
                         },
-                        message: body.to_string(),
+                        message: body.to_owned(),
                         labels: Vec::new(),
                     });
                 }
                 Part::Hint | Part::Note => match opened.last_mut() {
-                    Some(marker) => marker.labels.push((part, body.to_string())),
+                    Some(marker) => marker.labels.push((part, body.to_owned())),
                     None => problems.push((
                         line,
                         format!("`{}:` follows no `error:` or `warning:`", part.as_str()),
@@ -349,9 +349,9 @@ pub(crate) fn labels(found: &Found) -> Vec<(Part, String)> {
     let mut labels: Vec<(Part, String)> = Vec::new();
     for line in rendered.lines().skip(3) {
         if let Some(text) = line.strip_prefix("  hint: ") {
-            labels.push((Part::Hint, text.to_string()));
+            labels.push((Part::Hint, text.to_owned()));
         } else if let Some(text) = line.strip_prefix("  note: ") {
-            labels.push((Part::Note, text.to_string()));
+            labels.push((Part::Note, text.to_owned()));
         } else if let Some((_, text)) = labels.last_mut() {
             text.push('\n');
             text.push_str(line);
@@ -470,7 +470,7 @@ pub(crate) fn spec_sections(text: &str) -> Vec<Section> {
         let (number, title) = rest.split_once(' ').unwrap_or((rest, ""));
         number
             .starts_with(|c: char| c.is_ascii_digit())
-            .then(|| (number.trim_end_matches('.').to_string(), title.to_string()))
+            .then(|| (number.trim_end_matches('.').to_owned(), title.to_owned()))
     };
     let mut sections: Vec<Section> = Vec::new();
     for line in text.lines() {
@@ -546,7 +546,7 @@ pub(crate) fn header(shown: &str, text: &str) -> Result<Header, String> {
                     "{shown}:2: docs/lang-v2.md has no section `{section}`"
                 ));
             }
-            spec.push(section.to_string());
+            spec.push(section.to_owned());
         }
     }
     let mut skip = None;
@@ -558,7 +558,7 @@ pub(crate) fn header(shown: &str, text: &str) -> Result<Header, String> {
                 index + 1
             ));
         }
-        skip = Some((index + 1, text.to_string()));
+        skip = Some((index + 1, text.to_owned()));
     }
     let mut env = Vec::new();
     while let Some((index, line)) = lines.next_if(|(_, line)| line.starts_with("// env: ")) {
@@ -571,7 +571,7 @@ pub(crate) fn header(shown: &str, text: &str) -> Result<Header, String> {
         }
         match line["// env: ".len()..].split_once('=') {
             Some((name, value)) if !name.is_empty() => {
-                env.push((name.to_string(), value.to_string()));
+                env.push((name.to_owned(), value.to_owned()));
             }
             _ => return Err(format!("{shown}:{}: an env line is NAME=value", index + 1)),
         }
@@ -620,9 +620,9 @@ pub(crate) fn own_plugin(shown: &str, path: &str, text: &str) -> Option<Result<S
         )));
     };
     Some(Ok(StandIn {
-        install: install.to_string(),
+        install: install.to_owned(),
         shape,
-        manifest: text.to_string(),
+        manifest: text.to_owned(),
         skills: Vec::new(),
     }))
 }
@@ -677,7 +677,7 @@ pub(crate) fn case(root: &Path, path: &Path) -> Result<Case, String> {
         false if relative.ends_with(".afkd") => {
             let text =
                 fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
-            vec![(ENTRY_FILE.to_string(), text)]
+            vec![(ENTRY_FILE.to_owned(), text)]
         }
         false => return Err(format!("{shown}: a case is a `.afkd` file or a directory")),
     };
@@ -745,9 +745,9 @@ pub(crate) fn shared() -> Vec<StandIn> {
         TEST_PLUGINS
             .iter()
             .map(|&(install, shape, manifest, skills)| StandIn {
-                install: install.to_string(),
+                install: install.to_owned(),
                 shape,
-                manifest: manifest.to_string(),
+                manifest: manifest.to_owned(),
                 skills: skills.iter().map(|skill| skill.to_string()).collect(),
             }),
     );
@@ -775,7 +775,7 @@ pub(crate) fn check_case(case: &Case, plugins: &Plugins) -> Vec<Found> {
             .iter()
             .find(|(set, _)| set == name)
             .map(|(_, value)| value.clone())
-            .or_else(|| (name == "HOME").then(|| DOC_HOME.to_string()))
+            .or_else(|| (name == "HOME").then(|| DOC_HOME.to_owned()))
     };
     build_tree(&case.files, plugins, &env).0
 }

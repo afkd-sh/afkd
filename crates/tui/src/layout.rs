@@ -743,7 +743,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     name_range: prefix.len() + name_range.start..prefix.len() + name_range.end,
                     service: format!("{prefix}{label}"),
                     // The package: the row's identity, what every operator key dispatches off.
-                    name: name.to_string(),
+                    name: name.to_owned(),
                     // The most recent member's last-output age. A header carries no badge, so
                     // the in-flight instant only gates the blank.
                     liveness: liveness.text,
@@ -761,7 +761,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                 // A root row has no connector, only [`top_level_lead`], which in the grouped
                 // tree puts its icon in the group-icon column.
                 let connector = if depth == 0 {
-                    top_level_lead(model).to_string()
+                    top_level_lead(model).to_owned()
                 } else {
                     crate::treeview::connector_prefix(guides, tree_connector(depth, last))
                 };
@@ -840,7 +840,7 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     name_range,
                     service,
                     // The lane's canonical name, never the elided spelling.
-                    name: lane.to_string(),
+                    name: lane.to_owned(),
                     kind: RowKind::Queue { capacity, usage },
                     ..Row::default()
                 }
@@ -1006,7 +1006,7 @@ pub(crate) fn liveness_cell(
     // A sub-second age reads `now`; thresholded on the raw duration, not the string.
     let age_text = |e: Duration| {
         if e < Duration::from_secs(1) {
-            "now".to_string()
+            "now".to_owned()
         } else {
             format_elapsed(e)
         }
@@ -1016,7 +1016,7 @@ pub(crate) fn liveness_cell(
     let text = match (in_flight_since, elapsed) {
         (Some(_), Some(e)) if !leaf_open => age_text(e),
         // A command is executing: not dead air, and not nothing.
-        (Some(_), Some(_)) => "now".to_string(),
+        (Some(_), Some(_)) => "now".to_owned(),
         // A first run before its first in-run output: nothing to age from.
         (Some(_), None) => String::new(),
         (None, Some(e)) => age_text(e),
@@ -1370,12 +1370,12 @@ fn queue_compose(
             .saturating_sub(UnicodeWidthStr::width(cell.as_str()));
         line.push_str(&" ".repeat(pad));
     }
-    (line.trim_end().to_string(), starts)
+    (line.trim_end().to_owned(), starts)
 }
 
 /// The section's header line: the five column labels in their columns.
 pub(crate) fn queue_header_line(cols: QueueCols) -> String {
-    queue_compose(cols, QUEUE_COLUMN_ORDER.map(|c| c.label().to_string())).0
+    queue_compose(cols, QUEUE_COLUMN_ORDER.map(|c| c.label().to_owned())).0
 }
 
 /// One lane line, the byte range of its name, and its [`UsageRanges`], all composed from the
@@ -1429,7 +1429,7 @@ pub(crate) fn queue_lane_line(
     }
     let number = match capacity {
         Some(n) => n.to_string(),
-        None => "?".to_string(),
+        None => "?".to_owned(),
     };
     // The ranges below are arithmetic on these lengths, never a search for a glyph.
     let (bar_len, pips_len) = (bar.len(), pips.len());
@@ -1876,7 +1876,7 @@ mod tests {
         // level (bare, un-namespaced) — an unstamped seed would drop the leading header these tests
         // pin. Production cards always carry a group.
         for card in &mut m.cards {
-            card.group = "afkd.conf".to_string();
+            card.group = "afkd.conf".to_owned();
         }
         // The board boots flat (ADR-0066 amendment) and these tests read the grouped board, so
         // flip it; the groups were stamped after `seed`, so the collapse set is empty. These
@@ -2436,9 +2436,9 @@ mod tests {
                 CardModel::seed("s2", "Manual", false),
             ],
         );
-        m.cards[0].group = "web.conf".to_string();
-        m.cards[1].group = "workers.conf".to_string();
-        m.cards[2].group = "web.conf".to_string();
+        m.cards[0].group = "web.conf".to_owned();
+        m.cards[1].group = "workers.conf".to_owned();
+        m.cards[2].group = "web.conf".to_owned();
         // Flip to the grouped board these tests are about (the boot default is flat, ADR-0066
         // amendment); the post-`seed` group stamps leave the collapse set empty. These tests
         // read member rows, so expand both headers. Expand workers first (while web is still
@@ -2468,7 +2468,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "afkd".to_string();
+            card.group = "afkd".to_owned();
         }
         park(&mut m);
         // Grouped, since that is the view these tests render; the boot default is flat
@@ -2505,7 +2505,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "root.conf".to_string();
+            card.group = "root.conf".to_owned();
         }
         park(&mut m);
         m.apply_intent(UiIntent::ViewToggle);
@@ -2606,7 +2606,7 @@ mod tests {
         );
         park(&mut m); // seeds are `Starting`; park first, then stamp the one busy card
         for card in &mut m.cards {
-            card.group = "lunchbox".to_string();
+            card.group = "lunchbox".to_owned();
         }
         m.cards[0].badge = Badge::Busy;
         m
@@ -2733,7 +2733,7 @@ mod tests {
         ];
         for (case, state, events, want) in cases {
             let mut m = grouped();
-            m.cards[0].icon = DEFAULT_ICON.to_string();
+            m.cards[0].icon = DEFAULT_ICON.to_owned();
             if let Some((badge, running, faulted)) = state {
                 m.cards[0].badge = badge;
                 m.cards[0].in_flight_since = running.then_some(m.started);
@@ -2775,7 +2775,7 @@ mod tests {
         ] {
             let mut m = grouped();
             m.cards[0].icon = String::new();
-            m.cards[1].icon = "🤖".to_string();
+            m.cards[1].icon = "🤖".to_owned();
             for card in [0, 1] {
                 m.cards[card].badge = badge;
                 m.cards[card].in_flight_since = running.then_some(m.started);
@@ -2836,7 +2836,7 @@ mod tests {
         // pins. Both default-icon spellings are covered: the literal 🔹 a current daemon sends,
         // and the older daemon's blank wire value.
         let mut m = namespaced();
-        m.cards[0].icon = DEFAULT_ICON.to_string(); // a current daemon resolves the default
+        m.cards[0].icon = DEFAULT_ICON.to_owned(); // a current daemon resolves the default
         m.cards[2].icon = String::new(); // an older daemon's `#[serde(default)]` blank
         for name in ["afkd.self_develop", "afkd.宽字符服务_夜间构建"] {
             for ev in [
@@ -2928,7 +2928,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "afkd".to_string();
+            card.group = "afkd".to_owned();
         }
         park(&mut m); // pin the small 🔹 (a seeded card is `Starting` → large otherwise)
         m.cards[0].orphan = true;
@@ -3076,7 +3076,7 @@ mod tests {
                 (elapsed_of(rows[0]), rows[0].liveness.as_str()),
                 (elapsed_of(rows[1]), rows[1].liveness.as_str())
             ],
-            [(Some("2m 14s".to_string()), ""), (None, "")]
+            [(Some("2m 14s".to_owned()), ""), (None, "")]
         );
     }
 
@@ -3554,7 +3554,7 @@ mod tests {
             let want: Vec<(String, bool)> = ["s start", stop, "t run now", "r restart"]
                 .into_iter()
                 .zip(live)
-                .map(|(cell, live)| (cell.to_string(), live))
+                .map(|(cell, live)| (cell.to_owned(), live))
                 .collect();
             assert_eq!(cells, want, "{case}");
         }
@@ -3773,7 +3773,7 @@ mod tests {
         m.cards[0].next_run_at = Some(t0 + Duration::from_secs(30 * 60));
         // A namespaced lane, which is what the resolver stamps on a cross-namespace
         // reference — the shape the info view has to render.
-        m.cards[0].queue = "ops.heavy".to_string();
+        m.cards[0].queue = "ops.heavy".to_owned();
 
         m.apply(
             ServiceEvent::Queued {
@@ -3800,7 +3800,7 @@ mod tests {
 
         let waited = t0 + Duration::from_secs(10 * 60 + 12);
         let row = view(&m, waited).rows[0].clone();
-        assert_eq!(elapsed_of(&row), Some("10m 12s".to_string()));
+        assert_eq!(elapsed_of(&row), Some("10m 12s".to_owned()));
         assert!(
             matches!(
                 row.kind,
@@ -3840,7 +3840,7 @@ mod tests {
         );
         assert_eq!(
             elapsed_of(&row),
-            Some("0s".to_string()),
+            Some("0s".to_owned()),
             "the run clock re-anchors at acquire — it must not continue through the wait",
         );
         assert_eq!(m.in_flight_count(), 1, "now it really is busy");
@@ -4174,7 +4174,7 @@ mod tests {
                     )],
                 );
                 for card in &mut m.cards {
-                    card.group = "lunchbox".to_string();
+                    card.group = "lunchbox".to_owned();
                     card.badge = badge;
                     card.faulted_since_arm = faulted;
                 }
@@ -4265,13 +4265,13 @@ mod tests {
                 // …and on the rendered footer: nothing of the row's identity or state.
                 let ft = v.footer_text();
                 for absent in [
-                    want_icon.to_string(),
-                    "lunchbox.stäubchen-north".to_string(),
-                    "stäubchen".to_string(),
-                    "(orphan)".to_string(),
-                    "(stale)".to_string(),
+                    want_icon.to_owned(),
+                    "lunchbox.stäubchen-north".to_owned(),
+                    "stäubchen".to_owned(),
+                    "(orphan)".to_owned(),
+                    "(stale)".to_owned(),
                     badge.glyph().to_string(),
-                    badge.label().to_string(),
+                    badge.label().to_owned(),
                 ]
                 .into_iter()
                 .chain(elapsed.clone())
@@ -4434,7 +4434,7 @@ mod tests {
             ]
             .into_iter()
             .zip(live.into_iter().chain([lane, lane]))
-            .map(|(cell, live)| (cell.to_string(), live))
+            .map(|(cell, live)| (cell.to_owned(), live))
             .collect();
             assert_eq!(action_cells(&v), want, "{case}");
             assert_eq!(
@@ -4694,7 +4694,7 @@ mod tests {
                 .map(|r| (badge_of(r), elapsed_of(r), r.liveness.clone()))
                 .collect()
         };
-        let dwell = || Some("2m 14s".to_string());
+        let dwell = || Some("2m 14s".to_owned());
         fold(&mut m, draining, &["deploy_stage"]);
         assert_eq!(
             frame(&m),
@@ -4841,7 +4841,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            m.cards[i].group = group.to_string();
+            m.cards[i].group = group.to_owned();
         }
         let t = m.started;
         // Idle + a live run on the first, stopped on the second, `Stopping` on the wedged
@@ -5270,7 +5270,7 @@ mod tests {
                 "",
                 vec![],
                 1,
-                TREE_BODY_BAR.to_string(),
+                TREE_BODY_BAR.to_owned(),
             ),
             (
                 "grouped, top level",
@@ -5961,10 +5961,10 @@ mod tests {
         assert_eq!(
             lanes(&first),
             vec![
-                "            ▄".to_string(),
-                "            ▅".to_string(),
-                "           ▅".to_string(),
-                "           ▁".to_string()
+                "            ▄".to_owned(),
+                "            ▅".to_owned(),
+                "           ▅".to_owned(),
+                "           ▁".to_owned()
             ],
             "a one-sample client draws one cell and blanks"
         );
@@ -6407,7 +6407,7 @@ mod tests {
     /// and nothing else — so a count that still stands one cell right of its own origin keeps
     /// a leading space and fails every equality below.
     fn queue_number(line: &str, cols: QueueCols, col: QueueColumn) -> String {
-        queue_cell(line, cols, col).trim_end().to_string()
+        queue_cell(line, cols, col).trim_end().to_owned()
     }
 
     /// The section's two elastic widths for `m`'s **own** board — the fold `list_view` does at
@@ -6704,7 +6704,7 @@ mod tests {
                 );
                 let number = match capacity {
                     Some(n) => n.to_string(),
-                    None => "?".to_string(),
+                    None => "?".to_owned(),
                 };
                 for (col, want) in [
                     (QueueColumn::Capacity, number),
@@ -6774,7 +6774,7 @@ mod tests {
             let data: Vec<(String, Option<u32>, usize, usize)> = m
                 .queue_lanes()
                 .iter()
-                .map(|l| (l.lane.to_string(), l.capacity, l.held, l.waiting))
+                .map(|l| (l.lane.to_owned(), l.capacity, l.held, l.waiting))
                 .collect();
             for (lane, capacity, held, waiting) in &data {
                 let (_, line) = lanes
@@ -6791,7 +6791,7 @@ mod tests {
                 // of it.
                 let number = match capacity {
                     Some(n) => n.to_string(),
-                    None => "?".to_string(),
+                    None => "?".to_owned(),
                 };
                 for (col, want) in [
                     (QueueColumn::Capacity, number),
@@ -6866,7 +6866,7 @@ mod tests {
     fn queue_board_named(w: usize, lane: &str) -> DashboardModel {
         let mut m = queue_board();
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
-            card.queue = lane.to_string();
+            card.queue = lane.to_owned();
         }
         crate::model::testkit::drop_lane(&mut m, "ops.io");
         crate::model::testkit::set_lane(&mut m, lane, 1, 0, 0);
@@ -6972,8 +6972,8 @@ mod tests {
         let mut m = stretched_at(FIXED_SCREEN);
         // A second member for the one-wide `ops.io` lane, so its slot has someone to hand to.
         let mut backfill = CardModel::seed("shipping.io-backfill", "Every 5m", false);
-        backfill.group = "shipping".to_string();
-        backfill.queue = "ops.io".to_string();
+        backfill.group = "shipping".to_owned();
+        backfill.queue = "ops.io".to_owned();
         backfill.queue_capacity = Some(1);
         m.cards.push(backfill);
         let run = Duration::from_secs(42);
@@ -6982,34 +6982,34 @@ mod tests {
         let reel = [
             (
                 ServiceEvent::RunStarted {
-                    service: "shipping.io-sync".to_string(),
+                    service: "shipping.io-sync".to_owned(),
                 },
                 (1, 0),
             ),
             (
                 ServiceEvent::Queued {
-                    service: "shipping.io-backfill".to_string(),
-                    queue: "ops.io".to_string(),
+                    service: "shipping.io-backfill".to_owned(),
+                    queue: "ops.io".to_owned(),
                 },
                 (1, 1),
             ),
             // The handover gap: the slot is free and one member is still waiting at the door.
             (
                 ServiceEvent::RunOk {
-                    service: "shipping.io-sync".to_string(),
+                    service: "shipping.io-sync".to_owned(),
                     elapsed: run,
                 },
                 (0, 1),
             ),
             (
                 ServiceEvent::RunStarted {
-                    service: "shipping.io-backfill".to_string(),
+                    service: "shipping.io-backfill".to_owned(),
                 },
                 (1, 0),
             ),
             (
                 ServiceEvent::RunOk {
-                    service: "shipping.io-backfill".to_string(),
+                    service: "shipping.io-backfill".to_owned(),
                     elapsed: run,
                 },
                 (0, 0),
@@ -7249,8 +7249,8 @@ mod tests {
         crate::model::testkit::drop_lane(&mut dropped, "ops.io");
         let mut added = stretched_at(w);
         let mut extra = CardModel::seed("ops.new-hand", "Every 5m", false);
-        extra.group = "ops".to_string();
-        extra.queue = "ops.an-added-lane".to_string();
+        extra.group = "ops".to_owned();
+        extra.queue = "ops.an-added-lane".to_owned();
         extra.queue_capacity = Some(4);
         added.cards.push(extra);
         crate::model::testkit::set_lane(&mut added, "ops.an-added-lane", 4, 0, 0);
@@ -7260,7 +7260,7 @@ mod tests {
             .iter_mut()
             .filter(|c| c.name == "lonely")
         {
-            card.name = "a-service-name-far-longer-than-every-lane-name-on-this-board".to_string();
+            card.name = "a-service-name-far-longer-than-every-lane-name-on-this-board".to_owned();
         }
 
         // The two boards whose widest lane name really did change: their `Usage` field **must**
@@ -7402,7 +7402,7 @@ mod tests {
         };
         let cells = |capacity: Option<u32>, held: usize, waiting: usize, col: QueueColumn| {
             let (line, _, _) = queue_lane_line(cols, "ops.gpu", capacity, held, waiting);
-            queue_cell(&line, cols, col).trim_end().to_string()
+            queue_cell(&line, cols, col).trim_end().to_owned()
         };
         // The fold itself: all of them when they fit, as many as fit beside their own count
         // when they do not — and nothing at all where there is neither capacity nor a holder
@@ -7737,8 +7737,8 @@ mod tests {
             usage: QUEUE_USAGE_MIN,
         };
         let run = |glyph: char, n: usize| -> String { std::iter::repeat_n(glyph, n).collect() };
-        let fence = QUEUE_FENCE.to_string();
-        let lead = QUEUE_FENCE_LEAD.to_string();
+        let fence = QUEUE_FENCE.to_owned();
+        let lead = QUEUE_FENCE_LEAD.to_owned();
         let none = String::new();
         // A wide-CJK lane name rides every case, so the offsets are checked past a multi-byte,
         // double-width prefix — the exact input a byte-counted `find` gets wrong.
@@ -7999,7 +7999,7 @@ mod tests {
             let (tight, name, _) = queue_lane_line(squeezed, lane, Some(3), 2, 1);
             let cell = queue_cell(&tight, squeezed, QueueColumn::Queue)
                 .trim_end()
-                .to_string();
+                .to_owned();
             assert!(
                 cell.ends_with('…'),
                 "{lane}: the name did not elide: {cell:?}"
@@ -8243,7 +8243,7 @@ mod tests {
         assert_eq!(before.len(), 3, "the fixture's three lanes");
         m.apply(
             ServiceEvent::QueueCapacity {
-                queue: "ops.gpu".to_string(),
+                queue: "ops.gpu".to_owned(),
                 capacity: 8,
             },
             m.started,
@@ -8263,14 +8263,14 @@ mod tests {
         // and the fold-over-lane-names-only are both for.
         m.apply(
             ServiceEvent::Queued {
-                service: "shipping.io-sync".to_string(),
-                queue: "ops.io".to_string(),
+                service: "shipping.io-sync".to_owned(),
+                queue: "ops.io".to_owned(),
             },
             m.started,
         );
         m.apply(
             ServiceEvent::RunStarted {
-                service: "ops.gpu-thumb".to_string(),
+                service: "ops.gpu-thumb".to_owned(),
             },
             m.started,
         );
@@ -8316,7 +8316,7 @@ mod tests {
         let cells = v.footer_cells();
         assert_eq!(
             cells.first(),
-            Some(&("h narrow".to_string(), true)),
+            Some(&("h narrow".to_owned(), true)),
             "the arm opens on the narrow verb: {cells:?}"
         );
         assert!(

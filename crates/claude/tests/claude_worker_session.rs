@@ -69,7 +69,7 @@ fn argv_lines(log: &std::path::Path) -> Vec<String> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -87,9 +87,9 @@ fn value_after<'a>(line: &'a str, flag: &str) -> Option<&'a str> {
 fn worker_with(stub: &std::path::Path, session: &str) -> ClaudeWorker {
     let mut configs = BTreeMap::new();
     configs.insert(
-        "bot".to_string(),
+        "bot".to_owned(),
         ClaudeAgentConfig {
-            session: Some(session.to_string()),
+            session: Some(session.to_owned()),
             ..Default::default()
         },
     );

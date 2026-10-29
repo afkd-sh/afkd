@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(entries.0.capacity(), entries.len());
         // Room for four, as a literal's first push reserves.
         let mut one = Vec::with_capacity(4);
-        one.push(("k".to_string(), int(1)));
+        one.push(("k".to_owned(), int(1)));
         assert_eq!(Entries::first_wins(one).0.capacity(), 1);
     }
 

@@ -420,7 +420,7 @@ fn waiting_lane(events: &[TraceEvent]) -> Option<String> {
             _ => {}
         }
     }
-    open.last().map(|(_, lane)| (*lane).to_string())
+    open.last().map(|(_, lane)| (*lane).to_owned())
 }
 
 #[cfg(test)]
@@ -448,14 +448,14 @@ mod tests {
     /// A single-card model whose one service is not-busy — the shape a cold local attach
     /// seeds before the backfill folds into it.
     fn model_with_card(service: &str) -> DashboardModel {
-        let card = CardModel::seed(service.to_string(), "interval 1h", false);
+        let card = CardModel::seed(service.to_owned(), "interval 1h", false);
         DashboardModel::seed("/sock", Instant::now(), vec![card])
     }
 
     /// A not-busy [`ServiceState`] for `service`.
     fn service_state(service: &str, busy_ms: u64) -> ServiceState {
         ServiceState {
-            name: service.to_string(),
+            name: service.to_owned(),
             state: "idle".into(),
             trigger_label: "Every 1h".into(),
             trigger_detail: String::new(),
@@ -824,10 +824,10 @@ mod tests {
     /// mid-write). The expected texts are derived from the same fixture, never hand-written.
     fn adversarial_log() -> (String, Vec<String>) {
         let raw = [
-            "[web] cargo build --release".to_string(),
-            "\u{1b}[31merror\u{1b}[0m: could not compile `afkd`".to_string(),
-            "🚀 部署 /home/marisa/Projects/afkd/target/release/afkd".to_string(),
-            "col1\tcol2\rcol3".to_string(),
+            "[web] cargo build --release".to_owned(),
+            "\u{1b}[31merror\u{1b}[0m: could not compile `afkd`".to_owned(),
+            "🚀 部署 /home/marisa/Projects/afkd/target/release/afkd".to_owned(),
+            "col1\tcol2\rcol3".to_owned(),
             String::new(),
             format!("warning: unused variable `{}`", "x".repeat(400)),
         ];
@@ -883,10 +883,10 @@ mod tests {
                 millis: 999,
                 ..stamp()
             },
-            line: text.to_string(),
+            line: text.to_owned(),
             node: Some(3),
         };
-        let new = ["EOF on wedge.fifo".to_string(), "[web] done".to_string()];
+        let new = ["EOF on wedge.fifo".to_owned(), "[web] done".to_owned()];
         for text in tail[tail.len() - 3..].iter().chain(new.iter()) {
             model.apply_log(live(text));
         }

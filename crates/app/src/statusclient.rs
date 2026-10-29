@@ -134,7 +134,7 @@ mod tests {
 
     fn answer(json: &str, now_ms: u64) -> Frame {
         Frame::Meta(Meta::Status {
-            json: json.to_string(),
+            json: json.to_owned(),
             now_ms,
         })
     }
@@ -232,7 +232,7 @@ mod tests {
         ];
         let refusal = |message: &str| {
             Frame::Meta(Meta::Error {
-                message: message.to_string(),
+                message: message.to_owned(),
             })
         };
         let unanswered = Err(format!("the daemon at {ENDPOINT} did not answer"));
@@ -248,13 +248,13 @@ mod tests {
                 "no status handle",
                 Some(refusal("this daemon has no status snapshot")),
                 false,
-                Err("this daemon has no status snapshot".to_string()),
+                Err("this daemon has no status snapshot".to_owned()),
             ),
             (
                 "an over-cap document",
                 Some(refusal(capped)),
                 false,
-                Err(capped.to_string()),
+                Err(capped.to_owned()),
             ),
             ("silence", None, false, unanswered.clone()),
             ("a closed connection", None, true, unanswered.clone()),

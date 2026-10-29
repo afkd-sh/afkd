@@ -239,7 +239,7 @@ fn poisoned() -> Value {
 fn name_local_procs(hoisted: &Hoisted, file: FileId, value: Value) -> Option<Value> {
     Some(match value {
         Value::Proc(ProcRef::Local(_, at)) => {
-            Value::Proc(ProcRef::Named(hoisted.get(file, at)?.to_string()))
+            Value::Proc(ProcRef::Named(hoisted.get(file, at)?.to_owned()))
         }
         Value::List(items) => Value::List(
             items
@@ -371,7 +371,7 @@ impl<'a> Builder<'a> {
         };
         let origin = Origin {
             identity: declared.identity.clone(),
-            package: pkg.to_string(),
+            package: pkg.to_owned(),
             file: file.path.clone(),
             line: self.line(file.id, decl.name.span),
         };
@@ -688,7 +688,7 @@ impl<'a> Builder<'a> {
             // A lone item is a list of one; a value that already is a list is that list.
             (ValueType::List(item), kind) if !matches!(kind, ExprKind::List(_)) => {
                 match schema::item_word(item, expr) {
-                    Some(word) => SettingValue::List(vec![SettingValue::Word(word.to_string())]),
+                    Some(word) => SettingValue::List(vec![SettingValue::Word(word.to_owned())]),
                     None => schema::lone_value(item, self.fold(cx, expr)),
                 }
             }
@@ -979,10 +979,10 @@ impl<'a> Builder<'a> {
             self.hoisted.push(cx.file, decl.name.span.start, identity);
         }
         for &decl in &decls {
-            let identity = self.hoisted(cx, decl).unwrap_or_default().to_string();
+            let identity = self.hoisted(cx, decl).unwrap_or_default().to_owned();
             let origin = Origin {
                 identity: identity.clone(),
-                package: cx.pkg.to_string(),
+                package: cx.pkg.to_owned(),
                 file: cx.path.to_path_buf(),
                 line: self.line(cx.file, decl.name.span),
             };
@@ -1203,7 +1203,7 @@ impl<'a> Builder<'a> {
     /// Bare `name` at `span` (§3.5).
     fn name(&mut self, cx: &mut Cx<'_>, name: &str, span: Span) -> Expr {
         if cx.is_local(name) {
-            return Expr::Local(name.to_string());
+            return Expr::Local(name.to_owned());
         }
         let resolved = self.resolved;
         match self.lookup(cx.file, name, span) {
@@ -1273,12 +1273,12 @@ impl<'a> Builder<'a> {
             DeclValue::Def(def) => match self.hoisted(cx, decl) {
                 Some(identity) => Expr::Def(DefRef {
                     kind: def.kind,
-                    identity: identity.to_string(),
+                    identity: identity.to_owned(),
                 }),
                 None => self.not_a_value(cx.file, span),
             },
             DeclValue::Proc(_) => match self.hoisted(cx, decl) {
-                Some(identity) => Expr::Value(Value::Proc(ProcRef::Named(identity.to_string()))),
+                Some(identity) => Expr::Value(Value::Proc(ProcRef::Named(identity.to_owned()))),
                 None => self.not_a_value(cx.file, span),
             },
             DeclValue::Struct(_)
@@ -1500,7 +1500,7 @@ impl<'a> Builder<'a> {
         match (self.lookup(file, name, span)?, members) {
             (Target::Decl { decl, .. }, []) if resolved.local(file, decl).is_some() => {
                 match decl.value {
-                    DeclValue::Proc(_) => Some(Callee::Proc(self.hoisted(cx, decl)?.to_string())),
+                    DeclValue::Proc(_) => Some(Callee::Proc(self.hoisted(cx, decl)?.to_owned())),
                     _ => None,
                 }
             }

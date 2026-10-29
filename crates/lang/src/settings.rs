@@ -92,7 +92,7 @@ impl SettingsTree {
     /// The entry with `key`, or a "missing required setting" error.
     fn require(&self, key: &str) -> Result<&SettingsEntry, SettingsError> {
         self.find(key).ok_or_else(|| SettingsError {
-            key: key.to_string(),
+            key: key.to_owned(),
             line: 0,
             problem: format!("missing required setting `{key}`"),
         })
@@ -108,7 +108,7 @@ impl SettingsTree {
         match &entry.value {
             Some(SettingsValue::Scalar(s)) => Ok(s.as_str()),
             _ => Err(SettingsError {
-                key: key.to_string(),
+                key: key.to_owned(),
                 line: entry.line,
                 problem: format!("setting `{key}` expects a single value"),
             }),
@@ -140,9 +140,9 @@ impl SettingsTree {
     ) -> Result<Option<String>, SettingsError> {
         match self.opt_scalar(key) {
             None => Ok(None),
-            Some(value) if allowed.contains(&value) => Ok(Some(value.to_string())),
+            Some(value) if allowed.contains(&value) => Ok(Some(value.to_owned())),
             Some(value) => Err(SettingsError {
-                key: key.to_string(),
+                key: key.to_owned(),
                 line: self.line_of(key),
                 problem: format!("`{value}` {problem}"),
             }),
@@ -159,12 +159,12 @@ impl SettingsTree {
         let entry = self.require(key)?;
         match &entry.value {
             Some(SettingsValue::Scalar(s)) => s.parse::<u32>().map_err(|_| SettingsError {
-                key: key.to_string(),
+                key: key.to_owned(),
                 line: entry.line,
                 problem: format!("setting `{key}` is not a non-negative integer: `{s}`"),
             }),
             _ => Err(SettingsError {
-                key: key.to_string(),
+                key: key.to_owned(),
                 line: entry.line,
                 problem: format!("setting `{key}` expects a single integer value"),
             }),
@@ -180,14 +180,14 @@ impl SettingsTree {
         let entry = self.require(key)?;
         match &entry.value {
             Some(SettingsValue::Scalar(s)) => parse_duration(s).ok_or_else(|| SettingsError {
-                key: key.to_string(),
+                key: key.to_owned(),
                 line: entry.line,
                 problem: format!(
                     "setting `{key}` is not a duration (try `30s`, `5m`, `1h`): `{s}`"
                 ),
             }),
             _ => Err(SettingsError {
-                key: key.to_string(),
+                key: key.to_owned(),
                 line: entry.line,
                 problem: format!("setting `{key}` expects a single duration value"),
             }),
@@ -207,7 +207,7 @@ impl SettingsTree {
         match &entry.value {
             Some(SettingsValue::Scalar(s)) => {
                 let spec = parse_duration_spec(s).ok_or_else(|| SettingsError {
-                    key: key.to_string(),
+                    key: key.to_owned(),
                     line: entry.line,
                     problem: format!(
                         "setting `{key}` is not a duration \
@@ -218,14 +218,14 @@ impl SettingsTree {
                     Ok(spec)
                 } else {
                     Err(SettingsError {
-                        key: key.to_string(),
+                        key: key.to_owned(),
                         line: entry.line,
                         problem: format!("setting `{key}` range low must be below high: `{s}`"),
                     })
                 }
             }
             _ => Err(SettingsError {
-                key: key.to_string(),
+                key: key.to_owned(),
                 line: entry.line,
                 problem: format!("setting `{key}` expects a single duration value"),
             }),
@@ -283,7 +283,7 @@ impl SettingsTree {
             None => Ok(false),
             Some(entry) => match &entry.value {
                 Some(SettingsValue::Scalar(s)) => parse_bool(s).ok_or_else(|| SettingsError {
-                    key: key.to_string(),
+                    key: key.to_owned(),
                     line: entry.line,
                     problem: format!(
                         "setting `{key}` is not a boolean \
@@ -291,7 +291,7 @@ impl SettingsTree {
                     ),
                 }),
                 _ => Err(SettingsError {
-                    key: key.to_string(),
+                    key: key.to_owned(),
                     line: entry.line,
                     problem: format!("setting `{key}` expects a single boolean value"),
                 }),
@@ -425,7 +425,7 @@ mod tests {
             entries
                 .into_iter()
                 .map(|(key, value)| SettingsEntry {
-                    key: key.to_string(),
+                    key: key.to_owned(),
                     line: 0,
                     value,
                     block: None,
@@ -469,9 +469,9 @@ mod tests {
             ("model", Some(SettingsValue::Scalar("opus".into()))),
             ("done", None),
         ]);
-        assert_eq!(t.list("skills"), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(t.list("skills"), vec!["a".to_owned(), "b".to_owned()]);
         // A lone scalar reads as a one-element list; an absent key as an empty one.
-        assert_eq!(t.list("model"), vec!["opus".to_string()]);
+        assert_eq!(t.list("model"), vec!["opus".to_owned()]);
         assert!(t.list("missing").is_empty());
     }
 
@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(t.opt_scalar("models"), None);
         assert_eq!(
             t.list("models"),
-            vec!["opus".to_string(), "sonnet".to_string()]
+            vec!["opus".to_owned(), "sonnet".to_owned()]
         );
     }
 
@@ -748,16 +748,16 @@ mod tests {
         assert_eq!(
             t.list("read_write"),
             vec![
-                "/srv/données".to_string(),
-                "/srv/데이터".to_string(),
-                "@{run:scratch_dir}".to_string(),
-                "/var/lib/very/long/path/with spaces/and-dashes".to_string(),
+                "/srv/données".to_owned(),
+                "/srv/데이터".to_owned(),
+                "@{run:scratch_dir}".to_owned(),
+                "/var/lib/very/long/path/with spaces/and-dashes".to_owned(),
             ]
         );
         // An absent key is still empty, and a key with a single occurrence reads
         // exactly as it always did — no repeat, no change.
         assert!(t.list("read_only").is_empty());
-        assert_eq!(t.list("network"), vec!["off".to_string()]);
+        assert_eq!(t.list("network"), vec!["off".to_owned()]);
         // The scalar side of a folded key stays first-wins.
         assert_eq!(t.line_of("read_write"), 3);
     }
@@ -791,7 +791,7 @@ mod tests {
         // …while the list accessors fold both occurrences, in source order.
         assert_eq!(
             t.list("read_write"),
-            vec!["@{run:scratch_dir}".to_string(), "/srv/data".to_string()]
+            vec!["@{run:scratch_dir}".to_owned(), "/srv/data".to_owned()]
         );
         // The very same tree, with the key left *undeclared*, is rejected.
         let err = t
@@ -805,7 +805,7 @@ mod tests {
     /// *which* line each diagnostic names, so they cannot use the line-`0` helpers.
     fn entry_at(key: &str, line: usize, value: Option<SettingsValue>) -> SettingsEntry {
         SettingsEntry {
-            key: key.to_string(),
+            key: key.to_owned(),
             line,
             value,
             block: None,
@@ -814,7 +814,7 @@ mod tests {
 
     /// A one-atom inline value.
     fn scalar_value(v: &str) -> Option<SettingsValue> {
-        Some(SettingsValue::Scalar(v.to_string()))
+        Some(SettingsValue::Scalar(v.to_owned()))
     }
 
     /// A realistic sandbox-policy body: several distinct keys around the repeat, so
@@ -869,8 +869,8 @@ mod tests {
         assert_eq!(
             t.list("read_write"),
             vec![
-                "@{run:scratch_dir}".to_string(),
-                "/home/dev/Ünïcødé 空間/📦".to_string()
+                "@{run:scratch_dir}".to_owned(),
+                "/home/dev/Ünïcødé 空間/📦".to_owned()
             ]
         );
     }
@@ -929,7 +929,7 @@ mod tests {
         let t = SettingsTree::from_entries(vec![
             entry_at("repo", 2, scalar_value("afkd/afkd")),
             SettingsEntry {
-                key: "on_done".to_string(),
+                key: "on_done".to_owned(),
                 line: 3,
                 value: None,
                 block: Some(inner),

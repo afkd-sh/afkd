@@ -480,7 +480,7 @@ mod tests {
             "the watcher's report reached the inbox"
         );
         watch.end();
-        assert_eq!(seen, vec!["first thing".to_string(), "second thing".into()]);
+        assert_eq!(seen, vec!["first thing".to_owned(), "second thing".into()]);
     }
 
     /// `end` stops the polling: the thread joins, and the poll count stops moving.
@@ -562,7 +562,7 @@ mod tests {
             }),
             "the poke produced a poll well inside the hour-long interval"
         );
-        assert_eq!(seen, vec!["said through the doorbell".to_string()]);
+        assert_eq!(seen, vec!["said through the doorbell".to_owned()]);
         watch.end();
     }
 

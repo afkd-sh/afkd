@@ -309,7 +309,7 @@ impl Interpreter<'_> {
         ctx: &RunContext,
     ) -> Option<String> {
         let target = capacity.map_or_else(
-            || "declared capacity".to_string(),
+            || "declared capacity".to_owned(),
             |capacity| format!("capacity {capacity}"),
         );
         let node = Some((
@@ -438,7 +438,7 @@ mod tests {
         }
         let outcome = p
             .interp()
-            .lifecycle(action, name.to_string(), wait, None, &c);
+            .lifecycle(action, name.to_owned(), wait, None, &c);
         drop(c);
         let (sent, scopes, awaited) = drainer.join().unwrap();
         Dispatched {
@@ -567,8 +567,8 @@ mod tests {
             opened,
             vec![(
                 NodeKind::Lifecycle,
-                "afkd_queue ops.媒体-lane".to_string(),
-                "capacity 12".to_string(),
+                "afkd_queue ops.媒体-lane".to_owned(),
+                "capacity 12".to_owned(),
             )],
         );
     }

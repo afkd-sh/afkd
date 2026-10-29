@@ -116,7 +116,7 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
     let reserved: Vec<String> = crate::schema::service_reserved()
         .names()
         .into_iter()
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect();
     let mut services = Vec::new();
     let mut instances = HashMap::new();
@@ -192,7 +192,7 @@ fn expand_instances(
             .unwrap_or(RawInstances::Fixed(1));
         // `AFKD_INSTANCE_COUNT` is fixed-only, so it is pushed per branch.
         let instance_var = |index: usize| EnvBinding {
-            name: ENV_INSTANCE.to_string(),
+            name: ENV_INSTANCE.to_owned(),
             value: index.to_string(),
             line: svc.line,
         };
@@ -205,7 +205,7 @@ fn expand_instances(
                     copy.name = instance_name(&svc.name, i);
                     copy.env.push(instance_var(i));
                     copy.env.push(EnvBinding {
-                        name: ENV_INSTANCE_COUNT.to_string(),
+                        name: ENV_INSTANCE_COUNT.to_owned(),
                         value: count.to_string(),
                         line: svc.line,
                     });
@@ -259,7 +259,7 @@ pub(crate) fn lower_top(
     file: &Path,
 ) -> Result<(Option<TopSetting>, Keymap), TopFaults> {
     let mut lowering = Lowering::default();
-    let verbatim = |word: &str| word.to_string();
+    let verbatim = |word: &str| word.to_owned();
     let (keys, client): (Vec<_>, Vec<_>) = settings
         .entries
         .iter()
@@ -470,7 +470,7 @@ impl Lowering {
             ir::SettingValue::Ref(def) => (Some(SettingsValue::Scalar(def.identity.clone())), None),
             ir::SettingValue::Tree(settings) => (
                 None,
-                Some(self.tree(at.file, settings, &|k| k.to_string(), word)),
+                Some(self.tree(at.file, settings, &|k| k.to_owned(), word)),
             ),
             // `service` takes every code slot off the tree before it gets here.
             ir::SettingValue::Code(_) => {
@@ -479,7 +479,7 @@ impl Lowering {
             }
         };
         Some(SettingsEntry {
-            key: key.to_string(),
+            key: key.to_owned(),
             line: at.line,
             value,
             block,
@@ -581,8 +581,8 @@ impl Lowering {
         let policy = self.tree(
             &origin.file,
             &sandbox.settings,
-            &|key| key.to_string(),
-            &|word| word.to_string(),
+            &|key| key.to_owned(),
+            &|word| word.to_owned(),
         );
         Sandbox {
             name: origin.identity.clone(),
@@ -637,8 +637,8 @@ impl Lowering {
         let settings = if claude {
             self.tree(&origin.file, &others, &claude_key, &claude_word)
         } else {
-            self.tree(&origin.file, &others, &|key| key.to_string(), &|word| {
-                word.to_string()
+            self.tree(&origin.file, &others, &|key| key.to_owned(), &|word| {
+                word.to_owned()
             })
         };
         let settings = session_key(settings);
@@ -691,7 +691,7 @@ impl Lowering {
             cleanup: None,
             hooks: Vec::new(),
             group: namespace(origin),
-            icon: DEFAULT_ICON.to_string(),
+            icon: DEFAULT_ICON.to_owned(),
             description: String::new(),
             pool: None,
         };
@@ -708,7 +708,7 @@ impl Lowering {
                 match value {
                     ir::SettingValue::Code(code) if HOOK_SLOTS.contains(&key) => {
                         lowered.hooks.push(TriggerHook {
-                            name: key.to_string(),
+                            name: key.to_owned(),
                             body: slot_code(code),
                         });
                     }
@@ -791,13 +791,13 @@ impl Lowering {
             queue.priority = priority;
         }
         let trigger = ir::Settings { entries: trigger };
-        let rename = |key: &str| v1_trigger_key(&kind, key).to_string();
+        let rename = |key: &str| v1_trigger_key(&kind, key).to_owned();
         // v1's monthly day tokens are hyphenated: `first-mon`, `last-weekday` (§13.4).
         let word = |word: &str| {
             if kind == "monthly" {
                 word.replace('_', "-")
             } else {
-                word.to_string()
+                word.to_owned()
             }
         };
         lowered.trigger.settings = self.tree(&origin.file, &trigger, &rename, &word);
@@ -855,8 +855,8 @@ impl Lowering {
             settings: self.tree(
                 &daemon.file,
                 &ir::Settings { entries: bind },
-                &|key| key.to_string(),
-                &|word| word.to_string(),
+                &|key| key.to_owned(),
+                &|word| word.to_owned(),
             ),
             password_none,
             line: daemon.line,
@@ -878,14 +878,14 @@ fn bind_scratch(policy: SettingsTree, line: usize) -> SettingsTree {
                 None => Vec::new(),
             };
             if !paths.iter().any(|path| path == SCRATCH_BIND) {
-                paths.push(SCRATCH_BIND.to_string());
+                paths.push(SCRATCH_BIND.to_owned());
             }
             entry.value = Some(atoms_value(paths));
         }
         None => entries.push(SettingsEntry {
-            key: "read_write".to_string(),
+            key: "read_write".to_owned(),
             line,
-            value: Some(SettingsValue::Scalar(SCRATCH_BIND.to_string())),
+            value: Some(SettingsValue::Scalar(SCRATCH_BIND.to_owned())),
             block: None,
         }),
     }
@@ -910,7 +910,7 @@ fn session_key(settings: SettingsTree) -> SettingsTree {
                 other => other,
             };
             Some(SettingsEntry {
-                value: Some(SettingsValue::Scalar(key.to_string())),
+                value: Some(SettingsValue::Scalar(key.to_owned())),
                 ..entry.clone()
             })
         })
@@ -929,7 +929,7 @@ fn claude_key(key: &str) -> String {
         .iter()
         .find(|(v2, _)| *v2 == key)
         .map_or(key, |(_, v1)| v1)
-        .to_string()
+        .to_owned()
 }
 
 fn claude_word(word: &str) -> String {
@@ -937,7 +937,7 @@ fn claude_word(word: &str) -> String {
         .iter()
         .find(|(v2, _)| *v2 == word)
         .map_or(word, |(_, v1)| v1)
-        .to_string()
+        .to_owned()
 }
 
 /// The value spellings, over hand-built IR; the whole programs are
@@ -955,7 +955,7 @@ mod tests {
 
     fn entry(value: ir::SettingValue) -> (Option<SettingsEntry>, Vec<LowerError>) {
         let mut lowering = Lowering::default();
-        let entry = lowering.entry(at(), "key", &value, &|w| w.to_string());
+        let entry = lowering.entry(at(), "key", &value, &|w| w.to_owned());
         (entry, lowering.errors)
     }
 
@@ -1062,7 +1062,7 @@ mod tests {
         let session = |word: &str| {
             session_key(tree_of(&[("model", &["opus"]), ("session", &[word])]))
                 .opt_scalar("session")
-                .map(str::to_string)
+                .map(str::to_owned)
         };
         assert_eq!(session("fresh"), None);
         assert_eq!(session("per_claim").as_deref(), Some(CLAIM_SESSION));

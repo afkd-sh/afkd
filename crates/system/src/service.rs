@@ -378,7 +378,7 @@ impl ServiceRunner {
         // user's `AFKD_SCRATCH_DIR` cannot repoint the agent at a directory afkd never
         // created.
         ctx.extra_env.insert(
-            ENV_SCRATCH_DIR.to_string(),
+            ENV_SCRATCH_DIR.to_owned(),
             ctx.scratch_dir.to_string_lossy().into_owned(),
         );
         // Stamped after the match so it survives the `PerRunSubdir` rebuild.
@@ -475,7 +475,7 @@ impl ServiceRunner {
         Some(ActiveRunGuard {
             active_runs,
             service: service.clone(),
-            token: ctx.run_token.as_str().to_string(),
+            token: ctx.run_token.as_str().to_owned(),
         })
     }
 
@@ -1059,7 +1059,7 @@ mod tests {
             }
             assert_eq!(
                 active_runs.tokens_for("svc"),
-                vec![FIXED_NAME.to_string()],
+                vec![FIXED_NAME.to_owned()],
                 "the live run's token is the keyless run id, keyed under its service",
             );
 
@@ -1139,7 +1139,7 @@ mod tests {
         let mock = RecordingWorker::new();
         mock.push(RunOutcome::finished());
         let mut subdirs = HashMap::new();
-        subdirs.insert("test-worker".to_string(), PathBuf::from("plugin"));
+        subdirs.insert("test-worker".to_owned(), PathBuf::from("plugin"));
         let skill_prep = SkillPrep::new(vec![root.clone()], subdirs);
 
         let mut planner = agent("planner");
@@ -1202,7 +1202,7 @@ mod tests {
             (
                 "interval",
                 ScratchPolicy::PerRunSubdir { manual: false },
-                Some(FIXED_NAME.to_string()),
+                Some(FIXED_NAME.to_owned()),
             ),
             (
                 "manual",
@@ -1309,7 +1309,7 @@ mod tests {
             .with_control(ControlHandle::new(tx))
             .with_service("svc");
         assert_eq!(runner.run_once(&base), Signal::Proceed);
-        assert_eq!(rec.snapshot(), vec!["step:svc:▶ coder".to_string()]);
+        assert_eq!(rec.snapshot(), vec!["step:svc:▶ coder".to_owned()]);
         let sent: Vec<ServiceControl> = rx.try_iter().map(|req| req.command).collect();
         assert!(
             matches!(sent.as_slice(), [ServiceControl::Stop(name)] if name == "svc"),
@@ -1755,7 +1755,7 @@ mod tests {
         };
         let widened_then_reset = |declared: usize| {
             vec![
-                "[site] [OK] afkd_queue heavy (capacity 5)".to_string(),
+                "[site] [OK] afkd_queue heavy (capacity 5)".to_owned(),
                 format!("[site] [OK] afkd_queue heavy (capacity {declared})"),
             ]
         };

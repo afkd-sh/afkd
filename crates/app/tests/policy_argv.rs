@@ -71,7 +71,7 @@ fn the_always_present_prefix_leads_every_argv() {
     let argv = argv(&stack(&[("network", scalar("off"))]), &no_dirs());
     assert_eq!(argv[0], "bwrap");
     assert!(
-        argv.contains(&"--die-with-parent".to_string()),
+        argv.contains(&"--die-with-parent".to_owned()),
         "the sandbox ties its lifetime to the parent"
     );
     assert!(
@@ -102,7 +102,7 @@ fn each_network_mode_maps_to_its_namespace_flag() {
     for (mode, unshares) in [("off", true), ("loopback", true), ("host", false)] {
         let argv = argv(&stack(&[("network", scalar(mode))]), &no_dirs());
         assert_eq!(
-            argv.contains(&"--unshare-net".to_string()),
+            argv.contains(&"--unshare-net".to_owned()),
             unshares,
             "network {mode}; argv={argv:?}"
         );
@@ -163,7 +163,7 @@ const SCRATCH: &str = "/home/u/.local/state/afkd/runs/afkd.selfdev/260721-024129
 /// rows below differ only in whether the policy names scratch.
 fn run_cmd_dirs() -> SpawnDirs {
     SpawnDirs::new(Some("/work".into()), Vec::new()).with_context(
-        [("scratch_dir".to_string(), SCRATCH.to_string())]
+        [("scratch_dir".to_owned(), SCRATCH.to_owned())]
             .into_iter()
             .collect(),
     )

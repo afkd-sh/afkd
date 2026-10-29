@@ -410,7 +410,7 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
     ] {
         assert_eq!(
             support::kinds(word),
-            [TokenKind::Ident(word.to_string()), TokenKind::Eof],
+            [TokenKind::Ident(word.to_owned()), TokenKind::Eof],
             "{word}"
         );
     }
@@ -507,7 +507,7 @@ fn compound_durations_lex_as_one_token_in_their_smallest_unit() {
 #[test]
 fn the_longest_operator_wins() {
     use TokenKind::*;
-    let x = || Ident("x".to_string());
+    let x = || Ident("x".to_owned());
     assert_eq!(support::kinds("x<-1"), [x(), LArrow, Int(1), Eof]);
     assert_eq!(support::kinds("x < -1"), [x(), Lt, Minus, Int(1), Eof]);
     assert_eq!(support::kinds("x<=-1"), [x(), Le, Minus, Int(1), Eof]);
@@ -577,7 +577,7 @@ fn floats_lex_with_separators_on_either_side_of_the_point() {
 #[test]
 fn newlines_end_statements_outside_parens_and_brackets() {
     use TokenKind::*;
-    let id = |s: &str| Ident(s.to_string());
+    let id = |s: &str| Ident(s.to_owned());
     // Inside `( )` and `[ ]` a newline is insignificant...
     assert_eq!(
         support::kinds("f(a,\n  b)\n[1,\n 2]\n"),
@@ -626,7 +626,7 @@ fn newlines_end_statements_outside_parens_and_brackets() {
 #[test]
 fn blank_and_comment_lines_collapse_into_one_newline_and_none_leads() {
     use TokenKind::*;
-    let id = |s: &str| Ident(s.to_string());
+    let id = |s: &str| Ident(s.to_owned());
     assert_eq!(
         support::kinds(
             "#!/usr/bin/env afkd\n\n// lead\n/* block */\n\na\n\n\n// mid\n  \nb // tail\n"
@@ -822,7 +822,7 @@ fn every_lexical_error_comes_back_in_source_order() {
             &TokenKind::Newline,
             &TokenKind::Int(1),
             &TokenKind::ColonColon,
-            &TokenKind::Ident("ok".to_string()),
+            &TokenKind::Ident("ok".to_owned()),
         ]
     );
 }

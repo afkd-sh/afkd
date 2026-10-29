@@ -159,7 +159,7 @@ impl Frame {
         };
         let (before, after) = match shape {
             Shape::Complete | Shape::File | Shape::Companion | Shape::Top => {
-                let mut text = block.to_string();
+                let mut text = block.to_owned();
                 if !text.ends_with('\n') {
                     text.push('\n');
                 }
@@ -274,7 +274,7 @@ fn format_steps(block: &str) -> Result<String, FormatError> {
     let framed = format!("{STEPS_OPEN}{}{STEPS_CLOSE}", indented.join("\n"));
     let printed = printer::format(&framed)?;
     let outside =
-        || FormatError::Unsound("does not keep the block inside the steps frame".to_string());
+        || FormatError::Unsound("does not keep the block inside the steps frame".to_owned());
     let slot = printed
         .strip_prefix(STEPS_OPEN)
         .and_then(|rest| rest.strip_suffix(STEPS_CLOSE))
@@ -342,14 +342,14 @@ pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let (path, files, frame) = match shape {
         Shape::Complete | Shape::Decl | Shape::Steps | Shape::File => {
             let frame = Frame::new(shape, source);
-            let files = BTreeMap::from([(ENTRY_FILE.to_string(), frame.text.clone())]);
-            (ENTRY_FILE.to_string(), files, frame)
+            let files = BTreeMap::from([(ENTRY_FILE.to_owned(), frame.text.clone())]);
+            (ENTRY_FILE.to_owned(), files, frame)
         }
         Shape::Companion => {
             let path = companion_path();
             let files = BTreeMap::from([
-                (ENTRY_FILE.to_string(), String::new()),
-                (path.clone(), source.to_string()),
+                (ENTRY_FILE.to_owned(), String::new()),
+                (path.clone(), source.to_owned()),
             ]);
             (path, files, Frame::new(shape, source))
         }
@@ -389,7 +389,7 @@ fn outside(diagnostic: &Diagnostic) -> Diagnostic {
 /// What a [`check`] reads from the environment: [`DOC_HOME`] for `HOME`, and every other
 /// name unset.
 fn doc_env(name: &str) -> Option<String> {
-    (name == "HOME").then(|| DOC_HOME.to_string())
+    (name == "HOME").then(|| DOC_HOME.to_owned())
 }
 
 /// Checks a package tree as [`check`] does, reading the environment from `env`: each
@@ -468,7 +468,7 @@ fn run(
 /// [`PLACEHOLDER`]: a `color` that would be set aside is an error too, as a doc's block
 /// must not need the fallback.
 fn check_top_block(source: &str) -> Vec<Found> {
-    let env = |_: &str| Some(PLACEHOLDER.to_string());
+    let env = |_: &str| Some(PLACEHOLDER.to_owned());
     let file = SourceFile::new(TOP_FILE, source);
     let parsed = parse_settings(file.text());
     let settings = SettingsFile {
@@ -539,7 +539,7 @@ fn check_request(request: &str) -> Result<Input, String> {
             .ok_or_else(|| format!("a `{word}` block needs its `source`, a string"))?;
         return Ok(Input::Block {
             shape,
-            source: source.to_string(),
+            source: source.to_owned(),
         });
     }
     let files = files
@@ -548,7 +548,7 @@ fn check_request(request: &str) -> Result<Input, String> {
     let mut tree: Vec<(String, String)> = Vec::new();
     for file in files {
         let (Some(path), Some(source)) = (file["path"].as_str(), file["source"].as_str()) else {
-            return Err("each of `files` is `{path, source}`, both strings".to_string());
+            return Err("each of `files` is `{path, source}`, both strings".to_owned());
         };
         if let Some(why) = tree_path_fault(path) {
             return Err(format!("`{path}` is not a path in the config tree ({why})"));
@@ -556,7 +556,7 @@ fn check_request(request: &str) -> Result<Input, String> {
         if tree.iter().any(|(seen, _)| seen == path) {
             return Err(format!("`{path}` is in the tree twice"));
         }
-        tree.push((path.to_string(), source.to_string()));
+        tree.push((path.to_owned(), source.to_owned()));
     }
     match tree.first() {
         Some((path, _)) if path == ENTRY_FILE => Ok(Input::Tree(tree)),
@@ -577,7 +577,7 @@ pub fn answer_tokenize(request: &str) -> String {
         request["source"]
             .as_str()
             .map(highlight)
-            .ok_or_else(|| "the request needs its `source`, a string".to_string())
+            .ok_or_else(|| "the request needs its `source`, a string".to_owned())
     }) {
         Ok(pieces) => {
             let tokens: Vec<Json> = pieces

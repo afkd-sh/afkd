@@ -104,8 +104,8 @@ fn control_with_env(
     let out = run_subcommand_args_with_env(dir, args, env);
     (
         out.status.code(),
-        String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
-        String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
+        String::from_utf8_lossy(&out.stdout).trim_end().to_owned(),
+        String::from_utf8_lossy(&out.stderr).trim_end().to_owned(),
     )
 }
 

@@ -185,7 +185,7 @@ pub(crate) fn with_bodies(
             out.push(TreeVisibleRow::Body(BodyRow {
                 node,
                 guides: guides.clone(),
-                kind: BodyKind::Line((*text).to_string()),
+                kind: BodyKind::Line((*text).to_owned()),
             }));
         }
         let rest = lines.len().saturating_sub(BODY_ELIDE);
@@ -515,7 +515,7 @@ fn rail_line(
     if !took_cell.is_empty() {
         cells.push(took_cell);
     }
-    cells.push(status_glyph(rail.status, recovered).to_string());
+    cells.push(status_glyph(rail.status, recovered).to_owned());
     format!(
         "{gutter}{label}{}{}",
         " ".repeat(pad),
@@ -606,7 +606,7 @@ pub(crate) fn out_content(rail: &Rail) -> String {
         NodeKind::Cmd | NodeKind::Tool => match rail.out {
             Some(OutSize::Lines(n)) => format!("{n} ln"),
             Some(OutSize::Bytes(n)) => format!("{n} B"),
-            _ => "0 ln".to_string(),
+            _ => "0 ln".to_owned(),
         },
         NodeKind::Fs => match rail.out {
             Some(OutSize::Diff { added, removed }) => format!("+{added} −{removed}"),
@@ -674,7 +674,7 @@ pub(crate) fn gutter(row: &TreeRow) -> String {
 /// elides, while a log line wraps so no character is lost.
 pub(crate) fn truncate_width(s: &str, budget: usize) -> String {
     if UnicodeWidthStr::width(s) <= budget {
-        return s.to_string();
+        return s.to_owned();
     }
     let budget = budget.max(1);
     let target = budget - 1;
@@ -763,7 +763,7 @@ pub(crate) fn split_footer(
 pub fn node_line(node: &Node) -> String {
     let label = node.relabel.as_deref().unwrap_or(&node.label);
     let composed = if node.detail.is_empty() {
-        label.to_string()
+        label.to_owned()
     } else {
         format!("{label} {}", node.detail)
     };
@@ -2093,7 +2093,7 @@ mod tests {
                 .iter()
                 .map(|p| {
                     let (l, g, c) = peek_shape(p);
-                    (l.to_string(), g, c)
+                    (l.to_owned(), g, c)
                 })
                 .collect()
         };

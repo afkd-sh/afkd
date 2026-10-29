@@ -455,12 +455,12 @@ mod tests {
         let path = dir.path().join(TRACE_FILE);
         let body = [
             opened_line(1, "null", "workflow", "wf"),
-            "!!! garbage !!!".to_string(),
+            "!!! garbage !!!".to_owned(),
             opened_line(2, "1", "quantum", "mystery"),
             closed_line(2, "exploded", 0),
             opened_line(4, "1", "cmd", "garbled").replace("260714 09:30:15.250", "nope"),
             opened_line(3, "1", "cmd", "never-closes"),
-            "{\"ev\":\"clos".to_string(),
+            "{\"ev\":\"clos".to_owned(),
         ]
         .join("\n");
         std::fs::write(&path, body).expect("write trace");
@@ -881,10 +881,10 @@ mod tests {
             (copy.display().to_string(), copy.clone()),
             (dir.display().to_string(), copy.clone()),
             (
-                "Selfdev.Develop.1/260721-171415-card-4uXsZDD0-1".to_string(),
+                "Selfdev.Develop.1/260721-171415-card-4uXsZDD0-1".to_owned(),
                 copy.clone(),
             ),
-            ("prune_runs/260721-171415-m".to_string(), flat),
+            ("prune_runs/260721-171415-m".to_owned(), flat),
             (format!("MÜNCHEN.Bereitstellung/{run}"), wide),
         ];
         for spelling in [

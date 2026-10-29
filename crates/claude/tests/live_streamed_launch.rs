@@ -65,7 +65,7 @@ fn a_message_delivered_mid_run_changes_what_the_live_agent_does() {
 
     let mut configs = BTreeMap::new();
     configs.insert(
-        "planner".to_string(),
+        "planner".to_owned(),
         afkd_claude::ClaudeAgentConfig {
             model: Some("haiku".into()),
             permission_mode: Some("bypassPermissions".into()),

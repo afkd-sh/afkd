@@ -160,13 +160,13 @@ mod tests {
         ];
         let context = BTreeMap::from([
             (
-                "scratch_dir".to_string(),
+                "scratch_dir".to_owned(),
                 "/home/u/.local/state/afkd/runs/afkd.selfdev/260722-141802-card-IZBI0GeQ-1"
-                    .to_string(),
+                    .to_owned(),
             ),
             (
-                "name".to_string(),
-                "260722-141802-card-IZBI0GeQ-1".to_string(),
+                "name".to_owned(),
+                "260722-141802-card-IZBI0GeQ-1".to_owned(),
             ),
         ]);
 

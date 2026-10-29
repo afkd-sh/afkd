@@ -193,7 +193,7 @@ impl Unit {
             .arg(format!("{}.service", self.name))
             .output()
             .expect("run systemctl");
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
     /// Every run leaf under the unit's `runs/`, with its `memory.max` and `memory.swap.max`.

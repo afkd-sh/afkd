@@ -1012,7 +1012,7 @@ impl<'s> Parser<'s> {
                     Diagnostic::error(setting.key.span, "slots is now capacity")
                         .hint("write capacity"),
                 );
-                setting.key.name = "capacity".to_string();
+                setting.key.name = "capacity".to_owned();
             }
         }
         Ok(Definition {
@@ -1067,7 +1067,7 @@ impl<'s> Parser<'s> {
         };
         if self.at(&TokenKind::RParen) {
             let hint = "name the types it returns, or drop `-> ()` to return nothing";
-            return Err(self.expected_hint("a return type", hint.to_string()));
+            return Err(self.expected_hint("a return type", hint.to_owned()));
         }
         let rets = self.comma_list(open, Noun::Returns, |p| {
             p.item_ty(owner, &TokenKind::RParen)
@@ -1104,7 +1104,7 @@ impl<'s> Parser<'s> {
             .map(|ty| {
                 let text = &self.src[ty.span.start..ty.span.end];
                 match text.ends_with('?') {
-                    true => text.to_string(),
+                    true => text.to_owned(),
                     false => format!("{text}?"),
                 }
             })
@@ -2003,7 +2003,7 @@ impl<'s> Parser<'s> {
                 let span = self.peek().span;
                 self.foreign_keyword(
                     span,
-                    "loops are bounded: write `for _ in 0..<n { … }`".to_string(),
+                    "loops are bounded: write `for _ in 0..<n { … }`".to_owned(),
                 );
                 return Err(Bail);
             }
@@ -2056,8 +2056,7 @@ impl<'s> Parser<'s> {
                 let lit = self.str_lit();
                 let hint = match lit.kind {
                     StrKind::Fenced => {
-                        "write fail(`…`), its `)` on the line after the closing backtick"
-                            .to_string()
+                        "write fail(`…`), its `)` on the line after the closing backtick".to_owned()
                     }
                     _ => format!("write fail({})", &self.src[lit.span.start..lit.span.end]),
                 };
@@ -2070,12 +2069,12 @@ impl<'s> Parser<'s> {
                 };
                 (vec![arg], hint)
             }
-            _ => (Vec::new(), "write fail()".to_string()),
+            _ => (Vec::new(), "write fail()".to_owned()),
         };
         let span = self.since(word.start);
         self.diags
             .push(Diagnostic::error(span, "`fail` is a call, not a keyword").hint(hint));
-        let callee = Expr::new(ExprKind::Name("fail".to_string()), word);
+        let callee = Expr::new(ExprKind::Name("fail".to_owned()), word);
         StmtKind::Expr(Expr::new(
             ExprKind::Call {
                 callee: Box::new(callee),
@@ -2127,7 +2126,7 @@ impl<'s> Parser<'s> {
         let ty = self.ty(Some(&name.name))?;
         if self.eat(&TokenKind::Eq).is_none() {
             let hint = "a local needs a value: write `name: T = value`";
-            return Err(self.expected_hint("`=` and the local's value", hint.to_string()));
+            return Err(self.expected_hint("`=` and the local's value", hint.to_owned()));
         }
         let value = self.assigned()?;
         Ok(StmtKind::Let {
@@ -2181,7 +2180,7 @@ impl<'s> Parser<'s> {
             TokenKind::Eq => false,
             _ => {
                 let hint = "declare the names with `:=`, or assign them with `=`";
-                return Err(self.expected_hint("`:=` or `=` after the names", hint.to_string()));
+                return Err(self.expected_hint("`:=` or `=` after the names", hint.to_owned()));
             }
         };
         self.bump();
@@ -2310,7 +2309,7 @@ impl<'s> Parser<'s> {
             let span = self.peek().span;
             self.foreign_keyword(
                 span,
-                "write `} else if … {` on the closing brace's line".to_string(),
+                "write `} else if … {` on the closing brace's line".to_owned(),
             );
             return Follows::Elif;
         }
@@ -2422,11 +2421,11 @@ impl<'s> Parser<'s> {
             Some(StmtKind::Let { value, .. }) if ends && self.diags.len() == mark => {
                 snippet(&self.src[value.span.start..value.span.end])
             }
-            _ => "…".to_string(),
+            _ => "…".to_owned(),
         };
         let fix = match local {
             Some(local) => format!("{local} := {value}"),
-            None => "name := value".to_string(),
+            None => "name := value".to_owned(),
         };
         self.foreign_keyword(
             keyword,
@@ -2445,7 +2444,7 @@ impl<'s> Parser<'s> {
             unreachable!("the caller saw a name after the keyword");
         };
         let constant = Case::Upper.fix(&name).unwrap_or(name);
-        let mut value = "…".to_string();
+        let mut value = "…".to_owned();
         if matches!(self.peek_kind(), TokenKind::Eq | TokenKind::ColonEq) {
             let (pos, last_end, too_deep, diags) =
                 (self.pos, self.last_end, self.too_deep, self.diags.len());
@@ -2767,7 +2766,7 @@ impl<'s> Parser<'s> {
                 ));
             }
             TokenKind::Shell(_) => {
-                return Err(self.expected_hint("an expression", DOLLAR_HINT.to_string()));
+                return Err(self.expected_hint("an expression", DOLLAR_HINT.to_owned()));
             }
             _ => return Err(self.expected("an expression")),
         };
@@ -3154,7 +3153,7 @@ fn fold(lhs: Expr, op: BinaryOp, op_span: Span, rhs: Expr) -> Expr {
 fn enum_for(owner: Option<&str>, strings: &[StrLit]) -> String {
     let name = owner
         .and_then(|owner| Case::Ada.fix(owner))
-        .unwrap_or_else(|| "Name".to_string());
+        .unwrap_or_else(|| "Name".to_owned());
     let mut members: Vec<String> = Vec::new();
     for text in strings.iter().filter_map(StrLit::plain) {
         let word: String = text
@@ -3168,7 +3167,7 @@ fn enum_for(owner: Option<&str>, strings: &[StrLit]) -> String {
         }
     }
     let members = if members.is_empty() {
-        "…".to_string()
+        "…".to_owned()
     } else {
         members.join(", ")
     };

@@ -365,7 +365,7 @@ mod tests {
 
         // The `RwLock` siblings recover the same way: a writer panics holding the
         // lock, and both halves still hand back a guard over intact data.
-        let rw = Arc::new(RwLock::new(vec!["alpha".to_string()]));
+        let rw = Arc::new(RwLock::new(vec!["alpha".to_owned()]));
         let poisoner = Arc::clone(&rw);
         std::thread::spawn(move || {
             let _guard = poisoner.write().unwrap();
@@ -375,11 +375,11 @@ mod tests {
         .expect_err("the poisoning thread panics");
         assert!(rw.is_poisoned());
 
-        assert_eq!(read_lock(&rw).as_slice(), ["alpha".to_string()]);
-        write_lock(&rw).push("beta".to_string());
+        assert_eq!(read_lock(&rw).as_slice(), ["alpha".to_owned()]);
+        write_lock(&rw).push("beta".to_owned());
         assert_eq!(
             read_lock(&rw).as_slice(),
-            ["alpha".to_string(), "beta".to_string()]
+            ["alpha".to_owned(), "beta".to_owned()]
         );
     }
 }

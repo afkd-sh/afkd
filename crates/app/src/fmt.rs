@@ -366,11 +366,11 @@ mod tests {
 
         for (fault, line) in [
             (
-                FmtFault::Unsound("does not parse".to_string()),
+                FmtFault::Unsound("does not parse".to_owned()),
                 "the formatted text does not parse (a printer bug); nothing written",
             ),
             (
-                FmtFault::Io("No such file or directory (os error 2)".to_string()),
+                FmtFault::Io("No such file or directory (os error 2)".to_owned()),
                 "No such file or directory (os error 2)",
             ),
         ] {

@@ -310,8 +310,8 @@ impl Companions {
         // EOF on stdin, so a cooperative companion closes down before anything is signalled.
         drop(lock(&stdin).take());
         let how = match (already_gone, done.wait_timeout(self.limits.stdin_grace)) {
-            (true, _) => "was not running".to_string(),
-            (false, WaitOutcome::Interrupted) => "eof".to_string(),
+            (true, _) => "was not running".to_owned(),
+            (false, WaitOutcome::Interrupted) => "eof".to_owned(),
             (false, WaitOutcome::Elapsed) => {
                 format!("killed after {:?}", self.limits.stdin_grace)
             }
@@ -443,7 +443,7 @@ impl Supervision {
             self.groups.kill_group_now(&self.token);
             let _ = child.wait();
             self.groups.deregister(pgid);
-            return Err("its stdin could not be opened".to_string());
+            return Err("its stdin could not be opened".to_owned());
         };
         // Bounded at one, as the trigger wire's is.
         let (replies, framer) = spawn_framer(child.stdout.take());
@@ -543,7 +543,7 @@ impl Supervision {
                 ))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("it closed its stdout without answering `hello`".to_string())
+                return Err("it closed its stdout without answering `hello`".to_owned())
             }
         };
         let hello: HelloReply = serde_json::from_str(&reply)
@@ -555,7 +555,7 @@ impl Supervision {
             ));
         }
         if !hello.ok {
-            return Err("it refused the `hello` handshake".to_string());
+            return Err("it refused the `hello` handshake".to_owned());
         }
         Ok(())
     }
@@ -602,7 +602,7 @@ mod tests {
 
     fn spec(name: &str, settings: serde_json::Value) -> CompanionSpec {
         CompanionSpec {
-            name: name.to_string(),
+            name: name.to_owned(),
             exec: PathBuf::from("/plugins").join(name).join("bin/run"),
             dir: PathBuf::from("/plugins").join(name),
             proto: crate::plugins::PROTO_V2,
@@ -700,7 +700,7 @@ mod tests {
                 ),
                 "exited",
             ),
-            ("@acme/mute", "exit 0\n".to_string(), "start failed"),
+            ("@acme/mute", "exit 0\n".to_owned(), "start failed"),
         ];
         for (name, body, _) in &children {
             let dir = home.path().join(name);

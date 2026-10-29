@@ -394,7 +394,7 @@ impl AgentKind {
 /// `Ada_Case` before it, `Fast_Agent`.
 pub(crate) fn worker_type(kind: &str, main: bool, suffix: &str) -> String {
     if main {
-        suffix.to_string()
+        suffix.to_owned()
     } else {
         format!("{}_{suffix}", Case::Ada.spell(kind))
     }

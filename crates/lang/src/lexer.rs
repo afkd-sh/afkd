@@ -1047,7 +1047,7 @@ impl<'a> Lexer<'a> {
         let literal = &src[start..joined];
         let hint = match canonical(&all) {
             Some(canonical) => format!("a duration has no spaces inside: write `{canonical}`"),
-            None => TOO_LARGE_HINT.to_string(),
+            None => TOO_LARGE_HINT.to_owned(),
         };
         Some(
             Diagnostic::error(
@@ -1132,7 +1132,7 @@ impl<'a> Lexer<'a> {
         }
         let kind = match Keyword::from_word(word) {
             Some(kw) => TokenKind::Kw(kw),
-            None => TokenKind::Ident(word.to_string()),
+            None => TokenKind::Ident(word.to_owned()),
         };
         self.push(kind, start);
     }
@@ -1225,7 +1225,7 @@ impl<'a> Lexer<'a> {
                                 self.pos += close + 1;
                                 line[..close].replace('"', "\\\"")
                             }
-                            None => "...".to_string(),
+                            None => "...".to_owned(),
                         };
                         Diagnostic::error(Span::new(start, self.pos), "unexpected character `'`")
                             .hint(format!("strings are written in double quotes: \"{text}\""))
@@ -1351,7 +1351,7 @@ fn push_text(out: &mut Vec<Segment>, text: &str) {
     }
     match out.last_mut() {
         Some(Segment::Text(prev)) => prev.push_str(text),
-        _ => out.push(Segment::Text(text.to_string())),
+        _ => out.push(Segment::Text(text.to_owned())),
     }
 }
 

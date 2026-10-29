@@ -97,7 +97,7 @@ mod tests {
         }
         assert_eq!(
             inbox.drain(),
-            vec!["first — 最初".to_string(), "  second\nline two  ".into()],
+            vec!["first — 最初".to_owned(), "  second\nline two  ".into()],
             "only whitespace-only messages are dropped, the rest verbatim and in order"
         );
         assert!(inbox.drain().is_empty(), "a drain takes, it does not copy");

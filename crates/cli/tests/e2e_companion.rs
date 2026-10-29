@@ -107,7 +107,7 @@ fn cooperative_companion() -> String {
      \x20   f.write('eof\\n' if rest == '' else 'line:' + rest)\n\
      \x20   f.flush()\n\
      \x20   os.fsync(f.fileno())\n"
-        .to_string()
+        .to_owned()
 }
 
 /// Every `hello` record the cooperative companion has written under `home`, in order.

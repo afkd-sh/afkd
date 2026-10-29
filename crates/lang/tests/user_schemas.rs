@@ -48,7 +48,7 @@ fn instances(files: &[(&str, &str)], vars: &[(&str, &str)], pkg: &str) -> String
                     .map(|(name, proc)| format!("{name} -> {proc}"))
                     .collect();
                 let braced = |items: Vec<String>| match items.is_empty() {
-                    true => "{ }".to_string(),
+                    true => "{ }".to_owned(),
                     false => format!("{{ {} }}", items.join(", ")),
                 };
                 out += &format!(
@@ -229,7 +229,7 @@ fn an_instance_setting_reads_a_constant_key_with_a_dot_or_brackets() {
         let line = out.lines().find(|line| line.starts_with(identity));
         line.unwrap_or_else(|| panic!("no instance {identity}:\n{out}"))
             .split_once(" :: ")
-            .map(|(_, rest)| rest.to_string())
+            .map(|(_, rest)| rest.to_owned())
     };
     assert_eq!(fields("dotted"), fields("bracketed"));
     assert_eq!(

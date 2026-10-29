@@ -50,15 +50,15 @@ fn outline(parsed: &Parsed) -> Vec<String> {
                 panic!("unexpected item {item:?}");
             };
             let kind = match &decl.value {
-                DeclValue::Const(_) => "const".to_string(),
-                DeclValue::Proc(_) => "proc".to_string(),
-                DeclValue::Struct(_) => "struct".to_string(),
-                DeclValue::Enum(_) => "enum".to_string(),
-                DeclValue::Schema(_) => "schema".to_string(),
+                DeclValue::Const(_) => "const".to_owned(),
+                DeclValue::Proc(_) => "proc".to_owned(),
+                DeclValue::Struct(_) => "struct".to_owned(),
+                DeclValue::Enum(_) => "enum".to_owned(),
+                DeclValue::Schema(_) => "schema".to_owned(),
                 DeclValue::Instance(decl) => decl.schema.segments[0].name.clone(),
                 DeclValue::Def(def) => match &def.arg {
                     Some(arg) => format!("{}({})", def.kind.as_str(), arg.segments[0].name),
-                    None => def.kind.as_str().to_string(),
+                    None => def.kind.as_str().to_owned(),
                 },
             };
             format!("{} {kind}", decl.name.name)

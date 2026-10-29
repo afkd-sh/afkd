@@ -45,7 +45,7 @@ impl SessionStore {
         if map.get(key).map(String::as_str) == Some(thread_id) {
             return;
         }
-        map.insert(key.to_string(), thread_id.to_string());
+        map.insert(key.to_owned(), thread_id.to_owned());
         write_map(path, &map);
     }
 }

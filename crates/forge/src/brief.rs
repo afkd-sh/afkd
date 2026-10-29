@@ -56,10 +56,10 @@ mod tests {
         for body in [
             hostile_body(),
             String::new(),
-            "   \n\t\n ".to_string(),
+            "   \n\t\n ".to_owned(),
             "Windows notes\r\n\r\n```rust\nfn main() { println!(\"{}\", '\u{1b}'); }\n```\r\n"
-                .to_string(),
-            "## Earlier conversation\n\n- **alice**: 修复 #7 — see `--max-backoff`\n".to_string(),
+                .to_owned(),
+            "## Earlier conversation\n\n- **alice**: 修复 #7 — see `--max-backoff`\n".to_owned(),
         ] {
             assert_eq!(
                 framed("patches", "pr", "acme/widgets#7", &body).strip_prefix(&head),

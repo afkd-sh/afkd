@@ -94,9 +94,9 @@ mod tests {
             "daemon.afkd",
             "import \"core\"\nimport \"core:manual\"\nimport \"vendor:claude\"\n\ncoder :: agent(claude) {\n}\n\na :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo x\n  }\n}\n",
         )]);
-        cfg.services[0].trigger.kind = kind.to_string();
+        cfg.services[0].trigger.kind = kind.to_owned();
         cfg.services[0].trigger.settings = tree(settings);
-        cfg.agents[0].worker_kind = worker_kind.to_string();
+        cfg.agents[0].worker_kind = worker_kind.to_owned();
         cfg.agents[0].settings = tree(worker);
         cfg
     }

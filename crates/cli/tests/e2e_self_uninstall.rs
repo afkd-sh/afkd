@@ -465,8 +465,8 @@ fn off_a_terminal_without_yes_it_changes_nothing() {
     let repo = sandbox.repo.path().canonicalize().expect("canonical repo");
     for row in [
         format!("run worktrees and afkd/run/ branches in {}", repo.display()),
-        "installed plugins".to_string(),
-        "the systemd user unit afkd.service, which runs afkd".to_string(),
+        "installed plugins".to_owned(),
+        "the systemd user unit afkd.service, which runs afkd".to_owned(),
         format!("the afkd binary {}", sandbox.bin().display()),
         format!(
             "your configuration in {}",

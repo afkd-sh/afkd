@@ -479,7 +479,7 @@ pub(crate) fn update_line(entry: &PluginUpdate) -> String {
 /// The sweep's trailing verdict, naming only the outcomes that happened.
 pub(crate) fn update_summary_line(report: &UpdateReport) -> String {
     if report.plugins.is_empty() {
-        return "afkd: no plugins installed".to_string();
+        return "afkd: no plugins installed".to_owned();
     }
     let [advanced, current, refused, failed] = report.tally();
     let parts: Vec<String> = [
@@ -513,9 +513,9 @@ pub(crate) fn self_uninstall_list(survey: &Survey) {
 pub(crate) fn self_uninstall_list_lines(survey: &Survey) -> Vec<String> {
     let mut lines = Vec::new();
     if survey.items.is_empty() {
-        lines.push("nothing of afkd's is left on this machine".to_string());
+        lines.push("nothing of afkd's is left on this machine".to_owned());
     } else {
-        lines.push("afkd self-uninstall — what afkd left on this machine:".to_string());
+        lines.push("afkd self-uninstall — what afkd left on this machine:".to_owned());
     }
     for (index, item) in survey.items.iter().enumerate() {
         lines.push(format!(
@@ -866,7 +866,7 @@ pub(crate) fn warning_lines(warnings: &[ConfigWarning], json: bool) -> Vec<Strin
     warnings
         .iter()
         .map(|w| match w {
-            ConfigWarning::Lang { rendered, .. } => rendered.trim_end().to_string(),
+            ConfigWarning::Lang { rendered, .. } => rendered.trim_end().to_owned(),
             w => w.to_string(),
         })
         .collect()
@@ -923,7 +923,7 @@ pub(crate) fn readiness_rows(findings: &[ProbeFinding]) -> Vec<String> {
 /// under-pads a CJK skill or service name. The one padding helper for both cards, so they
 /// measure alike. Never truncates.
 fn pad_to(text: &str, width: usize) -> String {
-    let mut padded = text.to_string();
+    let mut padded = text.to_owned();
     padded.extend(std::iter::repeat_n(' ', width.saturating_sub(text.width())));
     padded
 }
@@ -1056,7 +1056,7 @@ mod tests {
             install_report_lines(&provider),
             vec![
                 "Installed linear 0.3.1 (provider) from https://github.com/example/afkd-linear"
-                    .to_string()
+                    .to_owned()
             ]
         );
         let conf_pack = InstallReport {
@@ -1078,10 +1078,10 @@ mod tests {
             install_report_lines(&companion),
             vec![
                 "Installed web 0.3.1 (companion) from https://github.com/example/afkd-linear"
-                    .to_string(),
+                    .to_owned(),
                 "  → the daemon runs it from its next start or reload, configured by \
                  plugins/web.afkd"
-                    .to_string(),
+                    .to_owned(),
             ]
         );
     }
@@ -1142,11 +1142,11 @@ mod tests {
                  the config: daemon.afkd:7:3: error: unknown setting \"team\" for \
                  service(linear); ops/看板.afkd:3:15: error: unknown agent kind \
                  \"linear.linear-bot\""
-                    .to_string(),
-                "notify: 1.2.0 → 1.3.0".to_string(),
-                "pager: already current at 0.9.1".to_string(),
+                    .to_owned(),
+                "notify: 1.2.0 → 1.3.0".to_owned(),
+                "pager: already current at 0.9.1".to_owned(),
                 "afkd update: リニア: GET https://example.com/x.tar.gz answered HTTP 502"
-                    .to_string(),
+                    .to_owned(),
             ]
         );
         assert_eq!(
@@ -1224,8 +1224,8 @@ mod tests {
         // A syntax error prints the §18.1 diagnostics untouched — the renderer's shape is the
         // whole message — while an I/O fault or a printer bug names the verb and the path.
         let diagnostics = vec![
-            "媒体/a.afkd:2:1: error: x\nA :: \n^\n".to_string(),
-            "媒体/a.afkd:3:1: error: y\nB\n^\n".to_string(),
+            "媒体/a.afkd:2:1: error: x\nA :: \n^\n".to_owned(),
+            "媒体/a.afkd:3:1: error: y\nB\n^\n".to_owned(),
         ];
         assert_eq!(
             fmt_fault_lines("媒体/a.afkd", &FmtFault::Syntax(diagnostics.clone())),
@@ -1332,19 +1332,19 @@ mod tests {
         // carries the operator's own word, so it is worth typing.
         assert_eq!(
             refusal_lines(
-                &["orion".to_string()],
+                &["orion".to_owned()],
                 Some("name the daemon with a target: afkd @orion top")
             ),
             vec![
-                "afkd: refusing unrecognized input: orion".to_string(),
-                "  → name the daemon with a target: afkd @orion top".to_string(),
+                "afkd: refusing unrecognized input: orion".to_owned(),
+                "  → name the daemon with a target: afkd @orion top".to_owned(),
             ]
         );
         // …and without a hint it is still ONE line: the arrow cannot leak into every
         // refusal. Multiple offenders share the single body line, space-joined.
         assert_eq!(
-            refusal_lines(&["--bogus".to_string(), "-z".to_string()], None),
-            vec!["afkd: refusing unrecognized input: --bogus -z".to_string()]
+            refusal_lines(&["--bogus".to_owned(), "-z".to_owned()], None),
+            vec!["afkd: refusing unrecognized input: --bogus -z".to_owned()]
         );
     }
 
@@ -1360,20 +1360,20 @@ mod tests {
     /// An executable finding (no target — its label is its identity).
     fn finding(label: &str, outcome: ProbeOutcome, reason: &str) -> ProbeFinding {
         ProbeFinding {
-            label: label.to_string(),
+            label: label.to_owned(),
             target: None,
             outcome,
-            reason: reason.to_string(),
+            reason: reason.to_owned(),
         }
     }
 
     /// A sandbox finding, labelled `sandbox` and naming its policy as the target.
     fn sandbox(policy: &str, outcome: ProbeOutcome, reason: &str) -> ProbeFinding {
         ProbeFinding {
-            label: "sandbox".to_string(),
-            target: Some(policy.to_string()),
+            label: "sandbox".to_owned(),
+            target: Some(policy.to_owned()),
             outcome,
-            reason: reason.to_string(),
+            reason: reason.to_owned(),
         }
     }
 
@@ -1381,10 +1381,10 @@ mod tests {
     /// (ADR-0017 §5) — the same label/target shape a sandbox finding carries.
     fn skill(name: &str, outcome: ProbeOutcome, reason: &str) -> ProbeFinding {
         ProbeFinding {
-            label: "skill".to_string(),
-            target: Some(name.to_string()),
+            label: "skill".to_owned(),
+            target: Some(name.to_owned()),
             outcome,
-            reason: reason.to_string(),
+            reason: reason.to_owned(),
         }
     }
 
@@ -1563,7 +1563,7 @@ mod tests {
     /// A `WeakWebhookId` warning fixture: a config-layer warning that carries a fix.
     fn weak_id(file: &str, line: usize) -> ConfigWarning {
         ConfigWarning::WeakWebhookId {
-            service: "hook".to_string(),
+            service: "hook".to_owned(),
             id_len: 6,
             line,
             file: PathBuf::from(file),
@@ -1777,42 +1777,42 @@ mod tests {
     fn one_warning_per_variant() -> Vec<ConfigWarning> {
         vec![
             ConfigWarning::UnknownModel {
-                agent: "coder".to_string(),
-                model: "opus-4-8".to_string(),
+                agent: "coder".to_owned(),
+                model: "opus-4-8".to_owned(),
                 line: 3,
-                suggestion: Some("claude-opus-4-8".to_string()),
+                suggestion: Some("claude-opus-4-8".to_owned()),
                 file: PathBuf::from("model.afkd"),
             },
             ConfigWarning::MonthlyDayOvershoot {
-                service: "媒体-billing".to_string(),
+                service: "媒体-billing".to_owned(),
                 days: vec![31],
                 line: 4,
                 file: PathBuf::from("monthly.afkd"),
             },
             ConfigWarning::MonthlyOrdinalOvershoot {
-                service: "billing".to_string(),
-                tokens: vec!["fifth-mon".to_string()],
+                service: "billing".to_owned(),
+                tokens: vec!["fifth-mon".to_owned()],
                 line: 5,
                 file: PathBuf::from("monthly.afkd"),
             },
             ConfigWarning::AutoInstancesWithoutClaims {
-                service: "媒体-sweep".to_string(),
-                kind: "interval".to_string(),
+                service: "媒体-sweep".to_owned(),
+                kind: "interval".to_owned(),
                 line: 6,
                 file: PathBuf::from("pool.afkd"),
             },
             weak_id("hook.afkd", 7),
             ConfigWarning::KeySteal {
-                key: "x".to_string(),
-                loser: "service_stop".to_string(),
-                winner: "service_run".to_string(),
-                scope: "overview".to_string(),
+                key: "x".to_owned(),
+                loser: "service_stop".to_owned(),
+                winner: "service_run".to_owned(),
+                scope: "overview".to_owned(),
                 line: 8,
                 file: PathBuf::from("keys.afkd"),
             },
             ConfigWarning::UnbundledSkill {
-                agent: "編集者".to_string(),
-                skill: "kanban/commenting".to_string(),
+                agent: "編集者".to_owned(),
+                skill: "kanban/commenting".to_owned(),
                 line: 11,
                 file: PathBuf::from("skill.afkd"),
             },

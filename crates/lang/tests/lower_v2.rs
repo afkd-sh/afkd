@@ -275,7 +275,7 @@ fn the_before_after_program_lowers() {
     assert_eq!(params, ["run"]);
     let roadmap = &after.services[0];
     let on_run = code(&roadmap.on_trigger);
-    assert_eq!(on_run.slot_params, [Some("run".to_string())]);
+    assert_eq!(on_run.slot_params, [Some("run".to_owned())]);
     assert_eq!(
         on_run
             .body
@@ -368,7 +368,7 @@ fn a_wide_program_lowers() {
     // The trigger keys §20.2 renames, and a jitter range as `lo..hi`.
     let setting = |name: &str, key: &str| {
         let service = after.services.iter().find(|s| s.name == name).expect(name);
-        service.trigger.settings.opt_scalar(key).map(str::to_string)
+        service.trigger.settings.opt_scalar(key).map(str::to_owned)
     };
     assert_eq!(setting("watch.0", "glob").as_deref(), Some("*.rs"));
     assert_eq!(
@@ -577,7 +577,7 @@ groom :: service(kanban) {
     // The plugin's own keys, typed, for its worker to send; afkd's `timeout` is not one.
     assert_eq!(
         config.agents[0].plugin_settings,
-        [("tier".to_string(), SettingValue::Word("large".into()))]
+        [("tier".to_owned(), SettingValue::Word("large".into()))]
     );
     assert_eq!(config.agents[0].timeout, Duration::from_secs(300));
     let trigger = &config.services[0].trigger;

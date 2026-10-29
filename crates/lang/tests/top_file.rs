@@ -438,7 +438,7 @@ fn a_setting_reads_the_same_in_a_definition_and_a_settings_file() {
     )]);
     let program = support::typecheck(dir.path(), &[], &[]);
     let file = top("endpoint \"orion:8788\"\npassword 8788\n", &[]);
-    let body = |rendered: &str| rendered.split_once(": ").map(|(_, rest)| rest.to_string());
+    let body = |rendered: &str| rendered.split_once(": ").map(|(_, rest)| rest.to_owned());
     assert_eq!(body(&program), body(&file));
     assert!(
         program.contains("error: expected string, found int"),

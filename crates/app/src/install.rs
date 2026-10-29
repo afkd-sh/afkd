@@ -691,7 +691,7 @@ impl Requested {
         match direct.recorded() {
             // Used as typed, with no request made.
             Ok(recorded) => Ok(Requested {
-                word: word.to_string(),
+                word: word.to_owned(),
                 source: direct,
                 recorded,
                 via_index: false,
@@ -709,14 +709,14 @@ impl Requested {
     ) -> Result<Self, PluginVerbError> {
         let index = index_url();
         progress(InstallProgress::Resolving {
-            name: name.to_string(),
+            name: name.to_owned(),
             index: index.clone(),
         });
         let source = PluginSource::classify(&resolve(&index, name)?);
         // The index refuses a non-URL source, but this goes through the same door.
         let recorded = source.recorded()?;
         Ok(Requested {
-            word: name.to_string(),
+            word: name.to_owned(),
             source,
             recorded,
             via_index: true,
@@ -751,7 +751,7 @@ fn fetch_and_peek(
     mkdir(&work)?;
     let root = fetch_into(source, &work, groups, progress).map_err(|fault| match fault {
         FetchFault::NoPlatformArchive { url, platform } => PluginVerbError::NoPlatformArchive {
-            plugin: asked_for.to_string(),
+            plugin: asked_for.to_owned(),
             platform,
             url,
         },
@@ -761,7 +761,7 @@ fn fetch_and_peek(
     if !manifest_path.is_file() {
         return Err(PluginVerbError::Manifest {
             path: manifest_path,
-            problem: "the fetched tree holds no plugin manifest at its root".to_string(),
+            problem: "the fetched tree holds no plugin manifest at its root".to_owned(),
         });
     }
     let facts = manifest_facts(&manifest_path).map_err(|problem| PluginVerbError::Manifest {
@@ -828,7 +828,7 @@ fn validate_staged(
     if staged_plugins.installed().len() != 1 {
         return Err(PluginVerbError::Manifest {
             path: manifest_path,
-            problem: "the fetched tree did not resolve to exactly one plugin".to_string(),
+            problem: "the fetched tree did not resolve to exactly one plugin".to_owned(),
         });
     }
     Ok(())
@@ -850,7 +850,7 @@ fn record_source(
             path: manifest_path.to_path_buf(),
             problem: "its `source` could not be rewritten: the file changed while it was \
                       being read"
-                .to_string(),
+                .to_owned(),
         });
     }
     let mut out = String::with_capacity(text.len() + recorded.len());
@@ -1092,7 +1092,7 @@ fn find_installed<'a>(
             let names: Vec<&str> = installed.iter().map(|p| p.name.as_str()).collect();
             let local = install_name(name);
             PluginVerbError::NotInstalled {
-                name: name.to_string(),
+                name: name.to_owned(),
                 hint: match names.contains(&local.as_str()) {
                     true => Some(local),
                     false => nearest_keyword(name, &names).map(str::to_owned),

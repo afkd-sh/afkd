@@ -395,7 +395,7 @@ impl QueueRegistry {
     pub fn slot(&self, name: &str) -> Arc<QueueSlot> {
         Arc::clone(
             lock(&self.slots)
-                .entry(name.to_string())
+                .entry(name.to_owned())
                 .or_insert_with(|| QueueSlot::new(name)),
         )
     }
@@ -551,7 +551,7 @@ mod tests {
         }
 
         fn enter(&self, tag: &str) -> Signal {
-            lock(&self.runs).push(tag.to_string());
+            lock(&self.runs).push(tag.to_owned());
             let exclusive = tag == "run";
             if exclusive {
                 let seen = self.live.fetch_add(1, Ordering::SeqCst) + 1;
@@ -625,7 +625,7 @@ mod tests {
         }
 
         fn enter(&self, tag: &str) -> Signal {
-            lock(&self.runs).push(tag.to_string());
+            lock(&self.runs).push(tag.to_owned());
             if tag != "run" {
                 return Signal::Proceed;
             }
@@ -654,7 +654,7 @@ mod tests {
     /// A declared lane, as `validate` hands it to the registry.
     fn declared(name: &str, capacity: usize) -> afkd_lang::Queue {
         afkd_lang::Queue {
-            name: name.to_string(),
+            name: name.to_owned(),
             namespace: String::new(),
             capacity,
             line: 1,
@@ -1052,12 +1052,12 @@ mod tests {
             // path's.
             assert_eq!(
                 *lock(&runs),
-                vec!["empty".to_string(), "body".to_string(), "run".to_string()],
+                vec!["empty".to_owned(), "body".to_owned(), "run".to_owned()],
                 "{priority:?}"
             );
             assert_eq!(
                 reporter.snapshot(),
-                vec!["queued:svc:ops.媒体-heavy".to_string()],
+                vec!["queued:svc:ops.媒体-heavy".to_owned()],
                 "a waiting {priority:?} run names its lane exactly once, and nothing else does"
             );
         }
@@ -1101,7 +1101,7 @@ mod tests {
         assert_eq!(slot.held(), 0, "a slot was left held");
         assert_eq!(
             reporter.snapshot(),
-            vec!["queued:svc:ops.媒体-heavy".to_string()],
+            vec!["queued:svc:ops.媒体-heavy".to_owned()],
             "exactly the one run that waited names its lane, exactly once"
         );
     }
@@ -1485,8 +1485,8 @@ mod tests {
         assert_eq!(
             declared_now(&registry),
             [
-                ("ops.媒体-heavy".to_string(), 3),
-                ("ops.媒体-gpu".to_string(), 2)
+                ("ops.媒体-heavy".to_owned(), 3),
+                ("ops.媒体-gpu".to_owned(), 2)
             ]
         );
 
@@ -1495,7 +1495,7 @@ mod tests {
         registry.apply_capacity(&[declared("ops.媒体-heavy", 1)]);
         assert_eq!(live.capacity(), 1);
         assert_eq!(orphan.capacity(), 1);
-        assert_eq!(declared_now(&registry), [("ops.媒体-heavy".to_string(), 1)]);
+        assert_eq!(declared_now(&registry), [("ops.媒体-heavy".to_owned(), 1)]);
 
         // A declared `0` rides the same path verbatim and means **paused**: a paused lane
         // grants to nobody, which `hold` (a pre-flipped stop, so it never parks) reports
@@ -1528,7 +1528,7 @@ mod tests {
         registry.apply_capacity(&[declared("重い.heavy", 1), declared("gpu", 2)]);
         let ghost = registry.slot("ghost");
         let reading = |name: &str, capacity, held, waiting| LaneReading {
-            name: name.to_string(),
+            name: name.to_owned(),
             capacity,
             held,
             waiting,

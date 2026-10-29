@@ -272,7 +272,7 @@ fn page_lines(path: &str, text: &str) -> Vec<(usize, String)> {
             continue;
         }
         let row = open_fence.is_none() && line.trim_start().starts_with('|');
-        let mut read = line.to_string();
+        let mut read = line.to_owned();
         if row {
             let cell = last_cell(line);
             let retires = *table.get_or_insert_with(|| line[cell.clone()].trim() == "Retires");
@@ -497,7 +497,7 @@ fn raw(chars: &[char], from: usize, hashes: usize, line: &mut usize) -> (String,
 fn keep(text: &mut RustText, outside_tests: bool, line: usize, literal: String) {
     if outside_tests && !is_identifier(&literal) {
         for (k, piece) in literal.split('\n').enumerate() {
-            text.literals.push((line + k, piece.to_string()));
+            text.literals.push((line + k, piece.to_owned()));
         }
     }
 }
@@ -515,7 +515,7 @@ fn module_file(
     let (dir, file) = declaring.rsplit_once('/').unwrap_or(("", declaring));
     let join = |dir: &str, rest: &str| {
         if dir.is_empty() {
-            rest.to_string()
+            rest.to_owned()
         } else {
             format!("{dir}/{rest}")
         }
@@ -524,7 +524,7 @@ fn module_file(
         Some(path) => vec![join(dir, path)],
         None => {
             let module_dir = match file {
-                "lib.rs" | "main.rs" | "mod.rs" => dir.to_string(),
+                "lib.rs" | "main.rs" | "mod.rs" => dir.to_owned(),
                 _ => join(dir, file.trim_end_matches(".rs")),
             };
             vec![
@@ -554,7 +554,7 @@ fn found(path: &str, text: &str) -> Vec<(usize, &'static str, String)> {
         Some(Surface::Afkd) => text
             .lines()
             .enumerate()
-            .map(|(i, line)| (i + 1, line.to_string()))
+            .map(|(i, line)| (i + 1, line.to_owned()))
             .collect(),
         Some(Surface::Rust) => rust_text(text).literals,
         None => Vec::new(),
@@ -568,7 +568,7 @@ fn found(path: &str, text: &str) -> Vec<(usize, &'static str, String)> {
             }
             spellings
                 .into_iter()
-                .map(|spelling| (*number, spelling, line.trim().to_string()))
+                .map(|spelling| (*number, spelling, line.trim().to_owned()))
         })
         .collect()
 }
@@ -704,7 +704,7 @@ fn afkd_fire_added_to_a_doc_is_found() {
     let page = format!("# The CLI\n\n{added}\n\n```\nafkd run develop\n```\n");
     assert_eq!(
         hits("docs/cli.md", &page),
-        vec![(3, "fire", added.to_string())]
+        vec![(3, "fire", added.to_owned())]
     );
     for path in [
         "README.md",
@@ -714,7 +714,7 @@ fn afkd_fire_added_to_a_doc_is_found() {
     ] {
         assert_eq!(
             hits(path, &page),
-            vec![(3, "fire", added.to_string())],
+            vec![(3, "fire", added.to_owned())],
             "{path}"
         );
     }
@@ -726,7 +726,7 @@ fn afkd_fire_added_to_a_doc_is_found() {
     let source = format!("fn help() -> &'static str {{\n    \"{added}\"\n}}\n");
     assert_eq!(
         hits("crates/cli/src/x.rs", &source),
-        vec![(2, "fire", added.to_string())]
+        vec![(2, "fire", added.to_owned())]
     );
     for (line, spelling) in [
         ("AFKD FIRE DEVELOP", "fire"),
@@ -735,7 +735,7 @@ fn afkd_fire_added_to_a_doc_is_found() {
     ] {
         assert_eq!(
             hits("docs/cli.md", line),
-            vec![(1, spelling, line.to_string())],
+            vec![(1, spelling, line.to_owned())],
             "{line}"
         );
     }
@@ -808,7 +808,7 @@ fn a_bare_slot_word_is_found_in_a_crate_literal_and_the_cli_page() {
                   format!(\"{service}: init faulted - {reason}\")\n}\n";
     assert_eq!(
         hits("crates/app/src/control.rs", source),
-        vec![(2, "init", "{service}: init faulted - {reason}".to_string())]
+        vec![(2, "init", "{service}: init faulted - {reason}".to_owned())]
     );
     let wide = "cleanup failed (best-effort, ignored): 日本語 · ✓";
     assert_eq!(
@@ -816,7 +816,7 @@ fn a_bare_slot_word_is_found_in_a_crate_literal_and_the_cli_page() {
             "crates/engine/src/x.rs",
             &format!("const M: &str = \"{wide}\";\n")
         ),
-        vec![(1, "cleanup", wide.to_string())]
+        vec![(1, "cleanup", wide.to_owned())]
     );
     // Test code, a comment and a one-identifier literal (a wire or kind name) are not
     // text.
@@ -847,7 +847,7 @@ fn a_bare_slot_word_is_found_in_a_crate_literal_and_the_cli_page() {
     let quoted = "lunchbox.develop: init faulted - lunchbox.afkd:8: command failed";
     assert_eq!(
         hits("docs/cli.md", quoted),
-        vec![(1, "init", quoted.to_string())]
+        vec![(1, "init", quoted.to_owned())]
     );
     for path in [
         "docs/concepts.md",
@@ -948,10 +948,10 @@ fn a_retires_column_is_exempt_but_the_rest_of_its_row_is_not() {
                 6,
                 "workflow",
                 "| **proc** | Code called like a function, never a workflow. |          |"
-                    .to_string()
+                    .to_owned()
             ),
-            (11, "fire", "| run | not a fire |".to_string()),
-            (14, "fire", "| run | fire |".to_string()),
+            (11, "fire", "| run | not a fire |".to_owned()),
+            (14, "fire", "| run | fire |".to_owned()),
         ]
     );
 }
@@ -1020,13 +1020,13 @@ fn after() -> &'static str {
             (15, "                   then a fire"),
             (46, "the run that follows"),
         ]
-        .map(|(line, literal)| (line, literal.to_string()))
+        .map(|(line, literal)| (line, literal.to_owned()))
     );
     assert_eq!(
         text.test_mods,
         [
-            ("m".to_string(), Some("m.rs".to_string())),
-            ("plain".to_string(), None),
+            ("m".to_owned(), Some("m.rs".to_owned())),
+            ("plain".to_owned(), None),
         ]
     );
     let lines: Vec<usize> = hits("crates/app/src/x.rs", source)
@@ -1130,15 +1130,12 @@ fn an_allowed_line_is_allowed_only_in_its_file() {
     let (path, line) = ALLOWED_LINES[0];
     let text = format!("// header\n{line}\n");
     assert!(hits(path, &text).is_empty());
-    assert_eq!(found(path, &text), vec![(2, "fire", line.to_string())]);
+    assert_eq!(found(path, &text), vec![(2, "fire", line.to_owned())]);
     assert_eq!(
         hits("examples/gallery/30-other/daemon.afkd", &text),
-        vec![(2, "fire", line.to_string())]
+        vec![(2, "fire", line.to_owned())]
     );
-    assert_eq!(
-        hits("README.md", &text),
-        vec![(2, "fire", line.to_string())]
-    );
+    assert_eq!(hits("README.md", &text), vec![(2, "fire", line.to_owned())]);
     let changed = line.replace("on fire.", "on fire!");
     let text = format!("// header\n{changed}\n");
     assert_eq!(hits(path, &text), vec![(2, "fire", changed)]);

@@ -183,7 +183,7 @@ pub(crate) fn find(path: &str, span: Span) -> Result<&'static StdPackage, Diagno
 /// imports of the schedule kinds the file writes bare, in their place.
 pub(crate) fn schedule_split(span: Span, paths: &[&str]) -> Diagnostic {
     let hint = if paths.is_empty() {
-        "delete this import".to_string()
+        "delete this import".to_owned()
     } else {
         let imports: Vec<String> = paths.iter().map(|p| format!("import \"{p}\"")).collect();
         format!("write {}", imports.join("; "))
@@ -309,7 +309,7 @@ impl StdBindings {
 
     /// Binds `name`, at `span`, to the std package at `path`.
     pub(crate) fn bind(&mut self, name: &str, path: &'static str, span: Span) {
-        self.bound.insert(name.to_string(), (path, span));
+        self.bound.insert(name.to_owned(), (path, span));
     }
 
     /// Whether the file imports the std package at `path`, under any name.
@@ -352,7 +352,7 @@ impl StdBindings {
         let package = by_name(name).filter(|p| p.namespace && !self.imports(p.path))?;
         let fix = StdFix::Import {
             path: package.path,
-            what: name.to_string(),
+            what: name.to_owned(),
         };
         Some((package.binds, Some(fix)))
     }
@@ -549,7 +549,7 @@ impl StdBindings {
                 "a call that can fail returns its package's error, nil when it worked: \
                  fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, or \
                  <plugin>.Error for a plugin's actions"
-                    .to_string(),
+                    .to_owned(),
             ),
             "Webhook_Request" => self.renamed(&old, known("core:webhook"), "Request"),
             _ if Type::core(ty).is_some() => self.renamed(&old, known("core"), ty),
@@ -561,7 +561,7 @@ impl StdBindings {
     fn renamed(&self, old: &str, package: &'static StdPackage, ty: &str) -> StdType {
         let found = type_of(package, ty).expect("a renamed type is a type of its package");
         let fix = StdFix::Rename {
-            old: old.to_string(),
+            old: old.to_owned(),
             new: format!("{}.{ty}", self.name_of(package)),
             path: package.path,
             add_import: !self.imports(package.path),

@@ -72,17 +72,16 @@ fn the_specs_on_start_example() {
     assert_eq!(
         shell_lines(src),
         [
-            vec!["git fetch origin master".to_string()],
-            vec!["git reset --hard".to_string()],
+            vec!["git fetch origin master".to_owned()],
+            vec!["git reset --hard".to_owned()],
             vec![
-                "ls -l ".to_string(),
-                "#{path}".to_string(),
-                " $AFKD_SCRATCH_DIR/*.ok".to_string(),
+                "ls -l ".to_owned(),
+                "#{path}".to_owned(),
+                " $AFKD_SCRATCH_DIR/*.ok".to_owned(),
             ],
             // The `\` and newline reach the shell, with the next line's indentation.
             vec![
-                "cd web && \\\n    pnpm install --frozen-lockfile && \\\n    pnpm build"
-                    .to_string()
+                "cd web && \\\n    pnpm install --frozen-lockfile && \\\n    pnpm build".to_owned()
             ],
         ]
     );

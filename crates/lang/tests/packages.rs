@@ -729,11 +729,11 @@ fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
         configs(&disk),
         [
             (
-                "@examples/web_ui".to_string(),
-                vec!["port".to_string(), "theme".to_string()]
+                "@examples/web_ui".to_owned(),
+                vec!["port".to_owned(), "theme".to_owned()]
             ),
             // What of the broken file parsed: its first word, as a key.
-            ("@test/kanban".to_string(), vec!["this".to_string()]),
+            ("@test/kanban".to_owned(), vec!["this".to_owned()]),
         ]
     );
 }
@@ -744,10 +744,10 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
     // cannot reach past the files it was handed.
     let held = std::collections::BTreeMap::from([
         (
-            "daemon.afkd".to_string(),
-            "import \"../outside\"\n".to_string(),
+            "daemon.afkd".to_owned(),
+            "import \"../outside\"\n".to_owned(),
         ),
-        ("lib/lib.afkd".to_string(), String::new()),
+        ("lib/lib.afkd".to_owned(), String::new()),
     ]);
     let program = load_from(
         Tree::Memory(&held),
@@ -770,7 +770,7 @@ fn a_memory_tree_holds_nothing_outside_its_root() {
 /// An entry file of exactly `bytes` bytes that loads clean: a declaration, then
 /// comment lines of wide and bidi text, the last one padded to the size.
 fn file_of(bytes: usize) -> String {
-    let mut text = "X :: 1\n".to_string();
+    let mut text = "X :: 1\n".to_owned();
     let line = "// 媒体 ✓ \u{202e}reversed\u{202c} 日本語\n";
     while text.len() + line.len() + 3 < bytes {
         text.push_str(line);
@@ -792,8 +792,7 @@ fn a_file_past_4_mib_is_refused_on_disk_and_in_memory() {
         (limit, String::new()),
         (
             limit + 1,
-            "apps/big.afkd:1:1: error: file larger than 4 MiB\n\n^\n  hint: split it into several files in the same directory\n"
-                .to_string(),
+            "apps/big.afkd:1:1: error: file larger than 4 MiB\n\n^\n  hint: split it into several files in the same directory\n".to_owned(),
         ),
     ] {
         let big = file_of(bytes);

@@ -136,7 +136,7 @@ impl GitWorktrees {
             Ok(out) => (
                 out.status.success(),
                 out.status.code(),
-                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
             ),
             Err(err) => (false, None, err.to_string()),
         }
@@ -182,7 +182,7 @@ impl GitWorktrees {
             Ok(out) if out.status.success() => Some(
                 String::from_utf8_lossy(&out.stdout)
                     .lines()
-                    .map(|l| l.trim().to_string())
+                    .map(|l| l.trim().to_owned())
                     .filter(|l| !l.is_empty())
                     .collect(),
             ),
@@ -359,13 +359,13 @@ mod tests {
             .iter()
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .collect();
-        assert!(ro_names.contains(&"hooks".to_string()), "{ro_names:?}");
-        assert!(ro_names.contains(&"config".to_string()), "{ro_names:?}");
+        assert!(ro_names.contains(&"hooks".to_owned()), "{ro_names:?}");
+        assert!(ro_names.contains(&"config".to_owned()), "{ro_names:?}");
         // `config.worktree` is touched at creation (ADR-0015 §6) so it is **always**
         // present and carved read-only unconditionally — never left writable, which
         // would re-open the `core.hooksPath` escape through the read-write gitdir.
         assert!(
-            ro_names.contains(&"config.worktree".to_string()),
+            ro_names.contains(&"config.worktree".to_owned()),
             "config.worktree must be carved read-only unconditionally: {ro_names:?}"
         );
         // And the file really exists on disk (touched at create), so the carve-out
@@ -406,7 +406,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "rev-parse HEAD in {dir:?}");
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
     /// Whether `repo` still holds a branch named exactly `branch`.
@@ -437,7 +437,7 @@ mod tests {
         let mut b = GitWorktrees::new(repo.path(), Arc::clone(&pg));
         b.set_namespace(Some(name_b.into()));
         let token = RunToken::new("260722-145032-card-4iCkOmPk-1");
-        let raw = token.as_str().to_string();
+        let raw = token.as_str().to_owned();
 
         let wt_a = a.create("main", &token).expect("packaged create (a)");
         let wt_b = b.create("main", &token).expect("packaged create (b)");
@@ -471,7 +471,7 @@ mod tests {
             repo.path(),
             &format!("afkd/run/{name_a}/{raw}")
         ));
-        let (path_a, branch_a) = (wt_a.path().to_path_buf(), wt_a.branch().to_string());
+        let (path_a, branch_a) = (wt_a.path().to_path_buf(), wt_a.branch().to_owned());
         a.teardown(wt_a);
         b.teardown(wt_b);
         assert!(!path_a.exists(), "worktree dir removed: {path_a:?}");
@@ -571,7 +571,7 @@ bosse :: service(interval) {
         assert_eq!(bosse.len(), 10, "ten copies: {bosse:?}");
 
         let token = RunToken::new("260814-073028-card-c1h2LTPp-1");
-        let raw = token.as_str().to_string();
+        let raw = token.as_str().to_owned();
         // Every branch any of these copies would cut is one `check-ref-format` accepts.
         for name in develop.iter().chain(bosse) {
             assert_check_ref_format(&format!("afkd/run/{}/{raw}", afkd_lang::name_segment(name)));
@@ -603,7 +603,7 @@ bosse :: service(interval) {
         let repo = init_repo();
         let pg = ChildProcessGroups::new();
         let token = RunToken::new("260910-072958-card-40NPzFzr-1");
-        let raw = token.as_str().to_string();
+        let raw = token.as_str().to_owned();
         let expected = format!("afkd/run/afkd.develop/{raw}");
 
         let mut pascal = GitWorktrees::new(repo.path(), Arc::clone(&pg));

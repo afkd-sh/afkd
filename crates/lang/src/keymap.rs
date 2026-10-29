@@ -172,7 +172,7 @@ impl KeyChord {
     /// The DSL spelling of this chord (`ctrl-c`, `enter`, `q`), for diagnostics.
     fn render(self) -> String {
         let key = match self.key {
-            KeyToken::Named(n) => n.token().to_string(),
+            KeyToken::Named(n) => n.token().to_owned(),
             KeyToken::Char(c) => c.to_string(),
         };
         if self.ctrl {
@@ -456,7 +456,7 @@ fn walk_scope(
                 errors,
                 file,
                 ConfigError::KeyUnknownAction {
-                    scope: scope.dsl_name().to_string(),
+                    scope: scope.dsl_name().to_owned(),
                     action: entry.key.clone(),
                     line: entry.line,
                 },
@@ -531,9 +531,9 @@ fn check_within_block(updates: &[Update], file: &Path, errors: &mut Vec<Finding>
                                 file,
                                 ConfigError::KeyCollision {
                                     key: chord.render(),
-                                    first: first.to_string(),
-                                    second: update.action.to_string(),
-                                    scope: update.scope.dsl_name().to_string(),
+                                    first: first.to_owned(),
+                                    second: update.action.to_owned(),
+                                    scope: update.scope.dsl_name().to_owned(),
                                     line: update.line,
                                 },
                             );
@@ -598,9 +598,9 @@ impl Merger {
                     if loser != owner {
                         let steal = ConfigWarning::KeySteal {
                             key: chord.render(),
-                            loser: loser.1.to_string(),
-                            winner: update.action.to_string(),
-                            scope: update.scope.dsl_name().to_string(),
+                            loser: loser.1.to_owned(),
+                            winner: update.action.to_owned(),
+                            scope: update.scope.dsl_name().to_owned(),
                             line: update.line,
                             file: file.to_path_buf(),
                         };

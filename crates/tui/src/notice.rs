@@ -200,7 +200,7 @@ impl Ack {
             Ack::Fanout { verb, count } => {
                 format!("{} {count} {}", verb.participle(), verb.noun(*count))
             }
-            Ack::Reload => "Reloading config".to_string(),
+            Ack::Reload => "Reloading config".to_owned(),
         }
     }
 }
@@ -216,9 +216,9 @@ impl Refusal {
             }
             Refusal::LaneNotService { lane } => format!("{lane} is a queue, not a service"),
             Refusal::NotOnAQueue { service } => format!("{service} is not on a queue"),
-            Refusal::GroupNotQueue => "A group is not a queue".to_string(),
-            Refusal::NothingSelected => "Nothing is selected".to_string(),
-            Refusal::Draining => "The daemon is shutting down".to_string(),
+            Refusal::GroupNotQueue => "A group is not a queue".to_owned(),
+            Refusal::NothingSelected => "Nothing is selected".to_owned(),
+            Refusal::Draining => "The daemon is shutting down".to_owned(),
             Refusal::AlreadyInState { service, badge } => {
                 format!("{service} is already {}", state(*badge))
             }
@@ -390,7 +390,7 @@ fn sample(kind: NoticeKind) -> Notice {
     match kind {
         NoticeKind::AckService => Notice::Ack(Ack::Service {
             verb: Verb::Start,
-            service: WIDE.to_string(),
+            service: WIDE.to_owned(),
         }),
         // Force-stop: the one verb whose noun is qualified, the richest fan-out shape.
         NoticeKind::AckFanout => Notice::Ack(Ack::Fanout {
@@ -399,53 +399,53 @@ fn sample(kind: NoticeKind) -> Notice {
         }),
         NoticeKind::AckReload => Notice::Ack(Ack::Reload),
         NoticeKind::Lane => Notice::Lane {
-            queue: "ops.heavy".to_string(),
+            queue: "ops.heavy".to_owned(),
             capacity: 4,
         },
         NoticeKind::LanePaused => Notice::Lane {
-            queue: "ops.heavy".to_string(),
+            queue: "ops.heavy".to_owned(),
             capacity: 0,
         },
         NoticeKind::Reload => Notice::Reload {
             message: "Config reloaded · 1 added, 2 changed · 1 queue restored to declared \
                       capacity"
-                .to_string(),
+                .to_owned(),
             failed: false,
         },
         NoticeKind::ReloadFailed => Notice::Reload {
             message: "Reload failed · unclosed block opened at line 1 · previous config still \
                       active"
-                .to_string(),
+                .to_owned(),
             failed: true,
         },
-        NoticeKind::DaemonError => Notice::DaemonError("Queue ops does not exist".to_string()),
+        NoticeKind::DaemonError => Notice::DaemonError("Queue ops does not exist".to_owned()),
         NoticeKind::Refused(refusal) => Notice::Refused(match refusal {
             RefusalKind::CardState => Refusal::CardState {
-                service: WIDE.to_string(),
+                service: WIDE.to_owned(),
                 badge: Badge::Idle,
             },
             RefusalKind::Poisoned => Refusal::Poisoned {
-                service: MARKS.to_string(),
+                service: MARKS.to_owned(),
             },
             RefusalKind::NothingInGroup => Refusal::NothingInGroup {
-                group: "lunchbox".to_string(),
+                group: "lunchbox".to_owned(),
                 verb: Verb::Start,
             },
             RefusalKind::LaneNotService => Refusal::LaneNotService {
-                lane: "ops.heavy".to_string(),
+                lane: "ops.heavy".to_owned(),
             },
             RefusalKind::NotOnAQueue => Refusal::NotOnAQueue {
-                service: WIDE.to_string(),
+                service: WIDE.to_owned(),
             },
             RefusalKind::GroupNotQueue => Refusal::GroupNotQueue,
             RefusalKind::NothingSelected => Refusal::NothingSelected,
             RefusalKind::Draining => Refusal::Draining,
             RefusalKind::AlreadyInState => Refusal::AlreadyInState {
-                service: MARKS.to_string(),
+                service: MARKS.to_owned(),
                 badge: Badge::Stopped,
             },
             RefusalKind::NothingToDo => Refusal::NothingToDo {
-                service: WIDE.to_string(),
+                service: WIDE.to_owned(),
             },
         }),
     }
@@ -542,7 +542,7 @@ mod tests {
     /// agree; this says they are the sentences that were signed off.
     #[test]
     fn every_notice_renders_its_line() {
-        let svc = |name: &str| name.to_string();
+        let svc = |name: &str| name.to_owned();
         let ack = |verb, service: &str| {
             Notice::Ack(Ack::Service {
                 verb,

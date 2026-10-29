@@ -160,7 +160,7 @@ mod tests {
                     f["message"]["content"][0]["text"]
                         .as_str()
                         .unwrap()
-                        .to_string()
+                        .to_owned()
                 })
                 .collect()
         }
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(extra, 1);
         assert_eq!(
             pipe.texts(),
-            vec!["start".to_string(), "wait, one more thing".to_string()]
+            vec!["start".to_owned(), "wait, one more thing".to_owned()]
         );
     }
 }

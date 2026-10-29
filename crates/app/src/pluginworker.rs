@@ -228,7 +228,7 @@ impl Worker for PluginWorker {
             // word wins, since a confiner turns the kernel's kill into an exit code.
             let ended = match oom {
                 Some(oom) => oom.sentence(),
-                None => status.map_or_else(|| "it could not be reaped".to_string(), exit_sentence),
+                None => status.map_or_else(|| "it could not be reaped".to_owned(), exit_sentence),
             };
             return Err(self.fault(format!("{ended} without writing an outcome envelope")));
         };
@@ -435,18 +435,15 @@ role = "worker"
         WorkerTask {
             run_token: "run-adversarial".into(),
             extra_env: BTreeMap::from([
-                (
-                    "AFKD_SCRATCH_DIR".to_string(),
-                    "/tmp/スクラッチ".to_string(),
-                ),
-                ("LINEAR_TOKEN".to_string(), "lin_api_abc123".to_string()),
+                ("AFKD_SCRATCH_DIR".to_owned(), "/tmp/スクラッチ".to_owned()),
+                ("LINEAR_TOKEN".to_owned(), "lin_api_abc123".to_owned()),
             ]),
             granted_dirs: vec![root.join("store"), root.join("worktrees")],
             scratch_dir: Some(root.join("scratch")),
             read_only_carveouts: vec![root.join("store").join("hooks")],
             skill_staging_dir: Some(root.join("scratch").join("skills")),
-            claim: Some("linear:ENG-421".to_string()),
-            service_name: Some("cards".to_string()),
+            claim: Some("linear:ENG-421".to_owned()),
+            service_name: Some("cards".to_owned()),
             ..WorkerTask::new(
                 "bot",
                 ROUTED,
@@ -570,7 +567,7 @@ role = "worker"
         let settings = serde_json::json!({"model": "fast — 速い", "label": ["ünï"]});
         let with_settings = PluginWorker::new(
             &decl,
-            BTreeMap::from([("bot".to_string(), settings.clone())]),
+            BTreeMap::from([("bot".to_owned(), settings.clone())]),
             ChildProcessGroups::new(),
         );
         assert_eq!(
@@ -1084,20 +1081,20 @@ main = true
     /// The adversarial task, routed as a proto 2 agent's is.
     fn v2_task(root: &std::path::Path) -> WorkerTask {
         let mut task = adversarial_task(root);
-        task.worker_kind = "@test/echoer.echoer".to_string();
+        task.worker_kind = "@test/echoer.echoer".to_owned();
         task
     }
 
     /// Every declared reply field of [`MANIFEST_V2`] at `fields`' value, or its zero.
     fn v2_fields(fields: &[(&str, Value)]) -> BTreeMap<String, Value> {
         let mut all = BTreeMap::from([
-            ("verdict".to_string(), Value::Str(String::new())),
-            ("score".to_string(), Value::Int(0)),
-            ("confidence".to_string(), Value::Float(Float::from_int(0))),
-            ("blocking".to_string(), Value::Bool(false)),
-            ("spent".to_string(), Value::Duration(0)),
-            ("tags".to_string(), Value::List(Vec::new())),
-            ("lines".to_string(), Value::Map(Entries::new())),
+            ("verdict".to_owned(), Value::Str(String::new())),
+            ("score".to_owned(), Value::Int(0)),
+            ("confidence".to_owned(), Value::Float(Float::from_int(0))),
+            ("blocking".to_owned(), Value::Bool(false)),
+            ("spent".to_owned(), Value::Duration(0)),
+            ("tags".to_owned(), Value::List(Vec::new())),
+            ("lines".to_owned(), Value::Map(Entries::new())),
         ]);
         for (name, value) in fields {
             all.insert(name.to_string(), value.clone());
@@ -1126,7 +1123,7 @@ main = true
                 turns: Some(2),
                 cost: None,
                 tokens: None,
-                text: "LGTM — デプロイ ok\n  \"quoted\" second line".to_string(),
+                text: "LGTM — デプロイ ok\n  \"quoted\" second line".to_owned(),
                 session: None,
                 fields: v2_fields(&[
                     ("verdict", Value::Str("approve".into())),
@@ -1143,7 +1140,7 @@ main = true
                     (
                         "lines",
                         Value::Map(Entries::from([(
-                            "src/デプロイ.rs".to_string(),
+                            "src/デプロイ.rs".to_owned(),
                             Value::Int(12),
                         )])),
                     ),
@@ -1180,12 +1177,12 @@ main = true
         // quotes cut short.
         let long = "x".repeat(500);
         let cases = [
-            ("score", r#""4""#.to_string(), "int"),
-            ("score", "4.5".to_string(), "int"),
-            ("score", "18446744073709551615".to_string(), "int"),
-            ("tags", r#"["ok",3]"#.to_string(), "list[string]"),
-            ("spent", "-1".to_string(), "duration"),
-            ("blocking", r#""true""#.to_string(), "bool"),
+            ("score", r#""4""#.to_owned(), "int"),
+            ("score", "4.5".to_owned(), "int"),
+            ("score", "18446744073709551615".to_owned(), "int"),
+            ("tags", r#"["ok",3]"#.to_owned(), "list[string]"),
+            ("spent", "-1".to_owned(), "duration"),
+            ("blocking", r#""true""#.to_owned(), "bool"),
             ("score", format!(r#"{{"pad":"{long}"}}"#), "int"),
         ];
         for (at, (field, json, declared)) in cases.into_iter().enumerate() {
@@ -1255,7 +1252,7 @@ main = true
         block: Option<SettingsTree>,
     ) -> SettingsEntry {
         SettingsEntry {
-            key: key.to_string(),
+            key: key.to_owned(),
             line: 0,
             value,
             block,

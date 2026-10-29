@@ -78,19 +78,19 @@ impl CallError {
     /// An error whose `message` is `message`.
     pub(crate) fn new(message: String) -> Self {
         CallError {
-            fields: BTreeMap::from([("message".to_string(), Val::Str(message))]),
+            fields: BTreeMap::from([("message".to_owned(), Val::Str(message))]),
         }
     }
 
     /// This error with its type's other field `field` set to `value`.
     pub(crate) fn with(mut self, field: &str, value: String) -> Self {
-        self.fields.insert(field.to_string(), Val::Str(value));
+        self.fields.insert(field.to_owned(), Val::Str(value));
         self
     }
 
     /// This error with its `code` set to `code`: a `core.Process_Error`'s exit status.
     pub(crate) fn with_code(mut self, code: i64) -> Self {
-        self.fields.insert("code".to_string(), Val::Int(code));
+        self.fields.insert("code".to_owned(), Val::Int(code));
         self
     }
 }
@@ -216,8 +216,8 @@ impl Val {
             ),
             Val::Handle(handle) => {
                 let mut entries = Entries::from([
-                    ("id".to_string(), Value::Str(handle.id.clone())),
-                    ("key".to_string(), Value::Str(handle.key.clone())),
+                    ("id".to_owned(), Value::Str(handle.id.clone())),
+                    ("key".to_owned(), Value::Str(handle.key.clone())),
                 ]);
                 for (name, value) in &handle.fields {
                     if let Some(value) = value {
@@ -353,7 +353,7 @@ fn settle(
 ) -> Result<Val, String> {
     match applied {
         Some(Ok(Some(value))) => Ok(Val::from_value(&value)),
-        Some(Err(fault)) => Err(fault.message().to_string()),
+        Some(Err(fault)) => Err(fault.message().to_owned()),
         Some(Ok(None)) | None => Err(mismatch()),
     }
 }

@@ -90,21 +90,21 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
 
     // Overview: who the service is and when it runs, at a glance.
     let overview = Section {
-        header: "Overview".to_string(),
+        header: "Overview".to_owned(),
         rows: overview_rows(card, model, now),
     };
 
     // Trigger: the kind and its structured config, one key per row; with no structured
     // fields it degrades to the flat line.
     let trigger = Section {
-        header: "Trigger".to_string(),
+        header: "Trigger".to_owned(),
         rows: trigger_rows(card),
     };
 
     // Activity: the timings and both run-time totals, read from the daemon's whole run
     // history, so a lifetime average never sits above a `0s` session total.
     let activity = Section {
-        header: "Activity".to_string(),
+        header: "Activity".to_owned(),
         rows: vec![
             field("Started", started_phrase(card, model, now)),
             field("Last run", last_run_phrase(card, model, now)),
@@ -118,15 +118,15 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
 
     // Usage: the counters and the success rate, paired two-up.
     let usage = Section {
-        header: "Usage".to_string(),
+        header: "Usage".to_owned(),
         rows: vec![
             Row::Pair([
-                ("Runs".to_string(), card.runs.to_string()),
-                ("Tokens".to_string(), format_tokens(card.tokens_total)),
+                ("Runs".to_owned(), card.runs.to_string()),
+                ("Tokens".to_owned(), format_tokens(card.tokens_total)),
             ]),
             Row::Pair([
-                ("Cost".to_string(), format!("${:.2}", card.cost_total)),
-                ("Stats".to_string(), stats_phrase(card.runs, card.fail)),
+                ("Cost".to_owned(), format!("${:.2}", card.cost_total)),
+                ("Stats".to_owned(), stats_phrase(card.runs, card.fail)),
             ]),
         ],
     };
@@ -134,15 +134,13 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
     // Health: the fault signals. This page is the one place the swallowed-trigger
     // `Diagnostics` count shows, so a healthy service never reads broken in the list.
     let mut health = Section {
-        header: "Health".to_string(),
+        header: "Health".to_owned(),
         rows: vec![
             field("Failures", card.fail.to_string()),
             field("Diagnostics (swallowed)", card.errors.to_string()),
             field(
                 "Last error",
-                card.last_error
-                    .clone()
-                    .unwrap_or_else(|| "none".to_string()),
+                card.last_error.clone().unwrap_or_else(|| "none".to_owned()),
             ),
             field("Sandbox", sandbox_label(card.confined)),
         ],
@@ -220,13 +218,13 @@ pub(crate) fn wrap_about(text: &str, width: usize) -> Vec<String> {
 
 /// A single `label: value` [`Row::Field`].
 fn field(label: &str, value: impl Into<String>) -> Row {
-    Row::Field((label.to_string(), value.into()))
+    Row::Field((label.to_owned(), value.into()))
 }
 
 /// The `Group` row value: the card's group, or `top-level` for an empty one.
 fn group_label(card: &CardModel) -> String {
     if card.group.is_empty() {
-        "top-level".to_string()
+        "top-level".to_owned()
     } else {
         card.group.clone()
     }
@@ -290,7 +288,7 @@ fn trim_url_tail(value: &str) -> String {
             return format!("…{}", &value[host_start + slash..]);
         }
     }
-    value.to_string()
+    value.to_owned()
 }
 
 /// The bare trigger kind: the leading segment of the flat `trigger_detail`, which the app
@@ -300,7 +298,7 @@ fn trigger_kind(card: &CardModel) -> String {
         .split(" · ")
         .next()
         .unwrap_or(&card.trigger_detail)
-        .to_string()
+        .to_owned()
 }
 
 /// The `Next run` row value, `HH:MM (in <countdown>)` through the list `Next` cell's own
@@ -312,7 +310,7 @@ fn next_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> St
             let countdown = format_elapsed(deadline.saturating_duration_since(now));
             format!("{at} (in {countdown})")
         }
-        _ => "none".to_string(),
+        _ => "none".to_owned(),
     }
 }
 
@@ -320,7 +318,7 @@ fn next_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> St
 /// with no runs. The counters come off the wire, so `failures > runs` reads `0% ok`.
 fn stats_phrase(runs: u64, fail: u64) -> String {
     if runs == 0 {
-        return "n/a".to_string();
+        return "n/a".to_owned();
     }
     let pct = runs.saturating_sub(fail) * 100 / runs;
     format!("{pct}% ok")
@@ -332,7 +330,7 @@ fn stats_phrase(runs: u64, fail: u64) -> String {
 fn avg_run_phrase(runs: u64, fail: u64, ok_busy_total: Duration) -> String {
     let ok = runs.saturating_sub(fail);
     if ok == 0 {
-        return "n/a".to_string();
+        return "n/a".to_owned();
     }
     // The divisor is off the wire: a truncating cast could wrap it to zero.
     format_elapsed(ok_busy_total / u32::try_from(ok).unwrap_or(u32::MAX))
@@ -402,7 +400,7 @@ fn last_run_phrase(card: &CardModel, model: &DashboardModel, now: Instant) -> St
                 let elapsed = format_elapsed(now.saturating_duration_since(since));
                 format!("{at} (running, {elapsed})")
             }
-            None => "none".to_string(),
+            None => "none".to_owned(),
         },
     }
 }
@@ -549,11 +547,11 @@ mod tests {
                 at,
             );
             let card = &mut m.cards[0];
-            card.icon = "🚀".to_string();
-            card.description = "mails the 每日 listing summary ✓ to the ops list".to_string();
+            card.icon = "🚀".to_owned();
+            card.description = "mails the 每日 listing summary ✓ to the ops list".to_owned();
             card.trigger_detail = "kanban · board https://kanban.test/b/At7UjH6z/noodles · \
                 pick_from Up for Grabs · require_member self · every 30s"
-                .to_string();
+                .to_owned();
             card.trigger_fields = vec![
                 (
                     "board".into(),
@@ -570,7 +568,7 @@ mod tests {
             let mut m = five();
             m.started_tod = 9 * 3600 + 15 * 60 + 3;
             m.cards[0].trigger_detail =
-                "fswatch · paths docs/ · events modify · match **/*.md".to_string();
+                "fswatch · paths docs/ · events modify · match **/*.md".to_owned();
             open_info(&mut m);
             let at = m.started + Duration::from_secs(2_280);
             (m, at)
@@ -1169,7 +1167,7 @@ i/Esc back  ? help  q quit",
         // only the wait names its lane — the check is past the door.
         let mut m = five();
         let t = m.started;
-        m.cards[0].queue = "ops.heavy".to_string();
+        m.cards[0].queue = "ops.heavy".to_owned();
         m.apply(
             ServiceEvent::Queued {
                 service: "deploy_stage".into(),
@@ -1255,8 +1253,8 @@ i/Esc back  ? help  q quit",
                     trigger_detail: "interval · every 30s".into(),
                     group: "ops".into(),
                     icon: "🔹".into(),
-                    queue: lane.to_string(),
-                    queue_priority: priority.to_string(),
+                    queue: lane.to_owned(),
+                    queue_priority: priority.to_owned(),
                     queue_capacity: capacity,
                     ..ServiceSpec::default()
                 },

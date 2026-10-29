@@ -447,7 +447,7 @@ fn def_ref(def: &ir::DefRef, refs: &mut ReachableRefs) {
 /// Pushes `name` onto `out` unless present.
 fn push_unique(out: &mut Vec<String>, name: &str) {
     if !out.iter().any(|n| n == name) {
-        out.push(name.to_string());
+        out.push(name.to_owned());
     }
 }
 
@@ -889,19 +889,11 @@ mod tests {
         let fixed = cor(&program(&[auto]));
         let two = load_src(&program(&[service("bosse", "  instances 2\n", "x")]));
         let r = reconcile(&fixed, &two, &live);
+        assert!(r.adopted.contains(&"bosse.1".to_owned()), "{:?}", r.adopted);
+        assert!(r.stale.contains(&"bosse.1".to_owned()), "{:?}", r.stale);
+        assert!(r.changed.contains(&"bosse.1".to_owned()), "{:?}", r.changed);
         assert!(
-            r.adopted.contains(&"bosse.1".to_string()),
-            "{:?}",
-            r.adopted
-        );
-        assert!(r.stale.contains(&"bosse.1".to_string()), "{:?}", r.stale);
-        assert!(
-            r.changed.contains(&"bosse.1".to_string()),
-            "{:?}",
-            r.changed
-        );
-        assert!(
-            !r.added.contains(&"bosse.1".to_string()),
+            !r.added.contains(&"bosse.1".to_owned()),
             "a running copy is never `added`: {:?}",
             r.added,
         );

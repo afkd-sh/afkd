@@ -96,8 +96,8 @@ fn probe_one(
     // The target names a sandbox or skill row; an executable's label is its identity.
     let (label, target) = match req {
         HostRequirement::Executable { program, .. } => (program.clone(), None),
-        HostRequirement::Confinable { name, .. } => ("sandbox".to_string(), Some(name.clone())),
-        HostRequirement::Skill { name, .. } => ("skill".to_string(), Some(name.clone())),
+        HostRequirement::Confinable { name, .. } => ("sandbox".to_owned(), Some(name.clone())),
+        HostRequirement::Skill { name, .. } => ("skill".to_owned(), Some(name.clone())),
     };
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match req {
         HostRequirement::Executable {
@@ -125,7 +125,7 @@ fn probe_one(
             label,
             target,
             outcome: ProbeOutcome::Indeterminate,
-            reason: "the readiness probe panicked and could not complete".to_string(),
+            reason: "the readiness probe panicked and could not complete".to_owned(),
         },
     }
 }
@@ -192,7 +192,7 @@ fn probe_confinable(
         // Defensive: a confinable requirement is declared only for a non-empty stack.
         return (
             ProbeOutcome::Ready,
-            "no confinement needed for this policy".to_string(),
+            "no confinement needed for this policy".to_owned(),
         );
     };
     let capped = match (ceilings, resolved.memory, resolved.swap) {
@@ -208,7 +208,7 @@ fn probe_confinable(
                     "sets a memory ceiling; only a daemon its service unit starts with \
                      --managed makes cgroups, so this pass cannot tell — `afkd @host doctor` \
                      asks the running daemon"
-                        .to_string(),
+                        .to_owned(),
                 ),
             }
         }
@@ -235,7 +235,7 @@ fn probe_confinable(
         // The fail-closed condition, surfaced ahead of the run.
         None => (
             ProbeOutcome::NotReady,
-            "no confinement backend on this host".to_string(),
+            "no confinement backend on this host".to_owned(),
         ),
     }
 }
@@ -245,7 +245,7 @@ fn probe_confinable(
 /// ceiling fails, on its own sandbox's row.
 pub fn memory_finding(ceilings: &MemoryCeilings) -> ProbeFinding {
     ProbeFinding {
-        label: "memory".to_string(),
+        label: "memory".to_owned(),
         target: None,
         outcome: ProbeOutcome::Ready,
         reason: ceilings.describe(),
@@ -258,9 +258,9 @@ pub fn memory_finding(ceilings: &MemoryCeilings) -> ProbeFinding {
 /// `afkd-sandbox`, which alone interprets intent keys.
 fn ready_reason(stack: &SandboxStack) -> String {
     if afkd_sandbox::names_run_path(stack) {
-        "confinable on this host (run paths checked against a stand-in)".to_string()
+        "confinable on this host (run paths checked against a stand-in)".to_owned()
     } else {
-        "confinable on this host".to_string()
+        "confinable on this host".to_owned()
     }
 }
 
@@ -274,11 +274,11 @@ fn probe_skill(candidates: &[PathBuf], bundled: bool) -> (ProbeOutcome, String) 
     if bundled {
         return (
             ProbeOutcome::Ready,
-            "provided by the bundled skills".to_string(),
+            "provided by the bundled skills".to_owned(),
         );
     }
     let mut tiers: Vec<String> = candidates.iter().map(|c| c.display().to_string()).collect();
-    tiers.push("the bundled skills".to_string());
+    tiers.push("the bundled skills".to_owned());
     (
         ProbeOutcome::NotReady,
         format!(
@@ -295,7 +295,7 @@ fn version_reason(stdout: &str) -> String {
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .map_or_else(|| "runs".to_string(), str::to_string)
+        .map_or_else(|| "runs".to_owned(), str::to_owned)
 }
 
 /// Why a bounded benign run did not complete cleanly.
@@ -445,21 +445,21 @@ mod tests {
 
     fn exe(program: &str, args: &[&str]) -> HostRequirement {
         HostRequirement::Executable {
-            program: program.to_string(),
+            program: program.to_owned(),
             probe_args: args.iter().map(|s| s.to_string()).collect(),
         }
     }
 
     fn confinable(name: &str, stack: SandboxStack) -> HostRequirement {
         HostRequirement::Confinable {
-            name: name.to_string(),
+            name: name.to_owned(),
             stack,
         }
     }
 
     fn skill(name: &str, candidates: &[PathBuf], bundled: bool) -> HostRequirement {
         HostRequirement::Skill {
-            name: name.to_string(),
+            name: name.to_owned(),
             candidates: candidates.to_vec(),
             bundled,
         }
@@ -785,7 +785,7 @@ mod tests {
             );
             assert_eq!(
                 probe_confinable(&sandboxed_stack(), confiner, ceilings),
-                (plain, plain_reason.to_string()),
+                (plain, plain_reason.to_owned()),
                 "{reason}"
             );
         }
@@ -794,7 +794,7 @@ mod tests {
         for (ceilings, reason) in [
             (
                 &capped,
-                "each run capped at 14G of memory and 2G of swap by default".to_string(),
+                "each run capped at 14G of memory and 2G of swap by default".to_owned(),
             ),
             (&host, format!("runs are not capped: {host_reason}")),
         ] {

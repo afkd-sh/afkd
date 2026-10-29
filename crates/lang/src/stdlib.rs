@@ -155,7 +155,7 @@ impl StdFn {
             .params
             .iter()
             .map(|p| SigParam {
-                name: p.name.to_string(),
+                name: p.name.to_owned(),
                 ty: p.ty.param(),
                 named_only: p.named_only,
                 presence: p.presence,

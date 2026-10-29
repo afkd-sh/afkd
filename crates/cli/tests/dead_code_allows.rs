@@ -85,7 +85,7 @@ fn unjustified_allows(source: &str) -> Vec<Unjustified> {
         })
         .map(|(i, line)| Unjustified {
             line: i + 1,
-            text: line.trim().to_string(),
+            text: line.trim().to_owned(),
         })
         .collect()
 }
@@ -195,11 +195,11 @@ fn decoys() {
         vec![
             Unjustified {
                 line: 7,
-                text: "#[allow(dead_code)]".to_string(),
+                text: "#[allow(dead_code)]".to_owned(),
             },
             Unjustified {
                 line: 24,
-                text: "#[expect(dead_code)]".to_string(),
+                text: "#[expect(dead_code)]".to_owned(),
             },
         ],
         "only the doc-comment-only sites are unjustified"
@@ -215,7 +215,7 @@ fn decoys() {
         unjustified_allows("#![allow(dead_code)]\n"),
         vec![Unjustified {
             line: 1,
-            text: "#![allow(dead_code)]".to_string(),
+            text: "#![allow(dead_code)]".to_owned(),
         }]
     );
 

@@ -103,9 +103,9 @@ mod tests {
             self.held
                 .lock()
                 .unwrap()
-                .entry(owner.to_string())
+                .entry(owner.to_owned())
                 .or_default()
-                .push(key.to_string());
+                .push(key.to_owned());
         }
 
         fn release(&self, owner: &str, key: &str) {
@@ -124,9 +124,9 @@ mod tests {
                 .unwrap()
                 .push(format!("abandon:{owner}:{key}"));
             let mut held = self.held.lock().unwrap();
-            let keys = held.entry(owner.to_string()).or_default();
+            let keys = held.entry(owner.to_owned()).or_default();
             if !keys.iter().any(|k| k == key) {
-                keys.push(key.to_string());
+                keys.push(key.to_owned());
             }
         }
 
@@ -164,14 +164,14 @@ mod tests {
         // abandon of the same key does not duplicate the entry.
         triage.abandon("acme/widgets#42");
         triage.abandon("acme/widgets#42");
-        assert_eq!(triage.in_flight(), vec!["acme/widgets#42".to_string()]);
+        assert_eq!(triage.in_flight(), vec!["acme/widgets#42".to_owned()]);
 
         // Reaping `triage`'s claim leaves `develop`'s identically-keyed one standing.
         triage.release("acme/widgets#42");
         assert!(triage.in_flight().is_empty());
         assert_eq!(
             develop.in_flight(),
-            vec!["acme/widgets#42".to_string(), "acme/widgets#43".to_string()],
+            vec!["acme/widgets#42".to_owned(), "acme/widgets#43".to_owned()],
             "one owner's release must not reap another's claim",
         );
         assert_eq!(

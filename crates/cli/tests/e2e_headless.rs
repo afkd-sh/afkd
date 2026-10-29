@@ -392,7 +392,7 @@ fn status_line(stdout: &str, name: &str) -> Option<String> {
     stdout
         .lines()
         .find(|l| l.starts_with(&format!("  {name:<20} ")))
-        .map(str::to_string)
+        .map(str::to_owned)
 }
 
 #[test]

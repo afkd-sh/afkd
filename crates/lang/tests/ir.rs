@@ -385,10 +385,10 @@ groom :: service(kanban) {
         })) => (slot_params.clone(), *passed_run),
         other => panic!("{key} is not a code slot: {other:?}"),
     };
-    assert_eq!(passed("on_claim"), (vec![Some("card".to_string())], false));
+    assert_eq!(passed("on_claim"), (vec![Some("card".to_owned())], false));
     assert_eq!(
         passed("on_run"),
-        (vec![None, Some("card".to_string())], true)
+        (vec![None, Some("card".to_owned())], true)
     );
     let claim = slot(groom, "on_claim");
     // An enum value is its member's name.
@@ -826,7 +826,7 @@ w :: service(fswatch) {
     };
     assert_eq!(
         on_run.slot_params,
-        [Some("run".to_string()), Some("changes".to_string())]
+        [Some("run".to_owned()), Some("changes".to_owned())]
     );
     assert!(on_run.params.is_empty());
     let StmtKind::For(each) = &on_run.body.stmts[0].kind else {

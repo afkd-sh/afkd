@@ -29,13 +29,13 @@ pub fn format_duration(d: Duration) -> String {
 /// a signalled exit names the real signal.
 pub fn signal_name(sig: i32) -> String {
     match sig {
-        1 => "SIGHUP".to_string(),
-        2 => "SIGINT".to_string(),
-        3 => "SIGQUIT".to_string(),
-        6 => "SIGABRT".to_string(),
-        9 => "SIGKILL".to_string(),
-        13 => "SIGPIPE".to_string(),
-        15 => "SIGTERM".to_string(),
+        1 => "SIGHUP".to_owned(),
+        2 => "SIGINT".to_owned(),
+        3 => "SIGQUIT".to_owned(),
+        6 => "SIGABRT".to_owned(),
+        9 => "SIGKILL".to_owned(),
+        13 => "SIGPIPE".to_owned(),
+        15 => "SIGTERM".to_owned(),
         other => format!("SIG{other}"),
     }
 }

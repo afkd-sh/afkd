@@ -72,13 +72,13 @@ mod tests {
     fn run_context() -> BTreeMap<String, String> {
         [
             (
-                "scratch_dir".to_string(),
+                "scratch_dir".to_owned(),
                 "/home/u/.local/state/afkd/runs/afkd.selfdev/260721-073711-card-RpIanT60-1"
-                    .to_string(),
+                    .to_owned(),
             ),
             (
-                "name".to_string(),
-                "260721-073711-card-RpIanT60-1".to_string(),
+                "name".to_owned(),
+                "260721-073711-card-RpIanT60-1".to_owned(),
             ),
         ]
         .into_iter()
@@ -115,7 +115,7 @@ mod tests {
         map.remove("name");
         let err = bind_run_context("/srv/w-@{run:name}", &map).unwrap_err();
         assert!(err.contains("name"), "{err}");
-        map.insert("name".to_string(), String::new());
+        map.insert("name".to_owned(), String::new());
         assert!(bind_run_context("/srv/w-@{run:name}", &map).is_err());
     }
 }

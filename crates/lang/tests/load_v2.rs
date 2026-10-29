@@ -247,7 +247,7 @@ fn every_plugin_import_is_recorded_at_its_file_and_line_errors_or_not() {
     let edge = |file: &str, line, plugin: &str| ImportEdge {
         file: root.join(file),
         line,
-        plugin: plugin.to_string(),
+        plugin: plugin.to_owned(),
     };
     assert_eq!(
         outcome.imports,
@@ -327,7 +327,7 @@ fn headlines(outcome: &LoadOutcome) -> (Vec<String>, Vec<String>) {
         let (_, message) = line
             .split_once(&format!(": {severity}: "))
             .unwrap_or_else(|| panic!("a {severity} headline: {line}"));
-        message.to_string()
+        message.to_owned()
     };
     let errors = outcome
         .errors
@@ -492,7 +492,7 @@ fn named_procs(outcome: &LoadOutcome, workflow: &str) -> Vec<String> {
     ["main", "main#2"]
         .into_iter()
         .filter(|name| code.contains(&format!("\"{name}\"")))
-        .map(str::to_string)
+        .map(str::to_owned)
         .collect()
 }
 

@@ -565,7 +565,7 @@ impl CapturedTui {
             (0..header_row.len()).find(|&i| header_row[i..].concat().starts_with(header))?;
         let (_, row) = first_row(service)?;
         let end = (start + header.chars().count()).min(row.len());
-        Some(row[start..end].concat().trim().to_string())
+        Some(row[start..end].concat().trim().to_owned())
     }
 
     /// The trimmed text of every row carrying the **selection bar**, top to bottom.
@@ -594,7 +594,7 @@ impl CapturedTui {
                 let text: String = (0..cols)
                     .filter_map(|c| screen.cell(r, c).map(|cell| cell.contents()))
                     .collect();
-                out.push(text.trim_end().to_string());
+                out.push(text.trim_end().to_owned());
             }
         }
         out
@@ -1236,7 +1236,7 @@ pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
     std::fs::read_to_string(dir.join(name))
         .unwrap_or_else(|e| panic!("read {name}: {e}"))
         .trim_end()
-        .to_string()
+        .to_owned()
 }
 
 /// The installed-plugin fixtures the two plugin suites share (ADR-0082). Lifted here
@@ -1335,7 +1335,7 @@ name = "is_stale"
   type = "Issue"
   required = true
 "#
-    .to_string()
+    .to_owned()
 }
 
 /// A realistic **conf-pack** manifest (ADR-0082 §8): no `exec`, no `build`, no kinds —
@@ -1350,7 +1350,7 @@ proto = 2
 shape = "conf-pack"
 source = "https://github.com/example/afkd-notes"
 "#
-    .to_string()
+    .to_owned()
 }
 
 /// The two files the shared conf pack ships, as `(file name, body)` — package `notes`,
@@ -1470,7 +1470,7 @@ pub(crate) fn doc_example_names(doc: &str) -> Vec<String> {
     doc.lines()
         .filter_map(|line| {
             let rest = line.trim().strip_prefix("<!-- example: ")?;
-            Some(rest.strip_suffix(" -->")?.to_string())
+            Some(rest.strip_suffix(" -->")?.to_owned())
         })
         .collect()
 }
@@ -1711,7 +1711,7 @@ pub(crate) fn serve_index_with_status(body: &str, status: &str) -> IndexServer {
          Connection: close\r\n\r\n",
         body.len()
     );
-    let payload = body.to_string();
+    let payload = body.to_owned();
     let (counter, flag) = (Arc::clone(&hits), Arc::clone(&stop));
     let server = std::thread::spawn(move || {
         while let Ok((mut socket, _)) = listener.accept() {

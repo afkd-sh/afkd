@@ -748,8 +748,8 @@ fn webhook_trigger_factory(
     let cfg = webhook_config(settings).map_err(|e| invalid_setting(WEBHOOK_KIND, e))?;
     let listen = cfg.listen.as_deref().unwrap_or(DEFAULT_WEBHOOK_LISTEN);
     let addr: SocketAddr = listen.parse().map_err(|_| ConfigError::InvalidSetting {
-        kind: WEBHOOK_KIND.to_string(),
-        key: "listen".to_string(),
+        kind: WEBHOOK_KIND.to_owned(),
+        key: "listen".to_owned(),
         line: cfg.listen_line,
         problem: format!("`{listen}` is not a valid `host:port` address"),
     })?;
@@ -827,7 +827,7 @@ fn ordinal_days(ordinals: &[OrdinalDayToken]) -> Vec<OrdinalDay> {
 /// Maps a provider's [`SettingsError`] to [`ConfigError::InvalidSetting`] under `kind`.
 fn invalid_setting(kind: &str, err: SettingsError) -> ConfigError {
     ConfigError::InvalidSetting {
-        kind: kind.to_string(),
+        kind: kind.to_owned(),
         key: err.key,
         line: err.line,
         problem: err.problem,
@@ -874,7 +874,7 @@ pub(crate) fn build_worker_router(
         let provision = providers
             .worker(&kind)
             .ok_or_else(|| ConfigError::UnknownKind {
-                role: "worker".to_string(),
+                role: "worker".to_owned(),
                 suggestion: afkd_lang::nearest_keyword(&kind, &providers.worker_kinds())
                     .map(str::to_owned),
                 kind: kind.clone(),
@@ -928,10 +928,10 @@ mod tests {
     /// to drive the wiring/routing arms without a live worker.
     fn agent(name: &str, worker_kind: &str, line: usize) -> Agent {
         Agent {
-            name: name.to_string(),
+            name: name.to_owned(),
             namespace: String::new(),
             line,
-            worker_kind: worker_kind.to_string(),
+            worker_kind: worker_kind.to_owned(),
             timeout: Duration::from_secs(1),
             skills: Vec::new(),
             settings: SettingsTree::default(),
@@ -1222,7 +1222,7 @@ mod tests {
         assert_eq!(
             provider_settings(&providers, &config),
             BTreeMap::from([(
-                "@acme/kanban".to_string(),
+                "@acme/kanban".to_owned(),
                 serde_json::json!({
                     "token": "tok-1 — トークン \"q\"\nsecond line",
                     "refresh": 60_000,
@@ -1379,7 +1379,7 @@ mod tests {
         ServiceCtx {
             root: PathBuf::from("/work"),
             scratch_root: PathBuf::from("/scratch"),
-            service_name: service.to_string(),
+            service_name: service.to_owned(),
             // No roster: these factories never poll, so nothing reads it.
             service_roster: Arc::from([]),
             sink: afkd_engine::log::stdio_sink(),
@@ -1402,10 +1402,10 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, (k, v))| SettingsEntry {
-                    key: (*k).to_string(),
+                    key: (*k).to_owned(),
                     line: 10 + i,
                     value: Some(SettingsValue::List(
-                        v.split_whitespace().map(str::to_string).collect(),
+                        v.split_whitespace().map(str::to_owned).collect(),
                     )),
                     block: None,
                 })
@@ -1517,9 +1517,9 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, (k, v))| SettingsEntry {
-                    key: (*k).to_string(),
+                    key: (*k).to_owned(),
                     line: 10 + i,
-                    value: Some(SettingsValue::Scalar((*v).to_string())),
+                    value: Some(SettingsValue::Scalar((*v).to_owned())),
                     block: None,
                 })
                 .collect(),
@@ -1639,7 +1639,7 @@ mod tests {
         let ctx = ServiceCtx {
             root: PathBuf::from("/work"),
             scratch_root: PathBuf::from("/scratch"),
-            service_name: "triage".to_string(),
+            service_name: "triage".to_owned(),
             // No roster: these factories never poll, so nothing reads it.
             service_roster: Arc::from([]),
             sink: Arc::clone(&capture) as Arc<dyn afkd_engine::log::LogSink>,
@@ -1659,9 +1659,9 @@ mod tests {
                     .iter()
                     .enumerate()
                     .map(|(i, (k, v))| SettingsEntry {
-                        key: (*k).to_string(),
+                        key: (*k).to_owned(),
                         line: 10 + i,
-                        value: Some(SettingsValue::Scalar((*v).to_string())),
+                        value: Some(SettingsValue::Scalar((*v).to_owned())),
                         block: None,
                     })
                     .collect(),
@@ -1711,7 +1711,7 @@ mod tests {
         // The state half of the same park, on the lane the resolver stamped.
         assert_eq!(
             recorder.snapshot(),
-            vec!["queued_to_poll:triage:ops.heavy".to_string()],
+            vec!["queued_to_poll:triage:ops.heavy".to_owned()],
             "the reporter did not reach the built trigger"
         );
         // Cut the wait rather than granting it: the beat ends having polled nothing — and
@@ -1721,7 +1721,7 @@ mod tests {
         drop(held);
         assert_eq!(
             recorder.snapshot(),
-            vec!["queued_to_poll:triage:ops.heavy".to_string()],
+            vec!["queued_to_poll:triage:ops.heavy".to_owned()],
             "a stop-cut wait announced a close"
         );
     }
@@ -1733,7 +1733,7 @@ mod tests {
         ServiceCtx {
             root: PathBuf::from("."),
             scratch_root: PathBuf::from("/scratch"),
-            service_name: service_name.to_string(),
+            service_name: service_name.to_owned(),
             // No roster: these factories never poll, so nothing reads it.
             service_roster: Arc::from([]),
             sink: afkd_engine::log::stdio_sink(),
@@ -1754,28 +1754,28 @@ mod tests {
         use afkd_lang::{SettingsEntry, SettingsValue};
         let mut entries = vec![
             SettingsEntry {
-                key: "paths".to_string(),
+                key: "paths".to_owned(),
                 line: 10,
                 value: Some(SettingsValue::List(
                     paths
                         .iter()
-                        .map(|p| p.to_str().unwrap().to_string())
+                        .map(|p| p.to_str().unwrap().to_owned())
                         .collect(),
                 )),
                 block: None,
             },
             SettingsEntry {
-                key: "debounce".to_string(),
+                key: "debounce".to_owned(),
                 line: 12,
-                value: Some(SettingsValue::Scalar("50ms".to_string())),
+                value: Some(SettingsValue::Scalar("50ms".to_owned())),
                 block: None,
             },
         ];
         if let Some(glob) = glob {
             entries.push(SettingsEntry {
-                key: "glob".to_string(),
+                key: "glob".to_owned(),
                 line: 11,
-                value: Some(SettingsValue::Scalar(glob.to_string())),
+                value: Some(SettingsValue::Scalar(glob.to_owned())),
                 block: None,
             });
         }

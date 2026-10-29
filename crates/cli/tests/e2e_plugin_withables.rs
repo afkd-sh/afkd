@@ -247,7 +247,7 @@ fn a_services_on_run_enters_and_leaves_each_plugin_scope_once() {
     let names = |requests: &[&Value]| -> Vec<String> {
         requests
             .iter()
-            .map(|r| r["call"].as_str().unwrap_or_default().to_string())
+            .map(|r| r["call"].as_str().unwrap_or_default().to_owned())
             .collect()
     };
 

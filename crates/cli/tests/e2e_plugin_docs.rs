@@ -86,7 +86,7 @@ fn documented_brief() -> String {
     unit["unit"]["files"][0]["text"]
         .as_str()
         .expect("the documented unit carries one file's text")
-        .to_string()
+        .to_owned()
 }
 
 /// One marked fence of the guide.
@@ -146,12 +146,12 @@ fn masked(mut frame: Value) -> Value {
             continue;
         };
         if let Some(slot) = parent.get_mut(path[1]) {
-            *slot = Value::String("<measured>".to_string());
+            *slot = Value::String("<measured>".to_owned());
         }
     }
     // Replaced only where present, so a frame that stops sending `owner` still reds.
     if let Some(owner) = frame.get_mut("owner") {
-        *owner = Value::String("<measured>".to_string());
+        *owner = Value::String("<measured>".to_owned());
     }
     frame
 }
@@ -666,7 +666,7 @@ fn the_documented_companion_client_attaches_and_runs() {
                     "welcome: afkd <version>{}",
                     &rest[rest.find(',').unwrap_or(0)..]
                 ),
-                None => line.to_string(),
+                None => line.to_owned(),
             })
             .collect::<Vec<_>>()
     };
@@ -808,7 +808,7 @@ fn tag_of(frame: &Value) -> String {
             "trace.{}",
             frame["event"]["op"].as_str().unwrap_or_default()
         ),
-        other => other.to_string(),
+        other => other.to_owned(),
     }
 }
 

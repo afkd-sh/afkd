@@ -173,7 +173,7 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
     }
 
     fn text(&self, span: Span) -> String {
-        self.checker.text(self.sc.file, span).to_string()
+        self.checker.text(self.sc.file, span).to_owned()
     }
 
     fn push(&mut self, diagnostic: Diagnostic) {
@@ -832,7 +832,7 @@ impl<'a> Checker<'a> {
         let names: Vec<&str> = zones.iter().map(String::as_str).collect();
         let hint = match nearest(&name, &names) {
             Some(zone) => format!("did you mean \"{zone}\"?"),
-            None => "write an IANA zone name such as \"Europe/Oslo\", or drop the setting to use the system's zone".to_string(),
+            None => "write an IANA zone name such as \"Europe/Oslo\", or drop the setting to use the system's zone".to_owned(),
         };
         self.push(
             sc.file,
@@ -955,7 +955,7 @@ impl<'a> Checker<'a> {
                 };
                 for path in paths {
                     if let Value::Str(path) = path {
-                        binds.insert(path.trim_end_matches('/').to_string());
+                        binds.insert(path.trim_end_matches('/').to_owned());
                     }
                 }
             }
@@ -1471,7 +1471,7 @@ pub(crate) fn find_kind(
         };
         return schema
             .map(|schema| FoundKind {
-                kind: ir::Kind::Builtin(builtin.to_string()),
+                kind: ir::Kind::Builtin(builtin.to_owned()),
                 schema,
             })
             .ok_or(KindFault::Reported);
@@ -1495,7 +1495,7 @@ pub(crate) fn find_kind(
     let found = |name: &str| FoundKind {
         kind: ir::Kind::Plugin {
             install: install.clone(),
-            kind: name.to_string(),
+            kind: name.to_owned(),
         },
         schema: schema::plugin_kind(&kinds[name], worker),
     };
@@ -1504,7 +1504,7 @@ pub(crate) fn find_kind(
             .keys()
             .map(|k| {
                 if Some(k.as_str()) == main {
-                    first.to_string()
+                    first.to_owned()
                 } else {
                     format!("{first}.{k}")
                 }

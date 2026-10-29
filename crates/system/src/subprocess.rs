@@ -330,7 +330,7 @@ impl ChildProcessGroups {
     /// its cgroup leaf lingers until its last process exits.
     pub fn mark_detached(&self, service: Option<&str>, pgid: Pid) {
         if let Some(service) = service {
-            lock(&self.detached).push((service.to_string(), pgid));
+            lock(&self.detached).push((service.to_owned(), pgid));
         }
         if let (Some(leaf), MemoryCeilings::Capped(tree)) = (self.take_leaf(pgid), &*self.ceilings)
         {
@@ -454,7 +454,7 @@ impl ChildProcessGroups {
                 Ok(child) => {
                     let pgid = Pid::from_raw(child.id() as i32);
                     groups.push(Group {
-                        token: token.to_string(),
+                        token: token.to_owned(),
                         pgid,
                     });
                     if let Some((_, leaf)) = leaf {
@@ -646,7 +646,7 @@ mod tests {
         /// Records a freshly spawned child group under `token`.
         fn register(&self, token: &str, pgid: Pid) {
             lock(&self.groups).push(Group {
-                token: token.to_string(),
+                token: token.to_owned(),
                 pgid,
             });
         }
@@ -812,8 +812,8 @@ mod tests {
                 "./.afkd/worktrees/wörker/261018-073511/.git/hooks",
             )])
             .sandbox_context(BTreeMap::from([(
-                "scratch_dir".to_string(),
-                scratch.to_string(),
+                "scratch_dir".to_owned(),
+                scratch.to_owned(),
             )]))
             .envs([("AFKD_SCRATCH_DIR", "/tmp/bogus-override")])
             .stdio(SpawnStdio::PipedCapture);

@@ -539,7 +539,7 @@ name = "lock"
         // provider header unless a row names another install or shape.
         use PluginShape::{Companion, ConfPack, Provider};
         let ok = Ok::<(), String>(());
-        let no = |sentence: &str| Err::<(), String>(sentence.to_string());
+        let no = |sentence: &str| Err::<(), String>(sentence.to_owned());
         let kanban = "@acme/kanban";
         let value = |body: &str| format!("[[value]]\n{body}\n");
         let values = |names: &str| {

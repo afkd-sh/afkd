@@ -153,9 +153,9 @@ fn dump_token(file: &SourceFile, token: &Token, depth: usize, out: &mut String) 
     let at = file.position(token.span.start);
     let lexeme = &file.text()[token.span.start..token.span.end];
     let (name, segments) = match &token.kind {
-        TokenKind::Str(segments) => ("Str".to_string(), Some(segments)),
-        TokenKind::Fenced(segments) => ("Fenced".to_string(), Some(segments)),
-        TokenKind::Shell(segments) => ("Shell".to_string(), Some(segments)),
+        TokenKind::Str(segments) => ("Str".to_owned(), Some(segments)),
+        TokenKind::Fenced(segments) => ("Fenced".to_owned(), Some(segments)),
+        TokenKind::Shell(segments) => ("Shell".to_owned(), Some(segments)),
         TokenKind::Ident(name) => (format!("Ident({name})"), None),
         TokenKind::Kw(kw) => (format!("Kw({})", kw.as_str()), None),
         TokenKind::Int(value) => (format!("Int({value})"), None),
@@ -553,7 +553,7 @@ fn string(lit: &StrLit) -> String {
         StrKind::Fenced => ("`", "`"),
         StrKind::Shell => ("$ ", ""),
     };
-    let mut out = open.to_string();
+    let mut out = open.to_owned();
     for part in &lit.parts {
         match part {
             StrPart::Text(text) => {
@@ -724,7 +724,7 @@ fn render_attachments(src: &str, holders: &[Holder<'_>]) -> String {
             let text = &src[span.start..span.end];
             format!("{:?}", text.lines().next().unwrap_or(""))
         }
-        Held::End if span == Span::new(0, src.len()) => "<file>".to_string(),
+        Held::End if span == Span::new(0, src.len()) => "<file>".to_owned(),
         Held::End => {
             let start = src[..span.start].rfind('\n').map_or(0, |i| i + 1);
             let line = src[start..].lines().next().unwrap_or("");
@@ -1410,7 +1410,7 @@ pub(crate) fn values(resolved: &Resolved<'_>, pkg: &str) -> String {
     let show = |value: &Option<afkd_lang::Value>| {
         value
             .as_ref()
-            .map_or_else(|| "-".to_string(), ToString::to_string)
+            .map_or_else(|| "-".to_owned(), ToString::to_string)
     };
     let mut out = String::new();
     for (name, decl) in &resolved.packages[pkg].names {

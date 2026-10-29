@@ -228,7 +228,7 @@ impl ConfigWarning {
             },
             // `last` is the one numeric spelling that never overshoots.
             ConfigWarning::MonthlyDayOvershoot { .. } => {
-                "Use `day last` to run on the final day of every month".to_string()
+                "Use `day last` to run on the final day of every month".to_owned()
             }
             // Every month has a `last-<wd>`, the always-present twin.
             ConfigWarning::MonthlyOrdinalOvershoot { tokens, .. } => {
@@ -237,12 +237,12 @@ impl ConfigWarning {
             }
             // A pool only helps a claim-bearing trigger, so the fix is the count meant.
             ConfigWarning::AutoInstancesWithoutClaims { .. } => {
-                "Drop `instances auto`, or set a fixed count".to_string()
+                "Drop `instances auto`, or set a fixed count".to_owned()
             }
             ConfigWarning::WeakWebhookId { .. } => {
-                "Use a random id of at least 32 characters".to_string()
+                "Use a random id of at least 32 characters".to_owned()
             }
-            ConfigWarning::KeySteal { .. } => "Drop one binding, or rebind one action".to_string(),
+            ConfigWarning::KeySteal { .. } => "Drop one binding, or rebind one action".to_owned(),
             ConfigWarning::UnbundledSkill { skill, .. } => {
                 format!("Provide `<root>/{skill}/SKILL.md`, or use a bundled name")
             }
@@ -302,7 +302,7 @@ fn fifth_weekday_names(tokens: &[String]) -> Vec<String> {
             WEEKDAY_NAMES
                 .iter()
                 .find(|(short, _)| *short == suffix)
-                .map(|(_, long)| (*long).to_string())
+                .map(|(_, long)| (*long).to_owned())
                 .unwrap_or_else(|| token.clone())
         })
         .collect()
@@ -349,10 +349,10 @@ mod tests {
     #[test]
     fn unknown_model_renders_with_and_without_a_suggestion() {
         let with_hint = ConfigWarning::UnknownModel {
-            agent: "selfdev_critic".to_string(),
-            model: "opus-4-8".to_string(),
+            agent: "selfdev_critic".to_owned(),
+            model: "opus-4-8".to_owned(),
             line: 45,
-            suggestion: Some("claude-opus-4-8".to_string()),
+            suggestion: Some("claude-opus-4-8".to_owned()),
             file: PathBuf::from("selfdev.conf"),
         };
         assert_eq!(with_hint.location(), "selfdev.conf:45");
@@ -369,8 +369,8 @@ mod tests {
         );
         // No near match ⇒ no `→ fix` (and the `Display` drops the ` → …` tail).
         let no_hint = ConfigWarning::UnknownModel {
-            agent: "a".to_string(),
-            model: "gpt-5".to_string(),
+            agent: "a".to_owned(),
+            model: "gpt-5".to_owned(),
             line: 7,
             suggestion: None,
             file: PathBuf::from("afkd.conf"),
@@ -390,7 +390,7 @@ mod tests {
     #[test]
     fn monthly_day_overshoot_renders() {
         let w = ConfigWarning::MonthlyDayOvershoot {
-            service: "month_end".to_string(),
+            service: "month_end".to_owned(),
             days: vec![29, 31],
             line: 12,
             file: PathBuf::from("afkd.conf"),
@@ -414,7 +414,7 @@ mod tests {
 
         // A `day 30` overshoot is only short of February.
         let d30 = ConfigWarning::MonthlyDayOvershoot {
-            service: "svc".to_string(),
+            service: "svc".to_owned(),
             days: vec![30],
             line: 4,
             file: PathBuf::from("afkd.conf"),
@@ -437,8 +437,8 @@ mod tests {
     #[test]
     fn monthly_ordinal_overshoot_renders() {
         let w = ConfigWarning::MonthlyOrdinalOvershoot {
-            service: "sweep".to_string(),
-            tokens: vec!["fifth-mon".to_string(), "fifth-fri".to_string()],
+            service: "sweep".to_owned(),
+            tokens: vec!["fifth-mon".to_owned(), "fifth-fri".to_owned()],
             line: 12,
             file: PathBuf::from("afkd.conf"),
         };
@@ -461,8 +461,8 @@ mod tests {
 
         // A single token names its own weekday and its own `last-` twin.
         let one = ConfigWarning::MonthlyOrdinalOvershoot {
-            service: "svc".to_string(),
-            tokens: vec!["fifth-sun".to_string()],
+            service: "svc".to_owned(),
+            tokens: vec!["fifth-sun".to_owned()],
             line: 4,
             file: PathBuf::from("afkd.conf"),
         };
@@ -498,7 +498,7 @@ mod tests {
             last_tokens(&tokens),
             ["last-mon", "last-tue", "last-wed", "last-thu", "last-fri", "last-sat", "last-sun",]
         );
-        let odd = vec!["fifth-xyz".to_string(), "last".to_string()];
+        let odd = vec!["fifth-xyz".to_owned(), "last".to_owned()];
         assert_eq!(fifth_weekday_names(&odd), ["fifth-xyz", "last"]);
         assert_eq!(last_tokens(&odd), ["last-xyz", "last"]);
     }
@@ -508,8 +508,8 @@ mod tests {
     #[test]
     fn monthly_ordinal_overshoot_stamps_the_source_file() {
         let unstamped = ConfigWarning::MonthlyOrdinalOvershoot {
-            service: "svc".to_string(),
-            tokens: vec!["fifth-mon".to_string()],
+            service: "svc".to_owned(),
+            tokens: vec!["fifth-mon".to_owned()],
             line: 9,
             file: PathBuf::new(),
         };
@@ -523,7 +523,7 @@ mod tests {
     #[test]
     fn monthly_day_overshoot_stamps_the_source_file() {
         let unstamped = ConfigWarning::MonthlyDayOvershoot {
-            service: "svc".to_string(),
+            service: "svc".to_owned(),
             days: vec![31],
             line: 9,
             file: PathBuf::new(),
@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn weak_webhook_id_renders() {
         let w = ConfigWarning::WeakWebhookId {
-            service: "deploy".to_string(),
+            service: "deploy".to_owned(),
             id_len: 10,
             line: 4,
             file: PathBuf::from("afkd.conf"),
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn weak_webhook_id_stamps_the_source_file() {
         let unstamped = ConfigWarning::WeakWebhookId {
-            service: "deploy".to_string(),
+            service: "deploy".to_owned(),
             id_len: 10,
             line: 9,
             file: PathBuf::new(),
@@ -580,10 +580,10 @@ mod tests {
     #[test]
     fn key_steal_renders() {
         let w = ConfigWarning::KeySteal {
-            key: "x".to_string(),
-            loser: "service_stop".to_string(),
-            winner: "service_start".to_string(),
-            scope: "overview".to_string(),
+            key: "x".to_owned(),
+            loser: "service_stop".to_owned(),
+            winner: "service_start".to_owned(),
+            scope: "overview".to_owned(),
             line: 3,
             file: PathBuf::from("afkd.conf"),
         };
@@ -606,10 +606,10 @@ mod tests {
     #[test]
     fn key_steal_stamps_the_source_file() {
         let unstamped = ConfigWarning::KeySteal {
-            key: "x".to_string(),
-            loser: "a".to_string(),
-            winner: "b".to_string(),
-            scope: "overview".to_string(),
+            key: "x".to_owned(),
+            loser: "a".to_owned(),
+            winner: "b".to_owned(),
+            scope: "overview".to_owned(),
             line: 9,
             file: PathBuf::new(),
         };
@@ -624,10 +624,10 @@ mod tests {
     #[test]
     fn with_source_file_stamps_the_location() {
         let unstamped = ConfigWarning::UnknownModel {
-            agent: "a".to_string(),
-            model: "opus-4-8".to_string(),
+            agent: "a".to_owned(),
+            model: "opus-4-8".to_owned(),
             line: 45,
-            suggestion: Some("claude-opus-4-8".to_string()),
+            suggestion: Some("claude-opus-4-8".to_owned()),
             file: PathBuf::new(),
         };
         assert_eq!(unstamped.location(), ":45");
@@ -643,8 +643,8 @@ mod tests {
     #[test]
     fn unbundled_skill_renders_a_namespaced_definition() {
         let unstamped = ConfigWarning::UnbundledSkill {
-            agent: "afkd.discuss".to_string(),
-            skill: "kanban/commenting".to_string(),
+            agent: "afkd.discuss".to_owned(),
+            skill: "kanban/commenting".to_owned(),
             line: 31,
             file: PathBuf::new(),
         };
@@ -676,8 +676,8 @@ mod tests {
     #[test]
     fn unbundled_skill_renders_a_single_segment_definition() {
         let w = ConfigWarning::UnbundledSkill {
-            agent: "編集者".to_string(),
-            skill: "校閲".to_string(),
+            agent: "編集者".to_owned(),
+            skill: "校閲".to_owned(),
             line: 4,
             file: PathBuf::from("afkd.conf"),
         };
@@ -748,83 +748,83 @@ mod tests {
         let conf = || PathBuf::from("conf.d/services/媒体-ingest.conf");
         vec![
             ConfigWarning::UnknownModel {
-                agent: "媒体-editor".to_string(),
-                model: "opus-4-8".to_string(),
+                agent: "媒体-editor".to_owned(),
+                model: "opus-4-8".to_owned(),
                 line: 5,
-                suggestion: Some("claude-opus-4-8".to_string()),
+                suggestion: Some("claude-opus-4-8".to_owned()),
                 file: conf(),
             },
             ConfigWarning::UnknownModel {
-                agent: "媒体-editor".to_string(),
-                model: "gpt-5".to_string(),
+                agent: "媒体-editor".to_owned(),
+                model: "gpt-5".to_owned(),
                 line: 6,
                 suggestion: None,
                 file: conf(),
             },
             ConfigWarning::MonthlyDayOvershoot {
-                service: "month_end".to_string(),
+                service: "month_end".to_owned(),
                 days: vec![29, 31],
                 line: 7,
                 file: conf(),
             },
             ConfigWarning::MonthlyOrdinalOvershoot {
-                service: "sweep".to_string(),
-                tokens: vec!["fifth-mon".to_string()],
+                service: "sweep".to_owned(),
+                tokens: vec!["fifth-mon".to_owned()],
                 line: 8,
                 file: conf(),
             },
             ConfigWarning::MonthlyOrdinalOvershoot {
-                service: "sweep".to_string(),
-                tokens: vec!["fifth-mon".to_string(), "fifth-fri".to_string()],
+                service: "sweep".to_owned(),
+                tokens: vec!["fifth-mon".to_owned(), "fifth-fri".to_owned()],
                 line: 9,
                 file: conf(),
             },
             ConfigWarning::WeakWebhookId {
-                service: "deploy".to_string(),
+                service: "deploy".to_owned(),
                 id_len: 10,
                 line: 10,
                 file: conf(),
             },
             ConfigWarning::AutoInstancesWithoutClaims {
-                service: "媒体-ingest".to_string(),
-                kind: "interval".to_string(),
+                service: "媒体-ingest".to_owned(),
+                kind: "interval".to_owned(),
                 line: 20,
                 file: conf(),
             },
             ConfigWarning::KeySteal {
-                key: "ctrl-r".to_string(),
-                loser: "reload".to_string(),
-                winner: "service_restart".to_string(),
-                scope: "overview".to_string(),
+                key: "ctrl-r".to_owned(),
+                loser: "reload".to_owned(),
+                winner: "service_restart".to_owned(),
+                scope: "overview".to_owned(),
                 line: 13,
                 file: conf(),
             },
             ConfigWarning::UnbundledSkill {
-                agent: "編集者".to_string(),
-                skill: "校閲".to_string(),
+                agent: "編集者".to_owned(),
+                skill: "校閲".to_owned(),
                 line: 16,
                 file: conf(),
             },
             ConfigWarning::UnbundledSkill {
-                agent: "afkd.discuss".to_string(),
-                skill: "kanban/commenting".to_string(),
+                agent: "afkd.discuss".to_owned(),
+                skill: "kanban/commenting".to_owned(),
                 line: 17,
                 file: conf(),
             },
             ConfigWarning::UnbundledSkill {
-                agent: "reviewer".to_string(),
-                skill: "engineering\\review/deeply/nested/pull-request-commentary".to_string(),
+                agent: "reviewer".to_owned(),
+                skill: "engineering\\review/deeply/nested/pull-request-commentary".to_owned(),
                 line: 18,
                 file: conf(),
             },
             ConfigWarning::Lang {
                 file: PathBuf::from("services/媒体-ingest.afkd"),
                 line: 1,
-                message: "package 媒体 is never imported".to_string(),
+                message: "package 媒体 is never imported".to_owned(),
                 rendered: "services/媒体-ingest.afkd:1:1: warning: package 媒体 is never \
                            imported\npackage 媒体\n^^^^^^^^^^^\n"
-                    .to_string(),
-                json: "{}".to_string(),
+                    .to_owned(),
+                json: "{}".to_owned(),
             },
         ]
     }

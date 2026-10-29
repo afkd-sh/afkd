@@ -115,7 +115,7 @@ fn a_scoped_plugin_is_discovered_listed_and_resolves() {
         .lines()
         .find(|line| line.starts_with("@testplugs/linear"))
         .unwrap_or_else(|| panic!("the scoped name is listed: {out}"))
-        .to_string();
+        .to_owned();
     for cell in [
         "0.3.1",
         "provider",

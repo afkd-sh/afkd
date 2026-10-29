@@ -120,7 +120,7 @@ impl Handshake {
             lock(flag),
             woken,
             |set| *set,
-            |_| "the double never entered its blocking arm".to_string(),
+            |_| "the double never entered its blocking arm".to_owned(),
         );
     }
 }
@@ -401,7 +401,7 @@ impl RecordingWorker {
     /// Gives `worker_kind` the extra reply fields `fields`, each at the value a send of it
     /// that did not finish reads — what a plugin kind's worker declares from its manifest.
     pub fn set_blank_reply_fields(&self, worker_kind: &str, fields: BTreeMap<String, Value>) {
-        lock(&self.blank_fields).insert(worker_kind.to_string(), fields);
+        lock(&self.blank_fields).insert(worker_kind.to_owned(), fields);
     }
 }
 
@@ -544,7 +544,7 @@ impl MockCommands {
 
 impl CommandRunner for MockCommands {
     fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
-        lock(&self.seen).push(cmd.to_string());
+        lock(&self.seen).push(cmd.to_owned());
         lock(&self.run_timeouts).push(timeout);
         lock(&self.sandbox_stacks).push(ctx.sandbox.0.clone());
         lock(&self.backing_stores).push(ctx.backing_store.clone());
@@ -565,7 +565,7 @@ impl CommandRunner for MockCommands {
     }
 
     fn print(&self, stream: LogStream, text: &str, _ctx: &RunContext) -> io::Result<()> {
-        lock(&self.printed).push((stream, text.to_string()));
+        lock(&self.printed).push((stream, text.to_owned()));
         match self.fail_prints {
             true => Err(io::ErrorKind::BrokenPipe.into()),
             false => Ok(()),
@@ -629,7 +629,7 @@ impl Worktrees for MockWorktrees {
         if self.fail {
             return Err(WorktreeError::new(from, "mock failure"));
         }
-        lock(&self.created).push(from.to_string());
+        lock(&self.created).push(from.to_owned());
         Ok(Worktree::new(
             format!("/wt/{}", token.as_str()),
             format!("run/{}", token.as_str()),
@@ -860,7 +860,7 @@ impl FakeWallClock {
 
 impl WallClock for FakeWallClock {
     fn civil_now(&self, tz: &str) -> CivilTime {
-        lock(&self.seen_tz).push(tz.to_string());
+        lock(&self.seen_tz).push(tz.to_owned());
         let mut times = lock(&self.times);
         match times.pop_front() {
             Some(t) => {
@@ -1234,13 +1234,13 @@ impl RecordingDueJournal {
     /// [`Duration::ZERO`] is the "an instant fell due while afkd was down" case.
     pub fn seeded(owner: &str, gap: Duration) -> Self {
         let journal = Self::default();
-        lock(&journal.due).insert(owner.to_string(), gap);
+        lock(&journal.due).insert(owner.to_owned(), gap);
         journal
     }
 
     /// Seeds one more owner (the two-service shapes the stop edge is asserted over).
     pub fn seed(&self, owner: &str, gap: Duration) {
-        lock(&self.due).insert(owner.to_string(), gap);
+        lock(&self.due).insert(owner.to_owned(), gap);
     }
 
     /// `owner`'s currently recorded remaining, read **without** logging a call — for an
@@ -1264,7 +1264,7 @@ impl crate::duejournal::DueJournal for RecordingDueJournal {
 
     fn set_due_in(&self, owner: &str, gap: Duration) {
         lock(&self.calls).push(format!("set:{owner}:{}s", gap.as_secs()));
-        lock(&self.due).insert(owner.to_string(), gap);
+        lock(&self.due).insert(owner.to_owned(), gap);
     }
 
     fn clear(&self, owner: &str) {
@@ -1323,7 +1323,7 @@ impl MockProcessGroups {
     /// Answers [`ProcessGroups::keeps_detached_alive`] `true` for `service`: it keeps a
     /// detached process alive, as a bot `on_start` does.
     pub fn with_detached(mut self, service: &str) -> Self {
-        self.detached.insert(service.to_string());
+        self.detached.insert(service.to_owned());
         self
     }
 
@@ -1346,7 +1346,7 @@ impl ProcessGroups for MockProcessGroups {
         self.killed_groups
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(token.to_string());
+            .push(token.to_owned());
     }
 
     fn kill_group_now(&self, token: &str) {
@@ -1356,7 +1356,7 @@ impl ProcessGroups for MockProcessGroups {
         self.killed_groups
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(token.to_string());
+            .push(token.to_owned());
     }
 
     fn terminate_group(&self, _token: &str, _grace: Duration) {}
@@ -1453,7 +1453,7 @@ impl RecordingRunner {
     /// A runner where any body tagged `tag` faults when run.
     pub fn faulting_on(tag: &str) -> Self {
         let mut faulting = HashSet::new();
-        faulting.insert(tag.to_string());
+        faulting.insert(tag.to_owned());
         Self {
             faulting,
             ..Self::new()
@@ -1465,7 +1465,7 @@ impl RecordingRunner {
     /// so a re-arm after an `init` crash can be observed *succeeding*.
     pub fn faulting_once_on(tag: &str) -> Self {
         let this = Self::new();
-        lock(&this.faulting_once).insert(tag.to_string());
+        lock(&this.faulting_once).insert(tag.to_owned());
         this
     }
 
@@ -1490,7 +1490,7 @@ impl RecordingRunner {
     fn record(&self, base: &RunContext, body: &Body) -> Signal {
         // An empty body (default init/cleanup) is an un-tagged no-op: record
         // nothing and proceed, so the default service behaves as before.
-        let Some(tag) = shell_line(body).map(str::to_string) else {
+        let Some(tag) = shell_line(body).map(str::to_owned) else {
             return Signal::Proceed;
         };
         lock(&self.seen).push(tag.clone());
@@ -1732,7 +1732,7 @@ impl RecordingSink {
     pub fn trimmed(&self) -> Vec<String> {
         self.texts()
             .iter()
-            .map(|l| l.trim_end().to_string())
+            .map(|l| l.trim_end().to_owned())
             .collect()
     }
 
@@ -1854,14 +1854,14 @@ impl RecordingReporter {
     /// Refuses every `reload_requested` with `reason`, as a quitting daemon does; the
     /// request is still recorded.
     pub fn refusing_reload(mut self, reason: &str) -> Self {
-        self.refuse_reload = Some(reason.to_string());
+        self.refuse_reload = Some(reason.to_owned());
         self
     }
 
     /// Refuses every `quit_requested` with `reason`, as a script's reporter does with no
     /// daemon to ask; the request is still recorded.
     pub fn refusing_quit(mut self, reason: &str) -> Self {
-        self.refuse_quit = Some(reason.to_string());
+        self.refuse_quit = Some(reason.to_owned());
         self
     }
 
@@ -1875,7 +1875,7 @@ impl RecordingReporter {
     /// Refuses every `named_service_action` and `named_queue_capacity` with `reason`, as a
     /// script's reporter does with no daemon to ask; the request is still recorded.
     pub fn refusing_named(mut self, reason: &str) -> Self {
-        self.refuse_named = Some(reason.to_string());
+        self.refuse_named = Some(reason.to_owned());
         self
     }
 
@@ -2054,7 +2054,7 @@ impl Reporter for RecordingReporter {
         _stop: &StopToken,
     ) -> Result<Option<LifecycleOutcome>, String> {
         // Emitted only on a script's `daemon.<verb>("name")`, never on a drain.
-        let waited = wait.map_or_else(|| "none".to_string(), |wait| wait.as_millis().to_string());
+        let waited = wait.map_or_else(|| "none".to_owned(), |wait| wait.as_millis().to_string());
         let verb = action.keyword();
         self.push(format!("named_action:{service}:{verb}:{name}:{waited}"));
         if let Some(reason) = &self.refuse_named {
@@ -2069,7 +2069,7 @@ impl Reporter for RecordingReporter {
         capacity: Option<usize>,
     ) -> Result<(), String> {
         // Emitted only on a script's `daemon.*_capacity("lane")`, never on a drain.
-        let capacity = capacity.map_or_else(|| "declared".to_string(), |n| n.to_string());
+        let capacity = capacity.map_or_else(|| "declared".to_owned(), |n| n.to_string());
         self.push(format!("named_capacity:{service}:{queue}:{capacity}"));
         self.refuse_named.clone().map_or(Ok(()), Err)
     }
@@ -2106,7 +2106,7 @@ pub fn code_body(stmts: Vec<ir::Stmt>) -> Body {
 
 /// The `$` line `cmd`, verbatim, at line 1.
 pub fn shell_stmt(cmd: &str) -> ir::Stmt {
-    stmt(ir::StmtKind::Shell(vec![ir::Part::Text(cmd.to_string())]))
+    stmt(ir::StmtKind::Shell(vec![ir::Part::Text(cmd.to_owned())]))
 }
 
 /// A body of the one `$` line `cmd`.
@@ -2149,9 +2149,9 @@ pub fn send_stmt(agent: &str, prompt: &str) -> ir::Stmt {
     stmt(ir::StmtKind::Expr(ir::Expr::Send {
         agent: Box::new(ir::Expr::Def(ir::DefRef {
             kind: DefKind::Agent,
-            identity: agent.to_string(),
+            identity: agent.to_owned(),
         })),
-        prompt: Box::new(ir::Expr::Value(Value::Str(prompt.to_string()))),
+        prompt: Box::new(ir::Expr::Value(Value::Str(prompt.to_owned()))),
     }))
 }
 
@@ -2165,7 +2165,7 @@ pub fn worktree_stmt(rev: &str, body: Vec<ir::Stmt>) -> ir::Stmt {
             },
             args: vec![ir::Arg {
                 name: None,
-                value: ir::Expr::Value(Value::Str(rev.to_string())),
+                value: ir::Expr::Value(Value::Str(rev.to_owned())),
             }],
         },
         body: ir::Block { stmts: body },
@@ -2181,7 +2181,7 @@ fn stmt(kind: ir::StmtKind) -> ir::Stmt {
 /// test worker kind, the default deadline, and no vendor settings.
 pub fn agent(name: &str) -> Agent {
     Agent {
-        name: name.to_string(),
+        name: name.to_owned(),
         namespace: String::new(),
         line: 1,
         worker_kind: "test-worker".into(),

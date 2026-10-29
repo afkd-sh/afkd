@@ -27,7 +27,7 @@ fn render_context(key: &str, scratch_dir: &Path) -> Option<String> {
         "name" => scratch_dir
             .file_name()
             .and_then(|n| n.to_str())
-            .map(str::to_string),
+            .map(str::to_owned),
         _ => None,
     }
 }
@@ -38,7 +38,7 @@ fn render_context(key: &str, scratch_dir: &Path) -> Option<String> {
 pub fn context_map(scratch_dir: &Path) -> BTreeMap<String, String> {
     CONTEXT_KEYS
         .iter()
-        .filter_map(|k| render_context(k, scratch_dir).map(|v| ((*k).to_string(), v)))
+        .filter_map(|k| render_context(k, scratch_dir).map(|v| ((*k).to_owned(), v)))
         .collect()
 }
 

@@ -79,8 +79,8 @@ fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = run_subcommand_args(dir, args);
     (
         out.status.code(),
-        String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
-        String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
+        String::from_utf8_lossy(&out.stdout).trim_end().to_owned(),
+        String::from_utf8_lossy(&out.stderr).trim_end().to_owned(),
     )
 }
 
@@ -279,8 +279,8 @@ fn queue_over_a_gated_endpoint_reads_a_piped_password() {
         stdin.write_all(b"s3cret\n").expect("write the password");
     }
     let out = wait_or_kill(Daemon::new(child), BUDGET);
-    let stdout = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim_end().to_string();
+    let stdout = String::from_utf8_lossy(&out.stdout).trim_end().to_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim_end().to_owned();
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -345,7 +345,7 @@ media_ingest :: service(interval) {
   }
 }
 "#
-                .to_string(),
+                .to_owned(),
             ),
             ("ops", ops(0)),
         ],
@@ -412,7 +412,7 @@ fn blocker_outcome(dir: &std::path::Path, wanted: impl Fn(&str) -> bool) -> Stri
     let deadline = std::time::Instant::now() + BUDGET;
     loop {
         let (_, out, _) = afkd(dir, &["runs", "blocker"]);
-        let row = out.lines().nth(1).unwrap_or_default().to_string();
+        let row = out.lines().nth(1).unwrap_or_default().to_owned();
         if wanted(&row) || std::time::Instant::now() >= deadline {
             return row;
         }
@@ -646,7 +646,7 @@ fn lanes_of(frame: &serde_json::Value) -> Vec<(String, u64, u64, u64)> {
         .map(|lane| {
             let count = |key: &str| lane[key].as_u64().expect("a count");
             (
-                lane["name"].as_str().expect("a name").to_string(),
+                lane["name"].as_str().expect("a name").to_owned(),
                 count("capacity"),
                 count("held"),
                 count("waiting"),
@@ -716,7 +716,7 @@ fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
     assert_eq!(snapshot["meta"], "snapshot", "{snapshot}");
     assert_eq!(
         lanes_of(&snapshot),
-        [("gpu".to_string(), 1, 0, 0), ("heavy".to_string(), 1, 1, 1)],
+        [("gpu".to_owned(), 1, 0, 0), ("heavy".to_owned(), 1, 1, 1)],
         "the snapshot does not count the block's wait"
     );
     assert!(!dir.path().join("inside 重い.marker").exists());
@@ -731,7 +731,7 @@ fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
         );
         let frame = next_frame(&mut reader);
         if frame["meta"] == "lanes"
-            && lanes_of(&frame) == [("gpu".to_string(), 1, 0, 0), ("heavy".to_string(), 1, 0, 0)]
+            && lanes_of(&frame) == [("gpu".to_owned(), 1, 0, 0), ("heavy".to_owned(), 1, 0, 0)]
         {
             break;
         }

@@ -84,7 +84,7 @@ pub(crate) fn decode_event(line: &str) -> Vec<String> {
     let trimmed = line.trim_end_matches(['\n', '\r']);
     match serde_json::from_str::<Frame>(trimmed) {
         Ok(frame) => render_frame(&frame),
-        Err(_) => vec![trimmed.to_string()],
+        Err(_) => vec![trimmed.to_owned()],
     }
 }
 
@@ -119,12 +119,12 @@ fn render_frame(frame: &Frame) -> Vec<String> {
 fn tool_arg(item: &Item) -> String {
     let str_field = |key: &str| item.fields.get(key).and_then(Value::as_str);
     match item.kind.as_str() {
-        "command_execution" => str_field("command").map(ToString::to_string),
-        "file_change" => str_field("path").map(ToString::to_string),
-        "web_search" => str_field("query").map(ToString::to_string),
+        "command_execution" => str_field("command").map(str::to_owned),
+        "file_change" => str_field("path").map(str::to_owned),
+        "web_search" => str_field("query").map(str::to_owned),
         "mcp_tool_call" => str_field("tool").map(|tool| match str_field("server") {
             Some(server) => format!("{server}/{tool}"),
-            None => tool.to_string(),
+            None => tool.to_owned(),
         }),
         "todo_list" => item
             .fields
@@ -142,7 +142,7 @@ fn default_arg(fields: &Map<String, Value>) -> String {
     fields
         .values()
         .find_map(Value::as_str)
-        .map_or_else(|| "…".to_string(), ToString::to_string)
+        .map_or_else(|| "…".to_owned(), str::to_owned)
 }
 
 /// A stateful, pure correlator over a `--json` stream: beside each line's rendered lines,
@@ -179,7 +179,7 @@ impl StreamState {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         match serde_json::from_str::<Frame>(trimmed) {
             Ok(frame) => (render_frame(&frame), self.correlate(&frame, now)),
-            Err(_) => (vec![trimmed.to_string()], Vec::new()),
+            Err(_) => (vec![trimmed.to_owned()], Vec::new()),
         }
     }
 
@@ -521,8 +521,8 @@ mod tests {
                 at(0, 0),
                 vec![opened(2, "cargo test", at(0, 0))],
             ),
-            (message_start.to_string(), at(0, 1), vec![]),
-            (reasoning_start.to_string(), at(0, 1), vec![]),
+            (message_start.to_owned(), at(0, 1), vec![]),
+            (reasoning_start.to_owned(), at(0, 1), vec![]),
             (
                 completed("item_b", "completed", 0, "ok"),
                 at(0, 10),
@@ -533,7 +533,7 @@ mod tests {
                 at(1, 500),
                 vec![closed(1, 1_500, 3)],
             ),
-            (ITEM_COMPLETED.to_string(), at(1, 600), vec![]),
+            (ITEM_COMPLETED.to_owned(), at(1, 600), vec![]),
             (completed("item_9", "completed", 0, "x"), at(1, 700), vec![]),
             (
                 started("item_c", "sleep 600"),
@@ -568,7 +568,7 @@ mod tests {
                 NodeStatus::Failed,
                 Some(OutSize::Lines(1)),
             ),
-            (bare.to_string(), NodeStatus::Ok, None),
+            (bare.to_owned(), NodeStatus::Ok, None),
         ];
         for (line, expected_status, expected_out) in cases {
             let mut state = StreamState::new(None, ids());

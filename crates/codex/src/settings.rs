@@ -41,10 +41,10 @@ pub fn validate(agent: &Agent) -> Result<CodexAgentConfig, SettingsError> {
     // All three keys are single-valued, so a repeat is a fault.
     s.reject_unknown(ALLOWED_KEYS, &[])?;
     Ok(CodexAgentConfig {
-        model: s.opt_scalar("model").map(str::to_string),
+        model: s.opt_scalar("model").map(str::to_owned),
         effort: s.opt_member("effort", &EFFORTS, "is not a recognized effort level")?,
         // Forwarded verbatim; its `@{run:thread}` resolves at run time.
-        session: s.opt_scalar("session").map(str::to_string),
+        session: s.opt_scalar("session").map(str::to_owned),
     })
 }
 

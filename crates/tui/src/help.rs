@@ -270,9 +270,9 @@ q Quit
         let goldens = [
             format!("{grouped}{SIGILS}"),
             format!("{flat}{SIGILS}"),
-            log.to_string(),
-            tree.to_string(),
-            info.to_string(),
+            log.to_owned(),
+            tree.to_owned(),
+            info.to_owned(),
         ];
         for ((what, view, is_flat), want) in legends().into_iter().zip(goldens) {
             let rows = help_lines(&view, is_flat, stock());

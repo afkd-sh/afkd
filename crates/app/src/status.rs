@@ -85,7 +85,7 @@ impl StatusModel {
                 (
                     name.clone(),
                     ServiceState {
-                        state: "starting".to_string(),
+                        state: "starting".to_owned(),
                         ..Default::default()
                     },
                 )
@@ -104,7 +104,7 @@ impl StatusModel {
 
     /// Mutates the named service's state, creating it if a reload added it after seed.
     fn service_mut(&mut self, name: &str) -> &mut ServiceState {
-        self.services.entry(name.to_string()).or_default()
+        self.services.entry(name.to_owned()).or_default()
     }
 
     /// The status document as a value, the one place its shape is spelled, so the file and
@@ -208,7 +208,7 @@ impl StatusHandle {
 
     /// The service armed (`init` succeeded, trigger about to poll): now idle.
     pub(crate) fn armed(&self, service: &str) {
-        self.update(|m| m.service_mut(service).state = "idle".to_string());
+        self.update(|m| m.service_mut(service).state = "idle".to_owned());
     }
 
     /// A run is parked at a lane's door, the lane as its breadcrumb. The run clock does not
@@ -216,7 +216,7 @@ impl StatusHandle {
     pub(crate) fn queued(&self, service: &str, queue: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
-            s.state = "queued".to_string();
+            s.state = "queued".to_owned();
             s.breadcrumb = Some(format!("queue {queue}"));
         });
     }
@@ -226,7 +226,7 @@ impl StatusHandle {
     pub(crate) fn checking(&self, service: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
-            s.state = "checking".to_string();
+            s.state = "checking".to_owned();
             s.breadcrumb = None;
         });
     }
@@ -237,7 +237,7 @@ impl StatusHandle {
         self.update(|m| {
             let s = m.service_mut(service);
             if s.state == "checking" {
-                s.state = "idle".to_string();
+                s.state = "idle".to_owned();
             }
         });
     }
@@ -246,7 +246,7 @@ impl StatusHandle {
     pub(crate) fn run_started(&self, service: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
-            s.state = "busy".to_string();
+            s.state = "busy".to_owned();
             s.breadcrumb = None;
             s.run_started_ms = Some(now_ms());
         });
@@ -259,7 +259,7 @@ impl StatusHandle {
         self.update(|m| {
             let s = m.service_mut(service);
             if s.run_started_ms.is_some() {
-                s.state = "queued".to_string();
+                s.state = "queued".to_owned();
                 s.breadcrumb = Some(format!("queue {queue}"));
             }
         });
@@ -271,7 +271,7 @@ impl StatusHandle {
         self.update(|m| {
             let s = m.service_mut(service);
             if s.state == "queued" {
-                s.state = "busy".to_string();
+                s.state = "busy".to_owned();
                 s.breadcrumb = None;
             }
         });
@@ -279,7 +279,7 @@ impl StatusHandle {
 
     /// A breadcrumb-worthy step was entered inside the current run.
     pub(crate) fn step_entered(&self, service: &str, breadcrumb: &str) {
-        self.update(|m| m.service_mut(service).breadcrumb = Some(breadcrumb.to_string()));
+        self.update(|m| m.service_mut(service).breadcrumb = Some(breadcrumb.to_owned()));
     }
 
     /// A run finished successfully: count it, record the last run, return to idle.
@@ -288,7 +288,7 @@ impl StatusHandle {
             let now = now_ms();
             let s = m.service_mut(service);
             s.runs += 1;
-            s.state = "idle".to_string();
+            s.state = "idle".to_owned();
             s.breadcrumb = None;
             s.busy_ms += duration_ms;
             s.run_started_ms = None;
@@ -306,11 +306,11 @@ impl StatusHandle {
             let now = now_ms();
             let s = m.service_mut(service);
             s.failures += 1;
-            s.state = "idle".to_string();
+            s.state = "idle".to_owned();
             s.breadcrumb = None;
             s.busy_ms += duration_ms;
             s.run_started_ms = None;
-            s.last_error = Some(reason.to_string());
+            s.last_error = Some(reason.to_owned());
             s.last_run = Some(LastRun {
                 at_ms: now,
                 outcome: "failed",
@@ -340,7 +340,7 @@ impl StatusHandle {
         self.update(|m| {
             let s = m.service_mut(service);
             s.errors += 1;
-            s.last_error = Some(reason.to_string());
+            s.last_error = Some(reason.to_owned());
         });
     }
 
@@ -348,8 +348,8 @@ impl StatusHandle {
     pub(crate) fn crashed(&self, service: &str, reason: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
-            s.state = "crashed".to_string();
-            s.last_error = Some(reason.to_string());
+            s.state = "crashed".to_owned();
+            s.last_error = Some(reason.to_owned());
         });
     }
 
@@ -357,13 +357,13 @@ impl StatusHandle {
     /// `init`, so it means `starting`.
     pub(crate) fn paused(&self, service: &str, paused: bool) {
         self.update(|m| {
-            m.service_mut(service).state = if paused { "stopped" } else { "starting" }.to_string();
+            m.service_mut(service).state = if paused { "stopped" } else { "starting" }.to_owned();
         });
     }
 
     /// A graceful-drain stop is transitioning this running service to stopping.
     pub(crate) fn stopping(&self, service: &str) {
-        self.update(|m| m.service_mut(service).state = "stopping".to_string());
+        self.update(|m| m.service_mut(service).state = "stopping".to_owned());
     }
 
     /// The daemon exited cleanly: stamp the exit, so the file, which outlives the process,
@@ -371,7 +371,7 @@ impl StatusHandle {
     pub(crate) fn mark_exited(&self, reason: &str) {
         self.update(|m| {
             m.exited_ms = Some(now_ms());
-            m.exit_reason = Some(reason.to_string());
+            m.exit_reason = Some(reason.to_owned());
         });
     }
 
@@ -380,9 +380,9 @@ impl StatusHandle {
     pub(crate) fn seed_service(&self, name: &str) {
         self.update(|m| {
             m.services.insert(
-                name.to_string(),
+                name.to_owned(),
                 ServiceState {
-                    state: PARKED_STATE.to_string(),
+                    state: PARKED_STATE.to_owned(),
                     ..Default::default()
                 },
             );
@@ -417,7 +417,7 @@ pub fn render_status(
 ) -> StatusReport {
     let running = running_pid.is_some();
     let value = snapshot.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
-    let who = endpoint.map_or_else(|| "afkd".to_string(), |e| format!("afkd@{e}"));
+    let who = endpoint.map_or_else(|| "afkd".to_owned(), |e| format!("afkd@{e}"));
 
     let mut lines = Vec::new();
     match (&value, running_pid) {
@@ -528,7 +528,7 @@ mod tests {
         let handle = StatusHandle::new(
             path.clone(),
             Path::new("/h/.config/afkd/afkd.conf"),
-            &["s".to_string()],
+            &["s".to_owned()],
         );
         handle.armed("s");
         handle.run_started("s");
@@ -596,7 +596,7 @@ mod tests {
         let handle = StatusHandle::new(
             path.clone(),
             Path::new("/h/.config/afkd/afkd.conf"),
-            &["boot".to_string(), "older.chore".to_string()],
+            &["boot".to_owned(), "older.chore".to_owned()],
         );
         handle.paused("boot", true);
         handle.seed_service("lunchbox.develop");
@@ -638,7 +638,7 @@ mod tests {
         let handle = StatusHandle::new(
             path.clone(),
             Path::new("/h/.config/afkd/afkd.conf"),
-            &["reindexer".to_string()],
+            &["reindexer".to_owned()],
         );
         handle.armed("reindexer");
         handle.queued("reindexer", "ops.heavy");
@@ -693,7 +693,7 @@ mod tests {
         let handle = StatusHandle::new(
             path.clone(),
             Path::new("/h/.config/afkd/afkd.conf"),
-            &["lun.blocker".to_string()],
+            &["lun.blocker".to_owned()],
         );
         handle.armed("lun.blocker");
         handle.run_started("lun.blocker");
@@ -758,7 +758,7 @@ mod tests {
         let handle = StatusHandle::new(
             path.clone(),
             Path::new("/h/.config/afkd/afkd.conf"),
-            &["reindexer".to_string()],
+            &["reindexer".to_owned()],
         );
         handle.armed("reindexer");
         handle.queued("reindexer", "ops.heavy");
@@ -833,7 +833,7 @@ mod tests {
         let handle = StatusHandle::new(
             path.clone(),
             Path::new("/h/.config/afkd/afkd.conf"),
-            &["s".to_string()],
+            &["s".to_owned()],
         );
 
         let fresh: serde_json::Value =
@@ -961,10 +961,7 @@ mod tests {
         let handle = StatusHandle::new(
             dir.path().join("status.json"),
             Path::new("/h/.config/afkd/afkd.conf"),
-            &[
-                "lunchbox.develop".to_string(),
-                "noodles.discuss".to_string(),
-            ],
+            &["lunchbox.develop".to_owned(), "noodles.discuss".to_owned()],
         );
         // One service mid-run, carrying a non-ASCII breadcrumb; one settled, carrying a
         // completed run and its agent usage. Both halves of the document's shape, and the

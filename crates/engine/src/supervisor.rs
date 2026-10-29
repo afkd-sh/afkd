@@ -627,7 +627,7 @@ fn spawn_control_forwarder(
 ) {
     let control_tx = tx.clone();
     let _ = thread::Builder::new()
-        .name(thread_name.to_string())
+        .name(thread_name.to_owned())
         .spawn(move || {
             while let Ok(request) = control.recv() {
                 if control_tx.send(Event::Control(request)).is_err() {
@@ -1501,7 +1501,7 @@ fn run_service_lifecycle(
         // dispatch to join it (named by id) and park the entry. Posted after `cleanup`:
         // the token is never flipped on a fault path, so `cleanup` still runs in full.
         control.send(ServiceControl::Crashed {
-            name: name.to_string(),
+            name: name.to_owned(),
             reason,
             thread: thread::current().id(),
         });
@@ -1565,7 +1565,7 @@ mod tests {
 
     fn service(name: &str, ticks: Vec<Tick>) -> SupervisedService {
         SupervisedService {
-            name: name.to_string(),
+            name: name.to_owned(),
             // Boot-arm by default; the autostart tests set this explicitly.
             autostart: true,
             stop_on_error: false,
@@ -1596,7 +1596,7 @@ mod tests {
         let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
         let groups = MockProcessGroups::new();
         let messages = Mutex::new(Vec::<String>::new());
-        let notify = |m: &str| messages.lock().unwrap().push(m.to_string());
+        let notify = |m: &str| messages.lock().unwrap().push(m.to_owned());
 
         let outcome = supervisor.run(signals, &groups, &notify);
 
@@ -1643,7 +1643,7 @@ mod tests {
     /// [`ManualTrigger`]'s gate. The `[t]`-path sibling of [`service`]/[`parking_service`].
     fn manual_service(name: &str, runner: &Arc<CountingRunner>) -> SupervisedService {
         SupervisedService {
-            name: name.to_string(),
+            name: name.to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -1685,7 +1685,7 @@ mod tests {
     ) -> SupervisedService {
         let lifecycle_base = base().with_sandbox(sandbox);
         SupervisedService {
-            name: name.to_string(),
+            name: name.to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -1729,7 +1729,7 @@ mod tests {
         assert_eq!(outcome, Shutdown::Graceful);
         assert_eq!(
             *log.lock().unwrap(),
-            vec!["init".to_string(), "run".to_string(), "cleanup".to_string()],
+            vec!["init".to_owned(), "run".to_owned(), "cleanup".to_owned()],
         );
     }
 
@@ -1890,7 +1890,7 @@ mod tests {
         );
         assert_eq!(
             *log.lock().unwrap(),
-            vec!["init".to_string(), "cleanup".to_string()],
+            vec!["init".to_owned(), "cleanup".to_owned()],
             "cleanup was reached and ran despite faulting",
         );
         // The operator's copy names the v2 slot (§1.4), byte for byte.
@@ -2027,7 +2027,7 @@ mod tests {
         cleanup: Body,
     ) -> SupervisedService {
         SupervisedService {
-            name: name.to_string(),
+            name: name.to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -2065,10 +2065,10 @@ mod tests {
         assert_eq!(
             *events.lock().unwrap(),
             vec![
-                "armed:svc".to_string(),
-                "run_started:svc".to_string(),
-                "run_ok:svc".to_string(),
-                "paused:svc:true".to_string(),
+                "armed:svc".to_owned(),
+                "run_started:svc".to_owned(),
+                "run_ok:svc".to_owned(),
+                "paused:svc:true".to_owned(),
             ],
         );
     }
@@ -2184,7 +2184,7 @@ mod tests {
             ReportHandle::new(reporter, "svc"),
             stdio_sink(),
             ControlHandle::new(control),
-            "svc".to_string(),
+            "svc".to_owned(),
             TraceHandle::noop(),
             false,
         )
@@ -2284,7 +2284,7 @@ mod tests {
             reporter.handle("svc"),
             Arc::clone(&sink) as Arc<dyn LogSink>,
             ControlHandle::new(control),
-            "svc".to_string(),
+            "svc".to_owned(),
             TraceHandle::noop(),
             stop_on_error,
         );
@@ -2319,9 +2319,9 @@ mod tests {
             Run(Signal),
             Body(&'static str),
         }
-        let fault = || Signal::Fault(FAULT_REASON.to_string());
+        let fault = || Signal::Fault(FAULT_REASON.to_owned());
         let line = format!("[svc] stopped after a faulted run: {FAULT_REASON}\n");
-        let stop = || vec![r#"Stop("svc")"#.to_string()];
+        let stop = || vec![r#"Stop("svc")"#.to_owned()];
         let failed = format!("run_failed:svc:{FAULT_REASON}");
         let rows = [
             (
@@ -2418,7 +2418,7 @@ mod tests {
         sink: &Arc<RecordingSink>,
     ) -> SupervisedService {
         SupervisedService {
-            name: name.to_string(),
+            name: name.to_owned(),
             autostart: true,
             stop_on_error,
             keeps_runs: true,
@@ -2519,7 +2519,7 @@ mod tests {
             vec![
                 (
                     LogStream::Stderr,
-                    "[hot] stopped after a faulted run: scripted fault in run\n".to_string()
+                    "[hot] stopped after a faulted run: scripted fault in run\n".to_owned()
                 );
                 2
             ]
@@ -2698,7 +2698,7 @@ mod tests {
     /// then parks until its stop; its `cleanup` is one tagged step.
     fn stop_level_service(runner: StopLevelRunner) -> SupervisedService {
         SupervisedService {
-            name: "svc".to_string(),
+            name: "svc".to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -3101,11 +3101,11 @@ mod tests {
         // The supplied recipe drove; the original ran its init once (the first boot).
         assert_eq!(
             *replacement_log.lock().unwrap(),
-            vec!["init-replacement".to_string()],
+            vec!["init-replacement".to_owned()],
         );
         assert_eq!(
             *original_log.lock().unwrap(),
-            vec!["init-original".to_string(), "cleanup".to_string()],
+            vec!["init-original".to_owned(), "cleanup".to_owned()],
         );
 
         signals.release();
@@ -3176,13 +3176,13 @@ mod tests {
         wait_for_count(&replacement_log, "init-replacement", 1);
         assert_eq!(
             *replacement_log.lock().unwrap(),
-            vec!["init-replacement".to_string()],
+            vec!["init-replacement".to_owned()],
         );
         // The original arms/inits once (the first boot) and cleans up on the restart drain —
         // never a second init.
         assert_eq!(
             *original_log.lock().unwrap(),
-            vec!["init-original".to_string(), "cleanup".to_string()],
+            vec!["init-original".to_owned(), "cleanup".to_owned()],
         );
 
         signals.release();
@@ -3344,7 +3344,7 @@ mod tests {
         // The original ran its single init → cleanup, unaffected by the dup Insert.
         assert_eq!(
             *original_log.lock().unwrap(),
-            vec!["init".to_string(), "cleanup".to_string()],
+            vec!["init".to_owned(), "cleanup".to_owned()],
         );
     }
 
@@ -3524,7 +3524,7 @@ mod tests {
         let loop_stop = runner.loop_stop();
         let _gate = runner.gate(); // kept closed: the run (and thus the Stop join) hangs
         let svc = SupervisedService {
-            name: "svc".to_string(),
+            name: "svc".to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -3608,7 +3608,7 @@ mod tests {
         let gate_a = runner_a.gate();
         let loop_stop_a = runner_a.loop_stop();
         let a = SupervisedService {
-            name: "A".to_string(),
+            name: "A".to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -3754,7 +3754,7 @@ mod tests {
                 .push(format!("stopping:{service}"));
         }
         fn draining(&self) {
-            self.events.lock().unwrap().push("draining".to_string());
+            self.events.lock().unwrap().push("draining".to_owned());
         }
         fn run_started(&self, _service: &str) {}
         fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
@@ -3792,7 +3792,7 @@ mod tests {
         let gate_a = runner_a.gate();
         let loop_stop_a = runner_a.loop_stop();
         let a = SupervisedService {
-            name: "A".to_string(),
+            name: "A".to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -3993,7 +3993,7 @@ mod tests {
             sink: RecordingSink::shared(),
         };
         let runner = QuitProbeRunner {
-            name: name.to_string(),
+            name: name.to_owned(),
             log: Arc::clone(log),
             stop: Arc::clone(&probe.stop),
             active_runs: match &drive {
@@ -4102,7 +4102,7 @@ mod tests {
             self.push(format!("stopping:{service}"));
         }
         fn draining(&self) {
-            self.push("draining".to_string());
+            self.push("draining".to_owned());
         }
         fn service_next_run(&self, service: &str, remaining: Option<Duration>) {
             let some = if remaining.is_some() { "some" } else { "none" };
@@ -4163,7 +4163,7 @@ mod tests {
             let run = thread::spawn(move || {
                 let notify = |line: &str| {
                     if line.starts_with("quit: ") {
-                        lock(&notes_for_run).push(line.to_string());
+                        lock(&notes_for_run).push(line.to_owned());
                     }
                 };
                 supervisor.run(sig_for_run, groups_for_run.as_ref(), &notify)
@@ -4712,7 +4712,7 @@ mod tests {
         let entered = runner.entered_signal();
         let gate = runner.gate();
         let svc = SupervisedService {
-            name: "svc".to_string(),
+            name: "svc".to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -4993,7 +4993,7 @@ mod tests {
         let gate = runner.gate();
         let loop_stop = runner.loop_stop();
         let svc = SupervisedService {
-            name: "svc".to_string(),
+            name: "svc".to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -5152,7 +5152,7 @@ mod tests {
     /// dispatched with the service pinned mid-run (its join necessarily still pending).
     fn gated_service(name: &str, runner: GatedRunner) -> SupervisedService {
         SupervisedService {
-            name: name.to_string(),
+            name: name.to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -5270,10 +5270,10 @@ mod tests {
         assert_eq!(
             lifecycle_of(&events, "svc"),
             vec![
-                "paused:svc:true".to_string(),  // boot: autostart false
-                "paused:svc:false".to_string(), // the restart un-pauses …
-                "armed:svc".to_string(),        // … and arms, identically to a `Start`
-                "paused:svc:true".to_string(),  // the final drain
+                "paused:svc:true".to_owned(),  // boot: autostart false
+                "paused:svc:false".to_owned(), // the restart un-pauses …
+                "armed:svc".to_owned(),        // … and arms, identically to a `Start`
+                "paused:svc:true".to_owned(),  // the final drain
             ],
         );
     }
@@ -5333,7 +5333,7 @@ mod tests {
     /// flip, nothing left blocked.
     fn self_terminating_service(name: &str) -> SupervisedService {
         SupervisedService {
-            name: name.to_string(),
+            name: name.to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -5406,7 +5406,7 @@ mod tests {
             let spec = build_retained(self_terminating_service(name), reporter, sender);
             let (handle, stop) = spec.arm();
             services.insert(
-                (*name).to_string(),
+                (*name).to_owned(),
                 Service {
                     forget_due_on_settle: false,
                     spec,
@@ -5494,7 +5494,7 @@ mod tests {
             } else {
                 let spec = build_retained(self_terminating_service(DUE_OWNER), &reporter, &sender);
                 HashMap::from([(
-                    DUE_OWNER.to_string(),
+                    DUE_OWNER.to_owned(),
                     Service {
                         forget_due_on_settle: false,
                         spec,
@@ -5638,7 +5638,7 @@ mod tests {
             let spec = build_retained(build(runner), reporter, sender);
             let (handle, stop) = spec.arm();
             services.insert(
-                DUE_OWNER.to_string(),
+                DUE_OWNER.to_owned(),
                 Service {
                     forget_due_on_settle: false,
                     spec,
@@ -6203,11 +6203,7 @@ mod tests {
         // join of the crashed thread, not a second thread spawned over a live one.
         assert_eq!(
             *log.lock().unwrap(),
-            vec![
-                "init".to_string(),
-                "cleanup".to_string(),
-                "init".to_string()
-            ],
+            vec!["init".to_owned(), "cleanup".to_owned(), "init".to_owned()],
         );
         // The re-arm's own edge — and NOT `paused(true)`: the park never reports the crashed
         // service as merely paused, so the card keeps its `Crashed` alarm (and `afkd status`
@@ -6227,10 +6223,10 @@ mod tests {
         assert_eq!(
             *log.lock().unwrap(),
             vec![
-                "init".to_string(),
-                "cleanup".to_string(),
-                "init".to_string(),
-                "cleanup".to_string()
+                "init".to_owned(),
+                "cleanup".to_owned(),
+                "init".to_owned(),
+                "cleanup".to_owned()
             ],
         );
     }
@@ -6255,7 +6251,7 @@ mod tests {
     impl FaultingTrigger {
         fn new(reason: &str, faults: usize) -> Self {
             Self {
-                reason: reason.to_string(),
+                reason: reason.to_owned(),
                 remaining: AtomicUsize::new(faults),
             }
         }
@@ -6355,7 +6351,7 @@ mod tests {
         sink: Arc<dyn LogSink>,
     ) -> SupervisedService {
         SupervisedService {
-            name: name.to_string(),
+            name: name.to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -6428,10 +6424,10 @@ mod tests {
         assert_eq!(
             *log.lock().unwrap(),
             vec![
-                "init".to_string(),
-                "cleanup".to_string(),
-                "cleanup-2".to_string(),
-                "init".to_string()
+                "init".to_owned(),
+                "cleanup".to_owned(),
+                "cleanup-2".to_owned(),
+                "init".to_owned()
             ],
         );
         // The crash alarm is never folded to a merely-paused service, so the card keeps its
@@ -6452,12 +6448,12 @@ mod tests {
         assert_eq!(
             *log.lock().unwrap(),
             vec![
-                "init".to_string(),
-                "cleanup".to_string(),
-                "cleanup-2".to_string(),
-                "init".to_string(),
-                "cleanup (stopped)".to_string(),
-                "cleanup-2 (stopped)".to_string()
+                "init".to_owned(),
+                "cleanup".to_owned(),
+                "cleanup-2".to_owned(),
+                "init".to_owned(),
+                "cleanup (stopped)".to_owned(),
+                "cleanup-2 (stopped)".to_owned()
             ],
         );
         // One fault, one line, the `[name] …\n` shape every supervisor fault diagnostic
@@ -6497,7 +6493,7 @@ mod tests {
         let armed = handle.thread().id();
         let mut services = HashMap::new();
         services.insert(
-            "lunchbox.develop".to_string(),
+            "lunchbox.develop".to_owned(),
             Service {
                 forget_due_on_settle: false,
                 spec,
@@ -6558,7 +6554,7 @@ mod tests {
         assert_eq!(
             *events.lock().unwrap(),
             vec![
-                "armed:lunchbox.develop".to_string(),
+                "armed:lunchbox.develop".to_owned(),
                 format!("crashed:lunchbox.develop:{INIT_FAULT}"),
             ],
             "the park re-announces the crash and nothing else",
@@ -6591,7 +6587,7 @@ mod tests {
         let armed = handle.thread().id();
         let mut services = HashMap::new();
         services.insert(
-            "lunchbox.develop".to_string(),
+            "lunchbox.develop".to_owned(),
             Service {
                 forget_due_on_settle: false,
                 spec,
@@ -6618,7 +6614,7 @@ mod tests {
         );
         assert_eq!(
             *events.lock().unwrap(),
-            vec!["armed:lunchbox.develop".to_string()],
+            vec!["armed:lunchbox.develop".to_owned()],
             "a Start refused mid-crash emits nothing",
         );
 
@@ -6645,7 +6641,7 @@ mod tests {
         assert_eq!(
             *events.lock().unwrap(),
             vec![
-                "armed:lunchbox.develop".to_string(),
+                "armed:lunchbox.develop".to_owned(),
                 format!("crashed:lunchbox.develop:{INIT_FAULT}"),
             ],
         );
@@ -6666,7 +6662,7 @@ mod tests {
         let spec = build_retained(self_terminating_service("svc"), &reporter, &sender);
         let mut services = HashMap::new();
         services.insert(
-            "svc".to_string(),
+            "svc".to_owned(),
             Service {
                 forget_due_on_settle: false,
                 spec,
@@ -6725,7 +6721,7 @@ mod tests {
         let spec = build_retained(self_terminating_service("svc"), &reporter, &sender);
         let mut services = HashMap::new();
         services.insert(
-            "svc".to_string(),
+            "svc".to_owned(),
             Service {
                 forget_due_on_settle: false,
                 spec,
@@ -6744,7 +6740,7 @@ mod tests {
         );
         assert_eq!(
             *events.lock().unwrap(),
-            vec!["paused:svc:true".to_string()],
+            vec!["paused:svc:true".to_owned()],
             "the reclaim announces itself as the ordinary terminal-stop edge, and nothing else",
         );
 
@@ -6768,9 +6764,9 @@ mod tests {
         assert_eq!(
             events.lock().unwrap()[..3],
             [
-                "paused:svc:true".to_string(),
-                "paused:svc:false".to_string(),
-                "armed:svc".to_string(),
+                "paused:svc:true".to_owned(),
+                "paused:svc:false".to_owned(),
+                "armed:svc".to_owned(),
             ],
             "the re-arm is an ordinary one: un-pause then armed",
         );
@@ -6791,7 +6787,7 @@ mod tests {
 
         let mut services = HashMap::new();
         services.insert(
-            "slow".to_string(),
+            "slow".to_owned(),
             Service {
                 forget_due_on_settle: false,
                 spec: build_retained(self_terminating_service("slow"), &reporter, &sender),
@@ -6803,7 +6799,7 @@ mod tests {
             },
         );
         services.insert(
-            "ghost".to_string(),
+            "ghost".to_owned(),
             Service {
                 forget_due_on_settle: false,
                 spec: build_retained(self_terminating_service("ghost"), &reporter, &sender),
@@ -6830,8 +6826,8 @@ mod tests {
         );
         let seen = events.lock().unwrap().clone();
         assert!(
-            seen.contains(&"paused:ghost:true".to_string())
-                && seen.contains(&"paused:slow:true".to_string()),
+            seen.contains(&"paused:ghost:true".to_owned())
+                && seen.contains(&"paused:slow:true".to_owned()),
             "both settles announce themselves; saw {seen:?}",
         );
         assert!(
@@ -6974,7 +6970,7 @@ mod tests {
         // is recorded in `killed_groups`.)
         assert_eq!(
             groups.killed_groups(),
-            vec!["tok-svc".to_string()],
+            vec!["tok-svc".to_owned()],
             "Force must SIGKILL the wedged service's in-flight run group; saw {:?}",
             groups.killed_groups(),
         );
@@ -7087,7 +7083,7 @@ mod tests {
             self.seen
                 .lock()
                 .unwrap()
-                .push((tag.to_string(), base.service.clone(), attached(base)));
+                .push((tag.to_owned(), base.service.clone(), attached(base)));
         }
     }
 
@@ -7109,7 +7105,7 @@ mod tests {
     /// A service whose every body records the seams stamped onto its context.
     fn capturing_service(name: &str, runner: Arc<CapturingRunner>) -> SupervisedService {
         SupervisedService {
-            name: name.to_string(),
+            name: name.to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -7238,7 +7234,7 @@ mod tests {
         }
 
         let svc = SupervisedService {
-            name: "svc".to_string(),
+            name: "svc".to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -7595,11 +7591,11 @@ mod tests {
         );
         let seen = lifecycle_of(&events, "svc");
         assert!(
-            seen.contains(&"paused:svc:false".to_string()),
+            seen.contains(&"paused:svc:false".to_owned()),
             "the re-arm had already un-paused when the waiter was released: {seen:?}",
         );
         assert!(
-            !seen.contains(&"paused:svc:true".to_string()),
+            !seen.contains(&"paused:svc:true".to_owned()),
             "a restart never parks: {seen:?}",
         );
 
@@ -7608,10 +7604,10 @@ mod tests {
         assert_eq!(
             *log.lock().unwrap(),
             vec![
-                "init".to_string(),
-                "cleanup".to_string(),
-                "init".to_string(),
-                "cleanup".to_string(),
+                "init".to_owned(),
+                "cleanup".to_owned(),
+                "init".to_owned(),
+                "cleanup".to_owned(),
             ],
             "both arms ran their full bracket",
         );
@@ -7690,7 +7686,7 @@ mod tests {
             vec![
                 ir::Arg {
                     name: None,
-                    value: ir::Expr::Value(Value::Str(name.to_string())),
+                    value: ir::Expr::Value(Value::Str(name.to_owned())),
                 },
                 ir::Arg {
                     name: Some("force".into()),
@@ -7727,7 +7723,7 @@ mod tests {
             name: None,
             value: ir::Expr::Def(ir::DefRef {
                 kind: afkd_lang::ast::DefKind::Service,
-                identity: target.to_string(),
+                identity: target.to_owned(),
             }),
         }];
         if let Some(wait) = wait {
@@ -7823,7 +7819,7 @@ mod tests {
         let (sender, _events, signals, run) = spawn_run(vec![driver, db, db2]);
         wait_for_marker(&fs, "db-cleanup-entered");
         assert!(
-            !markers(&fs).contains(&"db2-init".to_string()),
+            !markers(&fs).contains(&"db2-init".to_owned()),
             "the driver is still parked on the stop: it cannot have dispatched the start",
         );
 
@@ -7876,7 +7872,7 @@ mod tests {
         let (sender, _events, signals, run) = spawn_run(vec![driver, db]);
         wait_for_marker(&fs, "driver-after");
         assert!(
-            !markers(&fs).contains(&"db-cleanup".to_string()),
+            !markers(&fs).contains(&"db-cleanup".to_owned()),
             "the step returned while the target's terminal edge was still parked: {:?}",
             markers(&fs),
         );
@@ -7886,7 +7882,7 @@ mod tests {
         signals.release();
         switch.cancel();
         assert_eq!(run.join().unwrap(), Shutdown::Graceful);
-        assert!(markers(&fs).contains(&"db-cleanup".to_string()));
+        assert!(markers(&fs).contains(&"db-cleanup".to_owned()));
     }
 
     #[test]
@@ -7929,7 +7925,7 @@ mod tests {
         // `db`'s cleanup is parked, so its thread cannot join and the driver's wait cannot
         // resolve `Completed` — and has not: the driver is parked before its next step.
         wait_for_marker(&fs, "db-cleanup-entered");
-        assert!(!markers(&fs).contains(&"driver-after".to_string()));
+        assert!(!markers(&fs).contains(&"driver-after".to_owned()));
 
         // The global drain flips the driver's stop, which cascades into the ack's wake.
         drop(sender);
@@ -8356,7 +8352,7 @@ mod tests {
     impl LaneRunner {
         fn new(service: &str, shared: &LaneLog) -> Self {
             Self {
-                service: service.to_string(),
+                service: service.to_owned(),
                 log: Arc::clone(&shared.log),
                 live: Arc::clone(&shared.live),
                 peak: Arc::clone(&shared.peak),
@@ -8496,7 +8492,7 @@ mod tests {
         slot: Option<Arc<QueueSlot>>,
     ) -> SupervisedService {
         SupervisedService {
-            name: name.to_string(),
+            name: name.to_owned(),
             autostart: true,
             stop_on_error: false,
             keeps_runs: true,
@@ -8655,7 +8651,7 @@ mod tests {
         let entries = shared.entries();
         for tag in ["enter a/init", "exit a/init"] {
             assert!(
-                entries.contains(&tag.to_string()),
+                entries.contains(&tag.to_owned()),
                 "{tag} never landed under the hold: {entries:?}"
             );
         }
@@ -8665,7 +8661,7 @@ mod tests {
         assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
         // The drain, too, ran both `cleanup`s with the lane never released.
         assert!(
-            shared.entries().contains(&"exit a/cleanup".to_string()),
+            shared.entries().contains(&"exit a/cleanup".to_owned()),
             "`a`'s cleanup never finished under the hold: {:?}",
             shared.entries()
         );
@@ -8754,9 +8750,9 @@ mod tests {
         assert_eq!(
             bracket,
             vec![
-                &"queued:svc:heavy".to_string(),
-                &"run_started:svc".to_string(),
-                &"run_ok:svc".to_string(),
+                &"queued:svc:heavy".to_owned(),
+                &"run_started:svc".to_owned(),
+                &"run_ok:svc".to_owned(),
             ],
             "the wait must be announced before the run bracket, and no crumb after it: \
              {seen:?}"
@@ -8797,7 +8793,7 @@ mod tests {
             fn run_started(&self, _service: &str) {}
             fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
             fn run_ok(&self, service: &str, elapsed: Duration) {
-                self.0.lock().unwrap().push((service.to_string(), elapsed));
+                self.0.lock().unwrap().push((service.to_owned(), elapsed));
             }
             fn run_failed(&self, _service: &str, _reason: &str, _elapsed: Duration) {}
             fn agent_finished(
@@ -9085,7 +9081,7 @@ mod tests {
         // The faulted-`init` leg, and it lands before any interrupt: `init` faults,
         // the drive is skipped, and `cleanup` runs at once on the held lane.
         let deadline = std::time::Instant::now() + RUN_DEADLINE;
-        while *bad_init_log.lock().unwrap() != ["init".to_string(), "cleanup".to_string()] {
+        while *bad_init_log.lock().unwrap() != ["init".to_owned(), "cleanup".to_owned()] {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the faulted `init`'s cleanup never ran on the held lane: {:?}",
@@ -9107,7 +9103,7 @@ mod tests {
         assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
         assert_eq!(
             *clean_log.lock().unwrap(),
-            vec!["init".to_string(), "cleanup".to_string()],
+            vec!["init".to_owned(), "cleanup".to_owned()],
             "a clean drive return must still clean up on a held lane"
         );
         drop(held);

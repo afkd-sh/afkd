@@ -236,7 +236,7 @@ impl AttachError {
     /// with a prompt and one redial.
     fn challenged() -> Self {
         AttachError {
-            message: "the daemon requires a password".to_string(),
+            message: "the daemon requires a password".to_owned(),
             retryable: false,
             challenged: true,
         }
@@ -381,7 +381,7 @@ pub(crate) fn prompt_password() -> io::Result<String> {
     eprintln!();
 
     read?;
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 /// Attaches to the daemon and drives the dashboard as a pure observer, returning the exit
@@ -1085,7 +1085,7 @@ fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
                 service: card.name.clone(),
             }),
             None => match (model.selected_queue(), model.selected_group()) {
-                (Some((lane, capacity)), _) => Ok((lane.to_string(), capacity)),
+                (Some((lane, capacity)), _) => Ok((lane.to_owned(), capacity)),
                 (None, Some(_)) => Err(Refusal::GroupNotQueue),
                 (None, None) => Err(Refusal::NothingSelected),
             },
@@ -1106,7 +1106,7 @@ fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
     if targets.is_empty() {
         return TopCommand::Refused(match model.selected_queue() {
             Some((lane, _)) => Refusal::LaneNotService {
-                lane: lane.to_string(),
+                lane: lane.to_owned(),
             },
             None => Refusal::NothingSelected,
         });
@@ -1131,7 +1131,7 @@ fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
             verb_for(control),
         ) {
             (Some(group), _, Some(verb)) => Refusal::NothingInGroup {
-                group: group.to_string(),
+                group: group.to_owned(),
                 verb,
             },
             (None, Some(row), _)
@@ -1163,7 +1163,7 @@ fn distinct_rows<'a>(
     for service in services {
         let row = model.row_name(service);
         if !rows.iter().any(|r| r == row) {
-            rows.push(row.to_string());
+            rows.push(row.to_owned());
         }
     }
     rows
@@ -1611,7 +1611,7 @@ pub(crate) fn seed_from_snapshot(
     model.up_since = now
         .checked_sub(Duration::from_millis(daemon_uptime_ms))
         .unwrap_or(now);
-    model.version = daemon.to_string();
+    model.version = daemon.to_owned();
     model.set_lanes(lane_readings(lanes));
     // Back-dated on the client's clock as `up_since` is.
     if let Some(quitting_ms) = quitting_ms {
@@ -2011,13 +2011,13 @@ mod tests {
             (
                 ReloadOutcome::Applied,
                 "Config reloaded · no changes",
-                "Config reloaded · no changes".to_string(),
+                "Config reloaded · no changes".to_owned(),
             ),
             (ReloadOutcome::Failed, failure, format!("✕ {failure}")),
             (
                 ReloadOutcome::Unknown,
                 "Config reloaded · 1 added",
-                "Config reloaded · 1 added".to_string(),
+                "Config reloaded · 1 added".to_owned(),
             ),
         ] {
             apply_frame(
@@ -2627,7 +2627,7 @@ mod tests {
         );
         assert_eq!(
             (svc(&model).errors, svc(&model).last_error),
-            (1, Some("board unreachable · 東京".to_string())),
+            (1, Some("board unreachable · 東京".to_owned())),
             "the error still folded"
         );
         assert_eq!(
@@ -2665,7 +2665,7 @@ mod tests {
 
         // The remaining lifecycle edges, classified directly: every badge flip and run
         // boundary is `Now`, so none of them can be held back by the coalescing.
-        let svc = || "デプロイ".to_string();
+        let svc = || "デプロイ".to_owned();
         for event in [
             Event::ServiceArmed { service: svc() },
             Event::ServicePaused {
@@ -2890,9 +2890,9 @@ mod tests {
             .map(|row| match row {
                 afkd_tui::model::VisibleRow::Group { name, .. } => format!("[{name}]"),
                 afkd_tui::model::VisibleRow::Service { card, .. } => card.name.clone(),
-                afkd_tui::model::VisibleRow::Peek { .. } => "<peek>".to_string(),
-                afkd_tui::model::VisibleRow::Spacer => "<spacer>".to_string(),
-                afkd_tui::model::VisibleRow::QueuesHeader => "<queues>".to_string(),
+                afkd_tui::model::VisibleRow::Peek { .. } => "<peek>".to_owned(),
+                afkd_tui::model::VisibleRow::Spacer => "<spacer>".to_owned(),
+                afkd_tui::model::VisibleRow::QueuesHeader => "<queues>".to_owned(),
                 afkd_tui::model::VisibleRow::Queue { lane, .. } => format!("<lane {lane}>"),
             })
             .collect()
@@ -3272,7 +3272,7 @@ mod tests {
                     waiting,
                 } => Some(format!(
                     "{lane} c{} h{held} w{waiting}",
-                    capacity.map_or("?".to_string(), |c| c.to_string())
+                    capacity.map_or("?".to_owned(), |c| c.to_string())
                 )),
                 _ => None,
             })
@@ -3309,7 +3309,7 @@ mod tests {
             },
         ];
         let lane = |name: &str, capacity, held, waiting| LaneState {
-            name: name.to_string(),
+            name: name.to_owned(),
             capacity,
             held,
             waiting,
@@ -3856,7 +3856,7 @@ mod tests {
         let starting = Some(ServiceEvent::Starting {
             service: "a".into(),
         });
-        let a = || "a".to_string();
+        let a = || "a".to_owned();
         let rows: Vec<(Badge, Control, Vec<Dispatch>)> = vec![
             (
                 Badge::Idle,
@@ -3932,7 +3932,7 @@ mod tests {
     fn grouped_model(cards: Vec<CardModel>) -> DashboardModel {
         let mut cards = cards;
         for c in &mut cards {
-            c.group = "grp".to_string();
+            c.group = "grp".to_owned();
         }
         let mut m = model_with(cards);
         m.apply_intent(UiIntent::ViewToggle);
@@ -3989,7 +3989,7 @@ mod tests {
         ]
         .into_iter()
         .map(|badge| (format!("{badge:?}"), selected_row(badge)))
-        .chain(std::iter::once(("poisoned".to_string(), {
+        .chain(std::iter::once(("poisoned".to_owned(), {
             let mut m = selected_row(Badge::Crashed);
             m.cards[0].poisoned = true;
             m
@@ -4000,7 +4000,7 @@ mod tests {
         // state above names no lane and the `+`/`-` legs would only ever prove the dim half.
         .chain([Badge::Idle, Badge::Stopping].map(|badge| {
             let mut m = selected_row(badge);
-            m.cards[0].queue = "ops.媒体-gpu".to_string();
+            m.cards[0].queue = "ops.媒体-gpu".to_owned();
             m.cards[0].queue_capacity = Some(2);
             (format!("on a lane {badge:?}"), m)
         }))
@@ -4019,7 +4019,7 @@ mod tests {
                     .enumerate()
                     .map(|(i, b)| card(&format!("lunchbox.デプロイ{i}"), b))
                     .collect();
-                (name.to_string(), grouped_model(cards))
+                (name.to_owned(), grouped_model(cards))
             }),
         )
         .collect();
@@ -4324,7 +4324,7 @@ mod tests {
             card("afkdx.solo", Badge::Idle),
         ];
         for (c, group) in cards.iter_mut().zip(["afkd", "afkd", "afkd", "afkdx"]) {
-            c.group = group.to_string();
+            c.group = group.to_owned();
         }
         let mut model = model_with(cards);
         // The board boots flat (ADR-0066 amendment), where there are no headers to fan out from;
@@ -4342,9 +4342,9 @@ mod tests {
         assert_eq!(
             pending.targets,
             [
-                "afkd.builder".to_string(),
-                "afkd.critic".to_string(),
-                "afkd.top".to_string(),
+                "afkd.builder".to_owned(),
+                "afkd.critic".to_owned(),
+                "afkd.top".to_owned(),
             ],
             "every member of the package — and nothing from `afkdx`"
         );
@@ -4378,7 +4378,7 @@ mod tests {
             .collect();
         assert_eq!(
             dispatched,
-            vec!["keep_a".to_string(), "keep_b".to_string()],
+            vec!["keep_a".to_owned(), "keep_b".to_owned()],
             "the filter hides drop_c from the fan-out"
         );
         dispatch_recording(Control::RunSelected, &mut model);
@@ -4730,7 +4730,7 @@ mod tests {
             ["lunchbox.デプロイ", "lunchbox.reindex"]
                 .map(|n| {
                     let mut c = card(n, Badge::Idle);
-                    c.group = "lunchbox".to_string();
+                    c.group = "lunchbox".to_owned();
                     c
                 })
                 .to_vec(),
@@ -4774,7 +4774,7 @@ mod tests {
             ["媒体.encode", "媒体.thumbs"]
                 .map(|n| {
                     let mut c = card(n, Badge::Idle);
-                    c.queue = "ops.媒体-gpu".to_string();
+                    c.queue = "ops.媒体-gpu".to_owned();
                     c.queue_capacity = Some(2);
                     c
                 })
@@ -4829,7 +4829,7 @@ mod tests {
         // it repaints now and names what the daemon left: the badge the revert restored, or,
         // for a verb that minted no edge, that there was nothing to do.
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
-        let service = || "lunchbox.デプロイ".to_string();
+        let service = || "lunchbox.デプロイ".to_owned();
         for (badge, quitting, control, frame, flash) in [
             (
                 Badge::Stopped,
@@ -4906,8 +4906,8 @@ mod tests {
                 .to_vec(),
         );
         for c in model.cards.iter_mut().filter(|c| c.name != "solo") {
-            c.queue = "ops.媒体-gpu".to_string();
-            c.queue_priority = "normal".to_string();
+            c.queue = "ops.媒体-gpu".to_owned();
+            c.queue_priority = "normal".to_owned();
             c.queue_capacity = capacity;
         }
         let lanes: Vec<LaneState> = capacity
@@ -4981,17 +4981,17 @@ mod tests {
                 Row::Member(name) => {
                     let mut model = lane_board(showing);
                     select_row(&mut model, name);
-                    (model, "ops.媒体-gpu", name.to_string())
+                    (model, "ops.媒体-gpu", name.to_owned())
                 }
                 Row::Lane => {
                     let mut model = lane_board(showing);
                     select_lane(&mut model, "ops.媒体-gpu");
-                    (model, "ops.媒体-gpu", "the lane row".to_string())
+                    (model, "ops.媒体-gpu", "the lane row".to_owned())
                 }
                 Row::Family => (
                     family_row([Badge::Busy, Badge::Idle, Badge::Idle]),
                     "selfdev.gpu",
-                    "the family row".to_string(),
+                    "the family row".to_owned(),
                 ),
             };
             for (control, capacity) in
@@ -5452,10 +5452,10 @@ mod tests {
         for (arg, top, addr, stored_password) in rows {
             let config = top.map(|(endpoint, password)| config_with_top(endpoint, password));
             assert_eq!(
-                resolve_target(arg.map(str::to_string), config.as_ref()),
+                resolve_target(arg.map(str::to_owned), config.as_ref()),
                 TargetSpec {
                     addr,
-                    stored_password: stored_password.map(str::to_string),
+                    stored_password: stored_password.map(str::to_owned),
                 },
                 "arg {arg:?}, top {top:?}"
             );
@@ -5470,9 +5470,9 @@ mod tests {
         let entries = entries
             .iter()
             .map(|(key, value, line)| SettingsEntry {
-                key: (*key).to_string(),
+                key: (*key).to_owned(),
                 line: *line,
-                value: Some(SettingsValue::Scalar((*value).to_string())),
+                value: Some(SettingsValue::Scalar((*value).to_owned())),
                 block: None,
             })
             .collect();

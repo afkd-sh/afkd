@@ -94,7 +94,7 @@ impl CallReply {
                 false,
                 error
                     .filter(|error| !error.is_empty())
-                    .unwrap_or_else(|| refused.to_string()),
+                    .unwrap_or_else(|| refused.to_owned()),
             ),
         }
     }
@@ -248,10 +248,9 @@ pub(crate) fn spelled(ty: &ValueType) -> String {
         ValueType::Or(base, values) => format!("{} or {}", spelled(base), words(values)),
         ValueType::List(item) => format!("list[{}]", spelled(item)),
         ValueType::Map(item, _) => format!("map[{}]", spelled(item)),
-        other => other.ty().map_or_else(
-            || "a value no plugin takes".to_string(),
-            |ty| ty.to_string(),
-        ),
+        other => other
+            .ty()
+            .map_or_else(|| "a value no plugin takes".to_owned(), |ty| ty.to_string()),
     }
 }
 

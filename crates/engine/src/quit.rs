@@ -207,12 +207,12 @@ mod tests {
 
     impl FakeTimes {
         fn recorded(mut self, service: &str, times: &[Duration]) -> Self {
-            self.recorded.insert(service.to_string(), times.to_vec());
+            self.recorded.insert(service.to_owned(), times.to_vec());
             self
         }
 
         fn last(mut self, service: &str, time: Duration) -> Self {
-            self.last.insert(service.to_string(), time);
+            self.last.insert(service.to_owned(), time);
             self
         }
     }
@@ -231,7 +231,7 @@ mod tests {
 
     fn member(name: &str, time: Option<Duration>) -> Member {
         Member {
-            name: name.to_string(),
+            name: name.to_owned(),
             time,
             keeps_detached: false,
         }
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(band(None), 0);
 
         let keeper = Member {
-            name: "brain".to_string(),
+            name: "brain".to_owned(),
             time: Some(3 * HOUR),
             keeps_detached: true,
         };
@@ -352,12 +352,12 @@ mod tests {
         assert_eq!(
             stages(&mut order),
             [
-                ("30m to 2h", vec!["develop".to_string(), "pool".to_string()]),
+                ("30m to 2h", vec!["develop".to_owned(), "pool".to_owned()]),
                 (
                     "under 5m",
-                    vec!["brownout".to_string(), "keep_alive".to_string()]
+                    vec!["brownout".to_owned(), "keep_alive".to_owned()]
                 ),
-                (LAST, vec!["brain".to_string()]),
+                (LAST, vec!["brain".to_owned()]),
             ],
         );
         assert!(order.begun_all());

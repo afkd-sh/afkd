@@ -71,7 +71,7 @@ impl ClaimJournal for FileClaimJournal {
             .live
             .entry(fold_name(owner))
             .or_default()
-            .insert(key.to_string());
+            .insert(key.to_owned());
         let live = inner.live.clone();
         drop(inner);
         self.flush(&live);
@@ -106,12 +106,12 @@ impl ClaimJournal for FileClaimJournal {
             .live
             .entry(fold_name(owner))
             .or_default()
-            .insert(key.to_string());
+            .insert(key.to_owned());
         inner
             .victims
             .entry(fold_name(owner))
             .or_default()
-            .insert(key.to_string());
+            .insert(key.to_owned());
         let live = inner.live.clone();
         drop(inner);
         self.flush(&live);
@@ -136,7 +136,7 @@ fn parse(s: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
         let set: BTreeSet<String> = keys
             .as_array()?
             .iter()
-            .filter_map(|k| k.as_str().map(ToString::to_string))
+            .filter_map(|k| k.as_str().map(str::to_owned))
             .collect();
         map.insert(owner.clone(), set);
     }
@@ -160,7 +160,7 @@ mod tests {
         let victims = journal.in_flight("svc");
         assert_eq!(
             victims,
-            vec!["acme/r#1".to_string()],
+            vec!["acme/r#1".to_owned()],
             "only the crash victim"
         );
 
@@ -169,7 +169,7 @@ mod tests {
         assert!(journal.in_flight("svc").is_empty(), "victim reaped");
         // The live set persisted still holds the this-run claim.
         let reloaded = FileClaimJournal::load(path);
-        assert_eq!(reloaded.in_flight("svc"), vec!["acme/r#2".to_string()]);
+        assert_eq!(reloaded.in_flight("svc"), vec!["acme/r#2".to_owned()]);
 
         // The one deliberate exception to the frozen snapshot: a unit whose terminal
         // lifecycle never reached the remote is grown into `victims`, so this process's
@@ -187,7 +187,7 @@ mod tests {
         journal.abandon("svc", "acme/r#1");
         assert_eq!(
             journal.in_flight("svc"),
-            vec!["acme/r#1".to_string()],
+            vec!["acme/r#1".to_owned()],
             "only the abandoned key is reapable",
         );
 
@@ -196,7 +196,7 @@ mod tests {
         let reloaded = FileClaimJournal::load(path);
         assert_eq!(
             reloaded.in_flight("svc"),
-            vec!["acme/r#1".to_string(), "acme/r#2".to_string()],
+            vec!["acme/r#1".to_owned(), "acme/r#2".to_owned()],
             "after a restart both are ordinary crash victims",
         );
 
@@ -221,7 +221,7 @@ mod tests {
         let restarted = FileClaimJournal::load(path.clone());
         assert_eq!(
             restarted.in_flight("AFKD.DEVELOP"),
-            vec!["acme/r#1".to_string(), "acme/r#2".to_string()],
+            vec!["acme/r#1".to_owned(), "acme/r#2".to_owned()],
         );
         // The file itself carries one folded owner, not two — a second key would be the
         // orphaned corpus in miniature.
@@ -240,7 +240,7 @@ mod tests {
         journal.abandon("münchen.bereitstellung", "acme/r#3");
         assert_eq!(
             journal.in_flight("München.Bereitstellung"),
-            vec!["acme/r#3".to_string()]
+            vec!["acme/r#3".to_owned()]
         );
     }
 
@@ -255,14 +255,14 @@ mod tests {
         assert!(journal.in_flight("svc").is_empty());
         let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         map.insert(
-            "svc".to_string(),
-            ["acme/r#1".to_string(), "acme/r#2".to_string()]
+            "svc".to_owned(),
+            ["acme/r#1".to_owned(), "acme/r#2".to_owned()]
                 .into_iter()
                 .collect(),
         );
         map.insert(
-            "other".to_string(),
-            ["widgets#7".to_string()].into_iter().collect(),
+            "other".to_owned(),
+            ["widgets#7".to_owned()].into_iter().collect(),
         );
 
         for (owner, keys) in &map {

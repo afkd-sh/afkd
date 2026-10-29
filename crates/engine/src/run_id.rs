@@ -28,7 +28,7 @@ impl RunKind<'_> {
     fn suffix(&self) -> String {
         match self {
             RunKind::Interval => String::new(),
-            RunKind::Manual => "-m".to_string(),
+            RunKind::Manual => "-m".to_owned(),
             RunKind::Unit { kind, id, attempt } => format!("-{kind}-{id}-{attempt}"),
         }
     }
@@ -139,7 +139,7 @@ mod tests {
         ];
         for (now, kind, natural, conflicted) in rows {
             let names = (run_id(now, &kind, |_| false), run_id(now, &kind, |_| true));
-            assert_eq!(names, (natural.to_string(), conflicted.to_string()));
+            assert_eq!(names, (natural.to_owned(), conflicted.to_owned()));
             for name in [natural, conflicted] {
                 assert!(!name.contains(':') && !name.contains(' '), "{name}");
             }
@@ -153,10 +153,10 @@ mod tests {
         // same-second collision.
         let seen = std::cell::RefCell::new(Vec::new());
         let name = run_id(at(9, 0, 0, 338), &RunKind::Interval, |candidate| {
-            seen.borrow_mut().push(candidate.to_string());
+            seen.borrow_mut().push(candidate.to_owned());
             false
         });
         assert_eq!(name, "260708-090000");
-        assert_eq!(*seen.borrow(), vec!["260708-090000".to_string()]);
+        assert_eq!(*seen.borrow(), vec!["260708-090000".to_owned()]);
     }
 }

@@ -180,7 +180,7 @@ fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
         .lines()
         .find(|l| l.contains("[OK]") && l.contains("run_agent: codexer"))
         .unwrap_or_else(|| panic!("no [OK] run_agent line in:\n{log}"))
-        .to_string();
+        .to_owned();
     assert!(
         ok_line.contains("24885 tok"),
         "the [OK] line carries the token total: {ok_line}"

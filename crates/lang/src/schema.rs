@@ -578,7 +578,7 @@ pub const TRIGGER_KINDS: [&str; 7] = [
 /// The day tokens of a `monthly` trigger besides ints (§13.4): `last`, and every
 /// `<ordinal>_<weekday>`.
 pub fn monthly_day_words() -> Vec<String> {
-    let mut words = vec!["last".to_string()];
+    let mut words = vec!["last".to_owned()];
     for ordinal in ORDINAL_TOKENS {
         for day in WEEKDAY_TOKENS.iter().chain(DAY_CLASS_TOKENS) {
             words.push(format!("{ordinal}_{day}"));
@@ -1200,8 +1200,8 @@ fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, open: 
             let (message, set) = match env_cause(cx, expr) {
                 Some(var) => (format!("password is nil: {var} is unset"), var),
                 None => (
-                    "password is nil at load".to_string(),
-                    "a password".to_string(),
+                    "password is nil at load".to_owned(),
+                    "a password".to_owned(),
                 ),
             };
             cx.push(
@@ -1215,7 +1215,7 @@ fn password<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, open: 
         Some(Value::Str(text)) if text.is_empty() => {
             let message = match env_cause(cx, expr) {
                 Some(var) => format!("password is empty: {var} is set but empty"),
-                None => "password is empty".to_string(),
+                None => "password is empty".to_owned(),
             };
             let diag = Diagnostic::error(expr.span, message);
             cx.push(if open {
@@ -1447,7 +1447,7 @@ fn enum_word<'a, C: SettingsCx<'a>>(
 fn unknown_word<'a, C: SettingsCx<'a>>(cx: &mut C, word: &str, span: Span, ty: &ValueType) {
     let mut diag = Diagnostic::error(span, format!("unknown name \"{word}\""));
     let hint = match (ty, word) {
-        (_, word) if null_word(word) => Some(NO_NULL.to_string()),
+        (_, word) if null_word(word) => Some(NO_NULL.to_owned()),
         (ValueType::Str(_), _) => Some(format!("a string is quoted: \"{word}\"")),
         (ValueType::Bool, word) => boolean_spelling(word)
             .map(|b| format!("did you mean \"{b}\"?"))
@@ -1838,7 +1838,7 @@ impl FileCx<'_> {
                     ty
                 } else {
                     let hint = "the default of a variable is a string: write \"…\"";
-                    self.not_a_string(rhs, &ty, Some(hint.to_string()));
+                    self.not_a_string(rhs, &ty, Some(hint.to_owned()));
                     Type::String
                 }
             }
@@ -1958,7 +1958,7 @@ impl FileCx<'_> {
                 if matches!(**item, ValueType::Enum(_) | ValueType::Or(..)) =>
             {
                 let items = items.iter().map(|value| match item_word(item, value) {
-                    Some(word) => Some(ir::SettingValue::Word(word.to_string())),
+                    Some(word) => Some(ir::SettingValue::Word(word.to_owned())),
                     None => self.evaluate(value).map(ir::SettingValue::Value),
                 });
                 items.collect::<Option<_>>().map(ir::SettingValue::List)
@@ -1966,7 +1966,7 @@ impl FileCx<'_> {
             (Some(ValueType::List(item)), kind) if !matches!(kind, ExprKind::List(_)) => {
                 match item_word(item, expr) {
                     Some(word) => Some(ir::SettingValue::List(vec![ir::SettingValue::Word(
-                        word.to_string(),
+                        word.to_owned(),
                     )])),
                     None => self.evaluate(expr).map(|value| lone_value(item, value)),
                 }
@@ -2080,18 +2080,18 @@ mod tests {
     /// Every compiled-in schema, by name.
     fn all() -> Vec<(String, Schema)> {
         let mut out = vec![
-            ("queue".to_string(), queue()),
-            ("sandbox".to_string(), sandbox()),
-            ("service".to_string(), service_reserved()),
-            ("claims".to_string(), claim_common()),
-            ("daemon".to_string(), daemon()),
-            ("top".to_string(), top()),
+            ("queue".to_owned(), queue()),
+            ("sandbox".to_owned(), sandbox()),
+            ("service".to_owned(), service_reserved()),
+            ("claims".to_owned(), claim_common()),
+            ("daemon".to_owned(), daemon()),
+            ("top".to_owned(), top()),
         ];
         for kind in AGENT_KINDS {
-            out.push((kind.to_string(), agent(kind).unwrap()));
+            out.push((kind.to_owned(), agent(kind).unwrap()));
         }
         for kind in TRIGGER_KINDS {
-            out.push((kind.to_string(), trigger(kind).unwrap().settings));
+            out.push((kind.to_owned(), trigger(kind).unwrap().settings));
         }
         out
     }

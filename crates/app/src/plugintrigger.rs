@@ -284,7 +284,7 @@ fn entry_json(entry: &SettingsEntry) -> serde_json::Value {
         (value, Some(block)) => {
             let mut nested = serde_json::Map::new();
             if let Some(value) = value {
-                nested.insert("@value".to_string(), inline(value));
+                nested.insert("@value".to_owned(), inline(value));
             }
             nested.extend(tree_json(&[], block));
             serde_json::Value::Object(nested)
@@ -318,11 +318,11 @@ impl PluginSpine {
             max_attempts: settings.opt_u32(MAX_ATTEMPTS_KEY, 1)?,
             watch_interval: WATCH_INTERVAL,
             root: root.to_path_buf(),
-            token: service_name.to_string(),
+            token: service_name.to_owned(),
             // A pool copy and its base are one park owner.
             service: instance_base(service_name)
                 .unwrap_or(service_name)
-                .to_string(),
+                .to_owned(),
             roster: Arc::clone(roster),
             // This daemon's pid, so the claim id changes on every restart.
             owner: format!("afkd-{}", std::process::id()),
@@ -668,7 +668,7 @@ impl Pipe {
         deadline: Duration,
     ) -> Result<String, CallFailure> {
         match Precall::of(self.replies.try_recv()) {
-            Precall::Spoke => return Err(CallFailure::Broken(OUT_OF_TURN.to_string())),
+            Precall::Spoke => return Err(CallFailure::Broken(OUT_OF_TURN.to_owned())),
             Precall::Gone => return Err(CallFailure::Broken(self.gone_note())),
             Precall::Clear => {}
         }
@@ -699,7 +699,7 @@ impl Pipe {
         }
         match self.child.try_wait() {
             Ok(Some(status)) => exit_sentence(status),
-            Ok(None) => "it closed its stdout without answering".to_string(),
+            Ok(None) => "it closed its stdout without answering".to_owned(),
             Err(err) => format!("it could not be reaped: {err}"),
         }
     }
@@ -801,7 +801,7 @@ impl Wire {
             ChildState::Dead(reason) => Err(reason.clone()),
             ChildState::Backoff { reason, .. } => Err(format!("{reason}; waiting to restart it")),
             // Replaced above; answered rather than panicking a live daemon.
-            ChildState::NotStarted => Err("its child was never started".to_string()),
+            ChildState::NotStarted => Err("its child was never started".to_owned()),
         }
     }
 
@@ -839,7 +839,7 @@ impl Wire {
             self.process_groups.kill_group_now(&self.token);
             let _ = child.wait();
             self.process_groups.deregister(pgid);
-            return Err("its stdin could not be opened".to_string());
+            return Err("its stdin could not be opened".to_owned());
         };
         let (replies, framer) = spawn_framer(child.stdout.take());
         let stderr = child.stderr.take();
@@ -895,7 +895,7 @@ impl Wire {
         }
         if !hello.ok {
             return Err(CallFailure::Broken(
-                "it refused the `hello` handshake".to_string(),
+                "it refused the `hello` handshake".to_owned(),
             ));
         }
         live.calls = Calls::listed(&hello.calls);
@@ -949,7 +949,7 @@ impl Wire {
                 Ok(value)
             }
             Err(failure) => {
-                let problem = failure.reason().to_string();
+                let problem = failure.reason().to_owned();
                 self.take_down(&mut state, failure);
                 Err(problem)
             }
@@ -1001,7 +1001,7 @@ impl Wire {
             let fault = self.fault(reason);
             diag.report().run_failed(&fault, self.call_deadline);
             let when = if misses == 1 {
-                "on the next beat".to_string()
+                "on the next beat".to_owned()
             } else {
                 let wait = respawn_wait(self.respawn_base, self.respawn_ceiling, misses);
                 format!("in {}s", wait.as_secs_f64())
@@ -1186,7 +1186,7 @@ impl PluginUnits {
                 let n = self.bare.fetch_add(1, Ordering::Relaxed);
                 let key = format!("{}#{n}", self.wire.kind);
                 Some(PluginUnit {
-                    id: "poll".to_string(),
+                    id: "poll".to_owned(),
                     claim: key.clone(),
                     key,
                     seen: Vec::new(),
@@ -1315,7 +1315,7 @@ impl PluginActions for TriggerActions {
             .map_err(|problem| format!("{install}.{withable}: {problem}"))?;
         Ok(Box::new(TriggerScope {
             wire: Arc::clone(&self.wire),
-            withable: withable.to_string(),
+            withable: withable.to_owned(),
             args,
         }))
     }
@@ -2313,7 +2313,7 @@ main = true
         fn call_names(&self) -> Vec<String> {
             self.calls()
                 .iter()
-                .map(|c| c["call"].as_str().unwrap_or_default().to_string())
+                .map(|c| c["call"].as_str().unwrap_or_default().to_owned())
                 .collect()
         }
 
@@ -2383,7 +2383,7 @@ main = true
     /// [`DIE`] entry exits.
     fn call_arms(calls: &[&str], replies: &[(&str, &[&str])], log: &Path) -> String {
         let hello = if calls.is_empty() {
-            r#"{"ok":true,"proto":2}"#.to_string()
+            r#"{"ok":true,"proto":2}"#.to_owned()
         } else {
             serde_json::json!({"ok": true, "proto": 2, "calls": calls}).to_string()
         };
@@ -2402,7 +2402,7 @@ main = true
             ("classify", r#"{"outcome":"clean"}"#),
         ] {
             if !rows.iter().any(|(name, _)| *name == call) {
-                rows.push((call, vec![neutral.to_string()]));
+                rows.push((call, vec![neutral.to_owned()]));
             }
         }
         let answer = |reply: &str| {
@@ -2412,7 +2412,7 @@ main = true
                     shell_quote(&hang_log(log).to_string_lossy())
                 )
             } else if reply == DIE {
-                "exit 7".to_string()
+                "exit 7".to_owned()
             } else {
                 format!("printf '%s\\n' {}", shell_quote(reply))
             }
@@ -2437,7 +2437,7 @@ main = true
         block: Option<SettingsTree>,
     ) -> SettingsEntry {
         SettingsEntry {
-            key: key.to_string(),
+            key: key.to_owned(),
             line: 0,
             value,
             block,
@@ -2446,7 +2446,7 @@ main = true
 
     /// One scalar settings statement.
     fn scalar(key: &str, value: &str) -> SettingsEntry {
-        entry(key, Some(SettingsValue::Scalar(value.to_string())), None)
+        entry(key, Some(SettingsValue::Scalar(value.to_owned())), None)
     }
 
     /// An assembled trigger over `plugin`, plus the scratch root its attempts are minted
@@ -2665,7 +2665,7 @@ main = true
             self.reporter
                 .snapshot()
                 .into_iter()
-                .filter_map(|event| event.strip_prefix("run_failed:cards:").map(str::to_string))
+                .filter_map(|event| event.strip_prefix("run_failed:cards:").map(str::to_owned))
                 .collect()
         }
     }
@@ -2777,7 +2777,7 @@ main = true
                 None,
             ),
         ]);
-        let repeatable = ["label".to_string()];
+        let repeatable = ["label".to_owned()];
         assert_eq!(
             settings_json(&repeatable, &tree),
             serde_json::json!({
@@ -2821,7 +2821,7 @@ main = true
         ]);
         let armed = Armed::new(&plugin, credentials());
         let runner = Arc::new(FactsRunner::new(RunFacts {
-            outcome: Signal::Fault("run_cmd `cargo test` failed: 101".to_string()),
+            outcome: Signal::Fault("run_cmd `cargo test` failed: 101".to_owned()),
             duration: Duration::from_millis(42),
             cost: 1.25,
             turns: Some(3),
@@ -3420,7 +3420,7 @@ main = true
                 "{reply}: the claim is held, not released"
             );
             assert!(
-                journal.reapable().contains(&"linear:ENG-421".to_string()),
+                journal.reapable().contains(&"linear:ENG-421".to_owned()),
                 "{reply}: {:?}",
                 journal.reapable()
             );
@@ -3659,7 +3659,7 @@ main = true
 
         fn abandon(&self, owner: &str, key: &str) {
             lock(&self.calls).push(format!("abandon:{owner}:{key}"));
-            lock(&self.reapable).push(key.to_string());
+            lock(&self.reapable).push(key.to_owned());
         }
 
         fn in_flight(&self, _owner: &str) -> Vec<String> {
@@ -3871,7 +3871,7 @@ main = true
             self.ran.store(true, Ordering::SeqCst);
             self.facts
                 .clone()
-                .with_run_id(base.run_token.as_str().to_string())
+                .with_run_id(base.run_token.as_str().to_owned())
         }
 
         fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
@@ -3979,7 +3979,7 @@ main = true
     /// What one attempt answers when it faults with `reason`.
     fn faulted_with(reason: &str) -> RunFacts {
         RunFacts {
-            outcome: Signal::Fault(reason.to_string()),
+            outcome: Signal::Fault(reason.to_owned()),
             ..proceeded()
         }
     }
@@ -4066,7 +4066,7 @@ main = true
                 .or(self.facts.last())
                 .cloned()
                 .unwrap_or_else(proceeded);
-            facts.with_run_id(base.run_token.as_str().to_string())
+            facts.with_run_id(base.run_token.as_str().to_owned())
         }
 
         fn run_body(&self, base: &RunContext, body: &Body) -> Signal {
@@ -4135,7 +4135,7 @@ main = true
                 serde_json::json!({"call": "release", "key": leftover})
             );
             assert_eq!(
-                journal.reapable().contains(&leftover.to_string()),
+                journal.reapable().contains(&leftover.to_owned()),
                 kept,
                 "{answer}: whether the entry is kept for the next arming"
             );
@@ -4209,7 +4209,7 @@ main = true
         armed.trigger.inner.units().shutdown();
         assert_eq!(
             polled.map(|unit| unit.key),
-            Some("linear:ENG-421".to_string())
+            Some("linear:ENG-421".to_owned())
         );
         assert_eq!(plugin.call_names(), ["hello", "poll"]);
     }
@@ -4391,7 +4391,7 @@ main = true
             &[],
             &root,
             "cards",
-            &Arc::from(["cards".to_string()]),
+            &Arc::from(["cards".to_owned()]),
             RecordingSink::shared() as Arc<dyn LogSink>,
             &ChildProcessGroups::new(),
         )
@@ -4592,7 +4592,7 @@ main = true
         // A `thread` is held to the `key`'s rules.
         for (claim, needle) in [
             (
-                "a\u{1b}[31mb".to_string(),
+                "a\u{1b}[31mb".to_owned(),
                 "`thread` carries a control character",
             ),
             (
@@ -4717,7 +4717,7 @@ main = true
                 serde_json::from_str::<serde_json::Value>(json).unwrap_or_else(|err| {
                     panic!("`{name}` documents a reply that is not JSON: {err}\n  {json}")
                 });
-                exchanges.push((request, json.to_string()));
+                exchanges.push((request, json.to_owned()));
             }
         }
         exchanges
@@ -4811,7 +4811,7 @@ main = true
         let leftover = request("release")["key"]
             .as_str()
             .expect("a key")
-            .to_string();
+            .to_owned();
         journal.abandon("cards", &leftover);
         let armed = Armed::full(
             &plugin,
@@ -4880,7 +4880,7 @@ main = true
     /// Hook `name` for [`HookRunner`]: one `$` line naming it, so the runner knows which
     /// hook the spine handed it.
     fn hook(name: &str) -> (String, Body) {
-        (name.to_string(), shell_body(name))
+        (name.to_owned(), shell_body(name))
     }
 
     /// What a hook does through its context's plugin actions.
@@ -4944,7 +4944,7 @@ main = true
 
     impl StepsRunner for HookRunner {
         fn run_once(&self, base: &RunContext) -> Signal {
-            lock(&self.ran).push("attempt".to_string());
+            lock(&self.ran).push("attempt".to_owned());
             lock(&self.attempts).push(base.clone());
             self.act("attempt", base)
         }
@@ -4953,7 +4953,7 @@ main = true
             let Some(name) = shell_line(body) else {
                 return Signal::Fault(format!("not a hook: {body:?}"));
             };
-            lock(&self.ran).push(name.to_string());
+            lock(&self.ran).push(name.to_owned());
             lock(&self.contexts).push(base.clone());
             self.act(name, base)
         }
@@ -4966,7 +4966,7 @@ main = true
     }
 
     fn text(t: &str) -> Value {
-        Value::Str(t.to_string())
+        Value::Str(t.to_owned())
     }
 
     /// The payload of the `Card` keyed `key` that `plugin` handed over with `fields`, each
@@ -4977,14 +4977,14 @@ main = true
         fields: [(&str, Option<Value>); N],
     ) -> Payload {
         Payload::Item(Item {
-            id: key.trim_start_matches("kanban:").to_string(),
-            key: key.to_string(),
+            id: key.trim_start_matches("kanban:").to_owned(),
+            key: key.to_owned(),
             fields: fields
                 .into_iter()
-                .map(|(name, value)| (name.to_string(), value))
+                .map(|(name, value)| (name.to_owned(), value))
                 .collect(),
-            plugin: plugin.to_string(),
-            handle: "Card".to_string(),
+            plugin: plugin.to_owned(),
+            handle: "Card".to_owned(),
         })
     }
 
@@ -4992,8 +4992,8 @@ main = true
     /// action: a map of its `id` and `key`.
     fn card_of(key: &str) -> Value {
         Value::Map(Entries::from([
-            ("id".to_string(), text(key.trim_start_matches("kanban:"))),
-            ("key".to_string(), text(key)),
+            ("id".to_owned(), text(key.trim_start_matches("kanban:"))),
+            ("key".to_owned(), text(key)),
         ]))
     }
 
@@ -5427,8 +5427,8 @@ main = true
             let runner = HookRunner::new(&[]);
 
             run_next(&armed, &runner);
-            let mut ran = vec!["attempt".to_string()];
-            ran.extend(want.map(str::to_string));
+            let mut ran = vec!["attempt".to_owned()];
+            ran.extend(want.map(str::to_owned));
             assert_eq!(runner.ran(), ran, "{verdict}");
             assert_eq!(plugin.call("finish")["outcome"], verdict);
         }

@@ -770,7 +770,7 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 let declared = self.resolved.packages.get(pkg)?.names.get(&member.name)?;
-                constant(declared, self.text(sc.file, expr.span).to_string())
+                constant(declared, self.text(sc.file, expr.span).to_owned())
             }
             _ => None,
         }
@@ -1426,7 +1426,7 @@ impl<'a> Checker<'a> {
             .decl_named(self.program, site.file, &instance.schema)
         {
             Some((pkg, schema)) if matches!(schema.value, DeclValue::Schema(_)) => Type::Schema {
-                pkg: pkg.to_string(),
+                pkg: pkg.to_owned(),
                 name: schema.name.name.clone(),
             },
             _ => Type::Unknown,
@@ -1671,7 +1671,7 @@ impl<'a> Checker<'a> {
             match decl.value {
                 DeclValue::Struct(_) => {
                     return Type::Struct {
-                        pkg: pkg.to_string(),
+                        pkg: pkg.to_owned(),
                         name: decl.name.name.clone(),
                         local: self.local_key(file, decl),
                     }
@@ -1679,7 +1679,7 @@ impl<'a> Checker<'a> {
                 DeclValue::Enum(_) => return enum_type(pkg, decl, self.local_key(file, decl)),
                 DeclValue::Schema(_) => {
                     return Type::Schema {
-                        pkg: pkg.to_string(),
+                        pkg: pkg.to_owned(),
                         name: decl.name.name.clone(),
                     }
                 }
@@ -2171,7 +2171,7 @@ impl<'a> Checker<'a> {
                 let shown = self.text(sc.file, callee.span);
                 (
                     rets,
-                    shown.to_string(),
+                    shown.to_owned(),
                     format!("{shown}(…)"),
                     Some(&**callee),
                 )
@@ -2593,7 +2593,7 @@ impl<'a> Checker<'a> {
                     ),
                     _ => (
                         format!("return needs {} values: {}", rets.len(), show_types(&rets)),
-                        "return them comma-separated: return …, …".to_string(),
+                        "return them comma-separated: return …, …".to_owned(),
                     ),
                 };
                 self.push(sc.file, Diagnostic::error(span, message).hint(hint));
@@ -2658,7 +2658,7 @@ impl<'a> Checker<'a> {
                 format!("{shown} may be nil: give a fallback, {shown} ?? false")
             }
             Type::Optional(_) => format!("compare it with nil: {shown} != nil"),
-            _ => "write a comparison, such as a == b".to_string(),
+            _ => "write a comparison, such as a == b".to_owned(),
         };
         self.push(
             sc.file,
@@ -2777,7 +2777,7 @@ impl<'a> Checker<'a> {
                     }
                     let hint = match ty {
                         Type::Optional(_) => nil_hint(self.text(sc.file, operand.span)),
-                        _ => "- negates an int, float or duration".to_string(),
+                        _ => "- negates an int, float or duration".to_owned(),
                     };
                     self.push(
                         sc.file,
@@ -2844,7 +2844,7 @@ impl<'a> Checker<'a> {
                 "call it on a line of its own: {}",
                 snippet(self.text(sc.file, inner.span))
             ),
-            None => "call fail(…) on a line of its own".to_string(),
+            None => "call fail(…) on a line of its own".to_owned(),
         };
         self.push(
             sc.file,
@@ -2934,7 +2934,7 @@ impl<'a> Checker<'a> {
                 })
                 .collect();
             let body = match written.is_empty() {
-                true => "…".to_string(),
+                true => "…".to_owned(),
                 false => written.join("; "),
             };
             let schema = self.text(sc.file, name.span);
@@ -3135,7 +3135,7 @@ impl<'a> Checker<'a> {
                 diag = diag.hint(match full.as_slice() {
                     [] => "write .member where an enum is expected: an argument, a return, an \
                            assignment or a comparison"
-                        .to_string(),
+                        .to_owned(),
                     [one] => format!("write it in full: {one}"),
                     _ => format!("write it in full, as in {}", or_list(&full)),
                 });
@@ -3220,7 +3220,7 @@ impl<'a> Checker<'a> {
                         }
                         Type::Proc(_) => {
                             "a proc value is code, not text: interpolate a name kept beside it"
-                                .to_string()
+                                .to_owned()
                         }
                         Type::Optional(_) => {
                             let x = snippet(self.text(sc.file, value.span));
@@ -3228,7 +3228,7 @@ impl<'a> Checker<'a> {
                                 "{x} may be nil: #{{{x} ?? \"…\"}}, or check it first: if {x} != nil {{ … }}"
                             )
                         }
-                        _ => "#{…} takes a string, int, duration or bool".to_string(),
+                        _ => "#{…} takes a string, int, duration or bool".to_owned(),
                     };
                     self.push(
                         sc.file,
@@ -3418,7 +3418,7 @@ impl<'a> Checker<'a> {
                         let hint = self
                             .mixing_hint(sc.file, expr, lhs, rhs, &l, &r)
                             .or_else(|| enum_literal_hint(lhs, &r).or(enum_literal_hint(rhs, &l)))
-                            .unwrap_or_else(|| "compare values of one type".to_string());
+                            .unwrap_or_else(|| "compare values of one type".to_owned());
                         self.push(
                             sc.file,
                             Diagnostic::error(expr.span, format!("cannot compare {l} with {r}"))
@@ -3432,12 +3432,10 @@ impl<'a> Checker<'a> {
                         let side = if l.is_optional() { lhs } else { rhs };
                         let hint = match ty {
                             Type::Enum(_) => {
-                                "enum values are not ordered: compare them with == or !="
-                                    .to_string()
+                                "enum values are not ordered: compare them with == or !=".to_owned()
                             }
                             Type::Optional(_) => nil_hint(self.text(sc.file, side.span)),
-                            _ => "<, <=, > and >= take ints, floats, durations, strings and time.Time values"
-                                .to_string(),
+                            _ => "<, <=, > and >= take ints, floats, durations, strings and time.Time values".to_owned(),
                         };
                         self.push(
                             sc.file,
@@ -3498,10 +3496,9 @@ impl<'a> Checker<'a> {
                 format!("an error compares only with nil: {x} != nil")
             }
             Type::Proc(_) => {
-                "a proc value is code, not data, so it never compares; a proc(…)? compares only with nil"
-                    .to_string()
+                "a proc value is code, not data, so it never compares; a proc(…)? compares only with nil".to_owned()
             }
-            _ => "compare their fields one by one".to_string(),
+            _ => "compare their fields one by one".to_owned(),
         };
         self.push(
             sc.file,
@@ -3554,18 +3551,18 @@ impl<'a> Checker<'a> {
             }
             Some(match &strip_parens(side).kind {
                 ExprKind::Str(lit) if lit.kind == ast::StrKind::Quoted => {
-                    quoted_contents(self.text(file, lit.span))?.to_string()
+                    quoted_contents(self.text(file, lit.span))?.to_owned()
                 }
                 ExprKind::Int(_)
                 | ExprKind::Float(_)
                 | ExprKind::Duration { .. }
-                | ExprKind::Bool(_) => self.text(file, strip_parens(side).span).to_string(),
+                | ExprKind::Bool(_) => self.text(file, strip_parens(side).span).to_owned(),
                 _ => format!("#{{{}}}", self.text(file, strip_parens(side).span)),
             })
         };
         match (part(lhs), part(rhs)) {
             (Some(l), Some(r)) => format!("write \"{l}{r}\""),
-            _ => "build strings with interpolation: \"#{a}#{b}\"".to_string(),
+            _ => "build strings with interpolation: \"#{a}#{b}\"".to_owned(),
         }
     }
 
@@ -4311,7 +4308,7 @@ impl<'a> Checker<'a> {
             match nearest(field, fields) {
                 Some(near) => format!("did you mean \"{near}\"?"),
                 None if fields.is_empty() => {
-                    "a field is read off a struct, a handle, a map or an afkd value".to_string()
+                    "a field is read off a struct, a handle, a map or an afkd value".to_owned()
                 }
                 None => format!("its fields are {}", and_list(fields)),
             },
@@ -4827,7 +4824,7 @@ impl<'a> Checker<'a> {
         };
         if let Some(call) = plugin.schema.actions.get(&member.name) {
             let ret = Type::optional(Type::Error(ErrorOf::Plugin {
-                install: plugin.install.to_string(),
+                install: plugin.install.to_owned(),
             }));
             return Callee::Action(Rc::new(plugin_sig(call, ret)), call);
         }
@@ -5727,7 +5724,7 @@ impl<'a> Checker<'a> {
             other => {
                 let hint = match other {
                     Type::Optional(_) => nil_hint(self.text(sc.file, agent.span)),
-                    _ => "send to an agent definition: <agent> <- prompt".to_string(),
+                    _ => "send to an agent definition: <agent> <- prompt".to_owned(),
                 };
                 self.push(
                     sc.file,
@@ -5891,7 +5888,7 @@ fn worker_types(install: &str, schema: &PluginSchema) -> Vec<(String, Type)> {
     for kind in schema.workers.keys() {
         let main = schema.main.as_deref() == Some(kind.as_str());
         let agent = AgentKind::Plugin {
-            install: install.to_string(),
+            install: install.to_owned(),
             kind: kind.clone(),
             main,
         };
@@ -5927,7 +5924,7 @@ fn bind_types(ty: &Type, n: usize) -> Option<Vec<Type>> {
 fn assigned_why<'a>(file: FileId, declared: Option<(&str, Span)>) -> Why<'a> {
     match declared {
         Some((name, span)) => Why::Declared {
-            what: name.to_string(),
+            what: name.to_owned(),
             at: (file, span),
         },
         None => Why::Plain,
@@ -6176,7 +6173,7 @@ fn enum_type(pkg: &str, decl: &ast::Decl, local: Option<(FileId, usize)>) -> Typ
         unreachable!("only an enum declaration has an enum type");
     };
     Type::Enum(Arc::new(EnumType {
-        name: Some((pkg.to_string(), decl.name.name.clone())),
+        name: Some((pkg.to_owned(), decl.name.name.clone())),
         local,
         members: e.members.iter().map(|m| m.name.name.clone()).collect(),
     }))

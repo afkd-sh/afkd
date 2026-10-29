@@ -44,7 +44,7 @@ impl FamilyCount {
 /// The info view's `State` row for a family: `3 copies: 2 busy, 1 idle`.
 pub(crate) fn copies_breakdown(count: &FamilyCount) -> String {
     let copies = match count.copies {
-        1 => "1 copy".to_string(),
+        1 => "1 copy".to_owned(),
         n => format!("{n} copies"),
     };
     let states: Vec<String> = count
@@ -79,7 +79,7 @@ pub(crate) fn find_families(names: &[&str]) -> Vec<(String, Vec<String>)> {
         } else {
             afkd_lang::instance_base(anchor)
                 .unwrap_or(anchor)
-                .to_string()
+                .to_owned()
         };
         found.push((spelled, members));
     }
@@ -229,7 +229,7 @@ impl FamilyTrace {
         }
         let slot = self.next_slot;
         self.next_slot += 1;
-        self.slots.insert(member.to_string(), slot);
+        self.slots.insert(member.to_owned(), slot);
         slot
     }
 

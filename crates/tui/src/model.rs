@@ -1023,9 +1023,9 @@ enum SelectStep {
 /// The [`RowKey`] of a flattened row, or `None` for a non-selectable one.
 fn row_key(row: &VisibleRow<'_>) -> Option<RowKey> {
     match row {
-        VisibleRow::Group { name, .. } => Some(RowKey::Group((*name).to_string())),
+        VisibleRow::Group { name, .. } => Some(RowKey::Group((*name).to_owned())),
         VisibleRow::Service { card, .. } => Some(RowKey::Service(card.name.clone())),
-        VisibleRow::Queue { lane, .. } => Some(RowKey::Queue((*lane).to_string())),
+        VisibleRow::Queue { lane, .. } => Some(RowKey::Queue((*lane).to_owned())),
         VisibleRow::Peek { .. } | VisibleRow::Spacer | VisibleRow::QueuesHeader => None,
     }
 }
@@ -1344,8 +1344,8 @@ impl DashboardModel {
             card.state_entered_at.get_or_insert(started);
         }
         let mut model = Self {
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            client_version: env!("CARGO_PKG_VERSION").to_string(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            client_version: env!("CARGO_PKG_VERSION").to_owned(),
             target: Some(target.into()),
             started,
             up_since: started,
@@ -2307,7 +2307,7 @@ impl DashboardModel {
             Service(String),
         }
         let target = match self.visible_rows().into_iter().nth(self.selected_index()) {
-            Some(VisibleRow::Group { name, .. }) => Target::Group(name.to_string()),
+            Some(VisibleRow::Group { name, .. }) => Target::Group(name.to_owned()),
             Some(VisibleRow::Service { card, .. }) => Target::Service(card.name.clone()),
             _ => return,
         };
@@ -2351,7 +2351,7 @@ impl DashboardModel {
         let rows = self.visible_rows();
         let sel = self.selected_index();
         let group = match rows.get(sel)? {
-            VisibleRow::Group { name, .. } => return Some(((*name).to_string(), sel)),
+            VisibleRow::Group { name, .. } => return Some(((*name).to_owned(), sel)),
             VisibleRow::Service { card, .. } => card.group.as_str(),
             // A lane row belongs to no group, so the fall-through fold does nothing.
             VisibleRow::Queue { .. }
@@ -2360,7 +2360,7 @@ impl DashboardModel {
             | VisibleRow::QueuesHeader => return None,
         };
         rows.iter().enumerate().find_map(|(idx, row)| match row {
-            VisibleRow::Group { name, .. } if *name == group => Some(((*name).to_string(), idx)),
+            VisibleRow::Group { name, .. } if *name == group => Some(((*name).to_owned(), idx)),
             _ => None,
         })
     }
@@ -2383,7 +2383,7 @@ impl DashboardModel {
             .expanded_rows()
             .into_iter()
             .filter_map(|row| match row {
-                VisibleRow::Group { name, .. } => Some(name.to_string()),
+                VisibleRow::Group { name, .. } => Some(name.to_owned()),
                 VisibleRow::Service { .. }
                 | VisibleRow::Peek { .. }
                 | VisibleRow::Queue { .. }
@@ -2705,7 +2705,7 @@ impl DashboardModel {
         }
         // The row the line shows on, a copy's family's included, is the ring a log view can be
         // watching, so its evictions move the anchor.
-        let row = self.row_name(&line.service).to_string();
+        let row = self.row_name(&line.service).to_owned();
         let viewed = self.ui.view.run_service() == Some(row.as_str());
         // Eviction is in physical rows, so it needs the width the front line wrapped at.
         let width = self.ui.log_content_width;
@@ -2820,7 +2820,7 @@ impl DashboardModel {
     ) {
         // A `run.log` is a flat transcript with no stream or node recorded.
         self.apply_log(LogLine {
-            service: service.to_string(),
+            service: service.to_owned(),
             stream: afkd_engine::log::LogStream::Stdout,
             stamp,
             line: text.clone(),
@@ -2875,7 +2875,7 @@ impl DashboardModel {
     /// `Last Activity` age move together. Only for a peeked service, so a collapsed one pays
     /// nothing; it never clears. A copy refreshes its family's row.
     pub fn refresh_peek_for(&mut self, service: &str) {
-        let row = self.row_name(service).to_string();
+        let row = self.row_name(service).to_owned();
         if !self.ui.is_peeked(&row) {
             return;
         }
@@ -2893,7 +2893,7 @@ impl DashboardModel {
     /// refolds them all. A copy's last error and breadcrumb carry no time to fold by, so they
     /// write through to the row.
     pub fn apply(&mut self, event: ServiceEvent, at: Instant) {
-        let service = event.service().map(str::to_string);
+        let service = event.service().map(str::to_owned);
         let regroup = matches!(
             event,
             ServiceEvent::Added { .. } | ServiceEvent::Dropped { .. }
@@ -3312,7 +3312,7 @@ pub(crate) mod testkit {
             .iter_mut()
             .zip(["afkd", "afkd", "afkd", "", "backup", "selfdev"])
         {
-            card.group = group.to_string();
+            card.group = group.to_owned();
         }
         m.apply_intent(super::UiIntent::ViewToggle);
         m.select_initial();
@@ -3336,7 +3336,7 @@ pub(crate) mod testkit {
         let started = Instant::now();
         let card = |name: &str, group: &str, badge: Badge, busy_since: Option<u64>| {
             let mut c = CardModel::seed(name, "Every 1h", false);
-            c.group = group.to_string();
+            c.group = group.to_owned();
             c.badge = badge;
             c.in_flight_since = busy_since.map(|s| started + std::time::Duration::from_secs(s));
             c
@@ -3348,7 +3348,7 @@ pub(crate) mod testkit {
                 badge,
                 busy_since,
             );
-            c.queue = "selfdev.gpu".to_string();
+            c.queue = "selfdev.gpu".to_owned();
             c.queue_capacity = Some(2);
             c
         };
@@ -3384,7 +3384,7 @@ pub(crate) mod testkit {
     pub(crate) fn packages() -> DashboardModel {
         let card = |name: &str, group: &str, orphan: bool| {
             let mut c = CardModel::seed(name, "monthly", false);
-            c.group = group.to_string();
+            c.group = group.to_owned();
             c.badge = Badge::Idle;
             c.orphan = orphan;
             c
@@ -3432,7 +3432,7 @@ pub(crate) mod testkit {
             .iter_mut()
             .zip(["lunchbox", "lunchbox", "internal", "", "backup"])
         {
-            card.group = group.to_string();
+            card.group = group.to_owned();
         }
         m.apply_intent(super::UiIntent::ViewToggle);
         m.select_initial();
@@ -3460,7 +3460,7 @@ pub(crate) mod testkit {
         .into_iter()
         .map(|(name, group)| {
             let mut card = CardModel::seed(name, "manual", false);
-            card.group = group.to_string();
+            card.group = group.to_owned();
             card
         })
         .collect();
@@ -3511,8 +3511,8 @@ pub(crate) mod testkit {
         .into_iter()
         .map(|(name, group, lane, capacity, badge)| {
             let mut card = CardModel::seed(name, "Every 5m", false);
-            card.group = group.to_string();
-            card.queue = lane.to_string();
+            card.group = group.to_owned();
+            card.queue = lane.to_owned();
             card.queue_capacity = capacity;
             card.badge = badge;
             card
@@ -3538,7 +3538,7 @@ pub(crate) mod testkit {
         waiting: usize,
     ) {
         let reading = LaneReading {
-            name: name.to_string(),
+            name: name.to_owned(),
             capacity,
             held,
             waiting,
@@ -3676,7 +3676,7 @@ mod tests {
     /// log scope and follow state), then `+ help` while the overlay is open.
     fn whereabouts(m: &DashboardModel) -> String {
         let view = match m.ui.view() {
-            ViewMode::List => "list".to_string(),
+            ViewMode::List => "list".to_owned(),
             ViewMode::Info { service } => format!("info {service}"),
             ViewMode::Run { service, focus } => format!(
                 "run {service} {focus:?} cursor={:?} scope={:?} following={}",
@@ -4685,7 +4685,7 @@ mod tests {
         // the start. An event for a service the board never seeded folds to nothing, and a
         // drop removes the card.
         let s = Duration::from_secs;
-        let svc = || "svc".to_string();
+        let svc = || "svc".to_owned();
         let seed = Folded {
             badge: Badge::Starting,
             counts: (0, 0, 0),
@@ -5185,7 +5185,7 @@ mod tests {
         let mut m = five();
         m.request_confirm(ConfirmVerb::Force, Vec::new());
         assert!(!m.is_confirming(), "an empty request opens no modal");
-        let targets = vec!["deploy_stage".to_string(), "nightly_docs".to_string()];
+        let targets = vec!["deploy_stage".to_owned(), "nightly_docs".to_owned()];
         m.request_confirm(ConfirmVerb::Run { skipped: 2 }, targets.clone());
         let pending = m.pending_confirm().expect("the modal is up");
         assert_eq!(
@@ -5651,7 +5651,7 @@ mod tests {
         // header this suite's index math assumes. Production cards always carry a group; an
         // unstamped seed is a test artifact.
         for card in &mut m.cards {
-            card.group = "afkd.conf".to_string();
+            card.group = "afkd.conf".to_owned();
         }
         // Flip to the grouped board this legacy suite indexes over (the boot default is flat,
         // ADR-0066 amendment); the post-`seed` group stamp leaves the collapse set empty, so
@@ -5659,7 +5659,7 @@ mod tests {
         // lands on the flat board's first *service* instead — proven by
         // `boot_renders_flat_with_the_cursor_on_the_first_service`, not here.
         m.apply_intent(UiIntent::ViewToggle);
-        m.ui.set_collapsed("afkd.conf".to_string(), false);
+        m.ui.set_collapsed("afkd.conf".to_owned(), false);
         m.select_index(1);
         m
     }
@@ -5677,17 +5677,17 @@ mod tests {
                 CardModel::seed("s2", "manual", false),
             ],
         );
-        m.cards[0].group = "web.conf".to_string();
-        m.cards[1].group = "workers.conf".to_string();
-        m.cards[2].group = "web.conf".to_string();
+        m.cards[0].group = "web.conf".to_owned();
+        m.cards[1].group = "workers.conf".to_owned();
+        m.cards[2].group = "web.conf".to_owned();
         // The board boots **flat** (ADR-0066 amendment) and this suite is about the grouped
         // bucketing, so flip it. The groups were stamped after `seed`, so `seed_expanded_groups`
         // saw none of them and the collapse set is empty; the suite reads members and drives
         // explicit collapses from an expanded start, so expand both here. Collapse-default
         // behaviour is covered by its own fresh seeds.
         m.apply_intent(UiIntent::ViewToggle);
-        m.ui.set_collapsed("web.conf".to_string(), false);
-        m.ui.set_collapsed("workers.conf".to_string(), false);
+        m.ui.set_collapsed("web.conf".to_owned(), false);
+        m.ui.set_collapsed("workers.conf".to_owned(), false);
         m.select_initial();
         m
     }
@@ -5711,7 +5711,7 @@ mod tests {
                 .to_vec(),
         );
         for (card, group) in between.cards.iter_mut().zip(["ops", "", "ops", "web"]) {
-            card.group = group.to_string();
+            card.group = group.to_owned();
         }
         between.apply_intent(UiIntent::ViewToggle);
         expand_every_group(&mut between);
@@ -5813,8 +5813,8 @@ mod tests {
                     line.map_or("<empty>", |l| l.label.as_str()),
                     if *last { " last" } else { "" }
                 ),
-                VisibleRow::Spacer => "Q <spacer>".to_string(),
-                VisibleRow::QueuesHeader => "Q <header>".to_string(),
+                VisibleRow::Spacer => "Q <spacer>".to_owned(),
+                VisibleRow::QueuesHeader => "Q <header>".to_owned(),
                 VisibleRow::Queue {
                     lane,
                     capacity,
@@ -5839,13 +5839,13 @@ mod tests {
         // was drawn.
         let mut m = grouped_board();
         expand_every_group(&mut m);
-        m.ui.toggle_peek("afkd.critic".to_string());
+        m.ui.toggle_peek("afkd.critic".to_owned());
         let open = shape(&m.visible_rows());
         assert!(
             open.iter().any(|row| row.starts_with("P ")),
             "the open group shows the member's peek: {open:?}"
         );
-        m.ui.set_collapsed("afkd".to_string(), true);
+        m.ui.set_collapsed("afkd".to_owned(), true);
         assert_eq!(
             shape(&m.visible_rows()),
             [
@@ -5861,7 +5861,7 @@ mod tests {
         // `visible_rows` is a pure read of `&self`, so the shape is a function of the collapse
         // set alone; that it does not depend on how often it was drawn is proven below by the
         // fold→unfold round trip landing back on `open`, not by comparing a call to itself.
-        m.ui.set_collapsed("afkd".to_string(), false);
+        m.ui.set_collapsed("afkd".to_owned(), false);
         assert_eq!(shape(&m.visible_rows()), open, "expanding restores exactly");
 
         // Collapsing a selected group drops its service rows but keeps its own row
@@ -5899,18 +5899,18 @@ mod tests {
         // its member alone and `afkd` stays open.
         let mut m = grouped_board();
         expand_every_group(&mut m);
-        m.ui.set_collapsed("selfdev".to_string(), true);
+        m.ui.set_collapsed("selfdev".to_owned(), true);
         let rows = shape(&m.visible_rows());
         assert!(
-            rows.contains(&"S afkd.top d1 last".to_string()),
+            rows.contains(&"S afkd.top d1 last".to_owned()),
             "another group stays open: {rows:?}"
         );
         assert!(
-            rows.contains(&"G selfdev d0 (1) collapsed last".to_string()),
+            rows.contains(&"G selfdev d0 (1) collapsed last".to_owned()),
             "the named group folds: {rows:?}"
         );
         assert!(
-            !rows.contains(&"S selfdev.standalone d1 last".to_string()),
+            !rows.contains(&"S selfdev.standalone d1 last".to_owned()),
             "the folded group's member is hidden: {rows:?}"
         );
     }
@@ -6007,7 +6007,7 @@ mod tests {
         // prefix, so neither rolls up the other's crash.
         let mut m = grouped_board();
         let mut lookalike = CardModel::seed("afkdx.svc", "manual", false);
-        lookalike.group = "afkdx".to_string();
+        lookalike.group = "afkdx".to_owned();
         lookalike.badge = Badge::Crashed;
         m.cards.push(lookalike);
         assert!(m.group_rollup("afkdx").any_crashed);
@@ -6037,7 +6037,7 @@ mod tests {
         // Three members active at t0 < t1 < t2 ⇒ the rollup is t2; an empty group is `None`.
         let mut m = grouped();
         for c in &mut m.cards {
-            c.group = "lunchbox.conf".to_string();
+            c.group = "lunchbox.conf".to_owned();
         }
         let t0 = Instant::now();
         let t1 = t0 + Duration::from_secs(30);
@@ -6073,13 +6073,13 @@ mod tests {
                 CardModel::seed("loose", "manual", false),
             ],
         );
-        m.cards[0].group = "A".to_string();
+        m.cards[0].group = "A".to_owned();
         // top level
         m.cards[1].group = String::new();
         // Grouped view (the boot default is flat — ADR-0066 amendment) with A expanded, so the
         // layout is `[A, a, loose]` and the top-level row sits at row 2.
         m.apply_intent(UiIntent::ViewToggle);
-        m.ui.set_collapsed("A".to_string(), false);
+        m.ui.set_collapsed("A".to_owned(), false);
         // Select the top-level row (header A row 0, member a row 1, loose row 2).
         m.select_index(2);
         assert!(matches!(
@@ -6138,7 +6138,7 @@ mod tests {
         let mut m = grouped_board();
         expand_every_group(&mut m);
         for collapsed in [false, true] {
-            m.ui.set_collapsed("afkd".to_string(), collapsed);
+            m.ui.set_collapsed("afkd".to_owned(), collapsed);
             let idx = m
                 .visible_rows()
                 .iter()
@@ -6229,7 +6229,7 @@ mod tests {
             .filter_map(|r| match r {
                 VisibleRow::Peek { line, .. } => Some(match line {
                     Some(pl) => pl.label.clone(),
-                    None => PEEK_EMPTY.to_string(),
+                    None => PEEK_EMPTY.to_owned(),
                 }),
                 _ => None,
             })
@@ -6239,7 +6239,7 @@ mod tests {
     /// Opens `service`'s activity peek without needing the cursor on it — the fold a `Space`
     /// (or a restored [`ViewState`]) leaves — and refreshes the snapshot, so its block renders.
     fn open_peek(m: &mut DashboardModel, service: &str) {
-        m.ui.toggle_peek(service.to_string());
+        m.ui.toggle_peek(service.to_owned());
         m.refresh_peek();
     }
 
@@ -6251,7 +6251,7 @@ mod tests {
     fn grow_peek(m: &mut DashboardModel, service: &str) {
         use afkd_engine::trace::NodeKind;
         if !m.ui.is_peeked(service) {
-            m.ui.toggle_peek(service.to_string());
+            m.ui.toggle_peek(service.to_owned());
         }
         topen_kind(m, service, 1, None, NodeKind::Workflow, "reports 📈 début");
         topen(m, service, 2, Some(1), "夜間バックアップ を 実行");
@@ -6638,7 +6638,7 @@ mod tests {
         selectable(&m);
         assert_eq!(
             m.selected_card().map(|c| c.name.clone()),
-            Some("s2".to_string()),
+            Some("s2".to_owned()),
             "the positional snap lands on a visible card: {:?}",
             shape(&m.visible_rows())
         );
@@ -6681,7 +6681,7 @@ mod tests {
         m.select_index(2); // s2
         m.apply(
             ServiceEvent::Dropped {
-                service: "s2".to_string(),
+                service: "s2".to_owned(),
             },
             Instant::now(),
         );
@@ -6702,14 +6702,14 @@ mod tests {
         m.select_index(2); // s2
         m.apply(
             ServiceEvent::Dropped {
-                service: "s1".to_string(),
+                service: "s1".to_owned(),
             },
             Instant::now(),
         );
         selectable(&m);
         assert_eq!(
             m.selected_card().map(|c| c.name.clone()),
-            Some("s2".to_string()),
+            Some("s2".to_owned()),
             "a drop above the cursor does not move it off its service"
         );
     }
@@ -6781,9 +6781,9 @@ mod tests {
                 CardModel::seed("s3", "manual", false),
             ],
         );
-        m.cards[0].group = "web.conf".to_string();
-        m.cards[1].group = "web.conf".to_string();
-        m.cards[2].group = "workers.conf".to_string();
+        m.cards[0].group = "web.conf".to_owned();
+        m.cards[1].group = "web.conf".to_owned();
+        m.cards[2].group = "workers.conf".to_owned();
         m.apply_intent(UiIntent::ViewToggle);
         m.select_initial();
         m
@@ -6930,10 +6930,10 @@ mod tests {
                 CardModel::seed("s3", "manual", false),
             ],
         );
-        m.cards[0].group = "web.conf".to_string();
-        m.cards[1].group = "web.conf".to_string();
+        m.cards[0].group = "web.conf".to_owned();
+        m.cards[1].group = "web.conf".to_owned();
         m.cards[2].group = String::new(); // empty group — a top-level row
-        m.cards[3].group = "workers.conf".to_string();
+        m.cards[3].group = "workers.conf".to_owned();
         // Grouped view over a post-`seed` group stamp: the collapse set is empty, which is the
         // all-collapsed state this test is about.
         m.apply_intent(UiIntent::ViewToggle);
@@ -7021,7 +7021,7 @@ mod tests {
             Instant::now(),
             vec![CardModel::seed("s1", "manual", false)],
         );
-        m.cards[0].group = "web.conf".to_string();
+        m.cards[0].group = "web.conf".to_owned();
         // Grouped view (the boot default is flat — ADR-0066 amendment); reload adds no
         // expansion, which is the point.
         m.apply_intent(UiIntent::ViewToggle);
@@ -7084,7 +7084,7 @@ mod tests {
                 .collect(),
         );
         for (card, (_, group)) in m.cards.iter_mut().zip(names.iter()) {
-            card.group = (*group).to_string();
+            card.group = (*group).to_owned();
         }
         m.apply_intent(UiIntent::ViewToggle);
         m.select_initial();
@@ -7107,8 +7107,8 @@ mod tests {
                     collapsed,
                     last,
                 } => format!("group {name} d{depth} n{members} collapsed={collapsed} last={last}"),
-                VisibleRow::Spacer => "spacer".to_string(),
-                VisibleRow::QueuesHeader => "queues".to_string(),
+                VisibleRow::Spacer => "spacer".to_owned(),
+                VisibleRow::QueuesHeader => "queues".to_owned(),
                 VisibleRow::Queue {
                     lane,
                     capacity,
@@ -7414,7 +7414,7 @@ mod tests {
         m.apply_intent(UiIntent::GroupExpandAll);
         assert_eq!(
             m.selected_card().map(|c| c.name.clone()),
-            Some("backup.夜間".to_string()),
+            Some("backup.夜間".to_owned()),
             "L returned the cursor to the member H folded away"
         );
 
@@ -7424,7 +7424,7 @@ mod tests {
         m.apply_intent(UiIntent::ViewToggle);
         assert_eq!(
             m.selected_card().map(|c| c.name.clone()),
-            Some("lunchbox.refine".to_string()),
+            Some("lunchbox.refine".to_owned()),
             "flat view lands the header on its first member"
         );
         m.apply_intent(UiIntent::ViewToggle);
@@ -7474,12 +7474,12 @@ mod tests {
                 CardModel::seed("MÜNCHEN.Bereitstellung", "manual", false),
             ],
         );
-        m.cards[0].group = "Afkd".to_string();
-        m.cards[1].group = "Afkd".to_string();
-        m.cards[2].group = "MÜNCHEN".to_string();
+        m.cards[0].group = "Afkd".to_owned();
+        m.cards[1].group = "Afkd".to_owned();
+        m.cards[2].group = "MÜNCHEN".to_owned();
         m.apply_intent(UiIntent::ViewToggle);
-        m.ui.set_collapsed("Afkd".to_string(), false);
-        m.ui.set_collapsed("MÜNCHEN".to_string(), false);
+        m.ui.set_collapsed("Afkd".to_owned(), false);
+        m.ui.set_collapsed("MÜNCHEN".to_owned(), false);
         m.select_initial();
 
         // The authored spellings, under the authored group headers.
@@ -7557,14 +7557,14 @@ mod tests {
                 CardModel::seed("printouts", "manual", false),
             ],
         );
-        m.cards[0].group = "afkd".to_string();
-        m.cards[1].group = "afkd".to_string();
+        m.cards[0].group = "afkd".to_owned();
+        m.cards[1].group = "afkd".to_owned();
         // Grouped view, so the reorder is visible as headers over members (the boot default is
         // flat — ADR-0066 amendment); the post-`seed` stamp leaves the collapse set empty, so
         // both groups are expanded explicitly (`lunchbox` before it exists — the reload adds it).
         m.apply_intent(UiIntent::ViewToggle);
-        m.ui.set_collapsed("afkd".to_string(), false);
-        m.ui.set_collapsed("lunchbox".to_string(), false);
+        m.ui.set_collapsed("afkd".to_owned(), false);
+        m.ui.set_collapsed("lunchbox".to_owned(), false);
         m.select_initial();
         m
     }
@@ -7597,9 +7597,9 @@ mod tests {
             .map(|row| match row {
                 VisibleRow::Group { name, .. } => format!("[{name}]"),
                 VisibleRow::Service { card, .. } => card.name.clone(),
-                VisibleRow::Peek { .. } => "<peek>".to_string(),
-                VisibleRow::Spacer => "<spacer>".to_string(),
-                VisibleRow::QueuesHeader => "<queues>".to_string(),
+                VisibleRow::Peek { .. } => "<peek>".to_owned(),
+                VisibleRow::Spacer => "<spacer>".to_owned(),
+                VisibleRow::QueuesHeader => "<queues>".to_owned(),
                 VisibleRow::Queue { lane, .. } => format!("<lane {lane}>"),
             })
             .collect()
@@ -7648,7 +7648,7 @@ mod tests {
             let mut m = pre_reload_dashboard();
             add_lunchbox(&mut m);
             assert_eq!(row_labels(&m), added, "{case}: the fold appended");
-            let order: Vec<String> = order.iter().map(|n| (*n).to_string()).collect();
+            let order: Vec<String> = order.iter().map(|n| (*n).to_owned()).collect();
             m.apply_config_order(&order);
             assert_eq!(row_labels(&m), want, "{case}");
         }
@@ -7667,7 +7667,7 @@ mod tests {
             .expect("printouts renders");
         m.select_index(printouts);
 
-        let order: Vec<String> = RELOADED_ORDER.iter().map(|n| (*n).to_string()).collect();
+        let order: Vec<String> = RELOADED_ORDER.iter().map(|n| (*n).to_owned()).collect();
         m.apply_config_order(&order);
 
         assert_eq!(
@@ -7691,7 +7691,7 @@ mod tests {
         let order: Vec<String> = ["printouts"]
             .iter()
             .chain(RELOADED_ORDER[..5].iter())
-            .map(|n| (*n).to_string())
+            .map(|n| (*n).to_owned())
             .collect();
         m.apply_config_order(&order);
 
@@ -7936,7 +7936,7 @@ mod tests {
         }
         fn webby() -> DashboardModel {
             let mut m = grouped();
-            m.cards[0].name = "webby".to_string();
+            m.cards[0].name = "webby".to_owned();
             m
         }
         fn flat() -> DashboardModel {
@@ -8358,11 +8358,11 @@ mod tests {
     /// wide/unicode path, a very long line, an empty line, and a killed run's final line.
     fn served_tail() -> Vec<String> {
         vec![
-            "[web] cargo build --release".to_string(),
-            "🚀 部署 /home/marisa/Projects/afkd/target/release/afkd".to_string(),
+            "[web] cargo build --release".to_owned(),
+            "🚀 部署 /home/marisa/Projects/afkd/target/release/afkd".to_owned(),
             format!("warning: unused variable `{}`", "x".repeat(400)),
             String::new(),
-            "[web] cat wedge.fifo".to_string(),
+            "[web] cat wedge.fifo".to_owned(),
         ]
     }
 
@@ -8423,10 +8423,10 @@ mod tests {
                 millis: 999,
                 ..stamp()
             },
-            line: text.to_string(),
+            line: text.to_owned(),
             node: Some(3),
         };
-        let new = ["EOF on wedge.fifo".to_string(), "[web] done".to_string()];
+        let new = ["EOF on wedge.fifo".to_owned(), "[web] done".to_owned()];
         for text in tail[tail.len() - 3..].iter().chain(new.iter()) {
             m.apply_log(live(text));
         }
@@ -8442,7 +8442,7 @@ mod tests {
         // `run.log` is final and can never re-stream, so it arms nothing — a live line whose text
         // equals a served one is a *genuine* repeat and is admitted, never swallowed.
         let mut m = model();
-        let tail = vec!["[web] hello".to_string(), "[web] bye".to_string()];
+        let tail = vec!["[web] hello".to_owned(), "[web] bye".to_owned()];
         serve_tail(&mut m, "svc", &tail, false);
         m.apply_log(log_line("svc", "[web] hello"));
 
@@ -8914,7 +8914,7 @@ mod tests {
         let mut m = queue_board();
         let at = |secs| m.started + Duration::from_secs(secs);
         let (t10, t20, t50) = (at(10), at(20), at(50));
-        let svc = || "shipping.io-sync".to_string();
+        let svc = || "shipping.io-sync".to_owned();
         m.apply(ServiceEvent::RunStarted { service: svc() }, t10);
         m.apply(
             ServiceEvent::RunQueueWaiting {
@@ -8963,7 +8963,7 @@ mod tests {
 
         // A member's own run starting and its block waiting mid-run move no count by
         // themselves: the daemon's next table does.
-        let svc = || "shipping.io-sync".to_string();
+        let svc = || "shipping.io-sync".to_owned();
         let t = m.started;
         m.apply(ServiceEvent::RunStarted { service: svc() }, t);
         m.apply(
@@ -9187,7 +9187,7 @@ mod tests {
         // countdown the edge cleared; the status line says why the row flickered back. With
         // no edge pending — the real settle already won, or `[t]`/the force confirm minted
         // none, or the name is no card's — the frame moves nothing at all.
-        let develop = || "lunchbox.develop".to_string();
+        let develop = || "lunchbox.develop".to_owned();
         let ms = Duration::from_millis;
         let no_op = || ServiceEvent::ControlNoOp { service: develop() };
         let armed = || ServiceEvent::Armed { service: develop() };
@@ -9548,7 +9548,7 @@ mod tests {
     /// A lane row's capacity as the three flatteners below spell it: the number, or the `?` the
     /// `Queues` section's own `Capacity` cell paints when no member reported one.
     fn lane_capacity(capacity: Option<u32>) -> String {
-        capacity.map_or_else(|| "?".to_string(), |n| n.to_string())
+        capacity.map_or_else(|| "?".to_owned(), |n| n.to_string())
     }
 
     /// The lane rows of `m`'s flatten, as `lane c{capacity} h{held} w{waiting}` — read off
@@ -9789,16 +9789,16 @@ mod tests {
         let now = m.started;
         m.apply(
             ServiceEvent::Dropped {
-                service: "lonely".to_string(),
+                service: "lonely".to_owned(),
             },
             now,
         );
         m.apply(
             ServiceEvent::Added {
-                service: "shipping.io-drain".to_string(),
+                service: "shipping.io-drain".to_owned(),
                 spec: ServiceSpec {
-                    trigger_label: "Every 1m".to_string(),
-                    group: "shipping".to_string(),
+                    trigger_label: "Every 1m".to_owned(),
+                    group: "shipping".to_owned(),
                     ..ServiceSpec::default()
                 },
             },
@@ -9812,7 +9812,7 @@ mod tests {
 
         m.apply(
             ServiceEvent::QueueCapacity {
-                queue: "ops.io".to_string(),
+                queue: "ops.io".to_owned(),
                 capacity: 4,
             },
             now,
@@ -9836,7 +9836,7 @@ mod tests {
         // A reload that drops the lane's last member and its declaration.
         m.apply(
             ServiceEvent::Dropped {
-                service: "backup.夜間".to_string(),
+                service: "backup.夜間".to_owned(),
             },
             m.started,
         );
@@ -9899,7 +9899,7 @@ mod tests {
     /// A card `name` in `group`, wearing `badge`.
     fn fam_card(name: &str, group: &str, badge: Badge) -> CardModel {
         let mut c = CardModel::seed(name, "Every 1h", false);
-        c.group = group.to_string();
+        c.group = group.to_owned();
         c.badge = badge;
         c
     }
@@ -10037,9 +10037,9 @@ mod tests {
             ],
         );
         let added = |service: &str| ServiceEvent::Added {
-            service: service.to_string(),
+            service: service.to_owned(),
             spec: ServiceSpec {
-                trigger_label: "Every 1h".to_string(),
+                trigger_label: "Every 1h".to_owned(),
                 ..ServiceSpec::default()
             },
         };
@@ -10068,7 +10068,7 @@ mod tests {
             assert_eq!(m.selected_card().unwrap().name, on);
             m.apply(
                 ServiceEvent::Dropped {
-                    service: "develop.1".to_string(),
+                    service: "develop.1".to_owned(),
                 },
                 m.started,
             );
@@ -10185,14 +10185,14 @@ mod tests {
         }
         let texts = |c: &CardModel| c.log.iter().map(|e| e.text.clone()).collect::<Vec<_>>();
         let family = texts(m.row_card("selfdev.develop").unwrap());
-        assert_eq!(family, lines.map(|(_, t)| t.to_string()));
+        assert_eq!(family, lines.map(|(_, t)| t.to_owned()));
         assert_eq!(
             texts(card(&m, "selfdev.develop.1")),
             ["解析中: 3 件の失敗 ✓", "🔷"]
         );
         assert_eq!(
             texts(card(&m, "selfdev.develop.0")),
-            ["".to_string(), long.clone()]
+            ["".to_owned(), long.clone()]
         );
         // The run view on the family row reads that ring.
         select_service(&mut m, "selfdev.develop");
@@ -10321,7 +10321,7 @@ mod tests {
         // from id 1 again without wiping them.
         live.apply(
             ServiceEvent::Dropped {
-                service: b.to_string(),
+                service: b.to_owned(),
             },
             live.started,
         );

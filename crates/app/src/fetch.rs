@@ -70,13 +70,13 @@ impl PluginSource {
         let http = lower.starts_with("http://") || lower.starts_with("https://");
         // An archive URL is a tarball even though the clone rule would claim it too.
         if http && TARBALL_SUFFIXES.iter().any(|ext| lower.ends_with(ext)) {
-            return PluginSource::Tarball(word.to_string());
+            return PluginSource::Tarball(word.to_owned());
         }
         let git_scheme = ["git://", "ssh://", "git+ssh://", "file://"]
             .iter()
             .any(|scheme| lower.starts_with(scheme));
         if git_scheme || lower.ends_with(".git") || is_scp_form(word) || http {
-            return PluginSource::Git(word.to_string());
+            return PluginSource::Git(word.to_owned());
         }
         PluginSource::Path(PathBuf::from(word))
     }
@@ -298,16 +298,16 @@ fn clone_into(url: &str, stage: &Path, groups: &Arc<ChildProcessGroups>) -> Resu
     match wait_bounded(groups, &token, &spec, CLONE_TIMEOUT) {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => Err(FetchFault::Git {
-            url: url.to_string(),
+            url: url.to_owned(),
             status: exit_note(&output.status),
             stderr: one_line(&String::from_utf8_lossy(&output.stderr)),
         }),
         Err(Bounded::SpawnFailed(reason)) => Err(FetchFault::GitMissing {
-            url: url.to_string(),
+            url: url.to_owned(),
             reason,
         }),
         Err(Bounded::TimedOut) => Err(FetchFault::GitTimedOut {
-            url: url.to_string(),
+            url: url.to_owned(),
             seconds: CLONE_TIMEOUT,
         }),
     }
@@ -487,7 +487,7 @@ fn exit_note(status: &std::process::ExitStatus) -> String {
     match (status.code(), status.signal()) {
         (Some(code), _) => code.to_string(),
         (None, Some(signal)) => format!("signal {signal}"),
-        (None, None) => "unknown".to_string(),
+        (None, None) => "unknown".to_owned(),
     }
 }
 
@@ -500,7 +500,7 @@ pub(crate) fn one_line(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("; ");
     match folded.is_empty() {
-        true => "it said nothing".to_string(),
+        true => "it said nothing".to_owned(),
         false => folded,
     }
 }
@@ -696,7 +696,7 @@ mod tests {
             let path = entry.path().expect("path").into_owned();
             if !is_contained(&path) {
                 return Err(FetchFault::UnsafeEntry {
-                    url: url.to_string(),
+                    url: url.to_owned(),
                     entry: path.to_string_lossy().into_owned(),
                 });
             }
@@ -905,7 +905,7 @@ mod tests {
     ) -> (String, std::thread::JoinHandle<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let status = status.to_string();
+        let status = status.to_owned();
         let server = std::thread::spawn(move || {
             let Ok((mut socket, _)) = listener.accept() else {
                 return String::new();
@@ -923,7 +923,7 @@ mod tests {
                 let _ = socket.flush();
             }
             let request = String::from_utf8_lossy(&request[..read]);
-            request.lines().next().unwrap_or_default().to_string()
+            request.lines().next().unwrap_or_default().to_owned()
         });
         (format!("http://127.0.0.1:{port}{path}"), server)
     }

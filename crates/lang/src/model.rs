@@ -311,7 +311,7 @@ pub fn instance_family<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> 
     members.sort_unstable();
     members
         .into_iter()
-        .map(|(_, name)| name.to_string())
+        .map(|(_, name)| name.to_owned())
         .collect()
 }
 

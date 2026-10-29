@@ -101,7 +101,7 @@ fn mentions(text: &str) -> Vec<(usize, String)> {
                 })
             })
         })
-        .map(|(i, line)| (i + 1, line.trim().to_string()))
+        .map(|(i, line)| (i + 1, line.trim().to_owned()))
         .collect()
 }
 
@@ -228,7 +228,7 @@ fn the_install_form_of_every_name_is_a_mention() {
             format!("  \"@afkd/{name}\" = {{ version = \"1\" }}"),
             format!("plugins/@afkd/{name}/afkd-plugin.toml"),
         ] {
-            assert_eq!(mentions(&hit), vec![(1, hit.trim().to_string())], "{hit}");
+            assert_eq!(mentions(&hit), vec![(1, hit.trim().to_owned())], "{hit}");
         }
     }
 }

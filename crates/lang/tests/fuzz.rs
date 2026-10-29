@@ -88,7 +88,7 @@ struct Run {
 /// `tree` through the whole front end, as `afkd validate` checks it, every diagnostic
 /// rendered. One whose span is off its file is reported instead of rendered.
 fn front_end(tree: &Tree) -> Run {
-    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_string());
+    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
     let (found, ir) = build_tree(tree, &PLUGINS, &env);
     let mut run = Run {
         lines: Vec::new(),
@@ -122,11 +122,11 @@ fn span_problems(found: &Found) -> Vec<String> {
     let mut problems = Vec::new();
     for (what, span) in std::iter::once(("the span", diagnostic.span)).chain(labels) {
         let problem = if span.start > span.end {
-            "runs backwards".to_string()
+            "runs backwards".to_owned()
         } else if span.end > text.len() {
             format!("ends past the file's {} bytes", text.len())
         } else if !text.is_char_boundary(span.start) || !text.is_char_boundary(span.end) {
-            "splits a character".to_string()
+            "splits a character".to_owned()
         } else {
             continue;
         };
@@ -215,7 +215,7 @@ fn verdict(
                 first.lines.len(),
                 second.lines.len()
             ),
-            None => "two runs disagree on the IR".to_string(),
+            None => "two runs disagree on the IR".to_owned(),
         });
     }
     Ok(())
@@ -229,7 +229,7 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
     ) {
         (Some(message), _) => message.to_string(),
         (_, Some(message)) => message.clone(),
-        _ => "a panic with no message".to_string(),
+        _ => "a panic with no message".to_owned(),
     }
 }
 
@@ -337,7 +337,7 @@ static SEEDS: LazyLock<Vec<Tree>> = LazyLock::new(|| {
     seeds.extend(
         doc_fences()
             .into_iter()
-            .map(|text| vec![(ENTRY_FILE.to_string(), text)]),
+            .map(|text| vec![(ENTRY_FILE.to_owned(), text)]),
     );
     seeds
 });
@@ -923,7 +923,7 @@ impl<'a> Writer<'a> {
         }
         if let Some(of) = self.choice(def) {
             params.push(format!("pick: Col_{of} = .v0"));
-            self.bind("pick".to_string(), Holds::Choice(of));
+            self.bind("pick".to_owned(), Holds::Choice(of));
         }
         let ret = Ty::pick(def.ret);
         self.out.push_str(&format!(
@@ -1080,7 +1080,7 @@ impl<'a> Writer<'a> {
     fn leaf(&mut self, pick: Index, want: Ty) -> String {
         if self.slip == Some(Slip::UndeclaredName) {
             self.slip = None;
-            return "nowhere".to_string();
+            return "nowhere".to_owned();
         }
         let mut choices: Vec<String> = want.literals().iter().map(|l| l.to_string()).collect();
         for (name, holds) in self.names() {
@@ -1138,7 +1138,7 @@ impl<'a> Writer<'a> {
             let right = match writer.slip == Some(Slip::WrongOperand) {
                 true => {
                     writer.slip = None;
-                    "true".to_string()
+                    "true".to_owned()
                 }
                 false => writer.operand(b, of),
             };
@@ -1171,7 +1171,7 @@ impl<'a> Writer<'a> {
 
 /// A generated program as a tree of its one entry file.
 fn generated() -> impl Strategy<Value = Tree> {
-    program().prop_map(|program| vec![(ENTRY_FILE.to_string(), Writer::program(&program))])
+    program().prop_map(|program| vec![(ENTRY_FILE.to_owned(), Writer::program(&program))])
 }
 
 // --- Generator 3: tokens --------------------------------------------------------------------
@@ -1293,7 +1293,7 @@ fn token_soup() -> impl Strategy<Value = Tree> {
             .iter()
             .flat_map(|(word, gap)| [*word, *gap])
             .collect();
-        vec![(ENTRY_FILE.to_string(), text)]
+        vec![(ENTRY_FILE.to_owned(), text)]
     })
 }
 
@@ -1325,7 +1325,7 @@ fn token_soups_never_break_the_front_end() {
 fn a_failing_input_is_shrunk_and_saved_as_an_adversarial_case() {
     let dir = tempfile::tempdir().unwrap();
     let check = |tree: &Tree| match tree[0].1.contains("proc") {
-        true => Err("holds a proc".to_string()),
+        true => Err("holds a proc".to_owned()),
         false => Ok(()),
     };
     let panic = std::panic::catch_unwind(|| fuzz("tokens", token_soup(), check, dir.path()))
@@ -1355,10 +1355,10 @@ fn a_failing_input_is_shrunk_and_saved_as_an_adversarial_case() {
 fn a_multi_file_input_is_saved_as_a_directory_case() {
     let dir = tempfile::tempdir().unwrap();
     let tree: Tree = vec![
-        (ENTRY_FILE.to_string(), "import \"shared\"\n".to_string()),
+        (ENTRY_FILE.to_owned(), "import \"shared\"\n".to_owned()),
         (
-            "shared/queues.afkd".to_string(),
-            "light :: queue // 日本\n".to_string(),
+            "shared/queues.afkd".to_owned(),
+            "light :: queue // 日本\n".to_owned(),
         ),
     ];
     let path = save("mutation", &tree, dir.path());
@@ -1404,7 +1404,7 @@ fn a_span_off_the_file_inside_a_character_or_backwards_is_reported() {
 
 /// A tree [`verdict`]'s own tests hand their bodies.
 fn probe() -> Tree {
-    vec![(ENTRY_FILE.to_string(), "X :: 1\n".to_string())]
+    vec![(ENTRY_FILE.to_owned(), "X :: 1\n".to_owned())]
 }
 
 /// A run of nothing.
@@ -1424,7 +1424,7 @@ fn a_panic_fails_with_its_message() {
     let verdict = verdict(&probe(), panics, CPU_BOUND, BACKSTOP);
     assert_eq!(
         verdict,
-        Err("panicked: the checker trips on 日本".to_string())
+        Err("panicked: the checker trips on 日本".to_owned())
     );
 }
 
@@ -1437,7 +1437,7 @@ fn a_hang_fails_at_the_wall_clock_backstop() {
     let verdict = verdict(&probe(), sleeps, CPU_BOUND, Duration::from_millis(50));
     assert_eq!(
         verdict,
-        Err("timed out: past 50ms of wall clock".to_string())
+        Err("timed out: past 50ms of wall clock".to_owned())
     );
 }
 
@@ -1471,7 +1471,7 @@ fn two_runs_that_disagree_fail() {
     let verdict = verdict(&probe(), counts, CPU_BOUND, BACKSTOP);
     assert_eq!(
         verdict,
-        Err("two runs disagree:\ncall 0\nthen\ncall 1".to_string())
+        Err("two runs disagree:\ncall 0\nthen\ncall 1".to_owned())
     );
 }
 
@@ -1510,7 +1510,7 @@ fn the_seeds_hold_every_conformance_case_and_every_doc_fence() {
 fn the_grammar_generator_writes_programs_the_checker_reaches() {
     let mut runner = TestRunner::deterministic();
     let strategy = program();
-    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_string());
+    let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
     let (mut parsed, mut built, mut checker_errors) = (0, 0, 0);
     let samples = 256;
     for _ in 0..samples {
@@ -1518,7 +1518,7 @@ fn the_grammar_generator_writes_programs_the_checker_reaches() {
         let text = Writer::program(&program);
         let clean_parse = parse(&text).diagnostics.is_empty();
         parsed += usize::from(clean_parse);
-        let tree = vec![(ENTRY_FILE.to_string(), text)];
+        let tree = vec![(ENTRY_FILE.to_owned(), text)];
         let (found, ir) = build_tree(&tree, &PLUGINS, &env);
         built += usize::from(ir.is_some());
         let erred = found

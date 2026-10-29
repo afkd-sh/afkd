@@ -357,7 +357,7 @@ fn recorded(home: &Path) -> Vec<serde_json::Value> {
 /// unit's `key` — for a `call`, the key of the card it names, since it names no unit — and
 /// the `outcome` it carries, where it has them.
 fn step(request: &serde_json::Value) -> String {
-    let mut out = request["call"].as_str().unwrap_or_default().to_string();
+    let mut out = request["call"].as_str().unwrap_or_default().to_owned();
     let key = match request["call"] == "call" {
         true => &request["args"]["card"]["key"],
         false => &request["key"],
@@ -484,11 +484,11 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
             calls[i]["args"]["card"]["key"]
                 .as_str()
                 .unwrap_or_default()
-                .to_string(),
+                .to_owned(),
             calls[i]["args"]["text"]
                 .as_str()
                 .unwrap_or_default()
-                .to_string(),
+                .to_owned(),
         )
     };
     assert_eq!(
@@ -980,7 +980,7 @@ fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
     let lists: Vec<String> = recorded(dir)
         .iter()
         .filter(|r| r["action"] == "move_to")
-        .map(|r| r["args"]["list"].as_str().unwrap_or_default().to_string())
+        .map(|r| r["args"]["list"].as_str().unwrap_or_default().to_owned())
         .collect();
     assert_eq!(lists, ["Pågående", "Review — 着地"], "{said}");
     assert_on_stop_ran_in_full(dir, &said);

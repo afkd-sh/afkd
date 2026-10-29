@@ -63,7 +63,7 @@ fn split_stamp(line: &str) -> (StampTime, String) {
             }
         }
     }
-    (tracefile::ZERO_STAMP, line.to_string())
+    (tracefile::ZERO_STAMP, line.to_owned())
 }
 
 #[cfg(test)]

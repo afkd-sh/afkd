@@ -837,7 +837,7 @@ impl<'s> Printer<'s> {
                     .collect();
                 format!("proc({}){}", params.join(", "), self.rets(&slot.rets))
             }
-            TypeKind::Error => self.slice(ty.span).to_string(),
+            TypeKind::Error => self.slice(ty.span).to_owned(),
         }
     }
 
@@ -964,7 +964,7 @@ impl<'s> Printer<'s> {
         let lines = match body < close_line {
             true => text[body..close_line - 1]
                 .split('\n')
-                .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
+                .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
                 .collect(),
             false => Vec::new(),
         };
@@ -981,7 +981,7 @@ impl<'s> Printer<'s> {
         Fence {
             open: text[..ticks].to_string(),
             lines,
-            close: close.to_string(),
+            close: close.to_owned(),
             shift,
         }
     }

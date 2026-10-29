@@ -276,7 +276,7 @@ pub fn define_before_use(source: &str) -> DefineBeforeUse {
         if line > token.line {
             found
                 .violations
-                .push((token.line, token.text.to_string(), line));
+                .push((token.line, token.text.to_owned(), line));
         }
     }
     found

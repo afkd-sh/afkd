@@ -19,37 +19,37 @@ pub(crate) fn build_args(
     prompt: &str,
     resume: Option<&str>,
 ) -> Vec<String> {
-    let mut args = vec!["exec".to_string()];
+    let mut args = vec!["exec".to_owned()];
 
     // The resume id is a positional of `exec`, so it precedes every option.
     if let Some(thread_id) = resume {
-        args.push("resume".to_string());
-        args.push(thread_id.to_string());
+        args.push("resume".to_owned());
+        args.push(thread_id.to_owned());
     }
 
-    args.push("--json".to_string());
-    args.push("--sandbox".to_string());
-    args.push("danger-full-access".to_string());
-    args.push("-c".to_string());
-    args.push("approval_policy=never".to_string());
-    args.push("--skip-git-repo-check".to_string());
+    args.push("--json".to_owned());
+    args.push("--sandbox".to_owned());
+    args.push("danger-full-access".to_owned());
+    args.push("-c".to_owned());
+    args.push("approval_policy=never".to_owned());
+    args.push("--skip-git-repo-check".to_owned());
 
     // The CLI accepts an open set of models, so it passes through verbatim.
     if let Some(model) = &cfg.model {
-        args.push("--model".to_string());
+        args.push("--model".to_owned());
         args.push(model.clone());
     }
     // A config override whose value falls back to a literal string, as a bare word does.
     if let Some(effort) = &cfg.effort {
-        args.push("-c".to_string());
+        args.push("-c".to_owned());
         args.push(format!("model_reasoning_effort={effort}"));
     }
 
     // A literal `--` ends option parsing, so a prompt beginning with `-` is never a flag.
-    args.push("--".to_string());
+    args.push("--".to_owned());
 
     // Verbatim, safe unescaped because no shell is involved.
-    args.push(prompt.to_string());
+    args.push(prompt.to_owned());
     args
 }
 

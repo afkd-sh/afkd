@@ -73,7 +73,7 @@ fn skill_field_tables() -> Vec<Vec<String>> {
             tables
                 .last_mut()
                 .expect("a table is open")
-                .push(name.to_string());
+                .push(name.to_owned());
         }
     }
     tables
@@ -223,7 +223,7 @@ fn http(port: u16, request: &str) -> (u16, String) {
         .nth(1)
         .and_then(|code| code.parse().ok())
         .unwrap_or_else(|| panic!("the reply has no status code:\n{head}"));
-    (status, body.to_string())
+    (status, body.to_owned())
 }
 
 fn get(port: u16, path: &str) -> (u16, String) {
@@ -305,7 +305,7 @@ impl Sse {
             if read == 0 || line.trim().is_empty() {
                 break;
             }
-            headers.push(line.trim().to_string());
+            headers.push(line.trim().to_owned());
         }
         (Sse { reader }, headers)
     }
@@ -316,7 +316,7 @@ impl Sse {
             let mut line = String::new();
             match self.reader.read_line(&mut line) {
                 Ok(0) => return None,
-                Ok(_) => return Some(line.trim_end().to_string()),
+                Ok(_) => return Some(line.trim_end().to_owned()),
                 // A quiet stream is not a dead one: the read timeout is short so the
                 // deadline, not the socket, decides when this leg gives up.
                 Err(_) if Instant::now() < deadline => continue,
@@ -548,7 +548,7 @@ fn every_verb_the_page_offers_reaches_the_daemon() {
         .as_array()
         .expect("a log ring")
         .iter()
-        .map(|entry| entry["line"].as_str().unwrap_or_default().to_string())
+        .map(|entry| entry["line"].as_str().unwrap_or_default().to_owned())
         .collect();
     assert!(
         ring.iter()

@@ -131,7 +131,7 @@ mod tests {
             Arc::new(SignalListener::install().expect("install")),
             Arc::new(DaemonLog::disabled()),
         ));
-        let names = vec!["claude.brownout".to_string()];
+        let names = vec!["claude.brownout".to_owned()];
         reporter.set_status(Arc::new(StatusHandle::new(
             home.path().join("status.json"),
             &home.path().join("daemon.afkd"),

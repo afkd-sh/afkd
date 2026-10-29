@@ -254,22 +254,22 @@ pub fn webhook_config(settings: &SettingsTree) -> Result<WebhookConfig, Settings
                 0,
                 "setting `id` is required (the capability-URL secret that routes and \
                  authenticates the request)"
-                    .to_string(),
+                    .to_owned(),
             )
         })?
-        .to_string();
+        .to_owned();
     if id.is_empty() {
         return Err(bad(
             "id",
             setting_line(settings, "id"),
             "setting `id` must not be empty (an empty id is an open door any request runs)"
-                .to_string(),
+                .to_owned(),
         ));
     }
     Ok(WebhookConfig {
         id,
         id_line: setting_line(settings, "id"),
-        listen: settings.opt_scalar("listen").map(str::to_string),
+        listen: settings.opt_scalar("listen").map(str::to_owned),
         listen_line: setting_line(settings, "listen"),
     })
 }
@@ -307,7 +307,7 @@ pub fn daily_config(settings: &SettingsTree) -> Result<DailyConfig, SettingsErro
         timezone: settings
             .opt_scalar("timezone")
             .unwrap_or_default()
-            .to_string(),
+            .to_owned(),
     })
 }
 
@@ -327,7 +327,7 @@ pub fn hourly_config(settings: &SettingsTree) -> Result<HourlyConfig, SettingsEr
         timezone: settings
             .opt_scalar("timezone")
             .unwrap_or_default()
-            .to_string(),
+            .to_owned(),
     })
 }
 
@@ -351,7 +351,7 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
             0,
             "setting `day` is required and must list at least one day-of-month \
              (1..=31, `last`, or an ordinal weekday like `first-mon`/`first-weekday`)"
-                .to_string(),
+                .to_owned(),
         ));
     }
     Ok(MonthlyConfig {
@@ -362,7 +362,7 @@ pub fn monthly_config(settings: &SettingsTree) -> Result<MonthlyConfig, Settings
         timezone: settings
             .opt_scalar("timezone")
             .unwrap_or_default()
-            .to_string(),
+            .to_owned(),
         day_line: setting_line(settings, "day"),
     })
 }
@@ -474,7 +474,7 @@ fn parse_between(settings: &SettingsTree) -> Result<Option<(u32, u32)>, Settings
         return Err(bad(
             "between",
             line,
-            "`between` expects two `HH:MM` times (start and end)".to_string(),
+            "`between` expects two `HH:MM` times (start and end)".to_owned(),
         ));
     }
     let start = parse_hh_mm(&items[0]).ok_or_else(|| {
@@ -495,7 +495,7 @@ fn parse_between(settings: &SettingsTree) -> Result<Option<(u32, u32)>, Settings
         return Err(bad(
             "between",
             line,
-            "`between` start must be before end".to_string(),
+            "`between` start must be before end".to_owned(),
         ));
     }
     Ok(Some((start, end)))
@@ -526,7 +526,7 @@ fn reject_leading_tilde(paths: &[String], line: usize) -> Result<(), SettingsErr
     };
     let suggestion = match entry.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("@{{env:HOME}}{rest}"),
-        _ => "@{env:HOME}/…".to_string(),
+        _ => "@{env:HOME}/…".to_owned(),
     };
     Err(bad(
         "paths",
@@ -590,7 +590,7 @@ fn setting_line(settings: &SettingsTree, key: &str) -> usize {
 /// Builds a [`SettingsError`] for `key` at `line` with `problem`.
 fn bad(key: &str, line: usize, problem: String) -> SettingsError {
     SettingsError {
-        key: key.to_string(),
+        key: key.to_owned(),
         line,
         problem,
     }

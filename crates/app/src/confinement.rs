@@ -182,7 +182,7 @@ s :: service(interval) {
         // otherwise unreachable from a Linux box.
         for (linux, says) in [(true, "not installed"), (false, "Linux-only")] {
             let refusal = ConfinementUnavailable {
-                service: "build".to_string(),
+                service: "build".to_owned(),
                 reason: unavailable_reason_for(linux),
             };
             let msg = refusal.message();
@@ -218,15 +218,15 @@ s :: service(interval) {
             );
         }
         assert!(matches!(
-            decide_confiner(Some("s".to_string()), true),
+            decide_confiner(Some("s".to_owned()), true),
             ConfinerSelection::Confiner(_)
         ));
         let expected = ConfinementUnavailable {
-            service: "build".to_string(),
+            service: "build".to_owned(),
             reason: unavailable_reason_for(cfg!(target_os = "linux")),
         };
         assert!(matches!(
-            decide_confiner(Some("build".to_string()), false),
+            decide_confiner(Some("build".to_owned()), false),
             ConfinerSelection::Refused(r) if r == expected
         ));
     }

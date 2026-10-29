@@ -101,7 +101,7 @@ pub(crate) fn decode_event(line: &str) -> Vec<String> {
     let trimmed = line.trim_end_matches(['\n', '\r']);
     match serde_json::from_str::<Frame>(trimmed) {
         Ok(frame) => render_frame(&frame),
-        Err(_) => vec![trimmed.to_string()],
+        Err(_) => vec![trimmed.to_owned()],
     }
 }
 
@@ -135,18 +135,16 @@ fn render_block(block: &Block) -> Option<String> {
 fn tool_arg(name: &str, input: &Value) -> String {
     let str_field = |key: &str| input.get(key).and_then(Value::as_str);
     match name {
-        "Bash" => str_field("command").map(ToString::to_string),
-        "Read" | "Write" | "Edit" | "NotebookEdit" => {
-            str_field("file_path").map(ToString::to_string)
-        }
+        "Bash" => str_field("command").map(str::to_owned),
+        "Read" | "Write" | "Edit" | "NotebookEdit" => str_field("file_path").map(str::to_owned),
         "Grep" => str_field("pattern").map(|pattern| match str_field("path") {
             Some(path) => format!("{pattern} {path}"),
-            None => pattern.to_string(),
+            None => pattern.to_owned(),
         }),
-        "Glob" => str_field("pattern").map(ToString::to_string),
-        "Task" => str_field("description").map(ToString::to_string),
-        "WebFetch" => str_field("url").map(ToString::to_string),
-        "WebSearch" => str_field("query").map(ToString::to_string),
+        "Glob" => str_field("pattern").map(str::to_owned),
+        "Task" => str_field("description").map(str::to_owned),
+        "WebFetch" => str_field("url").map(str::to_owned),
+        "WebSearch" => str_field("query").map(str::to_owned),
         "TodoWrite" => {
             let count = input
                 .get("todos")
@@ -165,7 +163,7 @@ fn default_arg(input: &Value) -> String {
     input
         .as_object()
         .and_then(|obj| obj.values().find_map(Value::as_str))
-        .map_or_else(|| "…".to_string(), ToString::to_string)
+        .map_or_else(|| "…".to_owned(), str::to_owned)
 }
 
 /// Flattens a `tool_result` content into its rendered text: the string itself, or
@@ -233,7 +231,7 @@ impl StreamState {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         match serde_json::from_str::<Frame>(trimmed) {
             Ok(frame) => (render_frame(&frame), self.correlate(&frame, now)),
-            Err(_) => (vec![trimmed.to_string()], Vec::new()),
+            Err(_) => (vec![trimmed.to_owned()], Vec::new()),
         }
     }
 
@@ -701,7 +699,7 @@ mod tests {
                 vec![opened(1, 42, "Task", "sub")],
             ),
             (
-                child.to_string(),
+                child.to_owned(),
                 at(0, 0),
                 vec![opened(2, 1, "Bash", "inner")],
             ),

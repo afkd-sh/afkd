@@ -766,7 +766,7 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (i, h) in row.iter().enumerate() {
         if i > 0 && legend::gap(&row[i - 1], h) == 2 {
-            spans.push(Span::styled("  ".to_string(), base));
+            spans.push(Span::styled("  ".to_owned(), base));
         }
         match h {
             Hint::Key { keys, label, live } => {
@@ -1120,7 +1120,7 @@ fn split_geometry(area: Rect, footer_h: u16, focus: Pane) -> SplitGeometry {
 /// saying which pane you are in.
 fn pane_title(label: &str) -> Paragraph<'static> {
     Paragraph::new(Line::from(Span::styled(
-        label.to_string(),
+        label.to_owned(),
         Style::default().add_modifier(Modifier::BOLD),
     )))
 }
@@ -1154,7 +1154,7 @@ fn render_log_pane(frame: &mut ratatui::Frame<'_>, view: &LogView, area: Rect) {
         Layout::vertical([Constraint::Length(PANE_TITLE_ROWS), Constraint::Min(0)]).split(area);
     let label = match &view.scope {
         Some(node) => format!("Log · {node}"),
-        None => "Log · all".to_string(),
+        None => "Log · all".to_owned(),
     };
     frame.render_widget(pane_title(&label), chunks[0]);
     let body = chunks[1];
@@ -1509,7 +1509,7 @@ fn status_cell(
     palette: Palette,
 ) -> Span<'static> {
     Span::styled(
-        status_glyph(status, recovered).to_string(),
+        status_glyph(status, recovered).to_owned(),
         status_style(status, recovered, selected, palette),
     )
 }
@@ -1529,7 +1529,7 @@ fn dialog_item_line(text: String) -> Line<'static> {
 fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
     match model.row_card(name) {
         Some(card) => dialog_item_line(format!("{} {name}", card_icon(card))),
-        None => dialog_item_line(name.to_string()),
+        None => dialog_item_line(name.to_owned()),
     }
 }
 
@@ -1821,14 +1821,14 @@ fn peek_line_style(empty: bool, palette: Palette) -> Style {
 fn peek_prefix_spans(prefix: &str, empty: bool, palette: Palette) -> Vec<Span<'static>> {
     match prefix.split_once(TREE_BODY_BAR) {
         Some((guide, body)) if !guide.is_empty() => vec![
-            Span::styled(guide.to_string(), connector_style(palette)),
+            Span::styled(guide.to_owned(), connector_style(palette)),
             Span::styled(
                 format!("{TREE_BODY_BAR}{body}"),
                 peek_line_style(empty, palette),
             ),
         ],
         _ => vec![Span::styled(
-            prefix.to_string(),
+            prefix.to_owned(),
             peek_line_style(empty, palette),
         )],
     }
@@ -1839,7 +1839,7 @@ fn peek_prefix_spans(prefix: &str, empty: bool, palette: Palette) -> Vec<Span<'s
 /// ascending and disjoint; an empty run is skipped, and a bad one degrades to one flat span,
 /// loud in debug builds.
 fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'static>> {
-    let flat = || vec![Span::raw(cell.to_string())];
+    let flat = || vec![Span::raw(cell.to_owned())];
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut at = 0usize;
     for (range, style) in runs {
@@ -1854,9 +1854,9 @@ fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'sta
             return flat();
         };
         if !gap.is_empty() {
-            spans.push(Span::raw(gap.to_string()));
+            spans.push(Span::raw(gap.to_owned()));
         }
-        spans.push(Span::styled(run.to_string(), *style));
+        spans.push(Span::styled(run.to_owned(), *style));
         at = range.end;
     }
     if at == 0 {
@@ -1910,10 +1910,10 @@ fn service_prefix_spans(service: &str, palette: Palette) -> Vec<Span<'static>> {
                 .map(|body| (TREE_CONNECTOR_LAST, body))
         }) {
         Some((guide, body)) => vec![
-            Span::styled(guide.to_string(), guide_style),
-            Span::raw(body.to_string()),
+            Span::styled(guide.to_owned(), guide_style),
+            Span::raw(body.to_owned()),
         ],
-        None => vec![Span::raw(service.to_string())],
+        None => vec![Span::raw(service.to_owned())],
     }
 }
 
@@ -3263,11 +3263,11 @@ mod tests {
             .collect();
         // The keys whiten…
         assert!(
-            white.contains(&"x".to_string()),
+            white.contains(&"x".to_owned()),
             "the stop key whitens: {white:?}"
         );
         assert!(
-            white.contains(&"q".to_string()),
+            white.contains(&"q".to_owned()),
             "the quit key whitens: {white:?}"
         );
         // …but no dynamic text does: the needle riding the affordance never whitens.
@@ -3637,7 +3637,7 @@ mod tests {
         footers.push(list_view(&poisoned, poisoned.started, stock()).footer);
         let mut grouped = multi_service_model();
         for card in &mut grouped.cards {
-            card.group = "web.conf".to_string();
+            card.group = "web.conf".to_owned();
             card.badge = Badge::Idle;
         }
         grouped.apply_intent(UiIntent::ViewToggle);
@@ -3910,7 +3910,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "web.conf".to_string();
+            card.group = "web.conf".to_owned();
             // Park the members: a bare seed is `Badge::Starting`, which now renders the *large*
             // executing diamond 🔷; this test pins the small 🔹, so hold them armed/idle.
             card.badge = Badge::Idle;
@@ -3979,7 +3979,7 @@ mod tests {
         use crate::model::{Badge, CardModel, DashboardModel};
         let card = |name: &str, group: &str, orphan: bool| {
             let mut c = CardModel::seed(name, "monthly", false);
-            c.group = group.to_string();
+            c.group = group.to_owned();
             c.badge = Badge::Idle;
             c.orphan = orphan;
             c
@@ -4159,7 +4159,7 @@ mod tests {
         stopped.badge = Badge::Stopped;
         let mut m = DashboardModel::seed("root.conf", Instant::now(), vec![idle, stopped]);
         for card in &mut m.cards {
-            card.group = "harbour.conf".to_string();
+            card.group = "harbour.conf".to_owned();
             card.last_activity_at = Some(m.started);
         }
         // The board boots flat (ADR-0066 amendment) and these tests render the grouped tree, so
@@ -4420,7 +4420,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = long.to_string();
+            card.group = long.to_owned();
             card.badge = Badge::Idle;
         }
         // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
@@ -4490,9 +4490,9 @@ mod tests {
                 CardModel::seed("infra_job", "manual", false),
             ],
         );
-        m.cards[0].group = "lunchbox.conf".to_string();
-        m.cards[1].group = "lunchbox.conf".to_string();
-        m.cards[2].group = "infra.conf".to_string();
+        m.cards[0].group = "lunchbox.conf".to_owned();
+        m.cards[1].group = "lunchbox.conf".to_owned();
+        m.cards[2].group = "infra.conf".to_owned();
         // A crashed member of lunchbox.conf; the group is collapsed by default (ADR-0066),
         // so the crash must ride the header alone.
         m.cards[1].badge = Badge::Crashed;
@@ -4544,7 +4544,7 @@ mod tests {
             ],
         );
         for c in &mut m.cards {
-            c.group = "lunchbox.conf".to_string();
+            c.group = "lunchbox.conf".to_owned();
             c.badge = Badge::Idle;
         }
         // The board boots flat (ADR-0066 amendment) and this test renders the grouped tree, so
@@ -5012,7 +5012,7 @@ mod tests {
         let x = header_x(buf, w, label)? as u16;
         let width = label.chars().count() as u16;
         let y = (0..h).find(|&y| row_text(buf, y, w).contains(service))?;
-        Some(column_slice(buf, w, x, width, y).trim().to_string())
+        Some(column_slice(buf, w, x, width, y).trim().to_owned())
     }
 
     /// The **untrimmed** glyphs of a column span on one row — the padding included, which is
@@ -5507,7 +5507,7 @@ mod tests {
         use crate::tracetree::NodeStatus;
         let row = |service: &str, kind: RowKind| Row {
             name_range: 0..service.len(),
-            service: service.to_string(),
+            service: service.to_owned(),
             name: String::new(),
             trigger: String::new(),
             liveness: String::new(),
@@ -5566,7 +5566,7 @@ mod tests {
             ],
         );
         for card in &mut group.cards {
-            card.group = "root.conf".to_string();
+            card.group = "root.conf".to_owned();
         }
         // The board boots flat (ADR-0066 amendment), where there is nothing to fold; the tree
         // lands collapsed, so expanding it brings the long members on screen.
@@ -5584,7 +5584,7 @@ mod tests {
                 ],
             );
             for c in &mut m.cards {
-                c.group = "lunchbox".to_string();
+                c.group = "lunchbox".to_owned();
                 c.badge = Badge::Idle;
             }
             m.cards[0].badge = Badge::Busy;
@@ -5675,7 +5675,7 @@ mod tests {
             ],
         );
         for c in &mut grouped.cards {
-            c.group = "lunchbox.conf".to_string();
+            c.group = "lunchbox.conf".to_owned();
             c.badge = Badge::Idle;
         }
         grouped.select_initial();
@@ -5734,7 +5734,7 @@ mod tests {
             ],
         );
         for c in &mut m.cards {
-            c.group = "lunchbox".to_string();
+            c.group = "lunchbox".to_owned();
             c.badge = Badge::Idle;
         }
         m.cards[0].badge = Badge::Busy;
@@ -5786,7 +5786,7 @@ mod tests {
                         "Every 5m",
                         false,
                     );
-                    extra.group = "lunchbox".to_string();
+                    extra.group = "lunchbox".to_owned();
                     extra.badge = Badge::Idle;
                     m.cards.push(extra);
                 }
@@ -5971,7 +5971,7 @@ mod tests {
         // a run so the Usage two-up carries real counters.
         m.cards[0].trigger_detail = "kanban · board https://kanban.test/b/abc · \
              pick_from Up for Grabs · every 30s"
-            .to_string();
+            .to_owned();
         m.cards[0].trigger_fields = vec![
             ("board".into(), "https://kanban.test/b/abc".into()),
             ("pick_from".into(), "Up for Grabs".into()),
@@ -6073,7 +6073,7 @@ mod tests {
     fn described_info_lines(sentence: &str, w: u16, h: u16) -> Vec<String> {
         use ratatui::backend::TestBackend;
         let mut m = one_service_model();
-        m.cards[0].description = sentence.to_string();
+        m.cards[0].description = sentence.to_owned();
         m.apply_intent(UiIntent::InfoToggle);
         let view = info_view(&m, m.started, stock()).expect("the info view is open");
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -6464,7 +6464,7 @@ mod tests {
     /// The symbol at `(x, y)` in a render buffer (empty string off the grid).
     fn glyph(buf: &ratatui::buffer::Buffer, x: u16, y: u16) -> String {
         buf.cell((x, y))
-            .map(|c| c.symbol().to_string())
+            .map(|c| c.symbol().to_owned())
             .unwrap_or_default()
     }
 
@@ -6838,7 +6838,7 @@ mod tests {
                 .iter()
                 .collect::<String>()
                 .trim_matches(|c: char| c == '─' || c == ' ')
-                .to_string(),
+                .to_owned(),
             top_gutter,
             bottom_gutter,
             body: inner[top_gutter..inner.len() - bottom_gutter].to_vec(),
@@ -6917,10 +6917,10 @@ mod tests {
         let (w, h) = (100u16, 44u16);
         let first_datum = |what: &str| -> String {
             match what {
-                "disconnected" => DISCONNECTED_LINE.to_string(),
+                "disconnected" => DISCONNECTED_LINE.to_owned(),
                 // The force modal opens on its blast-radius heading, the fan-outs on their
                 // first target (painted: a wide glyph claims two cells).
-                "force" => "Force-stop 4 stuck services?".to_string(),
+                "force" => "Force-stop 4 stuck services?".to_owned(),
                 _ => as_painted(&dialog_targets()[0]),
             }
         };
@@ -7099,7 +7099,7 @@ mod tests {
         use crate::model::CardModel;
         let card = |name: &str, group: &str, badge: Badge| {
             let mut c = CardModel::seed(name, "kanban", false);
-            c.group = group.to_string();
+            c.group = group.to_owned();
             c.badge = badge;
             c
         };
@@ -7317,7 +7317,7 @@ mod tests {
         use crate::model::CardModel;
         let card = |name: &str, group: &str, badge: Badge| {
             let mut c = CardModel::seed(name, "kanban", false);
-            c.group = group.to_string();
+            c.group = group.to_owned();
             c.badge = badge;
             c
         };
@@ -7818,7 +7818,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "web.conf".to_string();
+            card.group = "web.conf".to_owned();
             card.badge = Badge::Idle; // hold the small 🔹 diamond (2-cell default icon)
         }
         // Give the last member (`nightly`, drawn with the `└─` connector) an activity node.
@@ -8151,7 +8151,7 @@ mod tests {
             ],
         );
         for card in &mut m.cards {
-            card.group = "web.conf".to_string();
+            card.group = "web.conf".to_owned();
             card.badge = Badge::Idle;
         }
         if let Some(label) = label {
@@ -8676,7 +8676,7 @@ mod tests {
     /// A sample [`LogView`] with `body` lines and no scrollbar, for the render tests.
     fn sample_log_view() -> LogView {
         LogView {
-            lines: vec!["alpha".to_string(), "beta".to_string()],
+            lines: vec!["alpha".to_owned(), "beta".to_owned()],
             scrollbar: None,
             scope: None,
         }
@@ -8688,18 +8688,18 @@ mod tests {
     fn sample_info_view() -> InfoView {
         use crate::infoview::Section;
         InfoView {
-            title: "afkd › svc · idle".to_string(),
+            title: "afkd › svc · idle".to_owned(),
             // No `About` band by default — the band-specific tests clone this and set it,
             // so every existing render assertion keeps its unshifted row numbers.
             about: None,
             sections: vec![
                 Section {
-                    header: "Identity".to_string(),
-                    rows: vec![InfoRow::Field(("state".to_string(), "idle".to_string()))],
+                    header: "Identity".to_owned(),
+                    rows: vec![InfoRow::Field(("state".to_owned(), "idle".to_owned()))],
                 },
                 Section {
-                    header: "Usage".to_string(),
-                    rows: vec![InfoRow::Field(("runs".to_string(), "3".to_string()))],
+                    header: "Usage".to_owned(),
+                    rows: vec![InfoRow::Field(("runs".to_owned(), "3".to_owned()))],
                 },
             ],
             state_badge: Badge::Idle,
@@ -8942,7 +8942,7 @@ mod tests {
         );
         for (card, &(_, orphan, stale, badge, executing, ..)) in m.cards.iter_mut().zip(&rows) {
             // A live daemon sends the literal 🔹; the seed would arm it `Starting`.
-            card.icon = DEFAULT_ICON.to_string();
+            card.icon = DEFAULT_ICON.to_owned();
             (card.orphan, card.stale, card.badge) = (orphan, stale, badge);
             if executing {
                 card.in_flight_since = Some(m.started);
@@ -8993,7 +8993,7 @@ mod tests {
         let client = env!("CARGO_PKG_VERSION");
         for daemon in [client, "9.9.9", "0.0.1"] {
             let mut m = one_service_model();
-            m.version = daemon.to_string();
+            m.version = daemon.to_owned();
             for palette in [Palette::Ansi, Palette::Plain] {
                 let terminal = render_list_buf(&m, w, h, palette);
                 let buf = terminal.backend().buffer();
@@ -9211,7 +9211,7 @@ mod tests {
                 (0..w).find(|&x| glyph(buf, x, hdr) != " "),
                 glyph(buf, 0, hdr)
             ),
-            (Some(0), TREE_CHEVRON_EXPANDED.to_string()),
+            (Some(0), TREE_CHEVRON_EXPANDED.to_owned()),
             "the group header opens on its chevron at column 0: {:?}",
             row_text(buf, hdr, w),
         );
@@ -9232,7 +9232,7 @@ mod tests {
         );
         assert_eq!(
             peer,
-            card_icon(&m.cards[2]).to_string(),
+            card_icon(&m.cards[2]).to_owned(),
             "…and carries its icon there, in the group-icon column",
         );
 
@@ -9989,13 +9989,13 @@ mod tests {
     /// The bottom row of a rendered buffer — the footer's last line, where a flash sits —
     /// trimmed of the padding the row carries past the text.
     fn bottom_row(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> String {
-        row_text(buf, h - 1, w).trim_end().to_string()
+        row_text(buf, h - 1, w).trim_end().to_owned()
     }
 
     /// `line` as [`bottom_row`] reads it back: [`as_painted`]'s filler after each wide glyph,
     /// trimmed like the row (a line ending on a wide glyph loses that filler too).
     fn painted_line(line: &str) -> String {
-        as_painted(line).trim_end().to_string()
+        as_painted(line).trim_end().to_owned()
     }
 
     #[test]
@@ -10413,7 +10413,7 @@ mod tests {
             c.badge = badge.unwrap_or(own);
             c.stale = stale;
             if let Some(icon) = icon {
-                c.icon = icon.to_string();
+                c.icon = icon.to_owned();
             }
             c
         };
@@ -10499,7 +10499,7 @@ mod tests {
                     cursor = x;
                 }
                 last = Some((x, y));
-                let emitted = (x, y, cell.symbol().to_string(), cursor);
+                let emitted = (x, y, cell.symbol().to_owned(), cursor);
                 cursor = cursor.saturating_add(cell.cell_width());
                 emitted
             })
@@ -10514,7 +10514,7 @@ mod tests {
                 let cell = buf.cell((x, y))?;
                 let symbol = cell.symbol();
                 (symbol.contains('\u{FE0F}') && cell.cell_width() > 1)
-                    .then(|| (x, y, symbol.to_string()))
+                    .then(|| (x, y, symbol.to_owned()))
             })
             .collect()
     }
@@ -10668,7 +10668,7 @@ mod tests {
     fn long_lane_board(w: u16) -> DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.io") {
-            card.queue = "ops.an-extremely-long-lane-name-indeed-yes".to_string();
+            card.queue = "ops.an-extremely-long-lane-name-indeed-yes".to_owned();
         }
         crate::model::testkit::drop_lane(&mut m, "ops.io");
         crate::model::testkit::set_lane(
@@ -10687,7 +10687,7 @@ mod tests {
     fn sepless_lane_board(w: u16) -> DashboardModel {
         let mut m = stamped_queue_board(w);
         for card in m.cards.iter_mut().filter(|c| c.queue == "ops.gpu") {
-            card.queue = "bulk".to_string();
+            card.queue = "bulk".to_owned();
         }
         crate::model::testkit::drop_lane(&mut m, "ops.gpu");
         crate::model::testkit::set_lane(&mut m, "bulk", 3, 2, 1);
@@ -11390,9 +11390,9 @@ mod tests {
         let styled = Style::default().add_modifier(Modifier::BOLD);
         let spans = || {
             vec![
-                Span::raw("🧵 ops.gpu   ".to_string()),
+                Span::raw("🧵 ops.gpu   ".to_owned()),
                 Span::styled("▮▮", styled),
-                Span::raw("▯ ╎ ∙".to_string()),
+                Span::raw("▯ ╎ ∙".to_owned()),
             ]
         };
         let whole: String = spans().iter().map(|s| s.content.to_string()).collect();
@@ -11449,7 +11449,7 @@ mod tests {
     fn family_body(m: &DashboardModel, w: u16) -> Vec<String> {
         body_rows(m, m.started + Duration::from_secs(250), w, 14)
             .into_iter()
-            .map(|row| row.trim_end().to_string())
+            .map(|row| row.trim_end().to_owned())
             .collect()
     }
 
@@ -11466,7 +11466,7 @@ mod tests {
             .map(|y| {
                 column_slice(buf, w, x, STATE_COL_WIDTH, y)
                     .trim()
-                    .to_string()
+                    .to_owned()
             })
             .collect()
     }
@@ -11628,7 +11628,7 @@ mod tests {
             .retain(|c| !c.name.starts_with("selfdev.develop.") || c.name == "selfdev.develop.0");
         for card in &mut single.cards {
             if let Some(base) = card.name.strip_suffix(".0") {
-                card.name = base.to_string();
+                card.name = base.to_owned();
             }
         }
         single.regroup_families();
