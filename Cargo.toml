@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.452"
+version = "0.2.453"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -91,12 +91,16 @@ missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 # Rust book ch. 7: a module with children is `foo.rs` beside `foo/`, never `foo/mod.rs`.
 mod_module_files = "warn"
+# Clippy's lint list: a pure fn is `#[must_use]`, so a call whose result is dropped warns.
+must_use_candidate = "warn"
 # Clippy's lint list: a parameter the body only reads is taken by `&`, not `&mut`.
 needless_pass_by_ref_mut = "warn"
 # Clippy's lint list: a trait method's impl keeps the trait's parameter names.
 renamed_function_params = "warn"
 # Clippy's lint list: a pattern that binds every field has no `..`.
 rest_pat_in_fully_bound_structs = "warn"
+# Clippy's lint list: a method returning `Self` is `#[must_use]`, so a dropped builder call warns.
+return_self_not_must_use = "warn"
 # Clippy's lint list: a `&str` becomes a `String` by `to_owned()`, not `to_string()`.
 str_to_string = "warn"
 # Clippy's lint list: no `todo!` is left in.

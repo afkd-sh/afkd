@@ -14,6 +14,7 @@ pub struct Steer {
 
 impl Steer {
     /// Every write so far.
+    #[must_use]
     pub fn writes(&self) -> Vec<(PathBuf, String)> {
         lock(&self.writes).clone()
     }

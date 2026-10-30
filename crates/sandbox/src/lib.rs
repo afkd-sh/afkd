@@ -148,11 +148,13 @@ impl PolicyError {
     }
 
     /// The diagnostic message.
+    #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
 
     /// The source line the fault concerns (`0` when none).
+    #[must_use]
     pub fn line(&self) -> usize {
         self.line
     }
@@ -250,6 +252,7 @@ pub fn validate(stack: &SandboxStack) -> Result<(), PolicyError> {
 /// Whether any attachment in `stack` declares a `@{run:KEY}` reference, for `doctor`'s
 /// dry-run to say its run paths were checked against a stand-in. Key-blind, over every
 /// value, and over the declarations rather than a composed grant.
+#[must_use]
 pub fn names_run_path(stack: &SandboxStack) -> bool {
     stack
         .0

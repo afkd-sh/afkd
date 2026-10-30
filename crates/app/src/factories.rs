@@ -210,6 +210,7 @@ impl ProviderRegistry {
 
     /// Discovers what is installed here, every manifest fault a located [`Finding`]:
     /// `validate`'s constructor. Every plugin that did load is held.
+    #[must_use]
     pub fn installed() -> (Self, Vec<Finding>) {
         let (plugins, faults) = Plugins::discover();
         let findings = faults

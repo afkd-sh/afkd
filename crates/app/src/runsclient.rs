@@ -28,6 +28,7 @@ pub enum RunsAnswer {
 /// Infallible: a home that does not resolve is the
 /// [`AnchorUnset`](crate::RunsError::AnchorUnset) reason. Needs a live daemon, so
 /// `e2e_runs.rs` covers this body.
+#[must_use]
 pub fn query_runs(service: Option<String>, target: Option<String>) -> RunsAnswer {
     let Some(mut target) = client::remote(target) else {
         return local(service.as_deref());

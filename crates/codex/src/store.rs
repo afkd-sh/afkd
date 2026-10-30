@@ -22,6 +22,7 @@ pub struct SessionStore {
 
 impl SessionStore {
     /// A store persisting to `path`, or a permanently-empty one when `path` is `None`.
+    #[must_use]
     pub fn at(path: Option<PathBuf>) -> Self {
         Self {
             path,

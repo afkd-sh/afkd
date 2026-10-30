@@ -22,11 +22,13 @@ pub struct CommandStatus {
 
 impl CommandStatus {
     /// A clean exit (code 0).
+    #[must_use]
     pub fn ok() -> Self {
         Self::code(0)
     }
 
     /// An exit carrying `code`.
+    #[must_use]
     pub fn code(code: i32) -> Self {
         Self {
             code: Some(code),
@@ -35,6 +37,7 @@ impl CommandStatus {
     }
 
     /// Termination by a signal, with no exit status.
+    #[must_use]
     pub fn signalled() -> Self {
         Self {
             code: None,
@@ -44,6 +47,7 @@ impl CommandStatus {
 
     /// The call's timeout expired and its group was stopped: signalled, with no exit
     /// status.
+    #[must_use]
     pub fn timed_out() -> Self {
         Self {
             code: None,
@@ -52,6 +56,7 @@ impl CommandStatus {
     }
 
     /// Whether the command succeeded (exit code 0).
+    #[must_use]
     pub fn succeeded(&self) -> bool {
         self.code == Some(0)
     }
@@ -64,6 +69,7 @@ impl CommandStatus {
 
     /// Whether the call's own timeout stopped it, so a `$` line's fault can say so rather
     /// than `killed by a signal`.
+    #[must_use]
     pub fn was_timed_out(&self) -> bool {
         self.timed_out
     }
@@ -90,6 +96,7 @@ pub struct CommandOutcome {
 impl CommandOutcome {
     /// A clean, instant, silent outcome: the mock default and the neutral value for paths
     /// that measure nothing.
+    #[must_use]
     pub fn ok() -> Self {
         Self {
             status: CommandStatus::ok(),
@@ -112,6 +119,7 @@ pub enum ShellCommand {
 
 impl ShellCommand {
     /// The script `/bin/sh -c` runs: the line, or `"$@"` for a program and its arguments.
+    #[must_use]
     pub fn script(&self) -> &str {
         match self {
             Self::Line(line) => line,
@@ -120,6 +128,7 @@ impl ShellCommand {
     }
 
     /// The positional arguments the script is given; none for a line.
+    #[must_use]
     pub fn items(&self) -> &[String] {
         match self {
             Self::Line(_) => &[],
@@ -130,6 +139,7 @@ impl ShellCommand {
     /// The command as the run tree and run log show it: a line as written, a program
     /// and its arguments as the command line they are, each item that needs it
     /// [shell-quoted](shell_quote): `docker stop 'my box'`.
+    #[must_use]
     pub fn label(&self) -> String {
         match self {
             Self::Line(line) => line.clone(),
@@ -169,6 +179,7 @@ fn is_bare_word(item: &str, program: bool) -> bool {
 
 /// `text` as exactly one `/bin/sh` word: single-quoted, each `'` written `'\''`
 /// (§7.11). The empty string is `''`, still one word.
+#[must_use]
 pub fn shell_quote(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('\'');
@@ -234,6 +245,7 @@ pub struct ShellOutcome {
 
 impl ShellOutcome {
     /// A clean, instant, silent exit — the mock default.
+    #[must_use]
     pub fn ok() -> Self {
         Self {
             end: ShellEnd::Exited(0),

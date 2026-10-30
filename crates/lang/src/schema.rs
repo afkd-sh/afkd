@@ -36,22 +36,26 @@ pub struct Schema {
 
 impl Schema {
     /// A schema of `keys`.
+    #[must_use]
     pub fn new(keys: Vec<Key>) -> Self {
         Self { keys }
     }
 
     /// Key `name`, if the schema has it.
+    #[must_use]
     pub fn key(&self, name: &str) -> Option<&Key> {
         self.keys.iter().find(|key| key.name == name)
     }
 
     /// Every key's name, in order.
+    #[must_use]
     pub fn names(&self) -> Vec<&str> {
         self.keys.iter().map(|key| key.name.as_str()).collect()
     }
 
     /// This schema's keys, then those of `other` it does not have: a key of the same
     /// name is this schema's.
+    #[must_use]
     pub fn with(mut self, other: &Self) -> Self {
         for key in &other.keys {
             if self.key(&key.name).is_none() {
@@ -79,6 +83,7 @@ pub struct Key {
 
 impl Key {
     /// An optional key of type `ty`, with no default or jitter.
+    #[must_use]
     pub fn new(name: &str, ty: ValueType) -> Self {
         Self {
             name: name.into(),
@@ -90,18 +95,21 @@ impl Key {
     }
 
     /// The key, required.
+    #[must_use]
     pub fn required(mut self) -> Self {
         self.required = true;
         self
     }
 
     /// The key, taking a jitter range.
+    #[must_use]
     pub fn jitter(mut self) -> Self {
         self.jitter = true;
         self
     }
 
     /// The key, defaulting to `value`.
+    #[must_use]
     pub fn default(mut self, value: Value) -> Self {
         self.default = Some(value);
         self
@@ -164,22 +172,26 @@ pub enum ValueType {
 
 impl ValueType {
     /// A string that may be any text.
+    #[must_use]
     pub fn string() -> Self {
         Self::Str(StrRule::Any)
     }
 
     /// Bare words `words`.
+    #[must_use]
     pub fn words(words: &[&str]) -> Self {
         Self::Enum(words.iter().map(|w| w.to_string()).collect())
     }
 
     /// A list of `item`.
+    #[must_use]
     pub fn list(item: Self) -> Self {
         Self::List(Box::new(item))
     }
 
     /// The checked type a value of this key has, for typing it; `None` for what only
     /// bare words or a body make.
+    #[must_use]
     pub fn ty(&self) -> Option<Type> {
         Some(match self {
             Self::Int { .. } => Type::Int,
@@ -257,6 +269,7 @@ pub struct SlotSig {
 
 impl SlotSig {
     /// A slot run at `timing`, passed `params`, returning nothing.
+    #[must_use]
     pub fn new(timing: Timing, params: Vec<SlotParam>) -> Self {
         Self {
             timing,
@@ -266,6 +279,7 @@ impl SlotSig {
     }
 
     /// `key proc(a: T, b: U)`, the slot's whole signature, as a hint writes it.
+    #[must_use]
     pub fn head(&self, key: &str) -> String {
         format!("{key} {}", self.value())
     }
@@ -297,6 +311,7 @@ pub struct SlotParam {
 
 impl SlotParam {
     /// A parameter `name` of type `ty`.
+    #[must_use]
     pub fn new(name: &str, ty: Type) -> Self {
         Self {
             name: name.into(),
@@ -305,6 +320,7 @@ impl SlotParam {
     }
 
     /// `name: T`, as a slot writes it.
+    #[must_use]
     pub fn shown(&self) -> String {
         format!("{}: {}", self.name, self.ty)
     }
@@ -312,6 +328,7 @@ impl SlotParam {
 
 /// The parameters of a run slot (§12.6): the run, then the claimed item when the kind
 /// claims one.
+#[must_use]
 pub fn run_params(item: Option<Type>) -> Vec<SlotParam> {
     let mut params = vec![SlotParam::new("run", Type::Run)];
     params.extend(item.map(|ty| SlotParam::new("item", ty)));
@@ -320,6 +337,7 @@ pub fn run_params(item: Option<Type>) -> Vec<SlotParam> {
 
 /// The parameters of a trigger hook run at `timing` (§13.8): only the item before the
 /// run, which does not exist yet; a run slot's otherwise, and the outcome after the run.
+#[must_use]
 pub fn hook_params(timing: Timing, item: Option<Type>) -> Vec<SlotParam> {
     if timing == Timing::PreRun {
         return item
@@ -441,6 +459,7 @@ const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 
 /// `queue { … }` (§11.1).
+#[must_use]
 pub fn queue() -> Schema {
     Schema::new(vec![Key::new(
         "capacity",
@@ -453,6 +472,7 @@ pub fn queue() -> Schema {
 }
 
 /// `sandbox { … }` (§10.1).
+#[must_use]
 pub fn sandbox() -> Schema {
     let paths = || ValueType::list(ValueType::Str(StrRule::Absolute));
     Schema::new(vec![
@@ -466,6 +486,7 @@ pub fn sandbox() -> Schema {
 }
 
 /// The keys every worker kind has, compiled in or a plugin's (§9.1).
+#[must_use]
 pub fn worker_common() -> Schema {
     Schema::new(vec![
         Key::new("timeout", ValueType::Duration).default(ms(HOUR)),
@@ -482,6 +503,7 @@ pub fn worker_common() -> Schema {
 pub const AGENT_KINDS: [&str; 2] = ["claude", "codex"];
 
 /// `agent(kind) { … }` for compiled-in `kind` (§9.1), afkd's common keys included.
+#[must_use]
 pub fn agent(kind: &str) -> Option<Schema> {
     let strings = || ValueType::list(ValueType::string());
     let own = match kind {
@@ -520,6 +542,7 @@ pub fn agent(kind: &str) -> Option<Schema> {
 
 /// The keys every service has, whatever its trigger kind (§12.1): `on_run` passed
 /// nothing, as [`service`] fills it from the kind.
+#[must_use]
 pub fn service_reserved() -> Schema {
     let slot = |timing| ValueType::Slot(SlotSig::new(timing, Vec::new()));
     Schema::new(vec![
@@ -558,6 +581,7 @@ pub fn service_reserved() -> Schema {
 
 /// `service(kind) { … }` for trigger `kind` (§12.1, §12.6): the reserved keys, `on_run`
 /// passed what the kind passes, then the kind's own keys and hooks.
+#[must_use]
 pub fn service(kind: &KindSchema) -> Schema {
     let mut schema = service_reserved();
     for key in &mut schema.keys {
@@ -577,6 +601,7 @@ pub const TRIGGER_KINDS: [&str; 7] = [
 
 /// The day tokens of a `monthly` trigger besides ints (§13.4): `last`, and every
 /// `<ordinal>_<weekday>`.
+#[must_use]
 pub fn monthly_day_words() -> Vec<String> {
     let mut words = vec!["last".to_owned()];
     for ordinal in ORDINAL_TOKENS {
@@ -589,6 +614,7 @@ pub fn monthly_day_words() -> Vec<String> {
 
 /// Compiled-in trigger `kind`'s schema (§13.1-§13.7), with its `on_run`'s parameters
 /// (§12.6). None of them claims.
+#[must_use]
 pub fn trigger(kind: &str) -> Option<KindSchema> {
     let strings = || ValueType::list(ValueType::string());
     let day = || Key::new("day", ValueType::list(ValueType::words(WEEKDAY_TOKENS)));
@@ -653,6 +679,7 @@ pub fn trigger(kind: &str) -> Option<KindSchema> {
 }
 
 /// The keys afkd reads from every claim-bearing trigger kind (§13.8).
+#[must_use]
 pub fn claim_common() -> Schema {
     Schema::new(vec![
         Key::new("every", ValueType::Duration)
@@ -672,6 +699,7 @@ pub fn claim_common() -> Schema {
 /// A plugin's `kind` as afkd checks it: a claim-bearing trigger gets afkd's claim keys
 /// (§13.8) and a worker afkd's common keys (§9.1), each shadowing a manifest key of the
 /// same name.
+#[must_use]
 pub fn plugin_kind(kind: &KindSchema, worker: bool) -> KindSchema {
     let afkd = if worker {
         worker_common()
@@ -689,6 +717,7 @@ pub fn plugin_kind(kind: &KindSchema, worker: bool) -> KindSchema {
 }
 
 /// The `daemon { … }` block (§17.1).
+#[must_use]
 pub fn daemon() -> Schema {
     Schema::new(vec![
         Key::new("runs_dir", ValueType::Str(StrRule::Absolute)),
@@ -699,6 +728,7 @@ pub fn daemon() -> Schema {
 
 /// The client file `top.afkd` (§17.2). `keys` is checked for shape only: its scopes,
 /// actions and chords are the keymap's.
+#[must_use]
 pub fn top() -> Schema {
     Schema::new(vec![
         Key::new("endpoint", ValueType::string()),

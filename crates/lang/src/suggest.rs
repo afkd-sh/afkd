@@ -15,6 +15,7 @@ const MAX_DISTANCE: usize = 2;
 /// by Levenshtein distance when that distance is at most two and less than the
 /// input's length, so a short input needs a tight match. Ties go to the earliest
 /// candidate.
+#[must_use]
 pub fn nearest<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str> {
     if input.is_empty() {
         return None;

@@ -57,6 +57,7 @@ struct StopState {
 
 impl StopToken {
     /// A fresh, un-flipped token.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -74,12 +75,14 @@ impl StopToken {
 
     /// Whether the token is winding down, the level a reader checks before starting
     /// something: a poll, a claim, an attempt, another wait.
+    #[must_use]
     pub fn is_stopped(&self) -> bool {
         lock(&self.inner.state).stopped
     }
 
     /// Whether the token is cancelled, the level a reader checks before abandoning work in
     /// hand: the evaluator's per-statement check and `parallel`'s launch loop.
+    #[must_use]
     pub fn is_cancelled(&self) -> bool {
         lock(&self.inner.state).cancelled
     }
@@ -88,6 +91,7 @@ impl StopToken {
     /// be flipped on its own. A `parallel` runs each branch under one, so it can cancel the
     /// remaining siblings on the first fault. A child of a cancelled parent is born
     /// cancelled and unlinked; of a wound-down parent, born wound down and linked.
+    #[must_use]
     pub fn child(&self) -> Self {
         let child = Self::new();
         let mut state = lock(&self.inner.state);
@@ -106,6 +110,10 @@ impl StopToken {
 
     /// Blocks up to `dur`, returning [`WaitOutcome::Interrupted`] the moment the token is
     /// flipped, or at once if it already is.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "a poll loop sleeps on it and reads is_stopped() next, so it may drop the outcome"
+    )]
     pub fn wait_timeout(&self, dur: Duration) -> WaitOutcome {
         let state = lock(&self.inner.state);
         if state.stopped {

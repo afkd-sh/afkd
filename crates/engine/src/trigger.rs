@@ -135,6 +135,7 @@ impl IntervalTrigger {
     pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(1);
 
     /// An interval trigger running every `every`, building each run from `base`.
+    #[must_use]
     pub fn new(every: DurationSpec, base: RunContext) -> Self {
         Self {
             every,
@@ -146,6 +147,7 @@ impl IntervalTrigger {
     }
 
     /// Attaches the observer the drive loop reports its next-run countdown to.
+    #[must_use]
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.report = report;
         self
@@ -153,12 +155,14 @@ impl IntervalTrigger {
 
     /// Attaches the durable next-due record (`catch_up`), so the countdown survives a restart
     /// and one period missed while afkd was down is made up.
+    #[must_use]
     pub fn with_due(mut self, due: DueTracker) -> Self {
         self.due = Some(due);
         self
     }
 
     /// An interval trigger using [`Self::DEFAULT_INTERVAL`].
+    #[must_use]
     pub fn with_default_interval(base: RunContext) -> Self {
         Self::new(DurationSpec::Fixed(Self::DEFAULT_INTERVAL), base)
     }
@@ -245,6 +249,7 @@ impl std::fmt::Debug for CalendarTrigger {
 impl CalendarTrigger {
     /// A calendar trigger running on `schedule`, reading civil time through `wall` and
     /// building each run from `base`.
+    #[must_use]
     pub fn new(
         schedule: Schedule,
         wall: Box<dyn WallClock + Send + Sync>,
@@ -261,6 +266,7 @@ impl CalendarTrigger {
     }
 
     /// Attaches the observer the drive loop reports its next-run countdown to.
+    #[must_use]
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.report = report;
         self
@@ -268,6 +274,7 @@ impl CalendarTrigger {
 
     /// Attaches the durable next-due record (`catch_up`), so an instant that passed while afkd
     /// was down or the host was asleep is made up once.
+    #[must_use]
     pub fn with_due(mut self, due: DueTracker) -> Self {
         self.due = Some(due);
         self
@@ -493,6 +500,7 @@ impl ManualTrigger {
     pub(crate) const IDLE_CAP: Duration = Duration::from_secs(3600);
 
     /// A `manual` trigger building each run from `base`, running only on the operator's `[t]`.
+    #[must_use]
     pub fn new(base: RunContext) -> Self {
         Self {
             base,

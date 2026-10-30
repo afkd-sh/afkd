@@ -14,6 +14,7 @@ pub struct Ring<T> {
 impl<T> Ring<T> {
     /// A ring holding at most `capacity` values. A zero capacity is clamped to 1 so a
     /// push always retains the most recent value.
+    #[must_use]
     pub fn new(capacity: usize) -> Self {
         let capacity = capacity.max(1);
         Self {
@@ -32,21 +33,25 @@ impl<T> Ring<T> {
 
     /// The retained values, oldest first. An iterator rather than a slice: a `VecDeque` can
     /// wrap, and a slice would need a `&mut` `make_contiguous`.
+    #[must_use]
     pub fn iter(&self) -> vec_deque::Iter<'_, T> {
         self.values.iter()
     }
 
     /// How many values are currently retained.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.values.len()
     }
 
     /// Whether the ring holds no values yet.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
     /// The ring's current capacity.
+    #[must_use]
     pub fn capacity(&self) -> usize {
         self.capacity
     }

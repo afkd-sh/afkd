@@ -202,17 +202,20 @@ impl TraceTree {
     }
 
     /// The root ids, in open order.
+    #[must_use]
     pub fn roots(&self) -> &[u64] {
         &self.roots
     }
 
     /// A node by id, or `None` if unknown or evicted.
+    #[must_use]
     pub fn get(&self, id: u64) -> Option<&Node> {
         self.nodes.get(&id)
     }
 
     /// The greatest retained id, or `None` when empty. Ids grow in open order and eviction
     /// never reassigns them, so this is the newest-opened node: the edge follow anchors on.
+    #[must_use]
     pub fn newest(&self) -> Option<u64> {
         self.nodes.keys().next_back().copied()
     }
@@ -244,6 +247,7 @@ impl TraceTree {
     }
 
     /// The newest `n` retained nodes, oldest first.
+    #[must_use]
     pub fn recent(&self, n: usize) -> Vec<&Node> {
         let mut recent: Vec<&Node> = self.nodes.values().rev().take(n).collect();
         recent.reverse();
@@ -251,11 +255,13 @@ impl TraceTree {
     }
 
     /// The number of retained nodes.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
     /// Whether the tree holds no nodes.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }

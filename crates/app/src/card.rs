@@ -65,6 +65,7 @@ pub struct ValidateCard {
 
 /// Composes the whole card for `report`, the validation of `root`: the single composer, local
 /// and daemon-side alike.
+#[must_use]
 pub fn validate_card(root: &str, report: &ValidationReport) -> ValidateCard {
     let (subject, k_files) = verdict_subject(root, &report.errors);
     ValidateCard {
@@ -85,6 +86,7 @@ pub fn validate_card(root: &str, report: &ValidationReport) -> ValidateCard {
 
 /// Merges errors and warnings into one list sorted stably by `(file, line)`, so ties keep
 /// discovery order. Public for the CLI's row-level tests.
+#[must_use]
 pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> Vec<CardRow> {
     // The sort keys, kept beside the rows rather than on them.
     let mut rows: Vec<(CardRow, (String, usize))> =
@@ -174,6 +176,7 @@ pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> 
 pub const MAX_ERRORS_PER_FILE: usize = 200;
 
 /// The line standing for a file's errors past the cap, shared with `afkd fmt`.
+#[must_use]
 pub fn more_errors_line(file: &str, more: usize) -> String {
     format!("... and {more} more in {file}")
 }
@@ -193,6 +196,7 @@ pub enum CardLine<'a> {
 
 /// What the text card prints of `rows`: each file's errors past the cap give way to one
 /// [`CardLine::More`] after its last row. Warnings are neither capped nor counted.
+#[must_use]
 pub fn card_lines(rows: &[CardRow]) -> Vec<CardLine<'_>> {
     // Each file's tally, and each row's file as an index into them, hashed once.
     let mut files: HashMap<&str, usize> = HashMap::new();
@@ -310,6 +314,7 @@ fn verdict_subject(root: &str, errors: &[Finding]) -> (String, usize) {
 /// The `✗ <subject>: invalid — N error(s)[ across K files][, M warning(s)]` verdict. After a
 /// fatal bail the count is not exhaustive, so it says `(stopped early; fix and re-run)`
 /// and omits the warnings.
+#[must_use]
 pub fn invalid_verdict(
     subject: &str,
     n_err: usize,
@@ -332,6 +337,7 @@ pub fn invalid_verdict(
 }
 
 /// The `✓ <path>: valid` verdict line.
+#[must_use]
 pub fn valid_verdict(path: &str) -> String {
     format!("✓ {path}: valid")
 }
@@ -340,6 +346,7 @@ pub fn valid_verdict(path: &str) -> String {
 /// covered, relative to the root's directory (a file outside it absolute). Empty after a
 /// fatal bail, since a partial closure is false confidence, and for a single file, which the
 /// verdict already names.
+#[must_use]
 pub fn checked_files_lines(
     files: &[PathBuf],
     stopped_early: bool,

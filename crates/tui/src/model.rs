@@ -57,6 +57,7 @@ impl Badge {
     /// The label rendered in the `state` cell, Title Case like every status value. `Queued`,
     /// not `Waiting`, because `Idle` already means waiting for the next run; `Checking`, not
     /// `Preparing`, because most checks find nothing.
+    #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Self::Starting => "Starting",
@@ -72,6 +73,7 @@ impl Badge {
 
     /// How urgent this state is on a multi-copy service, lower more urgent: a family row wears
     /// its most urgent copy's badge, so a crash never hides behind a busy sibling.
+    #[must_use]
     pub fn urgency(self) -> u8 {
         match self {
             Self::Crashed => 0,
@@ -86,6 +88,7 @@ impl Badge {
     }
 
     /// Whether `s` applies: only a stopped or crashed service starts.
+    #[must_use]
     pub fn can_start(self) -> bool {
         matches!(self, Self::Stopped | Self::Crashed)
     }
@@ -93,6 +96,7 @@ impl Badge {
     /// Whether `x` applies: any live, not yet stopping state. A `starting` one too: its thread
     /// holds a live stop token before `init` runs, and a service wedged in a slow `init` is
     /// the one an operator most needs `x` for.
+    #[must_use]
     pub fn can_stop(self) -> bool {
         matches!(
             self,
@@ -102,6 +106,7 @@ impl Badge {
 
     /// Whether `t` applies: only an idle service runs. The one source both the footer hint
     /// and the dispatch read. A queued or checking beat is already awake.
+    #[must_use]
     pub fn can_run(self) -> bool {
         matches!(self, Self::Idle)
     }
@@ -132,6 +137,7 @@ impl Badge {
     /// filled is active and hollow is not, and `✕` crashed. Several are East Asian Ambiguous,
     /// so single width is best-effort: it holds on terminals with ambiguous set narrow, the
     /// common default.
+    #[must_use]
     pub fn glyph(self) -> char {
         match self {
             Self::Starting => '◌',
@@ -175,6 +181,7 @@ pub enum LastRunOutcome {
 
 impl LastRunOutcome {
     /// The lowercase outcome word for the info view's `Last run` row.
+    #[must_use]
     pub fn word(self) -> &'static str {
         match self {
             Self::Ok => "ok",
@@ -682,6 +689,7 @@ pub enum Filter {
 
 impl Filter {
     /// The needle to filter by, `None` when off.
+    #[must_use]
     pub fn needle(&self) -> Option<&str> {
         match self {
             Self::Off => None,
@@ -932,6 +940,7 @@ impl TreeScroll {
 /// Where `name` sorts under the daemon's config `order`, or `usize::MAX` for an orphan the
 /// config no longer names. With a stable sort this is the one rule the client's live fold
 /// and the daemon's attach snapshot share, so a reconnect cannot render a different order.
+#[must_use]
 pub fn config_order_rank(order: &[String], name: &str) -> usize {
     order.iter().position(|n| n == name).unwrap_or(usize::MAX)
 }
@@ -1118,11 +1127,13 @@ pub struct UiState {
 
 impl UiState {
     /// The filter state.
+    #[must_use]
     pub fn filter(&self) -> &Filter {
         &self.filter
     }
 
     /// The current view mode.
+    #[must_use]
     pub fn view(&self) -> &ViewMode {
         &self.view
     }
@@ -1249,6 +1260,7 @@ pub enum ConfirmVerb {
 
 impl ConfirmVerb {
     /// The operator [`Verb`] this modal carries out, read by its title and its ack alike.
+    #[must_use]
     pub fn verb(&self) -> Verb {
         match self {
             Self::Force => Verb::ForceStop,
@@ -1454,6 +1466,7 @@ impl DashboardModel {
     }
 
     /// The row card named `name`: a family's by its base, else the card itself.
+    #[must_use]
     pub fn row_card(&self, name: &str) -> Option<&CardModel> {
         self.families
             .get(name)
@@ -1526,6 +1539,7 @@ impl DashboardModel {
 
     /// The latest host-load reading and when it landed. Not the freshness gate: the layout
     /// gates on the newest reading visible at the render instant.
+    #[must_use]
     pub fn host_load(&self) -> Option<(HostLoad, Instant)> {
         self.host_load
     }
@@ -1536,6 +1550,7 @@ impl DashboardModel {
     }
 
     /// Whether the graceful drain is in flight.
+    #[must_use]
     pub fn is_quitting(&self) -> bool {
         matches!(self.run_state, RunState::Quitting { .. })
     }
@@ -1557,11 +1572,13 @@ impl DashboardModel {
     }
 
     /// Whether the confirm modal is up; it takes precedence over every other surface.
+    #[must_use]
     pub fn is_confirming(&self) -> bool {
         self.confirm.is_some()
     }
 
     /// The raised confirm modal, or `None`.
+    #[must_use]
     pub fn pending_confirm(&self) -> Option<&PendingConfirm> {
         self.confirm.as_ref()
     }
@@ -1585,6 +1602,7 @@ impl DashboardModel {
     }
 
     /// Whether the `?` help overlay is open.
+    #[must_use]
     pub fn is_help_open(&self) -> bool {
         self.ui.help_open
     }
@@ -1601,6 +1619,7 @@ impl DashboardModel {
 
     /// Whether the client lost its daemon and awaits a reconnect; the driver also pins the
     /// render clock, so the frozen board reads frozen.
+    #[must_use]
     pub fn is_disconnected(&self) -> bool {
         self.ui.disconnected
     }
@@ -1621,6 +1640,7 @@ impl DashboardModel {
     }
 
     /// The current view state, pushed to the daemon whenever it changes.
+    #[must_use]
     pub fn view_state(&self) -> ViewState {
         ViewState {
             expanded: self.ui.expanded.iter().cloned().collect(),
@@ -1648,12 +1668,14 @@ impl DashboardModel {
     }
 
     /// The session's total tokens across every card: the header's usage counter.
+    #[must_use]
     pub fn total_tokens(&self) -> u64 {
         self.cards.iter().map(|c| c.tokens_total).sum()
     }
 
     /// The session's total agent cost in USD across every card. It folds from `0.0`: `f64`'s
     /// `Sum` starts from `-0.0`, which a board with no services would print as `$-0.00`.
+    #[must_use]
     pub fn total_cost(&self) -> f64 {
         self.cards
             .iter()
@@ -1718,6 +1740,7 @@ impl DashboardModel {
     /// force-expands the surviving groups for display only, so a match inside a folded group
     /// shows and clearing the filter restores the folds. The sequence the selection resolves
     /// into and the layout renders.
+    #[must_use]
     pub fn visible_rows(&self) -> Vec<VisibleRow<'_>> {
         let filtering =
             self.ui.filter().needle().is_some_and(|n| !n.is_empty()) || self.ui.busy_only;
@@ -1879,6 +1902,7 @@ impl DashboardModel {
 
     /// Folds the visible members of the group `name` into a [`GroupRollup`], so a folded header
     /// reflects what it hides. Re-derived by path, since [`VisibleRow::Group`] stays `Copy`.
+    #[must_use]
     pub fn group_rollup(&self, name: &str) -> GroupRollup {
         let members: Vec<&CardModel> = self.visible_cards().filter(|c| c.group == name).collect();
         let mut any_crashed = false;
@@ -1971,12 +1995,14 @@ impl DashboardModel {
     }
 
     /// Whether the user is mid-typing a filter.
+    #[must_use]
     pub fn is_filter_typing(&self) -> bool {
         self.ui.filter().is_typing()
     }
 
     /// The selected card, when the selected row is a service. `None` on a group header, which
     /// keeps every operator key and view a clean no-op there rather than acting on a neighbour.
+    #[must_use]
     pub fn selected_card(&self) -> Option<&CardModel> {
         match self.visible_rows().into_iter().nth(self.selected_index()) {
             Some(VisibleRow::Service { card, .. }) => Some(card),
@@ -1986,6 +2012,7 @@ impl DashboardModel {
 
     /// The selected lane and its live capacity, when the selected row is a lane: what `h`/`l`
     /// compute their absolute target from.
+    #[must_use]
     pub fn selected_queue(&self) -> Option<(&str, Option<u32>)> {
         match self.visible_rows().into_iter().nth(self.selected_index()) {
             Some(VisibleRow::Queue { lane, capacity, .. }) => Some((lane, capacity)),
@@ -1994,6 +2021,7 @@ impl DashboardModel {
     }
 
     /// The selected group header's path; a fan-out that found no member refuses in it.
+    #[must_use]
     pub fn selected_group(&self) -> Option<&str> {
         match self.visible_rows().into_iter().nth(self.selected_index()) {
             Some(VisibleRow::Group { name, .. }) => Some(name),
@@ -2004,6 +2032,7 @@ impl DashboardModel {
     /// The cards an operator key acts on: a service row's card, or every visible service of a
     /// selected group, collapsed or not. Per copy, so a family row stands for each live copy
     /// and the client sends one ordinary command per card.
+    #[must_use]
     pub fn selected_targets(&self) -> Vec<&CardModel> {
         match self.visible_rows().into_iter().nth(self.selected_index()) {
             Some(VisibleRow::Service { card, .. }) => self.copies_of(card),
@@ -2032,6 +2061,7 @@ impl DashboardModel {
     }
 
     /// The last log content width the shell stamped.
+    #[must_use]
     pub fn log_content_width(&self) -> usize {
         self.ui.log_content_width
     }
@@ -2053,16 +2083,19 @@ impl DashboardModel {
     }
 
     /// The civil clock the shell last stamped.
+    #[must_use]
     pub fn civil_now(&self) -> Option<StampTime> {
         self.ui.list_civil_now
     }
 
     /// Whether the run view's log pane is focused.
+    #[must_use]
     pub fn is_log_view(&self) -> bool {
         self.ui.view.is_log()
     }
 
     /// Whether the run view is open, whichever pane is shown.
+    #[must_use]
     pub fn is_run_view(&self) -> bool {
         self.ui.view.is_run()
     }
@@ -2078,6 +2111,7 @@ impl DashboardModel {
     }
 
     /// Whether the info view is shown.
+    #[must_use]
     pub fn is_info_view(&self) -> bool {
         self.ui.view.is_info()
     }
@@ -2088,6 +2122,7 @@ impl DashboardModel {
     }
 
     /// Whether the run view's tree pane is focused.
+    #[must_use]
     pub fn is_tree_view(&self) -> bool {
         self.ui.view.is_tree()
     }
@@ -3261,6 +3296,7 @@ impl DashboardModel {
     }
 
     /// The live flash's line as of `now`, or `None` once expired; read-only.
+    #[must_use]
     pub fn flash_message(&self, now: Instant) -> Option<String> {
         let flash = self.flash.as_ref()?;
         (now.saturating_duration_since(flash.posted_at) < FLASH_TIMEOUT)

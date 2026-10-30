@@ -28,12 +28,14 @@ pub struct Entries(Vec<Entry>);
 
 impl Entries {
     /// No entries.
+    #[must_use]
     pub const fn new() -> Self {
         Self(Vec::new())
     }
 
     /// Entries from pairs in written order, the first of a key written twice kept, as a
     /// map literal keeps it (§4.1), with no room to spare.
+    #[must_use]
     pub fn first_wins(mut pairs: Vec<Entry>) -> Self {
         // A stable sort keeps a key's writings in order, so `dedup_by` keeps the first.
         pairs.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -44,21 +46,25 @@ impl Entries {
     }
 
     /// How many entries there are.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
     /// Whether there are none.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The value at `key`.
+    #[must_use]
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.find(key).ok().map(|at| &self.0[at].1)
     }
 
     /// Whether `key` has an entry.
+    #[must_use]
     pub fn contains_key(&self, key: &str) -> bool {
         self.find(key).is_ok()
     }

@@ -73,6 +73,7 @@ pub enum Verb {
 
 impl Verb {
     /// The present participle the ack leads with (`Starting`, `Force-stopping`).
+    #[must_use]
     pub fn participle(self) -> &'static str {
         match self {
             Self::Start => "Starting",
@@ -85,6 +86,7 @@ impl Verb {
 
     /// The imperative the confirm modal titles with (`Start`, `Force-stop`); lowercased, the
     /// infinitive a refusal's tail takes.
+    #[must_use]
     pub fn imperative(self) -> &'static str {
         match self {
             Self::Start => "Start",
@@ -97,6 +99,7 @@ impl Verb {
 
     /// The noun `count` services are called. Force-stop alone qualifies it: its blast radius
     /// is the wedged subset, not the selection.
+    #[must_use]
     pub fn noun(self, count: usize) -> &'static str {
         match (self, count) {
             (Self::ForceStop, 1) => "stuck service",
@@ -169,6 +172,7 @@ const REFUSED: &str = "✕ ";
 
 impl Notice {
     /// Renders the line; the class glyph is prepended here and nowhere else.
+    #[must_use]
     pub fn text(&self) -> String {
         match self {
             Self::Ack(ack) => ack.text(),

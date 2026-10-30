@@ -122,6 +122,7 @@ pub enum LifecycleAction {
 
 impl LifecycleAction {
     /// The verb's keyword, the single source of the four strings.
+    #[must_use]
     pub fn keyword(&self) -> &'static str {
         match self {
             Self::Start => "afkd_start",
@@ -267,6 +268,7 @@ pub const MAX_INSTANCES: usize = 10;
 /// The name of a service's instance copy, `<base>.<index>` from index 0: the one naming
 /// rule, shared by a fixed count's load-time expansion and an `auto` pool's runtime mint
 /// so the two cannot drift. A service with `instances 1` keeps its bare name.
+#[must_use]
 pub fn instance_name(base: &str, index: usize) -> String {
     format!("{base}.{index}")
 }
@@ -276,6 +278,7 @@ pub fn instance_name(base: &str, index: usize) -> String {
 /// rule. Only a name a mint could produce is instance-shaped, so a padded `worker.01` or
 /// an out-of-range `worker.10` is ordinary, and validate reserves exactly `.0` to `.9`.
 /// Works on full names, `ops::worker.1` giving `ops::worker`.
+#[must_use]
 pub fn instance_split(name: &str) -> Option<(&str, usize)> {
     let (base, tail) = name.rsplit_once('.')?;
     let index: usize = tail.parse().ok()?;
@@ -284,6 +287,7 @@ pub fn instance_split(name: &str) -> Option<(&str, usize)> {
 }
 
 /// The base a name would be a copy of, or `None`: [`instance_split`] without the index.
+#[must_use]
 pub fn instance_base(name: &str) -> Option<&str> {
     instance_split(name).map(|(base, _)| base)
 }
@@ -406,6 +410,7 @@ pub enum QueuePriority {
 
 impl QueuePriority {
     /// The level `word` spells, or `None`.
+    #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
         match word {
             "low" => Some(Self::Low),
@@ -416,6 +421,7 @@ impl QueuePriority {
     }
 
     /// The word this level is spelled with in config.
+    #[must_use]
     pub fn word(self) -> &'static str {
         match self {
             Self::Low => "low",

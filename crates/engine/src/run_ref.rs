@@ -35,6 +35,7 @@ fn render_context(key: &str, scratch_dir: &Path) -> Option<String> {
 /// The `key → value` bind map for every context key, the one place it is built, for a
 /// live run and the dry-run stand-in alike, so a new key cannot be bound in one and
 /// forgotten in the other.
+#[must_use]
 pub fn context_map(scratch_dir: &Path) -> BTreeMap<String, String> {
     CONTEXT_KEYS
         .iter()
@@ -48,6 +49,7 @@ const PROBE_SCRATCH_LEAF: &str = "afkd-doctor-probe";
 /// The stand-in run context a dry-run composition binds `@{run:KEY}` against: the probe
 /// needs a path, not the run's. Never created, since `doctor` writes nothing, and fixed so
 /// the verdict depends only on the policy and the host.
+#[must_use]
 pub fn probe_context() -> BTreeMap<String, String> {
     context_map(&probe_scratch_dir())
 }
@@ -58,6 +60,7 @@ fn probe_scratch_dir() -> PathBuf {
 }
 
 /// Whether `text` mentions a pre-run key, `@{run:thread}`.
+#[must_use]
 pub fn mentions_pre_run(text: &str) -> bool {
     refs(text)
         .iter()

@@ -38,6 +38,7 @@ pub struct FileDueJournal {
 impl FileDueJournal {
     /// Loads the journal at `path`, keeping only `known_owners`. A missing or garbled file is
     /// an empty journal, never a fault.
+    #[must_use]
     pub fn load(path: PathBuf, known_owners: &[String]) -> Self {
         let mut due = std::fs::read_to_string(&path)
             .ok()

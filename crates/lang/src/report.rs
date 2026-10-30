@@ -21,6 +21,7 @@ pub struct Finding {
 impl Finding {
     /// The `<file>:<line>` locating this finding; the bare path for a variant located by
     /// path, whose message already names it.
+    #[must_use]
     pub fn location(&self) -> String {
         match self.error.line() {
             Some(line) => format!("{}:{line}", self.file.display()),

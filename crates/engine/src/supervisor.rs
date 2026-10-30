@@ -387,6 +387,7 @@ enum Event {
 
 impl Supervisor {
     /// Builds a supervisor over `services` with the no-op reporter and no control channel.
+    #[must_use]
     pub fn new(services: Vec<SupervisedService>) -> Self {
         Self {
             services,
@@ -399,12 +400,14 @@ impl Supervisor {
     }
 
     /// Attaches `reporter` as the observer every service is decorated with.
+    #[must_use]
     pub fn with_reporter(mut self, reporter: Arc<dyn Reporter>) -> Self {
         self.reporter = reporter;
         self
     }
 
     /// Attaches the front-end's control receiver; the internal channel is unaffected.
+    #[must_use]
     pub fn with_control(mut self, control: Option<mpsc::Receiver<ControlRequest>>) -> Self {
         self.control = control;
         self
@@ -412,6 +415,7 @@ impl Supervisor {
 
     /// Attaches the shared service → active-run-token registry `Force` kills through; it must
     /// be the same `Arc` every `ServiceRunner` registers into.
+    #[must_use]
     pub fn with_active_runs(mut self, active_runs: Arc<ActiveRuns>) -> Self {
         self.active_runs = active_runs;
         self
@@ -419,12 +423,14 @@ impl Supervisor {
 
     /// Attaches the durable next-due journal the stop edge clears through, the same one the
     /// triggers' `DueTracker`s are bound to.
+    #[must_use]
     pub fn with_due_journal(mut self, due: Option<Arc<dyn DueJournal>>) -> Self {
         self.due = due;
         self
     }
 
     /// Attaches the run times a graceful quit orders the services by.
+    #[must_use]
     pub fn with_run_times(mut self, run_times: Arc<dyn RunTimes>) -> Self {
         self.run_times = run_times;
         self

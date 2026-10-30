@@ -22,6 +22,7 @@ pub struct BackingStore {
 
 impl BackingStore {
     /// A backing store granting `read_write` directories with `read_only` carve-outs.
+    #[must_use]
     pub fn new(read_write: Vec<PathBuf>, read_only: Vec<PathBuf>) -> Self {
         Self {
             read_write,
@@ -30,6 +31,7 @@ impl BackingStore {
     }
 
     /// Whether this store contributes nothing.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.read_write.is_empty()
     }
@@ -54,22 +56,26 @@ impl Worktree {
     }
 
     /// A copy of this handle carrying `backing_store`.
+    #[must_use]
     pub fn with_backing_store(mut self, backing_store: BackingStore) -> Self {
         self.backing_store = backing_store;
         self
     }
 
     /// The directory the copy lives in, the run's working dir while the body runs.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// The per-run branch the copy was cut onto.
+    #[must_use]
     pub fn branch(&self) -> &str {
         &self.branch
     }
 
     /// The store the copy commits into.
+    #[must_use]
     pub fn backing_store(&self) -> &BackingStore {
         &self.backing_store
     }

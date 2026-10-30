@@ -120,6 +120,7 @@ pub enum ConfigWarning {
 
 impl ConfigWarning {
     /// The `<file>:<line>` locating this warning.
+    #[must_use]
     pub fn location(&self) -> String {
         match self {
             Self::UnknownModel { file, line, .. }
@@ -137,6 +138,7 @@ impl ConfigWarning {
 
     /// Stamps `source` as this warning's file: a warning built without knowing its path is
     /// completed at the one wiring seam that owns the root config path.
+    #[must_use]
     pub fn with_source_file(mut self, source: PathBuf) -> Self {
         match &mut self {
             Self::UnknownModel { file, .. }
@@ -154,6 +156,7 @@ impl ConfigWarning {
 
     /// The located-free body for the `validate` findings card: the fault and its
     /// consequence. Sentence case, unless the first token is something the reader wrote.
+    #[must_use]
     pub fn card_body(&self) -> String {
         match self {
             Self::UnknownModel { agent, model, .. } => format!(
@@ -220,6 +223,7 @@ impl ConfigWarning {
 
     /// The `→ fix` hint for the findings card, in the imperative; empty only when there is
     /// no near match to suggest.
+    #[must_use]
     pub fn card_fix(&self) -> String {
         match self {
             Self::UnknownModel { suggestion, .. } => match suggestion {

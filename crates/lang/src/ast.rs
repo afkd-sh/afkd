@@ -80,6 +80,7 @@ pub enum Item {
 
 impl Item {
     /// The item's span.
+    #[must_use]
     pub fn span(&self) -> Span {
         match self {
             Self::Decl(decl) => decl.span,
@@ -133,6 +134,7 @@ pub enum DeclValue {
 
 impl DeclValue {
     /// The value's span.
+    #[must_use]
     pub fn span(&self) -> Span {
         match self {
             Self::Const(expr) => expr.span,
@@ -176,6 +178,7 @@ pub enum DefKind {
 
 impl DefKind {
     /// The kind's spelling.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Queue => "queue",
@@ -259,6 +262,7 @@ pub struct SchemaField {
 
 impl SchemaField {
     /// The slot's signature, when the field is a code slot.
+    #[must_use]
     pub fn slot(&self) -> Option<&ProcType> {
         match &self.ty.as_ref()?.kind {
             TypeKind::Proc(sig) => Some(sig),
@@ -384,6 +388,7 @@ pub enum ForIter {
 
 impl ForIter {
     /// From the expression's, or the range's `lo`, start to its end.
+    #[must_use]
     pub fn span(&self) -> Span {
         match self {
             Self::Expr(expr) => expr.span,
@@ -444,6 +449,7 @@ pub enum SettingValue {
 
 impl SettingValue {
     /// The value's span.
+    #[must_use]
     pub fn span(&self) -> Span {
         match self {
             Self::Expr(expr) => expr.span,
@@ -509,6 +515,7 @@ pub struct Stmt {
 
 impl Stmt {
     /// A statement with no trivia; the parser attaches it once the file is read.
+    #[must_use]
     pub fn new(kind: StmtKind, span: Span) -> Self {
         Self {
             kind,
@@ -600,6 +607,7 @@ pub enum AssignOp {
 
 impl AssignOp {
     /// The operator's spelling.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Set => "=",
@@ -665,6 +673,7 @@ pub struct Expr {
 
 impl Expr {
     /// An expression with no trivia; the parser attaches it once the file is read.
+    #[must_use]
     pub fn new(kind: ExprKind, span: Span) -> Self {
         Self {
             kind,
@@ -674,6 +683,7 @@ impl Expr {
     }
 
     /// Whether it is the discard `_` (lang-v2 §2.4), as the whole of a target.
+    #[must_use]
     pub fn is_discard(&self) -> bool {
         matches!(&self.kind, ExprKind::Name(name) if name == "_")
     }
@@ -681,6 +691,7 @@ impl Expr {
     /// A call to the prelude's `fail` (lang-v2 §7.10), which ends the run: `Some` with
     /// the reason, if one is given, when this is `fail(…)`, parentheses stripped. `fail`
     /// is reserved, so the bare name can only be the prelude's.
+    #[must_use]
     pub fn fail_call(&self) -> Option<Option<&Self>> {
         match &self.kind {
             ExprKind::Paren(inner) => inner.fail_call(),
@@ -692,6 +703,7 @@ impl Expr {
     }
 
     /// This expression with every parenthesis around it stripped: `((SITES))` is `SITES`.
+    #[must_use]
     pub fn unparen(&self) -> &Self {
         match &self.kind {
             ExprKind::Paren(inner) => inner.unparen(),
@@ -702,6 +714,7 @@ impl Expr {
     /// The key an index spells when it is a literal, parentheses stripped: `"web-ui"`
     /// and `("web-ui")` are, a computed, interpolated or name-taken key (`SITES[KEY]`)
     /// is not.
+    #[must_use]
     pub fn literal_key(&self) -> Option<String> {
         match &self.unparen().kind {
             ExprKind::Str(lit) => lit.plain(),
@@ -716,6 +729,7 @@ impl Expr {
     /// spelling: parentheses around the root, a part of the path or a key are seen
     /// through, so `(SITES["blog"])["dir"]` is one too. `None` for a
     /// computed or name-taken key and for any other root: a call, a map literal, `self`.
+    #[must_use]
     pub fn literal_path_root(&self) -> Option<(&Self, &str)> {
         let expr = self.unparen();
         match &expr.kind {
@@ -833,6 +847,7 @@ pub enum UnaryOp {
 
 impl UnaryOp {
     /// The operator's spelling.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Neg => "-",
@@ -876,6 +891,7 @@ pub enum BinaryOp {
 
 impl BinaryOp {
     /// The operator's spelling.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Or => "||",
@@ -896,6 +912,7 @@ impl BinaryOp {
     }
 
     /// Whether this is one of the comparison level's operators, which never chain.
+    #[must_use]
     pub fn is_comparison(self) -> bool {
         matches!(
             self,
@@ -981,6 +998,7 @@ pub struct StrLit {
 
 impl StrLit {
     /// The text, if nothing in it interpolates.
+    #[must_use]
     pub fn plain(&self) -> Option<String> {
         self.parts
             .iter()
@@ -1058,22 +1076,26 @@ impl Trivia {
     pub const NONE: Self = Self(None);
 
     /// The comments on the lines before the node, in order.
+    #[must_use]
     pub fn leading(&self) -> &[Comment] {
         self.0.as_deref().map_or(&[], |data| &data.leading)
     }
 
     /// The comments after the node, on its last line or inside it, in order.
+    #[must_use]
     pub fn trailing(&self) -> &[Comment] {
         self.0.as_deref().map_or(&[], |data| &data.trailing)
     }
 
     /// The blank lines between the node and its last leading comment, or whatever
     /// comes before it.
+    #[must_use]
     pub fn blank_lines(&self) -> u32 {
         self.0.as_deref().map_or(0, |data| data.blank_lines)
     }
 
     /// Whether there is nothing here.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
     }

@@ -1164,6 +1164,7 @@ fn unit_main_pid(unit: &OsStr) -> Option<u32> {
 
 /// Removes one surveyed item. Every fault becomes a `skipped` entry; nothing panics and
 /// nothing is forced.
+#[must_use]
 pub fn remove_item(item: &Item) -> Removal {
     match &item.plan {
         Plan::Repo(plan) => remove_repo(plan),
@@ -1190,6 +1191,7 @@ pub fn remove_item(item: &Item) -> Removal {
 /// Without `$AFKD_HOME` the state directory is afkd's alone, so once the history (item 2)
 /// and the runtime files (item 5) are gone — removed, or never there — it is removed
 /// whole, taking anything the survey did not list. `None` when that does not apply.
+#[must_use]
 pub fn sweep_state_dir(survey: &Survey, history_done: bool, runtime_done: bool) -> Option<Removal> {
     let state = &survey.layout.state_dir;
     if survey.layout.flat() || !history_done || !runtime_done || state.symlink_metadata().is_err() {
@@ -1782,7 +1784,7 @@ mod tests {
             "an empty tree holds nothing to share: {:?}",
             runtime.notes
         );
-        remove_item(runtime);
+        let _ = remove_item(runtime);
         assert!(!root.path().join("tmp/afkd").exists());
         assert!(
             root.path().join("tmp").is_dir(),
@@ -1853,7 +1855,7 @@ mod tests {
         );
         // `daemon.afkd`, `SKILL.md` and `b.afkd`: only what the other items leave.
         assert_eq!(config.bytes, 14 + 9 + 12);
-        remove_item(config);
+        let _ = remove_item(config);
         assert!(!home.exists());
     }
 
@@ -1909,12 +1911,12 @@ mod tests {
             .details
             .contains(&plugins.join("@gone/broken").display().to_string()));
         assert!(item.notes[0].contains("afkd itself is going away"));
-        remove_item(item);
+        let _ = remove_item(item);
         assert_eq!(walk(&plugins), ["@kept", "@kept/tracker.afkd"]);
 
         std::fs::remove_file(plugins.join("@kept/tracker.afkd")).expect("rm settings");
         write(&plugins.join("@kept/tracker/afkd-plugin.toml"), "");
-        remove_item(self::item(&survey_at(layout), ItemKind::Plugins));
+        let _ = remove_item(self::item(&survey_at(layout), ItemKind::Plugins));
         assert!(!plugins.exists(), "an empty scope and root go");
     }
 

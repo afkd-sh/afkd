@@ -44,17 +44,20 @@ impl Eq for Inbox {}
 impl Inbox {
     /// The detached handle: [`drain`](Self::drain) is always empty and
     /// [`push`](Self::push) a no-op.
+    #[must_use]
     pub fn detached() -> Self {
         Self(None)
     }
 
     /// A handle over a fresh, empty queue.
+    #[must_use]
     pub fn attached() -> Self {
         Self(Some(Arc::default()))
     }
 
     /// Whether a queue is attached. A provider reads this once before the spawn to choose a
     /// CLI mode that can take mid-run input, a decision it cannot revisit.
+    #[must_use]
     pub fn is_attached(&self) -> bool {
         self.0.is_some()
     }
@@ -72,6 +75,7 @@ impl Inbox {
     }
 
     /// Takes every message queued since the last call, oldest first.
+    #[must_use]
     pub fn drain(&self) -> Vec<String> {
         self.0
             .as_ref()

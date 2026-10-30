@@ -113,6 +113,7 @@ pub struct OrdinalDayToken {
 
 impl OrdinalDayToken {
     /// The canonical `first-mon` spelling, the one place it is rendered.
+    #[must_use]
     pub fn token(&self) -> String {
         format!("{}-{}", self.ordinal.token(), self.target.token())
     }
@@ -139,6 +140,7 @@ pub struct MonthlyConfig {
 impl MonthlyConfig {
     /// The overshooting numeric days, `29` to `31`, which some months lack; the threshold
     /// lives here so the app does not re-encode it.
+    #[must_use]
     pub fn overshoot_days(&self) -> Vec<u8> {
         self.days.iter().copied().filter(|&d| d > 28).collect()
     }
@@ -234,6 +236,7 @@ pub struct WebhookConfig {
 
 impl WebhookConfig {
     /// Whether the `id` is short enough to warn about, counting Unicode scalar values.
+    #[must_use]
     pub fn is_weak_id(&self) -> bool {
         self.id.chars().count() < crate::schema::MIN_SECRET_LEN
     }

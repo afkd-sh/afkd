@@ -44,6 +44,7 @@ fn fake_now(value: Option<&str>) -> Option<Timestamp> {
 }
 
 /// Every zone name the database knows, sorted; empty on a host with no database.
+#[must_use]
 pub fn zone_names() -> Vec<String> {
     let mut names: Vec<String> = jiff::tz::db()
         .available()

@@ -120,6 +120,7 @@ impl std::fmt::Debug for ActionHandle {
 impl ActionHandle {
     /// The context default: it serves no plugin, and every value fails naming where
     /// values are read.
+    #[must_use]
     pub fn noop() -> Self {
         Self(Arc::new(NoActions))
     }
@@ -130,6 +131,7 @@ impl ActionHandle {
     }
 
     /// Forwards [`PluginActions::serves`].
+    #[must_use]
     pub fn serves(&self, install: &str) -> bool {
         self.0.serves(install)
     }

@@ -149,6 +149,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// This interpreter over the declared queue lanes `queues`.
+    #[must_use]
     pub fn with_queues(mut self, queues: &'a [Queue]) -> Self {
         self.queues = queues;
         self
@@ -156,6 +157,7 @@ impl<'a> Interpreter<'a> {
 
     /// This interpreter taking a `with queue(…)` block's place on the lanes of `lanes`,
     /// waiting at `priority`.
+    #[must_use]
     pub fn with_lanes(mut self, lanes: &'a QueueRegistry, priority: QueuePriority) -> Self {
         self.lanes = Some(lanes);
         self.lane_priority = priority;
@@ -164,6 +166,7 @@ impl<'a> Interpreter<'a> {
 
     /// This interpreter with `plugin_calls` as the seam a plugin action outside its
     /// service's own trigger child is sent through.
+    #[must_use]
     pub fn with_plugin_calls(mut self, plugin_calls: &'a (dyn PluginCalls + Sync)) -> Self {
         self.plugin_calls = plugin_calls;
         self
@@ -173,6 +176,7 @@ impl<'a> Interpreter<'a> {
     /// [`Signal`] plus the summed usage of its sends. A confined body runs inside its
     /// sandbox's `Sandbox` node. `duration` and `run_id` are left for the `ReportingRunner`
     /// and the `ServiceRunner`, which own the run span and the run dir.
+    #[must_use]
     pub fn run(&self, body: &Body, ctx: &RunContext) -> RunFacts {
         let Some(code) = body.code() else {
             return RunFacts::none();

@@ -30,6 +30,7 @@ pub enum StatusAnswer {
 /// Reads one daemon's status: the local snapshot for the local socket, else the document the
 /// named daemon serves. Infallible: neither arm needs the socket path, and a home that does
 /// not resolve reads as "not running".
+#[must_use]
 pub fn query_status(target: Option<String>) -> StatusAnswer {
     let Some(mut target) = client::remote(target) else {
         return local();

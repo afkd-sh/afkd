@@ -66,6 +66,7 @@ impl Weekday {
     ];
 
     /// This weekday's Monday-first `0..=6` ordinal.
+    #[must_use]
     pub fn index(self) -> u8 {
         self as u8
     }

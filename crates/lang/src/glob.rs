@@ -7,6 +7,7 @@
 /// `*` and `?` stay within one path segment; `**` spans segments (and matches zero
 /// segments across a `/`). Matching is over Unicode scalar values; the pattern and
 /// path are compared as character slices.
+#[must_use]
 pub fn glob_matches(pattern: &str, path: &str) -> bool {
     let pat: Vec<char> = pattern.chars().collect();
     let txt: Vec<char> = path.chars().collect();

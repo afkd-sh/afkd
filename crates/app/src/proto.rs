@@ -561,6 +561,7 @@ pub enum Meta {
 impl Meta {
     /// A bare [`Reloaded`](Meta::Reloaded) with only its outcome and message, the shape a
     /// no-change or failed reload broadcasts.
+    #[must_use]
     pub fn reloaded(outcome: ReloadOutcome, message: String) -> Self {
         Self::Reloaded {
             message,

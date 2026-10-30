@@ -57,6 +57,7 @@ const STEPS_INDENT: &str = "    ";
 const PLUGINS_DIR: &str = "plugins";
 
 /// Where a `companion` block is checked: the [`COMPANION`]'s config file (lang-v2 §16.4).
+#[must_use]
 pub fn companion_path() -> String {
     format!("{PLUGINS_DIR}/{COMPANION}.afkd")
 }
@@ -103,6 +104,7 @@ impl Shape {
     /// The shape a directive word names, or `None` for a word that is not one — which
     /// every caller turns into a hard failure, so the vocabulary cannot be extended by
     /// typo.
+    #[must_use]
     pub fn parse(word: &str) -> Option<Self> {
         Self::NAMED
             .iter()
@@ -111,6 +113,7 @@ impl Shape {
     }
 
     /// The shape's word: its directive's, and `complete` for the one no directive names.
+    #[must_use]
     pub fn name(self) -> &'static str {
         Self::NAMED
             .iter()
@@ -151,6 +154,7 @@ pub struct Frame {
 
 impl Frame {
     /// The frame for `block` of `shape`.
+    #[must_use]
     pub fn new(shape: Shape, block: &str) -> Self {
         let body = block.trim_end_matches('\n');
         let defs = || match (frame_imports(block), frame_definitions(block)) {
@@ -186,6 +190,7 @@ impl Frame {
 
     /// `span` of the frame's text as a span of the block's: an end before the block
     /// clamps to its start, one after it to its end.
+    #[must_use]
     pub fn to_block(&self, span: Span) -> Span {
         let at = |offset: usize| offset.saturating_sub(self.offset).min(self.len);
         Span::new(at(span.start), at(span.end))
@@ -194,6 +199,7 @@ impl Frame {
     /// `diagnostic`, about the frame's text, as one about the block's. A label or a
     /// `(daemon.afkd:LINE)` pointing at a frame line outside the block loses its location
     /// rather than naming a line the reader never sees.
+    #[must_use]
     pub fn diagnostic(&self, diagnostic: &Diagnostic) -> Diagnostic {
         let mut mapped = diagnostic.clone();
         mapped.span = self.to_block(diagnostic.span);
@@ -321,6 +327,7 @@ impl Found {
     /// # Panics
     ///
     /// Panics if the text [`Diagnostic::to_json`] writes is not JSON, a bug in that writer.
+    #[must_use]
     pub fn to_json(&self) -> Json {
         let mut object: Json =
             serde_json::from_str(&self.diagnostic.to_json(&self.file)).expect("§18.1 JSON");
@@ -334,6 +341,7 @@ impl Found {
 /// what this crate holds; see the module doc): every error and warning, in order of file
 /// and then position. `env.get("HOME")` reads [`DOC_HOME`], and a `top` block's every
 /// `env.get(name)` reads [`PLACEHOLDER`].
+#[must_use]
 pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let (shape, source) = match input {
         Input::Tree(files) => return build_tree(files, plugins, &doc_env).0,
@@ -570,6 +578,7 @@ fn check_request(request: &str) -> Result<Input, String> {
 /// the role the site paints it in, `{"tokens": [{"start": 0, "end": 3, "role":
 /// "identity"}, …]}`: byte offsets, in order, covering the whole source. A request that is
 /// not one is answered `{"error": "…"}`.
+#[must_use]
 pub fn answer_tokenize(request: &str) -> String {
     let request: Result<Json, String> =
         serde_json::from_str(request).map_err(|err| format!("the request is not JSON: {err}"));

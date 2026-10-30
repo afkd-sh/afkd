@@ -17,6 +17,7 @@ pub struct ActiveRuns {
 
 impl ActiveRuns {
     /// A registry with no live runs, shared as an `Arc`.
+    #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }

@@ -32,6 +32,7 @@ pub enum DoctorAnswer {
 /// Asks the daemon at `host` whether its host can still run its config. The target is
 /// required, so a configured endpoint can never redirect it. Needs a live daemon, so
 /// `e2e_doctor.rs` covers this body.
+#[must_use]
 pub fn query_doctor(host: String) -> DoctorAnswer {
     // `None` is unreachable with an explicit target; kept truthful rather than `expect`-ed.
     let Some(mut target) = client::remote(Some(host)) else {

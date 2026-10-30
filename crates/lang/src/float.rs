@@ -23,22 +23,26 @@ pub struct Float(f64);
 
 impl Float {
     /// `value` as a `Float`, or `None` when it is NaN or infinite.
+    #[must_use]
     pub fn new(value: f64) -> Option<Self> {
         value.is_finite().then_some(Self(value))
     }
 
     /// The double this holds.
+    #[must_use]
     pub fn get(self) -> f64 {
         self.0
     }
 
     /// `float(n)`: the nearest double to `n`, which is `n` exactly up to 2^53.
+    #[must_use]
     pub fn from_int(n: i64) -> Self {
         Self(n as f64)
     }
 
     /// `int(f)`: the whole part of `f`, rounded toward zero, or `None` when that is
     /// outside the 64-bit integer range.
+    #[must_use]
     pub fn to_int(self) -> Option<i64> {
         // -2^63 is an i64 and exactly a double; 2^63 is the first double past i64::MAX.
         const BOUND: f64 = 9_223_372_036_854_775_808.0;

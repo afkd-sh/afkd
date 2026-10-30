@@ -90,6 +90,7 @@ pub struct SkillPrep {
 impl SkillPrep {
     /// Builds a skill-prep config from the ordered search `roots` and the
     /// `kind → staging-subdir` map, with no bundled-skill embed.
+    #[must_use]
     pub fn new(roots: Vec<PathBuf>, staging_subdirs: HashMap<String, PathBuf>) -> Self {
         Self {
             roots,
@@ -100,12 +101,14 @@ impl SkillPrep {
     }
 
     /// Attaches the compiled-in bundled skills as the lowest-precedence root.
+    #[must_use]
     pub fn with_bundled(mut self, bundled: Arc<dyn BundledSkills>) -> Self {
         self.bundled = Some(bundled);
         self
     }
 
     /// Attaches the installed plugins' skills directories, each paired with the plugin's name.
+    #[must_use]
     pub fn with_plugin_roots(mut self, plugin_roots: Vec<(String, PathBuf)>) -> Self {
         self.plugin_roots = plugin_roots;
         self
@@ -148,6 +151,7 @@ impl SkillPrep {
     /// under each root, then the one plugin root whose name is a segment prefix of it. Pure;
     /// `resolve` is built on it, so the paths `doctor` reports as "looked in" are exactly the
     /// paths a run searches.
+    #[must_use]
     pub fn candidate_dirs(&self, name: &str) -> Vec<PathBuf> {
         let rel = Path::new(name);
         let mut dirs: Vec<PathBuf> = self.roots.iter().map(|root| root.join(rel)).collect();
@@ -161,12 +165,14 @@ impl SkillPrep {
 
     /// The manifest path whose presence makes `dir` a resolvable skill, so a caller outside
     /// the engine never learns the skill layout.
+    #[must_use]
     pub fn manifest_in(dir: &Path) -> PathBuf {
         dir.join(SKILL_MANIFEST)
     }
 
     /// Whether the attached embed carries `name`; touches no host, so the hermetic
     /// `validate` pass can ask it.
+    #[must_use]
     pub fn is_bundled(&self, name: &str) -> bool {
         self.bundled.as_ref().is_some_and(|b| b.contains(name))
     }
@@ -304,11 +310,13 @@ pub struct ManifestError {
 
 impl ManifestError {
     /// The skill directory whose manifest was malformed.
+    #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
     /// The one-line reason the manifest could not be read as declared data.
+    #[must_use]
     pub fn problem(&self) -> &str {
         &self.problem
     }

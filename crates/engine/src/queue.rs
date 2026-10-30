@@ -337,21 +337,25 @@ impl Lane {
     }
 
     /// The shared slot, the identity two lane-mates have in common.
+    #[must_use]
     pub fn slot(&self) -> &Arc<QueueSlot> {
         &self.slot
     }
 
     /// The level this service waits at.
+    #[must_use]
     pub fn priority(&self) -> QueuePriority {
         self.priority
     }
 
     /// The lane's name.
+    #[must_use]
     pub fn name(&self) -> &str {
         self.slot.name()
     }
 
     /// Takes the lane at this service's own level.
+    #[must_use]
     pub fn acquire(&self, stop: &StopToken) -> Option<QueueGuard<'_>> {
         self.slot.acquire(self.priority, stop)
     }
@@ -386,6 +390,7 @@ pub struct QueueRegistry {
 
 impl QueueRegistry {
     /// A registry with no lanes yet, shared as an `Arc`.
+    #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }

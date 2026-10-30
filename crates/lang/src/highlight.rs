@@ -44,6 +44,7 @@ impl Role {
     ];
 
     /// The role's name: the theme's for the seven, `plain` for its ink.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Aside => "aside",
@@ -62,6 +63,7 @@ impl Role {
 /// every byte of `src`. A piece is one token, comment or interpolation, or the run of text
 /// between them; a token painted in two roles (a string around an interpolation, a `$`
 /// line) is cut where the role changes.
+#[must_use]
 pub fn highlight(src: &str) -> Vec<(Span, Role)> {
     let lexed = lex(src);
     let mut paint = Painter::new(src);

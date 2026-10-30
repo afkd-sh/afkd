@@ -151,6 +151,7 @@ pub struct UpdateReport {
 
 impl UpdateReport {
     /// How many plugins ended `(advanced, already current, refused, failed)`.
+    #[must_use]
     pub fn tally(&self) -> [usize; 4] {
         let mut counts = [0; 4];
         for entry in &self.plugins {
@@ -167,6 +168,7 @@ impl UpdateReport {
 
     /// Whether every plugin advanced or was already current. Partial is exit 1: a script
     /// must not read "most of them worked" as success.
+    #[must_use]
     pub fn ok(&self) -> bool {
         let [_, _, refused, failed] = self.tally();
         refused == 0 && failed == 0

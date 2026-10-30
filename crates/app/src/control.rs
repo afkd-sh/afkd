@@ -37,6 +37,7 @@ pub enum ControlVerb {
 
 impl ControlVerb {
     /// The verb as one word, as diagnostics and the daemon transcript name it.
+    #[must_use]
     pub fn word(self) -> &'static str {
         match self {
             Self::Start => "start",
@@ -48,6 +49,7 @@ impl ControlVerb {
     }
 
     /// What the operator types after `afkd` for this verb, which every quoting line prints.
+    #[must_use]
     pub fn invocation(self) -> &'static str {
         match self {
             Self::Abandon => "stop --abandon",

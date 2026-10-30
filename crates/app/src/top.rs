@@ -1765,6 +1765,7 @@ fn engine_stream(stream: LogStream) -> EngineLogStream {
 
 /// Splits a wire [`Trace`] frame into its service name and the engine event the client
 /// folds. `pub` for the `cli` e2e.
+#[must_use]
 pub fn trace_to_engine(t: Trace) -> (String, EngineTraceEvent) {
     (t.service, trace_event_to_engine(t.event))
 }

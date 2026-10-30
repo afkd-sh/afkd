@@ -12,6 +12,7 @@ pub const CLAIM_MARKER: &str = "[afkd-claim]";
 pub const CLAIM_RENEW: Duration = Duration::from_secs(300);
 
 /// Whether a comment's text is a claim comment.
+#[must_use]
 pub fn is_claim(text: &str) -> bool {
     text.trim_start().starts_with(CLAIM_MARKER)
 }

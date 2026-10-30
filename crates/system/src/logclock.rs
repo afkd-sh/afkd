@@ -16,6 +16,7 @@ pub struct SystemLogClock {
 
 impl SystemLogClock {
     /// Resolves the system-local zone once and caches it.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             zone: TimeZone::system(),

@@ -101,6 +101,7 @@ pub struct Handshake(Arc<(Mutex<bool>, Condvar)>);
 
 impl Handshake {
     /// An un-flipped latch.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -148,12 +149,14 @@ pub struct MockFs {
 
 impl MockFs {
     /// An empty filesystem.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// A filesystem whose [`FileSystem::link_skill`] always fails (records the
     /// attempt, returns an error) — for the non-fatal link-failure path.
+    #[must_use]
     pub fn failing_links(mut self) -> Self {
         self.fail_links = true;
         self
@@ -357,6 +360,7 @@ pub struct RecordingWorker {
 impl RecordingWorker {
     /// A worker with no scripted outcomes (every `run` is
     /// [`WorkerError::MockExhausted`]).
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -472,6 +476,7 @@ pub struct ShellCall {
 
 impl MockCommands {
     /// A runner with no scripted statuses (defaults to success).
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -528,6 +533,7 @@ impl MockCommands {
 
     /// This runner with every `print` failing as a closed stream would; the call is
     /// still recorded.
+    #[must_use]
     pub fn failing_prints(self) -> Self {
         Self {
             fail_prints: true,
@@ -587,11 +593,13 @@ pub struct MockWorktrees {
 
 impl MockWorktrees {
     /// A double whose `create` always succeeds.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// A double whose `create` always fails.
+    #[must_use]
     pub fn failing() -> Self {
         Self {
             fail: true,
@@ -601,6 +609,7 @@ impl MockWorktrees {
 
     /// A double whose created copies carry `backing_store` (ADR-0015 §5/§6), so a
     /// test can prove `in_worktree` stamps it onto the body's context.
+    #[must_use]
     pub fn with_backing_store(backing_store: crate::worktree::BackingStore) -> Self {
         Self {
             backing_store,
@@ -678,6 +687,7 @@ pub struct ParkSwitch {
 
 impl ParkSwitch {
     /// A fresh, un-cancelled switch.
+    #[must_use]
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             cancelled: Mutex::new(false),
@@ -961,11 +971,13 @@ pub struct WatchScript {
 
 impl WatchScript {
     /// An empty script.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// The next `next_events` returns this batch of events immediately.
+    #[must_use]
     pub fn events(mut self, events: Vec<PathEvent>) -> Self {
         self.steps.push(WatchStep::Events(events));
         self
@@ -974,6 +986,7 @@ impl WatchScript {
     /// The next (armed) `next_events` blocks until the debounce child is flipped,
     /// then returns `Interrupted` — i.e. the quiet window elapsed and the trigger
     /// runs.
+    #[must_use]
     pub fn quiet(mut self) -> Self {
         self.steps.push(WatchStep::Quiet);
         self
@@ -981,6 +994,7 @@ impl WatchScript {
 
     /// The next `next_events` returns `Interrupted` immediately (the real stop is
     /// flipped during an idle block).
+    #[must_use]
     pub fn interrupted(mut self) -> Self {
         self.steps.push(WatchStep::Interrupted);
         self
@@ -988,6 +1002,7 @@ impl WatchScript {
 
     /// The next (armed) `next_events` flips the real run stop, then returns
     /// `Interrupted` — a graceful shutdown arriving while a debounce window is open.
+    #[must_use]
     pub fn stop_then_interrupted(mut self) -> Self {
         self.steps.push(WatchStep::StopThenInterrupted);
         self
@@ -995,6 +1010,7 @@ impl WatchScript {
 
     /// The next `next_events` returns `Failed(reason)` — the source could not start
     /// (an absent or unwatchable root at arm), which faults the driving service.
+    #[must_use]
     pub fn failed(mut self, reason: impl Into<String>) -> Self {
         self.steps.push(WatchStep::Failed(reason.into()));
         self
@@ -1005,6 +1021,7 @@ impl FakeFsWatch {
     /// A fake source replaying `script`, one step per `next_events` call, over the
     /// trigger's real run `run_stop` (held so a `StopThenInterrupted` step can flip
     /// it). An exhausted script behaves like an idle block that ends on stop.
+    #[must_use]
     pub fn new(script: WatchScript, run_stop: StopToken) -> Self {
         Self {
             steps: Mutex::new(script.steps.into_iter().collect()),
@@ -1114,23 +1131,27 @@ pub struct DeliveryScript {
 
 impl DeliveryScript {
     /// An empty script.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// The next `next_delivery` returns `Delivered` immediately (an authenticated
     /// request), of the empty request.
+    #[must_use]
     pub fn delivered(self) -> Self {
         self.delivered_request(WebhookRequest::default())
     }
 
     /// The next `next_delivery` returns `Delivered` of `request` immediately.
+    #[must_use]
     pub fn delivered_request(mut self, request: WebhookRequest) -> Self {
         self.steps.push(DeliveryStep::Delivered(request));
         self
     }
 
     /// The next `next_delivery` returns `Interrupted` immediately (the source drains).
+    #[must_use]
     pub fn interrupted(mut self) -> Self {
         self.steps.push(DeliveryStep::Interrupted);
         self
@@ -1138,6 +1159,7 @@ impl DeliveryScript {
 
     /// The next `next_delivery` blocks until the wake child is flipped, then returns
     /// `Interrupted` — the idle block a `[t]` forced run wakes.
+    #[must_use]
     pub fn blocked(mut self) -> Self {
         self.steps.push(DeliveryStep::Blocked);
         self
@@ -1145,6 +1167,7 @@ impl DeliveryScript {
 
     /// The next `next_delivery` flips the real run stop, then returns `Interrupted` — a
     /// graceful shutdown arriving while the trigger is blocked on the source.
+    #[must_use]
     pub fn stop_then_interrupted(mut self) -> Self {
         self.steps.push(DeliveryStep::StopThenInterrupted);
         self
@@ -1153,6 +1176,7 @@ impl DeliveryScript {
     /// The next `next_delivery` returns `Failed(reason)` — the source has no endpoint
     /// (a bind that failed, or an endpoint lost mid-flight), which faults the driving
     /// service.
+    #[must_use]
     pub fn failed(mut self, reason: impl Into<String>) -> Self {
         self.steps.push(DeliveryStep::Failed(reason.into()));
         self
@@ -1163,6 +1187,7 @@ impl FakeWebhookSource {
     /// A fake source replaying `script`, one step per `next_delivery` call, over the
     /// trigger's real run `run_stop` (held so a `StopThenInterrupted` step can flip it).
     /// An exhausted script behaves like an idle block that ends on stop.
+    #[must_use]
     pub fn new(script: DeliveryScript, run_stop: StopToken) -> Self {
         Self {
             steps: Mutex::new(script.steps.into_iter().collect()),
@@ -1224,12 +1249,14 @@ pub struct RecordingDueJournal {
 
 impl RecordingDueJournal {
     /// An empty journal — no owner has a record, as on a service's very first run.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// A journal seeded with `owner`'s recorded remaining, as a previous run left it.
     /// [`Duration::ZERO`] is the "an instant fell due while afkd was down" case.
+    #[must_use]
     pub fn seeded(owner: &str, gap: Duration) -> Self {
         let journal = Self::default();
         lock(&journal.due).insert(owner.to_owned(), gap);
@@ -1281,6 +1308,7 @@ pub struct ScriptedSignals {
 
 impl ScriptedSignals {
     /// A source that yields `count` interrupts, then blocks.
+    #[must_use]
     pub fn new(count: usize) -> Self {
         Self {
             remaining: Mutex::new(count),
@@ -1314,12 +1342,14 @@ pub struct MockProcessGroups {
 
 impl MockProcessGroups {
     /// A double that has not yet been asked to kill anything.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Answers [`ProcessGroups::keeps_detached_alive`] `true` for `service`: it keeps a
     /// detached process alive, as a bot `on_start` does.
+    #[must_use]
     pub fn with_detached(mut self, service: &str) -> Self {
         self.detached.insert(service.to_owned());
         self
@@ -1377,6 +1407,7 @@ pub struct CountingRunner {
 
 impl CountingRunner {
     /// A runner that returns [`Signal::Proceed`] on each run.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             runs: AtomicUsize::new(0),
@@ -1439,6 +1470,7 @@ pub struct RecordingRunner {
 
 impl RecordingRunner {
     /// A runner that records every body and never faults.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             seen: Arc::new(Mutex::new(Vec::new())),
@@ -1449,6 +1481,7 @@ impl RecordingRunner {
     }
 
     /// A runner where any body tagged `tag` faults when run.
+    #[must_use]
     pub fn faulting_on(tag: &str) -> Self {
         let mut faulting = HashSet::new();
         faulting.insert(tag.to_owned());
@@ -1461,6 +1494,7 @@ impl RecordingRunner {
     /// A runner where the **first** run of a body tagged `tag` faults and every later
     /// one proceeds — the operator's "the dependency was down, now it is fixed" shape,
     /// so a re-arm after an `init` crash can be observed *succeeding*.
+    #[must_use]
     pub fn faulting_once_on(tag: &str) -> Self {
         let this = Self::new();
         lock(&this.faulting_once).insert(tag.to_owned());
@@ -1469,11 +1503,13 @@ impl RecordingRunner {
 
     /// A handle to the ordered tag log (shared with the runner so a test reads it
     /// after the supervisor consumed the runner).
+    #[must_use]
     pub fn log(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.seen)
     }
 
     /// A handle to the ordered per-run sandbox log.
+    #[must_use]
     pub fn sandbox_log(&self) -> Arc<Mutex<Vec<crate::sandbox::SandboxStack>>> {
         Arc::clone(&self.sandboxes)
     }
@@ -1481,6 +1517,7 @@ impl RecordingRunner {
     /// Builds a body tagged `tag` (a `$` line whose text is the tag): the runner reads
     /// the tag back from the body so a test can label each lifecycle block and later
     /// assert the order they ran in.
+    #[must_use]
     pub fn body(tag: &str) -> Body {
         shell_body(tag)
     }
@@ -1568,12 +1605,14 @@ impl ScriptRunner {
     }
 
     /// A runner whose every run proceeds cleanly.
+    #[must_use]
     pub fn proceeding() -> Self {
         Self::new([])
     }
 
     /// A runner whose [`StepsRunner::run_once_facts`] returns `facts` verbatim — the
     /// value the vendor drive loops thread to the terminal lifecycle dispatch.
+    #[must_use]
     pub fn with_facts(facts: RunFacts) -> Self {
         Self {
             facts: Some(facts),
@@ -1684,6 +1723,7 @@ pub struct RecordingSink {
 
 impl RecordingSink {
     /// A fresh, empty sink.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             records: Mutex::new(Vec::new()),
@@ -1692,6 +1732,7 @@ impl RecordingSink {
 
     /// A fresh sink behind an `Arc`, for the common shape where the sink is installed
     /// on a context (`Arc::clone(&sink) as Arc<dyn LogSink>`) and read back after.
+    #[must_use]
     pub fn shared() -> Arc<Self> {
         Arc::new(Self::new())
     }
@@ -1816,12 +1857,14 @@ pub struct RecordingReporter {
 
 impl RecordingReporter {
     /// A fresh recorder.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// A fresh recorder behind an `Arc`, the shape a trigger test installs on a
     /// [`ReportHandle`] and reads back after (see [`Self::handle`]).
+    #[must_use]
     pub fn shared() -> Arc<Self> {
         Arc::new(Self::new())
     }
@@ -1829,6 +1872,7 @@ impl RecordingReporter {
     /// Also record `stopping:{service}` — the graceful-drain edge. Off by default
     /// because the drain emits it *before* the joiner posts `paused`, which would
     /// splice an entry into the drain-spanning exact-match vectors.
+    #[must_use]
     pub fn recording_stopping(mut self) -> Self {
         self.record_stopping = true;
         self
@@ -1839,6 +1883,7 @@ impl RecordingReporter {
     /// pin) and the raw `remaining` on [`Self::next_runs`] (the value, for a test
     /// that *is* about the countdown). Off by default because a drive loop emits it
     /// every beat, which would flood every supervisor vector.
+    #[must_use]
     pub fn recording_next_run(mut self) -> Self {
         self.record_next_run = true;
         self
@@ -1846,6 +1891,7 @@ impl RecordingReporter {
 
     /// Refuses every `reload_requested` with `reason`, as a quitting daemon does; the
     /// request is still recorded.
+    #[must_use]
     pub fn refusing_reload(mut self, reason: &str) -> Self {
         self.refuse_reload = Some(reason.to_owned());
         self
@@ -1853,6 +1899,7 @@ impl RecordingReporter {
 
     /// Refuses every `quit_requested` with `reason`, as a script's reporter does with no
     /// daemon to ask; the request is still recorded.
+    #[must_use]
     pub fn refusing_quit(mut self, reason: &str) -> Self {
         self.refuse_quit = Some(reason.to_owned());
         self
@@ -1860,6 +1907,7 @@ impl RecordingReporter {
 
     /// Answers `read_line` with `lines`, one per call, then end of input, as a user
     /// typing them and then Ctrl-D would; the request is still recorded.
+    #[must_use]
     pub fn typing(self, lines: &[&str]) -> Self {
         *lock(&self.typed) = lines.iter().map(|line| line.to_string()).collect();
         self
@@ -2044,6 +2092,7 @@ impl Reporter for RecordingReporter {
 
 /// A body of `stmts`, hand-built so no test needs a loaded program: a slot written in
 /// `daemon.afkd` at line 1, taking no parameters and passed no run.
+#[must_use]
 pub fn code_body(stmts: Vec<ir::Stmt>) -> Body {
     Body::new(Some(Arc::new(ir::Code {
         file: PathBuf::from("daemon.afkd"),
@@ -2056,23 +2105,27 @@ pub fn code_body(stmts: Vec<ir::Stmt>) -> Body {
 }
 
 /// The `$` line `cmd`, verbatim, at line 1.
+#[must_use]
 pub fn shell_stmt(cmd: &str) -> ir::Stmt {
     stmt(ir::StmtKind::Shell(vec![ir::Part::Text(cmd.to_owned())]))
 }
 
 /// A body of the one `$` line `cmd`.
+#[must_use]
 pub fn shell_body(cmd: &str) -> Body {
     code_body(vec![shell_stmt(cmd)])
 }
 
 /// The command line of a [`shell_body`], read back: its first plain `$` line, or `None`
 /// for an empty body or one with none.
+#[must_use]
 pub fn shell_line(body: &Body) -> Option<&str> {
     shell_lines(body).into_iter().next()
 }
 
 /// Every plain `$` line of `body`'s top-level statements, in order — the multi-line
 /// sibling of [`shell_line`].
+#[must_use]
 pub fn shell_lines(body: &Body) -> Vec<&str> {
     let stmts = body.code().map_or(&[][..], |code| &code.body.stmts);
     stmts
@@ -2088,6 +2141,7 @@ pub fn shell_lines(body: &Body) -> Vec<&str> {
 }
 
 /// The std call `ns.name(args)` as a statement, its value dropped.
+#[must_use]
 pub fn call_stmt(ns: &'static str, name: &'static str, args: Vec<ir::Arg>) -> ir::Stmt {
     stmt(ir::StmtKind::Expr(ir::Expr::Call {
         callee: ir::Callee::Std { ns: Some(ns), name },
@@ -2096,6 +2150,7 @@ pub fn call_stmt(ns: &'static str, name: &'static str, args: Vec<ir::Arg>) -> ir
 }
 
 /// The send `agent <- prompt` as a statement, its reply dropped.
+#[must_use]
 pub fn send_stmt(agent: &str, prompt: &str) -> ir::Stmt {
     stmt(ir::StmtKind::Expr(ir::Expr::Send {
         agent: Box::new(ir::Expr::Def(ir::DefRef {
@@ -2107,6 +2162,7 @@ pub fn send_stmt(agent: &str, prompt: &str) -> ir::Stmt {
 }
 
 /// `with git.worktree(rev) { body }`.
+#[must_use]
 pub fn worktree_stmt(rev: &str, body: Vec<ir::Stmt>) -> ir::Stmt {
     stmt(ir::StmtKind::With {
         scope: ir::Expr::Call {
@@ -2130,6 +2186,7 @@ fn stmt(kind: ir::StmtKind) -> ir::Stmt {
 
 /// Builds a minimal [`Agent`] shell named `name` for interpreter tests: a generic
 /// test worker kind, the default deadline, and no vendor settings.
+#[must_use]
 pub fn agent(name: &str) -> Agent {
     Agent {
         name: name.to_owned(),

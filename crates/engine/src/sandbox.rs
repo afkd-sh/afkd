@@ -33,6 +33,7 @@ pub struct SpawnDirs {
 impl SpawnDirs {
     /// Builds the structural dirs from a working directory and the granted dirs, with no
     /// carve-outs.
+    #[must_use]
     pub fn new(working_dir: Option<PathBuf>, granted_dirs: Vec<PathBuf>) -> Self {
         Self {
             working_dir,
@@ -43,6 +44,7 @@ impl SpawnDirs {
     }
 
     /// A copy of these dirs with `read_only_carveouts` set.
+    #[must_use]
     pub fn with_carveouts(mut self, read_only_carveouts: Vec<PathBuf>) -> Self {
         self.read_only_carveouts = read_only_carveouts;
         self
@@ -50,6 +52,7 @@ impl SpawnDirs {
 
     /// A copy of these dirs carrying `context`, the run-context map deferred paths bind
     /// against.
+    #[must_use]
     pub fn with_context(mut self, context: BTreeMap<String, String>) -> Self {
         self.context = context;
         self
@@ -66,11 +69,13 @@ pub struct SandboxPolicy {
 
 impl SandboxPolicy {
     /// Builds an attachment from a settings tree, carried uninterpreted.
+    #[must_use]
     pub fn new(policy: SettingsTree) -> Self {
         Self { policy }
     }
 
     /// The opaque policy tree, read only by the `afkd-sandbox` algebra.
+    #[must_use]
     pub fn policy(&self) -> &SettingsTree {
         &self.policy
     }
@@ -108,6 +113,7 @@ impl std::fmt::Debug for LaunchPlan {
 
 impl LaunchPlan {
     /// The identity plan: no launcher, no env additions.
+    #[must_use]
     pub fn identity() -> Self {
         Self::default()
     }

@@ -40,6 +40,7 @@ pub enum Row {
 impl Row {
     /// This row's one or two cells, in display order, so a `Pair`'s scalars are found by
     /// label exactly like a `Field`.
+    #[must_use]
     pub fn cells(&self) -> &[(String, String)] {
         match self {
             Self::Field(cell) => std::slice::from_ref(cell),

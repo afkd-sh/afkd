@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use afkd_engine::sync::lock;
 
 /// Milliseconds since the Unix epoch: the one wall-clock read the snapshot needs.
+#[must_use]
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -409,6 +410,7 @@ pub struct StatusReport {
 /// Renders a [`StatusReport`] from the status JSON and the live pid, `now_ms` injected. Never
 /// fails: a missing or garbled file still yields a truthful report. A remote `endpoint`
 /// prefixes the header, so nothing is silent about which daemon reported.
+#[must_use]
 pub fn render_status(
     snapshot: Option<&str>,
     running_pid: Option<u32>,

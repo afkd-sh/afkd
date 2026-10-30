@@ -841,8 +841,8 @@ proptest! {
         let lexed = lex(&src);
         let file = SourceFile::new(support::PATH, src.as_str());
         for diag in &lexed.diagnostics {
-            diag.render(&file);
-            diag.to_json(&file);
+            let _ = diag.render(&file);
+            let _ = diag.to_json(&file);
         }
         let mut end = 0;
         for token in &lexed.tokens {

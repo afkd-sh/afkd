@@ -32,6 +32,7 @@ impl DueTracker {
 
     /// This owner's recorded remaining wait: [`Duration::ZERO`] once the instant has passed,
     /// `None` when nothing is recorded.
+    #[must_use]
     pub fn due_in(&self) -> Option<Duration> {
         self.journal.due_in(&self.owner)
     }

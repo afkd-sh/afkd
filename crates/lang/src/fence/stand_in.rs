@@ -479,12 +479,14 @@ impl Plugins {
     /// These plugins under a host whose zone database holds `zones`: the names a check
     /// judges `timezone` against, for a caller that stands in for such a host (the
     /// conformance runner). The browser gives none.
+    #[must_use]
     pub fn with_time_zones(mut self, zones: &[&str]) -> Self {
         self.time_zones = Some(zones.iter().map(|zone| zone.to_string()).collect());
         self
     }
 
     /// The installed plugins, as a load takes them.
+    #[must_use]
     pub fn installed(&self) -> &[InstalledPlugin] {
         &self.installed
     }

@@ -29,6 +29,7 @@ pub enum ValidateAnswer {
 /// Asks the daemon at `host` whether its own config still loads. The target is required, so a
 /// configured endpoint can never redirect it. Needs a live daemon, so
 /// `e2e_remote_validate.rs` covers this body.
+#[must_use]
 pub fn query_validate(host: String) -> ValidateAnswer {
     // `None` is unreachable with an explicit target; kept truthful rather than `expect`-ed.
     let Some(mut target) = client::remote(Some(host)) else {

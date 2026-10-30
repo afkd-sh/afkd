@@ -15,6 +15,7 @@ const UNITS: [(char, u64); 4] = [
 
 /// The bytes `text` names, or `None` when it is not `^[0-9]+[KMGT]?$` or overflows a
 /// `u64`.
+#[must_use]
 pub fn parse_size(text: &str) -> Option<u64> {
     let last = text.chars().last()?;
     let (digits, scale) = match UNITS.iter().find(|(unit, _)| *unit == last) {
@@ -29,6 +30,7 @@ pub fn parse_size(text: &str) -> Option<u64> {
 
 /// `bytes` in the largest unit not above it: whole where it is a whole number of that
 /// unit (`"64M"`, `"8G"`), else to one decimal (`"15.6G"`); bytes below `1K` as digits.
+#[must_use]
 pub fn format_size(bytes: u64) -> String {
     match UNITS.iter().rev().find(|(_, scale)| bytes >= *scale) {
         Some((unit, scale)) if bytes.is_multiple_of(*scale) => format!("{}{unit}", bytes / scale),

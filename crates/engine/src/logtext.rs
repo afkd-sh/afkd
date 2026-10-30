@@ -19,6 +19,7 @@
 ///
 /// Public because the on-attach backfill reads raw `run.log` bytes and must produce the
 /// same text the live capture would, which lets the ring key its overlap on content.
+#[must_use]
 pub fn sanitize_log_line(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -77,6 +78,7 @@ pub(crate) fn is_format_char(c: char) -> bool {
 /// lossily and sanitized, its terminator kept, so the framing is unchanged. One buffer, so
 /// [`StdioSink`](crate::log::StdioSink) still issues one `write_all` per line. It yields
 /// exactly the text the tui's capture sink produces for the same line.
+#[must_use]
 pub fn sanitize_console_bytes(line: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(line.len());
     for chunk in line.split_inclusive(|&b| b == b'\n') {

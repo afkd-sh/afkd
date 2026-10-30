@@ -5,6 +5,7 @@
 /// so `Selfdev.Develop.1` writes `…/runs/selfdev.develop.1`. A v2 identifier joined by
 /// `.` is already legal to every filesystem and to git. The fold cannot collide within a
 /// config, since two names that fold alike are refused as one.
+#[must_use]
 pub fn name_segment(name: &str) -> String {
     fold_name(name)
 }
@@ -13,6 +14,7 @@ pub fn name_segment(name: &str) -> String {
 /// lowercasing with no locale tailoring, so the fold is identical on every host and
 /// idempotent; its one context rule is Greek final sigma. Not full case folding (`ß` and
 /// `SS` stay two names) and no normalization (NFC and NFD stay two names).
+#[must_use]
 pub fn fold_name(name: &str) -> String {
     name.to_lowercase()
 }

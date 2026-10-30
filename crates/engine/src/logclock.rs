@@ -27,6 +27,7 @@ impl StampTime {
     /// Renders exactly `yymmdd hh:mm:ss.sss` into a fixed 19-byte buffer. No in-range value
     /// can widen a field, so the stamp is a stable 19-column prefix that keeps the `[name]`
     /// alignment, and it allocates nothing.
+    #[must_use]
     pub fn format(&self) -> [u8; 19] {
         let mut out = [b'0'; 19];
         // The byte layout:
@@ -52,6 +53,7 @@ impl StampTime {
 
     /// The best-effort milliseconds from `earlier` to this stamp, saturating at `0`. A civil
     /// difference, so a DST change could skew it by an hour; only trace durations read it.
+    #[must_use]
     pub fn millis_since(self, earlier: Self) -> u64 {
         (self.civil_ms() - earlier.civil_ms()).max(0) as u64
     }

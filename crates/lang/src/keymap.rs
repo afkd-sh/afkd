@@ -328,6 +328,7 @@ impl Default for Keymap {
 
 impl Keymap {
     /// The chords bound to `action` in `scope`, or an empty slice.
+    #[must_use]
     pub fn chords(&self, scope: Scope, action: &str) -> &[KeyChord] {
         self.bindings
             .iter()
@@ -338,6 +339,7 @@ impl Keymap {
 
     /// The action `chord` fires in `scope`, or `None`; a merged keymap holds no collision, so
     /// at most one action owns it.
+    #[must_use]
     pub fn action_for(&self, scope: Scope, chord: KeyChord) -> Option<&'static str> {
         self.bindings
             .iter()

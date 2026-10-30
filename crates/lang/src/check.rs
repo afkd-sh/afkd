@@ -87,6 +87,7 @@ impl std::fmt::Debug for CheckOptions<'_> {
 
 /// Type-checks `program`, which `resolved` resolved, and checks its settings, its
 /// `daemon` block and its companions' and providers' config files against their schemas.
+#[must_use]
 pub fn check<'p>(
     program: &'p Program,
     resolved: &Resolved<'p>,
@@ -6356,6 +6357,7 @@ fn if_ends(stmt: &IfStmt, breaks: bool) -> bool {
 
 /// Whether `diagnostic` is the warning for code that never runs (§18.3). The repo's own
 /// files and examples must give none.
+#[must_use]
 pub fn is_code_that_never_runs(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == Severity::Warning
         && diagnostic.message.starts_with(NEVER_RUNS_HEAD)

@@ -36,6 +36,7 @@ struct GateInner {
 
 impl RunGate {
     /// A fresh gate with no pending run and no installed wait.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }

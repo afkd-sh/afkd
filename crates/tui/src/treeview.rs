@@ -64,6 +64,7 @@ pub struct Guide {
 
 impl Guide {
     /// The run tree's fixed [`TREE_GUIDE_W`]-cell column, the only one [`flatten`] emits.
+    #[must_use]
     pub fn fixed(bar: bool) -> Self {
         Self {
             bar,
@@ -72,6 +73,7 @@ impl Guide {
     }
 
     /// A padding column of `width` cells with no bar, the peek's indent.
+    #[must_use]
     pub fn pad(width: usize) -> Self {
         Self { bar: false, width }
     }
@@ -262,6 +264,7 @@ pub(crate) fn is_row_collapsed(
 /// Flattens `tree` into its rows: one iterative pre-order walk in which a collapsed node
 /// emits its own row and skips its subtree. Its count is what the scroll clamp and the
 /// renderer both read.
+#[must_use]
 pub fn flatten(
     tree: &TraceTree,
     overrides: &BTreeMap<u64, bool>,
@@ -391,6 +394,7 @@ fn severity(status: NodeStatus) -> u8 {
 
 /// The cursor-anchored window: the `top` that keeps `cursor_row` inside the viewport,
 /// clamped. Run on read too, so a growing tree keeps the cursor visible with no keypress.
+#[must_use]
 pub fn window(total: usize, cursor_row: usize, viewport: usize, prev_top: usize) -> usize {
     let viewport = viewport.max(1);
     let mut top = prev_top;
@@ -406,6 +410,7 @@ pub fn window(total: usize, cursor_row: usize, viewport: usize, prev_top: usize)
 /// the viewport so its subtree shows below, clamped. The toggled row was on screen, so this
 /// only scrolls down and needs no `prev_top`. Follow routes its frontier through it too, so
 /// there is one scroll-anchor rule, not two.
+#[must_use]
 pub fn reveal(total: usize, node_row: usize, viewport: usize) -> usize {
     let viewport = viewport.max(1);
     node_row.min(total.saturating_sub(viewport))
@@ -472,6 +477,7 @@ pub(crate) fn tree_view(
 /// shell's styled rows. `now` anchors a leftover open node's `TOOK`; the reader passes the
 /// file's last `at`, so a killed file's open node reads ~`0.0s`. No body rows: `trace.jsonl`
 /// never persists a leaf's output.
+#[must_use]
 pub fn render_offline(tree: &TraceTree, pane_w: usize, now: StampTime) -> Vec<String> {
     let rows = flatten(tree, &BTreeMap::new(), None);
     rows.iter()
@@ -760,6 +766,7 @@ pub(crate) fn split_footer(
 
 /// The text after the kind glyph for one node: its live relabel or its label, then its
 /// detail. Shared by the run tree and the peek, so the two cannot drift.
+#[must_use]
 pub fn node_line(node: &Node) -> String {
     let label = node.relabel.as_deref().unwrap_or(&node.label);
     let composed = if node.detail.is_empty() {
@@ -812,6 +819,7 @@ pub struct PeekLine {
 impl PeekLine {
     /// A [`PeekLine`] from a folded node at a known depth. Nothing sits between indent and
     /// icon, so the kind glyph is what distinguishes the rows.
+    #[must_use]
     pub fn from_node_at(node: &Node, guides: Vec<Guide>, connector: Connector) -> Self {
         Self {
             label: format!("{} {}", kind_glyph(node.kind), node_line(node)),
@@ -899,6 +907,7 @@ pub(crate) fn peek_row_line(
 
 /// The icon glyph for a node kind. Every glyph's measured width is what a terminal paints:
 /// the width-1 symbols carry a VS15 for text presentation, so the rail stays on one column.
+#[must_use]
 pub fn kind_glyph(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Workflow => "🚀",

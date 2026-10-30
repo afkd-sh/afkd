@@ -162,11 +162,13 @@ pub(crate) fn headline(rendered: &str) -> &str {
 impl ConfigError {
     /// Whether this fault is fatal: the entry file is missing or not a `.afkd` file, so
     /// nothing was read. Every other variant lets the load keep collecting.
+    #[must_use]
     pub fn is_fatal(&self) -> bool {
         matches!(self, Self::ReadMainConfig { .. } | Self::NotAfkdFile { .. })
     }
 
     /// The source line this fault carries, or `None` for the variants located by path.
+    #[must_use]
     pub fn line(&self) -> Option<usize> {
         match self {
             Self::ReadMainConfig { .. }
@@ -185,6 +187,7 @@ impl ConfigError {
     }
 
     /// The location-free body for the findings card; the line lives in its own column.
+    #[must_use]
     pub fn card_message(&self) -> String {
         match self {
             Self::ReadMainConfig { path } => {
@@ -225,6 +228,7 @@ impl ConfigError {
     }
 
     /// The `→ fix` hint for the findings card; empty when a fault has no one-line fix.
+    #[must_use]
     pub fn fix_note(&self) -> String {
         match self {
             Self::ReadMainConfig { .. } => "Create it, or pass a path".to_owned(),

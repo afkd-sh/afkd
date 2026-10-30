@@ -87,6 +87,7 @@ impl std::fmt::Debug for V2Options<'_> {
 /// # Ok(())
 /// # }
 /// ```
+#[must_use]
 pub fn load_v2(entry: &Path, opts: &V2Options<'_>) -> LoadOutcome {
     let refusal = if !entry.is_file() {
         Some(ConfigError::ReadMainConfig {

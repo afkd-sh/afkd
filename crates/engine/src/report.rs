@@ -202,6 +202,7 @@ impl std::fmt::Debug for ReportHandle {
 
 impl ReportHandle {
     /// A handle bound to no service over [`NoopReporter`], the context default.
+    #[must_use]
     pub fn noop() -> Self {
         Self {
             reporter: Arc::new(NoopReporter),
@@ -328,6 +329,7 @@ impl ReportHandle {
     }
 
     /// Forwards [`Reporter::read_line`] for the bound service, and its answer.
+    #[must_use]
     pub fn read_line(&self, prompt: &str, stop: &StopToken) -> Option<String> {
         self.reporter.read_line(&self.service, prompt, stop)
     }

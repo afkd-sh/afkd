@@ -139,6 +139,7 @@ impl WorkerTask {
     /// [`Self::granted_dirs`]. Wider than the bind set, because the flag must hold on an
     /// unconfined run; under a sandbox that does not name scratch the write fails, which
     /// `afkd validate` warns about.
+    #[must_use]
     pub fn add_dir_paths(&self) -> Vec<PathBuf> {
         self.scratch_dir
             .iter()
@@ -151,6 +152,7 @@ impl WorkerTask {
     /// with `@{run:thread}` replaced by [`Self::claim`]. `None` on a cold start, and never a
     /// key built over a missing claim, which would collide every claimless run onto one
     /// conversation.
+    #[must_use]
     pub fn session_key(&self, setting: Option<&str>) -> Option<String> {
         if let Some(key) = &self.session {
             return Some(key.clone());
@@ -202,6 +204,7 @@ pub enum RunOutcome {
 impl RunOutcome {
     /// A [`RunOutcome::Finished`] with every field empty, for the call sites that only care
     /// that a run finished.
+    #[must_use]
     pub fn finished() -> Self {
         Self::Finished {
             turns: None,

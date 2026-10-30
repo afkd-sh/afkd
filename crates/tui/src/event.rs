@@ -237,6 +237,7 @@ pub struct ServiceSpec {
 impl ServiceEvent {
     /// The service this event names, or `None` for the lane-named
     /// [`QueueCapacity`](Self::QueueCapacity).
+    #[must_use]
     pub fn service(&self) -> Option<&str> {
         match self {
             Self::Armed { service }

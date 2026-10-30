@@ -35,6 +35,7 @@ impl DurationSpec {
     /// [`Self::Range`] maps `entropy` uniformly onto `[lo, hi]` inclusive. The
     /// `as_millis() as u64` truncation is safe because [`parse_duration`] reads a
     /// duration literal, which is at most `i64::MAX` milliseconds.
+    #[must_use]
     pub fn sample(&self, entropy: u64) -> Duration {
         match self {
             Self::Fixed(d) => *d,

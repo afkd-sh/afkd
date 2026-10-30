@@ -732,6 +732,7 @@ pub enum RunPlan {
 }
 
 /// Decides the run-mode plan: refuses when no service is configured.
+#[must_use]
 pub fn plan_run(config: &Config) -> RunPlan {
     let services: Vec<ServiceDescription> = service_plan(config).collect();
     if services.is_empty() {
@@ -1656,6 +1657,7 @@ pub enum Outcome {
 
 impl Outcome {
     /// The numeric process exit code this outcome maps to.
+    #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Success => 0,
@@ -1765,6 +1767,7 @@ fn acquire_instance_lock_at(home: &Path) -> Result<InstanceLock, InstanceLockErr
 
 /// The pid of the `afkd` supervising this state directory, or `None`: probes the `flock`
 /// non-destructively, reading the pid only when contended.
+#[must_use]
 pub fn running_instance_pid() -> Option<u32> {
     running_instance_pid_at(&paths::state_dir()?)
 }

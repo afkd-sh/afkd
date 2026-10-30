@@ -41,6 +41,7 @@ pub(crate) const SKILL_STAGING_SUBDIR: &str = "claude-plugin";
 
 /// The claude provider's skill-staging subdir, which the wiring reads at construction for
 /// its `kind → staging-subdir` map.
+#[must_use]
 pub fn skill_staging_subdir() -> &'static std::path::Path {
     std::path::Path::new(SKILL_STAGING_SUBDIR)
 }

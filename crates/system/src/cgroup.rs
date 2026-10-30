@@ -158,6 +158,7 @@ pub enum MemoryCeilings {
 impl MemoryCeilings {
     /// The verdict of a process that never makes cgroups: everything but a `--managed`
     /// daemon.
+    #[must_use]
     pub fn unmanaged() -> Arc<Self> {
         Arc::new(Self::unmanaged_verdict())
     }
@@ -201,6 +202,7 @@ pub struct OomKill {
 impl OomKill {
     /// `out of memory: killed at its 64M memory ceiling`, as a step's or an agent's line
     /// in the run's log reads.
+    #[must_use]
     pub fn describe(&self) -> String {
         format!(
             "out of memory: killed at its {} memory ceiling",
@@ -210,6 +212,7 @@ impl OomKill {
 
     /// `it ran out of memory (killed at its 64M memory ceiling)`, as a plugin's fault
     /// sentence reads.
+    #[must_use]
     pub fn sentence(&self) -> String {
         format!(
             "it ran out of memory (killed at its {} memory ceiling)",
@@ -381,6 +384,7 @@ pub enum Manager {
 /// be only plain subgroups (a `DelegateSubgroup=` leaf, a stale `daemon/`), never another
 /// unit's `.slice` or `.scope`, so a process in a login session is not mistaken for one in
 /// `user@$UID.service`.
+#[must_use]
 pub fn service_unit(rel: &str) -> Option<(Manager, &str, &str)> {
     let mut found = None;
     for (start, component) in components(rel) {
@@ -516,6 +520,7 @@ pub fn unit_verdict(unit: &str, props: &str) -> Result<(), String> {
 }
 
 /// `MemTotal` and `SwapTotal` from a `/proc/meminfo` body, in bytes; a missing line is 0.
+#[must_use]
 pub fn meminfo_totals(meminfo: &str) -> (u64, u64) {
     let total = |key: &str| {
         meminfo
@@ -529,6 +534,7 @@ pub fn meminfo_totals(meminfo: &str) -> (u64, u64) {
 
 /// Half the tightest of the limits set along afkd's cgroup chain and the machine's
 /// `total`: the default ceiling. A limit of `max` is `None`.
+#[must_use]
 pub fn default_ceiling(limits: &[Option<u64>], total: u64) -> u64 {
     limits
         .iter()
@@ -545,6 +551,7 @@ fn read_limit(fs: &dyn CgroupFs, path: &Path) -> Option<u64> {
 /// Detects what this process can cap its children with, once at start: a `--managed`
 /// daemon whose unit delegates it a cgroup builds its tree, and anything else runs
 /// uncapped with the reason. Never fails the daemon.
+#[must_use]
 pub fn detect(managed: bool) -> MemoryCeilings {
     if !managed {
         return MemoryCeilings::unmanaged_verdict();
@@ -730,6 +737,7 @@ fn tree_procs_files(root: &Path) -> Vec<PathBuf> {
 /// at its own cgroup when not, returning the reaped PIDs. A no-op unless `managed`, however
 /// readable the cgroup is; on a missing file or a non-v2 host it degrades to `vec![]`,
 /// since this is a backstop, never a dependency of exit.
+#[must_use]
 pub fn sweep_cgroup_tree(managed: bool, root: Option<&Path>) -> Vec<i32> {
     if !managed {
         // The explicit guard; see the module docs.

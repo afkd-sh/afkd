@@ -178,6 +178,7 @@ pub struct RunsReport {
 /// Renders rows into the table both transports print, `WHEN` against `now_ms`, the answering
 /// daemon's clock for a remote listing. Neither `SERVICE` nor `RUN` is ever elided: a
 /// shortened run id is no `afkd trace` argument.
+#[must_use]
 pub fn render_runs(rows: &[RunRow], now_ms: u64, endpoint: Option<&str>) -> RunsReport {
     let body: Vec<[String; 5]> = rows.iter().map(|row| cells(row, now_ms)).collect();
     let mut lines = Vec::with_capacity(body.len() + 2);

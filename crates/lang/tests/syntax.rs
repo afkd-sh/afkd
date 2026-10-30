@@ -715,7 +715,7 @@ proptest! {
         for diag in &parsed.diagnostics {
             prop_assert!(diag.span.end <= src.len(), "{diag:?} in {src:?}");
             prop_assert!(src.is_char_boundary(diag.span.start));
-            diag.render(&file);
+            let _ = diag.render(&file);
         }
         support::tree(&src);
         let holders = support::holders(&parsed.file);

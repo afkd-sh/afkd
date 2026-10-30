@@ -34,6 +34,7 @@ pub struct RunFacts {
 
 impl RunFacts {
     /// Facts carrying only a terminal `outcome`, everything else zero or absent.
+    #[must_use]
     pub fn of(outcome: Signal) -> Self {
         Self {
             outcome,
@@ -46,17 +47,20 @@ impl RunFacts {
     }
 
     /// The "no run happened" value, passed to the pre-run `on_claim` dispatch.
+    #[must_use]
     pub fn none() -> Self {
         Self::of(Signal::Proceed)
     }
 
     /// Whether the run's outcome is a success rather than a fault.
+    #[must_use]
     pub fn succeeded(&self) -> bool {
         !matches!(self.outcome, Signal::Fault(_))
     }
 
     /// The facts a post-run hook's `outcome` parameter is made of, `ok` the hook's verdict.
     /// When not ok, the error is the run's fault, or `failed` when it has none.
+    #[must_use]
     pub fn post_run(&self, ok: bool) -> PostRun {
         let error = match (&self.outcome, ok) {
             (_, true) => String::new(),
@@ -77,6 +81,7 @@ impl RunFacts {
     }
 
     /// Stamps the name of the run directory this run used onto these facts.
+    #[must_use]
     pub fn with_run_id(mut self, name: impl Into<String>) -> Self {
         self.run_id = Some(name.into());
         self
@@ -94,6 +99,7 @@ pub struct Body {
 
 impl Body {
     /// The body of `code`, unconfined; `None` is the empty body.
+    #[must_use]
     pub fn new(code: Option<Arc<ir::Code>>) -> Self {
         Self {
             code,
@@ -104,6 +110,7 @@ impl Body {
     /// This body confined to the sandbox named `sandbox`, the outermost scope its code runs
     /// in. An empty body stays unconfined: confining nothing would mint a whole run dir that
     /// records only an `[sbox]` pair.
+    #[must_use]
     pub fn confined(mut self, sandbox: Option<&str>) -> Self {
         if self.code.is_some() {
             self.sandbox = sandbox.map(str::to_owned);
@@ -112,16 +119,19 @@ impl Body {
     }
 
     /// Whether there is no code to run.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.code.is_none()
     }
 
     /// The code to run, if any.
+    #[must_use]
     pub fn code(&self) -> Option<&ir::Code> {
         self.code.as_deref()
     }
 
     /// The sandbox the code runs confined to, if any.
+    #[must_use]
     pub fn sandbox(&self) -> Option<&str> {
         self.sandbox.as_deref()
     }

@@ -15,6 +15,7 @@ pub struct Scrollbar {
 
 /// The thumb for `total` lines in a `viewport` scrolled to `top`; `None` when everything
 /// fits.
+#[must_use]
 pub fn scrollbar(total: usize, viewport: usize, top: usize) -> Option<Scrollbar> {
     let viewport = viewport.max(1);
     if total <= viewport {

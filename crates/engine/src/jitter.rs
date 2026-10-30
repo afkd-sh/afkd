@@ -17,6 +17,7 @@ static STATE: OnceLock<AtomicU64> = OnceLock::new();
 
 /// Draws a concrete [`Duration`] for one read of `spec`: a [`DurationSpec::Fixed`]
 /// returns itself; a range draws a fresh uniform value in `[lo, hi]`.
+#[must_use]
 pub fn sample(spec: &DurationSpec) -> Duration {
     spec.sample(next_entropy())
 }

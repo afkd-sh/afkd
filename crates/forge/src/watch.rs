@@ -52,6 +52,7 @@ pub struct Unheard {
 
 impl Unheard {
     /// Whether anything went unheard, and the run therefore is not finished.
+    #[must_use]
     pub fn any(self) -> bool {
         self.swept + self.undrained > 0
     }
@@ -84,6 +85,7 @@ impl std::fmt::Debug for Watch {
 
 impl Watch {
     /// The inbox to stamp onto the attempt's [`RunContext`](afkd_engine::context::RunContext).
+    #[must_use]
     pub fn inbox(&self) -> Inbox {
         self.inbox.clone()
     }
@@ -93,6 +95,7 @@ impl Watch {
     /// rings this, so a comment reaches the agent in the time the request takes. No payload
     /// is read: it means only "look again". Handed out as the gate alone, so a ringer can wake
     /// the watch and nothing else.
+    #[must_use]
     pub fn poke_handle(&self) -> Arc<RunGate> {
         Arc::clone(&self.gate)
     }
@@ -107,6 +110,7 @@ impl Watch {
     /// heard. The read follows the join, so it cannot race the thread. A sweep that cannot
     /// reach the upstream reports nothing, so a flaky network ends the run as before; a
     /// stopped run sweeps nothing, since the daemon is going down.
+    #[must_use]
     pub fn end_with_sweep(mut self, stop: &StopToken) -> Unheard {
         self.stop_thread();
         if stop.is_stopped() {
@@ -132,6 +136,7 @@ impl Watch {
 /// stop token's, so a finished run need not wait out a tick, and a range is re-sampled
 /// before every wait so concurrent watches stay de-correlated. The first poll is after
 /// one interval: at t=0 the brief was just written from the same data.
+#[must_use]
 pub fn run_watch(
     watcher: Box<dyn UnitWatcher>,
     interval: DurationSpec,

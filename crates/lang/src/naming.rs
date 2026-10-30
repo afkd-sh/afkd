@@ -38,6 +38,7 @@ pub enum Case {
 
 impl Case {
     /// The case's name, spelled in itself.
+    #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Self::Lower => "lower_snake",
@@ -48,6 +49,7 @@ impl Case {
 
     /// `name` converted to this case: its [`words`] recased and joined by `_`, so
     /// `myRepo` is `my_repo`, `MyStruct` is `My_Struct` and `sites` is `SITES`.
+    #[must_use]
     pub fn spell(self, name: &str) -> String {
         let words: Vec<String> = words(name)
             .into_iter()
@@ -64,12 +66,14 @@ impl Case {
     }
 
     /// Whether `name` is written in this case.
+    #[must_use]
     pub fn fits(self, name: &str) -> bool {
         self.spell(name) == name
     }
 
     /// `name` spelled in this case, if that spelling can name anything: it starts with a
     /// letter, where `_1` spells `1` and `_` spells nothing.
+    #[must_use]
     pub fn fix(self, name: &str) -> Option<String> {
         let fixed = self.spell(name);
         fixed
@@ -110,6 +114,7 @@ pub(crate) fn is_package_name(name: &str) -> bool {
 }
 
 /// Every declared name of `file` not written in its case, in source order.
+#[must_use]
 pub fn check(file: &File) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for import in &file.imports {

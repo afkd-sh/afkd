@@ -106,6 +106,7 @@ const SCHEDULE_PACKAGES: [&str; 5] = [
 pub(crate) const SCHEDULE: &str = "core:schedule";
 
 /// The std package at import path `path`.
+#[must_use]
 pub fn package(path: &str) -> Option<&'static StdPackage> {
     PACKAGES.iter().find(|p| p.path == path)
 }
@@ -133,11 +134,13 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 /// The names the std imports bind by default, in the collections' order: `core`, `fs`,
 /// `git`, `env`, `daemon`, `time`, `strconv`, `json`, `io`, `interval`, `daily`,
 /// `hourly`, `monthly`, `manual`, `fswatch`, `webhook`, `claude`, `codex`.
+#[must_use]
 pub fn std_names() -> Vec<&'static str> {
     PACKAGES.iter().map(|p| p.binds).collect()
 }
 
 /// Every std import path, in the collections' order.
+#[must_use]
 pub fn paths() -> Vec<&'static str> {
     PACKAGES.iter().map(|p| p.path).collect()
 }
@@ -313,11 +316,13 @@ impl StdBindings {
     }
 
     /// Whether the file imports the std package at `path`, under any name.
+    #[must_use]
     pub fn imports(&self, path: &str) -> bool {
         self.imported.contains(path)
     }
 
     /// The std package `name` is bound to in the file.
+    #[must_use]
     pub fn bound(&self, name: &str) -> Option<&'static StdPackage> {
         self.bound.get(name).and_then(|(path, _)| package(path))
     }
@@ -684,6 +689,7 @@ pub(crate) fn std_fix_error(span: Span, fix: &StdFix) -> Diagnostic {
 
 /// Whether `diagnostic` is a missing std import or an old spelling of a std name. The
 /// repo's own files and examples must give none.
+#[must_use]
 pub fn needs_std_import(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == Severity::Error
         && diagnostic

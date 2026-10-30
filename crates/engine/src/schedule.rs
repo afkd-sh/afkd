@@ -78,6 +78,7 @@ pub enum Schedule {
 
 impl Schedule {
     /// The IANA zone name this schedule reads `civil_now` in.
+    #[must_use]
     pub fn tz(&self) -> &str {
         match self {
             Self::Daily(s) => &s.tz,
@@ -124,6 +125,7 @@ impl Schedule {
 impl DailySchedule {
     /// Builds a daily schedule from target minutes-of-day, allowed days and a zone; empty
     /// `days` means every day.
+    #[must_use]
     pub fn new(targets: Vec<u32>, days: Vec<Weekday>, tz: String) -> Self {
         let targets = sorted_unique(targets);
         let days = if days.is_empty() {
@@ -147,6 +149,7 @@ impl DailySchedule {
 impl HourlySchedule {
     /// Builds an hourly schedule from minutes past the hour, an optional window, allowed days
     /// and a zone; empty `days` means every day.
+    #[must_use]
     pub fn new(
         minutes: Vec<u8>,
         window: Option<(u32, u32)>,
@@ -256,6 +259,7 @@ pub struct MonthlySchedule {
 impl MonthlySchedule {
     /// Builds a monthly schedule; `at`, `days` and `ordinals` are sorted and de-duplicated
     /// so the search is monotonic.
+    #[must_use]
     pub fn new(
         at: Vec<u32>,
         days: Vec<u8>,

@@ -45,6 +45,7 @@ pub const WORKER_KIND: &str = "codex";
 pub(crate) const SKILL_STAGING_SUBDIR: &str = "codex-home";
 
 /// The codex provider's skill-staging subdir, which the wiring reads at construction.
+#[must_use]
 pub fn skill_staging_subdir() -> &'static std::path::Path {
     std::path::Path::new(SKILL_STAGING_SUBDIR)
 }

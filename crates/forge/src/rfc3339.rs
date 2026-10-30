@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Parses an RFC 3339 timestamp: `Z`, a numeric offset, or fractional seconds. `None` for
 /// anything unreadable, so a malformed timestamp degrades rather than panics; only times
 /// from the Unix epoch on are represented.
+#[must_use]
 pub fn parse_rfc3339(s: &str) -> Option<SystemTime> {
     // A space separator is tolerated too.
     let (date, rest) = s.split_once('T').or_else(|| s.split_once(' '))?;

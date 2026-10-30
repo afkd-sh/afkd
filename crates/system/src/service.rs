@@ -213,12 +213,14 @@ impl ServiceRunner {
     }
 
     /// Sets the named confinement policies a sandbox scope resolves against.
+    #[must_use]
     pub fn with_sandboxes(mut self, sandboxes: Vec<(String, SandboxPolicy)>) -> Self {
         self.sandboxes = sandboxes;
         self
     }
 
     /// Sets the skill-preparation config the interpreter stages agents' skills with.
+    #[must_use]
     pub fn with_skill_prep(mut self, skill_prep: SkillPrep) -> Self {
         self.skill_prep = skill_prep;
         self
@@ -226,24 +228,28 @@ impl ServiceRunner {
 
     /// Sets the lane registry `daemon.get_capacity` reads a lane's capacity off and
     /// `daemon.reset_capacity` restores a declared capacity from.
+    #[must_use]
     pub fn with_queues(mut self, queues: Arc<QueueRegistry>) -> Self {
         self.queues = queues;
         self
     }
 
     /// Sets the service's own lane, the one its runs hold a place on.
+    #[must_use]
     pub fn with_lane(mut self, lane: Option<Lane>) -> Self {
         self.lane = lane;
         self
     }
 
     /// Sets the seam a plugin action outside its service's own trigger child runs through.
+    #[must_use]
     pub fn with_plugin_calls(mut self, plugin_calls: Arc<dyn PluginCalls + Send + Sync>) -> Self {
         self.plugin_calls = plugin_calls;
         self
     }
 
     /// Sets whether a successful keyless run keeps its run dir (`persist_runs`).
+    #[must_use]
     pub fn with_persist_runs(mut self, persist_runs: bool) -> Self {
         self.persist_runs = persist_runs;
         self
@@ -251,6 +257,7 @@ impl ServiceRunner {
 
     /// Points a `persist_runs false` keyless service's run dirs at the ephemeral base `root`;
     /// a faulted run is later relocated onto the persistent tree by [`Self::reap_run_dir`].
+    #[must_use]
     pub fn with_ephemeral_scratch_root(mut self, root: Option<PathBuf>) -> Self {
         self.ephemeral_scratch_root = root;
         self
@@ -258,6 +265,7 @@ impl ServiceRunner {
 
     /// Routes this service's command output through `sink` instead of the console, so an
     /// interactive front-end can keep it off its alternate screen.
+    #[must_use]
     pub fn with_sink(mut self, sink: Arc<dyn afkd_engine::log::LogSink>) -> Self {
         self.commands = self.commands.with_sink(sink);
         self
@@ -265,12 +273,14 @@ impl ServiceRunner {
 
     /// Diverts this service's verbatim child output through `sink`, leaving the narration on
     /// the [`Self::with_sink`] sink: the daemon keeps the child firehose out of the journal.
+    #[must_use]
     pub fn with_output_sink(mut self, sink: Arc<dyn afkd_engine::log::LogSink>) -> Self {
         self.commands = self.commands.with_output_sink(sink);
         self
     }
 
     /// Writes the commands' output lines bare, untagged, as a script's terminal shows them.
+    #[must_use]
     pub fn with_untagged_output(mut self) -> Self {
         self.commands = self.commands.with_untagged_output();
         self
@@ -278,6 +288,7 @@ impl ServiceRunner {
 
     /// Sets the captured-output payload a send's worker streams its child output through; the
     /// same sink as [`Self::with_sink`], so both share one ring.
+    #[must_use]
     pub fn with_worker_capture(
         mut self,
         capture: Option<afkd_engine::log::CapturedOutput>,
@@ -288,6 +299,7 @@ impl ServiceRunner {
 
     /// Sets the narration channel, stamped onto every run's context and handed to the
     /// worktree adapter.
+    #[must_use]
     pub fn with_narration(mut self, narration: Option<afkd_engine::log::CapturedOutput>) -> Self {
         self.worktrees = self.worktrees.with_narration(narration.clone());
         self.narration = narration;
@@ -297,30 +309,35 @@ impl ServiceRunner {
     /// Qualifies this service's worktree branch and dir with its own name: two keyless services
     /// on one `work_dir` running in the same second mint the same run token, and would
     /// otherwise reset or remove each other's checkout.
+    #[must_use]
     pub fn with_worktree_namespace(mut self, name: impl Into<String>) -> Self {
         self.worktrees.set_namespace(Some(name.into()));
         self
     }
 
     /// Sets the civil-time clock keyless run ids are minted against.
+    #[must_use]
     pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
         self.naming_clock = clock;
         self
     }
 
     /// Sets the per-service file-log tee each keyless run installs its `run.log` into.
+    #[must_use]
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
         self
     }
 
     /// Sets the per-service JSONL trace sink each keyless run arms with its `trace.jsonl`.
+    #[must_use]
     pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
         self.trace_sink = trace_sink;
         self
     }
 
     /// Sets the shared active-run registry a run registers its token into for its extent.
+    #[must_use]
     pub fn with_active_runs(mut self, active_runs: Arc<ActiveRuns>) -> Self {
         self.active_runs = Some(active_runs);
         self

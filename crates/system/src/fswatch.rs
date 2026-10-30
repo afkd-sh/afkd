@@ -175,6 +175,7 @@ pub struct LazyFsWatch {
 
 impl LazyFsWatch {
     /// A lazy watcher over `roots`; nothing is watched until the first `next_events`.
+    #[must_use]
     pub fn new(roots: Vec<PathBuf>) -> Self {
         Self {
             roots,

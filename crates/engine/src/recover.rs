@@ -22,6 +22,7 @@ pub struct RecoveryScope {
 
 impl RecoveryScope {
     /// Marks the current thread as recovering until the returned guard drops; nests.
+    #[must_use]
     pub fn enter() -> Self {
         DEPTH.with(|d| d.set(d.get() + 1));
         Self {
@@ -38,6 +39,7 @@ impl Drop for RecoveryScope {
 
 /// Whether a panic unwinding on this thread now is about to be caught, so a global panic
 /// hook should skip its process-wide side effects.
+#[must_use]
 pub fn recovering() -> bool {
     DEPTH.with(|d| d.get() > 0)
 }

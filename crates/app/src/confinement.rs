@@ -24,6 +24,7 @@ pub struct ConfinementUnavailable {
 
 impl ConfinementUnavailable {
     /// The fail-closed message printed to stderr.
+    #[must_use]
     pub fn message(&self) -> String {
         format!(
             "sandbox isolation required but unavailable on this platform: \
@@ -66,6 +67,7 @@ impl std::fmt::Debug for ConfinerSelection {
 
 /// Selects the chokepoint confiner for `config`'s services at run time: finds the services
 /// whose reachable code applies a sandbox, probes for a backend, and maps the two.
+#[must_use]
 pub fn select_confiner(config: &Config) -> ConfinerSelection {
     // One registry for every service, so the walk is O(services + sandboxes).
     let registry = sandbox_registry(&config.sandboxes);
@@ -104,6 +106,7 @@ fn decide_confiner(
 
 /// Whether `bwrap` is available here: Linux with it on `PATH`. No spawn: a host whose user
 /// namespaces do not work fails the spawn closed at the chokepoint instead.
+#[must_use]
 pub fn bwrap_available() -> bool {
     cfg!(target_os = "linux") && afkd_system::readiness::which_on_path(BWRAP).is_some()
 }

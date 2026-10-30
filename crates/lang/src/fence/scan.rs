@@ -125,6 +125,7 @@ fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
 /// name the block declares, binds or imports something else as, which would clash with
 /// it. A partial block is a fragment of a file whose imports sit above it, so it does not
 /// write them; a complete block is a file, and writes its own.
+#[must_use]
 pub fn frame_imports(block: &str) -> String {
     let tokens = code_tokens(block);
     let declared = declarations(&tokens);
@@ -179,6 +180,7 @@ pub fn frame_imports(block: &str) -> String {
 ///
 /// Names come from `code_tokens`, so a prompt, a comment or a `$` line that mentions
 /// `sandbox(x)` frames nothing.
+#[must_use]
 pub fn frame_definitions(block: &str) -> String {
     let tokens = code_tokens(block);
     let declared = declarations(&tokens);
@@ -263,6 +265,7 @@ pub struct DefineBeforeUse {
 /// but its declaration's, that `is_use` reads as one. A name the body does not declare is
 /// ignored: a fence is read on its own, and a name it never shows is illustrative rather
 /// than out of order.
+#[must_use]
 pub fn define_before_use(source: &str) -> DefineBeforeUse {
     let tokens = code_tokens(source);
     let declared = declarations(&tokens);

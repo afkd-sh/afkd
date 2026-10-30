@@ -82,6 +82,7 @@ impl LogSink for StdioSink {
 }
 
 /// The default shared sink: an `Arc<StdioSink>` as an `Arc<dyn LogSink>`.
+#[must_use]
 pub fn stdio_sink() -> Arc<dyn LogSink> {
     Arc::new(StdioSink)
 }
@@ -228,6 +229,7 @@ enum TraceDest {
 
 impl JsonlTraceSink {
     /// A sink with no run installed — the between-runs idle state.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             current: Mutex::new(TraceDest::Idle),
@@ -551,6 +553,7 @@ impl RunFileTee {
     /// A file-only handle onto this run's stamped `run.log` that never touches `primary`, so
     /// the agent firehose under a daemon lands only in `run.log` while it still interleaves
     /// with afkd's own records there.
+    #[must_use]
     pub fn file_sink(&self) -> Arc<dyn LogSink> {
         Arc::clone(&self.stamped_file)
     }
@@ -649,6 +652,7 @@ pub struct CapturedOutput {
 
 impl CapturedOutput {
     /// A copy of this capture tagged with trace `node`.
+    #[must_use]
     pub fn with_node(&self, node: Option<u64>) -> Self {
         Self {
             node,
@@ -1382,7 +1386,7 @@ mod tests {
 
         // The clear is the point: post-drop the sinks are Idle, so a further node / line
         // reaches neither file (the tee cleared, the trace sink back to Idle).
-        handle.opened(None, NodeKind::Cmd, "after".into(), String::new());
+        let _ = handle.opened(None, NodeKind::Cmd, "after".into(), String::new());
         tee.write_line(LogStream::Stdout, b"after-drop line");
         assert_eq!(
             std::fs::read_to_string(&trace_path).unwrap(),
@@ -1412,7 +1416,7 @@ mod tests {
         let handle = TraceHandle::new(Arc::clone(&sink) as Arc<dyn TraceSink>, "svc", clock);
 
         let _guard = RunFileLog::open(Some(&tee), None, opener_in(run_dir.clone()));
-        handle.opened(None, NodeKind::Cmd, "x".into(), String::new());
+        let _ = handle.opened(None, NodeKind::Cmd, "x".into(), String::new());
         assert!(
             !run_dir.join(TRACE_FILE).exists(),
             "no trace sink wired — nothing armed"

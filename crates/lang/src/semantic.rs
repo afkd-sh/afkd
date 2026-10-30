@@ -19,6 +19,7 @@ pub trait StripSpans {
     fn strip_spans(&mut self);
 
     /// Canonicalizes this value and returns it.
+    #[must_use]
     fn stripped(mut self) -> Self
     where
         Self: Sized,

@@ -108,12 +108,14 @@ impl SpawnSpec {
     }
 
     /// Appends one argument.
+    #[must_use]
     pub fn arg(mut self, arg: impl Into<OsString>) -> Self {
         self.args.push(arg.into());
         self
     }
 
     /// Appends several arguments.
+    #[must_use]
     pub fn args<I, S>(mut self, args: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -124,24 +126,28 @@ impl SpawnSpec {
     }
 
     /// Runs in `dir` (the call site's working directory).
+    #[must_use]
     pub fn current_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.cwd = Some(dir.into());
         self
     }
 
     /// Adds the structural granted directories a confining backend binds read-write.
+    #[must_use]
     pub fn granted_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
         self.granted_dirs = dirs;
         self
     }
 
     /// Adds the read-only carve-outs inside the read-write grant.
+    #[must_use]
     pub fn read_only_carveouts(mut self, carveouts: Vec<PathBuf>) -> Self {
         self.read_only_carveouts = carveouts;
         self
     }
 
     /// Adds the given environment variables to the child.
+    #[must_use]
     pub fn envs<I, K, V>(mut self, vars: I) -> Self
     where
         I: IntoIterator<Item = (K, V)>,
@@ -154,12 +160,14 @@ impl SpawnSpec {
     }
 
     /// Sets the child's stdio intent (default [`SpawnStdio::Inherit`]).
+    #[must_use]
     pub fn stdio(mut self, stdio: SpawnStdio) -> Self {
         self.stdio = stdio;
         self
     }
 
     /// Sets the run context a deferred `@{run:KEY}` policy path late-binds against.
+    #[must_use]
     pub fn sandbox_context(mut self, context: BTreeMap<String, String>) -> Self {
         self.context = context;
         self
@@ -293,11 +301,13 @@ impl std::fmt::Debug for ChildProcessGroups {
 
 impl ChildProcessGroups {
     /// A fresh adapter with no confiner installed and no cgroups.
+    #[must_use]
     pub fn new() -> Arc<Self> {
         Self::build(None, MemoryCeilings::unmanaged())
     }
 
     /// An adapter whose chokepoint applies `confiner` to every spawn with a real policy.
+    #[must_use]
     pub fn with_confiner(confiner: Box<dyn Confiner>) -> Arc<Self> {
         Self::build(Some(confiner), MemoryCeilings::unmanaged())
     }

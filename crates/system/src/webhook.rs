@@ -94,6 +94,7 @@ impl std::fmt::Debug for WebhookRegistry {
 impl WebhookRegistry {
     /// A registry that will bind `addr` on its first arm; nothing binds now, so `validate`
     /// stays socket-free.
+    #[must_use]
     pub fn new(addr: SocketAddr) -> Arc<Self> {
         Arc::new(Self {
             addr,

@@ -35,6 +35,7 @@ pub enum PluginShape {
 
 impl PluginShape {
     /// The manifest's word for it.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Provider => "provider",
@@ -63,12 +64,14 @@ pub struct InstalledPlugin {
 
 impl InstalledPlugin {
     /// The last segment of the name (§16.2), which names a conf pack's package.
+    #[must_use]
     pub fn leaf(&self) -> &str {
         leaf(&self.name)
     }
 
     /// The plugin config file beside the install directory, `plugins/@scope/name.afkd`
     /// (§16.4).
+    #[must_use]
     pub fn config_path(&self) -> Option<PathBuf> {
         let mut name = self.dir.file_name()?.to_os_string();
         name.push(".");
@@ -132,11 +135,13 @@ pub struct Program {
 
 impl Program {
     /// The file `id` names.
+    #[must_use]
     pub fn source(&self, id: FileId) -> &SourceFile {
         &self.sources[id.0]
     }
 
     /// Every diagnostic in the §18.1 text form, back to back.
+    #[must_use]
     pub fn render_diagnostics(&self) -> String {
         self.diagnostics
             .iter()
@@ -145,6 +150,7 @@ impl Program {
     }
 
     /// Whether any diagnostic is an error, so the config does not load.
+    #[must_use]
     pub fn has_errors(&self) -> bool {
         self.diagnostics
             .iter()
@@ -305,6 +311,7 @@ pub struct SettingsFile {
 /// Reads the settings-only file at `path`, displayed in diagnostics as `display`, or
 /// `None` when there is no file there. A file that cannot be read is an error at its
 /// start.
+#[must_use]
 pub fn load_settings(path: &Path, display: &str) -> Option<SettingsFile> {
     load_settings_in(Tree::Disk, path, display)
 }
@@ -340,6 +347,7 @@ fn load_settings_in(files: Tree<'_>, path: &Path, display: &str) -> Option<Setti
 }
 
 /// Loads the packages the entry file `entry` reaches (§3).
+#[must_use]
 pub fn load(entry: &Path, opts: &LoadOptions<'_>) -> Program {
     load_from(Tree::Disk, entry, opts)
 }
@@ -347,6 +355,7 @@ pub fn load(entry: &Path, opts: &LoadOptions<'_>) -> Program {
 /// Loads the packages the entry file `entry` reaches (§3), reading every file and
 /// directory from `files`. A script (§3.7) is loaded alone: nothing else in its
 /// directory is read.
+#[must_use]
 pub fn load_from(files: Tree<'_>, entry: &Path, opts: &LoadOptions<'_>) -> Program {
     let root = match entry.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
@@ -390,12 +399,14 @@ pub(crate) fn is_main(decl: &ast::Decl) -> bool {
 
 /// Whether `path` is a script however it is loaded (§3.7): a readable `.afkd` file that
 /// declares a `main` proc and no service. It reads `path` alone.
+#[must_use]
 pub fn is_script(path: &Path) -> bool {
     read_entry(path).is_some_and(|file| is_script_file(&file, false))
 }
 
 /// Whether `path` is a readable `.afkd` file that declares a `main` proc at its top level,
 /// so it runs as a script by hand, beside services or not (§3.7). It reads `path` alone.
+#[must_use]
 pub fn declares_main(path: &Path) -> bool {
     read_entry(path).is_some_and(|file| top_decls(&file).any(is_main))
 }

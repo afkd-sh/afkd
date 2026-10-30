@@ -75,6 +75,7 @@ const SLOT_WITHOUT_PARENS: &str = "needs parentheses after proc";
 /// Whether `diagnostic` is the error for a slot written without its `proc`,
 /// `on_run(run: core.Run) { … }` (§10.3). The repo's own files and examples must give
 /// none.
+#[must_use]
 pub fn writes_a_slot_without_proc(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == Severity::Error && diagnostic.message.ends_with(SLOT_WITHOUT_PROC)
 }
@@ -90,6 +91,7 @@ pub struct Parsed {
 }
 
 /// Parses one package file's text.
+#[must_use]
 pub fn parse(src: &str) -> Parsed {
     let (mut file, diagnostics, rest) = run(src, |parser| parser.file());
     trivia::attach_file(&mut file, src, &rest.tokens, &rest.comments);
@@ -110,6 +112,7 @@ pub struct ParsedSettings {
 /// Parses a settings-only file's text: `top.afkd` (§17.2) or a plugin config file
 /// (§16.4), which hold `key value` settings and no `package` line, import, declaration
 /// or code.
+#[must_use]
 pub fn parse_settings(src: &str) -> ParsedSettings {
     let (mut body, diagnostics, rest) = run(src, |parser| {
         let body = parser.settings_file();

@@ -63,6 +63,7 @@ impl GitWorktrees {
     }
 
     /// Routes the real git commands' narration through `narration`.
+    #[must_use]
     pub fn with_narration(mut self, narration: Option<CapturedOutput>) -> Self {
         self.narration = narration;
         self

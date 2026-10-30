@@ -6,11 +6,13 @@
 use std::time::Duration;
 
 /// Renders `label` as its natural-width tag, `[RUN]`, `[OK]`, with no padding (ADR-0042).
+#[must_use]
 pub fn tag(label: &str) -> String {
     format!("[{label}]")
 }
 
 /// Renders a measured span by magnitude: `5ms`, `7.23s`, `2m48s`, `1h3m`.
+#[must_use]
 pub fn format_duration(d: Duration) -> String {
     let secs = d.as_secs();
     if secs == 0 {
@@ -27,6 +29,7 @@ pub fn format_duration(d: Duration) -> String {
 
 /// The conventional name of POSIX signal `sig`, `SIGTERM`, or `SIG{n}` when unmapped, so
 /// a signalled exit names the real signal.
+#[must_use]
 pub fn signal_name(sig: i32) -> String {
     match sig {
         1 => "SIGHUP".to_owned(),

@@ -37,6 +37,7 @@ pub enum ProbeOutcome {
 
 impl ProbeOutcome {
     /// Whether this outcome passes the readiness gate: only [`ProbeOutcome::Ready`].
+    #[must_use]
     pub fn is_ready(self) -> bool {
         matches!(self, Self::Ready)
     }
@@ -66,6 +67,7 @@ pub struct ReadinessReport {
 
 impl ReadinessReport {
     /// Whether every probe passed the gate; an empty report is vacuously ready.
+    #[must_use]
     pub fn is_ready(&self) -> bool {
         self.findings.iter().all(|f| f.outcome.is_ready())
     }
@@ -344,6 +346,7 @@ fn run_bounded(
 }
 
 /// Looks up `program` on `PATH`, the first executable match: a minimal `which`.
+#[must_use]
 pub fn which_on_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|dir| {

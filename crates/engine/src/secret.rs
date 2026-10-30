@@ -4,6 +4,7 @@
 
 /// Constant-time byte-slice equality. A length mismatch returns at once, since the length
 /// is not the secret; otherwise every byte is compared and the accumulator tested once.
+#[must_use]
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

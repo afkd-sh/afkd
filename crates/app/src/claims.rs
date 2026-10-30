@@ -46,6 +46,7 @@ struct Inner {
 impl FileClaimJournal {
     /// Loads the journal at `path`, freezing the loaded set as the victims. A missing or
     /// garbled file is an empty journal, never a fault.
+    #[must_use]
     pub fn load(path: PathBuf) -> Self {
         let live = std::fs::read_to_string(&path)
             .ok()

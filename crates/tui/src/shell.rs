@@ -479,6 +479,7 @@ impl Shell {
 
     /// Whether the 1 Hz idle heartbeat is due at `now`: a new floored-second bucket has begun
     /// since the last paint.
+    #[must_use]
     pub fn heartbeat_due(&self, now: Instant) -> bool {
         bucket_due(self.anchor, now, self.heartbeat_bucket, HEARTBEAT_CADENCE)
     }
@@ -486,6 +487,7 @@ impl Shell {
     /// The instant to feed [`draw`](Self::draw): a render clock that advances only when a new
     /// heartbeat bucket begins, so a keypress repaints content but no timer races ahead. Call
     /// it before `draw`, which stamps the bucket it compares against.
+    #[must_use]
     pub fn render_clock(&self, render_now: Instant, now: Instant) -> Instant {
         quantized(
             self.anchor,
@@ -642,6 +644,7 @@ pub struct KeyContext {
 
 impl KeyContext {
     /// The surface `model` gives its keys to right now.
+    #[must_use]
     pub fn of(model: &DashboardModel) -> Self {
         Self {
             confirm: model.is_confirming(),

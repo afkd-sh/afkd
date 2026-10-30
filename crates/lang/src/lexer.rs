@@ -190,6 +190,7 @@ impl Keyword {
     ];
 
     /// The keyword's spelling.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Package => "package",
@@ -214,6 +215,7 @@ impl Keyword {
     }
 
     /// The keyword spelled `word`, if it is one.
+    #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kw| kw.as_str() == word)
     }
@@ -239,6 +241,7 @@ impl DurationUnit {
     const LARGEST_FIRST: [Self; 5] = [Self::D, Self::H, Self::M, Self::S, Self::Ms];
 
     /// The unit's spelling.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ms => "ms",
@@ -250,6 +253,7 @@ impl DurationUnit {
     }
 
     /// Milliseconds in one of this unit.
+    #[must_use]
     pub fn millis(self) -> u64 {
         match self {
             Self::Ms => 1,
@@ -266,6 +270,7 @@ impl DurationUnit {
     /// # Panics
     ///
     /// Panics if `value` of this unit is more than `i64::MAX` milliseconds.
+    #[must_use]
     pub fn literal_millis(self, value: u64) -> i64 {
         value
             .checked_mul(self.millis())
@@ -316,6 +321,7 @@ pub struct Lexed {
 }
 
 /// Lexes one file's text.
+#[must_use]
 pub fn lex(src: &str) -> Lexed {
     let mut lexer = Lexer::new(src, 0, src.len(), 0);
     lexer.run();
@@ -1359,6 +1365,7 @@ fn is_word_byte(b: u8) -> bool {
 
 /// Whether `name` is an identifier, `[A-Za-z_][A-Za-z0-9_]*` (§2.4). A keyword is one
 /// too; the lexer reads it as the keyword.
+#[must_use]
 pub fn is_identifier(name: &str) -> bool {
     let bytes = name.as_bytes();
     bytes

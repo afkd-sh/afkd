@@ -70,6 +70,7 @@ impl ShellCommandRunner {
 
     /// Routes this runner's prefixed output through `sink`, so an interactive front-end keeps
     /// it off its alternate screen.
+    #[must_use]
     pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.sink = sink;
         self
@@ -77,6 +78,7 @@ impl ShellCommandRunner {
 
     /// Diverts the child's verbatim output to `sink`, leaving the runner's narration on its
     /// own sink.
+    #[must_use]
     pub fn with_output_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.output_sink = Some(sink);
         self
@@ -84,6 +86,7 @@ impl ShellCommandRunner {
 
     /// Writes the child's output lines bare, as a script's terminal shows them; the
     /// narration keeps its prefix.
+    #[must_use]
     pub fn with_untagged_output(mut self) -> Self {
         self.untagged = true;
         self

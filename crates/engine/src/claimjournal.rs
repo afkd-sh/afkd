@@ -47,6 +47,7 @@ impl ClaimTracker {
     }
 
     /// This owner's crash-victim keys.
+    #[must_use]
     pub fn in_flight(&self) -> Vec<String> {
         self.journal.in_flight(&self.owner)
     }

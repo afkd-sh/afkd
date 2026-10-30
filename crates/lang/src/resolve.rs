@@ -108,6 +108,7 @@ pub struct ResolveOptions<'a> {
 
 impl<'a> ResolveOptions<'a> {
     /// Options that read the process environment, a value that is not UTF-8 lossily.
+    #[must_use]
     pub fn new(installed: &'a [InstalledPlugin]) -> Self {
         Self {
             installed,
@@ -258,6 +259,7 @@ pub struct ImportedPlugin {
 }
 
 /// Resolves every name of `program`, and evaluates its constants.
+#[must_use]
 pub fn resolve<'p>(program: &'p Program, opts: &ResolveOptions<'_>) -> Resolved<'p> {
     let mut resolver = Resolver::new(program, opts);
     for package in program.packages.values() {
@@ -2674,11 +2676,13 @@ pub(crate) fn type_not_value(span: Span, shown: &str, decl: &DeclValue) -> Diagn
 }
 
 /// Whether `name` is one of §2.5's reserved words, which nothing may declare.
+#[must_use]
 pub fn is_reserved_word(name: &str) -> bool {
     RESERVED.contains(&name)
 }
 
 /// §2.5's reserved words, in the spec's order.
+#[must_use]
 pub fn reserved_words() -> &'static [&'static str] {
     &RESERVED
 }

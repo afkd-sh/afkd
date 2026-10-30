@@ -60,6 +60,7 @@ impl WatchFilter {
     }
 
     /// Whether a raw [`PathEvent`] passes the filter.
+    #[must_use]
     pub fn passes(&self, event: &PathEvent) -> bool {
         self.kind_allowed(event.kind)
             && self.path_admitted(&event.path)

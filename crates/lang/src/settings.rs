@@ -60,11 +60,13 @@ pub struct SettingsError {
 
 impl SettingsTree {
     /// Builds a tree from its entries, in source order.
+    #[must_use]
     pub fn from_entries(entries: Vec<SettingsEntry>) -> Self {
         Self { entries }
     }
 
     /// The block's entries, in source order.
+    #[must_use]
     pub fn entries(&self) -> &[SettingsEntry] {
         &self.entries
     }
@@ -75,11 +77,13 @@ impl SettingsTree {
     }
 
     /// Whether the block has no entries.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     /// The number of entries in the block.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -116,6 +120,7 @@ impl SettingsTree {
     }
 
     /// The scalar value of an optional setting, or `None` when absent or not a single value.
+    #[must_use]
     pub fn opt_scalar(&self, key: &str) -> Option<&str> {
         match self.find(key) {
             Some(SettingsEntry {
@@ -255,6 +260,7 @@ impl SettingsTree {
     ///
     /// The scalar accessors stay first-wins, which is sound: [`Self::reject_unknown`] already
     /// faulted any repeat of a key the block does not read as a sequence.
+    #[must_use]
     pub fn list(&self, key: &str) -> Vec<String> {
         let mut out = Vec::new();
         for entry in self.entries.iter().filter(|e| e.key == key) {
@@ -268,6 +274,7 @@ impl SettingsTree {
     }
 
     /// The nested block of a setting, regardless of any value beside it.
+    #[must_use]
     pub fn block(&self, key: &str) -> Option<&Self> {
         self.find(key).and_then(|e| e.block.as_ref())
     }
@@ -300,6 +307,7 @@ impl SettingsTree {
     }
 
     /// Whether the tree carries an entry named `key`, of any shape.
+    #[must_use]
     pub fn has(&self, key: &str) -> bool {
         self.find(key).is_some()
     }
@@ -318,6 +326,7 @@ impl SettingsTree {
     }
 
     /// The source line `key`'s entry appears on, or `0` when absent.
+    #[must_use]
     pub fn line_of(&self, key: &str) -> usize {
         self.find(key).map_or(0, |e| e.line)
     }

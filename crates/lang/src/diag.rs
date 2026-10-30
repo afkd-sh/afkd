@@ -30,6 +30,7 @@ pub struct Span {
 
 impl Span {
     /// The span `start..end`.
+    #[must_use]
     pub fn new(start: usize, end: usize) -> Self {
         debug_assert!(start <= end, "span {start}..{end} runs backwards");
         Self { start, end }
@@ -47,6 +48,7 @@ pub enum Severity {
 
 impl Severity {
     /// The word the text and JSON forms print.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Error => "error",
@@ -110,21 +112,25 @@ impl Diagnostic {
     }
 
     /// Adds a `hint:` line.
+    #[must_use]
     pub fn hint(self, message: impl Into<String>) -> Self {
         self.label(LabelKind::Hint, message, None)
     }
 
     /// Adds a `hint:` line pointing at `at`.
+    #[must_use]
     pub fn hint_at(self, message: impl Into<String>, at: Span) -> Self {
         self.label(LabelKind::Hint, message, Some(at))
     }
 
     /// Adds a `note:` line.
+    #[must_use]
     pub fn note(self, message: impl Into<String>) -> Self {
         self.label(LabelKind::Note, message, None)
     }
 
     /// Adds a `note:` line pointing at `at`.
+    #[must_use]
     pub fn note_at(self, message: impl Into<String>, at: Span) -> Self {
         self.label(LabelKind::Note, message, Some(at))
     }
@@ -146,6 +152,7 @@ impl Diagnostic {
     /// a CJK glyph or an emoji ahead of the span does not shift them. A span that runs
     /// past its first line is underlined to the end of that line; an empty span (a
     /// point, such as end of file) still gets one caret.
+    #[must_use]
     pub fn render(&self, file: &SourceFile) -> String {
         let start = file.position(self.span.start);
         let source = file.line_text(start.line);
@@ -195,6 +202,7 @@ impl Diagnostic {
     /// Written by hand, keys sorted and strings escaped as `serde_json` writes them: a
     /// file of a hundred thousand errors prints a hundred thousand of these, and building
     /// a `serde_json::Value` for each cost five times this in a debug build.
+    #[must_use]
     pub fn to_json(&self, file: &SourceFile) -> String {
         use std::fmt::Write as _;
 
@@ -316,17 +324,20 @@ impl SourceFile {
     }
 
     /// The path diagnostics print.
+    #[must_use]
     pub fn path(&self) -> &str {
         &self.path
     }
 
     /// The file's text.
+    #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
 
     /// Where byte `offset` sits. An offset past the end resolves to the end; one inside
     /// a multi-byte character resolves to that character.
+    #[must_use]
     pub fn position(&self, offset: usize) -> Position {
         let mut byte = offset.min(self.text.len());
         while !self.text.is_char_boundary(byte) {

@@ -186,6 +186,7 @@ impl Eq for TraceHandle {}
 
 impl TraceHandle {
     /// A handle bound to no service over [`NoopTraceSink`], the context default.
+    #[must_use]
     pub fn noop() -> Self {
         Self {
             sink: Arc::new(NoopTraceSink),
@@ -211,6 +212,7 @@ impl TraceHandle {
     }
 
     /// Allocates the next id, emits a stamped [`TraceEvent::Opened`], and returns the id.
+    #[must_use]
     pub fn opened(
         &self,
         parent: Option<u64>,
@@ -239,11 +241,13 @@ impl TraceHandle {
 
     /// The per-service id allocator, so a caller minting its own nodes cannot collide with
     /// the interpreter's ids.
+    #[must_use]
     pub fn id_source(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.next)
     }
 
     /// The [`LogClock`] a caller minting its own nodes stamps them from.
+    #[must_use]
     pub fn clock(&self) -> Arc<dyn LogClock> {
         Arc::clone(&self.clock)
     }

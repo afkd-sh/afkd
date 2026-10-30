@@ -17,6 +17,7 @@ impl LinePrefix {
     /// Renders an aligned prefix: `"[" + name + "]"` padded so every service's text starts in
     /// the same column when `name_field_width` is the longest name, then one space. Width is
     /// in bytes; a longer name is never truncated.
+    #[must_use]
     pub fn aligned(name: &str, name_field_width: usize) -> Self {
         let pad = name_field_width.saturating_sub(name.len());
         let mut rendered = String::with_capacity(name.len() + pad + 3);
@@ -31,12 +32,14 @@ impl LinePrefix {
     }
 
     /// Renders an un-padded prefix `"[name] "`, for a caller with no column to align to.
+    #[must_use]
     pub fn plain(name: &str) -> Self {
         Self::aligned(name, name.len())
     }
 
     /// An empty prefix, no label and no space (ADR-0042): the TUI's per-service log view
     /// already shows the name; the source and narration tags still follow it.
+    #[must_use]
     pub fn empty() -> Self {
         Self {
             rendered: String::new(),
@@ -44,6 +47,7 @@ impl LinePrefix {
     }
 
     /// The rendered prefix bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         self.rendered.as_bytes()
     }
@@ -52,6 +56,7 @@ impl LinePrefix {
 /// Renders a streamed child line's source tag onto its service `prefix`:
 /// `service_prefix ++ "[" ++ source ++ (":err" iff Stderr) ++ "] "`, in the column the
 /// narration tags use. The one place the form is rendered, shared by both runners.
+#[must_use]
 pub fn source_prefix(service_prefix: &[u8], source: &str, stream: LogStream) -> Vec<u8> {
     let suffix: &[u8] = match stream {
         LogStream::Stdout => b"] ",

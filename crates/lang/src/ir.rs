@@ -147,6 +147,7 @@ pub struct Settings {
 
 impl Settings {
     /// The value of the setting `key`, if it was written.
+    #[must_use]
     pub fn get(&self, key: &str) -> Option<&SettingValue> {
         self.entries
             .iter()

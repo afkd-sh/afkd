@@ -79,6 +79,7 @@ fn v1_trigger_key<'a>(kind: &str, key: &'a str) -> &'a str {
 /// [`v1_trigger_key`], the lowering's rename (§20.2), so a surface showing a lowered
 /// trigger spells its keys the way the config wrote them (`glob` reads `match`). A key both
 /// languages spell alike is `key`.
+#[must_use]
 pub fn v2_trigger_key<'a>(kind: &str, key: &'a str) -> &'a str {
     TRIGGER_KEYS
         .iter()

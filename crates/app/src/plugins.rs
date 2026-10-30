@@ -653,6 +653,7 @@ fn fault_line(error: &ConfigError) -> String {
 
 /// The `afkd plugins` backend: discover and list what is installed here. Purely local, so
 /// not a `query_*`; an absent root is zero rows, exit 0.
+#[must_use]
 pub fn installed_plugins() -> PluginsReport {
     let (plugins, faults) = Plugins::discover();
     render_plugins(&plugins, &faults)

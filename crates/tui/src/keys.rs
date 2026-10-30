@@ -248,6 +248,7 @@ impl<'a> From<&'a Keymap> for Keys<'a> {
 
 impl Keys<'_> {
     /// This frame's drain bit: with `yes`, the refused actions render no hint.
+    #[must_use]
     pub fn quitting(self, yes: bool) -> Self {
         Keys {
             quitting: yes,

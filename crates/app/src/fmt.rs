@@ -76,6 +76,7 @@ pub struct FmtReport {
 
 impl FmtReport {
     /// Whether any file changed (or, under `--check`, would have).
+    #[must_use]
     pub fn changed(&self) -> bool {
         self.files
             .iter()
@@ -83,6 +84,7 @@ impl FmtReport {
     }
 
     /// Whether any file faulted.
+    #[must_use]
     pub fn faulted(&self) -> bool {
         self.files
             .iter()
@@ -112,6 +114,7 @@ pub fn format_text(name: &str, settings: bool, src: &str) -> Result<String, FmtF
 }
 
 /// Formats every file `args` names, `.` when empty, writing each change unless `check`.
+#[must_use]
 pub fn format_paths(args: &[String], check: bool) -> FmtReport {
     let mut targets = Vec::new();
     let mut report = FmtReport::default();

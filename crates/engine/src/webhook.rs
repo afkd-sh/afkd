@@ -33,6 +33,7 @@ impl std::fmt::Debug for WebhookTrigger {
 
 impl WebhookTrigger {
     /// A webhook trigger over `source`, building each run from `base`.
+    #[must_use]
     pub fn new(source: Box<dyn WebhookSource + Send + Sync>, base: RunContext) -> Self {
         Self {
             source,

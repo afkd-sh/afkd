@@ -20,6 +20,7 @@ const RUN_REF_OPEN: &str = "@{run:";
 /// Whether `s` carries a reference to a [`CONTEXT_KEYS`] key, by substring, so a
 /// composite like `@{run:scratch_dir}/design.ok` counts; the cheap filter that spares the
 /// common no-ref value a rewrite.
+#[must_use]
 pub fn has_context_ref(s: &str) -> bool {
     CONTEXT_KEYS
         .iter()

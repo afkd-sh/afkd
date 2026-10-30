@@ -11,6 +11,7 @@ pub(crate) const NAMESPACE: Uuid = Uuid::from_u128(0x9f2b_6d41_7c58_4e0a_b3d6_1a
 /// Folds `<service>/<agent>/<resolved key>` into the session's uuid, as `--session-id` and
 /// `--resume` expect. The service keeps two services grooming one unit from sharing a
 /// conversation; it is empty for `None`.
+#[must_use]
 pub fn session_id(service: Option<&str>, agent: &str, resolved_key: &str) -> String {
     let name = format!("{}/{agent}/{resolved_key}", service.unwrap_or(""));
     Uuid::new_v5(&NAMESPACE, name.as_bytes()).to_string()

@@ -35,12 +35,14 @@ impl RunToken {
     }
 
     /// The token as a string slice.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// The token of this run's (or branch's) `n`th `parallel` branch: `run1+3`, and
     /// `run1+3+5` for a branch nested inside it (lang-v2 §7.7).
+    #[must_use]
     pub fn branch(&self, n: usize) -> Self {
         Self(format!("{}+{n}", self.0))
     }
@@ -48,6 +50,7 @@ impl RunToken {
     /// Whether `token` is `owner` or a branch token derived from it at any depth, so
     /// a kill aimed at a run also reaches every `parallel` branch it runs. `run1`
     /// covers `run1+2` and `run1+2+1`, never `run10`.
+    #[must_use]
     pub fn covers(owner: &str, token: &str) -> bool {
         token
             .strip_prefix(owner)
@@ -223,6 +226,7 @@ impl RunContext {
     }
 
     /// A copy of this context carrying `narration` as the run's narration channel.
+    #[must_use]
     pub fn with_narration(mut self, narration: Option<CapturedOutput>) -> Self {
         self.narration = narration;
         self
@@ -236,30 +240,35 @@ impl RunContext {
     }
 
     /// A copy of this context carrying `report` as the run's observer handle.
+    #[must_use]
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.report = report;
         self
     }
 
     /// A copy of this context carrying `trace` as the run's trace observer handle.
+    #[must_use]
     pub fn with_trace(mut self, trace: TraceHandle) -> Self {
         self.trace = trace;
         self
     }
 
     /// A copy of this context carrying `inbox` as the run's mid-run message source.
+    #[must_use]
     pub fn with_inbox(mut self, inbox: Inbox) -> Self {
         self.inbox = inbox;
         self
     }
 
     /// A copy of this context carrying the facts a post-run hook's `outcome` is made of.
+    #[must_use]
     pub fn with_post_run(mut self, post_run: PostRun) -> Self {
         self.post_run = Some(post_run);
         self
     }
 
     /// A copy of this context carrying what the trigger passes its run slots.
+    #[must_use]
     pub fn with_payload(mut self, payload: Payload) -> Self {
         self.payload = Some(payload);
         self
@@ -267,6 +276,7 @@ impl RunContext {
 
     /// A copy of this context holding a place on the lane `lane`, so a `with queue(…)` on it
     /// inside goes straight through.
+    #[must_use]
     pub fn with_lane_held(&self, lane: &str) -> Self {
         let mut lanes_held = self.lanes_held.clone();
         lanes_held.push(lane.to_owned());
@@ -277,12 +287,14 @@ impl RunContext {
     }
 
     /// Whether this run already holds a place on the lane `lane`.
+    #[must_use]
     pub fn holds_lane(&self, lane: &str) -> bool {
         self.lanes_held.iter().any(|held| held == lane)
     }
 
     /// A copy of this context with `id` as the current trace node, the parent of every node
     /// opened inside the step's body.
+    #[must_use]
     pub fn with_node(&self, id: u64) -> Self {
         Self {
             trace_node: Some(id),
@@ -291,18 +303,21 @@ impl RunContext {
     }
 
     /// A copy of this context carrying `control` as the run's write-side control handle.
+    #[must_use]
     pub fn with_control(mut self, control: ControlHandle) -> Self {
         self.control = control;
         self
     }
 
     /// A copy of this context carrying `service` as the name of the service it belongs to.
+    #[must_use]
     pub fn with_service(mut self, service: impl Into<String>) -> Self {
         self.service = Some(service.into());
         self
     }
 
     /// A copy of this context carrying `stop` as the run's cooperative stop token.
+    #[must_use]
     pub fn with_stop(mut self, stop: StopToken) -> Self {
         self.stop = stop;
         self
@@ -311,11 +326,13 @@ impl RunContext {
     /// A copy of this context with a stop linked to nothing, for a tracker hook that must
     /// run to its end whatever stopped the run it brackets; only a force quit's `kill_all`
     /// cuts it short.
+    #[must_use]
     pub fn with_live_stop(self) -> Self {
         self.with_stop(StopToken::new())
     }
 
     /// A copy of this context carrying `sandbox` as its confinement stack.
+    #[must_use]
     pub fn with_sandbox(mut self, sandbox: SandboxStack) -> Self {
         self.sandbox = sandbox;
         self
@@ -334,6 +351,7 @@ impl RunContext {
 
     /// A copy of this context carrying the backing store reachable to spawns in the current
     /// worktree body.
+    #[must_use]
     pub fn with_backing_store(&self, backing_store: BackingStore) -> Self {
         Self {
             backing_store,
@@ -343,6 +361,7 @@ impl RunContext {
 
     /// A copy of this context with `additions` merged on top of `extra_env`, the additions
     /// winning; leaving the scope restores the prior environment by dropping the copy.
+    #[must_use]
     pub fn with_env(&self, additions: &BTreeMap<String, String>) -> Self {
         let mut extra_env = self.extra_env.clone();
         for (name, value) in additions {
@@ -357,6 +376,7 @@ impl RunContext {
     /// The run context as a `key → value` map ([`afkd_lang::CONTEXT_KEYS`]), the one builder
     /// every late-bind surface derives from. Built from `scratch_dir` alone, not `extra_env`,
     /// so a user's `AFKD_SCRATCH_DIR` binding cannot move the sandbox boundary.
+    #[must_use]
     pub fn run_context_map(&self) -> BTreeMap<String, String> {
         crate::run_ref::context_map(&self.scratch_dir)
     }
@@ -452,7 +472,8 @@ mod tests {
         c.report.run_started();
         assert_eq!(reporter.snapshot(), vec!["run_started:svc".to_owned()]);
         assert_eq!(c.trace_node, Some(7), "the current node survives");
-        c.trace
+        let _ = c
+            .trace
             .opened(c.trace_node, NodeKind::Cmd, "true".into(), String::new());
         assert!(matches!(
             &rec.0.lock().unwrap()[0],

@@ -197,6 +197,7 @@ impl std::fmt::Debug for AckWaiter {
 impl AckWaiter {
     /// Mints a connected pair whose wake is a child of `stop`, so a daemon shutdown flips it
     /// without the supervisor knowing this wait exists.
+    #[must_use]
     pub fn pair(stop: &StopToken) -> (AckSender, Self) {
         let inner = Arc::new(AckInner {
             outcome: Mutex::new(None),
@@ -308,11 +309,13 @@ pub struct ControlHandle {
 
 impl ControlHandle {
     /// A detached handle: [`send`](Self::send) is inert.
+    #[must_use]
     pub fn noop() -> Self {
         Self { sender: None }
     }
 
     /// An attached handle writing onto the supervisor's own control channel.
+    #[must_use]
     pub fn new(sender: ControlSender) -> Self {
         Self {
             sender: Some(sender),
@@ -361,6 +364,7 @@ impl ControlHandle {
 
 /// Builds a connected control pair: the [`ControlSender`] a producer holds and the
 /// receiver the supervisor owns.
+#[must_use]
 pub fn control_channel() -> (ControlSender, std::sync::mpsc::Receiver<ControlRequest>) {
     let (tx, rx) = std::sync::mpsc::channel();
     (ControlSender { tx }, rx)

@@ -136,6 +136,7 @@ impl Type {
     }
 
     /// `T?`: `ty` or `nil`. An optional or `Unknown` is returned as it is.
+    #[must_use]
     pub fn optional(ty: Self) -> Self {
         match ty {
             Self::Optional(_) | Self::Never | Self::Unknown => ty,
@@ -144,6 +145,7 @@ impl Type {
     }
 
     /// The type a check or `??` leaves of this one: an optional's `T`, else itself.
+    #[must_use]
     pub fn non_nil(&self) -> &Self {
         match self {
             Self::Optional(inner) => inner,
@@ -152,11 +154,13 @@ impl Type {
     }
 
     /// Whether this is a `T?`.
+    #[must_use]
     pub fn is_optional(&self) -> bool {
         matches!(self, Self::Optional(_))
     }
 
     /// Runtime type `core.<name>`, if it is one.
+    #[must_use]
     pub fn core(name: &str) -> Option<Self> {
         Some(match name {
             "Run" => Self::Run,
@@ -173,6 +177,7 @@ impl Type {
     }
 
     /// Whether a value of this type may stand where `expected` is wanted.
+    #[must_use]
     pub fn fits(&self, expected: &Self) -> bool {
         match (self, expected) {
             (Self::Unknown, _) | (_, Self::Unknown) => true,
@@ -189,6 +194,7 @@ impl Type {
 
     /// The one type both `self` and `other` fit, for the items of a list or map and
     /// the two sides of a comparison; `None` when they have none.
+    #[must_use]
     pub fn join(&self, other: &Self) -> Option<Self> {
         Some(match (self, other) {
             (Self::Never, other) | (other, Self::Never) => other.clone(),
@@ -206,6 +212,7 @@ impl Type {
 
     /// Whether `==` and `!=` take two values of this type (§6.3). A struct's fields
     /// decide for it, which the checker judges.
+    #[must_use]
     pub fn comparable(&self) -> bool {
         match self {
             Self::Error(_)
@@ -223,6 +230,7 @@ impl Type {
     }
 
     /// Whether `<`, `<=`, `>` and `>=` order values of this type (§6.3).
+    #[must_use]
     pub fn ordered(&self) -> bool {
         matches!(
             self,
@@ -237,6 +245,7 @@ impl Type {
     }
 
     /// Whether `#{…}` takes a value of this type (§2.6).
+    #[must_use]
     pub fn interpolates(&self) -> bool {
         matches!(
             self,
@@ -253,6 +262,7 @@ impl Type {
     }
 
     /// Whether this is a string.
+    #[must_use]
     pub fn is_string(&self) -> bool {
         matches!(self, Self::String)
     }
@@ -302,6 +312,7 @@ impl ProcSig {
     /// Whether this and `other` are one proc type: as many parameters and returns, each
     /// fitting the other's both ways, so there is no variance and an `Unknown` part,
     /// already reported, adds no mismatch.
+    #[must_use]
     pub fn same(&self, other: &Self) -> bool {
         let same = |a: &Type, b: &Type| a.fits(b) && b.fits(a);
         self.params.len() == other.params.len()
@@ -366,6 +377,7 @@ impl AgentKind {
     /// The kind's type `suffix` (`Agent`, `Reply` or a vendor kind's `Session`) as a
     /// file writes it under the package's own name: `claude.Reply`, `acme.Reply`,
     /// `acme.Fast_Reply`.
+    #[must_use]
     pub fn type_name(&self, suffix: &str) -> String {
         match self {
             Self::Vendor(kind) => format!("{kind}.{suffix}"),
@@ -379,6 +391,7 @@ impl AgentKind {
 
     /// Whose error a reply of the kind carries (§9.3): the vendor's `claude.Error`, or the
     /// plugin's one `<leaf>.Error`, which its actions return too.
+    #[must_use]
     pub fn error(&self) -> ErrorOf {
         match self {
             Self::Vendor(kind) => ErrorOf::Std(kind),
@@ -449,6 +462,7 @@ pub struct EnumType {
 
 impl EnumType {
     /// Whether `member` is one of its members.
+    #[must_use]
     pub fn has(&self, member: &str) -> bool {
         self.members.iter().any(|m| m == member)
     }

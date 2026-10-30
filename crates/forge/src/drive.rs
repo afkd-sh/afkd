@@ -56,6 +56,7 @@ impl std::fmt::Debug for Diagnostics {
 
 impl Diagnostics {
     /// The status-signal handle, for the drive loop's own countdown reporting.
+    #[must_use]
     pub fn report(&self) -> &ReportHandle {
         &self.report
     }
@@ -104,6 +105,7 @@ pub enum UnitOutcome {
 
 impl UnitOutcome {
     /// The signal-only mapping: a proceeding or breaking run is clean, a fault a failure.
+    #[must_use]
     pub fn from_facts(facts: &RunFacts) -> Self {
         match facts.outcome {
             Signal::Proceed | Signal::Break => Self::Clean,
@@ -470,12 +472,14 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     }
 
     /// Routes this trigger's own diagnostics into `sink`.
+    #[must_use]
     pub fn with_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.diag.sink = sink;
         self
     }
 
     /// Raises this trigger's own diagnostics as `service_error` signals on `report`.
+    #[must_use]
     pub fn with_report(mut self, report: ReportHandle) -> Self {
         self.diag.report = report;
         self
@@ -483,6 +487,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// Sets the civil-time clock per-attempt run ids are minted against, shared with the log
     /// stamps so a dir name and its stamps read one instant.
+    #[must_use]
     pub fn with_naming_clock(mut self, clock: Arc<dyn LogClock>) -> Self {
         self.naming_clock = clock;
         self
@@ -490,18 +495,21 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// Sets how often the run re-asserts its claim; a test injects milliseconds, since the
     /// wait is the stop token's own and no fake clock can shorten it.
+    #[must_use]
     pub fn with_renew_interval(mut self, interval: Duration) -> Self {
         self.renew_interval = interval;
         self
     }
 
     /// Sets the per-service file-log tee each attempt's `run.log` is installed into.
+    #[must_use]
     pub fn with_run_log(mut self, run_log: Option<Arc<RunFileTee>>) -> Self {
         self.run_log = run_log;
         self
     }
 
     /// Sets the per-service trace sink each attempt's `trace.jsonl` is armed on.
+    #[must_use]
     pub fn with_trace_sink(mut self, trace_sink: Option<Arc<JsonlTraceSink>>) -> Self {
         self.trace_sink = trace_sink;
         self
@@ -509,6 +517,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// Opts the attempts out of the persistent runs tree (`persist_runs false`): each is
     /// minted under the temp base, then deleted when clean or moved onto `scratch_root`.
+    #[must_use]
     pub fn with_ephemeral_scratch(mut self, ephemeral: Option<(PathBuf, DisposeRunDir)>) -> Self {
         self.ephemeral = ephemeral;
         self
@@ -517,6 +526,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// Holds every claim while the filesystem under `scratch_root` has less than
     /// [`MIN_FREE_BYTES`] free. Keyless triggers are not gated, since a pruning service is
     /// exactly what must keep running on a full disk.
+    #[must_use]
     pub fn with_space_probe(mut self, probe: Option<SpaceProbe>) -> Self {
         self.space_probe = probe;
         self
@@ -524,6 +534,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// Binds the claim journal, so the trigger records its claims and releases a crashed
     /// previous run's leftovers.
+    #[must_use]
     pub fn with_claim_journal(mut self, tracker: Option<ClaimTracker>) -> Self {
         self.claim_journal = tracker;
         self
@@ -531,6 +542,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// Joins the `queue NAME` lane, held for the whole beat: poll, claim, attempts and the
     /// terminal lifecycle.
+    #[must_use]
     pub fn with_queue(mut self, lane: Option<Lane>) -> Self {
         self.queue = lane;
         self
