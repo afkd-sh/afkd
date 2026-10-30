@@ -2921,7 +2921,7 @@ _ = daemon.reset_capacity(heavy)
 - **Capacity.** A block holding a place counts against the lane's capacity as a run does. A paused lane holds the block, and a capacity set by `daemon.set_capacity`, the CLI or the dashboard lets it in (§9.3).
 - **A lane the run holds.** A block on a lane the run already holds, through its service's `queue` or an enclosing `with queue(…)`, goes straight through and takes no second place, so a lane of capacity 1 never waits on itself. The `parallel` branches inside such a block hold it too. `on_start` and `on_stop` hold no lane, so a block in them waits for its place.
 - **The wait is part of the run.** The run has started when its block waits, so the wait counts in the run's time, in `afkd runs` and the dashboard alike, and it has no bound of its own. A stop or a drain during the wait ends it: the run fails at the `with` with `stopped while waiting on queue <lane>`, and the block does not run. A block whose lane is free still runs after a stop, as every other statement does (§17.6).
-- **What shows the wait.** While a block waits, `afkd top` shows its service `Queued`, with `waiting on <lane>` on its info page, `afkd status` shows it `queued` on the lane, `afkd runs` lists the run's outcome as `waiting on <lane>`, and the run tree holds a `⏳` node for the wait beside the block's `🚦` node (§17.7).
+- **What shows the wait.** While a block waits, `afkd top` shows its service `Queued`, with `waiting on <lane>` on its info page, `afkd status` shows it `queued` on the lane, `afkd runs` lists the run's outcome as `waiting on <lane>` for a service that keeps every run (`keep_runs always`, §10.5), and the run tree holds a `⏳` node for the wait beside the block's `🚦` node (§17.7).
 - **Two lanes.** Two runs that take two lanes in opposite orders can each wait for the other's place for ever. Take lanes in one order everywhere.
 
 ```afkd
@@ -3033,7 +3033,7 @@ Every service has these keys, whatever its trigger kind. No trigger kind declare
 | `priority` | `low`, `normal` or `high` | `normal` | its place among the lane's waiting runs; needs a `queue` |
 | `env` | `map[string]` | `{ }` | environment variables for the commands and agents of every slot; each key a name of letters, digits and `_`, not starting with a digit |
 | `autostart` | `bool` | `true` | `false` boots the service stopped, waiting to be started |
-| `keep_runs` | `always` or `on_fail` | `always` | which run directories are kept (§10.5) |
+| `keep_runs` | `always` or `on_fail` | `on_fail` | which run directories are kept (§10.5) |
 | `stop_on_fail` | `bool` | `false` | `true` stops the service after its first faulted run |
 | `instances` | `int` from 1 to 10, or `auto` | `1` | copies of the service (§10.6) |
 | `icon` | `string` | `🔹` | the service's icon in `afkd top`, at most 8 display cells |
@@ -3152,13 +3152,15 @@ preview :: service(interval) {
 
 Each run has a directory, `runs/<identity>/<run id>/`, holding its log, its trace and its scratch directory. `keep_runs` says which are kept:
 
-|  | `always` (the default) | `on_fail` |
+|  | `always` | `on_fail` (the default) |
 | --- | --- | --- |
 | while the run runs | `runs/<identity>/<run id>/` | `$TMPDIR/afkd/runs/<identity>/<run id>/` |
 | after a success | kept | deleted |
 | after a fault or a park | kept | moved to `runs/<identity>/<run id>/` |
 
 Under a tracker trigger each attempt is a run of its own, so an item that fails once and then succeeds keeps the failed attempt and drops the clean one.
+
+`afkd runs`, `afkd trace` and the run tree `afkd top` fills in when it attaches read the kept runs, so under the default they show a service's failures, and a run in flight sits in `$TMPDIR`, where they do not look. A service whose every run is to be read back writes `keep_runs always`.
 
 ### 10.6 Instances
 

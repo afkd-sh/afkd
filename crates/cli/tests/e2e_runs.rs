@@ -106,7 +106,8 @@ fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
             &format!(
                 r#"import "core"; import "core:interval"
 develop :: service(interval) {{
-  every 1h
+  every     1h
+  keep_runs always
 
   on_run proc(run: core.Run) {{
     $ {RUN_CMD}

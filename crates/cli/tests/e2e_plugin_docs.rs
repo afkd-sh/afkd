@@ -867,12 +867,13 @@ fn arm_and_drop(home: &Path) -> (Daemon, bool) {
 /// The page's `worker-config`, with the interval shortened and a sentinel guard ahead of
 /// the send so exactly one run reaches the plugin.
 ///
-/// Only the two lines a **test** has to own are rewritten — the cadence, so the suite does
-/// not wait an hour, and the guard, so the run count is stable. The agent, the worker kind
-/// and its settings are the page's own, and the rewrite is asserted to have landed.
+/// Only the lines a **test** has to own are rewritten — the cadence, so the suite does not
+/// wait an hour, `keep_runs always`, so the clean run's record is there to read, and the
+/// guard, so the run count is stable. The agent, the worker kind and its settings are the
+/// page's own, and the rewrite is asserted to have landed.
 fn one_run_worker_config() -> String {
     let config = example("worker-config")
-        .replace("every    1h", "every    200ms")
+        .replace("every    1h", "every    200ms\n  keep_runs always")
         .replace(
             "import \"core:env\"\n",
             "import \"core:env\"\nimport \"core:fs\"\n",
@@ -885,6 +886,7 @@ fn one_run_worker_config() -> String {
         );
     assert!(
         config.contains("every    200ms")
+            && config.contains("keep_runs always")
             && config.contains("ran.marker")
             && config.contains("import \"core:fs\""),
         "the worker config's shape moved and this rewrite no longer applies:\n{config}"

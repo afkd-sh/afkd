@@ -81,8 +81,9 @@ codexer :: agent(codex) {{
 }}
 
 worker :: service(interval) {{
-  every    100ms
-  work_dir "{root}"
+  every     100ms
+  work_dir  "{root}"
+  keep_runs always
 
   on_run proc(run: core.Run) {{
     if sh("test ! -f done.marker").error == nil {{

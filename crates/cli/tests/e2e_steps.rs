@@ -83,7 +83,8 @@ jail :: sandbox {
 }
 
 bosse :: service(interval) {
-  every 100ms
+  every     100ms
+  keep_runs always
 
   on_run proc(run: core.Run) {
     $ echo before

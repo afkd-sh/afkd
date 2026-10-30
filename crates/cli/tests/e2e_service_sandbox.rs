@@ -218,7 +218,8 @@ locked :: sandbox {
 }
 
 boxed_none :: service(manual) {
-  sandbox locked
+  sandbox   locked
+  keep_runs always
 
   on_start proc() {
   }
@@ -232,8 +233,9 @@ boxed_none :: service(manual) {
 }
 
 boxed_empty :: service(interval) {
-  every   100ms
-  sandbox locked
+  every     100ms
+  sandbox   locked
+  keep_runs always
 
   on_run proc(run: core.Run) {
   }

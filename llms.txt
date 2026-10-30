@@ -720,7 +720,7 @@ the trigger's first, a blank line, the service's, then the slots.
 | `priority`     | `low`, `normal` or `high`         | `normal`                 |
 | `env`          | `map[string]`                     | empty                    |
 | `autostart`    | `bool`                            | `true`                   |
-| `keep_runs`    | `always` or `on_fail`             | `always`                 |
+| `keep_runs`    | `always` or `on_fail`             | `on_fail`                |
 | `stop_on_fail` | `bool`                            | `false`                  |
 | `instances`    | `int` 1 to 10, or `auto`          | `1`                      |
 | `icon`         | `string`, at most 8 display cells | 🔹                       |
@@ -752,14 +752,16 @@ timeout** (10m unless its `sh` call writes another): start a long-running proces
 `on_start proc()` with `sh(cmd, detached=true)`, which returns once it is spawned, and kill it
 in `on_stop proc()` (§12).
 
-**`keep_runs`.** Every run gets a directory — its `run.log`, `trace.jsonl` and scratch —
-under `runs/<identity>/<run id>/`. `keep_runs on_fail` runs it under
-`$TMPDIR/afkd/runs/<identity>/<run id>/` instead, deletes it after a success, and moves
-it onto `runs/<identity>/<run id>/` after a fault or a park, transcripts included. A
-high-frequency probe then stops flooding the runs tree, while its failures still land
-where you look. On a tracker each attempt is its own run.
+**`keep_runs`.** Every run gets a directory — its `run.log`, `trace.jsonl` and scratch.
+By default (`on_fail`) it runs under `$TMPDIR/afkd/runs/<identity>/<run id>/`, is deleted
+after a success, and is moved onto `runs/<identity>/<run id>/` after a fault or a park,
+transcripts included, so a clean run leaves nothing on disk while a failure still lands
+where you look. `keep_runs always` runs every run under `runs/<identity>/<run id>/` and
+keeps it. `afkd runs`, `afkd trace` and `afkd top`'s run tree read the kept runs, so
+under the default they show a service's failures and not a run in flight. On a tracker
+each attempt is its own run.
 
-|                 | `always` (default)          | `on_fail`                                |
+|                 | `always`                    | `on_fail` (default)                      |
 |-----------------|-----------------------------|------------------------------------------|
 | live scratch    | `runs/<identity>/<run id>/` | `$TMPDIR/afkd/runs/<identity>/<run id>/` |
 | after a success | kept                        | deleted                                  |
@@ -851,7 +853,7 @@ nightly :: service(daily) {
   sandbox      repo_jail
   queue        heavy
   priority     high
-  keep_runs    on_fail
+  keep_runs    always
   stop_on_fail true
   instances    1
   icon         "🚢"

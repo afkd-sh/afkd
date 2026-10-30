@@ -176,6 +176,7 @@ pub struct Service {
     /// `init`. Consulted once: a manual `Start` always arms.
     pub autostart: bool,
     /// Whether a successful keyless run keeps its run dir; a faulted one is always kept.
+    /// `true` is `keep_runs always`; `false`, the default, is `keep_runs on_fail`.
     /// Read on every run, so a reload that flips it marks the running service stale.
     pub persist_runs: bool,
     /// Whether the first faulted run stops the service, parking it `Stopped` as

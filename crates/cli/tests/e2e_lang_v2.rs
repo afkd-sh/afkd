@@ -159,7 +159,7 @@ fn a_package_imported_under_as_runs_under_its_identity() {
                 1,
             );
         format!(
-            "{s}\nrelay :: service(interval) {{\n  every 100ms\n\n  on_run proc(run: core.Run) {{\n    kit.say(\"main 日本 — relay ✓\")\n    seen := $ test -f {DONE}\n    if seen.error == nil {{\n      $ touch relay.marker\n    }}\n  }}\n}}\n"
+            "{s}\nrelay :: service(interval) {{\n  every     100ms\n  keep_runs always\n\n  on_run proc(run: core.Run) {{\n    kit.say(\"main 日本 — relay ✓\")\n    seen := $ test -f {DONE}\n    if seen.error == nil {{\n      $ touch relay.marker\n    }}\n  }}\n}}\n"
         )
     });
     let validate = run_subcommand(home.path(), "validate");

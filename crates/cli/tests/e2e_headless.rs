@@ -262,7 +262,8 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
 fixer :: agent(claude) {}
 
 demo :: service(interval) {
-  every 150ms
+  every     150ms
+  keep_runs always
 
   on_run proc(run: core.Run) {
     fixer <- "fix the bug"

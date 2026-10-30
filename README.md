@@ -49,9 +49,10 @@ at all; the single place that says the word `bwrap` is
 module doc records why the choice belongs to the wiring crate (ADR-0011).
 
 Every run writes a `run.log` — the same narration the console prints — and a
-`trace.jsonl` that `afkd trace` replays into the run tree afterwards, both under
-`~/.local/state/afkd/runs/<service>/<run>/`. While a daemon is up, `afkd top`
-attaches a dashboard to it over a socket, locally or across the network.
+`trace.jsonl` that `afkd trace` replays into the run tree afterwards, both kept under
+`~/.local/state/afkd/runs/<service>/<run>/` when the run fails, or always with
+`keep_runs always`. While a daemon is up, `afkd top` attaches a dashboard to it over a
+socket, locally or across the network.
 [`examples/gallery/`](examples/gallery/) holds **25 focused, single-feature
 configs** (`02`–`29`), one lesson per trigger and construct, each a directory
 whose `daemon.afkd` is a whole config you can run as it stands.

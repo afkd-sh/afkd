@@ -103,6 +103,22 @@ pub(crate) fn runs_root(home: &Path) -> PathBuf {
     state_dir(home).join("runs")
 }
 
+/// The ephemeral run root under a temp `$HOME` — `<home>/tmp/afkd/runs`, where a
+/// `keep_runs on_fail` service (the default) mints its live scratch under the `TMPDIR`
+/// [`home_env`] pins.
+pub(crate) fn temp_runs_root(home: &Path) -> PathBuf {
+    home.join("tmp").join("afkd").join("runs")
+}
+
+/// The `HOME` and `TMPDIR` a spawned `afkd` runs under: `TMPDIR` is `<home>/tmp`, made
+/// here, so a `keep_runs on_fail` service's live scratch is minted in the test's own tree
+/// and never in the host temp a parallel test's same-named service shares.
+pub(crate) fn home_env(home: &Path) -> [(&'static str, PathBuf); 2] {
+    let tmp = home.join("tmp");
+    std::fs::create_dir_all(&tmp).expect("mk the pinned TMPDIR");
+    [("HOME", home.to_owned()), ("TMPDIR", tmp)]
+}
+
 /// The default entry file under a temp `$HOME` — `<config dir>/daemon.afkd` (lang-v2 §3.2).
 pub(crate) fn daemon_afkd(home: &Path) -> PathBuf {
     config_dir(home).join("daemon.afkd")
@@ -706,7 +722,7 @@ pub(crate) fn spawn_captured_sized(
     let mut cmd = Command::new(bin_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
-        .env("HOME", dir)
+        .envs(home_env(dir))
         .envs(extra_env.iter().copied())
         .args(args)
         .stdin(Stdio::from(slave))
@@ -790,7 +806,7 @@ pub(crate) fn run_with_stderr_on_pty(dir: &Path, args: &[&str]) -> PtyRun {
     let mut cmd = Command::new(bin_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
-        .env("HOME", dir)
+        .envs(home_env(dir))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -885,7 +901,7 @@ pub(crate) fn run_subcommand_args_with_env(
     let mut cmd = Command::new(bin_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
-        .env("HOME", dir)
+        .envs(home_env(dir))
         .envs(extra_env.iter().copied())
         .args(args)
         .output()
@@ -927,7 +943,7 @@ pub(crate) fn spawn_headless_with_env(
     let mut cmd = Command::new(bin_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
-        .env("HOME", dir)
+        .envs(home_env(dir))
         .envs(extra_env.iter().copied())
         .args(args)
         .stdin(Stdio::null())
@@ -951,7 +967,7 @@ pub(crate) fn spawn_headless_capped(
     let mut cmd = Command::new(bin_path());
     clear_layout_env(&mut cmd)
         .current_dir(dir)
-        .env("HOME", dir)
+        .envs(home_env(dir))
         .env("MALLOC_ARENA_MAX", "1")
         .args(args)
         .stdin(Stdio::null())
@@ -1169,12 +1185,9 @@ pub(crate) fn run_observing(dir: &Path, sentinel: &str) -> Output {
 
 /// The bare `afkd` run/observe/drain cycle with each `(name, value)` of `extra_env` set
 /// **on the child** — never through `std::env::set_var`, so parallel tests cannot race
-/// over the axis. Two axes need it: `AFKD_FAKE_NOW=<instant>` (see
-/// [`run_observing_bare_at`]) and `TMPDIR=<path>` (pin the OS temp dir a `persist_runs
-/// false` service's ephemeral scratch is minted under into the test's own tree, so the
-/// e2e neither writes into nor reads the host's temp). Waits for `sentinel` (10s), sends
-/// `SIGINT`, and asserts the sentinel appeared — the same contract as [`run_observing`],
-/// with the extra env added.
+/// over the axis, as `AFKD_FAKE_NOW=<instant>` needs (see [`run_observing_bare_at`]).
+/// Waits for `sentinel` (10s), sends `SIGINT`, and asserts the sentinel appeared — the
+/// same contract as [`run_observing`], with the extra env added.
 pub(crate) fn run_observing_with_env(
     dir: &Path,
     extra_env: &[(&str, &str)],

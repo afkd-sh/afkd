@@ -2,7 +2,7 @@
 //! runs under a winding-down token. One interrupt runs every service's `on_stop` once; a
 //! waiting `daemon.stop` orders the target's `on_stop` (a whole instance family's, for a
 //! base name) before the driver's next statement, and a timed-out wait faults the run while
-//! the daemon drains clean; and a `keep_runs on_fail` bounce leaves no run tree behind.
+//! the daemon drains clean; and a service with no `keep_runs` keeps only its failed run.
 //!
 //! These use the sentinel-guard + `wait_or_kill` idioms documented in `common`,
 //! so assertions are invariant to how many times the interval runs.
@@ -29,7 +29,8 @@ fn one_interrupt_runs_every_services_on_stop_once() {
         r#"import "core"; import "core:interval"
 
 alpha :: service(interval) {
-  every 100ms
+  every     100ms
+  keep_runs always
 
   on_run proc(run: core.Run) {
     if sh("test ! -f alpha.done").error == nil {
@@ -327,28 +328,29 @@ driver :: service(interval) {
     );
 }
 
-/// Driven through the real binary: a `keep_runs on_fail` service bounced start → run →
-/// stop keeps no run dir of its `on_start` or `on_stop` body either, since the opt-out
-/// governs every body, not trigger runs only. After the graceful drain, the opted-out
-/// service has **no entry at all** under `<state dir>/runs/`, while the `keep_runs
-/// always` (default) control service beside it keeps its whole run tree, so this pins
-/// the rule and the default in one supervised run.
+/// Driven through the real binary: a service with no `keep_runs` keeps only the runs
+/// that failed (`on_fail`, the default). `probe` is bounced start → run → stop with every
+/// body clean, so after the graceful drain it has **no entry at all** under
+/// `<state dir>/runs/`, since the default governs every body, not trigger runs only.
+/// `flaky` fails its first run, then runs clean, and only then does `probe` drop the
+/// sentinel: the failed run alone is moved onto disk, transcript and all. Nothing is left
+/// in the pinned temp tree their live scratch was minted in, and the `keep_runs always`
+/// control beside them keeps its clean runs, so this pins the default and the opt-in in
+/// one supervised run.
 #[test]
-fn a_keep_runs_on_fail_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
+fn a_service_with_no_keep_runs_keeps_only_its_failed_run() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:interval"; import "core:manual"
+        r#"import "core"; import "core:interval"
 
 probe :: service(interval) {
   every 100ms
-
-  keep_runs on_fail
 
   on_start proc() {
     $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
   }
 
   on_run proc(run: core.Run) {
-    if sh("test ! -f done.marker").error == nil {
+    if sh("test -f clean.marker -a ! -f done.marker").error == nil {
       $ echo probed
       $ touch done.marker
     }
@@ -359,42 +361,70 @@ probe :: service(interval) {
   }
 }
 
-keeper :: service(manual) {
-  on_start proc() {
-    $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
-  }
+flaky :: service(interval) {
+  every 100ms
 
   on_run proc(run: core.Run) {
-    $ true
+    if sh("test ! -f failed.marker").error == nil {
+      $ touch failed.marker
+      $ echo "failing on purpose 日本"
+      fail("on purpose")
+    }
+    $ echo "clean again ✓"
+    $ touch clean.marker
   }
+}
 
-  on_stop proc() {
-    $ true
+keeper :: service(interval) {
+  every     100ms
+  keep_runs always
+
+  on_run proc(run: core.Run) {
+    $ echo "kept ✓"
   }
 }
 "#,
     );
 
-    // `TMPDIR` is pinned into the test's own tree so the opted-out service's ephemeral
-    // scratch is minted there and never in the host's temp dir.
-    let tmp = dir.path().join("tmp");
-    let out = run_observing_with_env(dir.path(), &[("TMPDIR", &tmp.display().to_string())], DONE);
+    let out = run_observing(dir.path(), DONE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
     let runs = runs_root(dir.path());
+    let entries = |path: &std::path::Path| -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(path)
+            .map(|d| d.map(|e| e.unwrap().file_name()).collect())
+            .unwrap_or_default()
+    };
     assert!(
         !runs.join("probe").exists(),
-        "the opted-out service's whole run tree is gone after the bounce; \
-         `<state dir>/runs/` holds {:?}; stderr=\n{}",
-        std::fs::read_dir(&runs)
-            .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
-            .unwrap_or_default(),
-        String::from_utf8_lossy(&out.stderr),
+        "a clean service's whole run tree is gone after the bounce; \
+         `<state dir>/runs/` holds {:?}; stderr=\n{stderr}",
+        entries(&runs),
     );
-    // The default is untouched: the control service's `on_start` dir (and its `run.log`) is
-    // still there, so the reap is the opt-out's doing and not a blanket teardown.
+    let flaky = entries(&runs.join("flaky"));
+    assert_eq!(
+        flaky.len(),
+        1,
+        "only the failed run is kept, not the clean ones after it: {flaky:?}; stderr=\n{stderr}"
+    );
+    let log = std::fs::read_to_string(runs.join("flaky").join(&flaky[0]).join("run.log"))
+        .expect("read the kept run's run.log");
     assert!(
-        !run_logs(dir.path(), "keeper").is_empty(),
-        "a keep_runs-always service still keeps its lifecycle run dirs",
+        log.contains("failing on purpose 日本")
+            && log.contains("[fail]")
+            && !log.contains("clean again ✓"),
+        "the kept dir is the failed run's, with its transcript:\n{log}"
+    );
+    assert!(
+        entries(&temp_runs_root(dir.path())).is_empty(),
+        "nothing is left in temp: {:?}",
+        entries(&temp_runs_root(dir.path())),
+    );
+    let kept = run_logs(dir.path(), "keeper");
+    assert!(
+        kept.iter()
+            .any(|log| std::fs::read_to_string(log).is_ok_and(|body| body.contains("kept ✓"))),
+        "a keep_runs always service still keeps its clean runs: {kept:?}",
     );
 }

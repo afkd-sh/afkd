@@ -337,14 +337,14 @@ fn no_anchor_fails_exit_1_naming_the_directory() {
 // --- headless run ----------------------------------------------------------
 
 /// Spawns a bare (headless) `afkd args…` against `home` — the server/daemon path (no
-/// `-i`, no PTY). `HOME` is pinned to `home` and `AFKD_HOME` cleared; stdin is null,
-/// stdout/stderr piped. The caller drives shutdown with [`kill_with`] and reaps via
-/// [`reap`].
+/// `-i`, no PTY). `HOME` is pinned to `home`, `TMPDIR` inside it, and `AFKD_HOME`
+/// cleared; stdin is null, stdout/stderr piped. The caller drives shutdown with
+/// [`kill_with`] and reaps via [`reap`].
 fn spawn_bare(home: &TempDir, args: &[&str]) -> Daemon {
     Daemon::new(
         StdCommand::new(bin_path())
             .current_dir(home.path())
-            .env("HOME", home.path())
+            .envs(common::home_env(home.path()))
             .env_remove("AFKD_HOME")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_STATE_HOME")

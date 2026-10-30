@@ -691,7 +691,7 @@ impl Lowering {
                 settings: SettingsTree::default(),
             },
             autostart: true,
-            persist_runs: true,
+            persist_runs: false,
             stop_on_error: false,
             env: Vec::new(),
             sandbox: None,
@@ -774,7 +774,7 @@ impl Lowering {
                     lowered.stop_on_error = self.bool(at, key, value).unwrap_or(false);
                 }
                 "keep_runs" => {
-                    lowered.persist_runs = self.word(at, key, value) != Some("on_fail");
+                    lowered.persist_runs = self.word(at, key, value) == Some("always");
                 }
                 "instances" => match value {
                     ir::SettingValue::Value(Value::Int(n)) => match usize::try_from(*n) {

@@ -1068,7 +1068,7 @@ fn wedged_busy_daemon_with(
         &[(
             "grp",
             &format!(
-                "import \"core\"; import \"core:manual\"\n{grp_extra}\nbusy :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{run_body}  }}\n}}\n"
+                "import \"core\"; import \"core:manual\"\n{grp_extra}\nbusy :: service(manual) {{\n  keep_runs always\n  on_run proc(run: core.Run) {{\n{run_body}  }}\n}}\n"
             ),
         )],
     );

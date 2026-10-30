@@ -616,6 +616,44 @@ fn a_jitter_range_lowers_the_same_with_or_without_spaces() {
 }
 
 #[test]
+fn keep_runs_lowers_to_whether_a_clean_run_is_kept() {
+    // A service with no `keep_runs` keeps only its failed runs, and the default the schema
+    // declares is the one lowering seeds, so the metadata cannot drift from what runs.
+    let persists = |keep_runs: &str| {
+        let src = format!(
+            "import \"core\"; import \"core:interval\"\n\nnightly :: service(interval) {{\n  every 1h\n{keep_runs}  on_run proc(run: core.Run) {{\n    $ echo \"夜間 — #{{run.id}}\"\n  }}\n}}\n"
+        );
+        v2(&src, &[]).services[0].persist_runs
+    };
+    assert!(!persists(""), "no keep_runs keeps only failed runs");
+    assert!(
+        persists("  keep_runs always\n"),
+        "keep_runs always keeps every run"
+    );
+    assert!(
+        !persists("  keep_runs on_fail\n"),
+        "keep_runs on_fail keeps only failed runs"
+    );
+
+    let reserved = afkd_lang::schema::service_reserved();
+    let Some(afkd_lang::Value::Str(declared)) = reserved
+        .key("keep_runs")
+        .and_then(|key| key.default.as_ref())
+    else {
+        panic!("keep_runs declares a word as its default");
+    };
+    assert_eq!(
+        declared, "on_fail",
+        "the schema declares on_fail as the default"
+    );
+    assert_eq!(
+        persists(&format!("  keep_runs {declared}\n")),
+        persists(""),
+        "the declared default lowers as an unset key does"
+    );
+}
+
+#[test]
 fn trigger_hook_slots_lower_to_the_services_hooks() {
     let config = v2(
         r#"import "core"

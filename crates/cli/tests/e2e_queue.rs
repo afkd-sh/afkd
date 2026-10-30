@@ -397,6 +397,8 @@ media_ingest :: service(interval) {
 /// The no-lane service whose run takes [`LANE`] for its one middle block, between markers.
 const BLOCKER: &str = r#"import "core"; import "core:manual"
 blocker :: service(manual) {
+  keep_runs always
+
   on_run proc(run: core.Run) {
     $ touch before.marker
     with queue(ops.heavy) {

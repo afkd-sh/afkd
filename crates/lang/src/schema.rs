@@ -538,7 +538,7 @@ pub fn service_reserved() -> Schema {
         .default(Value::Map(Entries::new())),
         Key::new("autostart", ValueType::Bool).default(Value::Bool(true)),
         Key::new("keep_runs", ValueType::words(&["always", "on_fail"]))
-            .default(str_value("always")),
+            .default(str_value("on_fail")),
         Key::new("stop_on_fail", ValueType::Bool).default(Value::Bool(false)),
         Key::new(
             "instances",

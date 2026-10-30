@@ -620,7 +620,7 @@ nightly :: service(daily) {
   sandbox     repo_jail
   queue       heavy
   autostart   false
-  keep_runs   on_fail
+  keep_runs   always
   description "Ships the widgets to production every weekday night"
   env         { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
@@ -646,7 +646,7 @@ plugin's, may declare one:
 | `priority`     | `low`, `normal` or `high`              | `normal`                 | requires `queue` |
 | `env`          | `map[string]`                          | empty                    | variable names `[A-Za-z_][A-Za-z0-9_]*`; reaches the commands and agents of every slot |
 | `autostart`    | `bool`                                 | `true`                   | `false` keeps the service stopped at boot |
-| `keep_runs`    | `always` or `on_fail`                  | `always`                 | where a run's directory lives ([below](#keep_runs)) |
+| `keep_runs`    | `always` or `on_fail`                  | `on_fail`                | where a run's directory lives ([below](#keep_runs)) |
 | `stop_on_fail` | `bool`                                 | `false`                  | stop the service after its first faulted run |
 | `instances`    | `int` 1 to 10, or `auto`               | `1`                      | copies of the service ([below](#instances)) |
 | `icon`         | `string`                               | 🔹                       | at most 8 display cells |
@@ -736,19 +736,25 @@ sandboxed detached child dies with its own step's sandbox.
 ### `keep_runs`
 
 A run's directory — its `run.log`, `trace.jsonl` and scratch — lives under
-`runs/<identity>/<run id>/`. `keep_runs on_fail` keeps only the runs worth reading:
+`runs/<identity>/<run id>/`. By default only the runs worth reading are kept there, and
+`keep_runs always` keeps every run:
 
-|                  | `always` (the default)         | `on_fail`                                    |
+|                  | `always`                       | `on_fail` (the default)                      |
 |------------------|--------------------------------|----------------------------------------------|
 | live scratch     | `runs/<identity>/<run id>/`    | `$TMPDIR/afkd/runs/<identity>/<run id>/`     |
 | after a success  | kept                           | deleted                                      |
 | after a fault or a park | kept                    | **moved** to `runs/<identity>/<run id>/`     |
 
-So a high-frequency probe stops flooding the runs tree — `runs/<identity>/` is never even
-created for it, and with `$TMPDIR` on a ramdisk its scratch rides RAM — while a failure is
-still promoted onto disk where you look for it, transcripts included and symlinks kept as
-symlinks. On a tracker trigger each attempt is its own run, so an item that fails once and
-then succeeds keeps the failed attempt and drops the clean one.
+So a clean run leaves nothing on disk — `runs/<identity>/` is never even created for a
+service that never fails, and with `$TMPDIR` on a ramdisk its scratch rides RAM — while a
+failure is still promoted onto disk where you look for it, transcripts included and symlinks
+kept as symlinks. On a tracker trigger each attempt is its own run, so an item that fails
+once and then succeeds keeps the failed attempt and drops the clean one.
+
+`afkd runs`, `afkd trace` and the run tree `afkd top` fills in when it attaches read the
+kept runs, so under the default they show a service's failures, and a run in flight sits
+in `$TMPDIR`, where they do not look. Write `keep_runs always` on a service whose every
+run you want to read back.
 
 ### `instances`
 

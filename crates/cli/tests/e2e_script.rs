@@ -884,7 +884,7 @@ fn a_service_run_reads_nil_and_goes_on() {
     let mut cmd = Command::new(bin_path());
     clear_layout_env(&mut cmd)
         .current_dir(home)
-        .env("HOME", home)
+        .envs(home_env(home))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1080,14 +1080,14 @@ fn a_service_run_s_print_lands_in_its_run_log() {
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
     let speaker = format!(
-        "import \"core\"; import \"core:io\"; import \"core:manual\"\n\nspeaker :: service(manual) {{\n  on_run proc(run: core.Run) {{\n    io.println(\"日本 ✓ $HOME `id`\")\n    $ echo between\n    io.print(\"名前: \")\n    io.eprintln(\"warned\")\n    $ touch {after}\n  }}\n}}\n",
+        "import \"core\"; import \"core:io\"; import \"core:manual\"\n\nspeaker :: service(manual) {{\n  keep_runs always\n  on_run proc(run: core.Run) {{\n    io.println(\"日本 ✓ $HOME `id`\")\n    $ echo between\n    io.print(\"名前: \")\n    io.eprintln(\"warned\")\n    $ touch {after}\n  }}\n}}\n",
         after = home.join("after").display(),
     );
     write_tree(home, "", &[("lunchbox", &speaker)]);
     let mut cmd = Command::new(bin_path());
     clear_layout_env(&mut cmd)
         .current_dir(home)
-        .env("HOME", home)
+        .envs(home_env(home))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

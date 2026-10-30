@@ -379,12 +379,12 @@ the local one — one rule for every command that talks to a daemon. An explicit
 
 ### `afkd runs [SERVICE]` — what has this daemon run?
 
-Every run persists its `trace.jsonl` and `run.log` under
-`~/.local/state/afkd/runs/<service>/<run>/`. The `run.log` is written as the run
-goes: one line as each step starts and one as it ends, with its exit status and time,
-or an agent's turns, time and cost. One failing night of the overview's
-[`nightly` service](language/overview.md#a-first-program), abridged to its steps and
-the failing test:
+A kept run — a failed one, or every run of a `keep_runs always` service — keeps its
+`trace.jsonl` and `run.log` under `~/.local/state/afkd/runs/<service>/<run>/`. The
+`run.log` is written as the run goes: one line as each step starts and one as it
+ends, with its exit status and time, or an agent's turns, time and cost. One failing
+night of the overview's [`nightly` service](language/overview.md#a-first-program),
+abridged to its steps and the failing test:
 
 ```text
 261018 16:18:25.717 [nightly] [RUN] sh: cargo test
@@ -1157,9 +1157,10 @@ left dangling, to remove yourself.
 
 ### `afkd trace [PATH]` — re-render a past run
 
-Every run persists a `trace.jsonl` beside its `run.log`. This reads one back and
-prints the run tree, with no daemon and no socket involved — the same tree the
-dashboard's run view draws, for a run that finished days ago.
+A kept run — a failed one, or every run of a `keep_runs always` service — has a
+`trace.jsonl` beside its `run.log`. This reads one back and prints the run tree,
+with no daemon and no socket involved — the same tree the dashboard's run view
+draws, for a run that finished days ago.
 
 ```sh
 afkd trace build_docs/260822-165218   # <service>/<run>
