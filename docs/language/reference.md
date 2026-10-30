@@ -4372,7 +4372,6 @@ sync :: service(interval) {
 - **Actions on the running service are deferred.** `daemon.stop(self)`, `daemon.restart(self)` and `daemon.run(self)`, and the same through the service's identity, return `nil` at once, and act when the slot's code ends, whether it ended well or not (§17.6). `daemon.start(self)` is an error: the service is running.
 - **Each returns** `nil` when it completed or was deferred, and a `daemon.Error` whose `service` names `s` when a wait timed out, or when a daemon that is quitting refused to start work: `the daemon is shutting down`.
 - A wait returns early when the calling service is stopped or the daemon drains (§17.6).
-- A script names the service by its identity, as a string (§18.4).
 
 <!-- validate: steps -->
 ```afkd
@@ -4408,7 +4407,7 @@ for i in 0..<2 {
 - **`daemon.reload`** asks for a reload and returns. The run that asked finishes on the config it started with, and the reload applies between runs, as `afkd reload` does (§16.1). While the daemon quits, nothing is queued and the call returns an error.
 - **`daemon.quit`** asks afkd to drain and exit, and returns at once. The run that asked goes on to its end, as every run in flight does (§17.6).
 - **`daemon.set_capacity`** with a capacity known at load outside 0 to 32 is a load error. One computed at run time is the call's error, `capacity must be 0 to 32, not 40`. A capacity set this way lasts until a restart or a reload.
-- A script names the lane by its identity, as a string, and its `daemon.quit()` quits the local daemon (§18.4).
+- In a script, `daemon.reload()` and `daemon.quit()` ask the local daemon (§18.4).
 
 <!-- validate: steps -->
 ```afkd
@@ -4425,7 +4424,7 @@ if reloaded != nil {
 **Errors**
 
 - `capacity must be 0 to 32, not 33`, at the argument.
-- `expected core.Queue, found core.Sandbox` (§9.2).
+- `expected core.Queue, found core.Sandbox` (§9.2), and `expected core.Queue, found string`, with the note `parameter q of daemon.set_capacity takes a core.Queue`.
 - `daemon.set_slots is now daemon.set_capacity`, and `daemon.reset_slots is now daemon.reset_capacity`. Hint: `write daemon.set_capacity`.
 - `std namespace daemon has no member "<name>"`, with the nearest or every member as its hint.
 
@@ -5063,7 +5062,7 @@ afkd ~/Desktop/do_something.afkd feature/x    # or ./do_something.afkd feature/x
 
 - An entry file run by hand is a script when its own top-level declarations hold a `main` proc. `afkd FILE [ARGS...]` runs it once in the foreground. So does executing the file through a `#!/usr/bin/env afkd` first line (§1.1), since that runs `afkd FILE ARGS...`.
 - A file with services and no `main` is a daemon config (§12.2). A file with both is one or the other by how it is loaded:
-  - **Run by hand**, it is a script. Each service is skipped, with a warning at its name, and `main` runs. A service's own errors, such as an unknown kind or a missing setting, are still reported, since the file stays a valid daemon file.
+  - **Run by hand**, it is a script. Each service is skipped, with a warning at its name, and `main` runs. Code outside the services cannot name one, since none of them runs. A service's own errors, such as an unknown kind or a missing setting, are still reported, since the file stays a valid daemon file.
   - **Loaded by the daemon**, by `afkd validate` or by `afkd reload`, it is a daemon config, the entry `daemon.afkd` included. Its services load, and `main` is a proc nobody calls, with no warning.
 - `afkd --install FILE` copies a file into the daemon's config folder, beside `daemon.afkd`, validates the config with it there, and reloads a running daemon. It then starts the file's services, those written `autostart false` aside. It copies nothing when the config does not validate with the file or a file of that name is already there. The file joins package main, where each file's `main` is local to it, so any number of installed files may each declare one, and no other file can name it (§12.1).
 - A script is loaded alone. It is the only file of its package main, and nothing else in its directory is read: another `.afkd` file beside it, broken or not, and a `plugins/` directory beside it never affect it.
@@ -5099,36 +5098,19 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 ### 18.4 Daemon calls
 
 - Every `daemon` call asks the local daemon, over the control socket the CLI's verbs use.
-- **A service or lane is named by its identity.** A script runs none of the daemon's services and queues, so the service calls (§14.6) and the capacity calls (§14.7) take the name as a `string`: `daemon.stop("selfdev.develop")`, `daemon.set_capacity("heavy", 2)`. The daemon judges the name when the call runs, not the load, and a base name reaches every live copy, as `afkd stop` does.
-- **Which code names them.** Package main's top-level `main`, and any proc defined inside it, names them in every load, so a file with `main` and services checks the same by hand and in the daemon. A service's own code takes a declared service in every load, as in §14.6. Any other proc names them in a script and takes a declared service in a daemon config. A daemon config's service that calls `main` gets a `daemon.Error` back from such a call, since only a script names a service or queue by its identity.
-- **`wait`** left out or `nil` waits, as on another service, and the wait is read off what the daemon reports. `timeout` bounds it as in §14.6. A `run` the daemon takes while the service is busy is delivered, so it returns at once.
+- **A script names no service or lane.** It declares no queue, and code outside its services cannot name one (§18.1). So the calls that take a service or a lane (§14.6, §14.7) belong in a service's code, and the daemon calls a script makes are `daemon.reload()` and `daemon.quit()`.
 - `daemon.reload()` returns `nil` once the daemon applied the reload. `daemon.quit()` returns `nil` once the daemon began to quit, and the daemon drains and exits as a SIGTERM makes it (§17.6).
-- **Each returns** what the same call returns in a daemon config (§14.6, §14.7), and a `daemon.Error` for what only a script meets. Its `message` starts with the call, and its `service` is the name a service call was given, empty for the others:
-  - ``daemon.stop: no afkd daemon reachable at <socket> - start one with `afkd` (or its systemd unit)``, with no daemon running;
-  - `daemon.stop: no service named <s> at <socket>`, for a name the daemon does not know;
-  - `daemon.set_capacity: Queue <q> does not exist` and `daemon.reset_capacity: no queue <q> is declared`, for a lane it does not know;
-  - `daemon.stop: <s>: the daemon did not answer`, `daemon.stop: the daemon closed the connection` and `daemon.quit: the daemon at <socket> did not answer`, for a daemon that went quiet.
+- **Each returns** what the same call returns in a daemon config (§14.7), and a `daemon.Error` for what only a script meets. Its `message` starts with the call, and its `service` is empty:
+  - ``daemon.<call>: no afkd daemon reachable at <socket> - start one with `afkd` (or its systemd unit)``, with no daemon running;
+  - `daemon.<call>: the daemon at <socket> did not answer`, for a daemon that went quiet.
 - As everywhere, no `daemon` call fails the run by itself: the script decides (§4.13).
-
-```afkd
-#!/usr/bin/env afkd
-import "core:daemon"
-
-main :: proc(args: list[string]) {
-  err := daemon.reload()
-  if err != nil { fail("the daemon did not reload: #{err.message}") }
-  stopped := daemon.stop("selfdev.develop", timeout=30m)
-  if stopped != nil { fail("#{stopped.service}: #{stopped.message}") }
-  _ = daemon.set_capacity("heavy", 2)
-}
-```
 
 **Errors**
 
 - `` a script is a single file: it cannot import the package "<path>" ``, at an `import` of a package in a script, and `` a script is a single file: it cannot import the conf pack "<name>" `` at an import of a conf pack. Its directory is never listed, so neither error suggests one.
 - `a script cannot declare a queue` and `a script cannot declare a daemon block`, at the queue's name or at `daemon`.
 - `a script's main takes (run: core.Run, args: list[string]) or (args: list[string])`, at `main`, for any other signature.
-- `expected string, found int`, with the note `parameter s of daemon.stop takes a string`, for a service or lane given as anything but its name.
+- `a script cannot name the service <name>, which it skips`, at the name, for code outside the services that names one, when a file with `main` and services runs by hand. Hint: `name it from a service's code, or delete main to make this file a daemon config`.
 
 **Warnings**
 

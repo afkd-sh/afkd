@@ -292,30 +292,21 @@ impl Evaluator<'_, '_> {
             }
             (Some("daemon"), "set_capacity") => {
                 let [queue, capacity] = self.bind(frame, args, ["q", "capacity"], ctx)?;
-                let queue = operand(frame, queue, DefKind::Queue)?;
+                let queue = def(frame, queue, DefKind::Queue)?;
                 let capacity = match capacity {
                     Some(Val::Int(capacity)) => capacity,
                     other => return Err(frame.fault(expected_opt("capacity", "an int", other))),
                 };
-                Ok(self.set_capacity(queue, capacity, ctx))
+                Ok(self.set_capacity(&queue, capacity, ctx))
             }
             (Some("daemon"), "reset_capacity") => {
                 let [queue] = self.bind(frame, args, ["q"], ctx)?;
-                let queue = match operand(frame, queue, DefKind::Queue)? {
-                    Operand::Declared(queue) => queue,
-                    // The daemon holds the declared capacity a script cannot read.
-                    Operand::Named(queue) => {
-                        let fault = self.seams.named_queue_capacity(&queue, None, ctx);
-                        return Ok(fault.map_or(Val::Nil, |fault| {
-                            daemon_error("", format!("daemon.reset_capacity: {fault}"))
-                        }));
-                    }
-                };
+                let queue = def(frame, queue, DefKind::Queue)?;
                 let declared = self.seams.queues.iter().find(|q| q.name == queue);
                 Ok(match declared {
                     Some(declared) => {
                         let capacity = i64::try_from(declared.capacity).unwrap_or(i64::MAX);
-                        self.set_capacity(Operand::Declared(queue), capacity, ctx)
+                        self.set_capacity(&queue, capacity, ctx)
                     }
                     None => {
                         let error = format!("no queue {queue} is declared");
@@ -397,7 +388,7 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
         let [service, wait, timeout] = self.bind(frame, args, ["s", "wait", "timeout"], ctx)?;
-        let service = operand(frame, service, DefKind::Service)?;
+        let name = def(frame, service, DefKind::Service)?;
         let wait = match wait {
             None | Some(Val::Nil) => None,
             Some(Val::Bool(wait)) => Some(wait),
@@ -411,12 +402,6 @@ impl Evaluator<'_, '_> {
                 })?)
             }
             Some(other) => return Err(frame.fault(expected("timeout", "a duration", &other))),
-        };
-        let name = match service {
-            Operand::Declared(name) => name,
-            Operand::Named(name) => {
-                return Ok(self.named_service_action(action, verb, name, wait, timeout, ctx))
-            }
         };
         let label = format!("daemon.{verb} {name}");
         if targets_self(ctx, &name) {
@@ -456,34 +441,6 @@ impl Evaluator<'_, '_> {
         Ok(self.closed_lifecycle(id, started, &name, outcome_error(outcome, timeout), ctx))
     }
 
-    /// A script's `daemon.<verb>("name", …)` (§3.7): the daemon's service named by its
-    /// identity, so the send goes to the daemon through the run's reporter, as a
-    /// `Lifecycle` node. A script runs no service, so the omitted `wait` waits.
-    fn named_service_action(
-        &self,
-        action: LifecycleAction,
-        verb: &str,
-        name: String,
-        wait: Option<bool>,
-        timeout: Duration,
-        ctx: &RunContext,
-    ) -> Val {
-        let label = format!("daemon.{verb} {name}");
-        let id = ctx
-            .trace
-            .opened(ctx.trace_node, NodeKind::Lifecycle, label, String::new());
-        let started = self.seams.clock.now();
-        let wait = wait.unwrap_or(true).then_some(timeout);
-        let error = match self
-            .seams
-            .named_lifecycle(action, &name, wait, &ctx.with_node(id))
-        {
-            Ok(outcome) => outcome_error(outcome, timeout),
-            Err(reason) => Some(format!("daemon.{verb}: {reason}")),
-        };
-        self.closed_lifecycle(id, started, &name, error, ctx)
-    }
-
     /// Closes the `Lifecycle` node `id` opened at `started`, failed when the call returns
     /// `error`, and returns the call's value: `nil`, or the `daemon.Error` naming `name`.
     fn closed_lifecycle(
@@ -506,8 +463,8 @@ impl Evaluator<'_, '_> {
     }
 
     /// Sets `queue`'s capacity to `capacity`, or returns a `daemon.Error` outside
-    /// `0..=MAX_QUEUE_CAPACITY` (§14.4) or, for a lane a script named, the daemon's refusal.
-    fn set_capacity(&self, queue: Operand, capacity: i64, ctx: &RunContext) -> Val {
+    /// `0..=MAX_QUEUE_CAPACITY` (§14.4).
+    fn set_capacity(&self, queue: &str, capacity: i64, ctx: &RunContext) -> Val {
         let Some(places) = usize::try_from(capacity)
             .ok()
             .filter(|&n| n <= MAX_QUEUE_CAPACITY)
@@ -515,14 +472,7 @@ impl Evaluator<'_, '_> {
             let error = format!("capacity must be 0 to {MAX_QUEUE_CAPACITY}, not {capacity}");
             return daemon_error("", error);
         };
-        match queue {
-            Operand::Declared(queue) => self.seams.set_queue_capacity(&queue, places, ctx),
-            Operand::Named(queue) => {
-                if let Some(fault) = self.seams.named_queue_capacity(&queue, Some(places), ctx) {
-                    return daemon_error("", format!("daemon.set_capacity: {fault}"));
-                }
-            }
-        }
+        self.seams.set_queue_capacity(queue, places, ctx);
         Val::Nil
     }
 
@@ -732,21 +682,6 @@ fn flag(frame: &Frame, value: Option<Val>, what: &str) -> Result<bool, Fault> {
         None => Ok(false),
         Some(Val::Bool(on)) => Ok(on),
         Some(other) => Err(frame.fault(expected(what, "a bool", &other))),
-    }
-}
-
-/// A daemon call's service or lane: a declared one, as a daemon's code passes it, or one a
-/// script names by its identity (§3.7), which only the daemon can judge.
-enum Operand {
-    Declared(String),
-    Named(String),
-}
-
-/// The service or lane argument of kind `kind`: a definition, or a script's string.
-fn operand(frame: &Frame, value: Option<Val>, kind: DefKind) -> Result<Operand, Fault> {
-    match value {
-        Some(Val::Str(name)) => Ok(Operand::Named(name)),
-        value => def(frame, value, kind).map(Operand::Declared),
     }
 }
 

@@ -361,13 +361,6 @@ pub enum Command {
         #[serde(rename = "parallelism")]
         capacity: u32,
     },
-    /// Puts a queue lane back to the capacity its config declares, which only the daemon
-    /// holds; broadcasts as [`Meta::QueueCapacity`] like a set. A script's
-    /// `daemon.reset_capacity("lane")`.
-    QueueReset {
-        /// The lane's name, as the queue declaration spells it.
-        queue: String,
-    },
     /// Drains and exits as a SIGTERM does, a script's `daemon.quit()`. Announced with
     /// [`Meta::Quitting`]; during a quit it changes nothing.
     Quit,
@@ -1233,11 +1226,6 @@ mod tests {
                 format!(r#"{{"type":"command","command":"queue_parallelism","queue":"{lane}","parallelism":3}}"#),
             ),
             (
-                "the lane reset",
-                Frame::Command(Command::QueueReset { queue: lane.into() }),
-                format!(r#"{{"type":"command","command":"queue_reset","queue":"{lane}"}}"#),
-            ),
-            (
                 "the lane answer",
                 Frame::Meta(Meta::QueueCapacity {
                     queue: lane.into(),
@@ -1422,9 +1410,6 @@ mod tests {
             Command::QueueCapacity {
                 queue: "ops.媒体-gpu".into(),
                 capacity: 3,
-            },
-            Command::QueueReset {
-                queue: "ops.媒体-gpu".into(),
             },
             Command::Quit,
         ] {

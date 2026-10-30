@@ -1,12 +1,12 @@
 // case: check
 // spec: 3.7
 // A `main` proc beside services: the daemon loads the file as a daemon config, and
-// `main` is a proc nobody calls. Its daemon calls name a service by a string, as a
-// script's do, while a service's take the declared service.
+// `main` is a proc nobody calls. Its daemon calls take the declared service, as a
+// service's do.
 import "core"; import "core:daemon"; import "core:manual"
 
 main :: proc(args: list[string]) {
-  _ = daemon.run("hello")
+  _ = daemon.run(hello)
 }
 
 hello :: service(manual) {

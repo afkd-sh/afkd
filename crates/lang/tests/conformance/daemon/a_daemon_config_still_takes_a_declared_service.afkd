@@ -1,7 +1,6 @@
 // case: fail
-// spec: 3.7, 14.3, 14.4
-// Only a script names a service or lane by a string: a daemon config passes the declared
-// value, as it always has.
+// spec: 14.3, 14.4
+// A service or lane is the declared value, never its identity as a string.
 import "core"; import "core:daemon"; import "core:manual"
 
 daemon {

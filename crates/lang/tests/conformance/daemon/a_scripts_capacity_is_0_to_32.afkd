@@ -1,9 +1,0 @@
-// case: fail
-// spec: 3.7, 14.4
-// A lane named by a string holds the same 0 to 32 a declared one does.
-import "core"; import "core:daemon"
-
-main :: proc(args: list[string]) {
-  _ = daemon.set_capacity("heavy", 32)
-  _ = daemon.set_capacity("heavy", 40) // error: capacity must be 0 to 32, not 40
-}

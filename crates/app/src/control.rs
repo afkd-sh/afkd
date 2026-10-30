@@ -11,9 +11,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use afkd_engine::control::LifecycleOutcome;
-use afkd_engine::sync::{StopToken, STOP_POLL};
-use afkd_lang::{instance_family, LifecycleAction};
+use afkd_lang::instance_family;
 
 use crate::client;
 use crate::companion::millis_or;
@@ -65,16 +63,6 @@ impl ControlVerb {
             Self::Restart => "restarted",
             Self::Run => "run started",
             Self::Abandon => "abandoned",
-        }
-    }
-
-    /// The verb a script's lifecycle call sends: `daemon.run` is `run`.
-    pub(crate) fn of(action: LifecycleAction) -> Self {
-        match action {
-            LifecycleAction::Start => Self::Start,
-            LifecycleAction::Stop => Self::Stop,
-            LifecycleAction::Restart => Self::Restart,
-            LifecycleAction::Trigger => Self::Run,
         }
     }
 
@@ -361,14 +349,13 @@ fn expired(
 }
 
 /// One addressed family member: its snapshot state, whether its command was admitted, and
-/// its report once settled, with the deadline that settled it when one ran out.
+/// its report once settled.
 #[derive(Debug)]
 struct Member {
     name: String,
     pre: Pre,
     accepted: bool,
     report: Option<Report>,
-    expired: Option<Deadline>,
 }
 
 impl Member {
@@ -380,7 +367,6 @@ impl Member {
             pre,
             accepted,
             report: None,
-            expired: None,
         }
     }
 }
@@ -390,9 +376,7 @@ impl Member {
 enum Verdicts {
     /// One report per member, in family order.
     Members(Vec<Report>),
-    /// A draining daemon refused the whole command.
-    Refused(Report),
-    /// Nothing more can be read for the whole command: a closed connection, or a stop.
+    /// A refusal of the whole command: a drain, or a closed connection.
     Whole(Report),
 }
 
@@ -403,15 +387,13 @@ fn draining_refusal(verb: ControlVerb, message: &str) -> Report {
 
 /// Reads frames to a verdict for every member. `heard` is shared: one frame naming any
 /// unsettled member proves the daemon is answering. The budgets stay per member, since one
-/// may hold a settle budget while its sibling still holds an accept one. A `stop` that
-/// flips ends the read within a poll.
+/// may hold a settle budget while its sibling still holds an accept one.
 fn drive_family(
     verb: ControlVerb,
     members: &mut [Member],
     frames: &mpsc::Receiver<Frame>,
     accept: Duration,
     settle: Duration,
-    stop: Option<&StopToken>,
 ) -> Verdicts {
     let started = Instant::now();
     let mut heard = false;
@@ -442,7 +424,6 @@ fn drive_family(
                         deadline,
                         member.accepted,
                     ));
-                    member.expired = Some(deadline);
                 }
             }
         }
@@ -450,20 +431,10 @@ fn drive_family(
         let Some(remaining) = shortest else {
             return Verdicts::Members(members.iter().filter_map(|m| m.report.clone()).collect());
         };
-        let remaining = match stop {
-            Some(stop) if stop.is_stopped() => {
-                return Verdicts::Whole(Report::fail(format!(
-                    "afkd {}: stopped",
-                    verb.invocation()
-                )))
-            }
-            Some(_) => remaining.min(STOP_POLL),
-            None => remaining,
-        };
         match frames.recv_timeout(remaining) {
             // A drain refuses the whole invocation, once.
             Ok(Frame::Meta(Meta::Error { message })) => {
-                return Verdicts::Refused(draining_refusal(verb, &message))
+                return Verdicts::Whole(draining_refusal(verb, &message))
             }
             // A family shares one quit stage, so one copy's refusal answers for all.
             Ok(Frame::Meta(Meta::ControlRefused { service, message }))
@@ -471,7 +442,7 @@ fn drive_family(
                     .iter()
                     .any(|m| m.report.is_none() && m.name == service) =>
             {
-                return Verdicts::Refused(draining_refusal(verb, &message))
+                return Verdicts::Whole(draining_refusal(verb, &message))
             }
             Ok(frame) => {
                 for member in members.iter_mut().filter(|m| m.report.is_none()) {
@@ -506,12 +477,12 @@ fn drive(
     settle: Duration,
 ) -> Report {
     let mut members = [Member::new(verb, service.to_owned(), pre.clone())];
-    match drive_family(verb, &mut members, frames, accept, settle, None) {
+    match drive_family(verb, &mut members, frames, accept, settle) {
         Verdicts::Members(reports) => reports
             .into_iter()
             .next()
             .expect("one member in, one report out"),
-        Verdicts::Refused(report) | Verdicts::Whole(report) => report,
+        Verdicts::Whole(report) => report,
     }
 }
 
@@ -551,7 +522,6 @@ pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Targ
     let Sent {
         mut members,
         frames,
-        ..
     } = match send_family(verb, service, target) {
         Ok(sent) => sent,
         Err(message) => {
@@ -567,111 +537,21 @@ pub(crate) fn family_reports(verb: ControlVerb, service: &str, target: &mut Targ
         &frames,
         millis_or(std::env::var(ACCEPT_WAIT_ENV).ok(), ACCEPT_WAIT),
         millis_or(std::env::var(SETTLE_WAIT_ENV).ok(), SETTLE_WAIT),
-        None,
     );
     match verdicts {
         Verdicts::Members(reports) => reports,
-        Verdicts::Refused(report) | Verdicts::Whole(report) => vec![report],
+        Verdicts::Whole(report) => vec![report],
     }
 }
 
-/// Sends `verb` to the daemon at `target` for a script's `daemon.<verb>("name")` (lang-v2
-/// §3.7), waiting at most `wait` for it to settle, and reads it as the same call in a daemon
-/// config returns: `Ok(None)` sent without a wait, `Ok(Some(outcome))` how the wait ended.
-/// Whatever the daemon did with a command it took is `Completed`, as an in-process ack
-/// that only says it was dispatched; a `run` the daemon took into a drain is delivered, so
-/// settled at once. `Err` is a failure only a script meets: no daemon, no such service,
-/// no answer, or a lost connection, in the CLI's words without its prefix.
-pub(crate) fn request_control(
-    verb: ControlVerb,
-    service: &str,
-    target: &mut Target,
-    wait: Option<Duration>,
-    stop: &StopToken,
-) -> Result<Option<LifecycleOutcome>, String> {
-    let Sent {
-        mut members,
-        frames,
-        quitting,
-    } = send_family(verb, service, target)?;
-    let Some(wait) = wait else {
-        return Ok(None);
-    };
-    let accept = millis_or(std::env::var(ACCEPT_WAIT_ENV).ok(), ACCEPT_WAIT).min(wait);
-    script_wait(verb, &mut members, &frames, quitting, accept, wait, stop).map(Some)
-}
-
-/// Reads a script's sent family to its outcome within `accept` and `settle`, `quitting`
-/// whether the daemon was at attach. A stop ends the wait as it ends an in-process one.
-fn script_wait(
-    verb: ControlVerb,
-    members: &mut [Member],
-    frames: &mpsc::Receiver<Frame>,
-    quitting: bool,
-    accept: Duration,
-    settle: Duration,
-    stop: &StopToken,
-) -> Result<LifecycleOutcome, String> {
-    // A quitting daemon refuses a `run` later, on a frame this must stay to read.
-    if verb == ControlVerb::Run && !quitting {
-        for member in members.iter_mut().filter(|m| m.accepted) {
-            member.report = in_flight_line(verb, &member.name).map(Report::ok);
-        }
-    }
-    let verdicts = drive_family(verb, members, frames, accept, settle, Some(stop));
-    if stop.is_stopped() {
-        return Ok(LifecycleOutcome::Interrupted);
-    }
-    script_outcome(verb, verdicts, members)
-}
-
-/// The outcome a script's call reads off a driven family, or the failure only a script
-/// meets: a drain refuses, an unanswered copy or a lost connection fails, a spent settle
-/// budget times out, and every report the daemon settled, ok or not, completed.
-fn script_outcome(
-    verb: ControlVerb,
-    verdicts: Verdicts,
-    members: &[Member],
-) -> Result<LifecycleOutcome, String> {
-    let unprefixed = |report: &Report| {
-        let prefix = format!("afkd {}: ", verb.invocation());
-        report
-            .line
-            .strip_prefix(&prefix)
-            .unwrap_or(&report.line)
-            .to_owned()
-    };
-    match verdicts {
-        Verdicts::Refused(_) => return Ok(LifecycleOutcome::Refused),
-        Verdicts::Whole(report) => return Err(unprefixed(&report)),
-        Verdicts::Members(_) => {}
-    }
-    let unanswered = members
-        .iter()
-        .find(|m| m.expired == Some(Deadline::Accept))
-        .and_then(|m| m.report.as_ref());
-    if let Some(report) = unanswered {
-        return Err(report.line.clone());
-    }
-    if members
-        .iter()
-        .any(|m| matches!(m.expired, Some(Deadline::Settle(_))))
-    {
-        return Ok(LifecycleOutcome::TimedOut);
-    }
-    Ok(LifecycleOutcome::Completed)
-}
-
-/// A verb written to every addressed copy: the copies, the frames that follow, and whether
-/// the daemon was already quitting at attach.
+/// A verb written to every addressed copy: the copies, and the frames that follow.
 struct Sent {
     members: Vec<Member>,
     frames: mpsc::Receiver<Frame>,
-    quitting: bool,
 }
 
-/// Dials `target` and writes one `verb` frame per addressed copy of `service`, the half
-/// `afkd <verb>` and a script's call share. The name is checked against the attach snapshot
+/// Dials `target` and writes one `verb` frame per addressed copy of `service`, the half of
+/// `afkd <verb>` that sends. The name is checked against the attach snapshot
 /// first: an unknown service gets a plain `NoOp`, which would otherwise read as "already
 /// stopped". A base name fans out client-side, one ordinary frame per live copy. `Err` is
 /// why the command never reached the daemon.
@@ -680,7 +560,6 @@ fn send_family(verb: ControlVerb, service: &str, target: &mut Target) -> Result<
         reader,
         mut write_half,
         services,
-        quitting_ms,
         ..
     } = client::dial(target)?;
     // A family is anchored on its copy 0, so an empty one means neither the operand nor its
@@ -710,7 +589,6 @@ fn send_family(verb: ControlVerb, service: &str, target: &mut Target) -> Result<
     Ok(Sent {
         members,
         frames: client::listen(reader, "afkd-control-read"),
-        quitting: quitting_ms.is_some(),
     })
 }
 
@@ -1506,7 +1384,7 @@ mod tests {
             let mut m = members(verb, &family);
             let (_tx, rx) = channel(frames);
             assert_eq!(
-                drive_family(verb, &mut m, &rx, FAST_ACCEPT, FAST_SETTLE, None),
+                drive_family(verb, &mut m, &rx, FAST_ACCEPT, FAST_SETTLE),
                 Verdicts::Members(want),
                 "{}",
                 verb.word()
@@ -1528,14 +1406,7 @@ mod tests {
         let (_tx, rx) = channel(Vec::new());
         let started = Instant::now();
         assert_eq!(
-            drive_family(
-                ControlVerb::Stop,
-                &mut m,
-                &rx,
-                FAST_ACCEPT,
-                FAST_SETTLE,
-                None
-            ),
+            drive_family(ControlVerb::Stop, &mut m, &rx, FAST_ACCEPT, FAST_SETTLE),
             Verdicts::Members(vec![
                 Report::ok(format!("{}: draining a run in flight", family[0])),
                 Report::fail(format!("{}: the daemon did not answer", family[1])),
@@ -1594,14 +1465,9 @@ mod tests {
             if frame.is_none() {
                 drop(tx);
             }
-            // A drain refuses; a closed connection ends the read. The CLI prints both alike.
-            let whole = match frame {
-                Some(_) => Verdicts::Refused(want.clone()),
-                None => Verdicts::Whole(want.clone()),
-            };
             assert_eq!(
-                drive_family(verb, &mut m, &rx, FAST_ACCEPT, FAST_SETTLE, None),
-                whole,
+                drive_family(verb, &mut m, &rx, FAST_ACCEPT, FAST_SETTLE),
+                Verdicts::Whole(want.clone()),
                 "{}",
                 verb.word()
             );
@@ -1614,262 +1480,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn a_scripts_wait_reads_as_an_outcome() {
-        // A script's `daemon.<verb>("name")` reads the daemon's frames to the outcome the
-        // same call has in a daemon config: everything the daemon settled, ok or not, is
-        // `Completed` (an in-process ack says only that it was dispatched), a drain refuses,
-        // and a spent settle budget times out. Only what a script alone meets, no answer
-        // or a lost connection, is a failure of its own. The name is the wide one, and a
-        // crash reason the multi-line one, so nothing here leans on a short ASCII name.
-        use LifecycleOutcome::{Completed, Refused, TimedOut};
-        let refused = Frame::Meta(Meta::ControlRefused {
-            service: WIDE.into(),
-            message: "The daemon is shutting down".into(),
-        });
-        let chatter = Frame::Log(Log {
-            service: WIDE.into(),
-            stream: LogStream::Stdout,
-            line: "[svc] building…".into(),
-            node: None,
-        });
-        let long = Duration::from_secs(10);
-        /// A row: its label, the verb, the state at attach, the stream, whether the
-        /// connection then closes, whether the daemon was quitting at attach, the settle
-        /// budget, and the outcome.
-        type Row<'a> = (
-            &'a str,
-            ControlVerb,
-            Pre,
-            Vec<Frame>,
-            bool,
-            bool,
-            Duration,
-            Result<LifecycleOutcome, String>,
-        );
-        let mut rows: Vec<Row<'_>> = vec![
-            (
-                "the settle edge",
-                ControlVerb::Stop,
-                pre("busy"),
-                vec![chatter.clone(), stopping(WIDE), paused(WIDE, true)],
-                false,
-                false,
-                long,
-                Ok(Completed),
-            ),
-            (
-                "an admitted start that outlives its budget",
-                ControlVerb::Start,
-                pre("stopped"),
-                vec![paused(WIDE, false)],
-                false,
-                false,
-                FAST_SETTLE,
-                Ok(TimedOut),
-            ),
-            (
-                "a run heard from but never started",
-                ControlVerb::Run,
-                pre("armed"),
-                vec![chatter.clone()],
-                false,
-                false,
-                FAST_SETTLE,
-                Ok(TimedOut),
-            ),
-            (
-                "silence",
-                ControlVerb::Stop,
-                pre("armed"),
-                vec![],
-                false,
-                false,
-                long,
-                Err(format!("{WIDE}: the daemon did not answer")),
-            ),
-            (
-                "a run declined from its state",
-                ControlVerb::Run,
-                pre("stopped"),
-                vec![no_op(WIDE)],
-                false,
-                false,
-                long,
-                Ok(Completed),
-            ),
-            (
-                "already stopped",
-                ControlVerb::Stop,
-                pre("stopped"),
-                vec![no_op(WIDE)],
-                false,
-                false,
-                long,
-                Ok(Completed),
-            ),
-            (
-                "a force-abandoned start",
-                ControlVerb::Start,
-                poisoned("crashed"),
-                vec![no_op(WIDE)],
-                false,
-                false,
-                long,
-                Ok(Completed),
-            ),
-            (
-                "a start whose on_start faulted",
-                ControlVerb::Restart,
-                pre("armed"),
-                vec![
-                    stopping(WIDE),
-                    paused(WIDE, false),
-                    crashed(WIDE, MULTILINE_REASON, false),
-                ],
-                false,
-                false,
-                long,
-                Ok(Completed),
-            ),
-            (
-                "a draining daemon's error",
-                ControlVerb::Start,
-                pre("stopped"),
-                vec![Frame::Meta(Meta::Error {
-                    message: "The daemon is shutting down".into(),
-                })],
-                false,
-                true,
-                long,
-                Ok(Refused),
-            ),
-            (
-                "a quit's refusal of this service",
-                ControlVerb::Stop,
-                pre("stopping"),
-                vec![refused.clone()],
-                false,
-                true,
-                long,
-                Ok(Refused),
-            ),
-            // A quitting daemon refuses a `run` it took into a drain on a later frame, so
-            // the run is not delivered until that frame could have come.
-            (
-                "a busy run on a quitting daemon",
-                ControlVerb::Run,
-                pre("busy"),
-                vec![refused],
-                false,
-                true,
-                long,
-                Ok(Refused),
-            ),
-            (
-                "a closed connection",
-                ControlVerb::Stop,
-                pre("armed"),
-                vec![],
-                true,
-                false,
-                long,
-                Err("the daemon closed the connection".into()),
-            ),
-        ];
-        // A `run` the daemon took into a drain wakes nothing until the run in flight ends,
-        // and the supervisor has already delivered it: settled at once, not timed out.
-        for state in ["busy", "queued", "checking", "starting"] {
-            rows.push((
-                "a run the daemon took silently",
-                ControlVerb::Run,
-                pre(state),
-                vec![],
-                false,
-                false,
-                long,
-                Ok(Completed),
-            ));
-        }
-        for (label, verb, pre, frames, close, quitting, settle, want) in rows {
-            let (tx, rx) = channel(frames);
-            if close {
-                drop(tx);
-            }
-            let mut members = [Member::new(verb, WIDE.to_owned(), pre.clone())];
-            let started = Instant::now();
-            let got = script_wait(
-                verb,
-                &mut members,
-                &rx,
-                quitting,
-                FAST_ACCEPT,
-                settle,
-                &StopToken::new(),
-            );
-            assert_eq!(got, want, "{label} ({}, {})", verb.word(), pre.state);
-            let waited = started.elapsed();
-            match &got {
-                Ok(TimedOut) => assert!(waited >= settle, "{label}: {waited:?}"),
-                _ => assert!(waited < long / 4, "{label} took {waited:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn a_stop_ends_a_scripts_wait_within_a_poll() {
-        // A script's Ctrl-C must not leave it parked on a 10-minute wait: the stop ends
-        // the read within a poll, as an in-process wait's `Interrupted`.
-        let (_tx, rx) = channel(vec![paused(WIDE, false)]);
-        let mut members = [Member::new(ControlVerb::Start, WIDE.into(), pre("stopped"))];
-        let stop = StopToken::new();
-        let flipper = {
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                stop.stop();
-            })
-        };
-        let started = Instant::now();
-        let got = script_wait(
-            ControlVerb::Start,
-            &mut members,
-            &rx,
-            false,
-            FAST_ACCEPT,
-            Duration::from_secs(600),
-            &stop,
-        );
-        flipper.join().unwrap();
-        assert_eq!(got, Ok(LifecycleOutcome::Interrupted));
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
-        );
-    }
-
-    #[test]
-    fn a_script_names_each_lifecycle_action_by_its_verb() {
-        let verbs: Vec<ControlVerb> = [
-            LifecycleAction::Start,
-            LifecycleAction::Stop,
-            LifecycleAction::Restart,
-            LifecycleAction::Trigger,
-        ]
-        .into_iter()
-        .map(ControlVerb::of)
-        .collect();
-        assert_eq!(
-            verbs,
-            [
-                ControlVerb::Start,
-                ControlVerb::Stop,
-                ControlVerb::Restart,
-                ControlVerb::Run
-            ]
-        );
     }
 }

@@ -46,12 +46,10 @@ pub fn run_queue(
         None => Target::Uds(socket_path()?),
     };
     let report = match (queue, capacity) {
-        (Some(queue), Some(capacity)) => {
-            match request_capacity(&mut target, queue, Some(capacity)) {
-                Ok(report) => report,
-                Err(message) => return Ok(refuse(&message)),
-            }
-        }
+        (Some(queue), Some(capacity)) => match request_capacity(&mut target, queue, capacity) {
+            Ok(report) => report,
+            Err(message) => return Ok(refuse(&message)),
+        },
         // The read forms answer off the snapshot in hand: no frame, no wait.
         (queue, _) => {
             let lanes = match client::dial(&mut target) {
@@ -75,15 +73,10 @@ pub fn run_queue(
     }
 }
 
-/// Dials `target` and sets the lane `written` names to `capacity`, or back to its declared
-/// capacity for `None`, reading the daemon's broadcast: the round trip `afkd queue NAME N`
-/// and a script's `daemon.set_capacity`/`daemon.reset_capacity` share. `Err` is why the
-/// command never reached the daemon.
-pub(crate) fn request_capacity(
-    target: &mut Target,
-    written: String,
-    capacity: Option<u32>,
-) -> Result<Report, String> {
+/// Dials `target` and sets the lane `written` names to `capacity`, reading the daemon's
+/// broadcast: the round trip of `afkd queue NAME N`. `Err` is why the command never reached
+/// the daemon.
+fn request_capacity(target: &mut Target, written: String, capacity: u32) -> Result<Report, String> {
     let Attached {
         reader,
         mut write_half,
@@ -92,14 +85,9 @@ pub(crate) fn request_capacity(
     } = client::dial(target)?;
     // Canonicalized before the frame, so the answer matches on the daemon's spelling.
     let queue = canonical_lane(lanes.as_deref(), written);
-    let command = match capacity {
-        Some(capacity) => Command::QueueCapacity {
-            queue: queue.clone(),
-            capacity,
-        },
-        None => Command::QueueReset {
-            queue: queue.clone(),
-        },
+    let command = Command::QueueCapacity {
+        queue: queue.clone(),
+        capacity,
     };
     write_frame(&mut write_half, &Frame::Command(command))
         .map_err(|err| format!("cannot send the command: {err}"))?;

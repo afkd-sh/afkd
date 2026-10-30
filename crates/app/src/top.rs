@@ -1289,7 +1289,6 @@ fn command_service(command: &Command) -> Option<&str> {
         | Command::Doctor
         | Command::Validate
         | Command::QueueCapacity { .. }
-        | Command::QueueReset { .. }
         | Command::Unknown => None,
     }
 }

@@ -1929,19 +1929,6 @@ fn handle_connection(
                                 }
                             }
                         }
-                        // The set's twin to the capacity only the daemon holds, worded as
-                        // a daemon body's `reset_capacity` refuses.
-                        Command::QueueReset { queue } => {
-                            let lanes = lock(&shared).lanes.clone();
-                            match lanes.and_then(|l| reset_lane_capacity(&l, &queue)) {
-                                Some(effective) => broadcast_lane(&shared, &queue, effective),
-                                None => {
-                                    let _ = reply_tx.try_send(error_answer(format!(
-                                        "no queue {queue} is declared"
-                                    )));
-                                }
-                            }
-                        }
                         // Await the outcome, so a `NoOp`, which emits no event, is reported
                         // back to this client.
                         other => {
@@ -2237,7 +2224,6 @@ fn command_label(command: &Command) -> Option<String> {
         // On the transcript, since the change lives only in memory: the line that widened a
         // lane is its only explanation the next morning.
         Command::QueueCapacity { queue, capacity } => queue_capacity_label(queue, *capacity),
-        Command::QueueReset { queue } => format!("queue {queue} capacity reset"),
         Command::Status
         | Command::Runs { .. }
         | Command::Doctor
@@ -2250,17 +2236,6 @@ fn command_label(command: &Command) -> Option<String> {
 /// `afkd_queue` step, so the change reads the same whoever made it.
 pub(crate) fn queue_capacity_label(queue: &str, capacity: u32) -> String {
     format!("queue {queue} capacity {capacity}")
-}
-
-/// Puts the lane named `lane` back to the capacity its config declares, returning the
-/// effective one, or `None` when no queue of that name is declared.
-fn reset_lane_capacity(lanes: &QueueRegistry, lane: &str) -> Option<u32> {
-    let declared = lanes.declared().into_iter().find(|q| q.name == lane)?;
-    set_lane_capacity(
-        lanes,
-        lane,
-        u32::try_from(declared.capacity).unwrap_or(u32::MAX),
-    )
 }
 
 /// Maps an inbound wire [`Command`] to the engine's [`ServiceControl`] and the service it
@@ -2291,7 +2266,6 @@ fn to_service_control(command: Command) -> Option<(String, ServiceControl)> {
         | Command::Doctor
         | Command::Validate
         | Command::QueueCapacity { .. }
-        | Command::QueueReset { .. }
         | Command::Unknown => return None,
     })
 }
@@ -5148,12 +5122,6 @@ mod tests {
         }
         // The daemon-wide controls a script sends are audited like the verbs.
         assert_eq!(command_label(&Command::Quit), Some("quit".to_owned()));
-        assert_eq!(
-            command_label(&Command::QueueReset {
-                queue: "ops.媒体-gpu".into()
-            }),
-            Some("queue ops.媒体-gpu capacity reset".to_owned())
-        );
         // A read-only query is not a control, so it stays out of the audit.
         for query in [
             Command::Status,
@@ -6401,82 +6369,6 @@ mod tests {
         );
 
         assert_eq!(audited(home.path(), 2), ["#0: quit", "#0: quit"]);
-        drop(host);
-    }
-
-    #[test]
-    fn a_queue_reset_restores_the_declared_capacity() {
-        // A script's `daemon.reset_capacity("lane")` asks for the capacity only the daemon's
-        // config holds: the lane goes back to it and every client sees the broadcast, as
-        // after a set. A lane no queue declares is refused to the asker alone, in a daemon
-        // body's own words, even one a service's mint made live.
-        let lane = "ops.媒体-gpu";
-        let queues = QueueRegistry::new();
-        queues.apply_capacity(&[afkd_lang::Queue {
-            name: lane.to_owned(),
-            namespace: String::new(),
-            capacity: 2,
-            line: 1,
-            file: PathBuf::new(),
-            order: 0,
-        }]);
-        queues.slot("undeclared").set_capacity(4);
-        let (host, _quits, home, _dir, path) = audited_host(Some(Arc::clone(&queues)));
-        let mut asker = TestClient::connect(&path);
-        asker.attach();
-        let mut watcher = TestClient::connect(&path);
-        watcher.attach();
-
-        asker.send(&Frame::Command(Command::QueueCapacity {
-            queue: lane.into(),
-            capacity: 7,
-        }));
-        let set = Frame::Meta(Meta::QueueCapacity {
-            queue: lane.into(),
-            capacity: 7,
-        });
-        assert_eq!(asker.read::<Frame>(), set);
-        assert_eq!(watcher.read::<Frame>(), set);
-
-        asker.send(&Frame::Command(Command::QueueReset { queue: lane.into() }));
-        let reset = Frame::Meta(Meta::QueueCapacity {
-            queue: lane.into(),
-            capacity: 2,
-        });
-        assert_eq!(asker.read::<Frame>(), reset);
-        assert_eq!(watcher.read::<Frame>(), reset);
-        assert_eq!(
-            queues.slot(lane).capacity(),
-            2,
-            "the lane is back at its declared 2"
-        );
-
-        for queue in ["undeclared", "heavy"] {
-            asker.send(&Frame::Command(Command::QueueReset {
-                queue: queue.into(),
-            }));
-            assert_eq!(
-                asker.read::<Frame>(),
-                Frame::Meta(Meta::Error {
-                    message: format!("no queue {queue} is declared"),
-                })
-            );
-        }
-        assert_eq!(queues.slot("undeclared").capacity(), 4, "nothing reset it");
-        // The watcher saw no refusal: the next frame it reads is a later broadcast.
-        asker.send(&Frame::Command(Command::QueueReset { queue: lane.into() }));
-        assert_eq!(watcher.read::<Frame>(), reset);
-
-        assert_eq!(
-            audited(home.path(), 5),
-            [
-                "#0: queue ops.媒体-gpu capacity 7",
-                "#0: queue ops.媒体-gpu capacity reset",
-                "#0: queue undeclared capacity reset",
-                "#0: queue heavy capacity reset",
-                "#0: queue ops.媒体-gpu capacity reset",
-            ]
-        );
         drop(host);
     }
 

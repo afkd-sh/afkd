@@ -1935,6 +1935,12 @@ fn cases() -> Vec<Case> {
             "a script's main takes (run: core.Run, args: list[string]) or (args: list[string])",
             "main :: proc(args: list[int]) {\n}\n",
         ),
+        main_case(
+            "check/a_script_names_no_skipped_service",
+            "a script cannot name the service tick, which it skips",
+            "import \"core\"; import \"core:daemon\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = daemon.run(tick)\n}\n\ntick :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本\n  }\n}\n",
+        )
+        .by_hand(),
         // --- Settings -----------------------------------------------------------------
         main_case(
             "settings/set_twice",
@@ -2477,7 +2483,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 329;
+const SITES: usize = 330;
 
 #[test]
 fn the_catalogue_covers_every_site() {

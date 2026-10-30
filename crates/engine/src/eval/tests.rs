@@ -4369,14 +4369,6 @@ fn run_script(h: &Harness, args: &[&str]) -> Signal {
     h.run_body(&h.commands, &h.slot(&h.config.main), &ctx)
 }
 
-/// [`Harness::case`] of a script whose `main(run, args)` runs `body`.
-#[track_caller]
-fn script(body: &str) -> Harness {
-    Harness::case(&format!(
-        "import \"core\"; import \"core:daemon\"\n\nmain :: proc(run: core.Run, args: list[string]) {{\n{body}\n}}\n"
-    ))
-}
-
 /// The events `reporter` recorded whose tag starts with `prefix`.
 fn recorded(reporter: &RecordingReporter, prefix: &str) -> Vec<String> {
     reporter
@@ -4384,121 +4376,6 @@ fn recorded(reporter: &RecordingReporter, prefix: &str) -> Vec<String> {
         .into_iter()
         .filter(|e| e.starts_with(prefix))
         .collect()
-}
-
-#[test]
-fn a_scripts_service_calls_name_the_service_to_its_reporter() {
-    // §3.7: a script names a daemon's service by its identity, so each call goes to the
-    // daemon through its reporter, waiting unless it says otherwise: a literal, an
-    // argument, and a long wide CJK name among them.
-    let h = script(
-        "  a := daemon.stop(\"selfdev.develop\")\n  b := daemon.start(args[0], wait=false)\n  c := daemon.restart(\"ウェブ.サービス-a-very-long-name\", timeout=5s)\n  d := daemon.run(args[0], wait=nil)\n  $ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil}",
-    );
-    assert_eq!(run_script(&h, &["München.web"]), Signal::Proceed);
-    assert_eq!(
-        recorded(&h.reporter, "named_action"),
-        [
-            "named_action:site:afkd_stop:selfdev.develop:600000",
-            "named_action:site:afkd_start:München.web:none",
-            "named_action:site:afkd_restart:ウェブ.サービス-a-very-long-name:5000",
-            "named_action:site:afkd_trigger:München.web:600000",
-        ]
-    );
-    assert_eq!(h.commands.seen(), ["echo 'true' 'true' 'true' 'true'"]);
-    // Each is its own `Lifecycle` node, as a declared service's is.
-    for label in [
-        "daemon.stop selfdev.develop",
-        "daemon.start München.web",
-        "daemon.restart ウェブ.サービス-a-very-long-name",
-        "daemon.run München.web",
-    ] {
-        assert_eq!(h.closed(label).0, NodeStatus::Ok, "{label}");
-        assert_eq!(h.node(label).2, NodeKind::Lifecycle, "{label}");
-    }
-}
-
-#[test]
-fn a_scripts_unanswered_or_timed_out_call_is_a_daemon_error() {
-    // No call fails the run: a daemon that never took it is the script's own error, named
-    // by its call, and how a wait ended reads as it does in a daemon config.
-    let body = "  r := daemon.stop(\"web\", timeout=5s)\n  if r != nil {\n    $ echo [#{r.service}] #{r.message}\n  } else {\n    $ echo nil\n  }\n  daemon.stop(\"web\")\n  $ echo after";
-    let rows: [(RecordingReporter, &str); 6] = [
-        (
-            RecordingReporter::new()
-                .refusing_named("no afkd daemon reachable at /tmp/日本/afkd/sock - start one"),
-            "echo ['web'] 'daemon.stop: no afkd daemon reachable at /tmp/日本/afkd/sock - start one'",
-        ),
-        (
-            RecordingReporter::new().answering_named(LifecycleOutcome::TimedOut),
-            "echo ['web'] 'timed out after 5s'",
-        ),
-        (
-            RecordingReporter::new().answering_named(LifecycleOutcome::Refused),
-            "echo ['web'] 'the daemon is shutting down'",
-        ),
-        (
-            RecordingReporter::new().answering_named(LifecycleOutcome::Completed),
-            "echo nil",
-        ),
-        (
-            RecordingReporter::new().answering_named(LifecycleOutcome::NoOp),
-            "echo nil",
-        ),
-        (
-            RecordingReporter::new().answering_named(LifecycleOutcome::Interrupted),
-            "echo nil",
-        ),
-    ];
-    for (reporter, want) in rows {
-        let mut h = script(body);
-        h.reporter = Arc::new(reporter);
-        assert_eq!(run_script(&h, &[]), Signal::Proceed, "{want}");
-        assert_eq!(h.commands.seen(), [want, "echo after"]);
-        let status = if want == "echo nil" {
-            NodeStatus::Ok
-        } else {
-            NodeStatus::Failed
-        };
-        assert_eq!(h.closed("daemon.stop web").0, status, "{want}");
-    }
-}
-
-#[test]
-fn a_scripts_capacity_calls_name_the_lane() {
-    // A script names a lane by its identity, and only the daemon knows its declared
-    // capacity, so a reset asks it. The range is still judged here, before the daemon is
-    // asked at all.
-    let h = script(
-        "  daemon.set_capacity(\"重い.lane\", 2)\n  daemon.reset_capacity(\"重い.lane\")\n  n := 40\n  r := daemon.set_capacity(\"heavy\", n)\n  if r != nil {\n    $ echo [#{r.service}] #{r.message}\n  }",
-    );
-    assert_eq!(run_script(&h, &[]), Signal::Proceed);
-    assert_eq!(
-        recorded(&h.reporter, "named_capacity"),
-        [
-            "named_capacity:site:重い.lane:2",
-            "named_capacity:site:重い.lane:declared",
-        ]
-    );
-    assert_eq!(
-        h.commands.seen(),
-        ["echo [''] 'capacity must be 0 to 32, not 40'"]
-    );
-    assert_eq!(h.closed("afkd_queue 重い.lane").0, NodeStatus::Ok);
-
-    // A refusal is the call's own error, on no service.
-    let mut h = script(
-        "  r := daemon.set_capacity(\"heavy\", 2)\n  q := daemon.reset_capacity(\"heavy\")\n  if r != nil && q != nil {\n    $ echo [#{r.service}] #{r.message}\n    $ echo [#{q.service}] #{q.message}\n  }",
-    );
-    h.reporter = Arc::new(RecordingReporter::new().refusing_named("Queue heavy does not exist"));
-    assert_eq!(run_script(&h, &[]), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "echo [''] 'daemon.set_capacity: Queue heavy does not exist'",
-            "echo [''] 'daemon.reset_capacity: Queue heavy does not exist'",
-        ]
-    );
-    assert_eq!(h.closed("afkd_queue heavy").0, NodeStatus::Failed);
 }
 
 #[test]

@@ -1,0 +1,14 @@
+// case: check
+// spec: 3.7, 14.4
+// A script names no service or lane, and still reloads and quits the local daemon: each
+// call hands back a daemon.Error, or nil once the daemon took it.
+import "core"; import "core:daemon"
+
+main :: proc(run: core.Run, args: list[string]) {
+  err := daemon.reload()
+  if err != nil {
+    $ echo "#{err.message} #{err.service}"
+  }
+  q := daemon.quit()
+  $ echo "#{q == nil}"
+}

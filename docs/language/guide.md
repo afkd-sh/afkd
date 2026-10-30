@@ -3125,7 +3125,7 @@ afkd: the run's scratch dir is kept: /tmp/afkd/scripts/do_something/261023-11334
 - It imports std packages and installed plugins, but no package of its own: copy what it needs into the file.
 - It declares constants, structs, enums, procs, agents and sandboxes. A queue or a `daemon` block is an error in a script. A service is skipped when the file runs by hand, with a warning naming it, so a service's own errors are still reported.
 - `daemon.reload()` asks your running daemon to reload its config, and returns an error when none is running.
-- It drives the daemon's services and lanes by name: `daemon.stop("selfdev.develop")` waits until that service has drained, `daemon.set_capacity("heavy", 2)` widens a lane, and `daemon.start`, `daemon.restart`, `daemon.run` and `daemon.reset_capacity` work the same way. A name the daemon does not know comes back as the call's error. `daemon.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does.
+- `daemon.quit()` makes the daemon drain and exit, as stopping it with SIGTERM does. A script names none of the daemon's services or lanes: it declares no queue and skips its services, so `daemon.stop`, `daemon.set_capacity` and the other calls that take a service or a lane belong in a service's code.
 - It can ask you for input through the `io` package, `import "core:io"`: `io.read_line("branch to review: ")` shows its prompt on stderr and returns the line you type. Ctrl-D, or the end of a piped input, gives `nil`, so `echo feature/x | afkd review.afkd` answers it too. A service has no one to ask, so there it is always `nil`.
 
 This script asks for the branch instead of taking it as an argument:
@@ -3161,23 +3161,25 @@ A file can hold a job you run by hand and the services that run it for you. Save
 ```afkd
 #!/usr/bin/env afkd
 import "core"
-import "core:daemon"
 import "core:manual"
+
+pull :: proc() {
+  $ git -C ~/src/afkd pull --ff-only
+}
 
 update :: service(manual) {
   on_run proc(run: core.Run) {
-    $ git -C ~/src/afkd pull --ff-only
+    pull()
   }
 }
 
 main :: proc(args: list[string]) {
-  err := daemon.run("update")
-  if err != nil { fail("update: #{err.message}") }
+  pull()
 }
 ```
 
-- `afkd update.afkd` runs `main`, which asks your daemon to run `update`. It first warns that `update` is skipped, since a script runs no service itself.
-- In `main`, the daemon's calls name a service by a string, `daemon.run("update")`, as in any script. In a service's code they take the service itself, as in a daemon config. This holds whichever way the file is loaded.
+- `afkd update.afkd` runs `main`, which pulls at once. It first warns that `update` is skipped, since a script runs no service itself.
+- `pull` is an ordinary proc that both share. By hand, `main` cannot name `update`, since the script skips it.
 
 `afkd --install update.afkd` hands the file to the daemon:
 

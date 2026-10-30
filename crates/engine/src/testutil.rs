@@ -44,7 +44,6 @@ use std::time::{Duration, Instant};
 use crate::clock::{Clock, WaitOutcome};
 use crate::command::{CommandOutcome, CommandRunner, CommandStatus, ShellOutcome, ShellRequest};
 use crate::context::RunContext;
-use crate::control::LifecycleOutcome;
 use crate::filesystem::FileSystem;
 use crate::fswatch::{FsWatch, PathEvent, WatchOutcome};
 use crate::interrupt::{Interrupt, SignalSource};
@@ -60,7 +59,7 @@ use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::{Worktree, WorktreeError, Worktrees};
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir;
-use afkd_lang::{Agent, LifecycleAction, SettingsTree, Value};
+use afkd_lang::{Agent, SettingsTree, Value};
 use std::time::Duration as Dur;
 
 /// The backstop every barrier below blocks under. It is **not** a timing assumption:
@@ -1810,11 +1809,6 @@ pub struct RecordingReporter {
     refuse_reload: Option<String>,
     /// The reason `quit_requested` refuses with, set by [`Self::refusing_quit`].
     refuse_quit: Option<String>,
-    /// How a waited `named_service_action` ends, set by [`Self::answering_named`];
-    /// `Completed` when unset.
-    named_outcome: Option<LifecycleOutcome>,
-    /// The reason both named requests refuse with, set by [`Self::refusing_named`].
-    refuse_named: Option<String>,
     /// The lines `read_line` answers with, in order, set by [`Self::typing`]; once they
     /// run out it is end of input.
     typed: Mutex<VecDeque<String>>,
@@ -1861,20 +1855,6 @@ impl RecordingReporter {
     /// daemon to ask; the request is still recorded.
     pub fn refusing_quit(mut self, reason: &str) -> Self {
         self.refuse_quit = Some(reason.to_owned());
-        self
-    }
-
-    /// Ends every waited `named_service_action` with `outcome`, as the daemon's frames
-    /// would settle it.
-    pub fn answering_named(mut self, outcome: LifecycleOutcome) -> Self {
-        self.named_outcome = Some(outcome);
-        self
-    }
-
-    /// Refuses every `named_service_action` and `named_queue_capacity` with `reason`, as a
-    /// script's reporter does with no daemon to ask; the request is still recorded.
-    pub fn refusing_named(mut self, reason: &str) -> Self {
-        self.refuse_named = Some(reason.to_owned());
         self
     }
 
@@ -2043,34 +2023,6 @@ impl Reporter for RecordingReporter {
         self.push(format!(
             "queue_capacity_requested:{service}:{queue}:{capacity}"
         ));
-    }
-    fn named_service_action(
-        &self,
-        service: &str,
-        action: LifecycleAction,
-        name: &str,
-        wait: Option<Duration>,
-        _stop: &StopToken,
-    ) -> Result<Option<LifecycleOutcome>, String> {
-        // Emitted only on a script's `daemon.<verb>("name")`, never on a drain.
-        let waited = wait.map_or_else(|| "none".to_owned(), |wait| wait.as_millis().to_string());
-        let verb = action.keyword();
-        self.push(format!("named_action:{service}:{verb}:{name}:{waited}"));
-        if let Some(reason) = &self.refuse_named {
-            return Err(reason.clone());
-        }
-        Ok(wait.map(|_| self.named_outcome.unwrap_or(LifecycleOutcome::Completed)))
-    }
-    fn named_queue_capacity(
-        &self,
-        service: &str,
-        queue: &str,
-        capacity: Option<usize>,
-    ) -> Result<(), String> {
-        // Emitted only on a script's `daemon.*_capacity("lane")`, never on a drain.
-        let capacity = capacity.map_or_else(|| "declared".to_owned(), |n| n.to_string());
-        self.push(format!("named_capacity:{service}:{queue}:{capacity}"));
-        self.refuse_named.clone().map_or(Ok(()), Err)
     }
     fn read_line(&self, service: &str, prompt: &str, _stop: &StopToken) -> Option<String> {
         // Emitted only on a body's `io.read_line`, never on a drain.

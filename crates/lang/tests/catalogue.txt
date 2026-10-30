@@ -1696,6 +1696,14 @@ daemon.afkd:1:1: error: a script's main takes (run: core.Run, args: list[string]
 main :: proc(args: list[int]) {
 ^^^^
   hint: write main :: proc(run: core.Run, args: list[string]) or main :: proc(args: list[string])
+== check/a_script_names_no_skipped_service ==
+daemon.afkd:4:18: error: a script cannot name the service tick, which it skips
+  _ = daemon.run(tick)
+                 ^^^^
+  hint: name it from a service's code, or delete main to make this file a daemon config
+daemon.afkd:7:1: warning: tick is a service and is skipped when the file runs as a script
+tick :: service(manual) {
+^^^^
 == settings/set_twice ==
 daemon.afkd:3:3: error: setting "capacity" is set twice
   capacity 2

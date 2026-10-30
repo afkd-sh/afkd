@@ -245,9 +245,6 @@ struct Checker<'a> {
     binds_past: bool,
     /// Each struct's fields, once typed: [`Checker::struct_fields`].
     struct_fields: RefCell<HashMap<DeclKey, Rc<[StructField<'a>]>>>,
-    /// Package main's top-level `main` procs and the procs defined inside them: script
-    /// code in every load ([`Checker::script_code`]).
-    script_mains: HashSet<DeclKey>,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -577,7 +574,6 @@ impl<'a> Checker<'a> {
             binds: HashMap::new(),
             binds_past: false,
             struct_fields: RefCell::default(),
-            script_mains: HashSet::new(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -602,48 +598,7 @@ impl<'a> Checker<'a> {
             };
             checker.sites.insert(key(local.decl), site);
         }
-        let mains: Vec<(FileId, &ast::Decl)> = program
-            .packages
-            .get(MAIN)
-            .into_iter()
-            .flat_map(|package| &package.files)
-            .flat_map(|file| {
-                file.ast.items.iter().filter_map(move |item| match item {
-                    Item::Decl(decl) if is_main(decl) => Some((file.id, decl)),
-                    _ => None,
-                })
-            })
-            .collect();
-        let inside = |file: FileId, decl: &ast::Decl| {
-            mains.iter().any(|&(at, main)| {
-                at == file && main.span.start <= decl.span.start && decl.span.end <= main.span.end
-            })
-        };
-        checker.script_mains = mains.iter().map(|&(_, main)| key(main)).collect();
-        checker.script_mains.extend(
-            resolved
-                .locals
-                .defs
-                .values()
-                .filter(|local| inside(local.file, local.decl))
-                .map(|local| key(local.decl)),
-        );
         checker
-    }
-
-    /// Whether the code `sc` is in is script code, whose daemon calls name a service or
-    /// queue by a string (§3.7): package main's top-level `main` and what it defines are in
-    /// every load, a service's slots never are, and anything else is when the load is a
-    /// script. So a file with `main` and services checks the same run by hand or loaded by
-    /// the daemon.
-    fn script_code(&self, sc: &Scope<'a>) -> bool {
-        match sc.code {
-            Code::Proc { decl, .. } if self.script_mains.contains(&key(decl)) => true,
-            Code::Slot {
-                service: Some(_), ..
-            } => false,
-            _ => self.program.script,
-        }
     }
 
     fn push(&mut self, file: FileId, diagnostic: Diagnostic) {
@@ -1325,12 +1280,28 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The type a name of `decl` has as a value, read at `span`.
+    /// The type a name of `decl` has as a value, read at `span`. A script skips its
+    /// services (§3.7), so code outside them that names one is an error there.
     fn decl_value(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, span: Span) -> Type {
         if let (Some(owner), DeclValue::Def(def)) = (Self::owner(sc), &decl.value) {
             if def.kind == DefKind::Agent {
                 self.agent_refs.push((owner, key(decl)));
             }
+        }
+        if self.program.script
+            && sc.site == Site::Code
+            && defines(decl, DefKind::Service)
+            && !self.in_a_service(sc)
+        {
+            let name = &decl.name.name;
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    span,
+                    format!("a script cannot name the service {name}, which it skips"),
+                )
+                .hint("name it from a service's code, or delete main to make this file a daemon config"),
+            );
         }
         // A constant's value and an instance's fields are the evaluator's to count.
         if matches!(decl.value, DeclValue::Const(_) | DeclValue::Instance(_))
@@ -1360,6 +1331,33 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
         }
+    }
+
+    /// Whether the code `sc` is in belongs to one of the entry file's services: a service's
+    /// slot, or a proc or instance declared inside a service.
+    fn in_a_service(&self, sc: &Scope<'a>) -> bool {
+        let inner = match &sc.code {
+            Code::Slot {
+                service: Some(_), ..
+            } => return true,
+            Code::Proc { decl, .. } => *decl,
+            Code::Called { instance, .. } => *instance,
+            Code::None | Code::Slot { .. } => return false,
+        };
+        let Some(entry) = self
+            .program
+            .packages
+            .get(MAIN)
+            .and_then(|p| p.files.first())
+        else {
+            return false;
+        };
+        entry.id == sc.file
+            && entry.ast.items.iter().any(|item| {
+                matches!(item, Item::Decl(service) if defines(service, DefKind::Service)
+                    && service.span.start <= inner.span.start
+                    && inner.span.end <= service.span.end)
+            })
     }
 
     /// A read at `span` of `file` of constant or instance `decl` in code or a setting,
@@ -4524,11 +4522,7 @@ impl<'a> Checker<'a> {
                     Some(_) => Words::Std,
                     None => Words::Resolver,
                 };
-                let sig = match self.script_code(sc) {
-                    true => f.script_signature(),
-                    false => f.signature(),
-                };
-                (Rc::new(sig), Some(f), words)
+                (Rc::new(f.signature()), Some(f), words)
             }
             Callee::Action(sig, schema) => {
                 self.defaulted_reads(sc, schema, args);
