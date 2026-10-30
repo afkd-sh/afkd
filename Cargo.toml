@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.453"
+version = "0.2.454"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -71,6 +71,8 @@ allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 # Style guide, items: `extern crate`, then `use`, then `mod`, then every other item.
 arbitrary_source_item_ordering = "warn"
+# Clippy's lint list: a clone assigned over a value is `clone_from` or `clone_into`.
+assigning_clones = "warn"
 # Clippy's lint list: a reference-counted pointer is cloned as `Arc::clone(&p)`, not `p.clone()`.
 clone_on_ref_ptr = "warn"
 # Clippy's lint list: no `dbg!` is left in.
@@ -81,6 +83,9 @@ derive_partial_eq_without_eq = "warn"
 doc_markdown = "warn"
 # C-CUSTOM-TYPE: more than three `bool` arguments read as a type that is missing.
 fn_params_excessive_bools = "warn"
+# Clippy's lint list: a `String` is written into with `write!`, not grown by a `format!`.
+format_collect = "warn"
+format_push_string = "warn"
 # C-ITER: a collection with `iter()` iterates by reference in a `for` loop, and back.
 into_iter_without_iter = "warn"
 iter_without_into_iter = "warn"

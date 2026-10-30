@@ -3,6 +3,7 @@
 //! runs the real binary on a script in a temp dir of its own, under a temp `HOME` and a
 //! temp `TMPDIR`, so the scratch dirs it mints are this test's to read.
 
+use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -509,10 +510,10 @@ impl Place {
 /// A script printing each `daemon.*` call's error on its own line, behind the service it
 /// names, or `nil` for none; every call is written in `calls`, one per line.
 fn calls_script(calls: &[&str]) -> String {
-    let body: String = calls
-        .iter()
-        .map(|call| format!("  say({call})\n"))
-        .collect();
+    let body: String = calls.iter().fold(String::new(), |mut out, call| {
+        let _ = writeln!(out, "  say({call})");
+        out
+    });
     format!(
         "import \"core:daemon\"\n\nsay :: proc(err: daemon.Error?) {{\n  if err != nil {{\n    $ echo [#{{err.service}}] #{{err.message}}\n  }} else {{\n    $ echo nil\n  }}\n}}\n\nmain :: proc(args: list[string]) {{\n{body}}}\n"
     )

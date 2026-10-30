@@ -996,7 +996,7 @@ impl BroadcastReporter {
             // A reload-added service the seed never saw is appended name-and-state only.
             match inner.services.iter_mut().find(|s| s.name == service) {
                 Some(entry) => {
-                    entry.state = state.to_owned();
+                    state.clone_into(&mut entry.state);
                     // The poison lasts exactly as long as the abandoned thread.
                     if poison {
                         entry.poisoned = true;

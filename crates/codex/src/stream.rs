@@ -284,6 +284,7 @@ pub(crate) fn final_message(stdout: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     /// The four documented event lines, copied character-for-character from the
     /// vendor's `codex exec --json` sample. Every other fixture in this module is an
@@ -439,7 +440,10 @@ mod tests {
             ),
         ];
         for (lines, message, terminal, id) in cases {
-            let stdout = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+            let stdout = lines.iter().fold(String::new(), |mut out, l| {
+                let _ = writeln!(out, "{l}");
+                out
+            });
             assert_eq!(final_message(&stdout).as_deref(), message, "{stdout}");
             assert_eq!(terminal_event(&stdout), terminal, "{stdout}");
             assert_eq!(thread_id(&stdout).as_deref(), id, "{stdout}");

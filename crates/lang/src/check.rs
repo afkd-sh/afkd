@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -6098,7 +6099,7 @@ fn bracketed(text: &str, start: usize, dots: &[(Span, String)]) -> String {
     let mut at = 0;
     for (dot, key) in dots {
         out.push_str(&text[at..dot.start - start]);
-        out.push_str(&format!("[\"{key}\"]"));
+        let _ = write!(out, "[\"{key}\"]");
         at = dot.end - start;
     }
     out.push_str(&text[at..]);

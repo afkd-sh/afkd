@@ -33,6 +33,7 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -395,8 +396,10 @@ fn doc_fences() -> Vec<String> {
                 .unwrap_or(lines.len());
             let block: String = lines[at + 1..close]
                 .iter()
-                .map(|line| format!("{line}\n"))
-                .collect();
+                .fold(String::new(), |mut out, line| {
+                    let _ = writeln!(out, "{line}");
+                    out
+                });
             fences.push(Frame::new(shape, &block).text);
             at = close + 1;
         }
@@ -856,25 +859,21 @@ impl<'a> Writer<'a> {
     fn write(&mut self) {
         let program = self.program;
         for (k, fields) in program.structs.iter().enumerate() {
-            self.out.push_str(&format!("Rec_{k} :: struct {{\n"));
+            let _ = writeln!(self.out, "Rec_{k} :: struct {{");
             for (f, ty) in fields.iter().enumerate() {
-                self.out
-                    .push_str(&format!("  f{f}: {},\n", Ty::pick(*ty).spelled()));
+                let _ = writeln!(self.out, "  f{f}: {},", Ty::pick(*ty).spelled());
             }
             self.out.push_str("}\n\n");
         }
         for (k, variants) in program.enums.iter().enumerate() {
             let variants: Vec<String> = (0..*variants).map(|v| format!("v{v}")).collect();
-            self.out.push_str(&format!(
-                "Col_{k} :: enum {{ {} }}\n\n",
-                variants.join(", ")
-            ));
+            let _ = writeln!(self.out, "Col_{k} :: enum {{ {} }}\n", variants.join(", "));
         }
         self.in_constant = true;
         for (k, (ty, value)) in program.consts.iter().enumerate() {
             let ty = Ty::pick(*ty);
             let value = self.expr(value, ty);
-            self.out.push_str(&format!("CONST_{k} :: {value}\n"));
+            let _ = writeln!(self.out, "CONST_{k} :: {value}");
             self.bind(format!("CONST_{k}"), Holds::Value(ty, true));
         }
         if self.slip == Some(Slip::DuplicateName) {
@@ -888,21 +887,19 @@ impl<'a> Writer<'a> {
         self.in_constant = false;
         self.out.push('\n');
         if program.agent {
-            self.out.push_str(&format!(
-                "{AGENT} :: agent(claude) {{\n  timeout 10m\n}}\n\n"
-            ));
+            let _ = writeln!(self.out, "{AGENT} :: agent(claude) {{\n  timeout 10m\n}}\n");
         }
         for (k, def) in program.procs.iter().enumerate() {
             self.proc_def(k, def);
         }
         for (k, (interval, body)) in program.services.iter().enumerate() {
             match interval {
-                true => self
-                    .out
-                    .push_str(&format!("svc_{k} :: service(interval) {{\n  every 1s\n")),
-                false => self
-                    .out
-                    .push_str(&format!("svc_{k} :: service(manual) {{\n")),
+                true => {
+                    let _ = writeln!(self.out, "svc_{k} :: service(interval) {{\n  every 1s");
+                }
+                false => {
+                    let _ = writeln!(self.out, "svc_{k} :: service(manual) {{");
+                }
             }
             self.out.push_str("  on_run proc(run: core.Run) {\n");
             self.block(body, 2);
@@ -926,17 +923,18 @@ impl<'a> Writer<'a> {
             self.bind("pick".to_owned(), Holds::Choice(of));
         }
         let ret = Ty::pick(def.ret);
-        self.out.push_str(&format!(
-            "p_{k} :: proc({}) -> {} {{\n",
+        let _ = writeln!(
+            self.out,
+            "p_{k} :: proc({}) -> {} {{",
             params.join(", "),
             ret.spelled()
-        ));
+        );
         self.block(&def.body, 1);
         if self.slip == Some(Slip::MissingReturn) {
             self.slip = None;
         } else {
             let value = self.expr(&def.value, ret);
-            self.out.push_str(&format!("  return {value}\n"));
+            let _ = writeln!(self.out, "  return {value}");
         }
         self.scopes.pop();
         self.out.push_str("}\n\n");

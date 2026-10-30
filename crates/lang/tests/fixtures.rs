@@ -3,6 +3,7 @@
 //! `kanban` and no `package` lines, since each file's directory names its package.
 //! This file checks both, and `ir.rs` builds them.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -75,8 +76,10 @@ fn excerpt(src: &str, name: &str) -> String {
     let first = lines.next().expect("the declaration is in the tree");
     std::iter::once(first)
         .chain(lines.take_while(|l| l.starts_with(' ')))
-        .map(|l| format!("{l}\n"))
-        .collect()
+        .fold(String::new(), |mut out, l| {
+            let _ = writeln!(out, "{l}");
+            out
+        })
 }
 
 #[test]
@@ -298,8 +301,10 @@ fn the_complete_example_reads_as_written() {
         .lines()
         .skip_while(|l| !l.starts_with("  on_claim"))
         .take_while(|l| !l.starts_with("  work_dir"))
-        .map(|l| format!("{l}\n"))
-        .collect();
+        .fold(String::new(), |mut out, l| {
+            let _ = writeln!(out, "{l}");
+            out
+        });
     assert_eq!(
         hooks,
         r##"  on_claim(card: kanban.Card)

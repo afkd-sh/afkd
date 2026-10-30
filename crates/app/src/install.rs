@@ -12,6 +12,7 @@
 //! config would not load against its new version; `uninstall` refuses while a service holds
 //! one of the plugin's kinds.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -875,7 +876,7 @@ fn toml_quoted(value: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if (c as u32) < 0x20 || c == '\u{7f}' => {
-                out.push_str(&format!("\\u{:04X}", c as u32));
+                let _ = write!(out, "\\u{:04X}", c as u32);
             }
             c => out.push(c),
         }
@@ -1677,10 +1678,10 @@ quiet :: service(manual) {
 
     /// `[[value]]` tables for each of `names`, of whatever type.
     fn values(names: &[&str]) -> String {
-        names
-            .iter()
-            .map(|name| format!("\n[[value]]\nname = \"{name}\"\ntype = \"string\"\n"))
-            .collect()
+        names.iter().fold(String::new(), |mut out, name| {
+            let _ = writeln!(out, "\n[[value]]\nname = \"{name}\"\ntype = \"string\"");
+            out
+        })
     }
 
     /// Hand-places a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,

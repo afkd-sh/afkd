@@ -5,6 +5,8 @@
 //! `tests/conformance/packages/`, and the std functions' signatures are those in
 //! `tests/conformance/calls/`. Every load result is the full §18.1 text a user reads.
 
+use std::fmt::Write as _;
+
 use afkd_lang::ir::{Callee, Expr, Kind, SettingValue, StmtKind};
 use afkd_lang::{
     check_top, needs_std_import, parse_settings, resolve, SettingsFile, Severity, SourceFile,
@@ -36,8 +38,10 @@ fn without_imports() -> String {
     EXAMPLE
         .lines()
         .skip(4)
-        .map(|line| format!("{line}\n"))
-        .collect()
+        .fold(String::new(), |mut out, line| {
+            let _ = writeln!(out, "{line}");
+            out
+        })
 }
 
 #[test]
@@ -340,11 +344,10 @@ const SPEC_EXAMPLES: [&str; 6] = [
 fn the_spec_s_std_examples_are_conformance_cases() {
     let spec = include_str!("../../../docs/lang-v2.md");
     for case in SPEC_EXAMPLES {
-        let body: String = case
-            .lines()
-            .skip(2)
-            .map(|line| format!("{line}\n"))
-            .collect();
+        let body: String = case.lines().skip(2).fold(String::new(), |mut out, line| {
+            let _ = writeln!(out, "{line}");
+            out
+        });
         assert!(spec.contains(&format!("```\n{body}```\n")), "{body}");
     }
 }

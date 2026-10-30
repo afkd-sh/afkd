@@ -6,6 +6,7 @@
 //! the lexer are pinned by its tests.
 
 use std::cell::Cell;
+use std::fmt::Write as _;
 
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
@@ -1325,7 +1326,7 @@ fn canonical(parts: &[(&str, DurationUnit)]) -> Option<String> {
         let written: Vec<_> = parts.iter().filter(|&&(_, u)| u == unit).copied().collect();
         if !written.is_empty() {
             let value = total_millis(&written)? / unit.millis();
-            text.push_str(&format!("{value}{}", unit.as_str()));
+            let _ = write!(text, "{value}{}", unit.as_str());
         }
     }
     Some(text)

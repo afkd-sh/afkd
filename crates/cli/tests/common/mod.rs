@@ -55,6 +55,7 @@
 // every test file added or removed.
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
 
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -391,10 +392,10 @@ pub(crate) fn package_file(body: &str) -> String {
 /// seeded. A package dropped from `packages` stays on disk but is no longer imported, so it
 /// no longer loads (lang-v2 §3.4).
 pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
-    let imports: String = packages
-        .iter()
-        .map(|(pkg, _)| format!("import \"{pkg}\"\n"))
-        .collect();
+    let imports: String = packages.iter().fold(String::new(), |mut out, (pkg, _)| {
+        let _ = writeln!(out, "import \"{pkg}\"");
+        out
+    });
     let gap = if imports.is_empty() { "" } else { "\n" };
     let std = std_imports(main);
     std::fs::write(daemon_afkd(dir), format!("{std}\n\n{imports}{gap}{main}"))
@@ -1063,7 +1064,8 @@ impl StreamingDaemon {
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
-        out.stderr = self.stderr.lock().expect("stderr buffer").clone();
+        out.stderr
+            .clone_from(&self.stderr.lock().expect("stderr buffer"));
         out
     }
 }

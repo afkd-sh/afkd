@@ -8,6 +8,7 @@
 //! branches on an `sh` result both ways across two runs, and runs a command under a `with
 //! env.vars` overlay.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -212,9 +213,9 @@ fn a_reload_loads_a_10000_long_constant_chain_and_refuses_a_tree_nested_257_deep
     edit(home.path(), "daemon.afkd", |s| {
         let mut s = s.to_owned();
         for i in 0..links {
-            s += &format!("C{i} :: C{} + 1\n", i + 1);
+            let _ = writeln!(s, "C{i} :: C{} + 1", i + 1);
         }
-        s += &format!("C{links} :: 0\n\nchained :: service(manual) {{\n  on_run proc(run: core.Run) {{\n    $ echo #{{C0}} ✓ 日本 > chained.txt\n  }}\n}}\n");
+        let _ = writeln!(s, "C{links} :: 0\n\nchained :: service(manual) {{\n  on_run proc(run: core.Run) {{\n    $ echo #{{C0}} ✓ 日本 > chained.txt\n  }}\n}}");
         s
     });
     let out = run_subcommand(home.path(), "reload");
@@ -308,9 +309,9 @@ fn a_reload_of_5000_nested_map_constants_applies_in_a_capped_daemon_and_keeps_se
         let line = format!("{}1{}\n", "{ a: ".repeat(100), " }".repeat(100));
         let mut s = s.to_owned();
         for i in 0..5_000 {
-            s += &format!("X{i} :: {line}");
+            let _ = write!(s, "X{i} :: {line}");
         }
-        s += &format!("DEEP :: X4999{}\n", r#"["a"]"#.repeat(100));
+        let _ = writeln!(s, "DEEP :: X4999{}", r#"["a"]"#.repeat(100));
         s += "\nmapped :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo #{DEEP} ✓ 日本 > mapped.txt\n  }\n}\n";
         s
     });

@@ -2038,6 +2038,7 @@ impl From<WireOutcome> for UnitOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
     use std::io::Cursor;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::AtomicBool;
@@ -2147,16 +2148,18 @@ main = true
             let calls = tmp.path().join("calls.jsonl");
             let mut arms = String::new();
             for (i, reply) in replies.iter().enumerate() {
-                arms.push_str(&format!(
-                    "    {}) printf '%s\\n' {} ;;\n",
+                let _ = writeln!(
+                    arms,
+                    "    {}) printf '%s\\n' {} ;;",
                     i + 1,
                     shell_quote(reply)
-                ));
+                );
             }
-            arms.push_str(&format!(
-                "    *) printf '%s\\n' {} ;;\n",
+            let _ = writeln!(
+                arms,
+                "    *) printf '%s\\n' {} ;;",
                 shell_quote(replies.last().copied().unwrap_or("{\"fire\":false}"))
-            ));
+            );
             let body = format!(
                 "#!/bin/sh\ni=0\nwhile IFS= read -r request; do\n\
                  \x20 printf '%s\\n' \"$request\" >> {log}\n\
@@ -2427,10 +2430,10 @@ main = true
         let mut arms = String::new();
         for (call, answers) in &rows {
             for (i, reply) in answers.iter().enumerate() {
-                arms.push_str(&format!("    {call}:{}) {} ;;\n", i + 1, answer(reply)));
+                let _ = writeln!(arms, "    {call}:{}) {} ;;", i + 1, answer(reply));
             }
             if let Some(last) = answers.last() {
-                arms.push_str(&format!("    {call}:*) {} ;;\n", answer(last)));
+                let _ = writeln!(arms, "    {call}:*) {} ;;", answer(last));
             }
         }
         arms.push_str("    *) printf '%s\\n' '{\"ok\":true}' ;;\n");

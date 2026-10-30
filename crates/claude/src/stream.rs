@@ -455,6 +455,7 @@ pub(crate) mod task_fixtures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     #[test]
     fn each_frame_renders_its_lines() {
@@ -569,7 +570,10 @@ mod tests {
             (vec![error, success], Some(success)),
         ];
         for (lines, expected) in cases {
-            let stdout = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+            let stdout = lines.iter().fold(String::new(), |mut out, l| {
+                let _ = writeln!(out, "{l}");
+                out
+            });
             assert_eq!(result_envelope(&stdout), expected, "{stdout}");
         }
     }

@@ -4,6 +4,7 @@
 //! with no zone handling. Best-effort: a status-file fault never disturbs the run.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -209,7 +210,7 @@ impl StatusHandle {
 
     /// The service armed (`init` succeeded, trigger about to poll): now idle.
     pub(crate) fn armed(&self, service: &str) {
-        self.update(|m| m.service_mut(service).state = "idle".to_owned());
+        self.update(|m| "idle".clone_into(&mut m.service_mut(service).state));
     }
 
     /// A run is parked at a lane's door, the lane as its breadcrumb. The run clock does not
@@ -217,7 +218,7 @@ impl StatusHandle {
     pub(crate) fn queued(&self, service: &str, queue: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
-            s.state = "queued".to_owned();
+            "queued".clone_into(&mut s.state);
             s.breadcrumb = Some(format!("queue {queue}"));
         });
     }
@@ -227,7 +228,7 @@ impl StatusHandle {
     pub(crate) fn checking(&self, service: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
-            s.state = "checking".to_owned();
+            "checking".clone_into(&mut s.state);
             s.breadcrumb = None;
         });
     }
@@ -238,7 +239,7 @@ impl StatusHandle {
         self.update(|m| {
             let s = m.service_mut(service);
             if s.state == "checking" {
-                s.state = "idle".to_owned();
+                "idle".clone_into(&mut s.state);
             }
         });
     }
@@ -247,7 +248,7 @@ impl StatusHandle {
     pub(crate) fn run_started(&self, service: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
-            s.state = "busy".to_owned();
+            "busy".clone_into(&mut s.state);
             s.breadcrumb = None;
             s.run_started_ms = Some(now_ms());
         });
@@ -260,7 +261,7 @@ impl StatusHandle {
         self.update(|m| {
             let s = m.service_mut(service);
             if s.run_started_ms.is_some() {
-                s.state = "queued".to_owned();
+                "queued".clone_into(&mut s.state);
                 s.breadcrumb = Some(format!("queue {queue}"));
             }
         });
@@ -272,7 +273,7 @@ impl StatusHandle {
         self.update(|m| {
             let s = m.service_mut(service);
             if s.state == "queued" {
-                s.state = "busy".to_owned();
+                "busy".clone_into(&mut s.state);
                 s.breadcrumb = None;
             }
         });
@@ -289,7 +290,7 @@ impl StatusHandle {
             let now = now_ms();
             let s = m.service_mut(service);
             s.runs += 1;
-            s.state = "idle".to_owned();
+            "idle".clone_into(&mut s.state);
             s.breadcrumb = None;
             s.busy_ms += duration_ms;
             s.run_started_ms = None;
@@ -307,7 +308,7 @@ impl StatusHandle {
             let now = now_ms();
             let s = m.service_mut(service);
             s.failures += 1;
-            s.state = "idle".to_owned();
+            "idle".clone_into(&mut s.state);
             s.breadcrumb = None;
             s.busy_ms += duration_ms;
             s.run_started_ms = None;
@@ -349,7 +350,7 @@ impl StatusHandle {
     pub(crate) fn crashed(&self, service: &str, reason: &str) {
         self.update(|m| {
             let s = m.service_mut(service);
-            s.state = "crashed".to_owned();
+            "crashed".clone_into(&mut s.state);
             s.last_error = Some(reason.to_owned());
         });
     }
@@ -358,13 +359,14 @@ impl StatusHandle {
     /// `init`, so it means `starting`.
     pub(crate) fn paused(&self, service: &str, paused: bool) {
         self.update(|m| {
-            m.service_mut(service).state = if paused { "stopped" } else { "starting" }.to_owned();
+            let state = if paused { "stopped" } else { "starting" };
+            state.clone_into(&mut m.service_mut(service).state);
         });
     }
 
     /// A graceful-drain stop is transitioning this running service to stopping.
     pub(crate) fn stopping(&self, service: &str) {
-        self.update(|m| m.service_mut(service).state = "stopping".to_owned());
+        self.update(|m| "stopping".clone_into(&mut m.service_mut(service).state));
     }
 
     /// The daemon exited cleanly: stamp the exit, so the file, which outlives the process,
@@ -456,7 +458,7 @@ pub fn render_status(
                 .iter()
                 .map(|s| s["cost"].as_f64().unwrap_or(0.0))
                 .fold(0.0, |total, cost| total + cost);
-            lines[0].push_str(&format!(" · {tokens} tok · ${cost:.2}"));
+            let _ = write!(lines[0], " · {tokens} tok · ${cost:.2}");
 
             for s in services {
                 lines.push(render_service_line(s, running, now_ms));
@@ -497,23 +499,23 @@ fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> Str
 
     let mut line = format!("  {name:<20} {state:<9} runs {runs}  fail {failures}");
     if total_run > 0 {
-        line.push_str(&format!("  run {}", human_duration(total_run)));
+        let _ = write!(line, "  run {}", human_duration(total_run));
         if let Some(current) = current_run_ms(s, running, now_ms) {
-            line.push_str(&format!("  this run {}", human_duration(current)));
+            let _ = write!(line, "  this run {}", human_duration(current));
         }
     }
     if cost > 0.0 {
-        line.push_str(&format!("  ${cost:.2}"));
+        let _ = write!(line, "  ${cost:.2}");
     }
     // Busy shows its step, queued its lane, idle the time since its last run.
     if matches!(state, "busy" | "queued") {
         if let Some(crumb) = s["breadcrumb"].as_str() {
-            line.push_str(&format!("  [{crumb}]"));
+            let _ = write!(line, "  [{crumb}]");
         }
     } else if let Some(lf) = s["last_run"].as_object() {
         let ago = now_ms.saturating_sub(lf.get("at_ms").and_then(|v| v.as_u64()).unwrap_or(now_ms));
         let outcome = lf.get("outcome").and_then(|v| v.as_str()).unwrap_or("");
-        line.push_str(&format!("  last {outcome} {} ago", human_duration(ago)));
+        let _ = write!(line, "  last {outcome} {} ago", human_duration(ago));
     }
     line
 }

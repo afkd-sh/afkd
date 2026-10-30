@@ -394,16 +394,18 @@ fn numbers() -> Vec<Adversary> {
 /// nothing.
 fn expansion() -> Vec<Adversary> {
     let chain = |n: usize| -> String {
-        let mut text: String = (0..n - 1)
-            .map(|i| format!("C{i} :: C{} + 1\n", i + 1))
-            .collect();
-        text.push_str(&format!("C{} :: 1\n", n - 1));
+        let mut text: String = (0..n - 1).fold(String::new(), |mut out, i| {
+            let _ = writeln!(out, "C{i} :: C{} + 1", i + 1);
+            out
+        });
+        let _ = writeln!(text, "C{} :: 1", n - 1);
         text
     };
     let cycle = |n: usize| -> String {
-        (0..n)
-            .map(|i| format!("C{i} :: C{} + 1\n", (i + 1) % n))
-            .collect()
+        (0..n).fold(String::new(), |mut out, i| {
+            let _ = writeln!(out, "C{i} :: C{} + 1", (i + 1) % n);
+            out
+        })
     };
     let cycled = "constant cycle: C0 -> C1 -> C2";
     // `n` constants, each the next one wrapped by `wrap`, the last one `leaf`, `depth`
@@ -411,9 +413,9 @@ fn expansion() -> Vec<Adversary> {
     let wrapping = |n: usize, head: &str, wrap: fn(&str) -> String, leaf: &str, depth: usize| {
         let mut text = head.to_owned();
         for i in 0..n - 1 {
-            text.push_str(&format!("C{i} :: {}\n", wrap(&format!("C{}", i + 1))));
+            let _ = writeln!(text, "C{i} :: {}", wrap(&format!("C{}", i + 1)));
         }
-        text.push_str(&format!("C{} :: {leaf}\n", n - 1));
+        let _ = writeln!(text, "C{} :: {leaf}", n - 1);
         let crossing = n - 1 - (NESTING + 1 - depth);
         (text, head.lines().count() + crossing + 1)
     };
@@ -433,9 +435,9 @@ fn expansion() -> Vec<Adversary> {
     let doubling = |n: usize, head: &str, double: fn(&str) -> String, leaf: &str, values| {
         let mut text = head.to_owned();
         for i in 0..n - 1 {
-            text.push_str(&format!("C{i} :: {}\n", double(&format!("C{}", i + 1))));
+            let _ = writeln!(text, "C{i} :: {}", double(&format!("C{}", i + 1)));
         }
-        text.push_str(&format!("C{} :: {leaf}\n", n - 1));
+        let _ = writeln!(text, "C{} :: {leaf}", n - 1);
         let (mut link, mut size) = (n - 1, values);
         while size <= VALUES {
             (link, size) = (link - 1, 1 + 2 * size);
@@ -456,14 +458,15 @@ fn expansion() -> Vec<Adversary> {
     // read `C0` in `read`; and the line of the reader whose read takes the load's reads
     // past [`READS`].
     let readers = |read: fn(&str) -> String| {
-        let mut text: String = (0..15)
-            .map(|i| format!("C{i} :: [ C{}, C{0} ]\n", i + 1))
-            .collect();
+        let mut text: String = (0..15).fold(String::new(), |mut out, i| {
+            let _ = writeln!(out, "C{i} :: [ C{}, C{0} ]", i + 1);
+            out
+        });
         text.push_str("C15 :: 1\n");
         let mut reads: usize = (1..16).map(|j| 2 * ((1 << j) - 1)).sum();
         let mut crossing = None;
         for i in 0..1_000 {
-            text.push_str(&format!("A{i} :: {}\n", read("C0")));
+            let _ = writeln!(text, "A{i} :: {}", read("C0"));
             reads += (1 << 16) - 1;
             if reads > READS && crossing.is_none() {
                 crossing = Some(16 + i + 1);
@@ -485,9 +488,10 @@ fn expansion() -> Vec<Adversary> {
     // `C0` to `C15` as above, read 131,038, then a proc that reads `C0` 1,000 times, one
     // read a line from line 18, each copied into the program.
     let in_code = {
-        let mut text: String = (0..15)
-            .map(|i| format!("C{i} :: [ C{}, C{0} ]\n", i + 1))
-            .collect();
+        let mut text: String = (0..15).fold(String::new(), |mut out, i| {
+            let _ = writeln!(out, "C{i} :: [ C{}, C{0} ]", i + 1);
+            out
+        });
         text.push_str("C15 :: 1\ngo :: proc() {\n  x := C0\n");
         text.push_str(&"  x = C0\n".repeat(999));
         text.push_str("  if x == [ ] {\n    $ echo hi\n  }\n}\n");
@@ -502,10 +506,11 @@ fn expansion() -> Vec<Adversary> {
         text.extend((0..15).map(|i| format!("S{i} :: S{} + S{0}\n", i + 1)));
         text.push_str("S15 :: [ \"a\", \"a\" ]\n");
         for i in 0..1_000 {
-            text.push_str(&format!(
+            let _ = writeln!(
+                text,
                 "w{i} :: service(fswatch) {{\n  paths \"src\"\n  ignore S0\n  work_dir \"/srv/w\"\n  \
-                 on_run proc(run: core.Run, changes: list[string]) {{\n    $ echo hi\n  }}\n}}\n"
-            ));
+                 on_run proc(run: core.Run, changes: list[string]) {{\n    $ echo hi\n  }}\n}}"
+            );
         }
         let spent: usize = (1..16).map(|j| 2 * ((1 << j) + 1)).sum();
         (text, 19 + 8 * (crossing(spent, (1 << 16) + 1) - 1) + 2)
@@ -519,10 +524,11 @@ fn expansion() -> Vec<Adversary> {
         text.extend((0..15).map(|i| format!("S{i} :: S{} + S{0}\n", i + 1)));
         text.push_str("S15 :: [ \"/srv/a\", \"/srv/a\" ]\njail :: sandbox { read_only S0 }\n");
         for i in 0..1_000 {
-            text.push_str(&format!(
+            let _ = writeln!(
+                text,
                 "w{i} :: service(interval) {{\n  every 1h\n  sandbox jail\n  work_dir \"/srv/w\"\n  \
-                 on_run proc(run: core.Run) {{\n    $ echo hi\n  }}\n}}\n"
-            ));
+                 on_run proc(run: core.Run) {{\n    $ echo hi\n  }}\n}}"
+            );
         }
         let unbound = "work_dir \"/srv/w\" is not under a path the sandbox binds";
         let marked = (0..1_000)
@@ -864,11 +870,10 @@ fn size() -> Vec<Adversary> {
         ),
         Adversary::new(
             "size/100000_declarations",
-            entry(
-                (0..100_000)
-                    .map(|i| format!("A{i} :: {i}\n"))
-                    .collect::<String>(),
-            ),
+            entry((0..100_000).fold(String::new(), |mut out, i| {
+                let _ = writeln!(out, "A{i} :: {i}");
+                out
+            })),
             Expect::Clean,
         ),
         // A block's locals and local definitions are looked up by name, so each costs a
@@ -895,12 +900,14 @@ fn size() -> Vec<Adversary> {
             "size/6000_services",
             entry(format!(
                 "import \"core\"\nimport \"core:interval\"\n{}",
-                (0..6_000)
-                    .map(|i| format!(
+                (0..6_000).fold(String::new(), |mut out, i| {
+                    let _ = writeln!(
+                        out,
                         "w{i} :: service(interval) {{\n  every 1h\n  \
-                         on_run proc(run: core.Run) {{\n    $ echo hi\n  }}\n}}\n"
-                    ))
-                    .collect::<String>()
+                         on_run proc(run: core.Run) {{\n    $ echo hi\n  }}\n}}"
+                    );
+                    out
+                })
             )),
             Expect::Clean,
         ),
@@ -922,11 +929,10 @@ fn names() -> Vec<Adversary> {
     let pairs = 10_000;
     vec![Adversary::new(
         "names/10000_pairs_differing_only_in_case",
-        entry(
-            (0..pairs)
-                .map(|i| format!("x{i} :: proc() {{}}\nX{i} :: {i}\n"))
-                .collect::<String>(),
-        ),
+        entry((0..pairs).fold(String::new(), |mut out, i| {
+            let _ = writeln!(out, "x{i} :: proc() {{}}\nX{i} :: {i}");
+            out
+        })),
         Expect::Errors {
             file: ENTRY.to_owned(),
             count: pairs,
@@ -940,11 +946,10 @@ fn diagnostics() -> Vec<Adversary> {
     let broken = |count: usize| -> Adversary {
         Adversary::new(
             &format!("diagnostics/{count}_errors"),
-            entry(
-                (0..count)
-                    .map(|i| format!("X{i} :: 1_\n"))
-                    .collect::<String>(),
-            ),
+            entry((0..count).fold(String::new(), |mut out, i| {
+                let _ = writeln!(out, "X{i} :: 1_");
+                out
+            })),
             Expect::Errors {
                 file: ENTRY.to_owned(),
                 count,
@@ -1025,10 +1030,10 @@ fn tail(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let lines: Vec<&str> = text.lines().collect();
     let from = lines.len().saturating_sub(20);
-    lines[from..]
-        .iter()
-        .map(|line| format!("\n    | {}", short(line, 200)))
-        .collect()
+    lines[from..].iter().fold(String::new(), |mut out, line| {
+        let _ = write!(out, "\n    | {}", short(line, 200));
+        out
+    })
 }
 
 /// Sets `resource`'s soft limit to `cur` and its hard limit to `max`. One system call, so

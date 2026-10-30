@@ -11,6 +11,7 @@ use afkd_lang::ast::{
     Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type, TypeKind,
 };
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -165,13 +166,15 @@ fn dump_token(file: &SourceFile, token: &Token, depth: usize, out: &mut String) 
         }
         other => (format!("{other:?}"), None),
     };
-    out.push_str(&format!("{pad}{}:{} {name} {lexeme:?}\n", at.line, at.col));
+    let _ = writeln!(out, "{pad}{}:{} {name} {lexeme:?}", at.line, at.col);
     for segment in segments.into_iter().flatten() {
         match segment {
-            Segment::Text(text) => out.push_str(&format!("{pad}  text {text:?}\n")),
+            Segment::Text(text) => {
+                let _ = writeln!(out, "{pad}  text {text:?}");
+            }
             Segment::Interp(interp) => {
                 let span = &file.text()[interp.span.start..interp.span.end];
-                out.push_str(&format!("{pad}  interp {span:?}\n"));
+                let _ = writeln!(out, "{pad}  interp {span:?}");
                 for token in &interp.tokens {
                     dump_token(file, token, depth + 2, out);
                 }
@@ -434,9 +437,15 @@ fn param(param: &Param) -> String {
     }
     out.push_str(&param.name.name);
     match (&param.ty, &param.default) {
-        (Some(t), Some(d)) => out.push_str(&format!(": {} = {}", ty(t), expr(d))),
-        (Some(t), None) => out.push_str(&format!(": {}", ty(t))),
-        (None, Some(d)) => out.push_str(&format!(" := {}", expr(d))),
+        (Some(t), Some(d)) => {
+            let _ = write!(out, ": {} = {}", ty(t), expr(d));
+        }
+        (Some(t), None) => {
+            let _ = write!(out, ": {}", ty(t));
+        }
+        (None, Some(d)) => {
+            let _ = write!(out, " := {}", expr(d));
+        }
         (None, None) => {}
     }
     out
@@ -560,7 +569,9 @@ fn string(lit: &StrLit) -> String {
                 let quoted = format!("{text:?}");
                 out.push_str(&quoted[1..quoted.len() - 1]);
             }
-            StrPart::Interp(value) => out.push_str(&format!("#{{{}}}", expr(value))),
+            StrPart::Interp(value) => {
+                let _ = write!(out, "#{{{}}}", expr(value));
+            }
         }
     }
     out.push_str(close);
@@ -1420,12 +1431,7 @@ pub(crate) fn values(resolved: &Resolved<'_>, pkg: &str) -> String {
     };
     let mut out = String::new();
     for (name, decl) in &resolved.packages[pkg].names {
-        out += &format!(
-            "{name} [{}] = {}
-",
-            decl.identity,
-            show(&decl.value)
-        );
+        let _ = writeln!(out, "{name} [{}] = {}", decl.identity, show(&decl.value));
     }
     out
 }

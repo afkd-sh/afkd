@@ -587,7 +587,7 @@ pub fn service(kind: &KindSchema) -> Schema {
     for key in &mut schema.keys {
         if let ValueType::Slot(sig) = &mut key.ty {
             if sig.timing == Timing::Run {
-                sig.params = kind.on_run.clone();
+                sig.params.clone_from(&kind.on_run);
             }
         }
     }

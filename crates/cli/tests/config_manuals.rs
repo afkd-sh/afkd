@@ -80,6 +80,7 @@
 //! and the manuals' keymap scopes and actions, which `keymap.rs` keeps private.
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1135,17 +1136,16 @@ fn check_tree(page: &str, files: &[Snippet]) -> Result<(), String> {
     if ok {
         return Ok(());
     }
-    let shown: String = files
-        .iter()
-        .map(|file| {
-            format!(
-                "--- {} (the fence at :{}) ---\n{}",
-                file.path.as_deref().unwrap_or_default(),
-                file.line,
-                file.body
-            )
-        })
-        .collect();
+    let shown: String = files.iter().fold(String::new(), |mut out, file| {
+        let _ = write!(
+            out,
+            "--- {} (the fence at :{}) ---\n{}",
+            file.path.as_deref().unwrap_or_default(),
+            file.line,
+            file.body
+        );
+        out
+    });
     Err(format!(
         "{page}:{}: this package tree does not validate.\n{shown}--- afkd validate ---\n{output}",
         files[0].line
@@ -1251,10 +1251,12 @@ fn drift_of(at: &str, shape: Shape, text: &str, first: usize) -> Option<Drift> {
         }),
         Err(err) => {
             let detail = match &err {
-                FormatError::Syntax(diagnostics) => diagnostics
-                    .iter()
-                    .map(|d| format!("\n  {}", d.message))
-                    .collect(),
+                FormatError::Syntax(diagnostics) => {
+                    diagnostics.iter().fold(String::new(), |mut out, d| {
+                        let _ = write!(out, "\n  {}", d.message);
+                        out
+                    })
+                }
                 FormatError::Unsound(_) => String::new(),
             };
             Some(Drift {

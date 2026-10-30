@@ -7,6 +7,7 @@
 //! *liveness* observable — what turns "the parked add never ran" from a sleep into a barrier
 //! ([`wait_for_further_runs`]).
 
+use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -18,10 +19,10 @@ mod common;
 /// `body` as a whole entry file of `package main`, importing each of `imports` first — the shape
 /// every entry file below takes — and the std packages `body` uses, on its first line.
 fn main_package(imports: &[&str], body: &str) -> String {
-    let imports: String = imports
-        .iter()
-        .map(|import| format!("import \"{import}\"\n"))
-        .collect();
+    let imports: String = imports.iter().fold(String::new(), |mut out, import| {
+        let _ = writeln!(out, "import \"{import}\"");
+        out
+    });
     let gap = if imports.is_empty() { "" } else { "\n" };
     format!("{}\n\n{imports}{gap}{body}", std_imports(body))
 }

@@ -10,6 +10,7 @@
 //! how the language binds them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -243,7 +244,12 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
             .map(|d| d.diagnostic.render(program.source(d.file)))
             .collect::<String>()
     })?;
-    afkd_lang::lower(&ir).map_err(|errors| errors.iter().map(|e| format!("{e}\n")).collect())
+    afkd_lang::lower(&ir).map_err(|errors| {
+        errors.iter().fold(String::new(), |mut out, e| {
+            let _ = writeln!(out, "{e}");
+            out
+        })
+    })
 }
 
 /// `daemon.afkd` holding service `site`, whose `on_run` is `body`, then `rest`, with
@@ -272,7 +278,10 @@ fn service(body: &str, rest: &str) -> String {
     }
     let imports: Vec<String> = imports.iter().map(|p| format!("import \"{p}\"")).collect();
     let imports = imports.join("; ");
-    let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+    let body: String = body.lines().fold(String::new(), |mut out, line| {
+        let _ = writeln!(out, "    {line}");
+        out
+    });
     format!("{imports}\n\nsite :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{body}  }}\n}}\n{rest}")
 }
 
@@ -2246,17 +2255,15 @@ fn sh_passes_its_options_alike_in_either_form() {
         ("d", r#"cwd="/srv/ünï""#),
         ("e", ""),
     ];
-    let body: String = calls
-        .iter()
-        .map(|(cmd, opts)| {
-            let opts = if opts.is_empty() {
-                String::new()
-            } else {
-                format!(", {opts}")
-            };
-            format!("sh(\"{cmd}\"{opts})\nsh([ \"{cmd}\" ]{opts})\n")
-        })
-        .collect();
+    let body: String = calls.iter().fold(String::new(), |mut out, (cmd, opts)| {
+        let opts = if opts.is_empty() {
+            String::new()
+        } else {
+            format!(", {opts}")
+        };
+        let _ = writeln!(out, "sh(\"{cmd}\"{opts})\nsh([ \"{cmd}\" ]{opts})");
+        out
+    });
     let h = Harness::new(&body, "");
     let base = BTreeMap::from([("BASE".to_owned(), "x".to_owned())]);
     let ctx = h.ctx().with_env(&base);
@@ -2515,13 +2522,17 @@ fn runtime_arithmetic_matches_the_constant_folder() {
     let consts: String = PARITY
         .iter()
         .enumerate()
-        .map(|(i, expr)| format!("C{i} :: {expr}\n"))
-        .collect();
+        .fold(String::new(), |mut out, (i, expr)| {
+            let _ = writeln!(out, "C{i} :: {expr}");
+            out
+        });
     let body: String = PARITY
         .iter()
         .enumerate()
-        .map(|(i, expr)| format!("v{i} := {expr}\n$ echo #{{C{i}}}\n$ echo #{{v{i}}}\n"))
-        .collect();
+        .fold(String::new(), |mut out, (i, expr)| {
+            let _ = writeln!(out, "v{i} := {expr}\n$ echo #{{C{i}}}\n$ echo #{{v{i}}}");
+            out
+        });
     let h = Harness::new(&body, &consts);
     assert_eq!(h.run(), Signal::Proceed);
     let seen = h.commands.seen();
@@ -5107,7 +5118,10 @@ fn kanban(import: &str, hooks: &str) -> String {
 /// `daemon.afkd` importing `@test/kanban`, with service `site` of its `card` kind whose
 /// `on_run` is `body`, then `rest`.
 fn kanban_run(body: &str, rest: &str) -> String {
-    let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+    let body: String = body.lines().fold(String::new(), |mut out, line| {
+        let _ = writeln!(out, "    {line}");
+        out
+    });
     format!("import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {{\n  on_run proc(run: core.Run, card: kanban.Card) {{\n{body}  }}\n}}\n{rest}")
 }
 

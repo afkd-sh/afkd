@@ -1,6 +1,7 @@
 //! The pure info-view layout: a [`DashboardModel`] in the info view to a neutral
 //! [`InfoView`] of labelled sections, a static detail page with no scrollback.
 
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use crate::keys::{act, Keys};
@@ -249,7 +250,7 @@ fn overview_rows(card: &CardModel, model: &DashboardModel, now: Instant) -> Vec<
             format!("{} ({})", card.queue, card.queue_priority)
         };
         if let Some(capacity) = card.queue_capacity {
-            lane.push_str(&format!(" · capacity {capacity}"));
+            let _ = write!(lane, " · capacity {capacity}");
         }
         rows.push(field("Queue", lane));
     }

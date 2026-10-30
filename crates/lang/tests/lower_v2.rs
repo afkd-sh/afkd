@@ -3,6 +3,7 @@
 //! code lands whole in the slots it was written in.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -204,7 +205,12 @@ fn lower_installed(
             .map(|d| d.diagnostic.render(program.source(d.file)))
             .collect::<String>()
     })?;
-    lower(&ir).map_err(|errors| errors.iter().map(|e| format!("{}\n", e.message)).collect())
+    lower(&ir).map_err(|errors| {
+        errors.iter().fold(String::new(), |mut out, e| {
+            let _ = writeln!(out, "{}", e.message);
+            out
+        })
+    })
 }
 
 #[track_caller]

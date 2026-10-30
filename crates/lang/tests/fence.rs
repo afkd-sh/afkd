@@ -3,6 +3,7 @@
 //! protocol the site's checker module speaks.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use afkd_lang::fence::{
@@ -276,7 +277,10 @@ fn a_top_block_reads_as_top_afkd() {
 #[test]
 fn a_hundred_thousand_errors_in_one_file_build_in_linear_time() {
     let plugins = plugins();
-    let text: String = (0..100_000).map(|i| format!("X{i} :: 1_\n")).collect();
+    let text: String = (0..100_000).fold(String::new(), |mut out, i| {
+        let _ = writeln!(out, "X{i} :: 1_");
+        out
+    });
     let env = |name: &str| (name == "HOME").then(|| DOC_HOME.to_owned());
     let started = Instant::now();
     let (found, built) = build_tree(&[(ENTRY_FILE.into(), text)], &plugins, &env);

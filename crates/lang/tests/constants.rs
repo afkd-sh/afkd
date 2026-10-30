@@ -2,6 +2,8 @@
 //! §19.2): values as `Display` prints them, and the constants left without one. The
 //! §18.2 "Constants" checks are the conformance cases in `tests/conformance/constants/`.
 
+use std::fmt::Write as _;
+
 use afkd_lang::ir::{Expr, StmtKind};
 use afkd_lang::Value;
 use afkd_lang::{resolve, InstalledPlugin, PluginShape};
@@ -818,9 +820,10 @@ fn on_a_2_mib_thread(files: Vec<(String, String)>) -> (String, String) {
 /// `n` constants `{name}0` to `{name}{n}`, each but the last one more than the next,
 /// the last 0, one per line, each line led by `lead`.
 fn chain(name: &str, n: usize, lead: &str) -> String {
-    let links: String = (0..n)
-        .map(|i| format!("{lead}{name}{i} :: {name}{} + 1\n", i + 1))
-        .collect();
+    let links: String = (0..n).fold(String::new(), |mut out, i| {
+        let _ = writeln!(out, "{lead}{name}{i} :: {name}{} + 1", i + 1);
+        out
+    });
     links + &format!("{lead}{name}{n} :: 0\n")
 }
 
@@ -878,9 +881,10 @@ fn a_constant_cycle_of_1000_is_one_error_naming_every_link() {
     // The work stack holds the chain being forced, so the link that closes the cycle
     // finds it whole, as one error at the first link's name.
     let n = 1_000;
-    let main: String = (0..n)
-        .map(|i| format!("C{i} :: C{} + 1\n", (i + 1) % n))
-        .collect();
+    let main: String = (0..n).fold(String::new(), |mut out, i| {
+        let _ = writeln!(out, "C{i} :: C{} + 1", (i + 1) % n);
+        out
+    });
     let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
     let path: Vec<String> = (0..n).chain([0]).map(|i| format!("C{i}")).collect();
     assert_eq!(diagnostics.matches("error:").count(), 1, "{diagnostics}");
@@ -902,20 +906,22 @@ fn a_constant_cycle_of_1000_is_one_error_naming_every_link() {
 /// `Repo{ next: C1 }`, `{ a: [ C1 ] }[K]`), and the last is `leaf`. The struct and key
 /// the forms need are declared after it.
 fn wrapping(form: &str, n: usize, leaf: &str) -> String {
-    let mut text: String = (0..n)
-        .map(|i| {
-            let next = format!("C{}", i + 1);
-            let wrapped = match form {
-                "list" => format!("[ {next} ]"),
-                "map" => format!("{{ k: {next} }}"),
-                "struct" => format!("Repo{{ next: {next} }}"),
-                "nil" => format!("{{ a: [ {next} ] }}[K]"),
-                _ => unreachable!("no form {form}"),
-            };
-            format!("C{i} :: {wrapped}\n")
-        })
-        .collect();
-    text += &format!("C{n} :: {leaf}\n\nRepo :: struct {{ next: Repo? }}\nK :: \"b\"\n");
+    let mut text: String = (0..n).fold(String::new(), |mut out, i| {
+        let next = format!("C{}", i + 1);
+        let wrapped = match form {
+            "list" => format!("[ {next} ]"),
+            "map" => format!("{{ k: {next} }}"),
+            "struct" => format!("Repo{{ next: {next} }}"),
+            "nil" => format!("{{ a: [ {next} ] }}[K]"),
+            _ => unreachable!("no form {form}"),
+        };
+        let _ = writeln!(out, "C{i} :: {wrapped}");
+        out
+    });
+    let _ = writeln!(
+        text,
+        "C{n} :: {leaf}\n\nRepo :: struct {{ next: Repo? }}\nK :: \"b\""
+    );
     text
 }
 
@@ -1040,7 +1046,7 @@ fn list_of(item: &str, n: usize) -> String {
 fn tens() -> String {
     let mut text = format!("A1 :: {}\n", list_of("1", 10));
     for i in 2..=4 {
-        text += &format!("A{i} :: {}\n", list_of(&format!("A{}", i - 1), 10));
+        let _ = writeln!(text, "A{i} :: {}", list_of(&format!("A{}", i - 1), 10));
     }
     text
 }
@@ -1115,9 +1121,10 @@ fn a_constant_forced_inside_another_counts_only_its_own_reads() {
 fn text_at_the_size_bound_loads_and_one_byte_more_is_the_bound() {
     // A value holds at most 4 MiB of text (§4.1): `S0` doubles a 16-byte string 18 times,
     // to exactly 4 MiB, and loads; `OVER` adds a 3-byte `✓` and is one error.
-    let mut main: String = (0..18)
-        .map(|i| format!("S{i} :: S{} + S{0}\n", i + 1))
-        .collect();
+    let mut main: String = (0..18).fold(String::new(), |mut out, i| {
+        let _ = writeln!(out, "S{i} :: S{} + S{0}", i + 1);
+        out
+    });
     main += "S18 :: \"0123456789abcdef\"\nOVER :: S0 + \"✓\"\n";
     let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main)]);
     assert_text(
@@ -1213,9 +1220,10 @@ fn a_load_at_the_text_read_bound_loads_and_one_byte_more_is_the_bound() {
     // A load's constants read at most 16 MiB of text in all (§4.1): the doubling of `S18`
     // into `S0` reads 8 MiB less 32 bytes, `R1` and `R2` 4 MiB each and `R3` 32 bytes,
     // exactly 16 MiB, and the load is clean. `OVER` reads 16 bytes more and is one error.
-    let mut main: String = (0..18)
-        .map(|i| format!("S{i} :: S{} + S{0}\n", i + 1))
-        .collect();
+    let mut main: String = (0..18).fold(String::new(), |mut out, i| {
+        let _ = writeln!(out, "S{i} :: S{} + S{0}", i + 1);
+        out
+    });
     main += "S18 :: \"0123456789abcdef\"\nR1 :: S0\nR2 :: S0\nR3 :: S17\n";
     let (diagnostics, values) = on_a_2_mib_thread(vec![("daemon.afkd".into(), main.clone())]);
     assert_text(&diagnostics, "");
@@ -1234,12 +1242,13 @@ fn a_load_at_the_text_read_bound_loads_and_one_byte_more_is_the_bound() {
 /// `C0 :: [ C1, C1 ]` to `C15 :: 1` on lines 1 to 16, `C0` 65,535 values, then `A0` to
 /// `A{n - 1}`, each `form` with `C0` for `{}`.
 fn readers(form: &str, n: usize) -> String {
-    let mut text: String = (0..15)
-        .map(|i| format!("C{i} :: [ C{}, C{0} ]\n", i + 1))
-        .collect();
+    let mut text: String = (0..15).fold(String::new(), |mut out, i| {
+        let _ = writeln!(out, "C{i} :: [ C{}, C{0} ]", i + 1);
+        out
+    });
     text += "C15 :: 1\n";
     for i in 0..n {
-        text += &format!("A{i} :: {}\n", form.replace("{}", "C0"));
+        let _ = writeln!(text, "A{i} :: {}", form.replace("{}", "C0"));
     }
     text
 }
@@ -1489,9 +1498,10 @@ fn a_code_read_past_the_text_read_bound_is_the_bound() {
     // The text half of the read bound counts code's reads too (§4.1): the doubling into
     // `S0`, 4 MiB, reads 8 MiB less 32 bytes, and two reads of `S0` in code take the
     // load to 16 MiB less 32 bytes, which builds. A third is one error, at that read.
-    let mut chain: String = (0..18)
-        .map(|i| format!("S{i} :: S{} + S{0}\n", i + 1))
-        .collect();
+    let mut chain: String = (0..18).fold(String::new(), |mut out, i| {
+        let _ = writeln!(out, "S{i} :: S{} + S{0}", i + 1);
+        out
+    });
     chain += "S18 :: \"0123456789abcdef\"\n";
     let main = chain.clone() + &reading("go", "S0", 2, "\"\"");
     let dir = config_dir(&[("daemon.afkd", &main)]);

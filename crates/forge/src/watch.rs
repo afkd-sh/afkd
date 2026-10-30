@@ -9,6 +9,7 @@
 //! nothing; it reports text and the agent judges.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -385,11 +386,12 @@ impl UnitWatcher for CommentWatcher {
 fn comments_section(comments: &[&WatchedComment]) -> String {
     let mut s = String::from("\n\n## New comments\n");
     for comment in comments {
-        s.push_str(&format!(
-            "\n**{}:** {}\n",
+        let _ = writeln!(
+            s,
+            "\n**{}:** {}",
             comment.author_name,
             comment.body.trim_end()
-        ));
+        );
     }
     s
 }

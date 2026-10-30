@@ -7,6 +7,8 @@
 //! what a load makes of one: its syntax tree, its instances' values, its slots' procs
 //! and how `afkd fmt` prints it.
 
+use std::fmt::Write as _;
+
 use afkd_lang::ir::Program;
 use afkd_lang::{format, resolve, Value};
 use support::{assert_text, build_ir, case_source, config_dir, env_of, load_dir, tree, with_env};
@@ -51,15 +53,18 @@ fn instances(files: &[(&str, &str)], vars: &[(&str, &str)], pkg: &str) -> String
                     true => "{ }".to_owned(),
                     false => format!("{{ {} }}", items.join(", ")),
                 };
-                out += &format!(
-                    "{} :: {} {} slots {}\n",
+                let _ = writeln!(
+                    out,
+                    "{} :: {} {} slots {}",
                     instance.identity,
                     instance.schema,
                     braced(fields),
                     braced(slots)
                 );
             }
-            Some(value @ Value::List(_)) => out += &format!("{} = {value}\n", declared.identity),
+            Some(value @ Value::List(_)) => {
+                let _ = writeln!(out, "{} = {value}", declared.identity);
+            }
             _ => {}
         }
     }

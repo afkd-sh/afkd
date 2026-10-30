@@ -6,6 +6,7 @@
 //! process manager relaunches into the new binary.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1115,7 +1116,7 @@ fn trigger_fields(service: &Service) -> Vec<(String, String)> {
 fn trigger_detail(service: &Service) -> String {
     let mut detail = service.trigger.kind.clone();
     for (key, value) in trigger_fields(service) {
-        detail.push_str(&format!(" · {key} {value}"));
+        let _ = write!(detail, " · {key} {value}");
     }
     detail
 }

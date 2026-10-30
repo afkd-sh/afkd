@@ -1620,7 +1620,7 @@ pub(crate) fn seed_from_snapshot(
     model.up_since = now
         .checked_sub(Duration::from_millis(daemon_uptime_ms))
         .unwrap_or(now);
-    model.version = daemon.to_owned();
+    daemon.clone_into(&mut model.version);
     model.set_lanes(lane_readings(lanes));
     // Back-dated on the client's clock as `up_since` is.
     if let Some(quitting_ms) = quitting_ms {

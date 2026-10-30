@@ -599,6 +599,7 @@ mod tests {
     };
     use afkd_engine::worker::RunOutcome;
     use afkd_lang::SettingsTree;
+    use std::fmt::Write as _;
     use std::time::Duration;
     use tempfile::TempDir;
 
@@ -1567,7 +1568,10 @@ mod tests {
         }
         let imports: Vec<String> = imports.iter().map(|p| format!("import \"{p}\"")).collect();
         let imports = imports.join("; ");
-        let body: String = body.lines().map(|l| format!("    {l}\n")).collect();
+        let body: String = body.lines().fold(String::new(), |mut out, l| {
+            let _ = writeln!(out, "    {l}");
+            out
+        });
         format!(
             "{imports}\n\nsite :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{body}  }}\n}}\n"
         )

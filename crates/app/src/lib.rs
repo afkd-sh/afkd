@@ -910,7 +910,7 @@ fn resolved_agents(config: &Config) -> Vec<Agent> {
     let mut agents = config.agents.clone();
     for agent in &mut agents {
         if agent.worker_kind.is_empty() {
-            agent.worker_kind = DEFAULT_WORKER_KIND.to_owned();
+            DEFAULT_WORKER_KIND.clone_into(&mut agent.worker_kind);
         }
     }
     agents

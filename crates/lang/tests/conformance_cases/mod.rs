@@ -8,6 +8,7 @@
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -209,7 +210,7 @@ impl Marker {
     pub(crate) fn written(&self) -> String {
         let mut out = format!("{}: {}", self.severity.as_str(), self.message);
         for (part, text) in &self.labels {
-            out.push_str(&format!(" // {}: {text}", part.as_str()));
+            let _ = write!(out, " // {}: {text}", part.as_str());
         }
         out
     }
@@ -428,7 +429,7 @@ pub(crate) fn verdict(case: &Case, found: &[Found]) -> Vec<String> {
             diagnostic.message
         );
         for (part, text) in labels(f) {
-            unclaimed.push_str(&format!(" // {}: {text}", part.as_str()));
+            let _ = write!(unclaimed, " // {}: {text}", part.as_str());
         }
         failures.push(unclaimed);
     }

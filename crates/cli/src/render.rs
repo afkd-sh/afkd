@@ -14,7 +14,7 @@ use termcolor::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use std::fmt::Display;
+use std::fmt::{Display, Write as _};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -565,16 +565,17 @@ pub(crate) fn self_uninstall_dry_run_line(chosen: &[bool]) -> String {
     let (remove, keep) = (rows(true), rows(false));
     let mut line = String::from("dry run, nothing changed: this would");
     if !remove.is_empty() {
-        line.push_str(&format!(" remove {}", remove.join(", ")));
+        let _ = write!(line, " remove {}", remove.join(", "));
     }
     if !keep.is_empty() {
         if !remove.is_empty() {
             line.push_str(" and");
         }
-        line.push_str(&format!(
+        let _ = write!(
+            line,
             " keep {} (add --config to remove your configuration too)",
             keep.join(", ")
-        ));
+        );
     }
     line
 }
@@ -949,7 +950,7 @@ pub(crate) fn readiness_line(findings: &[ProbeFinding]) -> String {
         .filter(|f| matches!(f.outcome, ProbeOutcome::Indeterminate))
         .count();
     if indeterminate > 0 {
-        detail.push_str(&format!("; {indeterminate} could not be determined"));
+        let _ = write!(detail, "; {indeterminate} could not be determined");
     }
     format!("✗ not ready — {passed} of {total} checks passed ({detail})")
 }

@@ -15,6 +15,7 @@
 //! stop's `on_stop` runs in full. Only an abandon (`e2e_control.rs`) cuts a run, and only a
 //! second interrupt cuts a hook.
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -232,7 +233,7 @@ fn exec(home: &Path, units: &[&str], last: &str, hello: &str) -> String {
             "fire": true,
             "unit": {"id": id, "key": key, "env": env, "fields": fields(key)},
         });
-        polls.push_str(&format!("      {}) reply '{unit}' ;;\n", i + 1));
+        let _ = writeln!(polls, "      {}) reply '{unit}' ;;", i + 1);
     }
     format!(
         r#"#!/bin/sh

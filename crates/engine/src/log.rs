@@ -4,6 +4,7 @@
 //! here rather than in `system` because the OS-free supervisor routes its own fault
 //! diagnostics through it too.
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -182,7 +183,7 @@ fn push_json_string(out: &mut String, s: &str) {
                 // supplementary codepoint must be a surrogate pair.
                 let mut units = [0u16; 2];
                 for unit in c.encode_utf16(&mut units) {
-                    out.push_str(&format!("\\u{unit:04x}"));
+                    let _ = write!(out, "\\u{unit:04x}");
                 }
             }
             c => out.push(c),

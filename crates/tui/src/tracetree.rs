@@ -409,6 +409,7 @@ fn start_key(at: &StampTime) -> (i32, u8, u8, u8, u8, u8, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     /// A fixed civil stamp for the fold tests.
     fn stamp() -> StampTime {
@@ -477,7 +478,7 @@ mod tests {
             let mut out = format!("{id} {}{relabel} {:?}", n.label, n.status);
             if !n.children.is_empty() {
                 let kids: Vec<String> = n.children.iter().map(|&c| node(tree, c)).collect();
-                out += &format!(" [{}]", kids.join(", "));
+                let _ = write!(out, " [{}]", kids.join(", "));
             }
             out
         }

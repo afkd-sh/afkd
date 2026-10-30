@@ -5,6 +5,7 @@
 //! `examples/`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use crate::collection::PACKAGES;
 use crate::diag::SourceFile;
@@ -160,7 +161,7 @@ pub fn frame_imports(block: &str) -> String {
             || aliases.contains(name)
             || imported.contains(name);
         if !imported.contains(package.path) && !clashes {
-            out.push_str(&format!("import \"{}\"\n", package.path));
+            let _ = writeln!(out, "import \"{}\"", package.path);
         }
     }
     out

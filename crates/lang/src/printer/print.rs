@@ -4,6 +4,7 @@
 //! alignment never changes how a line wraps, and literals are copied from the source so
 //! their spelling and value never change.
 
+use std::fmt::Write as _;
 use std::mem;
 
 use unicode_width::UnicodeWidthStr;
@@ -773,11 +774,11 @@ impl<'s> Printer<'s> {
         let mut docs = Vec::new();
         match (&param.ty, &param.default) {
             (Some(ty), Some(default)) => {
-                text.push_str(&format!(": {} = ", self.ty(ty)));
+                let _ = write!(text, ": {} = ", self.ty(ty));
                 docs.extend([Doc::text(text), self.expr(default)]);
             }
             (Some(ty), None) => {
-                text.push_str(&format!(": {}", self.ty(ty)));
+                let _ = write!(text, ": {}", self.ty(ty));
                 docs.push(Doc::text(text));
             }
             (None, Some(default)) => {

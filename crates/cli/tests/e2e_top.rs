@@ -19,6 +19,7 @@
 //! `socket_path()` resolves to the daemon's socket. Client keys drive the wire; daemon
 //! side effects (a reload marker) and the client's rendered screen are the observables.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use common::*;
@@ -1065,7 +1066,10 @@ fn wedged_busy_daemon_with(
 ) -> (tempfile::TempDir, std::path::PathBuf, Daemon) {
     use std::os::unix::ffi::OsStrExt;
 
-    let run_body: String = run_body.lines().map(|l| format!("    {l}\n")).collect();
+    let run_body: String = run_body.lines().fold(String::new(), |mut out, l| {
+        let _ = writeln!(out, "    {l}");
+        out
+    });
     let dir = dir_with_tree(
         main_extra,
         &[(

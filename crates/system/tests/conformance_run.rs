@@ -9,6 +9,7 @@
 //! evaluator ([`afkd_engine`], which depends on the language) and the real shell are both
 //! reachable; the case reader and verdict are the lang crate's own, shared by path.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -296,7 +297,7 @@ fn diff(expected: &str, actual: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     if shown.len() > SHOWN_LINES {
-        out.push_str(&format!("\n… {} more", shown.len() - SHOWN_LINES));
+        let _ = write!(out, "\n… {} more", shown.len() - SHOWN_LINES);
     }
     out
 }
@@ -371,7 +372,10 @@ fn outcome_of(text: &str) -> Result<String, Vec<String>> {
 
 /// `daemon.afkd` with service `site` running `body`, then `rest`.
 fn site(body: &str, rest: &str) -> String {
-    let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+    let body: String = body.lines().fold(String::new(), |mut out, line| {
+        let _ = writeln!(out, "    {line}");
+        out
+    });
     format!(
         "// case: run\nimport \"core\"; import \"core:manual\"\n\nsite :: service(manual) {{\n  \
          on_run proc(run: core.Run) {{\n{body}  }}\n}}\n{rest}"

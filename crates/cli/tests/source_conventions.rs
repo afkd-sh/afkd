@@ -257,7 +257,7 @@ fn tables(text: &str) -> BTreeMap<String, Vec<(String, usize, String)>> {
             continue;
         }
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            current = name.trim_matches(['[', ']']).to_owned();
+            name.trim_matches(['[', ']']).clone_into(&mut current);
             tables.entry(current.clone()).or_default();
         } else if let Some((key, value)) = line.split_once('=') {
             let entry = (key.trim().to_owned(), i + 1, value.trim().to_owned());

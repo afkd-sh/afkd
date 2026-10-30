@@ -6,6 +6,7 @@
 //! and the app's wiring checks are not run.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -231,7 +232,7 @@ impl Frame {
             match (line, tail[digits..].strip_prefix(')')) {
                 (Some(line), Some(after)) => {
                     if (before + 1..=before + lines).contains(&line) {
-                        out.push_str(&format!("{open}{})", line - before));
+                        let _ = write!(out, "{open}{})", line - before);
                     }
                     rest = after;
                 }

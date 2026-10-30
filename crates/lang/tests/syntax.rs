@@ -2,6 +2,8 @@
 //! statement form, §6.1's precedence, and the span each node keeps. The trees are
 //! `support::tree` goldens, where every operator is parenthesised.
 
+use std::fmt::Write as _;
+
 use afkd_lang::ast::{
     Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtKind, StrPart, TypeKind,
 };
@@ -21,7 +23,10 @@ fn assert_tree(src: &str, tree: &str) {
 #[track_caller]
 fn assert_body(body: &str, tree: &str) {
     let src = format!("p :: proc() {{\n{body}\n}}\n");
-    let indented: String = tree.lines().map(|l| format!("  {l}\n")).collect();
+    let indented: String = tree.lines().fold(String::new(), |mut out, l| {
+        let _ = writeln!(out, "  {l}");
+        out
+    });
     assert_tree(&src, &format!("p :: proc()\n{indented}"));
 }
 

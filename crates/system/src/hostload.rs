@@ -180,6 +180,7 @@ impl HostLoadSampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     /// A real `/proc/stat` head: the aggregate line, two per-core lines, and the
     /// non-`cpu` counters that follow them.
@@ -293,8 +294,10 @@ Inter-|   Receive                                                |  Transmit
         let older: String = MEMINFO
             .lines()
             .filter(|l| !l.starts_with("MemAvailable:"))
-            .map(|l| format!("{l}\n"))
-            .collect();
+            .fold(String::new(), |mut out, l| {
+                let _ = writeln!(out, "{l}");
+                out
+            });
         assert_eq!(parse_meminfo(&older), None);
         // eth0 + wlan0 both ways; `lo`'s 9.8M is excluded, and the distinct tx values
         // prove the 9th-field offset. A row cut short carries no tx counter and a
@@ -302,7 +305,10 @@ Inter-|   Receive                                                |  Transmit
         // `lo`-only host moves no external traffic.
         let partial = format!("{NET_DEV}  eth1: 42 1 0 0\n");
         let garbled = format!("{NET_DEV}  eth1: 4\u{fffd}2 1 0 0 0 0 0 0 99 1 0 0 0 0 0 0\n");
-        let lo_only: String = NET_DEV.lines().take(3).map(|l| format!("{l}\n")).collect();
+        let lo_only: String = NET_DEV.lines().take(3).fold(String::new(), |mut out, l| {
+            let _ = writeln!(out, "{l}");
+            out
+        });
         for (net_dev, expected) in [
             (NET_DEV.to_owned(), (1_500_000, 325_000)),
             (partial, (1_500_000, 325_000)),

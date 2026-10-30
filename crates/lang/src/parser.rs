@@ -1015,7 +1015,7 @@ impl<'s> Parser<'s> {
                     Diagnostic::error(setting.key.span, "slots is now capacity")
                         .hint("write capacity"),
                 );
-                setting.key.name = "capacity".to_owned();
+                "capacity".clone_into(&mut setting.key.name);
             }
         }
         Ok(Definition {

@@ -15,6 +15,8 @@
 //! - **Every other value of the wrong JSON type** is an error naming where it stands and
 //!   both types: `items[0].id is a number, not a string`.
 
+use std::fmt::Write as _;
+
 use afkd_lang::Float;
 use serde::Deserialize;
 use serde_json::{error::Category, Number, Value};
@@ -213,7 +215,7 @@ fn shown(steps: &[Step], items: &[usize]) -> String {
         match step {
             Step::Key(key) if key.is_empty() || key.contains(['.', '[', ']', '"', '\\']) => {
                 let escaped = key.replace('\\', "\\\\").replace('"', "\\\"");
-                out.push_str(&format!("[\"{escaped}\"]"));
+                let _ = write!(out, "[\"{escaped}\"]");
             }
             Step::Key(key) => {
                 if !out.is_empty() {
@@ -221,9 +223,13 @@ fn shown(steps: &[Step], items: &[usize]) -> String {
                 }
                 out.push_str(key);
             }
-            Step::Index(index) => out.push_str(&format!("[{index}]")),
+            Step::Index(index) => {
+                let _ = write!(out, "[{index}]");
+            }
             Step::Each => match items.next() {
-                Some(index) => out.push_str(&format!("[{index}]")),
+                Some(index) => {
+                    let _ = write!(out, "[{index}]");
+                }
                 None => out.push_str("[]"),
             },
         }
