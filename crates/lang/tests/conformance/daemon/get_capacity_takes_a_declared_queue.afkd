@@ -1,0 +1,22 @@
+// case: fail
+// spec: 14.4
+// daemon.get_capacity reads a declared lane, so a sandbox or a string is the ordinary type
+// error, and a misspelt name gets the nearest daemon member.
+import "core"; import "core:daemon"; import "core:manual"
+
+jail :: sandbox {
+  read_write "/srv/afkd"
+}
+
+heavy :: queue {
+  capacity 2
+}
+
+probe :: service(manual) {
+  on_run proc(run: core.Run) {
+    a, _ := daemon.get_capacity(jail) // error: expected core.Queue, found core.Sandbox // note: parameter q of daemon.get_capacity takes a core.Queue
+    b, _ := daemon.get_capacity("重い") // error: expected core.Queue, found string // note: parameter q of daemon.get_capacity takes a core.Queue
+    c, _ := daemon.get_capcity(heavy) // error: std namespace daemon has no member "get_capcity" // hint: did you mean "get_capacity"?
+    $ echo "容量 #{a} #{b} #{c}"
+  }
+}

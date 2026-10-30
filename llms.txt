@@ -599,12 +599,13 @@ lane **waits**; nothing is dropped.
   service on a busy lane. The lane is process-local: two daemons share nothing.
 - `instances` copies inherit their base's lane and level.
 
-The capacity is also a runtime lever: `daemon.set_capacity(heavy, 1)` and
-`daemon.reset_capacity(heavy)` from code, `afkd queue heavy 3` from a script, and `+`/`-`
-(on a service row) or `l`/`h` (on a lane row) in `afkd top`. The change is immediate —
-widening admits a waiter at once, narrowing never interrupts a run — and in memory only:
-a restart or any reload puts the declared capacity back. `afkd top` lists every lane in its
-own small table one blank line under the service list:
+The capacity is also a runtime lever: `daemon.get_capacity(heavy)` reads it from code, and
+`daemon.set_capacity(heavy, 1)` and `daemon.reset_capacity(heavy)` change it there,
+`afkd queue heavy 3` from a script, and `+`/`-` (on a service row) or `l`/`h` (on a lane
+row) in `afkd top`. The change is immediate — widening admits a waiter at once, narrowing
+never interrupts a run — and in memory only: a restart or any reload puts the declared
+capacity back. `afkd top` lists every lane in its own small table one blank line under the
+service list:
 
 ```text
 Service       State                 Trigger

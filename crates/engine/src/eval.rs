@@ -82,10 +82,12 @@ pub struct Interpreter<'a> {
     sandboxes: &'a [(String, SandboxPolicy)],
     /// The skill-preparation config a send stages an agent's skills through.
     skill_prep: &'a SkillPrep,
-    /// The declared queue lanes, whose capacity `daemon.reset_capacity` restores.
+    /// The declared queue lanes, the ones `daemon.get_capacity` finds and whose capacity
+    /// `daemon.reset_capacity` restores.
     queues: &'a [Queue],
-    /// The daemon's lanes a `with queue(…)` block takes its place on; `None` outside the
-    /// daemon, where no lane exists.
+    /// The daemon's lanes a `with queue(…)` block takes its place on and
+    /// `daemon.get_capacity` reads a lane's capacity off; `None` outside the daemon, where no
+    /// lane exists.
     lanes: Option<&'a QueueRegistry>,
     /// The level a `with queue(…)` block waits at: the service's own lane's, `normal` when
     /// it has none.

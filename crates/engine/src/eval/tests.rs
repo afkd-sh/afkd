@@ -4543,6 +4543,49 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 }
 
 #[test]
+fn daemon_get_capacity_reads_the_lanes_capacity_as_it_is_now() {
+    const READ: &str = "n, err := daemon.get_capacity(heavy)\nif err != nil {\n    $ echo [#{err.service}] #{err.message}\n}\n$ echo #{n} #{err == nil}";
+    // Assert the call is a read: it opens no node and asks the daemon for nothing.
+    #[track_caller]
+    fn read_only(h: &Harness) {
+        let opened = h.opened();
+        assert!(
+            opened
+                .iter()
+                .all(|(.., label)| !label.starts_with("afkd_queue")),
+            "{opened:?}"
+        );
+        assert!(!h.reporter.saw("queue_capacity_requested"));
+    }
+
+    // The declared capacity, as the lanes were built at.
+    let h = Harness::new(READ, HEAVY);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '3' 'true'"]);
+    read_only(&h);
+
+    // The capacity the CLI or the dashboard set on the lane, then the declared one a
+    // reload writes back.
+    let h = Harness::new(READ, HEAVY);
+    h.lane("heavy").set_capacity(1);
+    assert_eq!(h.run(), Signal::Proceed);
+    h.lanes.apply_capacity(&h.queues);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '1' 'true'", "echo '3' 'true'"]);
+    read_only(&h);
+
+    // A lane the run was not given is `0` and an error, and the run goes on.
+    let mut h = Harness::new(READ, HEAVY);
+    h.queues.clear();
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo [''] 'no queue heavy is declared'", "echo '0' 'false'"]
+    );
+    read_only(&h);
+}
+
+#[test]
 fn env_get_reads_the_daemons_environment_when_evaluated() {
     // A name computed at run time, and one only this test sets, and never removes: an
     // empty variable is a value, not `nil` (§5.7, §14.6). Unset reading `nil` is the run

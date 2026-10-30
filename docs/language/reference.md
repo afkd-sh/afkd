@@ -2895,7 +2895,7 @@ indexer :: service(interval) {
 
 ### 9.3 Capacity at run time
 
-`daemon.set_capacity(lane, n)` sets a lane's capacity from code, and `daemon.reset_capacity(lane)` restores the declared one; their signatures are §14.7's. The CLI and the dashboard change it too.
+`daemon.get_capacity(lane)` reads a lane's capacity as it is now, `daemon.set_capacity(lane, n)` sets it from code, and `daemon.reset_capacity(lane)` restores the declared one; their signatures are §14.7's. The CLI and the dashboard change it too.
 
 - A capacity set at run time lives in memory only: a restart or a reload restores the declared capacity.
 - Raising a lane's capacity starts a waiting run at once. Lowering it never interrupts a run in progress.
@@ -3784,7 +3784,7 @@ Everything the language provides beyond its keywords and the prelude comes from 
 | `import "core:fs"` | `fs` | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` | §14.3 |
 | `import "core:git"` | `git` | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error` | §14.4 |
 | `import "core:env"` | `env` | `env.get`, `env.vars` | §14.5 |
-| `import "core:daemon"` | `daemon` | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` | §14.6, §14.7 |
+| `import "core:daemon"` | `daemon` | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.get_capacity`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` | §14.6, §14.7 |
 | `import "core:time"` | `time` | `time.sleep`, `time.now`, `time.since`, `time.to_unix`, `time.Time` | §14.8 |
 | `import "core:strconv"` | `strconv` | `strconv.parse_int`, `strconv.parse_float`, `strconv.Error` | §14.9 |
 | `import "core:json"` | `json` | `json.string`, `json.int`, `json.float`, `json.bool`, `json.strings`, `json.ints`, `json.Error` | §14.10 |
@@ -4401,20 +4401,26 @@ for i in 0..<2 {
 | --- | --- |
 | `daemon.reload() -> daemon.Error?` | re-reads the config and applies it between runs |
 | `daemon.quit() -> daemon.Error?` | quits afkd, which exits 0 for its process manager to start it again |
+| `daemon.get_capacity(q: core.Queue) -> (int, daemon.Error?)` | reads lane `q`'s capacity as it is now (§9.3) |
 | `daemon.set_capacity(q: core.Queue, capacity: int) -> daemon.Error?` | sets lane `q`'s capacity, 0 to 32, in memory (§9.3) |
 | `daemon.reset_capacity(q: core.Queue) -> daemon.Error?` | restores lane `q`'s declared capacity |
 
 - **`daemon.reload`** asks for a reload and returns. The run that asked finishes on the config it started with, and the reload applies between runs, as `afkd reload` does (§16.1). While the daemon quits, nothing is queued and the call returns an error.
 - **`daemon.quit`** asks afkd to drain and exit, and returns at once. The run that asked goes on to its end, as every run in flight does (§17.6).
+- **`daemon.get_capacity`** returns the capacity lane `q` has now, the declared one or the one `daemon.set_capacity`, the CLI or the dashboard last set until a reload or a restart restores it (§9.3), and `nil`. It always returns two values: destructure it, or drop the error with `_` (§7.9). A lane it cannot read gives `0` and a `daemon.Error` whose `service` is `""`.
 - **`daemon.set_capacity`** with a capacity known at load outside 0 to 32 is a load error. One computed at run time is the call's error, `capacity must be 0 to 32, not 40`. A capacity set this way lasts until a restart or a reload.
 - In a script, `daemon.reload()` and `daemon.quit()` ask the local daemon (§18.4).
 
+The example narrows a lane for one step and then puts back the capacity it found, which may be one the dashboard set, where `daemon.reset_capacity` would restore the declared one.
+
 <!-- validate: steps -->
 ```afkd
-err := daemon.set_capacity(heavy, 1)
-if err != nil { fail("cannot narrow the lane: #{err.message}") }
+capacity, err := daemon.get_capacity(heavy)
+if err != nil { fail("cannot read the lane: #{err.message}") }
+narrowed := daemon.set_capacity(heavy, 1)
+if narrowed != nil { fail("cannot narrow the lane: #{narrowed.message}") }
 $ ./reindex.sh --lang ja
-_ = daemon.reset_capacity(heavy)
+_ = daemon.set_capacity(heavy, capacity)
 reloaded := daemon.reload()
 if reloaded != nil {
   $ echo "no reload: #{reloaded.message}"
@@ -4424,9 +4430,9 @@ if reloaded != nil {
 **Errors**
 
 - `capacity must be 0 to 32, not 33`, at the argument.
-- `expected core.Queue, found core.Sandbox` (§9.2), and `expected core.Queue, found string`, with the note `parameter q of daemon.set_capacity takes a core.Queue`.
+- `expected core.Queue, found core.Sandbox` (§9.2), and `expected core.Queue, found string`, with the note `parameter q of daemon.set_capacity takes a core.Queue`, and the same for `daemon.get_capacity` and `daemon.reset_capacity`.
 - `daemon.set_slots is now daemon.set_capacity`, and `daemon.reset_slots is now daemon.reset_capacity`. Hint: `write daemon.set_capacity`.
-- `std namespace daemon has no member "<name>"`, with the nearest or every member as its hint.
+- `std namespace daemon has no member "<name>"`, with the nearest or every member as its hint: `daemon.get_capcity` gets `did you mean "get_capacity"?`.
 
 ### 14.8 `time`
 

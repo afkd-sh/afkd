@@ -842,3 +842,84 @@ fn with_queue_lanes_are_listed_and_counted_while_a_block_waits() {
 
     drain(daemon);
 }
+
+// --- a script reads a lane's capacity as it is now --------------------------------------------
+
+/// A manual service off the lane that reads [`LANE`]'s capacity, sets it from code, reads it,
+/// restores the declared one and reads it again, then writes the three reads and whether all
+/// three came back without an error to `capacity.marker`.
+const PROBE: &str = r#"import "core"; import "core:daemon"; import "core:manual"
+
+probe :: service(manual) {
+  on_run proc(run: core.Run) {
+    before, e1 := daemon.get_capacity(ops.heavy)
+    _ = daemon.set_capacity(ops.heavy, 3)
+    during, e2 := daemon.get_capacity(ops.heavy)
+    _ = daemon.reset_capacity(ops.heavy)
+    after, e3 := daemon.get_capacity(ops.heavy)
+    $ echo #{before} #{during} #{after} #{e1 == nil && e2 == nil && e3 == nil} > capacity.marker
+  }
+}
+"#;
+
+/// Polls `capacity.marker` in `dir` until it reads `want`, up to [`BUDGET`]. The shell's
+/// redirect makes the file before it writes the line, so its existence proves nothing.
+fn wait_for_capacity(dir: &std::path::Path, want: &str) -> bool {
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        let read = std::fs::read_to_string(dir.join("capacity.marker")).unwrap_or_default();
+        if read.trim_end() == want {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `daemon.get_capacity` reads the lane the daemon runs on, through the real daemon: first the
+/// declared capacity, the one a code `daemon.set_capacity` set and the declared one
+/// `daemon.reset_capacity` put back; then, after `afkd queue ops.heavy 2`, the capacity the
+/// CLI set.
+#[test]
+fn get_capacity_reads_the_declared_the_set_and_the_reset_capacity() {
+    let (dir, daemon) = daemon_with(PROBE, &[("ops", ops(1))]);
+    assert!(
+        wait_for_log(dir.path(), "loaded:"),
+        "the daemon never finished loading; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, _, err) = afkd(dir.path(), &["run", "probe"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the probe's run was accepted; stderr=\n{err}"
+    );
+    assert!(
+        wait_for_capacity(dir.path(), "1 3 1 true"),
+        "the probe did not read 1, 3 and 1; marker={:?} log=\n{}",
+        std::fs::read_to_string(dir.path().join("capacity.marker")),
+        log(dir.path())
+    );
+
+    std::fs::remove_file(dir.path().join("capacity.marker")).unwrap();
+    let (code, out, err) = afkd(dir.path(), &["queue", LANE, "2"]);
+    assert_eq!(code, Some(0), "the set exits 0; stderr=\n{err}");
+    assert_eq!(out, format!("{LANE}: capacity 2"));
+    let (code, _, err) = afkd(dir.path(), &["run", "probe"]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the probe's run was accepted; stderr=\n{err}"
+    );
+    assert!(
+        wait_for_capacity(dir.path(), "2 3 1 true"),
+        "the probe did not read the CLI's 2 first; marker={:?} log=\n{}",
+        std::fs::read_to_string(dir.path().join("capacity.marker")),
+        log(dir.path())
+    );
+
+    drain(daemon);
+}

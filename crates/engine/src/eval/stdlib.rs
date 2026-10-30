@@ -3,8 +3,8 @@
 //! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
 //! vendor packages' `session_open` (§9.5), which only makes a value. `time.now` reads
 //! both clocks, and it, `time.since`, `time.to_unix`, the json getters,
-//! `io.read_line`, which asks the run's reporter, and `io.print`, `io.println` and
-//! `io.eprintln`, which write through the command seam, open no node.
+//! `daemon.get_capacity`, `io.read_line`, which asks the run's reporter, and `io.print`,
+//! `io.println` and `io.eprintln`, which write through the command seam, open no node.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -299,6 +299,11 @@ impl Evaluator<'_, '_> {
                 };
                 Ok(self.set_capacity(&queue, capacity, ctx))
             }
+            (Some("daemon"), "get_capacity") => {
+                let [queue] = self.bind(frame, args, ["q"], ctx)?;
+                let queue = def(frame, queue, DefKind::Queue)?;
+                Ok(self.get_capacity(&queue))
+            }
             (Some("daemon"), "reset_capacity") => {
                 let [queue] = self.bind(frame, args, ["q"], ctx)?;
                 let queue = def(frame, queue, DefKind::Queue)?;
@@ -460,6 +465,24 @@ impl Evaluator<'_, '_> {
         ctx.trace
             .closed(id, status, super::millis(elapsed), None, None, None, None);
         error.map_or(Val::Nil, |error| daemon_error(name, error))
+    }
+
+    /// `daemon.get_capacity(q)`'s two values (§14.4): `queue`'s capacity as it is now, the
+    /// declared one or the one last set on its lane, and `nil`; or `0` and a `daemon.Error`
+    /// when no lane of that name is declared. Without the daemon's lanes nothing can have
+    /// changed a lane, so the declared capacity is the one it has.
+    fn get_capacity(&self, queue: &str) -> Val {
+        let Some(declared) = self.seams.queues.iter().find(|q| q.name == queue) else {
+            let error = format!("no queue {queue} is declared");
+            return Val::Values(vec![Val::Int(0), daemon_error("", error)]);
+        };
+        let places = self
+            .seams
+            .lanes
+            .and_then(|lanes| lanes.existing(queue))
+            .map_or(declared.capacity, |slot| slot.capacity());
+        let capacity = i64::try_from(places).unwrap_or(i64::MAX);
+        Val::Values(vec![Val::Int(capacity), Val::Nil])
     }
 
     /// Sets `queue`'s capacity to `capacity`, or returns a `daemon.Error` outside

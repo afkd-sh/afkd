@@ -374,6 +374,18 @@ static FUNCTIONS: &[StdFn] = &[
     // §14.4
     fun(Some("daemon"), "reload", &[], Some(StdTy::Error("daemon"))),
     fun(Some("daemon"), "quit", &[], Some(StdTy::Error("daemon"))),
+    StdFn {
+        error_value: Some(ErrorValue {
+            error: StdTy::Error("daemon"),
+            name: "capacity",
+        }),
+        ..fun(
+            Some("daemon"),
+            "get_capacity",
+            &[pos("q", StdTy::Queue)],
+            Some(StdTy::Int),
+        )
+    },
     fun(
         Some("daemon"),
         "set_capacity",
@@ -661,6 +673,7 @@ mod tests {
                 "run",
                 "reload",
                 "quit",
+                "get_capacity",
                 "set_capacity",
                 "reset_capacity"
             ]
@@ -736,6 +749,7 @@ mod tests {
             erring,
             [
                 (Some("fs"), "read_file", "text"),
+                (Some("daemon"), "get_capacity", "capacity"),
                 (Some("git"), "is_merged", "merged"),
                 (Some("strconv"), "parse_int", "n"),
                 (Some("strconv"), "parse_float", "n"),
@@ -752,6 +766,26 @@ mod tests {
         assert_eq!(renamed("fs", "read_file"), None);
         assert!(lookup(None, "read").is_none());
         assert!(!members("fs").contains(&"read"));
+    }
+
+    #[test]
+    fn daemon_get_capacity_returns_an_int_and_a_daemon_error() {
+        let get = lookup(Some("daemon"), "get_capacity").unwrap().signature();
+        assert_eq!(
+            get.rets,
+            [
+                Type::Int,
+                Type::optional(Type::Error(ErrorOf::Std("daemon")))
+            ]
+        );
+        assert_eq!(get.params.len(), 1);
+        assert_eq!(get.params[0].name, "q");
+        assert!(
+            matches!(get.params[0].ty, ParamTy::Is(Type::Queue)),
+            "{get:?}"
+        );
+        assert_eq!(get.params[0].presence, Presence::Required);
+        assert!(!get.params[0].named_only);
     }
 
     #[test]

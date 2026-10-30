@@ -97,8 +97,9 @@ pub struct ServiceRunner {
     service_env: BTreeMap<String, String>,
     /// The skill-preparation config every run's interpreter stages agents' skills with.
     skill_prep: SkillPrep,
-    /// The process-wide lane registry `daemon.reset_capacity` reads. Read per run, not
-    /// snapshotted, since a reload that only edits a capacity keeps this runner.
+    /// The process-wide lane registry `daemon.get_capacity` and `daemon.reset_capacity`
+    /// read. Read per run, not snapshotted, since a reload that only edits a capacity keeps
+    /// this runner.
     queues: Arc<QueueRegistry>,
     /// The service's own lane, whose place every run holds, so a `with queue(…)` on it inside
     /// `on_run` goes straight through; its level is the one every `with queue(…)` block of the
@@ -223,7 +224,8 @@ impl ServiceRunner {
         self
     }
 
-    /// Sets the lane registry `daemon.reset_capacity` restores a declared capacity from.
+    /// Sets the lane registry `daemon.get_capacity` reads a lane's capacity off and
+    /// `daemon.reset_capacity` restores a declared capacity from.
     pub fn with_queues(mut self, queues: Arc<QueueRegistry>) -> Self {
         self.queues = queues;
         self

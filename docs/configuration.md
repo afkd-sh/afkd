@@ -575,8 +575,9 @@ never stops a running one — and lives **only in the daemon's memory**: nothing
 the config, to `status.json` or to any state file, and a restart or **any** reload puts the
 declared number back and tells every attached dashboard. The number is the lane's, not the
 card's, so every card on it reads the same on every attached dashboard. `afkd queue` is the
-scripted twin, and `daemon.set_capacity(lane, n)` / `daemon.reset_capacity(lane)` the in-code one
-(see [the standard library](language/reference.md#14-standard-library)).
+scripted twin, and `daemon.set_capacity(lane, n)` / `daemon.reset_capacity(lane)` the in-code one,
+beside `daemon.get_capacity(lane)`, which reads the capacity as it is now (see [the standard
+library](language/reference.md#14-standard-library)).
 
 ---
 

@@ -662,6 +662,10 @@ fn a_queue_block_frames_its_lane_once() {
     assert_eq!(frame_definitions(steps), "gpu :: queue\n");
     let resized = format!("{steps}_ = daemon.set_capacity(gpu, 2)\nwith queue(gpu) {{\n}}\n");
     assert_eq!(frame_definitions(&resized), "gpu :: queue\n");
+    assert_eq!(
+        frame_definitions("n, _ := daemon.get_capacity(gpu)\n"),
+        "gpu :: queue\n"
+    );
 }
 
 #[test]

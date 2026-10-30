@@ -47,6 +47,10 @@ fn every_daemon_call_checks_and_lowers() {
                 value: Expr::Call { callee, .. },
                 ..
             }
+            | StmtKind::LetMany {
+                value: Expr::Call { callee, .. },
+                ..
+            }
             | StmtKind::Discard(Expr::Call { callee, .. }) => Some(callee),
             _ => None,
         })
@@ -63,6 +67,7 @@ fn every_daemon_call_checks_and_lowers() {
             (daemon, "stop"),
             (daemon, "restart"),
             (daemon, "run"),
+            (daemon, "get_capacity"),
             (daemon, "set_capacity"),
             (daemon, "reset_capacity"),
             (daemon, "reload"),

@@ -222,7 +222,9 @@ pub fn frame_definitions(block: &str) -> String {
             ("daemon", ".") if text(index + 3) == "(" && plain(index + 4) => {
                 let name = text(index + 4);
                 match text(index + 2) {
-                    "set_capacity" | "reset_capacity" => (name, format!("{name} :: queue\n")),
+                    "get_capacity" | "set_capacity" | "reset_capacity" => {
+                        (name, format!("{name} :: queue\n"))
+                    }
                     "start" | "stop" | "restart" | "run" if name != "self" => (
                         name,
                         format!(
