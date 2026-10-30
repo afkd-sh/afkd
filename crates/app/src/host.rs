@@ -394,19 +394,22 @@ type Shared = Arc<Mutex<Inner>>;
 /// The boot seed for [`Inner::last_activity_at`]: each service's last real run's last
 /// write, re-anchored on the daemon's clock, so a restart does not blank the column. Uses
 /// the backfill's own readers, so local and remote agree on which dir counts. Called
-/// before `Inner` is built, outside the lock. Best-effort: no run means no key.
+/// before `Inner` is built, outside the lock. Best-effort: no run means no key. A service
+/// that keeps only its failures gets no key either, since its newest kept dir is its newest
+/// failure, not its newest run.
 fn boot_activity_seed(
-    runs_base: Option<&Path>,
+    corpus: Option<&backfill::RunCorpus>,
     seed: &[ServiceState],
     boot: Instant,
 ) -> HashMap<String, Instant> {
-    let Some(runs_base) = runs_base else {
+    let Some(corpus) = corpus else {
         return HashMap::new();
     };
     seed.iter()
+        .filter(|s| corpus.keeps_every_run.contains(&s.name))
         .filter_map(|s| {
             // The same name folding `scratch_root` wrote with.
-            let service_runs = runs_base.join(afkd_lang::name_segment(&s.name));
+            let service_runs = corpus.base.join(afkd_lang::name_segment(&s.name));
             let run_dir = backfill::newest_recorded_run_dir(&service_runs)?;
             let age = backfill::recorded_activity_age(&run_dir)?;
             Some((s.name.clone(), boot.checked_sub(age).unwrap_or(boot)))
@@ -435,15 +438,15 @@ impl SocketHost {
     /// registry seeded from `seed`. Commands funnel into `control`; a `reload` or `quit`
     /// runs its trigger in `triggers`. Unlinking a stale socket is safe because `run_headless`
     /// already holds the run-lock. A `tcp` bind failure degrades to socket-only with a warning,
-    /// never failing the run. `runs_base` serves TCP backfills and run queries, and is read once
-    /// here to boot-seed the activity and run-history columns.
+    /// never failing the run. `runs` is read once here to boot-seed the activity and run-history
+    /// columns, and its base then serves TCP backfills and run queries.
     pub(crate) fn start(
         socket_path: &Path,
         control: ControlSender,
         triggers: Triggers,
         seed: &[ServiceState],
         tcp: Option<TcpEndpoint>,
-        runs_base: Option<PathBuf>,
+        runs: Option<backfill::RunCorpus>,
         daemon_log: Option<Arc<DaemonLog>>,
     ) -> io::Result<Self> {
         if let Some(parent) = socket_path.parent() {
@@ -457,10 +460,10 @@ impl SocketHost {
 
         let boot = Instant::now();
         // Before `Inner` exists, so this walk never runs inside the registry lock.
-        let last_activity_at = boot_activity_seed(runs_base.as_deref(), seed, boot);
+        let last_activity_at = boot_activity_seed(runs.as_ref(), seed, boot);
         // …and each service's run history, which no client-session fold can recover. This
         // generation's runs fold live (`emit_guarded`), so nothing counts twice.
-        let history = backfill::run_history_seed(runs_base.as_deref(), seed);
+        let history = backfill::run_history_seed(runs.as_ref(), seed);
         let mut services = seed.to_vec();
         for entry in &mut services {
             if let Some(folded) = history.get(&entry.name) {
@@ -487,7 +490,7 @@ impl SocketHost {
             next_id: 0,
             view_state: None,
             quitting_since: None,
-            runs_base,
+            runs_base: runs.map(|runs| runs.base),
             daemon_log,
             status: None,
             lanes: None,
@@ -2437,6 +2440,15 @@ mod tests {
         }
     }
 
+    /// The run corpus at `base` in which each of `names` keeps every run, as `keep_runs
+    /// always` does: the boot seeds read all of their dirs.
+    fn keeping_every_run(base: PathBuf, names: &[&str]) -> backfill::RunCorpus {
+        backfill::RunCorpus {
+            base,
+            keeps_every_run: names.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
     /// A started host in a fresh tempdir, seeded with `seed`. Returns the host, its
     /// socket path, the control receiver client commands land on, and the tempdir
     /// (kept alive for the socket's lifetime).
@@ -2453,6 +2465,7 @@ mod tests {
 
     /// [`started`] with an explicit `runs_base` — the disk a served backfill would read.
     /// A UDS host is never served one, which is exactly what one of the tests below proves.
+    /// Every seeded service keeps every run, so the boot seeds read all of its dirs.
     fn started_with_runs(
         seed: &[&str],
         runs_base: Option<PathBuf>,
@@ -2474,7 +2487,7 @@ mod tests {
             Triggers::inert(),
             &states,
             None,
-            runs_base,
+            runs_base.map(|base| keeping_every_run(base, seed)),
             None,
         )
         .unwrap();
@@ -2516,7 +2529,7 @@ mod tests {
     }
 
     /// The shared body of [`started_tcp`]/[`started_tcp_open`], parameterised on how the
-    /// TCP endpoint authenticates.
+    /// TCP endpoint authenticates. Every seeded service keeps every run.
     fn started_tcp_auth(
         auth: AuthPolicy,
         seed: &[&str],
@@ -2541,7 +2554,7 @@ mod tests {
             Triggers::inert(),
             &states,
             Some(tcp),
-            runs_base,
+            runs_base.map(|base| keeping_every_run(base, seed)),
             None,
         )
         .unwrap();
@@ -4660,7 +4673,10 @@ mod tests {
         ];
 
         let seed = boot_activity_seed(
-            Some(&home.path().join(crate::paths::RUNS_LEAF)),
+            Some(&keeping_every_run(
+                home.path().join(crate::paths::RUNS_LEAF),
+                &names,
+            )),
             &seed_states(&names),
             boot,
         );
@@ -4683,6 +4699,36 @@ mod tests {
         assert!(
             boot_activity_seed(None, &seed_states(&names), boot).is_empty(),
             "no runs base ⇒ an empty seed, never a fault",
+        );
+    }
+
+    #[test]
+    fn the_boot_seed_skips_a_service_that_keeps_only_its_failures() {
+        // A `keep_runs on_fail` service's newest kept dir is its newest failure, not its
+        // newest run: a clean run since leaves no dir. So it gets no key, and the cell stays
+        // blank until this daemon sees it run. `web`, under `keep_runs always`, holds the same
+        // aged run and reads it.
+        let home = tempfile::tempdir().unwrap();
+        plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
+        plant_aged_run(home.path(), "lunchbox.flaky", "260722-195851-m", 1_000, 90);
+        let boot = Instant::now();
+
+        let seed = boot_activity_seed(
+            Some(&keeping_every_run(
+                home.path().join(crate::paths::RUNS_LEAF),
+                &["web"],
+            )),
+            &seed_states(&["web", "lunchbox.flaky"]),
+            boot,
+        );
+        let age = seeded_age(&seed, boot, "web");
+        assert!(
+            (Duration::from_secs(85)..=Duration::from_secs(120)).contains(&age),
+            "web reads its real run's ~90s: {age:?}"
+        );
+        assert!(
+            !seed.contains_key("lunchbox.flaky"),
+            "an on_fail service's newest failure is not its last activity: {seed:?}"
         );
     }
 
@@ -5185,7 +5231,10 @@ mod tests {
             trigger,
             &[],
             None,
-            Some(corpus.path().join(crate::paths::RUNS_LEAF)),
+            Some(keeping_every_run(
+                corpus.path().join(crate::paths::RUNS_LEAF),
+                &[],
+            )),
             None,
         )
         .unwrap();

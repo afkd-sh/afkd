@@ -758,8 +758,9 @@ after a success, and is moved onto `runs/<identity>/<run id>/` after a fault or 
 transcripts included, so a clean run leaves nothing on disk while a failure still lands
 where you look. `keep_runs always` runs every run under `runs/<identity>/<run id>/` and
 keeps it. `afkd runs`, `afkd trace` and `afkd top`'s run tree read the kept runs, so
-under the default they show a service's failures and not a run in flight. On a tracker
-each attempt is its own run.
+under the default they show a service's failures and not a run in flight. A restarted
+daemon seeds `afkd top`'s run counts and last activity from the kept runs only under
+`always`; an `on_fail` service starts them afresh. On a tracker each attempt is its own run.
 
 |                 | `always`                    | `on_fail` (default)                      |
 |-----------------|-----------------------------|------------------------------------------|

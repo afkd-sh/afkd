@@ -192,6 +192,16 @@ pub fn run_headless(
     // backfill, `afkd runs` and the quit ordering read it. A `runs_dir` relocation degrades
     // all of them alike, as the local client's own backfill does.
     let runs_base = crate::paths::state_dir().map(|state| state.join(crate::paths::RUNS_LEAF));
+    // Seed only from the dirs that are a service's whole history: `on_fail` keeps failures.
+    let runs = runs_base.clone().map(|base| crate::backfill::RunCorpus {
+        base,
+        keeps_every_run: config
+            .services
+            .iter()
+            .filter(|svc| svc.persist_runs)
+            .map(|svc| svc.name.clone())
+            .collect(),
+    });
     let (observer, socket_host) =
         match crate::socket_path()
             .map_err(io::Error::other)
@@ -202,7 +212,7 @@ pub fn run_headless(
                     triggers,
                     &seed,
                     tcp,
-                    runs_base.clone(),
+                    runs,
                     Some(Arc::clone(&daemon)),
                 )
                 .map(|host| (host, path))

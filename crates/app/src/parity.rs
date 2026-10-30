@@ -123,7 +123,7 @@
 //! because the backfill reader is `pub(crate)`; consolidating both assertions plus the fixture
 //! in one module is the "one shared fixture, reused by both" contract.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use afkd_engine::log::{JsonlTraceSink, RUN_LOG_FILE, TRACE_FILE};
 use afkd_engine::logclock::StampTime;
@@ -1810,7 +1810,11 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
     // over that disk, not hand-written, so the numbers below are the ones a daemon would send.
     let runs_base = home.path().join(RUNS_LEAF);
     let seed = [service_state(SERVICE)];
-    let folded = crate::backfill::run_history_seed(Some(&runs_base), &seed)
+    let corpus = crate::backfill::RunCorpus {
+        base: runs_base,
+        keeps_every_run: HashSet::from([SERVICE.to_owned()]),
+    };
+    let folded = crate::backfill::run_history_seed(Some(&corpus), &seed)
         .remove(SERVICE)
         .expect("the disk carries a run history");
     assert_eq!(

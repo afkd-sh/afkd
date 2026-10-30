@@ -9,7 +9,7 @@
 //! two boot seeds live here as well, so the daemon and a client share one definition of a run
 //! ([`is_run_node`]). Best-effort throughout, on the default `<state dir>/runs` only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -317,23 +317,37 @@ pub(crate) struct RunHistory {
     pub(crate) ok_run_time_total_ms: u64,
 }
 
+/// The daemon's run corpus as its two boot seeds read it: the `<state dir>/runs` base, and the
+/// services whose kept run dirs are every run they made. A `keep_runs always` service keeps
+/// them all. A `keep_runs on_fail` service keeps only its failures, so its dirs seed nothing:
+/// they would count every run as a fault and date its last activity to its last failure.
+#[derive(Debug, Clone)]
+pub(crate) struct RunCorpus {
+    /// The daemon's `<state dir>/runs`.
+    pub(crate) base: PathBuf,
+    /// The registry names of the services under `keep_runs always`.
+    pub(crate) keeps_every_run: HashSet<String>,
+}
+
 /// Folds each seeded service's whole run history on disk into a [`RunHistory`]: the daemon's
 /// boot seed for the snapshot's counters, so a client's first frame knows how long a run
 /// usually takes. Read once, before anything arms, so it cannot double count with the live
 /// fold, and outside the registry lock. A non-empty `init` counts as a run here, the cost of
 /// one definition of a run across both readers: it pulls `Avg run time` down for a service
-/// that re-runs its `init` on every reload. A service with no history gets no key.
+/// that re-runs its `init` on every reload. A service with no history gets no key, and so does
+/// one that keeps only its failures, since its failures alone are not its history.
 pub(crate) fn run_history_seed(
-    runs_base: Option<&Path>,
+    corpus: Option<&RunCorpus>,
     seed: &[ServiceState],
 ) -> HashMap<String, RunHistory> {
-    let Some(runs_base) = runs_base else {
+    let Some(corpus) = corpus else {
         return HashMap::new();
     };
     seed.iter()
+        .filter(|s| corpus.keeps_every_run.contains(&s.name))
         .filter_map(|s| {
             // The registry name and the run dir are one identity, through `name_segment`.
-            let service_runs = runs_base.join(afkd_lang::name_segment(&s.name));
+            let service_runs = corpus.base.join(afkd_lang::name_segment(&s.name));
             let mut history = RunHistory::default();
             for dir in recent_run_dirs(&service_runs, usize::MAX) {
                 let Some((succeeded, elapsed_ms)) = run_verdict(&dir) else {
@@ -1651,13 +1665,71 @@ mod tests {
         );
     }
 
+    /// The run corpus at `base` in which each of `names` keeps every run, as `keep_runs
+    /// always` does.
+    fn corpus(base: PathBuf, names: &[&str]) -> RunCorpus {
+        RunCorpus {
+            base,
+            keeps_every_run: names.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
     /// The run history [`run_history_seed`] folds for `service` off `base`'s runs base — the
-    /// whole-map call the daemon makes, narrowed to the one service under test.
+    /// whole-map call the daemon makes, narrowed to the one service under test, which keeps
+    /// every run.
     fn history_of(base: &Path, service: &str) -> RunHistory {
-        run_history_seed(Some(&base.join(RUNS_LEAF)), &[service_state(service, 0)])
-            .get(service)
-            .copied()
-            .unwrap_or_default()
+        run_history_seed(
+            Some(&corpus(base.join(RUNS_LEAF), &[service])),
+            &[service_state(service, 0)],
+        )
+        .get(service)
+        .copied()
+        .unwrap_or_default()
+    }
+
+    #[test]
+    fn run_history_seed_skips_a_service_that_keeps_only_its_failures() {
+        // A `keep_runs on_fail` service keeps its failed runs and deletes its clean ones, so
+        // its dirs are its failures, not its history: folded, a service that ran 200 times and
+        // failed twice would boot as 2 runs and 2 failures. It gets no key, and the wire reads
+        // zeros, as for a service that has not run. `keeper`, under `keep_runs always`, holds
+        // the very same two dirs and folds them, so the missing key is the policy's and not an
+        // unreadable fixture's.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        for service in ["lunchbox.flaky", "keeper"] {
+            for (run, elapsed_ms) in [("261030-081502-m", 61_250), ("261030-091744-m", 4_020)] {
+                write_bracketed_run(
+                    scratch.path(),
+                    service,
+                    run,
+                    &crate::parity::run_history_events(NodeStatus::Failed, elapsed_ms),
+                    Some((false, elapsed_ms)),
+                );
+            }
+        }
+        let seed = [
+            service_state("lunchbox.flaky", 0),
+            service_state("keeper", 0),
+        ];
+
+        let history = run_history_seed(
+            Some(&corpus(scratch.path().join(RUNS_LEAF), &["keeper"])),
+            &seed,
+        );
+        assert!(
+            !history.contains_key("lunchbox.flaky"),
+            "an on_fail service's kept failures are not its run history: {history:?}",
+        );
+        assert_eq!(
+            history.get("keeper"),
+            Some(&RunHistory {
+                runs_total: 2,
+                run_failures_total: 2,
+                run_time_total_ms: 61_250 + 4_020,
+                ok_run_time_total_ms: 0,
+            }),
+            "a keep_runs always service folds every dir it kept",
+        );
     }
 
     #[test]
@@ -1937,7 +2009,14 @@ mod tests {
             "no runs base means no history at all",
         );
         assert!(
-            run_history_seed(Some(&scratch.path().join("nowhere")), &seed).is_empty(),
+            run_history_seed(
+                Some(&corpus(
+                    scratch.path().join("nowhere"),
+                    &["digest", "ghost"]
+                )),
+                &seed
+            )
+            .is_empty(),
             "a missing runs base yields no history, no fault",
         );
 
@@ -1953,7 +2032,13 @@ mod tests {
             std::fs::write(runs.join(run).join(TRACE_FILE), bytes).expect("write trace");
         }
 
-        let history = run_history_seed(Some(&scratch.path().join(RUNS_LEAF)), &seed);
+        let history = run_history_seed(
+            Some(&corpus(
+                scratch.path().join(RUNS_LEAF),
+                &["digest", "ghost"],
+            )),
+            &seed,
+        );
         assert!(
             history.is_empty(),
             "an unreadable trace records no run and no key: {history:?}",

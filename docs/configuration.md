@@ -756,6 +756,11 @@ kept runs, so under the default they show a service's failures, and a run in fli
 in `$TMPDIR`, where they do not look. Write `keep_runs always` on a service whose every
 run you want to read back.
 
+A restarted daemon seeds a service's `Runs`, `Failures`, `Avg run time` and `Last activity`
+on `afkd top`'s info page from its kept runs only under `always`, where they are every run
+it made. An `on_fail` service's kept runs are only its failures, so it starts those counts
+afresh at each daemon start.
+
 ### `instances`
 
 `instances N`, with N from 2 to 10, creates `N` independent copies named `develop.0` to

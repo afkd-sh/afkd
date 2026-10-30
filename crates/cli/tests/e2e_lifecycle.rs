@@ -2,7 +2,8 @@
 //! runs under a winding-down token. One interrupt runs every service's `on_stop` once; a
 //! waiting `daemon.stop` orders the target's `on_stop` (a whole instance family's, for a
 //! base name) before the driver's next statement, and a timed-out wait faults the run while
-//! the daemon drains clean; and a service with no `keep_runs` keeps only its failed run.
+//! the daemon drains clean; and a service with no `keep_runs` keeps only its failed run, which
+//! a restarted daemon does not count as the service's runs.
 //!
 //! These use the sentinel-guard + `wait_or_kill` idioms documented in `common`,
 //! so assertions are invariant to how many times the interval runs.
@@ -426,5 +427,183 @@ keeper :: service(interval) {
         kept.iter()
             .any(|log| std::fs::read_to_string(log).is_ok_and(|body| body.contains("kept ✓"))),
         "a keep_runs always service still keeps its clean runs: {kept:?}",
+    );
+}
+
+/// A service's run counters and activity cell in the attach snapshot a fresh client reads off
+/// the daemon at `home`: `(runs_total, run_failures_total, run_time_total_ms,
+/// ok_run_time_total_ms, last_activity_ms)`, the numbers `afkd top`'s info page shows.
+fn snapshot_history(home: &std::path::Path, service: &str) -> (u64, u64, u64, u64, Option<u64>) {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let stream = std::os::unix::net::UnixStream::connect(socket_path(home))
+        .expect("connect to the daemon's control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("bound the read");
+    let mut writer = stream.try_clone().expect("clone the socket for writing");
+    let mut reader = BufReader::new(stream);
+    writeln!(writer, r#"{{"afkd":"hello","proto":1}}"#).expect("send the hello");
+    let mut next_frame = || {
+        let mut line = String::new();
+        assert!(
+            reader.read_line(&mut line).expect("read a frame") > 0,
+            "the daemon hung up"
+        );
+        serde_json::from_str::<serde_json::Value>(line.trim()).expect("a frame is one JSON line")
+    };
+    assert_eq!(
+        next_frame()["afkd"],
+        "welcome",
+        "the daemon answers the hello"
+    );
+    let snapshot = next_frame();
+    assert_eq!(snapshot["meta"], "snapshot", "{snapshot}");
+    let entry = snapshot["services"]
+        .as_array()
+        .expect("the snapshot lists its services")
+        .iter()
+        .find(|s| s["name"] == service)
+        .unwrap_or_else(|| panic!("no {service} in {snapshot}"));
+    let count = |key: &str| {
+        entry[key]
+            .as_u64()
+            .unwrap_or_else(|| panic!("no {key} on {entry}"))
+    };
+    (
+        count("runs_total"),
+        count("run_failures_total"),
+        count("run_time_total_ms"),
+        count("ok_run_time_total_ms"),
+        entry["last_activity_ms"].as_u64(),
+    )
+}
+
+/// Driven through the real binary across a restart: a service with no `keep_runs` keeps only
+/// its failed runs, so its run dirs are not its history, and a restarted daemon does not read
+/// them as one. `flaky` fails its first manual run and runs clean three times; `keeper` does the
+/// same under `keep_runs always`. Both read 4 runs and 1 failure live. After a graceful drain
+/// `flaky` has its one failed dir on disk, and the restarted daemon's attach snapshot counts it
+/// as no run at all, where folding it would read 1 run and 1 failure: every run a fault.
+/// `keeper`'s kept dirs are all its runs, so it boots with the same 4 and 1 it had.
+#[test]
+fn a_restarted_daemon_does_not_count_kept_failures_as_every_run() {
+    let dir = dir_with_config(
+        r#"import "core"; import "core:manual"
+
+flaky :: service(manual) {
+  on_run proc(run: core.Run) {
+    if sh("test ! -f flaky.failed").error == nil {
+      $ touch flaky.failed
+      $ echo "failing on purpose 日本"
+      fail("on purpose")
+    }
+    $ echo "clean ✓"
+  }
+}
+
+keeper :: service(manual) {
+  keep_runs always
+
+  on_run proc(run: core.Run) {
+    if sh("test ! -f keeper.failed").error == nil {
+      $ touch keeper.failed
+      $ echo "failing on purpose 日本"
+      fail("on purpose")
+    }
+    $ echo "clean ✓"
+  }
+}
+"#,
+    );
+    let home = dir.path();
+    let budget = Duration::from_secs(10);
+    let log = || std::fs::read_to_string(daemon_log(home)).unwrap_or_default();
+    let wait_until = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + budget;
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}; log=\n{}",
+                log()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let drain = |daemon: Daemon| {
+        signal_child(&daemon, libc::SIGINT);
+        let out = wait_or_kill(daemon, budget);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "the daemon drains cleanly; stderr=\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    let daemon = spawn_headless(home, &[]);
+    wait_until("the daemon never loaded", &|| {
+        socket_path(home).exists() && log().contains("loaded:")
+    });
+    for service in ["flaky", "keeper"] {
+        for n in 1..=4 {
+            let out = run_subcommand_args(home, &["run", service]);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{service}'s run {n} was accepted; stderr=\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            // The live fold is the barrier: the next run is asked for only once this one ended.
+            wait_until(&format!("{service}'s run {n} never ended"), &|| {
+                snapshot_history(home, service).0 == n
+            });
+        }
+        let (runs, failures, ..) = snapshot_history(home, service);
+        assert_eq!(
+            (runs, failures),
+            (4, 1),
+            "{service} ran 4 times live and failed once"
+        );
+    }
+    drain(daemon);
+
+    let entries = |path: &std::path::Path| -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(path)
+            .map(|d| d.map(|e| e.unwrap().file_name()).collect())
+            .unwrap_or_default()
+    };
+    let kept = entries(&runs_root(home).join("flaky"));
+    assert_eq!(
+        kept.len(),
+        1,
+        "flaky's disk holds its one failed run, the dir a seed would misread: {kept:?}"
+    );
+    assert!(
+        !socket_path(home).exists(),
+        "a clean drain unlinks its socket"
+    );
+
+    let daemon = spawn_headless(home, &[]);
+    wait_until("the restarted daemon never bound its socket", &|| {
+        socket_path(home).exists()
+    });
+    let flaky = snapshot_history(home, "flaky");
+    let keeper = snapshot_history(home, "keeper");
+    drain(daemon);
+    assert_eq!(
+        flaky,
+        (0, 0, 0, 0, None),
+        "a restarted daemon does not count flaky's kept failure as its every run"
+    );
+    let (runs, failures, run_time, ok_run_time, last_activity) = keeper;
+    assert_eq!(
+        (runs, failures),
+        (4, 1),
+        "a keep_runs always service boots with the counts folded from all its runs"
+    );
+    assert!(
+        ok_run_time <= run_time && last_activity.is_some(),
+        "keeper's seeded times and activity: {keeper:?}"
     );
 }
