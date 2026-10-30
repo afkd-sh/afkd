@@ -2094,12 +2094,13 @@ fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
         "the headers differ by more than the endpoint insertion"
     );
     // Not vacuous: the fixture really puts every moving column on the lines being compared —
-    // the live `run` tail, the `$` cost column, the unicode breadcrumb, a non-zero `fail`, and
-    // an age that is `now`-relative.
+    // the live `run` tail and the run in flight, the `$` cost column, the unicode breadcrumb, a
+    // non-zero `fail`, and an age that is `now`-relative.
     let busy = &local.lines[1];
     assert!(
         busy.contains("runs 12")
             && busy.contains("run 41m03s")
+            && busy.contains("this run 41m03s")
             && busy.contains("$3.10")
             && busy.contains("[claim card · München]"),
         "the busy line lost a column: {busy:?}"

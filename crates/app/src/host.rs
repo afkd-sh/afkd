@@ -5193,6 +5193,74 @@ mod tests {
     }
 
     #[test]
+    fn afkd_status_this_run_reads_the_clock_afkd_tops_busy_badge_reads() {
+        // Parity of two surfaces over one run in flight: `afkd status`'s `this run` and `afkd
+        // top`'s Busy badge. Both clocks start on the one `run_started` the production wiring
+        // fans out (the host's own stamp, and the status model's through the headless
+        // reporter), so the two figures differ by no more than the time between the two reads.
+        // Once the run ends, neither shows a run in flight.
+        use crate::headless::{HeadlessReporter, InterruptInbox};
+        use crate::status::{current_run_ms, human_duration, render_status, StatusHandle};
+
+        let (host, path, _rx, dir) = started(&["web"]);
+        let status = Arc::new(StatusHandle::new(
+            dir.path().join("status.json"),
+            Path::new("/h/.config/afkd/afkd.conf"),
+            &["web".to_owned()],
+        ));
+        let headless = Arc::new(HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::new(afkd_system::SignalListener::install().expect("install")),
+            Arc::new(DaemonLog::disabled()),
+        ));
+        headless.set_status(Arc::clone(&status));
+        host.set_status(status);
+        let observer = host.reporter(headless, Arc::new(OrphanStash::default()));
+        observer.service_armed("web");
+        observer.run_started("web");
+        std::thread::sleep(Duration::from_millis(30));
+
+        // A fresh client per query, so no broadcast frame lands ahead of the answer.
+        let this_run = || {
+            let mut client = TestClient::connect(&path);
+            client.attach();
+            client.send(&Frame::Command(Command::Status));
+            let Frame::Meta(Meta::Status { json, now_ms }) = client.read::<Frame>() else {
+                panic!("the status query is answered");
+            };
+            let doc: serde_json::Value = serde_json::from_str(&json).expect("status json");
+            (
+                current_run_ms(&doc["services"][0], true, now_ms),
+                json,
+                now_ms,
+            )
+        };
+        let badge = snapshot_service(&path, "web").busy_ms;
+        let (current, json, now_ms) = this_run();
+        let current = current.expect("a busy service has a run in flight");
+        assert!(badge > 0, "the badge clock did not start");
+        assert!(
+            current.abs_diff(badge) < 1_000,
+            "status reads {current}ms in flight, top's badge {badge}ms"
+        );
+        let report = render_status(Some(&json), Some(1), now_ms, None);
+        let line = report
+            .lines
+            .iter()
+            .find(|l| l.contains("web"))
+            .expect("the service line");
+        assert!(
+            line.contains(&format!("this run {}", human_duration(current))),
+            "{line:?}"
+        );
+
+        observer.run_ok("web", Duration::from_millis(30));
+        assert_eq!(snapshot_service(&path, "web").busy_ms, 0, "top still busy");
+        assert_eq!(this_run().0, None, "status still has a run in flight");
+        drop(host);
+    }
+
+    #[test]
     fn a_draining_daemon_answers_read_only_queries_and_lanes_but_refuses_a_reload() {
         // The drain guard (ADR-0026, 2026-10-07). A read-only query has nothing to drop, and
         // "what is it doing / what has it run / can this host still run it / would this

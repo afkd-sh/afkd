@@ -240,3 +240,89 @@ fn a_remote_status_reports_the_daemons_own_document() {
 
     drain(daemon);
 }
+
+// --- a busy service's run in flight ----------------------------------------------------
+
+/// The token after `word ` on a status line: `run` in `run 41m03s  this run 41m03s` reads
+/// the first, `this run` the second.
+fn duration_after<'a>(line: &'a str, word: &str) -> Option<&'a str> {
+    line.split("  ")
+        .find_map(|segment| segment.strip_prefix(word)?.strip_prefix(' '))
+}
+
+/// A busy service's line follows its total with how long its run in flight has gone, and the
+/// figure goes once the run ends. The run wedges on a FIFO, so it is genuinely in flight when
+/// the report is read. A first run's total is that run alone, and both figures are rendered off
+/// one `now`, so the two agree exactly.
+#[test]
+fn a_busy_service_reports_its_run_in_flight_and_drops_it_once_idle() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let home = tempfile::TempDir::new().expect("tempdir");
+    let fifo = home.path().join("wedge.fifo");
+    let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("fifo path");
+    assert_eq!(
+        // SAFETY: `cpath` is a NUL-terminated `CString` that lives across the call, and
+        // `mkfifo` only reads it.
+        unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) },
+        0,
+        "mkfifo failed"
+    );
+    let package = format!(
+        "import \"core\"; import \"core:manual\"\ndevelop :: service(manual) {{\n  on_run \
+         proc(run: core.Run) {{\n    $ cat {}\n  }}\n}}\n",
+        fifo.display()
+    );
+    let (dir, daemon) = daemon_with("", &[("lunchbox", &package)]);
+    let dir = dir.path();
+    assert!(
+        wait_for_log(dir, &format!("service {SVC}: armed")),
+        "the service never armed; log=\n{}",
+        log(dir)
+    );
+    let (code, out, err) = afkd(dir, &["run", SVC]);
+    assert_eq!(code, Some(0), "the run was declined; stdout={out}\n{err}");
+    assert!(
+        wait_for_status(dir, r#""state": "busy""#),
+        "the run never went busy; status.json=\n{}",
+        std::fs::read_to_string(state_dir(dir).join("status.json")).unwrap_or_default()
+    );
+
+    let (code, out, err) = afkd(dir, &["status"]);
+    assert_eq!(code, Some(0), "a running daemon exits 0; stderr=\n{err}");
+    let busy = out
+        .lines()
+        .find(|l| l.contains(SVC))
+        .unwrap_or_else(|| panic!("the service line is missing; stdout=\n{out}"));
+    assert!(busy.contains("busy"), "{busy:?}");
+    let total = duration_after(busy, "run").unwrap_or_else(|| panic!("no total: {busy:?}"));
+    let current =
+        duration_after(busy, "this run").unwrap_or_else(|| panic!("no run in flight: {busy:?}"));
+    assert_eq!(total, current, "a first run is the whole total: {busy:?}");
+
+    drop(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&fifo)
+            .expect("open the FIFO write end to release the wedge"),
+    );
+    assert!(
+        wait_for_status(dir, r#""runs": 1"#),
+        "the run never folded into the snapshot; status.json=\n{}",
+        std::fs::read_to_string(state_dir(dir).join("status.json")).unwrap_or_default()
+    );
+    let (code, out, err) = afkd(dir, &["status"]);
+    assert_eq!(code, Some(0), "a running daemon exits 0; stderr=\n{err}");
+    let idle = out
+        .lines()
+        .find(|l| l.contains(SVC))
+        .unwrap_or_else(|| panic!("the service line is missing; stdout=\n{out}"));
+    assert!(idle.contains("idle"), "{idle:?}");
+    assert!(duration_after(idle, "run").is_some(), "{idle:?}");
+    assert!(
+        !idle.contains("this run"),
+        "an idle line kept a run in flight: {idle:?}"
+    );
+
+    drain(daemon);
+}

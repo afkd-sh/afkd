@@ -363,11 +363,16 @@ header so nothing is silent about which daemon answered:
 
 ```text
 afkd@orion:8788: running (pid 8123, up 2h14m) · 184320 tok · $4.02
-  lunchbox.develop     busy      runs 12  fail 0  run 41m03s  $3.10  [claim card]
+  lunchbox.develop     busy      runs 12  fail 0  run 3h52m  this run 41m03s  $3.10  [claim card]
   noodles.discuss      idle      runs 3  fail 1  run 6m12s  $0.92  last ok 8s ago
 ```
 
-Every relative age in it — the uptime, `last ok … ago` — is computed on the
+`run` is the total time of every run since the daemon started, the one in flight
+included. A busy service adds `this run`, how long its run in flight has gone,
+which is the figure `afkd top`'s Busy badge shows. With the daemon not running,
+neither figure counts a run that was in flight, so `this run` is not printed.
+
+Every relative age in it — the uptime, `this run`, `last ok … ago` — is computed on the
 **answering daemon's** clock, so a client whose own clock is hours out still
 reads them right. Exit `0` when the daemon answered and `1` when it could not be
 reached: the same liveness gate, aimed at another host.

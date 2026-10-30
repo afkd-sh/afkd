@@ -465,8 +465,20 @@ pub fn render_status(
     StatusReport { lines, running }
 }
 
+/// Returns how long a busy service's run in flight has gone at `now_ms`, the figure `afkd top`'s
+/// Busy badge shows. `None` when the service is not busy, has no run clock, or the daemon is not
+/// `running`, since a dead daemon's clock does not tick.
+pub(crate) fn current_run_ms(s: &serde_json::Value, running: bool, now_ms: u64) -> Option<u64> {
+    if !running || s["state"] != "busy" {
+        return None;
+    }
+    s["run_started_ms"]
+        .as_u64()
+        .map(|since| now_ms.saturating_sub(since))
+}
+
 /// One aligned status line. `running` gates a run's live tail, so a dead daemon's clock does
-/// not keep ticking.
+/// not keep ticking. A busy service follows its total run time with its run in flight.
 fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> String {
     let name = s["name"].as_str().unwrap_or("?");
     let state = s["state"].as_str().unwrap_or("?");
@@ -484,6 +496,9 @@ fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> Str
     let mut line = format!("  {name:<20} {state:<9} runs {runs}  fail {failures}");
     if total_run > 0 {
         line.push_str(&format!("  run {}", human_duration(total_run)));
+        if let Some(current) = current_run_ms(s, running, now_ms) {
+            line.push_str(&format!("  this run {}", human_duration(current)));
+        }
     }
     if cost > 0.0 {
         line.push_str(&format!("  ${cost:.2}"));
@@ -722,12 +737,26 @@ mod tests {
             line.contains("run 10m"),
             "the wait is billed as run time: {line:?}"
         );
+        assert!(
+            !line.contains("this run"),
+            "a lane wait printed a run in flight: {line:?}"
+        );
 
         handle.run_unqueued("lun.blocker");
         let entered = read_service(&path, "lun.blocker").expect("present");
         assert_eq!(entered["state"], "busy");
         assert!(entered["breadcrumb"].is_null(), "{entered:?}");
         assert_eq!(entered["run_started_ms"], started);
+        // Back to busy, the line prints the run in flight on the clock the wait kept.
+        let snapshot = std::fs::read_to_string(&path).unwrap();
+        let report = render_status(Some(&snapshot), Some(7), started + 600_000, None);
+        let line = report
+            .lines
+            .iter()
+            .find(|l| l.contains("lun.blocker"))
+            .expect("the service line");
+        assert!(line.contains("busy"), "{line:?}");
+        assert!(line.contains("this run 10m00s"), "{line:?}");
 
         // A close that lands after the run moved on leaves it where it is.
         handle.run_ok("lun.blocker", 1_200);
@@ -859,8 +888,11 @@ mod tests {
 
     #[test]
     fn render_body_shows_the_aggregate_usage_and_the_live_run_time() {
-        // The header sums every service's usage. Never-run services stay calm: no `run`
-        // token on their lines.
+        // The header sums every service's usage. A busy service mid-run shows its 5s of
+        // completed runs plus the live tail of a run started at 1000, observed at 11000 (10s
+        // in flight), then that run in flight alone; with the daemon gone the dead run's
+        // clock is frozen — completed time only, and no run in flight. Never-run services
+        // stay calm: no `run` token on their lines.
         let snapshot = r#"{"pid":7,"config_path":"c","started_ms":0,"updated_ms":11000,
             "services":[
               {"name":"a","state":"idle","runs":0,"failures":0,"errors":0,
@@ -872,7 +904,10 @@ mod tests {
               {"name":"s","state":"busy","runs":2,"failures":0,"errors":0,
                "breadcrumb":null,"last_error":null,"last_run":null,
                "tokens":0,"turns":0,"cost":0.0,"busy_ms":5000,"run_started_ms":1000}]}"#;
-        for (pid, run) in [(Some(7), "run 15s"), (None, "run 5s")] {
+        for (pid, run, this_run) in [
+            (Some(7), "run 15s  this run 10s", true),
+            (None, "run 5s", false),
+        ] {
             let report = render_status(Some(snapshot), pid, 11_000, None);
             assert!(
                 report.lines[0].ends_with(" · 500 tok · $1.75"),
@@ -882,7 +917,66 @@ mod tests {
             assert!(!report.lines[1].contains("run "), "{:?}", report.lines);
             assert!(!report.lines[2].contains("run "), "{:?}", report.lines);
             assert!(report.lines[3].contains(run), "{pid:?}: {:?}", report.lines);
+            assert_eq!(
+                report.lines[3].contains("this run"),
+                this_run,
+                "{pid:?}: {:?}",
+                report.lines
+            );
         }
+    }
+
+    #[test]
+    fn a_busy_line_prints_its_run_in_flight_after_the_total_and_no_other_state_does() {
+        // One realistic document, observed with the daemon running. A busy service that has
+        // run before follows its total with its run in flight, which is smaller; a first run's
+        // two figures agree. An idle or stopped service, a mid-run lane wait (its total still
+        // counts the tail) and a busy entry with no run clock print no run in flight.
+        const NOW: u64 = 1_800_000_000_000;
+        const H: u64 = 3_600_000;
+        const M: u64 = 60_000;
+        let doc = serde_json::json!({
+            "pid": 4123, "config_path": "/h/.config/afkd/afkd.conf",
+            "started_ms": NOW - 6 * H - 35 * M, "updated_ms": NOW,
+            "services": [
+                {"name": "lunchbox.develop", "state": "busy", "runs": 37, "failures": 0,
+                 "breadcrumb": "claim card · München", "last_run": null, "tokens": 0,
+                 "cost": 3.10, "busy_ms": H + 8 * M, "run_started_ms": NOW - 5 * H},
+                {"name": "noodles.discuss", "state": "busy", "runs": 0, "failures": 0,
+                 "breadcrumb": null, "last_run": null, "tokens": 0, "cost": 0.0,
+                 "busy_ms": 0, "run_started_ms": NOW - 41 * M - 3_000},
+                {"name": "older.chore", "state": "idle", "runs": 4, "failures": 1,
+                 "breadcrumb": null, "last_run": {"at_ms": NOW - 8_000, "outcome": "ok"},
+                 "tokens": 0, "cost": 0.0, "busy_ms": 6 * M + 12_000, "run_started_ms": null},
+                {"name": "lun.blocker", "state": "queued", "runs": 2, "failures": 0,
+                 "breadcrumb": "queue ops.heavy", "last_run": null, "tokens": 0, "cost": 0.0,
+                 "busy_ms": 30_000, "run_started_ms": NOW - 2 * M},
+                {"name": "reindexer", "state": "stopped", "runs": 9, "failures": 2,
+                 "breadcrumb": null, "last_run": null, "tokens": 0, "cost": 0.0,
+                 "busy_ms": 3 * M + 4_000, "run_started_ms": null},
+                {"name": "stray", "state": "busy", "runs": 1, "failures": 0,
+                 "breadcrumb": null, "last_run": null, "tokens": 0, "cost": 0.0,
+                 "busy_ms": 12_000, "run_started_ms": null}
+            ]
+        });
+        let report = render_status(Some(&doc.to_string()), Some(4123), NOW, None);
+        assert_eq!(
+            report.lines[1..],
+            [
+                "  lunchbox.develop     busy      runs 37  fail 0  run 6h08m  this run 5h00m  \
+                 $3.10  [claim card · München]",
+                "  noodles.discuss      busy      runs 0  fail 0  run 41m03s  this run 41m03s",
+                "  older.chore          idle      runs 4  fail 1  run 6m12s  last ok 8s ago",
+                "  lun.blocker          queued    runs 2  fail 0  run 2m30s  [queue ops.heavy]",
+                "  reindexer            stopped   runs 9  fail 2  run 3m04s",
+                "  stray                busy      runs 1  fail 0  run 12s",
+            ]
+        );
+
+        let services = doc["services"].as_array().expect("services");
+        assert_eq!(current_run_ms(&services[0], true, NOW), Some(5 * H));
+        assert_eq!(current_run_ms(&services[0], false, NOW), None);
+        assert_eq!(current_run_ms(&services[2], true, NOW), None);
     }
 
     #[test]
