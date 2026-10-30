@@ -751,15 +751,16 @@ failure is still promoted onto disk where you look for it, transcripts included 
 kept as symlinks. On a tracker trigger each attempt is its own run, so an item that fails
 once and then succeeds keeps the failed attempt and drops the clean one.
 
-`afkd runs`, `afkd trace` and the run tree `afkd top` fills in when it attaches read the
-kept runs, so under the default they show a service's failures, and a run in flight sits
-in `$TMPDIR`, where they do not look. Write `keep_runs always` on a service whose every
-run you want to read back.
+`afkd runs`, `afkd trace` and the run tree `afkd top` fills in when it attaches read a run
+in flight from `$TMPDIR/afkd/runs/` as well as the kept runs. A remote `afkd runs` or
+`afkd top` reads the daemon's own `$TMPDIR`. A local one reads its own, so run it with the
+daemon's.
 
 A restarted daemon seeds a service's `Runs`, `Failures`, `Avg run time` and `Last activity`
 on `afkd top`'s info page from its kept runs only under `always`, where they are every run
 it made. An `on_fail` service's kept runs are only its failures, so it starts those counts
-afresh at each daemon start.
+afresh at each daemon start. Under either, a run still in `$TMPDIR/afkd/runs/` dates the
+service's `Last activity`.
 
 ### `instances`
 

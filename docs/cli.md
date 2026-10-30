@@ -35,7 +35,7 @@ run; this page is the reference.
 | `afkd update [NAME]` | an optional plugin name | Re-resolves installed plugins' recorded sources and advances them — one named plugin, or every one of them. Updates your *plugins*, not afkd itself. |
 | `afkd uninstall NAME` | one plugin name | Removes an installed plugin: its directory under the plugins root. |
 | `afkd self-uninstall` | nothing | Removes everything afkd left on this machine, asking per item, and keeps your configuration unless told otherwise. |
-| `afkd trace [PATH]` | a run to render | Re-renders a completed run's tree from its persisted trace, offline. |
+| `afkd trace [PATH]` | a run to render | Re-renders a run's tree from its trace, offline, whether it has ended or is still running. |
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
 | `afkd restart SERVICE` | one service name | Drains a service and re-arms it, in one command. |
@@ -416,8 +416,14 @@ lunchbox.develop  260905-071002-card-Ef1Xj2xH-1  6h22m ago  -       unfinished
 A run that has not ended reads `unfinished`, or `waiting on <lane>` while one of its
 `with queue(…)` blocks waits for a place on that lane.
 
+A run still in flight of a service under the default `keep_runs on_fail` is not under the
+runs tree yet: it runs in `$TMPDIR/afkd/runs/<service>/<run>/`, and `afkd runs` lists it
+from there. Once it ends it is deleted, or moved onto the runs tree if it failed, so it
+lists once. Run a local `afkd runs` with the daemon's `$TMPDIR` to see these runs; a
+remote one reads the daemon's own.
+
 The `SERVICE` and `RUN` cells concatenate into the argument
-[`afkd trace`](#afkd-trace-path--re-render-a-past-run) takes, so reading a run's
+[`afkd trace`](#afkd-trace-path--re-render-a-run) takes, so reading a run's
 tree is a copy of two columns:
 
 ```sh
@@ -1160,12 +1166,14 @@ takes the directory itself. The shared base directories — `~/.config`,
 the file the running `afkd` was started from: a symlink to it (say in `~/.local/bin`) is
 left dangling, to remove yourself.
 
-### `afkd trace [PATH]` — re-render a past run
+### `afkd trace [PATH]` — re-render a run
 
 A kept run — a failed one, or every run of a `keep_runs always` service — has a
-`trace.jsonl` beside its `run.log`. This reads one back and prints the run tree,
-with no daemon and no socket involved — the same tree the dashboard's run view
-draws, for a run that finished days ago.
+`trace.jsonl` beside its `run.log`, and a run still in flight under `keep_runs
+on_fail`, the default, has one in `$TMPDIR/afkd/runs/<service>/<run>/`. This reads
+either back and prints the run tree, with no daemon and no socket involved — the same
+tree the dashboard's run view draws, for a run that finished days ago or one still
+running.
 
 ```sh
 afkd trace build_docs/260822-165218   # <service>/<run>

@@ -394,11 +394,11 @@ media_ingest :: service(interval) {
 
 // --- `with queue(…)`: a block on one place of a lane ----------------------------------------
 
-/// The no-lane service whose run takes [`LANE`] for its one middle block, between markers.
+/// The no-lane service whose run takes [`LANE`] for its one middle block, between markers. It
+/// keeps only a failed run, the default, so its run in flight lives in the live base under
+/// `TMPDIR`.
 const BLOCKER: &str = r#"import "core"; import "core:manual"
 blocker :: service(manual) {
-  keep_runs always
-
   on_run proc(run: core.Run) {
     $ touch before.marker
     with queue(ops.heavy) {
@@ -409,12 +409,28 @@ blocker :: service(manual) {
 }
 "#;
 
-/// `afkd runs blocker`'s newest row's OUTCOME, once `wanted` holds of it, up to [`BUDGET`].
-fn blocker_outcome(dir: &std::path::Path, wanted: impl Fn(&str) -> bool) -> String {
+/// `afkd runs blocker`'s newest row, once `wanted` holds of it, up to [`BUDGET`]. `endpoint`
+/// asks that daemon from `dir`, a client home of its own, where the row follows the daemon's
+/// line and the header.
+fn blocker_outcome(
+    dir: &std::path::Path,
+    endpoint: Option<&str>,
+    wanted: impl Fn(&str) -> bool,
+) -> String {
+    let target = endpoint.map(|endpoint| format!("@{endpoint}"));
+    let args: Vec<&str> = target
+        .iter()
+        .map(String::as_str)
+        .chain(["runs", "blocker"])
+        .collect();
     let deadline = std::time::Instant::now() + BUDGET;
     loop {
-        let (_, out, _) = afkd(dir, &["runs", "blocker"]);
-        let row = out.lines().nth(1).unwrap_or_default().to_owned();
+        let (_, out, _) = afkd(dir, &args);
+        let row = out
+            .lines()
+            .nth(1 + usize::from(endpoint.is_some()))
+            .unwrap_or_default()
+            .to_owned();
         if wanted(&row) || std::time::Instant::now() >= deadline {
             return row;
         }
@@ -422,14 +438,40 @@ fn blocker_outcome(dir: &std::path::Path, wanted: impl Fn(&str) -> bool) -> Stri
     }
 }
 
-/// While a lane member holds the lane, the run's step before the block has run, the block's
-/// has not, and every surface reads the run as waiting on the lane: the daemon's transcript,
-/// `afkd runs`' OUTCOME, `status.json` and the `afkd status` line. Released, the block runs
-/// and so does the step after it, and the run ends ok.
+/// `afkd runs blocker`'s refusal once it lists no run, up to [`BUDGET`]: `(exit code, stdout,
+/// stderr)` of the last try.
+fn blocker_unlisted(
+    dir: &std::path::Path,
+    endpoint: Option<&str>,
+) -> (Option<i32>, String, String) {
+    let target = endpoint.map(|endpoint| format!("@{endpoint}"));
+    let args: Vec<&str> = target
+        .iter()
+        .map(String::as_str)
+        .chain(["runs", "blocker"])
+        .collect();
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        let answer = afkd(dir, &args);
+        if answer.0 == Some(1) || std::time::Instant::now() >= deadline {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// While a lane member holds the lane, the run's step before the block has run, the block's has
+/// not, and every surface reads the run as waiting on the lane: the daemon's transcript, `afkd
+/// runs`' OUTCOME on this host and asked of the daemon from a client home whose own `TMPDIR`
+/// holds nothing, `afkd trace` of the run, `status.json` and the `afkd status` line. The run
+/// keeps no dir of its own, so each read finds it in the live base. Released, the block runs
+/// and so does the step after it, and the run ends clean, so it lists nowhere.
 #[test]
 fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
+    let port = free_loopback_port();
+    let endpoint = format!("127.0.0.1:{port}");
     let (dir, daemon) = daemon_with(
-        BLOCKER,
+        &format!("{BLOCKER}\ndaemon {{\n  listen   \"{endpoint}\"\n  password nil\n}}\n"),
         &[
             (
                 "lun",
@@ -474,13 +516,47 @@ fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
         "the block ran on a lane its holder still held"
     );
 
-    let row = blocker_outcome(dir.path(), |row| {
-        row.ends_with(&format!("waiting on {LANE}"))
-    });
+    let waiting = |row: &str| row.ends_with(&format!("waiting on {LANE}"));
+    let row = blocker_outcome(dir.path(), None, waiting);
     assert!(
-        row.ends_with(&format!("waiting on {LANE}")),
+        waiting(&row),
         "`afkd runs` does not read the run as waiting: {row:?}"
     );
+    let client = client_home(None);
+    let remote = blocker_outcome(client.path(), Some(&endpoint), waiting);
+    assert!(
+        waiting(&remote),
+        "`afkd @{endpoint} runs` does not read the run as waiting: {remote:?}"
+    );
+    let run = row
+        .split_whitespace()
+        .nth(1)
+        .expect("the row's RUN column")
+        .to_owned();
+    assert_eq!(
+        remote.split_whitespace().nth(1),
+        Some(run.as_str()),
+        "the two transports list another run: {row:?} vs {remote:?}"
+    );
+    assert!(
+        temp_runs_root(dir.path())
+            .join("blocker")
+            .join(&run)
+            .is_dir(),
+        "the run in flight is not in the live base: {run}"
+    );
+    let (code, tree, err) = afkd(dir.path(), &["trace", &format!("blocker/{run}")]);
+    assert_eq!(
+        code,
+        Some(0),
+        "`afkd trace` of the live run; stderr=\n{err}"
+    );
+    for node in ["touch before.marker", LANE] {
+        assert!(
+            tree.contains(node),
+            "the traced tree lacks {node:?}:\n{tree}"
+        );
+    }
     let status: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(state_dir(dir.path()).join("status.json")).unwrap(),
     )
@@ -509,8 +585,26 @@ fn a_with_queue_block_waits_on_the_lane_and_shows_it() {
         log(dir.path())
     );
     assert!(dir.path().join("inside 重い.marker").exists());
-    let row = blocker_outcome(dir.path(), |row| row.ends_with("ok"));
-    assert!(row.ends_with("ok"), "the run did not end ok: {row:?}");
+    for (home, endpoint) in [(dir.path(), None), (client.path(), Some(endpoint.as_str()))] {
+        let (code, out, err) = blocker_unlisted(home, endpoint);
+        assert_eq!(
+            code,
+            Some(1),
+            "{endpoint:?}: the clean run still lists; stdout=\n{out}\nstderr=\n{err}"
+        );
+        assert!(
+            !out.contains(&run),
+            "{endpoint:?}: the clean run still lists:\n{out}"
+        );
+    }
+    assert!(
+        !temp_runs_root(dir.path()).join("blocker").exists(),
+        "the clean run left its live dir behind"
+    );
+    assert!(
+        !runs_root(dir.path()).join("blocker").exists(),
+        "the clean run was kept"
+    );
 
     drain(daemon);
 }

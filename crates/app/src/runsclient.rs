@@ -7,7 +7,7 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use crate::paths::{state_dir, RUNS_LEAF};
+use crate::backfill::RunBases;
 use crate::proto::{Command, Frame, Meta};
 use crate::runs::{self, render_runs, RunsReport, RUNS_LIMIT};
 use crate::{client, status};
@@ -45,10 +45,10 @@ pub fn query_runs(service: Option<String>, target: Option<String>) -> RunsAnswer
 
 /// The local read, with this machine's clock. It uses the default base and loads no config,
 /// as `afkd trace` does, so a relocated daemon answers "no run corpus" rather than a
-/// half-truth.
+/// half-truth. A run still in flight is read off this process's temp dir, which is the
+/// daemon's when they share a `$TMPDIR`.
 fn local(service: Option<&str>) -> RunsAnswer {
-    let base = state_dir().map(|state| state.join(RUNS_LEAF));
-    match runs::collect(base.as_deref(), service, RUNS_LIMIT) {
+    match runs::collect(&RunBases::from_env(), service, RUNS_LIMIT) {
         Ok(rows) => RunsAnswer::Report(render_runs(&rows, status::now_ms(), None)),
         Err(err) => RunsAnswer::Unanswered(err.to_string()),
     }
@@ -100,8 +100,11 @@ mod tests {
     /// the very reader the daemon runs and serialized by the very writer it uses.
     fn document() -> String {
         let home = run_corpus();
-        let rows = runs::collect(Some(&home.path().join(RUNS_LEAF)), None, RUNS_LIMIT)
-            .expect("the corpus lists");
+        let bases = RunBases {
+            kept: Some(home.path().join(RUNS_LEAF)),
+            live: None,
+        };
+        let rows = runs::collect(&bases, None, RUNS_LIMIT).expect("the corpus lists");
         runs::to_document(&rows)
     }
 

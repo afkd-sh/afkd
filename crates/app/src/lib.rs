@@ -1528,7 +1528,8 @@ fn ephemeral_scratch_root(temp: &Path, service: &Service) -> PathBuf {
     ephemeral_runs_base(temp).join(name_segment(&service.name))
 }
 
-/// The shared parent of every [`ephemeral_scratch_root`], which `self-uninstall` reads.
+/// The shared parent of every [`ephemeral_scratch_root`], which `self-uninstall` and the run
+/// readers read.
 pub(crate) fn ephemeral_runs_base(temp: &Path) -> PathBuf {
     temp.join(TEMP_RUNS_SUBDIR)
 }

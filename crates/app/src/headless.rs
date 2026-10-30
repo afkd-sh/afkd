@@ -30,6 +30,7 @@ use afkd_system::{
 };
 
 use crate::autoscale::{Autoscale, IDLE_COOL_DOWN};
+use crate::backfill::{RunBases, RunCorpus};
 use crate::companion::{Companions, Limits};
 use crate::factories::{companion_specs, BuiltinSchema, ProviderRegistry};
 use crate::host::SocketHost;
@@ -188,20 +189,22 @@ pub fn run_headless(
     });
     // What every companion is told; `None` means no socket and no companions.
     let mut bound_socket: Option<PathBuf> = None;
-    // The default `<state dir>/runs`, read here so the host stays env-free: a TCP client's
-    // backfill, `afkd runs` and the quit ordering read it. A `runs_dir` relocation degrades
-    // all of them alike, as the local client's own backfill does.
-    let runs_base = crate::paths::state_dir().map(|state| state.join(crate::paths::RUNS_LEAF));
-    // Seed only from the dirs that are a service's whole history: `on_fail` keeps failures.
-    let runs = runs_base.clone().map(|base| crate::backfill::RunCorpus {
-        base,
+    // The default `<state dir>/runs` and the live `<temp>/afkd/runs`, read here so the host
+    // stays env-free: a TCP client's backfill and `afkd runs` read both, the quit ordering the
+    // kept one. A `runs_dir` relocation degrades all of them alike, as the local client's own
+    // backfill does.
+    let run_bases = RunBases::from_env();
+    // Seed history only from the dirs that are a service's whole history: `on_fail` keeps
+    // failures.
+    let runs = RunCorpus {
+        bases: run_bases.clone(),
         keeps_every_run: config
             .services
             .iter()
             .filter(|svc| svc.persist_runs)
             .map(|svc| svc.name.clone())
             .collect(),
-    });
+    };
     let (observer, socket_host) =
         match crate::socket_path()
             .map_err(io::Error::other)
@@ -348,7 +351,7 @@ pub fn run_headless(
         .with_due_journal(crate::current_due_journal())
         // The run times a graceful quit orders the services by.
         .with_run_times(Arc::new(DaemonRunTimes::new(
-            runs_base,
+            run_bases.kept,
             Arc::clone(&reporter),
         )));
     let signals: Arc<dyn SignalSource + Send + Sync> =
@@ -2809,7 +2812,7 @@ mod tests {
             crate::host::Triggers::inert(),
             &[],
             None,
-            None,
+            RunCorpus::default(),
             None,
         )
         .expect("the host binds");
@@ -2923,7 +2926,7 @@ mod tests {
             crate::host::Triggers::inert(),
             &[],
             None,
-            None,
+            RunCorpus::default(),
             Some(Arc::clone(&daemon)),
         )
         .expect("the host binds");
@@ -2983,7 +2986,7 @@ mod tests {
             crate::host::Triggers::inert(),
             &seed,
             None,
-            None,
+            RunCorpus::default(),
             None,
         )
         .expect("the host binds");
@@ -3113,7 +3116,7 @@ mod tests {
             crate::host::Triggers::inert(),
             &seed,
             None,
-            None,
+            RunCorpus::default(),
             None,
         )
         .expect("the host binds");

@@ -14,7 +14,8 @@ use afkd_engine::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceNode};
 use afkd_tui::{render_offline, TraceTree};
 use serde::Deserialize;
 
-use crate::paths::{anchor_unset, state_dir, Family, RUNS_LEAF};
+use crate::backfill::RunBases;
+use crate::paths::{anchor_unset, Family, RUNS_LEAF};
 
 /// The render width of the offline tree: fixed, so both rail columns show and the dump is
 /// deterministic.
@@ -50,8 +51,8 @@ impl fmt::Display for ReadTraceError {
 
 impl std::error::Error for ReadTraceError {}
 
-/// Resolves, reads, folds and renders a finished run's tree from its `trace.jsonl`. Malformed
-/// lines are dropped and the rest render.
+/// Resolves, reads, folds and renders a run's tree from its `trace.jsonl`, finished or still in
+/// flight. Malformed lines are dropped and the rest render.
 ///
 /// # Errors
 ///
@@ -59,7 +60,7 @@ impl std::error::Error for ReadTraceError {}
 /// named, [`ReadTraceError::NotFound`] when the resolved `trace.jsonl` does not exist, and
 /// [`ReadTraceError::Io`] when it cannot be read.
 pub fn render_run_tree(arg: &str, pane_w: usize) -> Result<Vec<String>, ReadTraceError> {
-    let path = resolve_target(arg, state_dir().as_deref())?;
+    let path = resolve_target(arg, &RunBases::from_env())?;
     // Read here so a read fault surfaces as `Io`, where the backfill degrades silently.
     let body = std::fs::read_to_string(&path).map_err(ReadTraceError::Io)?;
     let mut tree = TraceTree::default();
@@ -129,10 +130,11 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
 }
 
 /// Resolves `arg` to a `trace.jsonl`: an existing file directly, a directory's
-/// `trace.jsonl`, else a `<service>/<run>` under the default `runs/`, since `trace` loads no
-/// config. The service part is folded as the writer named its directory, so any spelling of
-/// the identity reaches its corpus.
-fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, ReadTraceError> {
+/// `trace.jsonl`, else a `<service>/<run>` under the default `runs/`, or under the live base
+/// while the run is in flight, since `trace` loads no config. The service part is folded as
+/// the writer named its directory, so any spelling of the identity reaches its corpus. A miss
+/// names the kept path, a run's durable home.
+fn resolve_target(arg: &str, bases: &RunBases) -> Result<PathBuf, ReadTraceError> {
     let raw = Path::new(arg);
     if raw.is_file() {
         return Ok(raw.to_path_buf());
@@ -140,17 +142,21 @@ fn resolve_target(arg: &str, state: Option<&Path>) -> Result<PathBuf, ReadTraceE
     if raw.is_dir() {
         return Ok(raw.join(TRACE_FILE));
     }
-    let state = state.ok_or(ReadTraceError::HomeUnset)?;
+    let kept = bases.kept.as_deref().ok_or(ReadTraceError::HomeUnset)?;
     let qualified = match arg.rsplit_once('/') {
         Some((service, run)) => Path::new(&afkd_lang::name_segment(service)).join(run),
         None => PathBuf::from(afkd_lang::name_segment(arg)),
     };
-    let path = state.join(RUNS_LEAF).join(qualified).join(TRACE_FILE);
+    let path = kept.join(&qualified).join(TRACE_FILE);
     if path.is_file() {
-        Ok(path)
-    } else {
-        Err(ReadTraceError::NotFound(path))
+        return Ok(path);
     }
+    bases
+        .live
+        .as_deref()
+        .map(|live| live.join(&qualified).join(TRACE_FILE))
+        .filter(|live| live.is_file())
+        .ok_or(ReadTraceError::NotFound(path))
 }
 
 /// A zeroed civil stamp: the fallback for an unparseable `at`, shared with
@@ -854,6 +860,49 @@ mod tests {
     }
 
     #[test]
+    fn resolve_target_reads_a_run_in_flight_off_the_live_base() {
+        // A `<service>/<run>` still in flight resolves under the live base, in any spelling;
+        // one in both bases, mid-copy, resolves to the kept copy; a miss names the kept path,
+        // a run's durable home.
+        let state = tempfile::tempdir().expect("tempdir");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let bases = RunBases {
+            kept: Some(state.path().join(RUNS_LEAF)),
+            live: Some(temp.path().join("afkd").join(RUNS_LEAF)),
+        };
+        let plant = |base: &Option<PathBuf>, run: &str| {
+            let dir = base.as_ref().expect("a base").join("lun.blocker").join(run);
+            std::fs::create_dir_all(&dir).expect("mkdir run");
+            std::fs::write(dir.join(TRACE_FILE), "").expect("touch trace");
+            dir.join(TRACE_FILE)
+        };
+        let live = plant(&bases.live, "261028-101500-1");
+        let copied = plant(&bases.kept, "261028-091500-1");
+        plant(&bases.live, "261028-091500-1");
+        for spelling in ["lun.blocker", "Lun.Blocker"] {
+            assert_eq!(
+                resolve_target(&format!("{spelling}/261028-101500-1"), &bases).unwrap(),
+                live,
+            );
+        }
+        assert_eq!(
+            resolve_target("lun.blocker/261028-091500-1", &bases).unwrap(),
+            copied
+        );
+        let got = resolve_target("lun.blocker/261028-000000-1", &bases);
+        let want = state
+            .path()
+            .join(RUNS_LEAF)
+            .join("lun.blocker")
+            .join("261028-000000-1")
+            .join(TRACE_FILE);
+        assert!(
+            matches!(&got, Err(ReadTraceError::NotFound(path)) if *path == want),
+            "{got:?}"
+        );
+    }
+
+    #[test]
     fn resolve_target_reaches_every_spelling_or_names_why_not() {
         // An existing file resolves to itself and an existing dir to
         // `<dir>/trace.jsonl`, neither consulting the home anchor. `afkd trace
@@ -895,20 +944,17 @@ mod tests {
         ] {
             rows.push((format!("{spelling}/{run}"), corpus.clone()));
         }
+        let kept = RunBases::kept(home.path().join(RUNS_LEAF));
         for (target, want) in rows {
-            assert_eq!(
-                resolve_target(&target, Some(home.path())).unwrap(),
-                want,
-                "{target}"
-            );
+            assert_eq!(resolve_target(&target, &kept).unwrap(), want, "{target}");
         }
         assert_eq!(
-            resolve_target(&copy.display().to_string(), None).unwrap(),
+            resolve_target(&copy.display().to_string(), &RunBases::default()).unwrap(),
             copy
         );
-        let got = resolve_target("no_such_service/260101-000000", Some(home.path()));
+        let got = resolve_target("no_such_service/260101-000000", &kept);
         assert!(matches!(got, Err(ReadTraceError::NotFound(_))), "{got:?}");
-        let got = resolve_target("svc/run", None);
+        let got = resolve_target("svc/run", &RunBases::default());
         assert!(matches!(got, Err(ReadTraceError::HomeUnset)), "{got:?}");
     }
 }

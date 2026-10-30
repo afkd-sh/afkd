@@ -47,7 +47,7 @@ use afkd_system::clock::SystemClock;
 use afkd_tui::{config_order_rank, LOG_RING_CAPACITY};
 use serde::Serialize;
 
-use crate::backfill;
+use crate::backfill::{self, RunBases, RunCorpus};
 use crate::endpoint::{with_default_port, DEFAULT_TOP_PORT};
 use crate::logfile;
 use crate::proto::{
@@ -329,9 +329,10 @@ struct Inner {
     /// opaquely, last-writer-wins (afkd has no client identity), and bounded by the codec's
     /// [`MAX_LINE`] cap.
     view_state: Option<proto::ViewState>,
-    /// The daemon's `<state dir>/runs`, which a TCP backfill and a [`Command::Runs`] query
-    /// read. Injected at [`SocketHost::start`] so the host's tests stay hermetic.
-    runs_base: Option<PathBuf>,
+    /// The daemon's `<state dir>/runs` and its live `<temp>/afkd/runs`, which a TCP backfill
+    /// and a [`Command::Runs`] query read. Injected at [`SocketHost::start`] so the host's
+    /// tests stay hermetic.
+    run_bases: RunBases,
     /// The daemon log, when a daemon started one. Cloned out under the lock, emitted
     /// outside it.
     daemon_log: Option<Arc<DaemonLog>>,
@@ -392,25 +393,19 @@ fn stamp_capacity(lanes: Option<&Arc<QueueRegistry>>, state: &mut ServiceState) 
 type Shared = Arc<Mutex<Inner>>;
 
 /// The boot seed for [`Inner::last_activity_at`]: each service's last real run's last
-/// write, re-anchored on the daemon's clock, so a restart does not blank the column. Uses
-/// the backfill's own readers, so local and remote agree on which dir counts. Called
-/// before `Inner` is built, outside the lock. Best-effort: no run means no key. A service
-/// that keeps only its failures gets no key either, since its newest kept dir is its newest
-/// failure, not its newest run.
+/// write, kept or in flight, re-anchored on the daemon's clock, so a restart does not blank
+/// the column. Uses the backfill's own readers, so local and remote agree on which dir
+/// counts. Called before `Inner` is built, outside the lock. Best-effort: no run means no key.
+/// A service that keeps only its failures is read off its live dir alone, since its newest
+/// kept dir is its newest failure, not its newest run.
 fn boot_activity_seed(
-    corpus: Option<&backfill::RunCorpus>,
+    corpus: &RunCorpus,
     seed: &[ServiceState],
     boot: Instant,
 ) -> HashMap<String, Instant> {
-    let Some(corpus) = corpus else {
-        return HashMap::new();
-    };
     seed.iter()
-        .filter(|s| corpus.keeps_every_run.contains(&s.name))
         .filter_map(|s| {
-            // The same name folding `scratch_root` wrote with.
-            let service_runs = corpus.base.join(afkd_lang::name_segment(&s.name));
-            let run_dir = backfill::newest_recorded_run_dir(&service_runs)?;
+            let run_dir = backfill::newest_recorded_run_dir(&corpus.activity_runs(&s.name))?;
             let age = backfill::recorded_activity_age(&run_dir)?;
             Some((s.name.clone(), boot.checked_sub(age).unwrap_or(boot)))
         })
@@ -439,14 +434,14 @@ impl SocketHost {
     /// runs its trigger in `triggers`. Unlinking a stale socket is safe because `run_headless`
     /// already holds the run-lock. A `tcp` bind failure degrades to socket-only with a warning,
     /// never failing the run. `runs` is read once here to boot-seed the activity and run-history
-    /// columns, and its base then serves TCP backfills and run queries.
+    /// columns, and its bases then serve TCP backfills and run queries.
     pub(crate) fn start(
         socket_path: &Path,
         control: ControlSender,
         triggers: Triggers,
         seed: &[ServiceState],
         tcp: Option<TcpEndpoint>,
-        runs: Option<backfill::RunCorpus>,
+        runs: RunCorpus,
         daemon_log: Option<Arc<DaemonLog>>,
     ) -> io::Result<Self> {
         if let Some(parent) = socket_path.parent() {
@@ -460,10 +455,10 @@ impl SocketHost {
 
         let boot = Instant::now();
         // Before `Inner` exists, so this walk never runs inside the registry lock.
-        let last_activity_at = boot_activity_seed(runs.as_ref(), seed, boot);
+        let last_activity_at = boot_activity_seed(&runs, seed, boot);
         // …and each service's run history, which no client-session fold can recover. This
         // generation's runs fold live (`emit_guarded`), so nothing counts twice.
-        let history = backfill::run_history_seed(runs.as_ref(), seed);
+        let history = backfill::run_history_seed(&runs, seed);
         let mut services = seed.to_vec();
         for entry in &mut services {
             if let Some(folded) = history.get(&entry.name) {
@@ -490,7 +485,7 @@ impl SocketHost {
             next_id: 0,
             view_state: None,
             quitting_since: None,
-            runs_base: runs.map(|runs| runs.base),
+            run_bases: runs.bases,
             daemon_log,
             status: None,
             lanes: None,
@@ -1766,7 +1761,7 @@ fn handle_connection(
     // Each seeded service's name and busy bit, cloned out under the lock so the served
     // backfill never retakes it; the busy bit flags which log seams the client must arm.
     let backfill_targets: Vec<(String, bool)>;
-    let runs_base: Option<PathBuf>;
+    let run_bases: RunBases;
     let id = {
         let mut inner = lock(&shared);
         let now = Instant::now();
@@ -1840,7 +1835,7 @@ fn handle_connection(
         if let Some(load) = &inner.host_load {
             let _ = seed_tx.try_send(Arc::clone(load));
         }
-        runs_base = inner.runs_base.clone();
+        run_bases = inner.run_bases.clone();
         let id = inner.next_id;
         inner.next_id += 1;
         // A refusal or an answer must reach this client and no other.
@@ -1858,11 +1853,9 @@ fn handle_connection(
     //     dropped ancestor would orphan its live children; a client that never reads parks
     //     only its own thread until keepalive faults the socket.
     if remote {
-        if let Some(base) = &runs_base {
-            for line in served_backfill_lines(base, &backfill_targets) {
-                if seed_tx.send(line).is_err() {
-                    break;
-                }
+        for line in served_backfill_lines(&run_bases, &backfill_targets) {
+            if seed_tx.send(line).is_err() {
+                break;
             }
         }
     }
@@ -1999,19 +1992,20 @@ fn writer_loop(
 }
 
 /// The on-attach run backfill for `services` (`(name, busy)` pairs) as framed lines, read
-/// off the daemon's own `runs_base` for a TCP client: per service the tree
+/// off the daemon's own `run_bases` for a TCP client, so a run in flight in the daemon's temp
+/// dir is served whatever the client's own temp dir: per service the tree
 /// ([`Frame::Backfill`]) then the log tail ([`Frame::BackfillLog`]), in the order the local
 /// [`backfill::backfill_latest_runs`] folds them. Built on the client's own readers (the
 /// same window, the same newest real-run dir, [`sanitize_log_line`]), so local and remote
 /// fold byte-identical content. Best-effort: an unreadable file yields fewer lines.
 pub(crate) fn served_backfill_lines(
-    runs_base: &Path,
+    bases: &RunBases,
     services: &[(String, bool)],
 ) -> Vec<Arc<str>> {
     let mut lines = Vec::new();
     for (service, busy) in services {
         // The same name folding `scratch_root` wrote with.
-        let service_runs = runs_base.join(afkd_lang::name_segment(service));
+        let service_runs = bases.segment(&afkd_lang::name_segment(service));
         let window = backfill::tree_backfill_window(&service_runs);
         for event in window.events {
             lines.push(framed(&Frame::Backfill(Trace {
@@ -2090,16 +2084,15 @@ fn status_answer(shared: &Shared) -> Arc<str> {
 }
 
 /// The answer to one [`Command::Runs`] query: the newest [`RUNS_LIMIT`](crate::RUNS_LIMIT)
-/// runs per service off this daemon's own runs, stamped with its wall clock. Refusals
-/// carry [`RunsError`](crate::RunsError)'s sentence, or the size of an over-cap listing.
-/// The disk walk runs outside the registry lock.
+/// runs per service off this daemon's own runs, kept and in flight, stamped with its wall
+/// clock. Refusals carry [`RunsError`](crate::RunsError)'s sentence, or the size of an over-cap
+/// listing. The disk walk runs outside the registry lock.
 fn runs_answer(shared: &Shared, service: Option<String>) -> Arc<str> {
-    let runs_base = lock(shared).runs_base.clone();
-    let rows =
-        match crate::runs::collect(runs_base.as_deref(), service.as_deref(), crate::RUNS_LIMIT) {
-            Ok(rows) => rows,
-            Err(err) => return error_answer(err.to_string()),
-        };
+    let run_bases = lock(shared).run_bases.clone();
+    let rows = match crate::runs::collect(&run_bases, service.as_deref(), crate::RUNS_LIMIT) {
+        Ok(rows) => rows,
+        Err(err) => return error_answer(err.to_string()),
+    };
     let json = crate::runs::to_document(&rows);
     let document = json.len();
     let runs = Meta::Runs {
@@ -2440,11 +2433,11 @@ mod tests {
         }
     }
 
-    /// The run corpus at `base` in which each of `names` keeps every run, as `keep_runs
+    /// The run corpus over `bases` in which each of `names` keeps every run, as `keep_runs
     /// always` does: the boot seeds read all of their dirs.
-    fn keeping_every_run(base: PathBuf, names: &[&str]) -> backfill::RunCorpus {
-        backfill::RunCorpus {
-            base,
+    fn keeping_every_run(bases: RunBases, names: &[&str]) -> RunCorpus {
+        RunCorpus {
+            bases,
             keeps_every_run: names.iter().map(|name| (*name).to_owned()).collect(),
         }
     }
@@ -2460,15 +2453,15 @@ mod tests {
         Receiver<ControlRequest>,
         tempfile::TempDir,
     ) {
-        started_with_runs(seed, None)
+        started_with_runs(seed, RunBases::default())
     }
 
-    /// [`started`] with an explicit `runs_base` — the disk a served backfill would read.
+    /// [`started`] with explicit `run_bases` — the disk a served backfill would read.
     /// A UDS host is never served one, which is exactly what one of the tests below proves.
     /// Every seeded service keeps every run, so the boot seeds read all of its dirs.
     fn started_with_runs(
         seed: &[&str],
-        runs_base: Option<PathBuf>,
+        run_bases: RunBases,
     ) -> (
         SocketHost,
         PathBuf,
@@ -2487,7 +2480,7 @@ mod tests {
             Triggers::inert(),
             &states,
             None,
-            runs_base.map(|base| keeping_every_run(base, seed)),
+            keeping_every_run(run_bases, seed),
             None,
         )
         .unwrap();
@@ -2506,7 +2499,11 @@ mod tests {
         Receiver<ControlRequest>,
         tempfile::TempDir,
     ) {
-        started_tcp_auth(AuthPolicy::Password(Arc::from(password)), seed, None)
+        started_tcp_auth(
+            AuthPolicy::Password(Arc::from(password)),
+            seed,
+            RunBases::default(),
+        )
     }
 
     /// [`started_tcp`] with the daemon's `runs_base` set — the disk a TCP attach's run-tree
@@ -2524,7 +2521,7 @@ mod tests {
         started_tcp_auth(
             AuthPolicy::Password(Arc::from(password)),
             seed,
-            Some(runs_base),
+            RunBases::kept(runs_base),
         )
     }
 
@@ -2533,7 +2530,7 @@ mod tests {
     fn started_tcp_auth(
         auth: AuthPolicy,
         seed: &[&str],
-        runs_base: Option<PathBuf>,
+        run_bases: RunBases,
     ) -> (
         SocketHost,
         SocketAddr,
@@ -2554,7 +2551,7 @@ mod tests {
             Triggers::inert(),
             &states,
             Some(tcp),
-            runs_base.map(|base| keeping_every_run(base, seed)),
+            keeping_every_run(run_bases, seed),
             None,
         )
         .unwrap();
@@ -2703,8 +2700,16 @@ mod tests {
         let path = dir.path().join("sock");
         fs::write(&path, b"stale").unwrap();
         let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Triggers::inert(), &[], None, None, None).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Triggers::inert(),
+            &[],
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(
             mode & 0o777,
@@ -2747,7 +2752,7 @@ mod tests {
             "port 0 resolved to a concrete bound port"
         );
         let (open, open_addr, _open_rx, _open_dir) =
-            started_tcp_auth(AuthPolicy::Open, &["web"], None);
+            started_tcp_auth(AuthPolicy::Open, &["web"], RunBases::default());
         for (via, proto, password, want) in [
             (Via::Uds, PROTO_VERSION, None, Reply::Welcome(Auth::None)),
             (Via::Uds, PROTO_VERSION + 1, None, Reply::Reject),
@@ -2825,8 +2830,16 @@ mod tests {
             },
             service_state_seed("worker"),
         ];
-        let host =
-            SocketHost::start(&path, sender, Triggers::inert(), &seed, None, None, None).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Triggers::inert(),
+            &seed,
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .unwrap();
         let snapshot = |path: &Path| {
             let mut client = TestClient::connect(path);
             client.hello(PROTO_VERSION);
@@ -3624,8 +3637,16 @@ mod tests {
         let path = dir.path().join("sock");
         let (sender, rx) = control_channel();
         let seed = crate::parity::orphan_group_snapshot();
-        let host =
-            SocketHost::start(&path, sender, Triggers::inert(), &seed, None, None, None).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Triggers::inert(),
+            &seed,
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .unwrap();
         let orphans = Arc::new(OrphanStash::new(defs));
         let observer = host.reporter(Arc::new(NoopReporter), Arc::clone(&orphans));
         StopEdge {
@@ -4441,8 +4462,16 @@ mod tests {
             },
             service_state_seed("web"),
         ];
-        let host =
-            SocketHost::start(&path, sender, Triggers::inert(), &seed, None, None, None).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Triggers::inert(),
+            &seed,
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .unwrap();
         let rewind = |name: &str, ms: u64| {
             let mut inner = lock(&host.shared);
             let at = inner.state_entered_at.get_mut(name).expect("stamped");
@@ -4673,10 +4702,10 @@ mod tests {
         ];
 
         let seed = boot_activity_seed(
-            Some(&keeping_every_run(
-                home.path().join(crate::paths::RUNS_LEAF),
+            &keeping_every_run(
+                RunBases::kept(home.path().join(crate::paths::RUNS_LEAF)),
                 &names,
-            )),
+            ),
             &seed_states(&names),
             boot,
         );
@@ -4697,7 +4726,12 @@ mod tests {
             assert!(!seed.contains_key(name), "{name} has no run: {seed:?}");
         }
         assert!(
-            boot_activity_seed(None, &seed_states(&names), boot).is_empty(),
+            boot_activity_seed(
+                &keeping_every_run(RunBases::default(), &names),
+                &seed_states(&names),
+                boot
+            )
+            .is_empty(),
             "no runs base ⇒ an empty seed, never a fault",
         );
     }
@@ -4714,10 +4748,10 @@ mod tests {
         let boot = Instant::now();
 
         let seed = boot_activity_seed(
-            Some(&keeping_every_run(
-                home.path().join(crate::paths::RUNS_LEAF),
+            &keeping_every_run(
+                RunBases::kept(home.path().join(crate::paths::RUNS_LEAF)),
                 &["web"],
-            )),
+            ),
             &seed_states(&["web", "lunchbox.flaky"]),
             boot,
         );
@@ -4729,6 +4763,46 @@ mod tests {
         assert!(
             !seed.contains_key("lunchbox.flaky"),
             "an on_fail service's newest failure is not its last activity: {seed:?}"
+        );
+    }
+
+    #[test]
+    fn the_boot_seed_reads_a_live_run_of_a_service_that_keeps_only_its_failures() {
+        // A run in flight under the live base is activity for any service, while a kept dir
+        // dates only a service that keeps every run. `lunchbox.flaky`, under `keep_runs
+        // on_fail`, has a newer kept failure and an older run still in flight: the run counts,
+        // the failure does not. `web`, under `keep_runs always`, reads both bases and takes
+        // the newer, its live run.
+        let state = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let live_home = crate::ephemeral_runs_base(temp.path())
+            .parent()
+            .expect("the live base has a parent")
+            .to_path_buf();
+        plant_aged_run(state.path(), "lunchbox.flaky", "260722-195851-m", 2_000, 10);
+        plant_aged_run(&live_home, "lunchbox.flaky", "260722-195740-m", 1_000, 90);
+        plant_aged_run(state.path(), "web", "260722-195740-m", 1_000, 90);
+        plant_aged_run(&live_home, "web", "260722-195851-m", 2_000, 10);
+        let bases = RunBases {
+            kept: Some(state.path().join(crate::paths::RUNS_LEAF)),
+            live: Some(crate::ephemeral_runs_base(temp.path())),
+        };
+        let boot = Instant::now();
+
+        let seed = boot_activity_seed(
+            &keeping_every_run(bases, &["web"]),
+            &seed_states(&["web", "lunchbox.flaky"]),
+            boot,
+        );
+        let age = seeded_age(&seed, boot, "lunchbox.flaky");
+        assert!(
+            (Duration::from_secs(85)..=Duration::from_secs(120)).contains(&age),
+            "lunchbox.flaky reads its run in flight, not its newer failure: {age:?}"
+        );
+        let age = seeded_age(&seed, boot, "web");
+        assert!(
+            age <= Duration::from_secs(40),
+            "web reads the newer of its kept and live runs: {age:?}"
         );
     }
 
@@ -4784,7 +4858,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         plant_aged_run(home.path(), "web", "260722-195851-m", 1_000, 90);
         let runs = home.path().join(crate::paths::RUNS_LEAF);
-        let (host, _path, _rx, _dir) = started_with_runs(&["web"], Some(runs));
+        let (host, _path, _rx, _dir) = started_with_runs(&["web"], RunBases::kept(runs));
         let seeded = *lock(&host.shared)
             .last_activity_at
             .get("web")
@@ -5299,10 +5373,10 @@ mod tests {
             trigger,
             &[],
             None,
-            Some(keeping_every_run(
-                corpus.path().join(crate::paths::RUNS_LEAF),
+            keeping_every_run(
+                RunBases::kept(corpus.path().join(crate::paths::RUNS_LEAF)),
                 &[],
-            )),
+            ),
             None,
         )
         .unwrap();
@@ -5384,7 +5458,7 @@ mod tests {
         let corpus = crate::parity::run_corpus();
         let runs_base = corpus.path().join(crate::paths::RUNS_LEAF);
         let (with_corpus, corpus_path, _corpus_rx, _corpus_dir) =
-            started_with_runs(&[], Some(runs_base.clone()));
+            started_with_runs(&[], RunBases::kept(runs_base.clone()));
         let no_config = "this daemon has no config to check".to_owned();
         for (path, command, message) in [
             (
@@ -5425,6 +5499,54 @@ mod tests {
     }
 
     #[test]
+    fn a_runs_query_and_the_activity_seed_read_a_run_in_flight_off_the_live_base() {
+        // A run that keeps no dir of its own runs under the daemon's live base: the served
+        // listing carries it with the lane its `with queue` block waits on, whatever the
+        // client's own temp dir holds, and the boot seed reads a service whose only run is
+        // one in flight there.
+        use crate::parity::{split_corpus, CORPUS_SEGMENT, SPLIT_LANE, SPLIT_LIVE_ONLY};
+        let (_state, _temp, bases) = split_corpus();
+        let (host, path, _rx, _dir) = started_with_runs(&[], bases.clone());
+        let mut client = TestClient::connect(&path);
+        client.attach();
+        client.send(&Frame::Command(Command::Runs {
+            service: Some(CORPUS_SEGMENT.to_owned()),
+        }));
+        let Frame::Meta(Meta::Runs { json, .. }) = client.read::<Frame>() else {
+            panic!("the query is answered with the run listing");
+        };
+        let rows = crate::runs::from_document(&json);
+        assert_eq!(rows.len(), 3, "a run mid-copy lists once: {rows:?}");
+        assert_eq!(rows[0].ok, None, "{rows:?}");
+        assert_eq!(rows[0].waiting.as_deref(), Some(SPLIT_LANE), "{rows:?}");
+        drop(host);
+
+        let boot = Instant::now();
+        // The live-only service keeps only its failures, and its run in flight still seeds.
+        let seed = boot_activity_seed(
+            &keeping_every_run(bases.clone(), &[]),
+            &seed_states(&[SPLIT_LIVE_ONLY]),
+            boot,
+        );
+        assert!(
+            seed.contains_key(SPLIT_LIVE_ONLY),
+            "a run in flight is activity: {seed:?}"
+        );
+        assert!(
+            boot_activity_seed(
+                &keeping_every_run(
+                    RunBases::kept(bases.kept.clone().expect("a kept base")),
+                    &[SPLIT_LIVE_ONLY],
+                ),
+                &seed_states(&[SPLIT_LIVE_ONLY]),
+                boot,
+            )
+            .is_empty(),
+            "the kept base alone holds none of it",
+        );
+    }
+
+    #[test]
     fn a_runs_query_is_answered_from_the_daemons_own_corpus() {
         // ADR-0079 §2d, two-sided over a real socket: a client attaches, asks `Command::Runs`,
         // and gets the daemon's own run listing back — the same rows the local reader folds
@@ -5432,7 +5554,7 @@ mod tests {
         // adversarial corpus, so a pool copy, a failed run and an unfinished one all cross.
         let corpus = crate::parity::run_corpus();
         let runs_base = corpus.path().join(crate::paths::RUNS_LEAF);
-        let (host, path, _rx, _dir) = started_with_runs(&[], Some(runs_base.clone()));
+        let (host, path, _rx, _dir) = started_with_runs(&[], RunBases::kept(runs_base.clone()));
 
         let before = crate::status::now_ms();
         let mut client = TestClient::connect(&path);
@@ -5445,7 +5567,7 @@ mod tests {
         assert!(!json.contains('\n'), "the wire spelling is compact: {json}");
         assert_eq!(
             crate::runs::from_document(&json),
-            crate::runs::collect(Some(&runs_base), None, crate::RUNS_LIMIT).unwrap(),
+            crate::runs::collect(&RunBases::kept(runs_base), None, crate::RUNS_LIMIT).unwrap(),
             "the served rows are the ones the local reader folds off the same disk",
         );
         assert!(
@@ -5503,7 +5625,8 @@ mod tests {
             Uds,
         }
         let (_config_dir, config_path) = probeless_config();
-        let (open, open_addr, _open_rx, _open_dir) = started_tcp_auth(AuthPolicy::Open, &[], None);
+        let (open, open_addr, _open_rx, _open_dir) =
+            started_tcp_auth(AuthPolicy::Open, &[], RunBases::default());
         open.set_config_path(&config_path);
         let (gated, gated_addr, _gated_rx, gated_dir) = started_tcp("s3cret", &[]);
         gated.set_config_path(&config_path);
@@ -5568,8 +5691,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Triggers::inert(), &[], None, None, None).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Triggers::inert(),
+            &[],
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .unwrap();
         host.set_config_path(&config_path);
         let running = Arc::clone(&lock(&host.shared).doctor_running);
 
@@ -5711,8 +5842,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, Triggers::inert(), &[], None, None, None).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Triggers::inert(),
+            &[],
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .unwrap();
         let queues = QueueRegistry::new();
         for (name, capacity) in lanes {
             queues.slot(name).set_capacity(*capacity);
@@ -6024,8 +6163,16 @@ mod tests {
             ..service_state_seed(name)
         })
         .collect();
-        let host =
-            SocketHost::start(&path, sender, Triggers::inert(), &seed, None, None, None).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            Triggers::inert(),
+            &seed,
+            None,
+            RunCorpus::default(),
+            None,
+        )
+        .unwrap();
         let queues = QueueRegistry::new();
         queues.slot(lane).set_capacity(3);
         host.set_lanes(Arc::clone(&queues));
@@ -6131,7 +6278,7 @@ mod tests {
             Triggers::inert(),
             &[],
             None,
-            None,
+            RunCorpus::default(),
             Some(daemon),
         )
         .unwrap();
@@ -6198,8 +6345,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sock");
         let (sender, _rx) = control_channel();
-        let host =
-            SocketHost::start(&path, sender, triggers, &[], None, None, Some(daemon)).unwrap();
+        let host = SocketHost::start(
+            &path,
+            sender,
+            triggers,
+            &[],
+            None,
+            RunCorpus::default(),
+            Some(daemon),
+        )
+        .unwrap();
         if let Some(lanes) = lanes {
             host.set_lanes(lanes);
         }
@@ -6347,7 +6502,7 @@ mod tests {
             Triggers::inert(),
             &[],
             None,
-            None,
+            RunCorpus::default(),
             Some(daemon),
         )
         .unwrap();
@@ -6572,7 +6727,7 @@ mod tests {
             started_at: Instant::now(),
             view_state: None,
             quitting_since: None,
-            runs_base: None,
+            run_bases: RunBases::default(),
             daemon_log,
             status: None,
             lanes: None,
@@ -6797,7 +6952,7 @@ mod tests {
         // and Snapshot, the first frames it reads are the next live ones.
         let home = tempfile::tempdir().unwrap();
         let runs = planted_runs_base(&home, "web");
-        let (host, path, _rx, _dir) = started_with_runs(&["web"], Some(runs));
+        let (host, path, _rx, _dir) = started_with_runs(&["web"], RunBases::kept(runs));
         let log = log_sink("web", &host);
         let trace = trace_sink("web", &host);
         log.write_line(EngineLogStream::Stdout, b"[web] before-attach\n");
@@ -6840,7 +6995,7 @@ mod tests {
     /// Decodes the pre-framed served lines into [`Frame`]s — the test reader for the served
     /// backfill's tree+log burst.
     fn served_frames(runs_base: &Path, services: &[(String, bool)]) -> Vec<Frame> {
-        served_backfill_lines(runs_base, services)
+        served_backfill_lines(&RunBases::kept(runs_base), services)
             .iter()
             .map(|line| {
                 proto::from_line::<Frame>(line.trim_end())

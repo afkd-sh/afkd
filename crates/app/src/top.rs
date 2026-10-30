@@ -1506,8 +1506,8 @@ fn dispatch_top_control(
 }
 
 /// The model a fresh attach starts from: [`seed_from_snapshot`], then, on a local attach,
-/// every service's run tree, peek and log from its latest persisted run. A TCP client gets
-/// the tree as a `Frame::Backfill` burst instead.
+/// every service's run tree, peek and log from its latest run, kept or in flight. A TCP client
+/// gets the tree as a `Frame::Backfill` burst instead.
 fn attached_model(attached: &Attached, target: &Target) -> DashboardModel {
     let mut model = seed_from_snapshot(
         &attached.services,
@@ -1522,7 +1522,7 @@ fn attached_model(attached: &Attached, target: &Target) -> DashboardModel {
         crate::backfill::backfill_latest_runs(
             &mut model,
             &attached.services,
-            crate::paths::state_dir().as_deref(),
+            &crate::backfill::RunBases::from_env(),
         );
     }
     model
@@ -5640,7 +5640,7 @@ mod tests {
             crate::host::Triggers::inert(),
             &[seed_service()],
             Some(tcp),
-            None,
+            crate::backfill::RunCorpus::default(),
             None,
         )
         .unwrap();

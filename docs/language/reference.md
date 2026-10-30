@@ -2921,7 +2921,7 @@ _ = daemon.reset_capacity(heavy)
 - **Capacity.** A block holding a place counts against the lane's capacity as a run does. A paused lane holds the block, and a capacity set by `daemon.set_capacity`, the CLI or the dashboard lets it in (§9.3).
 - **A lane the run holds.** A block on a lane the run already holds, through its service's `queue` or an enclosing `with queue(…)`, goes straight through and takes no second place, so a lane of capacity 1 never waits on itself. The `parallel` branches inside such a block hold it too. `on_start` and `on_stop` hold no lane, so a block in them waits for its place.
 - **The wait is part of the run.** The run has started when its block waits, so the wait counts in the run's time, in `afkd runs` and the dashboard alike, and it has no bound of its own. A stop or a drain during the wait ends it: the run fails at the `with` with `stopped while waiting on queue <lane>`, and the block does not run. A block whose lane is free still runs after a stop, as every other statement does (§17.6).
-- **What shows the wait.** While a block waits, `afkd top` shows its service `Queued`, with `waiting on <lane>` on its info page, `afkd status` shows it `queued` on the lane, `afkd runs` lists the run's outcome as `waiting on <lane>` for a service that keeps every run (`keep_runs always`, §10.5), and the run tree holds a `⏳` node for the wait beside the block's `🚦` node (§17.7).
+- **What shows the wait.** While a block waits, `afkd top` shows its service `Queued`, with `waiting on <lane>` on its info page, `afkd status` shows it `queued` on the lane, `afkd runs` lists the run's outcome as `waiting on <lane>`, and the run tree holds a `⏳` node for the wait beside the block's `🚦` node (§17.7).
 - **Two lanes.** Two runs that take two lanes in opposite orders can each wait for the other's place for ever. Take lanes in one order everywhere.
 
 ```afkd
@@ -3160,7 +3160,7 @@ Each run has a directory, `runs/<identity>/<run id>/`, holding its log, its trac
 
 Under a tracker trigger each attempt is a run of its own, so an item that fails once and then succeeds keeps the failed attempt and drops the clean one.
 
-`afkd runs`, `afkd trace` and the run tree `afkd top` fills in when it attaches read the kept runs, so under the default they show a service's failures, and a run in flight sits in `$TMPDIR`, where they do not look. A service whose every run is to be read back writes `keep_runs always`.
+`afkd runs`, `afkd trace` and the run tree `afkd top` fills in when it attaches read a run in flight from `$TMPDIR/afkd/runs/` as well as the kept runs, so under the default they show a service's failures and the runs it has in flight. A remote `afkd runs` or `afkd top` reads the daemon's own `$TMPDIR`. A local one reads its own, so run it with the daemon's.
 
 ### 10.6 Instances
 

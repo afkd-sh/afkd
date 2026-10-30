@@ -7,7 +7,9 @@
 //! the overlap with the live stream fold once. A TCP client has no path, so the daemon performs
 //! this same read and serves it as backfill frames; only who reads the file differs. The daemon's
 //! two boot seeds live here as well, so the daemon and a client share one definition of a run
-//! ([`is_run_node`]). Best-effort throughout, on the default `<state dir>/runs` only.
+//! ([`is_run_node`]). Best-effort throughout. Every reader reads a service's runs off its
+//! [`RunBases`]: the kept `<state dir>/runs`, and the live `<temp>/afkd/runs` a run that keeps
+//! no dir of its own runs under until it ends.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,9 +21,76 @@ use afkd_engine::trace::{NodeKind, NodeStatus, TraceEvent};
 use afkd_tui::{DashboardModel, LogLine, LOG_RING_CAPACITY, TRACE_TREE_CAPACITY};
 
 use crate::logfile;
-use crate::paths::RUNS_LEAF;
+use crate::paths::{self, RUNS_LEAF};
 use crate::proto::ServiceState;
 use crate::tracefile::{self, RunSpan};
+
+/// Where one daemon's run dirs sit: the kept base a finished run persists under, and the live
+/// base a run that keeps no dir of its own (`keep_runs on_fail`, `persist_runs false`) runs
+/// under until it ends. A run is read from either, so one still in flight lists, traces and
+/// backfills like a kept one. `None` reads nothing there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RunBases {
+    /// The kept base, `<state dir>/runs`.
+    pub(crate) kept: Option<PathBuf>,
+    /// The live base, `<temp>/afkd/runs`.
+    pub(crate) live: Option<PathBuf>,
+}
+
+impl RunBases {
+    /// This process's bases, off its state dir and its temp dir: the daemon builds its own
+    /// with it, and so does every local reader, so both read by one rule.
+    pub(crate) fn from_env() -> Self {
+        Self {
+            kept: paths::state_dir().map(|state| state.join(RUNS_LEAF)),
+            live: Some(crate::ephemeral_runs_base(&std::env::temp_dir())),
+        }
+    }
+
+    /// Bases with no live one, `base` the kept `runs/`: a test over one corpus reads only it.
+    #[cfg(test)]
+    pub(crate) fn kept(base: impl Into<PathBuf>) -> Self {
+        Self {
+            kept: Some(base.into()),
+            live: None,
+        }
+    }
+
+    /// One service's dirs under both bases, `segment` already folded through `name_segment`.
+    pub(crate) fn segment(&self, segment: &str) -> ServiceRuns {
+        ServiceRuns {
+            kept: self.kept.as_ref().map(|base| base.join(segment)),
+            live: self.live.as_ref().map(|base| base.join(segment)),
+        }
+    }
+}
+
+/// One service's run dirs, kept first: what every run reader lists through
+/// [`recent_run_dirs`].
+#[derive(Debug, Clone)]
+pub(crate) struct ServiceRuns {
+    kept: Option<PathBuf>,
+    live: Option<PathBuf>,
+}
+
+impl ServiceRuns {
+    /// One service's kept dir alone: a test over one corpus reads only it.
+    #[cfg(test)]
+    pub(crate) fn kept(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            kept: Some(dir.into()),
+            live: None,
+        }
+    }
+
+    /// Whether either dir exists.
+    pub(crate) fn exists(&self) -> bool {
+        [&self.kept, &self.live]
+            .into_iter()
+            .flatten()
+            .any(|dir| dir.is_dir())
+    }
+}
 
 /// The tree backfill's window for one service: the run dirs it folds and their events, both
 /// oldest first, read once. The last dir is also the log tail's anchor, never a second picker.
@@ -52,7 +121,7 @@ struct RunTrace {
 /// fold evicts a superset down to exactly what a connected client keeps. The generation stop
 /// is an optimisation, the fold's own guard the boundary, so an equal-mtime pair it cannot
 /// order just truncates the history.
-pub(crate) fn tree_backfill_window(service_runs: &Path) -> TreeBackfill {
+pub(crate) fn tree_backfill_window(service_runs: &ServiceRuns) -> TreeBackfill {
     let mut kept: Vec<(PathBuf, Vec<TraceEvent>)> = Vec::new();
     // The generation's retained floor.
     let mut oldest_min = u64::MAX;
@@ -109,22 +178,18 @@ fn read_run_trace(dir: &Path) -> Option<RunTrace> {
     })
 }
 
-/// Folds each service's latest persisted runs into `model`, tree and log tail, on every local
-/// attach and reconnect: after the snapshot seed and before any wire frame, so backfilled
-/// content precedes live content. `state` `None` backfills nothing.
+/// Folds each service's latest runs, kept or in flight, into `model`, tree and log tail, on
+/// every local attach and reconnect: after the snapshot seed and before any wire frame, so
+/// backfilled content precedes live content. Bases that are both `None` backfill nothing.
 pub(crate) fn backfill_latest_runs(
     model: &mut DashboardModel,
     services: &[ServiceState],
-    state: Option<&Path>,
+    bases: &RunBases,
 ) {
-    let Some(state) = state else {
-        return;
-    };
-    let runs_base = state.join(RUNS_LEAF);
     for svc in services {
         let busy = svc.busy_ms != 0;
         // The wire name and the run dir are one identity, through `name_segment`.
-        let service_runs = runs_base.join(afkd_lang::name_segment(&svc.name));
+        let service_runs = bases.segment(&afkd_lang::name_segment(&svc.name));
         // Oldest first, so a newer generation's first root clears the prior one through the
         // tree's own generation guard.
         let window = tree_backfill_window(&service_runs);
@@ -213,21 +278,29 @@ fn records_a_run(path: &Path) -> bool {
             .any(is_run_node)
 }
 
-/// A service's newest `n` real run dirs, oldest first, ordered by mtime with a name tiebreak:
-/// the run grammar's `-<ms>` conflict segment makes lexical order wrong within a second. Only
-/// stats, never reads a trace.
-fn recent_run_dirs(service_runs: &Path, n: usize) -> Vec<PathBuf> {
-    let Ok(read) = std::fs::read_dir(service_runs) else {
-        return Vec::new();
-    };
+/// A service's newest `n` real run dirs across both its dirs, oldest first, ordered by mtime
+/// with a name tiebreak: the run grammar's `-<ms>` conflict segment makes lexical order wrong
+/// within a second. A run in both, which a failed run is while it is copied from the live dir
+/// to the kept one, is read once, from the kept dir; a kept copy with no `trace.jsonl` yet is
+/// not a real run dir, so the live one stands in for it. Only stats, never reads a trace.
+fn recent_run_dirs(service_runs: &ServiceRuns, n: usize) -> Vec<PathBuf> {
     let mut dirs: Vec<(SystemTime, std::ffi::OsString, PathBuf)> = Vec::new();
-    for entry in read.flatten() {
-        let Ok(meta) = entry.metadata() else { continue };
-        if !is_real_run_dir(&entry.path()) {
+    let mut seen: HashSet<std::ffi::OsString> = HashSet::new();
+    for base in [&service_runs.kept, &service_runs.live]
+        .into_iter()
+        .flatten()
+    {
+        let Ok(read) = std::fs::read_dir(base) else {
             continue;
+        };
+        for entry in read.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if !is_real_run_dir(&entry.path()) || !seen.insert(entry.file_name()) {
+                continue;
+            }
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            dirs.push((mtime, entry.file_name(), entry.path()));
         }
-        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        dirs.push((mtime, entry.file_name(), entry.path()));
     }
     dirs.sort_by(|(at, an, _), (bt, bn, _)| (at, an).cmp(&(bt, bn)));
     if dirs.len() > n {
@@ -239,7 +312,7 @@ fn recent_run_dirs(service_runs: &Path, n: usize) -> Vec<PathBuf> {
 /// The newest run dir that recorded a run, for the daemon's boot activity seed: an arming dir
 /// or a runless lifecycle dir's instant is not activity. Uncapped, unlike the window, since the
 /// last real run may sit past its generation stop; bounded by stopping at the first run found.
-pub(crate) fn newest_recorded_run_dir(service_runs: &Path) -> Option<PathBuf> {
+pub(crate) fn newest_recorded_run_dir(service_runs: &ServiceRuns) -> Option<PathBuf> {
     recent_run_dirs(service_runs, usize::MAX)
         .into_iter()
         .rev()
@@ -264,7 +337,7 @@ pub(crate) struct RunEntry {
 /// A service's newest `n` run-bearing dirs, newest first: the reader behind `afkd runs`, from
 /// the same primitives as the backfill and the seeds. Capped after the run filter, or `n`
 /// newer arming dirs would hide every run.
-pub(crate) fn run_listing(service_runs: &Path, n: usize) -> Vec<RunEntry> {
+pub(crate) fn run_listing(service_runs: &ServiceRuns, n: usize) -> Vec<RunEntry> {
     recent_run_dirs(service_runs, usize::MAX)
         .into_iter()
         .rev()
@@ -287,18 +360,22 @@ pub(crate) fn run_listing(service_runs: &Path, n: usize) -> Vec<RunEntry> {
         .collect()
 }
 
-/// The services with a run corpus: the on-disk segments under `<state dir>/runs/`, sorted. Not
-/// registry names, since the fold is not reversible, which is what lets a pool copy list.
-pub(crate) fn service_segments(runs_base: &Path) -> Vec<String> {
-    let Ok(read) = std::fs::read_dir(runs_base) else {
-        return Vec::new();
-    };
-    let mut segments: Vec<String> = read
+/// The services with a run corpus: the on-disk segments under either base, sorted and each
+/// once. Not registry names, since the fold is not reversible, which is what lets a pool copy
+/// list.
+pub(crate) fn service_segments(bases: &RunBases) -> Vec<String> {
+    let mut segments: Vec<String> = [&bases.kept, &bases.live]
+        .into_iter()
         .flatten()
-        .filter(|entry| entry.path().is_dir())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter_map(|base| std::fs::read_dir(base).ok())
+        .flat_map(|read| {
+            read.flatten()
+                .filter(|entry| entry.path().is_dir())
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        })
         .collect();
     segments.sort();
+    segments.dedup();
     segments
 }
 
@@ -317,16 +394,44 @@ pub(crate) struct RunHistory {
     pub(crate) ok_run_time_total_ms: u64,
 }
 
-/// The daemon's run corpus as its two boot seeds read it: the `<state dir>/runs` base, and the
-/// services whose kept run dirs are every run they made. A `keep_runs always` service keeps
-/// them all. A `keep_runs on_fail` service keeps only its failures, so its dirs seed nothing:
-/// they would count every run as a fault and date its last activity to its last failure.
-#[derive(Debug, Clone)]
+/// The daemon's run corpus as its two boot seeds read it: its [`RunBases`], and the services
+/// whose kept run dirs are every run they made. A `keep_runs always` service keeps them all. A
+/// `keep_runs on_fail` service keeps only its failures, so its kept dirs seed nothing: they
+/// would count every run as a fault and date its last activity to its last failure. A run any
+/// service still has in flight on the live base is its newest activity all the same.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct RunCorpus {
-    /// The daemon's `<state dir>/runs`.
-    pub(crate) base: PathBuf,
+    /// The daemon's kept and live bases.
+    pub(crate) bases: RunBases,
     /// The registry names of the services under `keep_runs always`.
     pub(crate) keeps_every_run: HashSet<String>,
+}
+
+impl RunCorpus {
+    /// The dirs that are `name`'s whole run history: its kept dir, for a service that keeps
+    /// every run, and `None` for any other. A run in flight is not history yet.
+    pub(crate) fn history_runs(&self, name: &str) -> Option<ServiceRuns> {
+        self.keeps_every_run.contains(name).then(|| ServiceRuns {
+            live: None,
+            ..self.service_runs(name)
+        })
+    }
+
+    /// The dirs that date `name`'s last activity: its live dir, and its kept dir too for a
+    /// service that keeps every run.
+    pub(crate) fn activity_runs(&self, name: &str) -> ServiceRuns {
+        let mut runs = self.service_runs(name);
+        if !self.keeps_every_run.contains(name) {
+            runs.kept = None;
+        }
+        runs
+    }
+
+    /// `name`'s dirs under both bases. The registry name and the run dir are one identity,
+    /// through `name_segment`.
+    fn service_runs(&self, name: &str) -> ServiceRuns {
+        self.bases.segment(&afkd_lang::name_segment(name))
+    }
 }
 
 /// Folds each seeded service's whole run history on disk into a [`RunHistory`]: the daemon's
@@ -337,17 +442,12 @@ pub(crate) struct RunCorpus {
 /// that re-runs its `init` on every reload. A service with no history gets no key, and so does
 /// one that keeps only its failures, since its failures alone are not its history.
 pub(crate) fn run_history_seed(
-    corpus: Option<&RunCorpus>,
+    corpus: &RunCorpus,
     seed: &[ServiceState],
 ) -> HashMap<String, RunHistory> {
-    let Some(corpus) = corpus else {
-        return HashMap::new();
-    };
     seed.iter()
-        .filter(|s| corpus.keeps_every_run.contains(&s.name))
         .filter_map(|s| {
-            // The registry name and the run dir are one identity, through `name_segment`.
-            let service_runs = corpus.base.join(afkd_lang::name_segment(&s.name));
+            let service_runs = corpus.history_runs(&s.name)?;
             let mut history = RunHistory::default();
             for dir in recent_run_dirs(&service_runs, usize::MAX) {
                 let Some((succeeded, elapsed_ms)) = run_verdict(&dir) else {
@@ -796,7 +896,7 @@ mod tests {
             state_ms: None,
             ..service_state("web", 0)
         };
-        backfill_latest_runs(&mut model, &[svc], Some(home.path()));
+        backfill_latest_runs(&mut model, &[svc], &kept_under(home.path()));
         let keymap = Keymap::default();
         let cell = &list_view(&model, Instant::now(), Keys::from(&keymap)).rows[0].liveness;
         assert!(
@@ -809,7 +909,11 @@ mod tests {
         // folded — so this is not "nothing on disk", it is "the daemon says this service has
         // not run".
         let mut blank = model_with_card("web");
-        backfill_latest_runs(&mut blank, &[service_state("web", 0)], Some(home.path()));
+        backfill_latest_runs(
+            &mut blank,
+            &[service_state("web", 0)],
+            &kept_under(home.path()),
+        );
         assert!(
             !blank.cards[0].trace.is_empty(),
             "the fixture's disk really is foldable — the tree half read it",
@@ -872,7 +976,11 @@ mod tests {
         std::fs::write(run_dir.join(RUN_LOG_FILE), &body).expect("write log");
 
         let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 4200)], Some(home.path()));
+        backfill_latest_runs(
+            &mut model,
+            &[service_state("web", 4200)],
+            &kept_under(home.path()),
+        );
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
         assert_eq!(card.trace.len(), 3, "the busy tree is still seeded");
         let got: Vec<String> = card.log.iter().map(|e| e.text.clone()).collect();
@@ -923,7 +1031,11 @@ mod tests {
         write_run(home.path(), "web", "260714-093015"); // hello / bye
 
         let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+        backfill_latest_runs(
+            &mut model,
+            &[service_state("web", 0)],
+            &kept_under(home.path()),
+        );
         model.apply_log(LogLine {
             service: "web".into(),
             stream: LogStream::Stdout,
@@ -973,27 +1085,30 @@ mod tests {
         std::fs::write(base.join("stray"), "").expect("touch file");
 
         assert_eq!(
-            newest_recorded_run_dir(&base).as_ref(),
+            newest_recorded_run_dir(&ServiceRuns::kept(&base)).as_ref(),
             Some(&conflict),
             "the newest run wins over the abandoned newest and the later name",
         );
         // The tree folds these same run dirs; its newest entry is the seed's pick — one
         // definition of "a real run" shared by both paths.
         assert_eq!(
-            newest_recorded_run_dir(&base).as_ref(),
-            tree_backfill_window(&base).dirs.last(),
+            newest_recorded_run_dir(&ServiceRuns::kept(&base)).as_ref(),
+            tree_backfill_window(&ServiceRuns::kept(&base)).dirs.last(),
             "the picker is the tree window's newest entry, not a second reader",
         );
 
         // Missing / empty / abandoned-only dirs yield None → the seed writes no key → blank.
-        assert!(newest_recorded_run_dir(&home.path().join("absent")).is_none());
+        assert!(newest_recorded_run_dir(&ServiceRuns::kept(home.path().join("absent"))).is_none());
         let empty = home.path().join("empty");
         std::fs::create_dir_all(&empty).expect("mkdir empty");
-        assert!(newest_recorded_run_dir(&empty).is_none());
+        assert!(newest_recorded_run_dir(&ServiceRuns::kept(&empty)).is_none());
         let arming = tempfile::tempdir().expect("tempdir");
         write_abandoned_dir(arming.path(), "fresh", "260716-120830");
         assert!(
-            newest_recorded_run_dir(&arming.path().join(RUNS_LEAF).join("fresh")).is_none(),
+            newest_recorded_run_dir(&ServiceRuns::kept(
+                arming.path().join(RUNS_LEAF).join("fresh")
+            ))
+            .is_none(),
             "a service whose only dir is a minted arming dir has no real run",
         );
     }
@@ -1069,7 +1184,11 @@ mod tests {
 
         // The tree folds only the run's node — the lifecycle dir took no slot.
         let mut model = model_with_card("digest");
-        backfill_latest_runs(&mut model, &[service_state("digest", 0)], Some(home.path()));
+        backfill_latest_runs(
+            &mut model,
+            &[service_state("digest", 0)],
+            &kept_under(home.path()),
+        );
         let card = model
             .cards
             .iter()
@@ -1082,7 +1201,7 @@ mod tests {
         );
         // …and the seed anchors on that same run, not the reload — both exclude the reload dir.
         assert_eq!(
-            newest_recorded_run_dir(&base).as_ref(),
+            newest_recorded_run_dir(&ServiceRuns::kept(&base)).as_ref(),
             Some(&run),
             "the seed and the tree agree: the reload lifecycle dir counts for neither",
         );
@@ -1101,7 +1220,7 @@ mod tests {
         backfill_latest_runs(
             &mut cmd_model,
             &[service_state("digest", 0)],
-            Some(cmd_home.path()),
+            &kept_under(cmd_home.path()),
         );
         let cmd_card = cmd_model
             .cards
@@ -1114,7 +1233,7 @@ mod tests {
             "the sandbox wrapper with a cmd child folds into the tree (a run)",
         );
         assert_eq!(
-            newest_recorded_run_dir(&cmd_base).as_ref(),
+            newest_recorded_run_dir(&ServiceRuns::kept(&cmd_base)).as_ref(),
             Some(&cmd_run),
             "and the seed anchors on it too — both count it",
         );
@@ -1144,7 +1263,11 @@ mod tests {
         set_mtime(&newer, 2_000);
 
         let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+        backfill_latest_runs(
+            &mut model,
+            &[service_state("web", 0)],
+            &kept_under(home.path()),
+        );
 
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
         let lines: Vec<&str> = card.log.iter().map(|e| e.text.as_str()).collect();
@@ -1160,7 +1283,7 @@ mod tests {
         // A `None` home, a service with no runs dir, and a truncated trace all degrade
         // to nothing without panicking.
         let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], None);
+        backfill_latest_runs(&mut model, &[service_state("web", 0)], &RunBases::default());
         assert!(model
             .cards
             .iter()
@@ -1182,7 +1305,11 @@ mod tests {
         std::fs::write(run_dir.join(RUN_LOG_FILE), "260714 09:30:15.250 [web] tail")
             .expect("partial log");
 
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+        backfill_latest_runs(
+            &mut model,
+            &[service_state("web", 0)],
+            &kept_under(home.path()),
+        );
         let card = model.cards.iter().find(|c| c.name == "web").expect("card");
         // The garbage trace parsed no complete node, so it confirms no run: the dir is excluded
         // from the run list, taking neither a tree slot nor the log anchor. A trace with no
@@ -1241,7 +1368,7 @@ mod tests {
         }
 
         // The window: gen B's five dirs, oldest→newest, and not one of gen A's.
-        let window = tree_backfill_window(&base);
+        let window = tree_backfill_window(&ServiceRuns::kept(&base));
         assert_eq!(window.dirs.len(), 5, "the window is gen B's five run dirs");
         assert!(
             !window.dirs.iter().any(|d| a_dirs.contains(d)),
@@ -1254,7 +1381,7 @@ mod tests {
         backfill_latest_runs(
             &mut model,
             &[service_state("afkd.discuss", 4200)],
-            Some(home.path()),
+            &kept_under(home.path()),
         );
         let attached = model.cards[0].trace.clone();
 
@@ -1362,7 +1489,7 @@ mod tests {
         }
 
         let kept = TRACE_TREE_CAPACITY.div_ceil(PER_RUN as usize);
-        let window = tree_backfill_window(&base);
+        let window = tree_backfill_window(&ServiceRuns::kept(&base));
         assert_eq!(
             window.dirs.len(),
             kept,
@@ -1378,7 +1505,11 @@ mod tests {
         assert_eq!(names.last().map(String::as_str), Some("260726-073013-m"));
 
         let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+        backfill_latest_runs(
+            &mut model,
+            &[service_state("web", 0)],
+            &kept_under(home.path()),
+        );
         let card = &model.cards[0];
         assert_eq!(
             card.trace.len(),
@@ -1413,13 +1544,17 @@ mod tests {
         set_mtime(&b, 2_000);
 
         assert_eq!(
-            tree_backfill_window(&base).dirs,
+            tree_backfill_window(&ServiceRuns::kept(&base)).dirs,
             vec![b],
             "the window stops before the older generation, with no collision to go on",
         );
 
         let mut model = model_with_card("web");
-        backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home.path()));
+        backfill_latest_runs(
+            &mut model,
+            &[service_state("web", 0)],
+            &kept_under(home.path()),
+        );
         let card = &model.cards[0];
         assert_eq!(card.trace.roots(), &[2], "gen B's root only");
         assert_eq!(
@@ -1459,7 +1594,7 @@ mod tests {
         // A stray file is not a run dir.
         std::fs::write(base.join("stray"), "").expect("touch stray");
 
-        let dirs = recent_run_dirs(&base, 8);
+        let dirs = recent_run_dirs(&ServiceRuns::kept(&base), 8);
         let names: Vec<String> = dirs
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
@@ -1476,10 +1611,10 @@ mod tests {
         );
 
         // A missing / empty service dir yields an empty vec.
-        assert!(recent_run_dirs(&dir.path().join("absent"), 8).is_empty());
+        assert!(recent_run_dirs(&ServiceRuns::kept(dir.path().join("absent")), 8).is_empty());
         let empty = dir.path().join("empty");
         std::fs::create_dir_all(&empty).expect("mkdir empty");
-        assert!(recent_run_dirs(&empty, 8).is_empty());
+        assert!(recent_run_dirs(&ServiceRuns::kept(&empty), 8).is_empty());
     }
 
     /// Plants an **abandoned** forced-run dir: minted, a 0-byte `run.log`, no `trace.jsonl`.
@@ -1512,7 +1647,7 @@ mod tests {
         assert!(!is_real_run_dir(&abandoned));
 
         // The tree/log source excludes the abandoned dir and holds only real runs.
-        let recent = recent_run_dirs(&base, 8);
+        let recent = recent_run_dirs(&ServiceRuns::kept(&base), 8);
         assert!(
             !recent.iter().any(|p| p == &abandoned),
             "recent_run_dirs excludes the abandoned dir",
@@ -1532,7 +1667,7 @@ mod tests {
         // The daemon's activity seed reads the same run list's newest entry too, so the abandoned
         // dir is reported as activity on neither path.
         assert_eq!(
-            newest_recorded_run_dir(&base).as_ref(),
+            newest_recorded_run_dir(&ServiceRuns::kept(&base)).as_ref(),
             Some(&real_new),
             "the activity seed anchors on the newest run, like the log",
         );
@@ -1578,7 +1713,7 @@ mod tests {
         // Fold the fixed disk into a fresh model, returning the peek + roots projection.
         let fold = |home: &Path| -> (Vec<u64>, Vec<(u64, String, TreeStatus)>) {
             let mut model = model_with_card("web");
-            backfill_latest_runs(&mut model, &[service_state("web", 0)], Some(home));
+            backfill_latest_runs(&mut model, &[service_state("web", 0)], &kept_under(home));
             let card = model.cards.iter().find(|c| c.name == "web").expect("card");
             let roots = card.trace.roots().to_vec();
             let recent = card
@@ -1669,9 +1804,80 @@ mod tests {
     /// always` does.
     fn corpus(base: PathBuf, names: &[&str]) -> RunCorpus {
         RunCorpus {
-            base,
+            bases: RunBases::kept(base),
             keeps_every_run: names.iter().map(|name| (*name).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn a_service_lists_its_runs_off_both_bases_each_once() {
+        // The kept base holds a failed run and one copied there whole, the live base that
+        // copy's source and a run in flight. Every run lists once, newest first, the one in
+        // flight with no verdict and the lane it waits on; the run in both is read from the
+        // kept base. A kept copy with no trace yet is half copied, so the live dir stands in.
+        use crate::parity::{
+            split_corpus, write_corpus_run, CORPUS_SEGMENT, SPLIT_COPIED_RUN, SPLIT_LANE,
+            SPLIT_LIVE_ONLY, SPLIT_LIVE_RUN,
+        };
+        let (state, _temp, bases) = split_corpus();
+        let service = bases.segment(CORPUS_SEGMENT);
+        let listed = run_listing(&service, 10);
+        let names: Vec<&str> = listed.iter().map(|entry| entry.run.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                SPLIT_LIVE_RUN,
+                SPLIT_COPIED_RUN,
+                "260905-074410-card-0uVBm0aV-1"
+            ]
+        );
+        assert_eq!(listed[0].verdict, None);
+        assert_eq!(listed[0].waiting.as_deref(), Some(SPLIT_LANE));
+        assert_eq!(listed[1].verdict, Some((false, 61_000)));
+        let kept = bases.kept.clone().expect("a kept base");
+        let live = bases.live.clone().expect("a live base");
+        let dirs = recent_run_dirs(&service, 10);
+        assert!(
+            dirs.contains(&kept.join(CORPUS_SEGMENT).join(SPLIT_COPIED_RUN)),
+            "{dirs:?}"
+        );
+        assert!(
+            !dirs.contains(&live.join(CORPUS_SEGMENT).join(SPLIT_COPIED_RUN)),
+            "{dirs:?}"
+        );
+
+        let half = "260905-111500-card-Up7Cr4Pl-1";
+        write_corpus_run(
+            live.parent().expect("the live home"),
+            CORPUS_SEGMENT,
+            half,
+            &[open_ev(40, None, "./deploy.sh"), close_ev(40)],
+            60,
+        );
+        write_corpus_run(state.path(), CORPUS_SEGMENT, half, &[], 60);
+        let dirs = recent_run_dirs(&service, 10);
+        assert!(
+            dirs.contains(&live.join(CORPUS_SEGMENT).join(half)),
+            "a half copy falls through to the live dir: {dirs:?}"
+        );
+        assert_eq!(run_listing(&service, 10).len(), 4);
+
+        assert_eq!(
+            service_segments(&bases),
+            [CORPUS_SEGMENT, SPLIT_LIVE_ONLY],
+            "the segments of both bases, each once"
+        );
+        assert_eq!(
+            service_segments(&RunBases::kept(kept)),
+            [CORPUS_SEGMENT],
+            "the kept base alone has no run of the live-only service"
+        );
+    }
+
+    /// The bases of a daemon whose state dir is `home`, with no live base: the kept corpus a
+    /// fixture writes under `<home>/runs`.
+    fn kept_under(home: &Path) -> RunBases {
+        RunBases::kept(home.join(RUNS_LEAF))
     }
 
     /// The run history [`run_history_seed`] folds for `service` off `base`'s runs base — the
@@ -1679,7 +1885,7 @@ mod tests {
     /// every run.
     fn history_of(base: &Path, service: &str) -> RunHistory {
         run_history_seed(
-            Some(&corpus(base.join(RUNS_LEAF), &[service])),
+            &corpus(base.join(RUNS_LEAF), &[service]),
             &[service_state(service, 0)],
         )
         .get(service)
@@ -1712,10 +1918,7 @@ mod tests {
             service_state("keeper", 0),
         ];
 
-        let history = run_history_seed(
-            Some(&corpus(scratch.path().join(RUNS_LEAF), &["keeper"])),
-            &seed,
-        );
+        let history = run_history_seed(&corpus(scratch.path().join(RUNS_LEAF), &["keeper"]), &seed);
         assert!(
             !history.contains_key("lunchbox.flaky"),
             "an on_fail service's kept failures are not its run history: {history:?}",
@@ -1927,7 +2130,10 @@ mod tests {
             };
             assert_eq!(run_verdict(&dir), want, "{label}: {events:?}");
             // An unfinished run still lists, as a run to `trace`.
-            let listed = run_listing(&scratch.path().join(RUNS_LEAF).join("loop"), 10);
+            let listed = run_listing(
+                &ServiceRuns::kept(scratch.path().join(RUNS_LEAF).join("loop")),
+                10,
+            );
             assert_eq!(listed.len(), 1, "{label}: {listed:?}");
             assert_eq!(listed[0].run, run, "{label}");
             assert_eq!(listed[0].verdict, want, "{label}");
@@ -1988,7 +2194,10 @@ mod tests {
                 &events,
                 ended,
             );
-            let listed = run_listing(&scratch.path().join(RUNS_LEAF).join("lun.blocker"), 10);
+            let listed = run_listing(
+                &ServiceRuns::kept(scratch.path().join(RUNS_LEAF).join("lun.blocker")),
+                10,
+            );
             assert_eq!(listed.len(), 1, "{label}: {listed:?}");
             assert_eq!(listed[0].waiting.as_deref(), want, "{label}");
             assert_eq!(listed[0].verdict, ended, "{label}");
@@ -2005,15 +2214,19 @@ mod tests {
         let scratch = tempfile::tempdir().expect("tempdir");
         let seed = [service_state("digest", 0), service_state("ghost", 0)];
         assert!(
-            run_history_seed(None, &seed).is_empty(),
+            run_history_seed(
+                &RunCorpus {
+                    keeps_every_run: ["digest", "ghost"].map(str::to_owned).into(),
+                    ..RunCorpus::default()
+                },
+                &seed
+            )
+            .is_empty(),
             "no runs base means no history at all",
         );
         assert!(
             run_history_seed(
-                Some(&corpus(
-                    scratch.path().join("nowhere"),
-                    &["digest", "ghost"]
-                )),
+                &corpus(scratch.path().join("nowhere"), &["digest", "ghost"]),
                 &seed
             )
             .is_empty(),
@@ -2033,10 +2246,7 @@ mod tests {
         }
 
         let history = run_history_seed(
-            Some(&corpus(
-                scratch.path().join(RUNS_LEAF),
-                &["digest", "ghost"],
-            )),
+            &corpus(scratch.path().join(RUNS_LEAF), &["digest", "ghost"]),
             &seed,
         );
         assert!(

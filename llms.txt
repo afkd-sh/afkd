@@ -64,7 +64,8 @@ afkd --install FILE                       copy a .afkd file into the daemon's co
                                           of that name is there
 afkd [@host[:port]] top                   attach the dashboard, locally or to the daemon the
                                           @target names; a local attach seeds each service's
-                                          tree/peek/log from its latest persisted run
+                                          tree/peek/log from its latest run, kept or in
+                                          flight
 afkd [@host[:port]] validate [PATH]       parse + type-check a config offline, then exit — this
                                           host's file, or the one the @target's daemon has on
                                           its disk (the target answers for the daemon's own
@@ -95,8 +96,8 @@ afkd self-uninstall [--yes [--config]] [--dry-run]
                                           too, --dry-run only lists
 afkd [@host[:port]] runs [SERVICE]        list a daemon's run corpus, newest first; the
                                           <svc>/<run> pair feeds afkd trace
-afkd trace <svc>/<run>                    render a completed run's tree offline from its
-                                          trace.jsonl
+afkd trace <svc>/<run>                    render a run's tree offline from its
+                                          trace.jsonl, ended or still running
 afkd [@host] start|stop|restart|run SERVICE
                                           send one operator verb to a daemon and report what it
                                           did
@@ -757,10 +758,12 @@ By default (`on_fail`) it runs under `$TMPDIR/afkd/runs/<identity>/<run id>/`, i
 after a success, and is moved onto `runs/<identity>/<run id>/` after a fault or a park,
 transcripts included, so a clean run leaves nothing on disk while a failure still lands
 where you look. `keep_runs always` runs every run under `runs/<identity>/<run id>/` and
-keeps it. `afkd runs`, `afkd trace` and `afkd top`'s run tree read the kept runs, so
-under the default they show a service's failures and not a run in flight. A restarted
-daemon seeds `afkd top`'s run counts and last activity from the kept runs only under
-`always`; an `on_fail` service starts them afresh. On a tracker each attempt is its own run.
+keeps it. `afkd runs`, `afkd trace` and the tree `afkd top` fills in on attach read a run
+in flight from `$TMPDIR/afkd/runs/` as well as the kept runs; a remote `afkd runs` or
+`afkd top` reads the daemon's `$TMPDIR`, a local one its own. A restarted daemon seeds
+`afkd top`'s run counts and last activity from the kept runs only under `always`; an
+`on_fail` service starts them afresh, and a run of any service still in
+`$TMPDIR/afkd/runs/` dates its last activity. On a tracker each attempt is its own run.
 
 |                 | `always`                    | `on_fail` (default)                      |
 |-----------------|-----------------------------|------------------------------------------|

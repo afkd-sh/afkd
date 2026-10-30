@@ -8,13 +8,14 @@ use std::time::Duration;
 use afkd_engine::quit::RunTimes;
 use afkd_lang::name_segment;
 
-use crate::backfill::run_listing;
+use crate::backfill::{run_listing, RunBases};
 use crate::headless::HeadlessReporter;
 
 /// The [`RunTimes`] a headless daemon hands its supervisor.
 pub(crate) struct DaemonRunTimes {
-    /// The run corpus base; `None` when the home did not resolve.
-    runs_base: Option<PathBuf>,
+    /// The kept run corpus alone, with no kept base when the home did not resolve: an `on_fail`
+    /// service's last run is read off the status model.
+    runs: RunBases,
     /// The reporter whose status model holds each service's last run.
     reporter: Arc<HeadlessReporter>,
 }
@@ -23,7 +24,10 @@ impl DaemonRunTimes {
     /// Reads recorded runs under `runs_base` and last runs off `reporter`'s status model.
     pub(crate) fn new(runs_base: Option<PathBuf>, reporter: Arc<HeadlessReporter>) -> Self {
         Self {
-            runs_base,
+            runs: RunBases {
+                kept: runs_base,
+                live: None,
+            },
             reporter,
         }
     }
@@ -33,10 +37,7 @@ impl RunTimes for DaemonRunTimes {
     /// The elapsed times of the finished runs among `service`'s newest `n` run dirs, newest
     /// first; an unfinished run has no time and is skipped.
     fn recorded(&self, service: &str, n: usize) -> Vec<Duration> {
-        let Some(base) = &self.runs_base else {
-            return Vec::new();
-        };
-        run_listing(&base.join(name_segment(service)), n)
+        run_listing(&self.runs.segment(&name_segment(service)), n)
             .into_iter()
             .filter_map(|entry| entry.verdict)
             .map(|(_, elapsed_ms)| Duration::from_millis(elapsed_ms))

@@ -1047,9 +1047,12 @@ const WEDGE_STEPS: &str = "$ echo PRE''MARK\n$ cat wedge.fifo";
 /// The same two steps wrapped in a proc, whose definition [`WEDGE_WORKFLOW`] must sit beside
 /// `busy` in package `grp`: the `wedge()` call's `workflow` node becomes their **ancestor**, so
 /// the tree has real nesting to render — what the TCP test below needs to observe served leaves
-/// hanging off a backfilled parent rather than re-rooting as orphans.
+/// hanging off a backfilled parent rather than re-rooting as orphans. A released wedge ends on
+/// `$ false`, so the run fails and the default `keep_runs`, `on_fail`, keeps it for the
+/// reconnect to reseed.
 const WEDGE_NESTED: &str = "wedge()";
-const WEDGE_WORKFLOW: &str = "wedge :: proc() {\n  $ echo PRE''MARK\n  $ cat wedge.fifo\n}\n";
+const WEDGE_WORKFLOW: &str =
+    "wedge :: proc() {\n  $ echo PRE''MARK\n  $ cat wedge.fifo\n  $ false\n}\n";
 
 /// [`wedged_busy_daemon`] with `main_extra` in the entry file (a `daemon { … }` block, for the
 /// two-process TCP test below), `grp_extra` beside `busy` in package `grp` (the
@@ -1068,7 +1071,7 @@ fn wedged_busy_daemon_with(
         &[(
             "grp",
             &format!(
-                "import \"core\"; import \"core:manual\"\n{grp_extra}\nbusy :: service(manual) {{\n  keep_runs always\n  on_run proc(run: core.Run) {{\n{run_body}  }}\n}}\n"
+                "import \"core\"; import \"core:manual\"\n{grp_extra}\nbusy :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{run_body}  }}\n}}\n"
             ),
         )],
     );
@@ -1109,9 +1112,10 @@ fn wedged_busy_daemon_with(
     );
 
     // Both PRE-attach nodes are persisted: `cat wedge` opening implies the earlier
-    // `echo PRE''MARK` already opened AND closed (the run body is sequential).
-    // The packaged service writes under its `pkg.name` identity (lang-v2 §3.6).
-    let runs = runs_root(dir.path()).join("grp.busy");
+    // `echo PRE''MARK` already opened AND closed (the run body is sequential). A run that
+    // keeps no dir of its own writes them under the live base until it ends, under its
+    // `pkg.name` identity (lang-v2 §3.6).
+    let runs = temp_runs_root(dir.path()).join("grp.busy");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -1176,8 +1180,8 @@ fn tcp_daemon_block(port: u16) -> String {
 /// A client home holding **only** a `top.afkd` with `password "s3cret"` — no services, no runs.
 /// Two properties the TCP test below rests on: the password comes from config rather than the
 /// no-echo TTY prompt (a `Challenge` would otherwise park the client), and the client's own
-/// `<state dir>/runs` is **empty**, so any run-tree node it renders can only have come from the
-/// daemon over the wire.
+/// `<state dir>/runs` and `TMPDIR` are **empty**, so any run-tree node it renders can only have
+/// come from the daemon over the wire.
 fn tcp_client_home() -> tempfile::TempDir {
     let home = tempfile::TempDir::new().expect("tempdir");
     write_sibling(home.path(), "top.afkd", "password \"s3cret\"\n");
@@ -1188,11 +1192,13 @@ fn tcp_client_home() -> tempfile::TempDir {
 /// on-attach backfill is a disk read, and a remote client has no path to the daemon's disk, so
 /// the daemon performs that read itself and serves it as a `Frame::Backfill` burst, per
 /// *connection* — and `await_reconnect` opens a fresh one, so this is the end-to-end proof that
-/// the reconnect path was not forgotten. The client's home holds no runs of its own, and the
-/// reseed builds a fresh (fully collapsed, empty-tree) model, so the pre-restart nodes
-/// reappearing can only have been served over the new connection. The wedged body is the
-/// **nested** shape ([`WEDGE_NESTED`]), so the served leaves must also render **indented
-/// beneath** their `wedge()` proc ancestor rather than re-root as bare leaves.
+/// the reconnect path was not forgotten. Mid-run the run keeps no dir of its own, so a client
+/// attaching then is served the nodes off the daemon's live base. Released, the run fails, so
+/// it is kept, listed once, and is what the reconnect reseeds from. The client's home holds no
+/// runs of its own, and the reseed builds a fresh (fully collapsed, empty-tree) model, so the
+/// pre-restart nodes reappearing can only have been served over the new connection. The wedged
+/// body is the **nested** shape ([`WEDGE_NESTED`]), so the served leaves must also render
+/// **indented beneath** their `wedge()` proc ancestor rather than re-root as bare leaves.
 #[test]
 fn top_tcp_reconnect_reseeds_the_run_tree() {
     let port = free_loopback_port();
@@ -1219,8 +1225,34 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
             )
         });
 
+    // A second client attaching mid-run is served the run's nodes off the daemon's live base:
+    // its own home and `TMPDIR` hold nothing.
+    let mid_home = tcp_client_home();
+    let mid = spawn_captured(mid_home.path(), &[&format!("@127.0.0.1:{port}"), "top"]);
+    assert!(
+        mid.wait_until(BUDGET, |s| s.contains("busy")),
+        "the mid-run client never attached over TCP; last screen:\n{}",
+        mid.screen()
+    );
+    mid.send(b"o");
+    mid.send(b"\t");
+    assert!(
+        mid.wait_until(BUDGET, |s| s.contains("Tree")
+            && s.contains("echo PRE")
+            && s.contains("cat wedge")),
+        "a TCP attach mid-run was not served the run's nodes; last screen:\n{}",
+        mid.screen()
+    );
+    mid.send(b"q");
+    assert_eq!(
+        mid.wait_exit(BUDGET).status.code(),
+        Some(0),
+        "the mid-run client detaches with exit 0"
+    );
+
     // Release the wedge first, so the run drains and the first daemon can exit cleanly (a
-    // wedged `cat` would park the graceful drain) — the run stays on the *daemon's* disk.
+    // wedged `cat` would park the graceful drain). The run then fails, so it is kept on the
+    // *daemon's* disk.
     release_wedge(&fifo);
     signal_child(&daemon1, libc::SIGINT);
     let out1 = wait_or_kill(daemon1, BUDGET);
@@ -1229,6 +1261,22 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
         Some(0),
         "the first daemon drains cleanly on SIGINT; stderr=\n{}",
         String::from_utf8_lossy(&out1.stderr)
+    );
+    let kept = std::fs::read_dir(runs_root(dir.path()).join("grp.busy"))
+        .map(|dirs| dirs.count())
+        .unwrap_or_default();
+    assert_eq!(kept, 1, "the failed run is not kept once");
+    assert!(
+        !temp_runs_root(dir.path()).join("grp.busy").exists(),
+        "the failed run left its live dir behind"
+    );
+    let listed = run_subcommand_args(dir.path(), &["runs", "grp.busy"]);
+    let listing = String::from_utf8_lossy(&listed.stdout);
+    let rows: Vec<&str> = listing.lines().skip(1).collect();
+    assert!(
+        rows.len() == 1 && rows[0].ends_with("failed"),
+        "the failed run must list once; stdout=\n{listing}\nstderr=\n{}",
+        String::from_utf8_lossy(&listed.stderr)
     );
     assert!(
         remote.wait_until(BUDGET, |s| s.to_lowercase().contains("reconnecting")),

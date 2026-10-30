@@ -445,7 +445,7 @@ Here `git pull` failed, because `work_dir` was not a repository yet. The run's l
 261017 08:14:46.646 [nightly] [ERR] run_cmd: git pull --ff-only (exit 128, 1ms)
 ```
 
-`afkd runs` lists a service's kept runs, by default its failed ones, and how each ended:
+`afkd runs` lists a service's runs in flight and the ones it kept, by default its failed ones, and how each ended:
 
 ```sh
 afkd runs nightly
@@ -2227,7 +2227,7 @@ nightly :: service(daily) {
 }
 ```
 
-- While the block waits, `afkd top` shows `nightly` as `Queued`, waiting on `heavy`, and, for a service that keeps every run (`keep_runs always`), `afkd runs` lists its run as `waiting on heavy`. The wait is part of the run's time.
+- While the block waits, `afkd top` shows `nightly` as `Queued`, waiting on `heavy`, and `afkd runs` lists its run as `waiting on heavy`. The wait is part of the run's time.
 - A block on a lane the run already holds goes straight through, so `with queue(heavy)` in a service that has `queue heavy` takes no second place. Wrapping the whole of `on_run` in one `with queue(…)` is a load error: the `queue` setting says it once.
 
 Full rules: [`import`](reference.md#124-import), [queues](reference.md#9-queues), [a block on a lane](reference.md#94-a-block-on-a-lane).

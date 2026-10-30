@@ -1,6 +1,6 @@
 //! `afkd runs`: which runs are on a daemon's disk, and how each went. The run directories
-//! are the durable record, and [`collect`] reads them through the same
-//! [`backfill::run_listing`] the dashboard uses, so `runs`,
+//! are the durable record, and [`collect`] reads them, kept and in flight (both
+//! [`RunBases`]), through the same [`backfill::run_listing`] the dashboard uses, so `runs`,
 //! `trace` and `afkd top` cannot disagree about what a run is. The `SERVICE` column is the
 //! on-disk segment, not the authored spelling: the case fold is not reversible, and the
 //! printed `<service>/<run>` pair is an `afkd trace` argument as-is. Nothing to list is
@@ -10,13 +10,13 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
-use crate::backfill;
+use crate::backfill::{self, RunBases};
 use crate::paths::{anchor_unset, Family};
 use crate::status::human_duration;
 
@@ -61,14 +61,15 @@ pub struct RunRow {
 pub enum RunsError {
     /// No home anchor is set.
     AnchorUnset,
-    /// The corpus directory does not exist: a daemon that never ran, or a relocated
-    /// `runs_dir`, which this reader does not follow since it loads no config.
+    /// Neither the corpus directory nor the live one exists: a daemon that never ran, or a
+    /// relocated `runs_dir`, which this reader does not follow since it loads no config.
+    /// Names the corpus directory.
     NoRunsBase(PathBuf),
-    /// A service was named and has no directory under the corpus.
+    /// A service was named and has no directory under the corpus or the live base.
     NoSuchService {
         /// The service as the operator spelled it.
         service: String,
-        /// The directory that was looked for.
+        /// The corpus directory that was looked for, a run's durable home.
         path: PathBuf,
     },
     /// A service was named whose run dirs recorded no run: only arming or lifecycle dirs.
@@ -103,23 +104,24 @@ impl fmt::Display for RunsError {
 impl std::error::Error for RunsError {}
 
 /// Folds a run corpus into rows: the newest `n` run-bearing runs of one service, or of every
-/// service, grouped by each service's newest run. The base is a parameter, so the reason
-/// table is testable on a temp corpus. `service` is folded before the lookup, so any
-/// spelling is one query.
+/// service, grouped by each service's newest run, kept and in flight alike. The bases are a
+/// parameter, so the reason table is testable on a temp corpus. `service` is folded before
+/// the lookup, so any spelling is one query.
 pub(crate) fn collect(
-    runs_base: Option<&Path>,
+    bases: &RunBases,
     service: Option<&str>,
     n: usize,
 ) -> Result<Vec<RunRow>, RunsError> {
-    let base = runs_base.ok_or(RunsError::AnchorUnset)?;
-    if !base.is_dir() {
+    let base = bases.kept.as_deref().ok_or(RunsError::AnchorUnset)?;
+    // A daemon whose every run ended clean keeps no corpus, yet its run in flight lists.
+    if !base.is_dir() && !bases.live.as_deref().is_some_and(|live| live.is_dir()) {
         return Err(RunsError::NoRunsBase(base.to_path_buf()));
     }
     let Some(service) = service else {
         // A service whose dirs recorded no run is absent, not listed with zero rows.
-        let mut groups: Vec<Vec<RunRow>> = backfill::service_segments(base)
+        let mut groups: Vec<Vec<RunRow>> = backfill::service_segments(bases)
             .into_iter()
-            .map(|segment| rows_for(base, &segment, n))
+            .map(|segment| rows_for(bases, &segment, n))
             .filter(|rows| !rows.is_empty())
             .collect();
         if groups.is_empty() {
@@ -133,14 +135,13 @@ pub(crate) fn collect(
         return Ok(groups.concat());
     };
     let segment = afkd_lang::name_segment(service);
-    let dir = base.join(&segment);
-    if !dir.is_dir() {
+    if !bases.segment(&segment).exists() {
         return Err(RunsError::NoSuchService {
             service: service.to_owned(),
-            path: dir,
+            path: base.join(&segment),
         });
     }
-    let rows = rows_for(base, &segment, n);
+    let rows = rows_for(bases, &segment, n);
     if rows.is_empty() {
         return Err(RunsError::NoRecordedRuns {
             service: service.to_owned(),
@@ -150,8 +151,8 @@ pub(crate) fn collect(
 }
 
 /// One service segment's rows, newest first, a missing stamp flattened to `0`.
-fn rows_for(base: &Path, segment: &str, n: usize) -> Vec<RunRow> {
-    backfill::run_listing(&base.join(segment), n)
+fn rows_for(bases: &RunBases, segment: &str, n: usize) -> Vec<RunRow> {
+    backfill::run_listing(&bases.segment(segment), n)
         .into_iter()
         .map(|entry| RunRow {
             service: segment.to_owned(),
@@ -308,7 +309,8 @@ mod tests {
         // `contains`. The lifecycle and arming dirs never appear, and the pool copy — a
         // service no config lists — does.
         let home = run_corpus();
-        let rows = collect(Some(&base(&home)), None, RUNS_LIMIT).expect("the corpus lists");
+        let rows =
+            collect(&RunBases::kept(base(&home)), None, RUNS_LIMIT).expect("the corpus lists");
         let named: Vec<(&str, &str)> = rows
             .iter()
             .map(|row| (row.service.as_str(), row.run.as_str()))
@@ -340,13 +342,13 @@ mod tests {
         // part of a name's identity — and none drags in another service's rows.
         let home = run_corpus();
         let base = base(&home);
-        let typed =
-            collect(Some(&base), Some(CORPUS_QUALIFIED), RUNS_LIMIT).expect("the service lists");
-        let segment =
-            collect(Some(&base), Some(CORPUS_SEGMENT), RUNS_LIMIT).expect("so does its dir");
+        let typed = collect(&RunBases::kept(&base), Some(CORPUS_QUALIFIED), RUNS_LIMIT)
+            .expect("the service lists");
+        let segment = collect(&RunBases::kept(&base), Some(CORPUS_SEGMENT), RUNS_LIMIT)
+            .expect("so does its dir");
         assert_eq!(typed, segment, "name_segment is not idempotent here");
-        let shouted =
-            collect(Some(&base), Some(CORPUS_SHOUTED), RUNS_LIMIT).expect("and so does its shout");
+        let shouted = collect(&RunBases::kept(&base), Some(CORPUS_SHOUTED), RUNS_LIMIT)
+            .expect("and so does its shout");
         assert_eq!(
             typed, shouted,
             "a cased spelling must reach the same corpus"
@@ -354,7 +356,7 @@ mod tests {
         // …including the shouted *segment*, which is where idempotence earns its keep: the
         // reader folds a segment that has already been folded.
         let shouted_segment = collect(
-            Some(&base),
+            &RunBases::kept(&base),
             Some(&CORPUS_SEGMENT.to_uppercase()),
             RUNS_LIMIT,
         )
@@ -366,7 +368,8 @@ mod tests {
             "a narrowed listing carries another service's rows: {typed:?}",
         );
         // The bound is applied per service, newest first.
-        let bounded = collect(Some(&base), Some(CORPUS_QUALIFIED), 2).expect("the service lists");
+        let bounded =
+            collect(&RunBases::kept(&base), Some(CORPUS_QUALIFIED), 2).expect("the service lists");
         assert_eq!(
             bounded,
             typed[..2].to_vec(),
@@ -434,11 +437,56 @@ mod tests {
                 bare.display().to_string(),
             ),
         ] {
-            let err = collect(runs_base.as_deref(), service, RUNS_LIMIT)
-                .expect_err("an empty corpus does not list");
+            let bases = RunBases {
+                kept: runs_base,
+                live: None,
+            };
+            let err =
+                collect(&bases, service, RUNS_LIMIT).expect_err("an empty corpus does not list");
             assert_eq!(err, want);
             assert!(err.to_string().contains(&says), "{err}");
         }
+    }
+
+    #[test]
+    fn a_run_in_flight_lists_with_no_corpus_kept() {
+        // A daemon whose every run ended clean keeps no corpus at all, yet a run in flight
+        // under its live base lists, named or not. A service in neither base is still the
+        // operator's typo, named at the kept path, and with neither base there is no corpus.
+        let state = tempfile::tempdir().expect("tempdir");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let live = crate::ephemeral_runs_base(temp.path());
+        write_corpus_run(
+            live.parent().expect("the live home"),
+            "lun.blocker",
+            "261028-101500-1",
+            &[opened(1, None, NodeKind::QueueWait, "ops.heavy", "")],
+            90,
+        );
+        let bases = RunBases {
+            kept: Some(base(&state)),
+            live: Some(live),
+        };
+        for service in [None, Some("lun.blocker"), Some("Lun.Blocker")] {
+            let rows = collect(&bases, service, RUNS_LIMIT).expect("the run in flight lists");
+            assert_eq!(rows.len(), 1, "{service:?}: {rows:?}");
+            assert_eq!(rows[0].waiting.as_deref(), Some("ops.heavy"));
+        }
+        assert_eq!(
+            collect(&bases, Some("lun.absent"), RUNS_LIMIT),
+            Err(RunsError::NoSuchService {
+                service: "lun.absent".to_owned(),
+                path: base(&state).join("lun.absent"),
+            }),
+        );
+        let gone = RunBases {
+            kept: Some(base(&state)),
+            live: Some(temp.path().join("nowhere")),
+        };
+        assert_eq!(
+            collect(&gone, None, RUNS_LIMIT),
+            Err(RunsError::NoRunsBase(base(&state))),
+        );
     }
 
     #[test]
@@ -583,7 +631,8 @@ mod tests {
         // rendered against a skewed clock reads visibly differently. Without this the daemon's
         // `now_ms` could be dropped on the floor and every remote assertion would still pass.
         let home = run_corpus();
-        let rows = collect(Some(&base(&home)), None, RUNS_LIMIT).expect("the corpus lists");
+        let rows =
+            collect(&RunBases::kept(base(&home)), None, RUNS_LIMIT).expect("the corpus lists");
         let at_daemon = render_runs(&rows, NOW, None);
         for skewed in [NOW + 6 * 3600 * 1000, NOW - 6 * 3600 * 1000] {
             assert_ne!(

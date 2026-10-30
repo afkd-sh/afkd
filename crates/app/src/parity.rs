@@ -116,6 +116,12 @@
 //!     snapshot's lane table to one set of lanes: `afkd queue` lists what the `Queues` band
 //!     draws, at the same capacities, and the band's counts are the table's, not the badges'.
 //!
+//! 20. [`a_run_in_flight_reads_alike_off_the_live_base_on_both_transports`] — a run that keeps
+//!     no dir of its own runs under the live base, and every run reader reads it there beside
+//!     the kept corpus: the local `afkd top` and `afkd runs` off this host's disk, the remote
+//!     ones off the daemon's. One corpus split across both bases ([`split_corpus`]) is folded
+//!     and listed both ways, a run in both bases (a failed run mid-copy) read once.
+//!
 //! The fixture ([`parity_events`]) is deliberately realistic/adversarial (multi-line and
 //! unicode/long labels, an empty and a rich detail, a guard/zero-output node, an open and a
 //! closed-with-cost node) — the inputs that actually break things. It lives in `app` because
@@ -132,7 +138,7 @@ use afkd_tui::tracetree::Node;
 use afkd_tui::treeview::{flatten, kind_glyph, node_line, Connector, PeekLine};
 use afkd_tui::{CardModel, DashboardModel, TraceTree};
 
-use crate::backfill::backfill_latest_runs;
+use crate::backfill::{backfill_latest_runs, RunBases};
 use crate::paths::RUNS_LEAF;
 use crate::proto::{Frame, LaneState, Meta, ReloadOutcome, ServiceState};
 use crate::tracefile::read_trace_events;
@@ -615,7 +621,7 @@ fn multi_run_backfill_union_equals_live_union() {
     backfill_latest_runs(
         &mut backfill,
         &[service_state("selfupdate")],
-        Some(home.path()),
+        &kept_bases(home.path()),
     );
 
     let live_tree = card_trace(&live, "selfupdate");
@@ -653,6 +659,12 @@ fn multi_run_backfill_union_equals_live_union() {
     );
 }
 
+/// The bases of a daemon whose state dir is `home`, with no live base: the kept corpus a
+/// fixture writes under `<home>/runs`.
+fn kept_bases(home: &std::path::Path) -> RunBases {
+    RunBases::kept(home.join(RUNS_LEAF))
+}
+
 /// Seeds an n-card [`DashboardModel`] — the shape a cold attach builds from the snapshot before
 /// anything folds into it, for a fixture spanning more than one service.
 fn seed_models(services: &[&str]) -> DashboardModel {
@@ -664,13 +676,13 @@ fn seed_models(services: &[&str]) -> DashboardModel {
 }
 
 /// Folds the **daemon-served** run backfill for `services` (each a `(name, busy)` pair, read off
-/// `home`'s runs base) into a fresh model, exactly as a remote `afkd top` does:
+/// `bases`) into a fresh model, exactly as a remote `afkd top` does:
 /// [`crate::host::served_backfill_lines`] → the wire → `proto::from_line` →
 /// `top::{trace_to_engine, apply_frame}` → the replay folds. Both served bursts are folded — the
 /// **tree** ([`Frame::Backfill`] → `apply_replayed_trace`) and the **log** tail
 /// ([`Frame::BackfillLog`] → `apply_served_log`) — so a loss anywhere in either round-trip shows
 /// up as a tree or ring difference. Every hop is the production one.
-fn fold_served_backfill(home: &std::path::Path, services: &[(&str, bool)]) -> DashboardModel {
+fn fold_served_backfill(bases: &RunBases, services: &[(&str, bool)]) -> DashboardModel {
     use crate::proto::Frame;
 
     let names: Vec<&str> = services.iter().map(|(name, _)| *name).collect();
@@ -679,7 +691,7 @@ fn fold_served_backfill(home: &std::path::Path, services: &[(&str, bool)]) -> Da
         .iter()
         .map(|(name, busy)| (name.to_string(), *busy))
         .collect();
-    for line in crate::host::served_backfill_lines(&home.join(RUNS_LEAF), &targets) {
+    for line in crate::host::served_backfill_lines(bases, &targets) {
         match crate::proto::from_line::<Frame>(line.trim_end()) {
             Ok(Frame::Backfill(trace)) => {
                 let (service, event) = crate::top::trace_to_engine(trace);
@@ -730,12 +742,15 @@ fn remote_served_tree_equals_local_backfilled_tree() {
     backfill_latest_runs(
         &mut local,
         &[service_state_busy("web", 4200), service_state("selfupdate")],
-        Some(home.path()),
+        &kept_bases(home.path()),
     );
 
     // Remote: the daemon's read, over the wire, folded as replayed history. `web` is the mid-run
     // (busy) service, `selfupdate` is not — the same busy states the local seed uses above.
-    let remote = fold_served_backfill(home.path(), &[("web", true), ("selfupdate", false)]);
+    let remote = fold_served_backfill(
+        &kept_bases(home.path()),
+        &[("web", true), ("selfupdate", false)],
+    );
 
     for service in ["web", "selfupdate"] {
         let local_nodes = all_nodes(card_trace(&local, service));
@@ -816,7 +831,7 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
     let dir = run_dir(home.path(), "busy", "260716-093015-m");
     write_trace_jsonl(&dir, &events);
     set_mtime(&dir, 2_000);
-    let mut remote = fold_served_backfill(home.path(), &[("busy", true)]);
+    let mut remote = fold_served_backfill(&kept_bases(home.path()), &[("busy", true)]);
     assert!(
         matches!(events[OVERLAP_FROM], TraceEvent::Opened { .. }),
         "the overlap must carry a repeated `Opened`, not only closes",
@@ -965,7 +980,7 @@ fn backfilled_log_text_equals_live_folded_log_text() {
     backfill_latest_runs(
         &mut backfill,
         &[service_state_busy("web", 4200)],
-        Some(home.path()),
+        &kept_bases(home.path()),
     );
 
     let texts = |model: &DashboardModel| -> Vec<String> {
@@ -1181,12 +1196,12 @@ fn remote_served_log_equals_local_backfilled_log() {
     backfill_latest_runs(
         &mut local,
         &[service_state_busy("web", 4200)],
-        Some(home.path()),
+        &kept_bases(home.path()),
     );
 
     // Ring B — remote: the daemon's read, over the wire, folded as a busy service (so the seam is
     // armed on the `last` served line, exactly as the local path arms it after its pushes).
-    let remote = fold_served_backfill(home.path(), &[("web", true)]);
+    let remote = fold_served_backfill(&kept_bases(home.path()), &[("web", true)]);
 
     let texts = |model: &DashboardModel| -> Vec<String> {
         model
@@ -1269,7 +1284,11 @@ fn namespaced_service_writes_and_reads_one_segment() {
 
     // Reader side: the real on-attach backfill, given only the qualified wire name.
     let mut model = seed_model(SERVICE);
-    backfill_latest_runs(&mut model, &[service_state(SERVICE)], Some(home.path()));
+    backfill_latest_runs(
+        &mut model,
+        &[service_state(SERVICE)],
+        &kept_bases(home.path()),
+    );
 
     // The reader found the writer's dir: the whole fixture tree and the log line are folded.
     let live = fold_tree(&parity_events());
@@ -1686,7 +1705,11 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
         None,
         &[],
     );
-    backfill_latest_runs(&mut local, std::slice::from_ref(&wire), Some(home.path()));
+    backfill_latest_runs(
+        &mut local,
+        std::slice::from_ref(&wire),
+        &kept_bases(home.path()),
+    );
 
     // The local client really did read that disk — so its agreement below is parity, not a
     // backfill that silently did nothing.
@@ -1745,7 +1768,7 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
     backfill_latest_runs(
         &mut local_blank,
         std::slice::from_ref(&blank),
-        Some(home.path()),
+        &kept_bases(home.path()),
     );
     for (label, model) in [("local", &local_blank), ("remote", &remote_blank)] {
         assert!(
@@ -1811,10 +1834,10 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
     let runs_base = home.path().join(RUNS_LEAF);
     let seed = [service_state(SERVICE)];
     let corpus = crate::backfill::RunCorpus {
-        base: runs_base,
+        bases: RunBases::kept(runs_base),
         keeps_every_run: HashSet::from([SERVICE.to_owned()]),
     };
-    let folded = crate::backfill::run_history_seed(Some(&corpus), &seed)
+    let folded = crate::backfill::run_history_seed(&corpus, &seed)
         .remove(SERVICE)
         .expect("the disk carries a run history");
     assert_eq!(
@@ -1856,7 +1879,11 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
         None,
         &[],
     );
-    backfill_latest_runs(&mut local, std::slice::from_ref(&wire), Some(home.path()));
+    backfill_latest_runs(
+        &mut local,
+        std::slice::from_ref(&wire),
+        &kept_bases(home.path()),
+    );
 
     // The local client really did read that disk — so its agreement below is parity, not a
     // backfill that silently did nothing.
@@ -1983,7 +2010,7 @@ fn reconnected_tree_equals_tree_connected_since_the_generation_began() {
     backfill_latest_runs(
         &mut reconnected,
         &[service_state_busy("discuss", 4200)],
-        Some(home.path()),
+        &kept_bases(home.path()),
     );
 
     let live_tree = card_trace(&live, "discuss");
@@ -2468,8 +2495,8 @@ fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
     let now = CORPUS_NOW_MS;
     let home = run_corpus();
     let base = home.path().join(RUNS_LEAF);
-    let rows =
-        crate::runs::collect(Some(&base), None, crate::RUNS_LIMIT).expect("the corpus lists");
+    let rows = crate::runs::collect(&RunBases::kept(base), None, crate::RUNS_LIMIT)
+        .expect("the corpus lists");
 
     let local = crate::render_runs(&rows, now, None);
     let crossed = crate::runs::from_document(&crate::runs::to_document(&rows));
@@ -2500,6 +2527,191 @@ fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
     }
     assert!(body.contains(" ago"), "{body}");
     assert!(body.contains("18m02s"), "the TOOK column: {body}");
+}
+
+/// The split corpus's run in flight under the live base, its `with queue` block waiting.
+pub(crate) const SPLIT_LIVE_RUN: &str = "260905-101831-card-DW0mkCWQ-1";
+
+/// The lane [`SPLIT_LIVE_RUN`] waits on: wide, so a column measured in chars shears.
+pub(crate) const SPLIT_LANE: &str = "ops.重い-heavy";
+
+/// The split corpus's failed run caught mid-copy, so its dir is in both bases.
+pub(crate) const SPLIT_COPIED_RUN: &str = "260905-091500-card-Vo4Gf4Hx-1";
+
+/// The split corpus's service with no kept corpus at all, only a run in flight.
+pub(crate) const SPLIT_LIVE_ONLY: &str = "web";
+
+/// The split corpus's in-flight `run.log`: several stamped lines, wide and emoji text among
+/// them, the way a run's scrollback reads before it ends.
+const SPLIT_LIVE_LOG: &str = "260905 10:18:31.250 [lunchbox.develop] claim card\n\
+    260905 10:18:32.004 [lunchbox.develop] 🚀 部署 /srv/lunchbox → staging\n\
+    260905 10:18:32.010 [lunchbox.develop] \n\
+    260905 10:18:33.500 [lunchbox.develop] waiting on ops.重い-heavy\n";
+
+/// One closed run root at `id`: a work node, so the run records a run.
+fn split_root(id: u64, status: NodeStatus, elapsed_ms: u64) -> Vec<TraceEvent> {
+    vec![
+        opened(
+            id,
+            None,
+            NodeKind::Cmd,
+            "cd /srv/lunchbox; \\\n    ./bin/digest --since 昨日 🚀",
+            "",
+        ),
+        closed(id, status, elapsed_ms, None, None, None, None),
+    ]
+}
+
+/// The **shared** run corpus split across a daemon's two bases, as a `keep_runs on_fail`
+/// service leaves it: under the kept base a failed run and a failed run copied there whole,
+/// and under the live base that copy's source, not yet deleted, a run in flight waiting in a
+/// `with queue` block (the adversarial [`rebased_parity_events`] with still-open nodes and a
+/// wide lane, beside a multi-line `run.log`), and a second service with only a run in
+/// flight. One daemon generation, so ids rise across the runs and the tree window spans
+/// them all. Returns the state dir, the temp dir and the bases off them, laid out as
+/// [`crate::ephemeral_runs_base`] lays the live one.
+pub(crate) fn split_corpus() -> (tempfile::TempDir, tempfile::TempDir, RunBases) {
+    let state = tempfile::tempdir().expect("tempdir");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let live_home = crate::ephemeral_runs_base(temp.path())
+        .parent()
+        .expect("the live base has a parent")
+        .to_path_buf();
+    write_corpus_run(
+        state.path(),
+        CORPUS_SEGMENT,
+        "260905-074410-card-0uVBm0aV-1",
+        &split_root(1, NodeStatus::Failed, 259_000),
+        5 * 3600 + 51 * 60,
+    );
+    for home in [state.path(), live_home.as_path()] {
+        write_corpus_run(
+            home,
+            CORPUS_SEGMENT,
+            SPLIT_COPIED_RUN,
+            &split_root(2, NodeStatus::Failed, 61_000),
+            3 * 3600,
+        );
+    }
+    let mut waiting = rebased_parity_events(10);
+    waiting.push(opened(30, Some(11), NodeKind::QueueWait, SPLIT_LANE, ""));
+    let live = write_corpus_run(
+        &live_home,
+        CORPUS_SEGMENT,
+        SPLIT_LIVE_RUN,
+        &waiting,
+        2 * 3600 + 14 * 60,
+    );
+    std::fs::write(live.join(RUN_LOG_FILE), SPLIT_LIVE_LOG).expect("write run.log");
+    set_mtime(
+        &live.join(RUN_LOG_FILE),
+        CORPUS_NOW_MS / 1000 - (2 * 3600 + 14 * 60),
+    );
+    write_corpus_run(
+        &live_home,
+        SPLIT_LIVE_ONLY,
+        "260905-120000-i",
+        &corpus_unfinished(),
+        10 * 60,
+    );
+    let bases = RunBases {
+        kept: Some(state.path().join(RUNS_LEAF)),
+        live: Some(crate::ephemeral_runs_base(temp.path())),
+    };
+    (state, temp, bases)
+}
+
+#[test]
+fn a_run_in_flight_reads_alike_off_the_live_base_on_both_transports() {
+    // Criterion 20: a `keep_runs on_fail` run lives in the live base until it ends, and a
+    // failed one is copied to the kept base before its source goes. A local client reads both
+    // bases off its own disk, a remote one has the daemon read them and serve the result, so
+    // the tree, the log ring and the listing are each folded both ways off one split corpus.
+    const ENDPOINT: &str = "orion:8788";
+    let (_state, _temp, bases) = split_corpus();
+    let services = [(CORPUS_SEGMENT, true), (SPLIT_LIVE_ONLY, true)];
+
+    let mut local = seed_models(&[CORPUS_SEGMENT, SPLIT_LIVE_ONLY]);
+    backfill_latest_runs(
+        &mut local,
+        &[
+            service_state_busy(CORPUS_SEGMENT, 4200),
+            service_state_busy(SPLIT_LIVE_ONLY, 600),
+        ],
+        &bases,
+    );
+    let remote = fold_served_backfill(&bases, &services);
+    let texts = |model: &DashboardModel, service: &str| -> Vec<String> {
+        model
+            .cards
+            .iter()
+            .find(|c| c.name == service)
+            .expect("card")
+            .log
+            .iter()
+            .map(|e| e.text.clone())
+            .collect()
+    };
+    for (service, _) in services {
+        let nodes = all_nodes(card_trace(&local, service));
+        assert!(!nodes.is_empty(), "{service}: nothing backfilled");
+        assert_eq!(
+            nodes,
+            all_nodes(card_trace(&remote, service)),
+            "{service}: the served live-base tree differs from the local one",
+        );
+        assert_eq!(
+            texts(&local, service),
+            texts(&remote, service),
+            "{service}: the served live-base log differs from the local one",
+        );
+    }
+    // Not vacuous: the tree spans the kept runs and the one in flight, its open wait among
+    // them, and the log is the live run's own scrollback.
+    let tree = card_trace(&local, CORPUS_SEGMENT);
+    for id in [1, 2, 11, 30] {
+        assert!(tree.get(id).is_some(), "node {id} was not backfilled");
+    }
+    assert_eq!(tree.get(30).expect("the wait").label, SPLIT_LANE);
+    let ring = texts(&local, CORPUS_SEGMENT);
+    assert!(
+        ring.iter().any(|line| line.contains("🚀 部署")),
+        "the live run's log did not backfill: {ring:?}",
+    );
+
+    let rows = crate::runs::collect(&bases, None, crate::RUNS_LIMIT).expect("the bases list");
+    let crossed = crate::runs::from_document(&crate::runs::to_document(&rows));
+    assert_eq!(crossed, rows, "a row field did not survive the document");
+    let local = crate::render_runs(&rows, CORPUS_NOW_MS, None);
+    let remote = crate::render_runs(&crossed, CORPUS_NOW_MS, Some(ENDPOINT));
+    assert_eq!(
+        remote.lines[1..],
+        local.lines[..],
+        "the two transports listed the split corpus differently",
+    );
+    assert_eq!(
+        remote.lines[0],
+        format!("afkd@{ENDPOINT}: 4 runs across 2 services"),
+        "the run caught mid-copy must list once",
+    );
+    let named: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| (row.service.as_str(), row.run.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            (SPLIT_LIVE_ONLY, "260905-120000-i"),
+            (CORPUS_SEGMENT, SPLIT_LIVE_RUN),
+            (CORPUS_SEGMENT, SPLIT_COPIED_RUN),
+            (CORPUS_SEGMENT, "260905-074410-card-0uVBm0aV-1"),
+        ],
+    );
+    assert!(
+        local.lines[2].ends_with(&format!("waiting on {SPLIT_LANE}")),
+        "{:?}",
+        local.lines,
+    );
 }
 
 // --- criterion 19: one lane's capacity, on the wire and on the board -----------------------
