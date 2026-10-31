@@ -1,0 +1,48 @@
+// case: run
+// spec: 5.11
+// A field written `name := default` runs as the same field written with its type: a
+// field left out is its default, one set is the value written, a lone tag is a list of
+// it, and a bare word is the enum's member even where a proc or an instance of the same
+// name is declared.
+import "core"; import "core:manual"
+
+site :: service(manual) {
+  on_run proc(run: core.Run) {
+    for t in [ staging, production ] {
+      $ echo #{t.host} #{t.retries} #{t.pause} #{t.label} #{t.mode} #{t.stage} #{len(t.tags)} #{t.tags[0]}
+    }
+  }
+}
+
+Mode :: enum { fast, safe }
+Stage :: enum { canary, stable }
+
+safe :: proc() {
+}
+
+stable :: Target {
+  host "stable.example.com"
+}
+
+Target :: schema {
+  host:    string,
+  retries := 3,
+  pause   := 1m30s,
+  label   := "café — カフェ",
+  mode    := Mode.fast,
+  stage   := Stage.canary,
+  tags    := [ Stage.canary ],
+}
+
+staging :: Target {
+  host "staging.example.com"
+}
+
+production :: Target {
+  host    "example.com"
+  retries 5
+  label   "本番"
+  mode    safe
+  stage   stable
+  tags    stable
+}

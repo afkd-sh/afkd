@@ -65,6 +65,15 @@ pub(crate) fn nesting_too_deep(span: Span) -> Diagnostic {
     ))
 }
 
+/// "a slot field has no default" at `span`, for the slot field `field` whose
+/// parameters, as written, are `params`. The checker reports it too, for a
+/// `field := default` whose default is a proc.
+pub(crate) fn slot_default(span: Span, field: &str, params: &str) -> Diagnostic {
+    Diagnostic::error(span, "a slot field has no default").hint(format!(
+        "leave it out of an instance to do nothing, or write it there: `{field} proc({params}) {{ … }}`"
+    ))
+}
+
 /// How the error for a slot written without its `proc` ends, which
 /// [`writes_a_slot_without_proc`] reads.
 const SLOT_WITHOUT_PROC: &str = "needs proc before its parameters";
@@ -1287,22 +1296,15 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `name: type`, `name: type = default` or a slot `name: proc(params) -> T`. A
-    /// default without a type, a slot's default and an optional slot are reported and
+    /// `name: type`, `name: type = default`, `name := default` or a slot
+    /// `name: proc(params) -> T`. A slot's default and an optional slot are reported and
     /// read past, so the fields after them still parse. A `:`, type or default that
     /// fails to parse is skipped and an `Error` stands in for it, so the field keeps its
     /// place and an instance setting it is not also an unknown setting.
     fn schema_field(&mut self) -> PResult<SchemaField> {
         let name = self.ident("a field name")?;
-        if let Some(sign) = self.eat(&TokenKind::ColonEq) {
+        if self.eat(&TokenKind::ColonEq).is_some() {
             let default = self.item_expr(&TokenKind::RBrace)?;
-            self.diags.push(
-                Diagnostic::error(
-                    Span::new(sign.start, default.span.end),
-                    format!("schema field `{}` needs a type", name.name),
-                )
-                .hint(format!("write `{}: T = default`", name.name)),
-            );
             return Ok(SchemaField {
                 span: self.since(name.span.start),
                 name,
@@ -1326,13 +1328,8 @@ impl<'s> Parser<'s> {
                 .iter()
                 .map(|p| &self.src[p.span.start..p.span.end])
                 .collect();
-            self.diags.push(
-                Diagnostic::error(value.span, "a slot field has no default").hint(format!(
-                    "leave it out of an instance to do nothing, or write it there: `{} proc({}) {{ … }}`",
-                    name.name,
-                    params.join(", ")
-                )),
-            );
+            self.diags
+                .push(slot_default(value.span, &name.name, &params.join(", ")));
             default = None;
         }
         Ok(SchemaField {

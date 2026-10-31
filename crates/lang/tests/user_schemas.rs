@@ -11,7 +11,10 @@ use std::fmt::Write as _;
 
 use afkd_lang::ir::Program;
 use afkd_lang::{format, resolve, Value};
-use support::{assert_text, build_ir, case_source, config_dir, env_of, load_dir, tree, with_env};
+use support::{
+    assert_text, build_ir, case_source, check_diagnostics, config_dir, env_of, load_dir, tree,
+    with_env,
+};
 
 mod support;
 
@@ -263,4 +266,137 @@ fn settings_values_take_every_settings_form() {
 staging :: Target { backup = pager, home = "/home/ünï", host = "staging.example.com", labels = { }, notify = nil, regions = [ "us-east" ], repo = Repo{ branch: "日本/main", path: "/srv/リポ" }, stage = "stable", stages = [ "canary" ] } slots { }
 "#,
     );
+}
+
+/// What [`a_default_typed_field_folds_as_a_typed_one`] declares beside its schemas: the
+/// enums, a proc and an instance named for an enum's members, and the constants and the
+/// instance of another schema the defaults read an enum member through.
+const SHADOWED: &str = r#"Mode :: enum { fast, safe }
+Stage :: enum { canary, stable }
+
+safe :: proc() {
+}
+
+stable :: Base { }
+
+shared :: Base { }
+
+DEFAULT_MODE :: Mode.fast
+MODES :: { a: Mode.fast }
+MODE_LIST :: [ Mode.fast ]
+
+Defaults :: struct { mode: Mode }
+PRESET :: Defaults{ mode: Mode.fast }
+
+one :: Target {
+  host   "one — 一"
+  mode   safe
+  mode2  safe
+  mode3  safe
+  mode4  safe
+  mode5  safe
+  mode6  safe
+  tags   stable
+  labels { a: stable, b: canary }
+  names  "日本語"
+}
+
+two :: Target {
+  host    "two"
+  retries 5
+  tags    [ canary, stable ]
+  labels  { }
+}
+
+three :: Target {
+  host "three"
+}
+"#;
+
+#[test]
+fn a_default_typed_field_folds_as_a_typed_one() {
+    // Each field written `name := default` takes a setting as the same field written
+    // with its type: a bare word that names a proc or an instance as well as a member of
+    // the field's enum is that member, through every read a default reaches the enum by,
+    // a lone item is a list of it, and a field left out is its default.
+    let untyped = r#"Base :: schema { mode := Mode.fast }
+
+Target :: schema {
+  host:   string,
+  retries := 3,
+  pause   := 5s,
+  label   := "café — カフェ",
+  mode    := Mode.fast,
+  mode2   := DEFAULT_MODE,
+  mode3   := shared.mode,
+  mode4   := MODES["a"],
+  mode5   := MODE_LIST[0],
+  mode6   := PRESET.mode,
+  tags    := [ Stage.canary ],
+  labels  := { a: Stage.canary },
+  names   := [ "日本" ],
+}
+"#;
+    let typed = r#"Base :: schema { mode: Mode = Mode.fast }
+
+Target :: schema {
+  host:    string,
+  retries: int = 3,
+  pause:   duration = 5s,
+  label:   string = "café — カフェ",
+  mode:    Mode = Mode.fast,
+  mode2:   Mode = DEFAULT_MODE,
+  mode3:   Mode = shared.mode,
+  mode4:   Mode = MODES["a"],
+  mode5:   Mode = MODE_LIST[0],
+  mode6:   Mode = PRESET.mode,
+  tags:    list[Stage] = [ Stage.canary ],
+  labels:  map[Stage] = { a: Stage.canary },
+  names:   list[string] = [ "日本" ],
+}
+"#;
+    let folded = |schemas: &str| {
+        let src = format!("{schemas}\n{SHADOWED}");
+        let files = [("daemon.afkd", src.as_str())];
+        let dir = config_dir(&files);
+        assert_eq!(check_diagnostics(dir.path()), [], "{schemas}");
+        ir_of(&files);
+        instances(&files, &[], "main")
+    };
+    let out = folded(untyped);
+    assert_eq!(out, folded(typed));
+    assert_text(
+        &out,
+        r#"MODE_LIST = [ "fast" ]
+one :: Target { host = "one — 一", label = "café — カフェ", labels = { a: "stable", b: "canary" }, mode = "safe", mode2 = "safe", mode3 = "safe", mode4 = "safe", mode5 = "safe", mode6 = "safe", names = [ "日本語" ], pause = 5s, retries = 3, tags = [ "stable" ] } slots { }
+shared :: Base { mode = "fast" } slots { }
+stable :: Base { mode = "fast" } slots { }
+three :: Target { host = "three", label = "café — カフェ", labels = { a: "canary" }, mode = "fast", mode2 = "fast", mode3 = "fast", mode4 = "fast", mode5 = "fast", mode6 = "fast", names = [ "日本" ], pause = 5s, retries = 3, tags = [ "canary" ] } slots { }
+two :: Target { host = "two", label = "café — カフェ", labels = { }, mode = "fast", mode2 = "fast", mode3 = "fast", mode4 = "fast", mode5 = "fast", mode6 = "fast", names = [ "日本" ], pause = 5s, retries = 5, tags = [ "canary", "stable" ] } slots { }
+"#,
+    );
+}
+
+#[test]
+fn a_field_and_a_parameter_default_report_alike() {
+    // A default that does not show its type is one error on a schema field and on a
+    // parameter, with the same message and hint.
+    for default in ["nil", "( nil )", "[ ]", "{ }", ".canary"] {
+        let reported = |src: String| {
+            let dir = config_dir(&[("daemon.afkd", &src)]);
+            let diagnostics = check_diagnostics(dir.path());
+            let [one] = diagnostics.as_slice() else {
+                panic!("expected one diagnostic for {src}, got {diagnostics:?}");
+            };
+            let hints: Vec<&str> = one.labels.iter().map(|l| l.message.as_str()).collect();
+            (one.message.clone(), hints.join("\n"))
+        };
+        let field = reported(format!("Target :: schema {{ x := {default} }}\n"));
+        let param = reported(format!("p :: proc(x := {default}) {{\n}}\n"));
+        assert_eq!(field, param, "{default}");
+        assert!(
+            field.1.contains("write `x: T = default`"),
+            "{default}: {field:?}"
+        );
+    }
 }

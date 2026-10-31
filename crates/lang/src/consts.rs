@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 use crate::ast::{
     self, Arg, BinaryOp, DeclValue, Expr, ExprKind, FieldInit, InstanceDecl, Item, Member, QName,
@@ -253,6 +254,52 @@ enum State {
     Done(Option<(Value, Size)>),
 }
 
+/// What the evaluator needs to know of a value's type to take a setting as that type
+/// takes it (§4.3): an enum, which takes a bare word, a list, which takes a lone item, a
+/// map, and an optional. A struct or an instance is there only so a read of one of its
+/// fields finds the field's. A part is shared, so a constant's shape costs one node over
+/// the shape of the constant it wraps.
+#[derive(Debug, Clone)]
+enum Shape<'p> {
+    Enum,
+    List(Rc<Self>),
+    Map(Rc<Self>),
+    Optional(Rc<Self>),
+    /// A struct, by the file it is declared in.
+    Struct(FileId, &'p ast::StructDecl),
+    /// An instance, by its schema's package and name.
+    Instance(&'p str, &'p str),
+    Other,
+}
+
+impl Shape<'_> {
+    /// `wrap` of `inner`, a list, map or optional of it: [`Shape::Other`] where that
+    /// nests deeper than [`MAX_DEPTH`], as no value does (§4.1), so a chain of constants
+    /// that each wrap the last holds no deeper shape.
+    fn wrapping(inner: Self, wrap: fn(Rc<Self>) -> Self) -> Self {
+        let mut depth = 0;
+        let mut part = &inner;
+        while let Self::List(next) | Self::Map(next) | Self::Optional(next) = part {
+            depth += 1;
+            part = next;
+        }
+        if depth >= MAX_DEPTH {
+            Self::Other
+        } else {
+            wrap(Rc::new(inner))
+        }
+    }
+
+    /// Whether a field of this shape holds a map, or nothing.
+    fn takes_map(&self) -> bool {
+        match self {
+            Self::Map(_) => true,
+            Self::Optional(inner) => inner.takes_map(),
+            _ => false,
+        }
+    }
+}
+
 /// The most values a constant's value holds (§4.1).
 const MAX_VALUES: usize = 100_000;
 
@@ -377,6 +424,9 @@ pub(crate) struct Memo<'p> {
     stack: Vec<Node<'p>>,
     /// Nodes on a cycle: they end with no value, whatever they computed.
     poisoned: HashSet<Node<'p>>,
+    /// Each node forced, by the shape of its value, where that is not [`Shape::Other`]:
+    /// a `name := default` field takes settings as its default's shape.
+    shapes: HashMap<Node<'p>, Shape<'p>>,
     /// What the node being evaluated has read out of the memo so far (§4.1).
     charge: Charge,
     /// What every read of the load has copied (§4.1).
@@ -515,9 +565,12 @@ impl<'p> Resolver<'p, '_> {
             frames.pop();
             // A dep forced lazily inside counts its own reads, not this node's.
             let outer = std::mem::take(&mut self.memo.charge);
-            let value = self.eval_node(node);
+            let (value, shape) = self.eval_node(node);
             let charge = std::mem::replace(&mut self.memo.charge, outer);
             let value = self.bounded(node, value, charge);
+            if !matches!(shape, Shape::Other) {
+                self.memo.shapes.insert(node, shape);
+            }
             self.done(node, value);
         }
     }
@@ -607,41 +660,243 @@ impl<'p> Resolver<'p, '_> {
         deps
     }
 
-    /// `node`'s value, evaluated where it is declared.
-    fn eval_node(&mut self, node: Node<'p>) -> Option<Value> {
+    /// `node`'s value and its shape, evaluated where it is declared. Every node it reads
+    /// is forced already, so the shape reads theirs off the memo.
+    fn eval_node(&mut self, node: Node<'p>) -> (Option<Value>, Shape<'p>) {
         match node {
             Node::Const(pkg, name) => {
                 let top = &self.tables[pkg][name];
                 let (decl, file) = (top.decl, top.file);
                 let cx = Cx { file, local: false };
                 match &decl.value {
-                    DeclValue::Const(expr) => self.at_top(|this| this.eval(cx, expr)),
+                    DeclValue::Const(expr) => {
+                        self.at_top(|this| (this.eval(cx, expr), this.expr_shape(cx, expr)))
+                    }
                     DeclValue::Instance(instance) => {
                         let identity = identity(pkg, name);
-                        self.at_top(|this| this.eval_instance(cx, instance, identity))
+                        self.at_top(|this| {
+                            let value = this.eval_instance(cx, instance, identity);
+                            let shape = this
+                                .decl_named(file, &instance.schema)
+                                .map_or(Shape::Other, |(pkg, decl)| {
+                                    this.named_shape(file, pkg, decl)
+                                });
+                            (value, shape)
+                        })
                     }
-                    _ => None,
+                    _ => (None, Shape::Other),
                 }
             }
             Node::Default(pkg, name, index) => {
                 let file = self.tables[pkg][name].file;
-                let field = self.schema_field(pkg, name, index);
-                let expr = field?.default.as_ref()?;
+                let Some(field) = self.schema_field(pkg, name, index) else {
+                    return (None, Shape::Other);
+                };
+                let Some(expr) = &field.default else {
+                    return (None, Shape::Other);
+                };
                 let cx = Cx { file, local: false };
-                self.at_top(|this| this.eval(cx, expr))
+                self.at_top(|this| {
+                    let value = this.eval(cx, expr);
+                    let shape = match &field.ty {
+                        Some(ty) => this.type_shape(file, ty),
+                        None => this.expr_shape(cx, expr),
+                    };
+                    (value, shape)
+                })
             }
             Node::Local(id) => {
                 let site = &self.locals[id];
                 let DeclValue::Const(expr) = &site.decl.value else {
-                    return None;
+                    return (None, Shape::Other);
                 };
                 let (file, scope) = (site.file, site.scope);
                 let cx = Cx { file, local: true };
                 let outer = self.scope.replace(scope);
                 let value = self.eval(cx, expr);
+                let shape = self.expr_shape(cx, expr);
                 self.scope = outer;
-                value
+                (value, shape)
             }
+        }
+    }
+
+    /// The shape of `node`'s value, which reads it first if it is not read yet, as
+    /// [`read`](Self::read) does, and copies nothing. A node being forced is on a cycle,
+    /// which its value reports, and is [`Shape::Other`].
+    fn peek_shape(&mut self, node: Node<'p>) -> Shape<'p> {
+        match self.memo.states.get(&node) {
+            Some(State::Forcing) => return Shape::Other,
+            Some(State::Done(_)) => {}
+            None => self.force(node),
+        }
+        self.memo.shapes.get(&node).cloned().unwrap_or(Shape::Other)
+    }
+
+    /// The shape of `expr`'s value, read as evaluating it reads it, reporting nothing:
+    /// what it does not show, a scalar, an operator, a call, is [`Shape::Other`].
+    fn expr_shape(&mut self, cx: Cx, expr: &'p Expr) -> Shape<'p> {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.expr_shape(cx, inner),
+            ExprKind::EnumValue(_) => Shape::Enum,
+            ExprKind::List(items) => {
+                let item = items.first();
+                let item = item.map_or(Shape::Other, |item| self.expr_shape(cx, item));
+                Shape::wrapping(item, Shape::List)
+            }
+            ExprKind::Map(entries) => {
+                let entry = entries.first();
+                let item = entry.map_or(Shape::Other, |entry| self.expr_shape(cx, &entry.value));
+                Shape::wrapping(item, Shape::Map)
+            }
+            ExprKind::StructLit { name, .. } => self
+                .decl_named(cx.file, name)
+                .map_or(Shape::Other, |(pkg, decl)| {
+                    self.named_shape(cx.file, pkg, decl)
+                }),
+            ExprKind::Name(name) if name != "_" => match self.lookup(cx.file, name) {
+                Some(Target::Decl { pkg, decl }) => self.decl_shape(cx.file, pkg, decl),
+                _ => Shape::Other,
+            },
+            ExprKind::Field { .. } => self.chain_shape(cx, expr),
+            ExprKind::Index { base, .. } => match self.expr_shape(cx, base) {
+                Shape::List(item) | Shape::Map(item) => Rc::unwrap_or_clone(item),
+                _ => Shape::Other,
+            },
+            ExprKind::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+                ..
+            } => match self.expr_shape(cx, lhs) {
+                Shape::Optional(inner) if !matches!(*inner, Shape::Other) => {
+                    Rc::unwrap_or_clone(inner)
+                }
+                Shape::Optional(_) | Shape::Other => self.expr_shape(cx, rhs),
+                left => left,
+            },
+            _ => Shape::Other,
+        }
+    }
+
+    /// The shape of field chain `expr`'s value, its root and members looked up as
+    /// [`eval_chain`](Self::eval_chain) looks them up: `E.m` and `pkg.E.m` are an
+    /// enum's, and `pkg.NAME` is that constant's.
+    fn chain_shape(&mut self, cx: Cx, expr: &'p Expr) -> Shape<'p> {
+        let (root, members) = flatten(expr);
+        let member = members[0].0;
+        let (mut shape, used) = match &root.kind {
+            ExprKind::Name(name) if name != "_" => match self.lookup(cx.file, name) {
+                Some(Target::Package(pkg)) => {
+                    let Some(top) = self.tables[pkg].get(member_key(member).as_str()) else {
+                        return Shape::Other;
+                    };
+                    match top.decl {
+                        ast::Decl {
+                            value: DeclValue::Enum(_),
+                            ..
+                        } if members.len() > 1 => (Shape::Enum, 2),
+                        decl => (self.decl_shape(cx.file, pkg, decl), 1),
+                    }
+                }
+                Some(Target::Decl {
+                    decl:
+                        ast::Decl {
+                            value: DeclValue::Enum(_),
+                            ..
+                        },
+                    ..
+                }) => (Shape::Enum, 1),
+                Some(Target::Decl { pkg, decl }) => (self.decl_shape(cx.file, pkg, decl), 0),
+                _ => return Shape::Other,
+            },
+            _ => (self.expr_shape(cx, root), 0),
+        };
+        for &(member, _) in members.iter().skip(used) {
+            shape = self.member_shape(shape, &member_key(member));
+        }
+        shape
+    }
+
+    /// The shape of member `key` of a value of `shape`.
+    fn member_shape(&mut self, shape: Shape<'p>, key: &str) -> Shape<'p> {
+        match shape {
+            Shape::Optional(inner) => self.member_shape(Rc::unwrap_or_clone(inner), key),
+            Shape::Map(item) => Rc::unwrap_or_clone(item),
+            Shape::Struct(file, decl) => decl
+                .fields
+                .iter()
+                .find(|field| field.name.name == key)
+                .and_then(|field| field.ty.as_ref())
+                .map_or(Shape::Other, |ty| self.type_shape(file, ty)),
+            Shape::Instance(pkg, name) => {
+                let DeclValue::Schema(schema) = &self.tables[pkg][name].decl.value else {
+                    return Shape::Other;
+                };
+                schema
+                    .fields
+                    .iter()
+                    .position(|field| field.name.name == key)
+                    .and_then(|index| self.field_shape(pkg, name, index))
+                    .unwrap_or(Shape::Other)
+            }
+            Shape::Enum | Shape::List(_) | Shape::Other => Shape::Other,
+        }
+    }
+
+    /// The shape of the value `decl` of `pkg`, read in `file`: a constant's or an
+    /// instance's.
+    fn decl_shape(&mut self, file: FileId, pkg: &'p str, decl: &'p ast::Decl) -> Shape<'p> {
+        self.const_node(file, pkg, decl)
+            .map_or(Shape::Other, |node| self.peek_shape(node))
+    }
+
+    /// The shape a field of declared type `ty`, written in `file`, takes a setting in.
+    fn type_shape(&self, file: FileId, ty: &'p ast::Type) -> Shape<'p> {
+        match &ty.kind {
+            TypeKind::List(item) => Shape::wrapping(self.type_shape(file, item), Shape::List),
+            TypeKind::Map(item) => Shape::wrapping(self.type_shape(file, item), Shape::Map),
+            TypeKind::Optional(inner) => {
+                Shape::wrapping(self.type_shape(file, inner), Shape::Optional)
+            }
+            TypeKind::Named(name) => self
+                .decl_named(file, name)
+                .map_or(Shape::Other, |(pkg, decl)| {
+                    self.named_shape(file, pkg, decl)
+                }),
+            _ => Shape::Other,
+        }
+    }
+
+    /// The shape of a value of `decl` of `pkg`, a type named in `file`: an enum, a
+    /// struct or a schema's instance.
+    fn named_shape(&self, file: FileId, pkg: &'p str, decl: &'p ast::Decl) -> Shape<'p> {
+        let name = decl.name.name.as_str();
+        match &decl.value {
+            DeclValue::Enum(_) => Shape::Enum,
+            DeclValue::Struct(fields) => {
+                // A local struct is declared in the file that names it.
+                let at = match self.local_id(file, decl) {
+                    Some(_) => file,
+                    None => self.tables[pkg].get(name).map_or(file, |top| top.file),
+                };
+                Shape::Struct(at, fields)
+            }
+            DeclValue::Schema(_) => Shape::Instance(pkg, name),
+            _ => Shape::Other,
+        }
+    }
+
+    /// The shape field `index` of schema `name` of `pkg` takes a setting in: its type's,
+    /// or its default's when it is written `name := default` (§5.4). `None` for a field
+    /// with neither, which the parser reports.
+    fn field_shape(&mut self, pkg: &'p str, name: &'p str, index: usize) -> Option<Shape<'p>> {
+        let file = self.tables[pkg][name].file;
+        let field = self.schema_field(pkg, name, index)?;
+        match (&field.ty, &field.default) {
+            (Some(ty), _) => Some(self.type_shape(file, ty)),
+            (None, Some(_)) => Some(self.peek_shape(Node::Default(pkg, name, index))),
+            (None, None) => None,
         }
     }
 
@@ -865,25 +1120,27 @@ impl<'p> Resolver<'p, '_> {
             return None;
         };
         let name = decl.name.name.as_str();
-        let file = self.tables[pkg][name].file;
         let mut fields = BTreeMap::new();
         let mut slots = BTreeMap::new();
         let mut ok = true;
         for setting in &instance.body.settings {
             let key = setting.key.name.as_str();
-            let field = schema.fields.iter().find(|f| f.name.name == key);
-            let Some(field) =
-                field.filter(|_| !fields.contains_key(key) && !slots.contains_key(key))
+            let index = schema.fields.iter().position(|f| f.name.name == key);
+            let Some(index) =
+                index.filter(|_| !fields.contains_key(key) && !slots.contains_key(key))
             else {
                 ok = false;
                 continue;
             };
-            match (&setting.value, field.slot(), &field.ty) {
-                (SettingValue::Slot(_), Some(_), _) => {
+            match (&setting.value, schema.fields[index].slot()) {
+                (SettingValue::Slot(_), Some(_)) => {
                     slots.insert(key.to_owned(), slot_identity(&identity, key));
                 }
-                (SettingValue::Expr(expr), None, Some(ty)) => {
-                    match self.eval_field(cx, expr, ty, file) {
+                (SettingValue::Expr(expr), None) => {
+                    let value = self
+                        .field_shape(pkg, name, index)
+                        .and_then(|shape| self.eval_field(cx, expr, &shape));
+                    match value {
                         Some(value) => {
                             fields.insert(key.to_owned(), value);
                         }
@@ -891,8 +1148,11 @@ impl<'p> Resolver<'p, '_> {
                     }
                 }
                 // `{ }` is an empty map where a map is wanted, as in any settings body.
-                (SettingValue::Block(block), None, Some(ty))
-                    if block.stmts.is_empty() && takes_map(ty) =>
+                (SettingValue::Block(block), None)
+                    if block.stmts.is_empty()
+                        && self
+                            .field_shape(pkg, name, index)
+                            .is_some_and(|shape| shape.takes_map()) =>
                 {
                     fields.insert(key.to_owned(), Value::Map(Entries::new()));
                 }
@@ -929,56 +1189,45 @@ impl<'p> Resolver<'p, '_> {
         })
     }
 
-    /// `expr`, the value an instance writes for a field of type `ty` declared in
-    /// `schema_file`, as a settings body takes it (§4.3): a bare word of the field's
-    /// enum is that member, a bare word that names nothing is the settings check's to
-    /// report, a lone value of a list field is the list of it, a value that already is a
-    /// list is that list, a map field's entry values are each as its item type takes
-    /// them, and `nil` for a `list[T]?` field is `nil`.
-    fn eval_field(
-        &mut self,
-        cx: Cx,
-        expr: &'p Expr,
-        ty: &'p ast::Type,
-        schema_file: FileId,
-    ) -> Option<Value> {
-        let (ty, optional) = match &ty.kind {
-            TypeKind::Optional(inner) => (&**inner, true),
-            _ => (ty, false),
+    /// `expr`, the value an instance writes for a field of shape `shape`, as a settings
+    /// body takes it (§4.3): a bare word of an enum field is that member, a bare word
+    /// that names nothing is the settings check's to report, a lone value of a list field
+    /// is the list of it, a value that already is a list is that list, a map field's
+    /// entry values are each as its item takes them, and `nil` for a `list[T]?` field is
+    /// `nil`.
+    fn eval_field(&mut self, cx: Cx, expr: &'p Expr, shape: &Shape<'p>) -> Option<Value> {
+        let (shape, optional) = match shape {
+            Shape::Optional(inner) => (&**inner, true),
+            _ => (shape, false),
         };
-        match (&ty.kind, &expr.kind) {
-            (TypeKind::List(item), ExprKind::List(items)) => {
+        match (shape, &expr.kind) {
+            (Shape::List(item), ExprKind::List(items)) => {
                 let items: Vec<Option<Value>> = items
                     .iter()
-                    .map(|value| self.eval_field(cx, value, item, schema_file))
+                    .map(|value| self.eval_field(cx, value, item))
                     .collect();
                 items.into_iter().collect::<Option<_>>().map(Value::List)
             }
             // A lone item is the list of it; a value that already is a list is that list,
             // at every level, as the settings check takes it (schema.rs).
-            (TypeKind::List(item), _) => match self.eval_field(cx, expr, item, schema_file)? {
+            (Shape::List(item), _) => match self.eval_field(cx, expr, item)? {
                 list @ Value::List(_) => Some(list),
                 Value::Nil if optional => Some(Value::Nil),
                 one => Some(Value::List(vec![one])),
             },
-            (TypeKind::Map(item), ExprKind::Map(entries)) => {
+            (Shape::Map(item), ExprKind::Map(entries)) => {
                 let mut map = Vec::with_capacity(entries.len());
                 let mut ok = true;
                 for entry in entries {
-                    match self.eval_field(cx, &entry.value, item, schema_file) {
+                    match self.eval_field(cx, &entry.value, item) {
                         Some(value) => map.push((entry.key.name.clone(), value)),
                         None => ok = false,
                     }
                 }
                 ok.then(|| Value::Map(Entries::first_wins(map)))
             }
-            (TypeKind::Named(name), ExprKind::Name(word))
-                if self
-                    .decl_named(schema_file, name)
-                    .is_some_and(|(_, d)| matches!(d.value, DeclValue::Enum(_))) =>
-            {
-                Some(Value::Str(word.clone()))
-            }
+            // The checker reports a word that is not one of the enum's members.
+            (Shape::Enum, ExprKind::Name(word)) => Some(Value::Str(word.clone())),
             (_, ExprKind::Name(word)) if word != "_" && self.lookup(cx.file, word).is_none() => {
                 None
             }
@@ -1641,15 +1890,6 @@ pub(crate) fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Value> {
         .iter()
         .any(|m| m.name.name == key)
         .then_some(Value::Str(key))
-}
-
-/// Whether a field of type `ty` holds a map, or nothing.
-fn takes_map(ty: &ast::Type) -> bool {
-    match &ty.kind {
-        TypeKind::Map(_) => true,
-        TypeKind::Optional(inner) => takes_map(inner),
-        _ => false,
-    }
 }
 
 fn checked(result: Option<i64>, wrap: fn(i64) -> Value) -> Result<Option<Value>, OpFault> {

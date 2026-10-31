@@ -1,0 +1,2 @@
+staging.example.com 3 1m30s café — カフェ fast canary 1 canary
+example.com 5 1m30s 本番 safe stable 1 stable

@@ -2028,15 +2028,16 @@ docs :: service(fswatch) {
 ```text
 schema_decl  = identifier '::' 'schema' '{' schema_field { ',' schema_field } [ ',' ] '}'
 schema_field = identifier ':' type [ '=' expr ]
+             | identifier ':=' expr
              | identifier ':' proc_type                   (a slot)
 ```
 
 A schema is a settings type of the config's own: an agent or a service is a body afkd's schemas check, and an instance is a body a config's schema checks.
 
 - `Name :: schema { field: type, … }`, at the top level only. The schema's name is `Ada_Case`, its fields are `lower_snake` (§1.5), and its fields follow the comma rules of lists (§1.7). A schema declares at least one field.
-- **Defaults.** A field may carry a default, `retries: int = 3`: a load-time value of the field's type, as a constant's value is (§5.2).
+- **Defaults.** A field may carry a default, `retries := 3`, whose type is the default's, or `stage: Stage = .canary`. Either is a load-time value of the field's type, as a constant's value is (§5.2), and an instance sets the field as its type takes it: a bare word of an enum, a lone item of a list (§5.5). As on a parameter (§6.2), a default that does not show its type, an enum member written `.member`, an empty list or map, or `nil`, is written with it. `afkd fmt` keeps each field in the spelling it is written in.
 - **Optional fields.** A field typed `T?` may be left out of an instance, and is then `nil` (§2.6).
-- **Slots.** A field whose whole type is a proc type, `on_done: proc()` or `pick: proc(xs: list[string]) -> string`, is a code slot, with each parameter written `name: T`. A slot field has no default and is never optional.
+- **Slots.** A field whose whole type is a proc type, `on_done: proc()` or `pick: proc(xs: list[string]) -> string`, is a code slot, with each parameter written `name: T`. A slot field has no default, in either spelling, and is never optional.
 - **Proc values.** A value field may hold proc values inside a list or a map, `checks: list[proc(dir: string) -> bool]`, which an instance fills by name (§6.4).
 - A field may be of any type a struct field may: a primitive, a list or map, an enum, a struct, another schema, and a `T?` of any of them.
 
@@ -2046,7 +2047,7 @@ Stage :: enum { canary, stable }
 
 Target :: schema {
   host: string,
-  retries: int = 3,
+  retries := 3,
   stage: Stage = .canary,
   notify: string?,
   checks: list[proc(dir: string) -> bool],
@@ -2059,8 +2060,8 @@ Target :: schema {
 
 - `a schema declares at least one field`. Hint: ``write its fields: `Name :: schema { field: type, … }` ``.
 - `field "<field>" is declared twice`, with a note at the first. Hint: `delete one`.
-- ``schema field `<field>` needs a type``, for `retries := 3`. Hint: ``write `retries: T = default` ``.
-- `a slot field has no default`. Hint: ``leave it out of an instance to do nothing, or write it there: `on_done proc(note: string) { … }` ``, with the slot's parameters.
+- `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `retries: T = default` ``, with the field's name.
+- `a slot field has no default`, for a slot written with a default or a `:=` default that is a proc. Hint: ``leave it out of an instance to do nothing, or write it there: `on_done proc(note: string) { … }` ``, with the slot's parameters.
 - `a slot field is never optional`. Hint: `a slot that returns nothing may be left out of an instance already`.
 - ``parameter `<name>` of a slot type needs a type``. Hint: ``write `xs: T` ``.
 - `a schema is declared at the top level, not inside a proc or slot`. Hint: `move "Target" to the top level of the file`.
@@ -2321,6 +2322,7 @@ nightly :: proc() {
 **Errors**
 
 - `` parameter `<name>` needs a type or a default `` (§2.11).
+- `nil has no type of its own`, `cannot infer the item type of an empty list`, `cannot infer the value type of an empty map` or `cannot tell which enum .<member> belongs to`, for a `:=` default that does not show its type. Hint: ``write `tries: T = default` ``, with the parameter's name.
 - `required parameter cmd follows a defaulted one`. Hint: `move cmd before the defaulted parameters, or give it a default`.
 - `positional parameter target follows a named-only one`. Hint: `move target before the ~ parameters`.
 - `a default is a load-time value: literals and constants`. Hint: `use a literal or a constant; compute anything else in the body`.

@@ -468,11 +468,6 @@ fn cases() -> Vec<Case> {
             "Target :: schema {}\n",
         ),
         main_case(
-            "parser/schema_field_without_type",
-            "schema field `retries` needs a type",
-            "Target :: schema { host: string, retries := 3 }\n",
-        ),
-        main_case(
             "parser/optional_slot_field",
             "a slot field is never optional",
             "Target :: schema { on_done: proc()? }\n",
@@ -1683,6 +1678,16 @@ fn cases() -> Vec<Case> {
             "check/nil_has_no_type",
             "nil has no type here",
             "X :: nil\n",
+        ),
+        main_case(
+            "check/untyped_field_default",
+            "nil has no type of its own",
+            "Target :: schema { host: string, notify := nil }\n",
+        ),
+        main_case(
+            "check/untyped_parameter_default",
+            "cannot infer the item type of an empty list",
+            "deploy :: proc(host: string, tries := [ ]) {\n  $ echo #{host}\n}\n",
         ),
         main_case(
             "check/nil_local",

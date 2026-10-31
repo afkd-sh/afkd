@@ -1189,6 +1189,28 @@ Wide :: struct {
 }
 
 #[test]
+fn schema_fields_keep_the_spelling_they_are_given() {
+    // A field written `name := default` stays so, and one written with its type keeps
+    // the type, even where the default shows it.
+    let before = r#"Target :: schema {retries:=3,
+  tries: int = 3, // 日本 ✓
+  stage: Stage=.canary,
+  label :=  "café — カフェ",
+  tags := [ Stage.canary ],
+}
+"#;
+    let after = r#"Target :: schema {
+  retries := 3,
+  tries: int = 3, // 日本 ✓
+  stage: Stage = .canary,
+  label := "café — カフェ",
+  tags := [ Stage.canary ],
+}
+"#;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn schemas_and_instances_print_as_declarations_and_settings_bodies() {
     // A schema is laid out as a struct is, each field with its `= default` and a slot's
     // `proc(…) -> T`; an instance's body is a settings body: keys aligned in a run, one

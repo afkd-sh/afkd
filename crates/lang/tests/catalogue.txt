@@ -266,11 +266,6 @@ daemon.afkd:1:11: error: a schema declares at least one field
 Target :: schema {}
           ^^^^^^^^^
   hint: write its fields: `Name :: schema { field: type, … }`
-== parser/schema_field_without_type ==
-daemon.afkd:1:42: error: schema field `retries` needs a type
-Target :: schema { host: string, retries := 3 }
-                                         ^^^^
-  hint: write `retries: T = default`
 == parser/optional_slot_field ==
 daemon.afkd:1:35: error: a slot field is never optional
 Target :: schema { on_done: proc()? }
@@ -1453,6 +1448,16 @@ daemon.afkd:1:6: error: nil has no type here
 X :: nil
      ^^^
   hint: nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place
+== check/untyped_field_default ==
+daemon.afkd:1:44: error: nil has no type of its own
+Target :: schema { host: string, notify := nil }
+                                           ^^^
+  hint: write `notify: T = default`
+== check/untyped_parameter_default ==
+daemon.afkd:1:39: error: cannot infer the item type of an empty list
+deploy :: proc(host: string, tries := [ ]) {
+                                      ^^^
+  hint: write `tries: T = default`
 == check/nil_local ==
 daemon.afkd:2:11: error: nil has no type of its own
   last := nil

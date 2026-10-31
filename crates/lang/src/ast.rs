@@ -244,13 +244,13 @@ pub struct SchemaDecl {
     pub end: Trivia,
 }
 
-/// One field of a schema: `name: type`, `name: type = default`, or a code slot
-/// `name: proc(params)`.
+/// One field of a schema: `name: type`, `name: type = default`, `name := default`, or a
+/// code slot `name: proc(params)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaField {
     /// The field's name.
     pub name: Ident,
-    /// Its type; `None` where the parser reported a `:=` default in its place.
+    /// Its type; `None` for `name := default`, whose type is its default's (§5.4).
     pub ty: Option<Type>,
     /// Its default, a load-time value; a slot field never has one.
     pub default: Option<Expr>,

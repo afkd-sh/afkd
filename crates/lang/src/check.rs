@@ -26,7 +26,7 @@ use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{
     is_main, settle, FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program, MAIN,
 };
-use crate::parser::MAX_DEPTH;
+use crate::parser::{self, MAX_DEPTH};
 use crate::resolve::{
     and_list, flatten, identity, member_key, member_span, reads, slot_identity, std_member_hint,
     type_not_value, Origin, Resolved, Target, INSTANCE_FIXED, PRELUDE,
@@ -133,6 +133,9 @@ fn key(decl: &ast::Decl) -> DeclKey {
     decl
 }
 
+/// A schema field, by address, as [`DeclKey`] a declaration.
+type FieldKey = *const ast::SchemaField;
+
 /// Where a declaration is: its file and its package.
 struct DeclSite<'a> {
     decl: &'a ast::Decl,
@@ -207,6 +210,11 @@ struct Checker<'a> {
     /// The procs whose signatures are being built, so a default that names its own proc
     /// as a value ends.
     sig_building: HashSet<DeclKey>,
+    /// Each `name := default` schema field's type, its default's, once typed.
+    field_types: HashMap<FieldKey, Type>,
+    /// The `name := default` schema fields being typed, so a cycle, which the evaluator
+    /// reports, ends.
+    field_typing: HashSet<FieldKey>,
     /// Each proc used as a value anywhere (§8.1), with its type, in walk order: what a
     /// call through a value of a proc type reaches.
     proc_values: Vec<(DeclKey, Arc<ProcSig>)>,
@@ -558,6 +566,8 @@ impl<'a> Checker<'a> {
             typing: HashSet::new(),
             sigs: HashMap::new(),
             sig_building: HashSet::new(),
+            field_types: HashMap::new(),
+            field_typing: HashSet::new(),
             proc_values: Vec::new(),
             value_calls: HashSet::new(),
             edges: Vec::new(),
@@ -902,6 +912,7 @@ impl<'a> Checker<'a> {
     fn schema_decl(&mut self, sc: &mut Scope<'a>, schema: &'a ast::SchemaDecl) {
         for field in &schema.fields {
             let Some(ty) = &field.ty else {
+                self.field_type(sc.file, field);
                 continue;
             };
             match field.slot() {
@@ -1624,7 +1635,7 @@ impl<'a> Checker<'a> {
                         ty
                     }
                     (Some(ty), None) => ty,
-                    (None, Some(default)) => self.expr(&mut sc, default, None, VALUE),
+                    (None, Some(default)) => self.untyped_default(&mut sc, &param.name, default),
                     // Reported by the parser.
                     (None, None) => Type::Unknown,
                 };
@@ -1653,6 +1664,68 @@ impl<'a> Checker<'a> {
         self.sig_building.remove(&key(decl));
         self.sigs.insert(key(decl), Rc::clone(&sig));
         sig
+    }
+
+    /// The type of `name := default`, a parameter's or a schema field's: its default's,
+    /// typed in `sc`. A default that does not show its type, `nil`, `[ ]`, `{ }` or
+    /// `.member`, bare or in parentheses, is reported with the hint to write the type, and
+    /// is `Unknown`.
+    fn untyped_default(&mut self, sc: &mut Scope<'a>, name: &Ident, default: &'a Expr) -> Type {
+        let bare = strip_parens(default);
+        let message = match &bare.kind {
+            ExprKind::Nil => "nil has no type of its own".to_owned(),
+            ExprKind::List(items) if items.is_empty() => {
+                "cannot infer the item type of an empty list".to_owned()
+            }
+            ExprKind::Map(entries) if entries.is_empty() => {
+                "cannot infer the value type of an empty map".to_owned()
+            }
+            ExprKind::EnumValue(member) => {
+                format!("cannot tell which enum .{} belongs to", member.name)
+            }
+            _ => return self.expr(sc, default, None, VALUE),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(bare.span, message)
+                .hint(format!("write `{}: T = default`", name.name)),
+        );
+        Type::Unknown
+    }
+
+    /// The type of schema field `field`, written `name := default` in `file`: its
+    /// default's, typed once at load (§5.4). A default of a proc type would give a slot a
+    /// default, which is reported, and leaves the field `Unknown`, as it is while it is
+    /// being typed, so a default that reads its own field ends.
+    fn field_type(&mut self, file: FileId, field: &'a ast::SchemaField) -> Type {
+        let key: FieldKey = field;
+        if let Some(ty) = self.field_types.get(&key) {
+            return ty.clone();
+        }
+        // A field with neither a type nor a default is the parser's error.
+        let Some(default) = &field.default else {
+            return Type::Unknown;
+        };
+        if !self.field_typing.insert(key) {
+            return Type::Unknown;
+        }
+        let mut sc = Scope::new(file, Site::LoadTime);
+        let mut ty = self.untyped_default(&mut sc, &field.name, default);
+        if let Type::Proc(sig) = &ty {
+            let params: Vec<String> = sig
+                .params
+                .iter()
+                .map(|(name, ty)| format!("{name}: {ty}"))
+                .collect();
+            self.push(
+                file,
+                parser::slot_default(default.span, &field.name.name, &params.join(", ")),
+            );
+            ty = Type::Unknown;
+        }
+        self.field_typing.remove(&key);
+        self.field_types.insert(key, ty.clone());
+        ty
     }
 
     /// The checked type of `ty`, written in `file`.
@@ -1772,7 +1845,7 @@ impl<'a> Checker<'a> {
 
     /// The fields of schema type `ty` (§5.11), in declaration order, each typed in the
     /// schema's file; `None` when `ty` is not a schema.
-    fn schema_fields(&self, ty: &Type) -> Option<Vec<SchemaFieldOf<'a>>> {
+    fn schema_fields(&mut self, ty: &Type) -> Option<Vec<SchemaFieldOf<'a>>> {
         let Type::Schema { pkg, name } = ty else {
             return None;
         };
@@ -1787,12 +1860,10 @@ impl<'a> Checker<'a> {
             .map(|field| {
                 let kind = match field.slot() {
                     Some(slot) => FieldKind::Slot(Rc::new(self.slot_sig(file, field, slot))),
-                    None => FieldKind::Value(
-                        field
-                            .ty
-                            .as_ref()
-                            .map_or(Type::Unknown, |ty| self.written_type(file, ty)),
-                    ),
+                    None => FieldKind::Value(match &field.ty {
+                        Some(ty) => self.written_type(file, ty),
+                        None => self.field_type(file, field),
+                    }),
                 };
                 SchemaFieldOf { field, kind }
             })
@@ -1831,7 +1902,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The signature of slot `slot` of schema type `ty`, when it has one by that name.
-    fn schema_slot(&self, ty: &Type, slot: &str) -> Option<Rc<Signature>> {
+    fn schema_slot(&mut self, ty: &Type, slot: &str) -> Option<Rc<Signature>> {
         self.schema_fields(ty)?
             .into_iter()
             .find(|f| f.field.name.name == slot)

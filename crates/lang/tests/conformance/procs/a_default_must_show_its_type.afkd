@@ -1,0 +1,16 @@
+// case: fail
+// spec: 6.2
+// A parameter written `name := default` takes its default's type, so a default that
+// does not show one, `nil`, an empty list or map, or an enum shorthand, is written with
+// its type, as on a schema field.
+
+deploy :: proc(
+  host: string,
+  notify := nil, // error: nil has no type of its own // hint: write `notify: T = default`
+  hook := ( nil ), // error: nil has no type of its own // hint: write `hook: T = default`
+  tags := [ ], // error: cannot infer the item type of an empty list // hint: write `tags: T = default`
+  labels := { }, // error: cannot infer the value type of an empty map // hint: write `labels: T = default`
+  stage := .canary, // error: cannot tell which enum .canary belongs to // hint: write `stage: T = default`
+) {
+  $ echo #{host}
+}

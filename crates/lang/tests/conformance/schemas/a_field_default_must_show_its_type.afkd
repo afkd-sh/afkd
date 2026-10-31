@@ -1,0 +1,24 @@
+// case: fail
+// spec: 5.11, 6.2
+// A field written `name := default` takes its default's type, so a default that does
+// not show one, `nil`, an empty list or map, or an enum shorthand, is written with its
+// type, as on a parameter. A default that reads its own field is a cycle, reported once.
+
+Stage :: enum { canary, stable }
+
+Target :: schema {
+  host:   string,
+  notify := nil, // error: nil has no type of its own // hint: write `notify: T = default`
+  hook   := ( nil ), // error: nil has no type of its own // hint: write `hook: T = default`
+  tags   := [ ], // error: cannot infer the item type of an empty list // hint: write `tags: T = default`
+  labels := { }, // error: cannot infer the value type of an empty map // hint: write `labels: T = default`
+  stage  := .canary, // error: cannot tell which enum .canary belongs to // hint: write `stage: T = default`
+  extra  := [ nil ], // error: nil has no type here // hint: nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place
+  typed: Stage = .canary,
+}
+
+Loop :: schema {
+  n := looped.n, // error: constant cycle: Loop.n -> looped -> Loop.n // hint: a constant cannot depend on itself
+}
+
+looped :: Loop { }
