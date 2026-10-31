@@ -312,7 +312,7 @@ and every agent sent to inside.
 
 ```conf
 import "core"
-import "core:interval"
+import "service:interval"
 import "vendor:claude"
 
 REPO :: "/path/to/repo"
@@ -352,8 +352,8 @@ thing". Declare it at the top level, and join it with the service setting of the
 
 ```conf
 import "core"
-import "core:fswatch"
-import "core:interval"
+import "service:fswatch"
+import "service:interval"
 
 heavy :: queue
 
@@ -450,8 +450,8 @@ setting `priority` — `high`, `normal` or `low`, default `normal`. `priority` w
 
 ```conf
 import "core"
-import "core:interval"
-import "core:manual"
+import "service:interval"
+import "service:manual"
 
 heavy :: queue
 
@@ -588,9 +588,9 @@ trigger's first, a blank line, the service's, then the slots.
 
 ```conf
 import "core"
-import "core:daily"
 import "core:env"
 import "core:fs"
+import "service:daily"
 
 REPO :: "/home/user/Projects/widgets"
 
@@ -875,11 +875,11 @@ deploy :: service(interval) {
 ## Triggers
 
 The trigger kind is the argument of `service(…)`, and its settings sit flat in the service
-block. Seven kinds are compiled in, each imported from its own std package: `interval`
-from `import "core:interval"`, `hourly` from `import "core:hourly"`, `daily` from
-`import "core:daily"`, `monthly` from `import "core:monthly"`, `manual` from
-`import "core:manual"`, `fswatch` from `import "core:fswatch"` and `webhook` from
-`import "core:webhook"`
+block. Seven kinds are compiled in, each imported from its own package of the `service`
+collection: `interval` from `import "service:interval"`, `hourly` from
+`import "service:hourly"`, `daily` from `import "service:daily"`, `monthly` from
+`import "service:monthly"`, `manual` from `import "service:manual"`, `fswatch` from
+`import "service:fswatch"` and `webhook` from `import "service:webhook"`
 ([Std imports](language/reference.md#125-std-imports)). Issue trackers are **plugins** you install
 ([Issue trackers](#issue-trackers)). Each compiled-in kind and the gallery lesson to copy
 from:

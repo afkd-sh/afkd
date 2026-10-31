@@ -1,6 +1,6 @@
 import "core"
 import "core:fs"
-import "core:interval"
+import "service:interval"
 import "vendor:claude"
 
 REPO :: "/srv/widgets"

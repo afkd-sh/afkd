@@ -145,14 +145,14 @@ mod tests {
         // dead arm: the expected selection is computed from the same probe. The control, a
         // config that enters no sandbox, is unconfined.
         let unconfined = load_src(
-            "import \"core\"; import \"core:interval\"\n\ns :: service(interval) {\n  every 1h\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"service:interval\"\n\ns :: service(interval) {\n  every 1h\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         assert!(matches!(
             select_confiner(&unconfined),
             ConfinerSelection::Unconfined
         ));
         let cfg = load_src(
-            r#"import "core"; import "core:interval"
+            r#"import "core"; import "service:interval"
 
 repo_only :: sandbox { network off; read_write [ "/repo" ] }
 

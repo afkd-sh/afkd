@@ -3,7 +3,7 @@
 // No schedule kind wins over a plugin bound under its name: beside one, the
 // import is the ordinary clash, at the std import. A top-level name is the §3.5 clash.
 import "core"
-import "core:daily" // error: "daily" is also a plugin imported in this file // note: the plugin import is here (daemon.afkd:7) // hint: import one of them under another name: import "core:daily" as std_daily or import "@local/inbox" as local_inbox
+import "service:daily" // error: "daily" is also a plugin imported in this file // note: the plugin import is here (daemon.afkd:7) // hint: import one of them under another name: import "service:daily" as std_daily or import "@local/inbox" as local_inbox
 import "@local/inbox" as daily
 import "jobs"
 

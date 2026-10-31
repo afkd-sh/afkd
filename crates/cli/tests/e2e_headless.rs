@@ -259,7 +259,7 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     // lands complete in `run.log` and never reaches the piped (daemon) console.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 fixer :: agent(claude) {}
 
 demo :: service(interval) {
@@ -684,7 +684,7 @@ fn a_daemon_quit_call_drains_and_exits_zero() {
     // run.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "core:daemon"; import "core:interval"
+        r#"import "core"; import "core:daemon"; import "service:interval"
 r :: service(interval) {
   every 100ms
 
@@ -757,7 +757,7 @@ fn dropping_the_guard_takes_the_daemons_children_with_it() {
     // guard (no manual signals) and assert the grandchild is gone.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 worker :: service(interval) {
   every 200ms
 

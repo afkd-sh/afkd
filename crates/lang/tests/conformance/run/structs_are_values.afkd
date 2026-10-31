@@ -2,7 +2,7 @@
 // spec: 5.8
 // A struct is copied on assignment, call and return, compares by its fields, and reads
 // and writes its fields as a map's keys.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

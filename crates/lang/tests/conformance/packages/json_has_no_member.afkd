@@ -2,7 +2,7 @@
 // spec: 3.4, 14.10
 // A misspelt member of `core:json` is the std namespace's no-member error, whose hint
 // lists its members.
-import "core"; import "core:manual"; import "core:json"
+import "core"; import "service:manual"; import "core:json"
 
 catalog :: service(manual) {
   on_run proc(run: core.Run) {

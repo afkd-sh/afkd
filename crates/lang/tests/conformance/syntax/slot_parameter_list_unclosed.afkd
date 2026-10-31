@@ -1,6 +1,6 @@
 // case: fail
 // spec: 12.2
-import "core"; import "core:daily"
+import "core"; import "service:daily"
 
 task :: proc(run: core.Run) { }
 

@@ -2,7 +2,7 @@
 // spec: 5.8
 // A struct literal builds a value: constants hold one and read its fields, compare
 // it, list it and build another package's, and a local copy changes field by field.
-import "core"; import "core:daily"
+import "core"; import "service:daily"
 import "shared"
 
 MASTER :: "master"

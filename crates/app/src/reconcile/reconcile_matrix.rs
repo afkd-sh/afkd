@@ -130,7 +130,7 @@ fn names(v: &[&str]) -> Vec<String> {
 /// the proc `wa`, `al` through a local and `ap` as an argument to `ask`; `bystander`
 /// reaches `sb` by its `sandbox` key, `ab` by a send and `wb` by a call; nothing reaches
 /// `au`.
-const A3_V2: &str = r#"import "core"; import "core:manual"; import "vendor:claude"
+const A3_V2: &str = r#"import "core"; import "service:manual"; import "vendor:claude"
 
 sa :: sandbox { network off }
 sb :: sandbox { network host }
@@ -191,7 +191,7 @@ fn drifts(src: &str, edit: &str, replacement: &str, expected: &[&str]) {
 }
 
 /// A proc held in a constant, called through a loop variable — a reach edge of its own.
-const PROC_VALUE: &str = r#"import "core"; import "core:manual"; import "vendor:claude"
+const PROC_VALUE: &str = r#"import "core"; import "service:manual"; import "vendor:claude"
 
 g :: agent(claude) { model "opus" }
 o :: agent(claude) { model "opus" }
@@ -218,7 +218,7 @@ other :: service(manual) {
 "#;
 
 /// A schema instance's slot, called through the instance.
-const INSTANCE_SLOT: &str = r#"import "core"; import "core:manual"; import "vendor:claude"
+const INSTANCE_SLOT: &str = r#"import "core"; import "service:manual"; import "vendor:claude"
 
 s :: agent(claude) { model "opus" }
 o :: agent(claude) { model "opus" }
@@ -325,7 +325,7 @@ fn a_v2_proc_cycle_terminates_and_still_drifts() {
     // The checker refuses every recursive call, through a proc value too, so no loaded
     // program holds a cycle: splice `q → p` and `q → q` into the IR by hand, as a guard
     // against the walk ever recursing forever.
-    let src = r#"import "core"; import "core:manual"; import "vendor:claude"
+    let src = r#"import "core"; import "service:manual"; import "vendor:claude"
 
 c :: agent(claude) { model "opus" }
 

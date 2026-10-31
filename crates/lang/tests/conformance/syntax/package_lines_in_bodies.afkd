@@ -1,6 +1,6 @@
 // case: fail
 // spec: 3.2
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 // A statement line: the statement after it still parses.
 p :: proc() {

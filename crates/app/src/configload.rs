@@ -175,7 +175,7 @@ mod tests {
         move |name| vars.get(name).cloned()
     }
 
-    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"core\"\nimport \"core:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n";
+    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"core\"\nimport \"service:manual\"\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n";
 
     /// An entry that is not a `.afkd` file — a v1 `afkd.conf`, or a `.conf` holding v2
     /// text, since the rule is the name — is refused by both loads with one
@@ -244,7 +244,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"tools\"\n"),
             (
                 "tools/tools.afkd",
-                "import \"core\"; import \"core:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: core.Run) {\n    sya()\n  }\n}\n",
+                "import \"core\"; import \"service:interval\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run proc(run: core.Run) {\n    sya()\n  }\n}\n",
             ),
         ]);
         let outcome = collecting(&broken, &providers);

@@ -238,6 +238,7 @@ impl FileImports {
                     path_span: import.path_span,
                     span: import.span,
                     package: collection::package(&import.path)
+                        .or_else(|| collection::moved_kind(&import.path))
                         .filter(|_| !refused.contains(&(id, import.span))),
                 }),
             }
@@ -289,8 +290,9 @@ pub struct StdImport {
     pub path_span: Span,
     /// The `import` line.
     pub span: Span,
-    /// The package it names, or `None` when it names none, which the loader reported, or
-    /// is the retired `core:schedule`, which the resolver reports.
+    /// The package it names, or, for a `core:<kind>` import, the `service` package it
+    /// means, whose error the loader reported; `None` when it names none, which the loader
+    /// reported, or is the retired `core:schedule`, which the resolver reports.
     pub package: Option<&'static StdPackage>,
 }
 
@@ -886,11 +888,17 @@ impl<'a> Loader<'a> {
         }))
     }
 
-    /// Checks that a std import names a package of the collection (§3.4); it reads
-    /// nothing.
+    /// Checks that a std import names a package of the collections (§3.4), and reports a
+    /// service kind imported from `core`; it reads nothing.
     fn import_std(&mut self, id: FileId, import: &ast::Import) {
         // The resolver reports it, once it knows the file's services.
         if import.path == collection::SCHEDULE {
+            return;
+        }
+        // The import still binds the kind's package, so its uses report nothing more.
+        if let Some(package) = collection::moved_kind(&import.path) {
+            let alias = import.alias.as_ref().map(|a| a.name.as_str());
+            self.push(id, collection::kind_moved(import.span, package, alias));
             return;
         }
         if let Err(diagnostic) = collection::find(&import.path, import.path_span) {

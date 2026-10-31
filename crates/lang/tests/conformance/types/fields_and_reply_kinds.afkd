@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.1
-import "core"; import "core:fs"; import "core:manual"; import "vendor:codex"
+import "core"; import "core:fs"; import "service:manual"; import "vendor:codex"
 
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 

@@ -1,7 +1,7 @@
 // case: run
 // spec: 14.1
 // A detached `sh` worked once it is launched: code 0, and a nil error.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

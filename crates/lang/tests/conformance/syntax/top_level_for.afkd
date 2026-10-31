@@ -1,6 +1,6 @@
 // case: fail
 // spec: 7.5, 4
-import "core"; import "core:webhook"
+import "core"; import "service:webhook"
 
 REPOS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
 

@@ -4,7 +4,7 @@
 //@ span: 18:1-18:5
 
 import "core"
-import "core:interval"
+import "service:interval"
 
 acme :: service(interval) {
   every    1h

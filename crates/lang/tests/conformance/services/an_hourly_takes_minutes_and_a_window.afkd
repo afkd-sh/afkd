@@ -2,7 +2,7 @@
 // spec: 13.3
 // An hourly service at two minutes past each hour, within a half-open window, on two
 // days of the week.
-import "core"; import "core:hourly"
+import "core"; import "service:hourly"
 
 sync :: service(hourly) {
   at       ":15", ":45"

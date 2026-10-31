@@ -56,7 +56,7 @@ fn a_package_local_sandbox_resolves_to_its_packages_sandbox() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 import "foo"
 
@@ -74,7 +74,7 @@ ticker :: service(interval) {
     write_sibling(
         dir.path(),
         "foo/foo.afkd",
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 jail :: sandbox {
   network    off
@@ -145,7 +145,7 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "core:env"; import "core:interval"
+        r#"import "core"; import "core:env"; import "service:interval"
 
 locked :: sandbox {
   network   off

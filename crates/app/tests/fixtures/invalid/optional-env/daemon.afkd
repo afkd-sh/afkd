@@ -8,7 +8,7 @@
 
 import "core"
 import "core:env"
-import "core:webhook"
+import "service:webhook"
 
 acme :: service(webhook) {
   secret env.get("AFKD_FIXTURE_UNSET_TOKEN")

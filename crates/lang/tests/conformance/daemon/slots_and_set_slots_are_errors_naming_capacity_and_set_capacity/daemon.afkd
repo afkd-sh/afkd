@@ -1,6 +1,6 @@
 // case: fail
 // spec: 11.1, 11.3
-import "core"; import "core:daemon"; import "core:manual"
+import "core"; import "core:daemon"; import "service:manual"
 
 // 共有: the lane every card's run takes — two at once
 heavy :: queue { slots 2 } // error: slots is now capacity // hint: write capacity

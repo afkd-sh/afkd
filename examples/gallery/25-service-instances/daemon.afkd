@@ -23,7 +23,7 @@
 // instance number, on the same interval: three services from one block.
 
 import "core"
-import "core:interval"
+import "service:interval"
 
 shard_worker :: service(interval) {
   every 1m

@@ -43,8 +43,8 @@ fn a_realistic_config_validates_and_plans_every_service_in_order() {
     // `work_dir` still plans: its working location is the default (the process CWD), a
     // concrete path, never a hard error.
     let (_dir, path) = config_dir(
-        r#"import "core"; import "core:daily"; import "core:fswatch"; import "core:hourly"
-import "core:interval"; import "core:webhook"
+        r#"import "core"; import "service:daily"; import "service:fswatch"; import "service:hourly"
+import "service:interval"; import "service:webhook"
 
 locked :: sandbox {
   network   off
@@ -142,7 +142,7 @@ rootless :: service(interval) {
 #[test]
 fn an_imported_package_is_spliced_into_the_plan() {
     let plan = plan_of(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 import "extra"
 
@@ -155,7 +155,7 @@ main_svc :: service(interval) {
 "#,
         &[(
             "extra/extra.afkd",
-            r#"import "core"; import "core:interval"
+            r#"import "core"; import "service:interval"
 
 included_svc :: service(interval) {
   every 2s
@@ -186,7 +186,7 @@ fn plan_run_describes_every_service_and_refuses_a_proc_only_config() {
     );
 
     let (_dir, path) = config_dir(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 one :: service(interval) {
   every 1s

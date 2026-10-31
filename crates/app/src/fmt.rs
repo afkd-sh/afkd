@@ -312,7 +312,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         // Canonical but for the call: `afkd fmt` writes it as the `$` value.
-        let src = "import \"core\"\nimport \"core:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    \
+        let src = "import \"core\"\nimport \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    \
                    _ = sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
         write(root, "nightly.afkd", src);
         let args = [root.display().to_string()];
@@ -326,14 +326,14 @@ mod tests {
         assert!(format_paths(&args, false).changed());
         assert_eq!(
             read(),
-            "import \"core\"\nimport \"core:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    // the suite\n    \
+            "import \"core\"\nimport \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    // the suite\n    \
              _ = $ cargo test -- 夜間 ✓\n  }\n}\n"
         );
         assert!(!format_paths(&args, true).changed());
 
         // A bare `sh(…)` statement is canonical as written: a `$` line would fail the run
         // where the call does not (§7.9).
-        let bare = "import \"core\"\nimport \"core:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    \
+        let bare = "import \"core\"\nimport \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    \
                     sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
         write(root, "nightly.afkd", bare);
         let report = format_paths(&args, true);

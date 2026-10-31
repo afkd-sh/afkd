@@ -418,7 +418,7 @@ symlinked in — prefer the key for a confined service.
 
 ```conf
 import "core"
-import "core:daily"
+import "service:daily"
 import "vendor:claude"
 import "vendor:codex"
 
@@ -528,7 +528,7 @@ confinement carries into every proc called and every agent sent to inside.
 
 ```conf
 import "core"
-import "core:interval"
+import "service:interval"
 import "vendor:claude"
 
 REPO  :: "/srv/widgets"
@@ -648,10 +648,10 @@ not run.
 ```conf
 import "core"
 import "core:daemon"
-import "core:daily"
-import "core:fswatch"
-import "core:interval"
-import "core:manual"
+import "service:daily"
+import "service:fswatch"
+import "service:interval"
+import "service:manual"
 
 heavy :: queue { capacity 2 }
 light :: queue
@@ -816,9 +816,9 @@ in code and `$AFKD_SCRATCH_DIR` in a command or a prompt.
 
 ```conf
 import "core"
-import "core:daily"
 import "core:env"
 import "core:fs"
+import "service:daily"
 import "vendor:claude"
 
 REPO :: "/home/user/Projects/widgets"
@@ -878,13 +878,13 @@ nightly :: service(daily) {
 ## 8. Triggers
 
 The trigger kind is the argument of `service(…)`; its settings sit flat in the service
-block. Seven kinds are compiled in, each imported from its own std package — `interval`
-from `core:interval`, `hourly` from `core:hourly`, `daily` from `core:daily`, `monthly`
-from `core:monthly`, `manual` from `core:manual`, `fswatch` from `core:fswatch` and
-`webhook` from `core:webhook` — and an imported plugin adds its own
-(issue trackers, below); any other is an error with a did-you-mean. A setting that takes
-one or more values is a `list`, written as its items with commas between them:
-`at "09:00", "17:30"`. One item needs nothing more (`at "09:00"`), a line ending in `,`
+block. Seven kinds are compiled in, each imported from its own package of the `service`
+collection — `interval` from `service:interval`, `hourly` from `service:hourly`, `daily`
+from `service:daily`, `monthly` from `service:monthly`, `manual` from `service:manual`,
+`fswatch` from `service:fswatch` and `webhook` from `service:webhook` — and an imported
+plugin adds its own (issue trackers, below); any other is an error with a did-you-mean. A
+setting that takes one or more values is a `list`, written as its items with commas between
+them: `at "09:00", "17:30"`. One item needs nothing more (`at "09:00"`), a line ending in `,`
 carries the list onto the next, and only the empty list keeps brackets: `[ ]`. Runs never
 overlap.
 
@@ -971,14 +971,14 @@ a scheduled run.
 
 ```conf
 import "core"
-import "core:daily"
 import "core:env"
-import "core:fswatch"
-import "core:hourly"
-import "core:interval"
-import "core:manual"
-import "core:monthly"
-import "core:webhook"
+import "service:daily"
+import "service:fswatch"
+import "service:hourly"
+import "service:interval"
+import "service:manual"
+import "service:monthly"
+import "service:webhook"
 
 HOOK_SECRET :: env.get("DEPLOY_HOOK_SECRET") ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
 
@@ -1464,7 +1464,7 @@ send whose value is never used, and an `as` that renames nothing.
 
 ```conf
 import "core"
-import "core:interval"
+import "service:interval"
 
 hello :: service(interval) {
   every 1h
@@ -1479,8 +1479,8 @@ hello :: service(interval) {
 
 ```conf
 import "core"
-import "core:daily"
 import "core:fs"
+import "service:daily"
 
 backup :: service(daily) {
   at       "03:30"
@@ -1508,8 +1508,8 @@ backup :: service(daily) {
 ```conf
 import "core"
 import "core:fs"
-import "core:interval"
 import "core:time"
+import "service:interval"
 
 vite :: service(interval) {
   every 5m
@@ -1600,7 +1600,7 @@ critic :: agent(claude) {
 ```conf
 import "core"
 import "core:fs"
-import "core:interval"
+import "service:interval"
 
 // Builds, then critiques, up to three times.
 task :: proc(run: core.Run) {

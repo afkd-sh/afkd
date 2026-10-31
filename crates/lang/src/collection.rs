@@ -1,5 +1,6 @@
-//! The std collections (lang-v2 §3.4, §14): `core`, the packages afkd ships, and
-//! `vendor`, its compiled-in agent kinds, imported by path as any package is. Nothing
+//! The std collections (lang-v2 §3.4, §14): `core`, the runtime's own packages,
+//! `service`, its compiled-in service kinds, and `vendor`, its compiled-in agent kinds,
+//! imported by path as any package is. Nothing
 //! beyond the keywords and the prelude is ambient. The resolver and the checker read every
 //! std name through the four lookups of [`StdBindings`], so the two cannot disagree. A std
 //! name used without its import, or an old spelling, still resolves so the checker can
@@ -13,8 +14,8 @@ use crate::suggest::nearest;
 use crate::types::{AgentKind, ErrorOf, Type, VENDOR_TYPES};
 
 /// The std collections, by the name an import path starts with: `core`, `core:fs`,
-/// `vendor:claude`.
-pub const COLLECTIONS: [&str; 2] = ["core", "vendor"];
+/// `service:daily`, `vendor:claude`.
+pub const COLLECTIONS: [&str; 3] = ["core", "service", "vendor"];
 
 /// One std package.
 #[derive(Debug, PartialEq, Eq)]
@@ -23,7 +24,7 @@ pub struct StdPackage {
     pub path: &'static str,
     /// The name its import binds when it has no `as`.
     pub binds: &'static str,
-    /// The service kind it provides (§13), which is that name.
+    /// The service kind it provides (§13), which is that name: a `service` package's.
     pub kind: Option<&'static str>,
     /// The agent kind it provides (§9.2): a `vendor` package's.
     pub agent: Option<&'static str>,
@@ -51,7 +52,7 @@ const fn core(
     }
 }
 
-/// A `core` package whose one service kind is the name it binds.
+/// A `service` package, whose one service kind is the name it binds.
 const fn kind(path: &'static str, binds: &'static str) -> StdPackage {
     StdPackage {
         kind: Some(binds),
@@ -67,7 +68,7 @@ const fn vendor(path: &'static str, kind: &'static str) -> StdPackage {
     }
 }
 
-/// The std collections, `core` first, then `vendor`.
+/// The std collections, `core` first, then `service`, then `vendor`.
 pub const PACKAGES: [StdPackage; 18] = [
     core("core", "core", &crate::types::CORE_TYPES, false),
     core("core:fs", "fs", &["Error"], true),
@@ -78,15 +79,15 @@ pub const PACKAGES: [StdPackage; 18] = [
     core("core:strconv", "strconv", &["Error"], true),
     core("core:json", "json", &["Error"], true),
     core("core:io", "io", &[], true),
-    kind("core:interval", "interval"),
-    kind("core:daily", "daily"),
-    kind("core:hourly", "hourly"),
-    kind("core:monthly", "monthly"),
-    kind("core:manual", "manual"),
-    kind("core:fswatch", "fswatch"),
+    kind("service:interval", "interval"),
+    kind("service:daily", "daily"),
+    kind("service:hourly", "hourly"),
+    kind("service:monthly", "monthly"),
+    kind("service:manual", "manual"),
+    kind("service:fswatch", "fswatch"),
     StdPackage {
         types: &["Request"],
-        ..kind("core:webhook", "webhook")
+        ..kind("service:webhook", "webhook")
     },
     vendor("vendor:claude", "claude"),
     vendor("vendor:codex", "codex"),
@@ -94,11 +95,11 @@ pub const PACKAGES: [StdPackage; 18] = [
 
 /// The packages of the schedule kinds, in the collection's order (§13).
 const SCHEDULE_PACKAGES: [&str; 5] = [
-    "core:interval",
-    "core:daily",
-    "core:hourly",
-    "core:monthly",
-    "core:manual",
+    "service:interval",
+    "service:daily",
+    "service:hourly",
+    "service:monthly",
+    "service:manual",
 ];
 
 /// The retired import path whose five kinds live in [`SCHEDULE_PACKAGES`]; importing it
@@ -161,8 +162,9 @@ pub(crate) fn find(path: &str, span: Span) -> Result<&'static StdPackage, Diagno
     if !COLLECTIONS.contains(&collection) {
         return Err(
             Diagnostic::error(span, format!("unknown collection \"{collection}\"")).hint(
-                "std packages come from core, as in import \"core:fs\", and agent kinds from \
-                 vendor, as in import \"vendor:claude\"",
+                "std packages come from core, as in import \"core:fs\", service kinds from \
+                 service, as in import \"service:daily\", and agent kinds from vendor, as in \
+                 import \"vendor:claude\"",
             ),
         );
     }
@@ -171,6 +173,7 @@ pub(crate) fn find(path: &str, span: Span) -> Result<&'static StdPackage, Diagno
         .filter(|p| p.split(':').next() == Some(collection))
         .collect();
     let (what, listed) = match collection {
+        "service" => ("service package", "the service packages are"),
         "vendor" => ("vendor package", "the vendor packages are"),
         _ => ("std package", "the core packages are"),
     };
@@ -200,6 +203,41 @@ pub(crate) fn schedule_split(span: Span, paths: &[&str]) -> Diagnostic {
         "the schedule kinds' packages are {}",
         SCHEDULE_PACKAGES.join(", ")
     ))
+}
+
+/// The `service` package a `core:<kind>` import path means: the package of service kind
+/// `<kind>`, which is in the `service` collection; `None` for any other path.
+pub(crate) fn moved_kind(path: &str) -> Option<&'static StdPackage> {
+    path.strip_prefix("core:").and_then(of_kind)
+}
+
+/// The error at `span` for an import of `package`, a service kind's, by its path in `core`,
+/// which the file binds as `alias` when it has one; its hint is the import to write in its
+/// place.
+pub(crate) fn kind_moved(span: Span, package: &StdPackage, alias: Option<&str>) -> Diagnostic {
+    let hint = match alias {
+        Some(alias) => format!("write import \"{}\" as {alias}", package.path),
+        None => format!("write import \"{}\"", package.path),
+    };
+    Diagnostic::error(span, kind_moved_message(package.binds)).hint(hint)
+}
+
+/// The message of [`kind_moved`] for service kind `kind`.
+fn kind_moved_message(kind: &str) -> String {
+    format!(
+        "\"core:{kind}\" is not a core package: service kind {kind} is in the service collection"
+    )
+}
+
+/// Whether `diagnostic` is the error for a service kind imported from `core`. The repo's
+/// own files and examples must give none.
+#[must_use]
+pub fn imports_a_service_kind_from_core(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Error
+        && PACKAGES
+            .iter()
+            .filter_map(|p| p.kind)
+            .any(|kind| diagnostic.message == kind_moved_message(kind))
 }
 
 /// The name to suggest after `as` for std package `package`: `std_fs`, and
@@ -422,7 +460,7 @@ impl StdBindings {
 
     /// The import path and bound name of the std package providing service or agent
     /// kind `kind`, when the file imports it under another name: `service(webhook)`
-    /// beside `import "core:webhook" as hook`, `agent(claude)` beside
+    /// beside `import "service:webhook" as hook`, `agent(claude)` beside
     /// `import "vendor:claude" as claude_agent`.
     pub(crate) fn renamed_kind(&self, kind: &str) -> Option<(&'static str, &str)> {
         let package = of_kind(kind)
@@ -556,7 +594,7 @@ impl StdBindings {
                  <plugin>.Error for a plugin's actions"
                     .to_owned(),
             ),
-            "Webhook_Request" => self.renamed(&old, known("core:webhook"), "Request"),
+            "Webhook_Request" => self.renamed(&old, known("service:webhook"), "Request"),
             _ if Type::core(ty).is_some() => self.renamed(&old, known("core"), ty),
             _ => StdType::Unknown(types_hint(known("core"), "core", ty)),
         }
@@ -590,7 +628,7 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
     }
     match package.path {
         "core" => Type::core(ty),
-        "core:webhook" => Some(Type::WebhookRequest),
+        "service:webhook" => Some(Type::WebhookRequest),
         "core:time" => Some(Type::Time),
         // fs, git, daemon, strconv and json, whose one type is their error.
         _ => Some(Type::Error(ErrorOf::Std(package.binds))),
@@ -661,7 +699,7 @@ pub(crate) enum StdFixKey {
 }
 
 /// What every missing-import or old-spelling error notes, and [`needs_std_import`] looks
-/// for: of either collection, `core` or `vendor`.
+/// for: of any collection, `core`, `service` or `vendor`.
 const IMPORT_NOTE: &str = "a name from a std collection needs its import in each file that uses it";
 
 /// The error for `fix`, a missing import or an old spelling, first used at `span`.
@@ -729,13 +767,13 @@ mod tests {
                 "core:strconv",
                 "core:json",
                 "core:io",
-                "core:interval",
-                "core:daily",
-                "core:hourly",
-                "core:monthly",
-                "core:manual",
-                "core:fswatch",
-                "core:webhook",
+                "service:interval",
+                "service:daily",
+                "service:hourly",
+                "service:monthly",
+                "service:manual",
+                "service:fswatch",
+                "service:webhook",
                 "vendor:claude",
                 "vendor:codex"
             ]
@@ -767,10 +805,25 @@ mod tests {
             assert_eq!(
                 (package.kind, package.agent, package.namespace),
                 (Some(package.binds), None, false),
-                "{path} is core:fswatch's shape"
+                "{path} is service:fswatch's shape"
             );
         }
         assert_eq!(package(SCHEDULE), None, "the retired path names no package");
+        for package in &PACKAGES {
+            let collection = package.path.split(':').next();
+            assert_eq!(
+                package.kind.is_some(),
+                collection == Some("service"),
+                "{} is a service package exactly when it provides a service kind",
+                package.path
+            );
+            assert_eq!(
+                package.agent.is_some(),
+                collection == Some("vendor"),
+                "{} is a vendor package exactly when it provides an agent kind",
+                package.path
+            );
+        }
         for package in &PACKAGES {
             for ty in package.types {
                 assert!(type_of(package, ty).is_some(), "{}.{ty}", package.path);
@@ -778,7 +831,7 @@ mod tests {
         }
         assert_eq!(PACKAGES[0].types, CORE_TYPES);
         assert_eq!(
-            type_of(package("core:webhook").unwrap(), "Request").map(|t| t.to_string()),
+            type_of(package("service:webhook").unwrap(), "Request").map(|t| t.to_string()),
             Some("webhook.Request".into())
         );
         assert_eq!(
@@ -826,22 +879,78 @@ mod tests {
             near.labels[0].message,
             "did you mean import \"vendor:claude\"?"
         );
-        let split = find("core:dialy", Span::default()).unwrap_err();
+        let core = find("core:dialy", Span::default()).unwrap_err();
         assert_eq!(
-            split.labels[0].message,
-            "did you mean import \"core:daily\"?"
+            core.labels[1].message,
+            "the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, \
+             core:strconv, core:json, core:io"
+        );
+        let near = find("service:dialy", Span::default()).unwrap_err();
+        assert_eq!(near.message, "unknown service package \"service:dialy\"");
+        assert_eq!(
+            near.labels[0].message,
+            "did you mean import \"service:daily\"?"
         );
         assert_eq!(
-            split.labels[1].message,
-            "the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, \
-             core:strconv, core:json, core:io, core:interval, core:daily, core:hourly, \
-             core:monthly, core:manual, core:fswatch, core:webhook"
+            near.labels[1].message,
+            "the service packages are service:interval, service:daily, service:hourly, \
+             service:monthly, service:manual, service:fswatch, service:webhook"
+        );
+        let cron = find("service:cron", Span::default()).unwrap_err();
+        assert_eq!(
+            cron.labels[0].message,
+            "import one of the packages the note lists"
         );
         let acme = find("acme:x", Span::default()).unwrap_err();
         assert_eq!(acme.message, "unknown collection \"acme\"");
+        assert!(
+            acme.labels[0].message.contains("import \"service:daily\""),
+            "the hint names the three collections"
+        );
         assert_eq!(alias_for(known("vendor:claude")), "claude_agent");
         assert_eq!(alias_for(known("core:fs")), "std_fs");
-        assert_eq!(alias_for(known("core:daily")), "std_daily");
+        assert_eq!(alias_for(known("service:daily")), "std_daily");
+    }
+
+    #[test]
+    fn a_service_kind_imported_from_core_means_its_service_package() {
+        for kind in [
+            "interval", "daily", "hourly", "monthly", "manual", "fswatch", "webhook",
+        ] {
+            let package = moved_kind(&format!("core:{kind}")).unwrap();
+            assert_eq!(package.path, format!("service:{kind}"));
+            let error = kind_moved(Span::default(), package, None);
+            assert_eq!(
+                error.message,
+                format!(
+                    "\"core:{kind}\" is not a core package: service kind {kind} is in the \
+                     service collection"
+                )
+            );
+            assert_eq!(
+                error.labels[0].message,
+                format!("write import \"service:{kind}\"")
+            );
+            assert!(imports_a_service_kind_from_core(&error));
+            assert!(!needs_std_import(&error));
+        }
+        for path in [
+            "core:fs",
+            "core:schedule",
+            "core:io",
+            "service:daily",
+            "daily",
+            "core:",
+        ] {
+            assert_eq!(moved_kind(path), None, "{path} is no moved kind");
+        }
+        let aliased = kind_moved(Span::default(), known("service:daily"), Some("clock"));
+        assert_eq!(
+            aliased.labels[0].message,
+            "write import \"service:daily\" as clock"
+        );
+        let unknown = find("core:dialy", Span::default()).unwrap_err();
+        assert!(!imports_a_service_kind_from_core(&unknown));
     }
 
     #[test]
@@ -970,9 +1079,9 @@ mod tests {
         );
 
         let kinds = bindings(&[
-            ("core:daily", "daily"),
-            ("core:interval", "every"),
-            ("core:webhook", "hook"),
+            ("service:daily", "daily"),
+            ("service:interval", "every"),
+            ("service:webhook", "hook"),
         ]);
         assert_eq!(kinds.service_kind("daily", false), Some(("daily", None)));
         assert_eq!(kinds.service_kind("every", false), Some(("interval", None)));
@@ -988,7 +1097,7 @@ mod tests {
             Some((
                 "hourly",
                 Some(StdFix::Import {
-                    path: "core:hourly",
+                    path: "service:hourly",
                     ..
                 })
             ))
@@ -1002,18 +1111,18 @@ mod tests {
         assert_eq!(kinds.service_kind("daily", true), Some(("daily", None)));
         assert_eq!(
             kinds.renamed_kind("webhook"),
-            Some(("core:webhook", "hook"))
+            Some(("service:webhook", "hook"))
         );
         assert_eq!(
             kinds.renamed_kind("interval"),
-            Some(("core:interval", "every"))
+            Some(("service:interval", "every"))
         );
         assert_eq!(kinds.renamed_kind("daily"), None);
     }
 
     #[test]
     fn the_retired_schedule_import_stands_for_the_kinds_written_bare() {
-        let mut retired = bindings(&[("core:manual", "manual"), ("core:interval", "every")]);
+        let mut retired = bindings(&[("service:manual", "manual"), ("service:interval", "every")]);
         retired.import_retired();
         assert_eq!(retired.service_kind("daily", false), Some(("daily", None)));
         assert_eq!(retired.service_kind("daily", true), Some(("daily", None)));
@@ -1032,25 +1141,25 @@ mod tests {
         ));
         assert_eq!(
             retired.retired_imports(["manual", "monthly", "daily", "daily", "fswatch", "interval"]),
-            ["core:daily", "core:monthly"]
+            ["service:daily", "service:monthly"]
         );
         assert_eq!(
             retired.retired_imports(["fswatch", "every"]),
             [] as [&str; 0]
         );
-        let split = schedule_split(Span::default(), &["core:daily", "core:monthly"]);
+        let split = schedule_split(Span::default(), &["service:daily", "service:monthly"]);
         assert_eq!(
             split.message,
             "\"core:schedule\" was split so that each schedule kind is its own package"
         );
         assert_eq!(
             split.labels[0].message,
-            "write import \"core:daily\"; import \"core:monthly\""
+            "write import \"service:daily\"; import \"service:monthly\""
         );
         assert_eq!(
             split.labels[1].message,
-            "the schedule kinds' packages are core:interval, core:daily, core:hourly, \
-             core:monthly, core:manual"
+            "the schedule kinds' packages are service:interval, service:daily, service:hourly, \
+             service:monthly, service:manual"
         );
         assert_eq!(
             schedule_split(Span::default(), &[]).labels[0].message,
@@ -1074,7 +1183,7 @@ mod tests {
             (run, new.as_str(), add_import),
             (Type::Run, "core.Run", true)
         );
-        let core = bindings(&[("core", "c"), ("core:webhook", "webhook")]);
+        let core = bindings(&[("core", "c"), ("service:webhook", "webhook")]);
         assert_eq!(
             core.std_type(&["c", "Run"]),
             StdType::Found(Type::Run, None)
@@ -1108,7 +1217,7 @@ mod tests {
     #[test]
     fn a_missing_import_is_an_error_carrying_the_note_the_gate_reads() {
         let fix = StdFix::Import {
-            path: "core:daily",
+            path: "service:daily",
             what: "service kind daily".into(),
         };
         let error = std_fix_error(Span::default(), &fix);

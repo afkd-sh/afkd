@@ -53,10 +53,10 @@ const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:
                              import \"core:env\"\nimport \"core:daemon\"\n\
                              import \"core:time\"\nimport \"core:strconv\"\n\
                              import \"core:json\"\nimport \"core:io\"\n\
-                             import \"core:interval\"\nimport \"core:daily\"\n\
-                             import \"core:hourly\"\nimport \"core:monthly\"\n\
-                             import \"core:manual\"\nimport \"core:fswatch\"\n\
-                             import \"core:webhook\"\nimport \"vendor:claude\"\n\
+                             import \"service:interval\"\nimport \"service:daily\"\n\
+                             import \"service:hourly\"\nimport \"service:monthly\"\n\
+                             import \"service:manual\"\nimport \"service:fswatch\"\n\
+                             import \"service:webhook\"\nimport \"vendor:claude\"\n\
                              import \"vendor:codex\"\n";
 
 /// A `steps` block a reader would write: a backtick prompt with wide glyphs, a `$` line, a
@@ -176,13 +176,13 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     assert!(found.is_empty(), "{}", rendered(&found));
 
     let decl = "git :: proc(repo: string) {\n  $ git -C #{repo} fetch\n}\n\n\
-                env := 1\ncodex := 2\nhourly := 3\nimport \"@acme/fs\"\nimport \"core:webhook\" as hook\n\
+                env := 1\ncodex := 2\nhourly := 3\nimport \"@acme/fs\"\nimport \"service:webhook\" as hook\n\
                 import \"shared\" as time\n";
     let imports = frame_imports(decl);
     for kept in [
         "\"core\"",
         "\"core:daemon\"",
-        "\"core:daily\"",
+        "\"service:daily\"",
         "\"vendor:claude\"",
     ] {
         assert!(imports.contains(kept), "{kept} in {imports}");
@@ -191,9 +191,9 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
         "core:git",
         "core:env",
         "core:fs\"",
-        "core:webhook",
+        "service:webhook",
         "core:time",
-        "core:hourly",
+        "service:hourly",
         "vendor:codex",
     ] {
         assert!(!imports.contains(dropped), "{dropped} in {imports}");
@@ -213,7 +213,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
         .filter(|f| needs_std_import(&f.diagnostic))
         .collect();
     assert_eq!(missing.len(), 2, "{}", rendered(&found));
-    let imported = format!("import \"core\"\nimport \"core:daily\"\n\n{complete}");
+    let imported = format!("import \"core\"\nimport \"service:daily\"\n\n{complete}");
     let found = block(Shape::Complete, &imported);
     assert!(found.is_empty(), "{}", rendered(&found));
 }
@@ -224,7 +224,7 @@ fn a_tree_diagnostic_keeps_its_own_file() {
         ("daemon.afkd".into(), "import \"tools\"\n".into()),
         (
             "tools/tools.afkd".into(),
-            "// ツール\nimport \"core\"\nimport \"core:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    frobnicate()\n  }\n}\n"
+            "// ツール\nimport \"core\"\nimport \"service:manual\"\n\nnightly :: service(manual) {\n  on_run proc(run: core.Run) {\n    frobnicate()\n  }\n}\n"
                 .into(),
         ),
     ]);
@@ -351,7 +351,7 @@ fn every_finding_of_one_file_shares_its_one_source() {
 #[test]
 fn env_home_reads_the_doc_home_and_nothing_else_is_set() {
     // Unset, `HOME` falls back to a relative path, which `work_dir` refuses.
-    let home = "import \"core\"\nimport \"core:env\"\nimport \"core:manual\"\n\n\
+    let home = "import \"core\"\nimport \"core:env\"\nimport \"service:manual\"\n\n\
                 HOME :: env.get(\"HOME\") ?? \".\"\n\n\
                 work :: service(manual) {\n  work_dir \"#{HOME}/src\"\n  on_run proc(run: core.Run) { }\n}\n";
     let found = block(Shape::Complete, home);

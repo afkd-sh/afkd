@@ -1,7 +1,7 @@
 // case: fail
 // spec: 7.11, 5.4
 // A `$` value is a core.Process_Result, wherever it goes.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 Repo :: struct { path: string }
 
 names :: proc() -> string {

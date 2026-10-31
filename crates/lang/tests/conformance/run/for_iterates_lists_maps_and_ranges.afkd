@@ -2,7 +2,7 @@
 // spec: 7.5
 // `for` walks a list's items, with or without their index, a map's keys and values in
 // byte-wise key order (`B` < `a` < `b` < `日本`), and a half-open range, which may be empty.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

@@ -2,10 +2,10 @@
 // spec: 3.4, 5.2
 // A setting's bare word is the schema's before a std package of that name, as before
 // the schedule kinds bound names: `permission_mode manual` beside `import
-// "core:manual"` is the word. Where the key takes no such word, the name is the std
+// "service:manual"` is the word. Where the key takes no such word, the name is the std
 // package, which is no value.
 import "core"
-import "core:manual"
+import "service:manual"
 import "vendor:claude"
 
 careful :: agent(claude) {

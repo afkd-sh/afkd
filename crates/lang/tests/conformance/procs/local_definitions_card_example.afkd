@@ -2,7 +2,7 @@
 // spec: 4.4
 // The §4.4 example, verbatim, with a service that calls it.
 import "core"
-import "core:interval"
+import "service:interval"
 import "vendor:claude"
 
 review :: proc(run: core.Run, diff: string) -> bool {

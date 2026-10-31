@@ -10,7 +10,7 @@
 //@ sandbox-ro: offline /usr /etc/ssl
 
 import "core"
-import "core:interval"
+import "service:interval"
 
 offline :: sandbox {
   network    off

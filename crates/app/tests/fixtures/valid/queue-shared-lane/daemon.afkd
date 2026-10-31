@@ -8,8 +8,8 @@
 //@ triggers: interval fswatch
 
 import "core"
-import "core:fswatch"
-import "core:interval"
+import "service:fswatch"
+import "service:interval"
 
 heavy :: queue
 

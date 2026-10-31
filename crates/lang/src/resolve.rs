@@ -477,7 +477,7 @@ struct Pos {
     /// an error.
     enum_word: bool,
     /// A setting's bare word, which its schema reads before a std package of that name:
-    /// `permission_mode manual` beside `import "core:manual"`.
+    /// `permission_mode manual` beside `import "service:manual"`.
     setting: bool,
 }
 

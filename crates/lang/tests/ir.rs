@@ -254,7 +254,7 @@ b :: agent(claude) {
     );
 
     let program = ir_of(
-        r#"import "core"; import "core:monthly"
+        r#"import "core"; import "service:monthly"
 
 m :: service(monthly) {
   day [ 1, first_mon, last ]
@@ -314,7 +314,7 @@ fn code_resolves_words_absence_and_instance_copies() {
     let installed = [provider(&root, "@test/kanban")];
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:daemon"; import "core:env"; import "core:manual"
+        r#"import "core"; import "core:daemon"; import "core:env"; import "service:manual"
 
 import "@test/kanban"
 
@@ -539,7 +539,7 @@ fn a_package_imported_under_as_keeps_its_identity() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"import "core"; import "core:manual"
+            r#"import "core"; import "service:manual"
 import "clients/acme" as acme_client
 
 hello :: service(manual) {
@@ -552,7 +552,7 @@ hello :: service(manual) {
         ),
         (
             "clients/acme/acme.afkd",
-            r#"import "core"; import "core:manual"
+            r#"import "core"; import "service:manual"
 
 REGION :: "東京"
 
@@ -716,7 +716,7 @@ fn a_settings_file_reads_set_empty_and_unset_variables() {
 fn env_get_folds_in_a_setting_and_stays_a_read_in_code() {
     // A setting and a parameter default are evaluated at load, so `env.get` reads then;
     // in code it is read when the line runs.
-    let src = r#"import "core"; import "core:env"; import "core:manual"
+    let src = r#"import "core"; import "core:env"; import "service:manual"
 
 notify :: proc(repo: string, p := env.get("AFKD_U") ?? "x") {
   h := env.get("HOOK_#{repo}")
@@ -762,7 +762,7 @@ fn a_setting_reads_a_constant_key_with_a_dot_or_brackets() {
     // A settings line keeps the dot (§4.3): it reads the key the brackets do, in an
     // interpolation too.
     let program = ir_of(
-        r##"import "core"; import "core:manual"
+        r##"import "core"; import "service:manual"
 
 SITES :: { blog: { dir: "/srv/ブログ 📝 — 日本" }, "web-ui": { dir: "/srv/ui" } }
 
@@ -795,7 +795,7 @@ interpolated :: service(manual) {
 #[test]
 fn slot_parameters_are_locals_and_a_listed_scratch_dir_is_dropped() {
     let program = ir_of(
-        r##"import "core"; import "core:fswatch"
+        r##"import "core"; import "service:fswatch"
 
 BASE :: "/srv/ünïcödé"
 
@@ -881,7 +881,7 @@ t :: proc() {
 #[test]
 fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
-        r#"import "core"; import "core:env"; import "core:manual"; import "vendor:claude"
+        r#"import "core"; import "core:env"; import "service:manual"; import "vendor:claude"
 
 big :: queue { capacity 9223372036854775807 + 1 }
 
@@ -912,7 +912,7 @@ site :: service(manual) {
 #[test]
 fn a_struct_is_a_value_at_load_and_a_map_in_code() {
     let program = ir_of(
-        r#"import "core"; import "core:manual"
+        r#"import "core"; import "service:manual"
 
 Repo :: struct { path: string, branch: string }
 
@@ -949,7 +949,7 @@ site :: service(manual) {
 #[test]
 fn a_destructuring_and_a_discard_lower_with_none_for_each_underscore() {
     let program = ir_of(
-        r#"import "core"; import "core:manual"
+        r#"import "core"; import "service:manual"
 
 split :: proc(s: string) -> (string, string) {
   return s, "日本 x"
@@ -1012,7 +1012,7 @@ site :: service(manual) {
 fn compound_durations_build_in_settings_calls_and_jitter() {
     // Wherever a duration goes, a compound builds to the milliseconds its parts add up to.
     let program = ir_of(
-        r#"import "core"; import "core:interval"; import "vendor:claude"
+        r#"import "core"; import "service:interval"; import "vendor:claude"
 
 brownout :: service(interval) {
   every 4m30s~7m
@@ -1123,7 +1123,7 @@ fn constant_reads_fold_and_optional_reads_do_not() {
     // constant is its value, and every read the checker types `V?` stays a read for the
     // run, `nil` when missing.
     let program = ir_of(
-        r#"import "core"; import "core:manual"
+        r#"import "core"; import "service:manual"
 
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
@@ -1188,7 +1188,7 @@ fn a_parenthesized_package_constant_read_folds() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"import "core"; import "core:manual"; import "apps"
+            r#"import "core"; import "service:manual"; import "apps"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
@@ -1248,7 +1248,7 @@ daemon.afkd:10:21: error: constant map apps.SITES has no key "shop"
 #[test]
 fn a_dollar_value_lowers_to_a_shell_expression() {
     let program = ir_of(
-        r#"import "core"; import "core:manual"
+        r#"import "core"; import "service:manual"
 
 tests :: proc() -> core.Process_Result {
   return $ cargo test \
@@ -1295,7 +1295,7 @@ fn a_fail_in_an_expression_lowers_to_a_fail_expression() {
     // Inside an expression `fail(…)` is its own form (lang-v2 §7.10); on a line of its
     // own, parenthesized or not, it stays the statement.
     let program = ir_of(
-        r#"import "core"; import "core:manual"
+        r#"import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {
@@ -1364,7 +1364,7 @@ fn bare_and_bracketed_settings_lists_build_the_same() {
 #[test]
 fn a_lone_value_of_a_list_key_is_a_list_of_one_and_a_list_stays_one() {
     let program = ir_of(
-        r#"import "core"; import "core:fswatch"; import "core:monthly"
+        r#"import "core"; import "service:fswatch"; import "service:monthly"
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
 

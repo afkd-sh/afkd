@@ -6,8 +6,8 @@
 // filesystem change, with no duplication.
 
 import "core"
-import "core:daily"
-import "core:fswatch"
+import "service:daily"
+import "service:fswatch"
 
 lint_and_test :: proc() {
   $ cargo fmt --check

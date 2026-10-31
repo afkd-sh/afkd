@@ -344,7 +344,7 @@ fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
     let agent = "reviewer :: agent(echoer) {\n  timeout   5m\n  model     \"fast\"\n  \
                  max_words 40\n  strict    true\n}";
     let config = format!(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 import "@test/echoer"
 

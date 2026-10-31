@@ -11,7 +11,7 @@
 // branch when the command failed.
 
 import "core"
-import "core:interval"
+import "service:interval"
 
 // Runs `cmd` bounded by `limit`, and fails when it does not succeed.
 check :: proc(cmd: string, limit: duration) {

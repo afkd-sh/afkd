@@ -239,7 +239,7 @@ fn services(repo: &Path, markers: &Path, every: &str) -> String {
         )
     };
     format!(
-        "import \"core\"; import \"core:git\"; import \"core:interval\"\nimport \"@local/notes\"\n\n{}\n{}",
+        "import \"core\"; import \"core:git\"; import \"service:interval\"\nimport \"@local/notes\"\n\n{}\n{}",
         service("alpha", ""),
         service("beta", "\n  keep_runs on_fail")
     )

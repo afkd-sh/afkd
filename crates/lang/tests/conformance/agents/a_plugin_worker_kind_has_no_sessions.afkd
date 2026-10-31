@@ -1,7 +1,7 @@
 // case: fail
 // spec: 9.5
 // No plugin worker kind has sessions, and a plugin has no `session_open` action.
-import "core"; import "core:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "vendor:claude"
 import "@test/scribe"; import "@test/kanban"; import "@test/plain"
 
 writer :: agent(scribe) { model "scribe-2" }

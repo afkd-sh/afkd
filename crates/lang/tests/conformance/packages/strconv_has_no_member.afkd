@@ -2,7 +2,7 @@
 // spec: 3.4, 14.9
 // A misspelt member of `core:strconv` is the std namespace's no-member error, whose
 // hint lists its members.
-import "core"; import "core:manual"; import "core:strconv"
+import "core"; import "service:manual"; import "core:strconv"
 
 tally :: service(manual) {
   on_run proc(run: core.Run) {

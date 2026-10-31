@@ -1,6 +1,6 @@
 // case: check
 // spec: 2.3
-import "core"; import "core:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "vendor:claude"
 
 reviewer :: agent(claude) { model "opus"; effort high }
 

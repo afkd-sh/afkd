@@ -3,7 +3,7 @@
 // A conf pack's import makes a package of the `.afkd` files directly in its install
 // directory, named for its leaf, its subdirectories unread. Imported `as other`, its
 // definitions are reached as `other.…`, and its services load with it.
-import "core"; import "core:daemon"; import "core:manual"
+import "core"; import "core:daemon"; import "service:manual"
 
 import "@local/notes" as other
 

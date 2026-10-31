@@ -2,7 +2,7 @@
 // spec: 7.10, 6.4
 // `fail(…)` inside an expression ends the run with the statement's fault, and only once
 // it is evaluated: `??` on nil, `&&` and `||` past their short circuit.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

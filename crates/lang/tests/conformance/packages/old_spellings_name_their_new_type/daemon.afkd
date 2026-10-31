@@ -11,10 +11,10 @@ notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? { // error: a
 
 keep :: proc(r: afkd.Result) { } // error: unknown type "afkd.Result" // hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, strconv.Error, json.Error, or <plugin>.Error for a plugin's actions
 
-hook :: service(webhook) { // error: service kind webhook is not imported in this file // hint: add import "core:webhook" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+hook :: service(webhook) { // error: service kind webhook is not imported in this file // hint: add import "service:webhook" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   secret "0123456789abcdef0123456789abcdef"
 
-  on_run proc(run: afkd.Run, request: afkd.Webhook_Request) { // error: afkd.Webhook_Request is now webhook.Request // hint: write webhook.Request, and add import "core:webhook" at the top of the file // note: a name from a std collection needs its import in each file that uses it
+  on_run proc(run: afkd.Run, request: afkd.Webhook_Request) { // error: afkd.Webhook_Request is now webhook.Request // hint: write webhook.Request, and add import "service:webhook" at the top of the file // note: a name from a std collection needs its import in each file that uses it
     $ echo #{request.path}
   }
 }

@@ -2,7 +2,7 @@
 // spec: 7.7, 7.9
 // A branch fails only when something in it faults, and a bare `sh` that failed does not:
 // its sibling still runs, and the statement passes.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

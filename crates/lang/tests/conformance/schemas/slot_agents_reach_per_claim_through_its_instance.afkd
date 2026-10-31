@@ -2,7 +2,7 @@
 // spec: 5.11, 9.4
 // An agent a schema slot sends to is used by every service that reaches the slot
 // (§9.4): here through its instance.
-import "core"; import "core:daily"; import "vendor:claude"
+import "core"; import "service:daily"; import "vendor:claude"
 import "@test/kanban"
 
 groomer :: agent(claude) {

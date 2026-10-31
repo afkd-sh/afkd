@@ -4,7 +4,7 @@
 // domain, nil when it worked: tested against nil, never interpolated, never compared.
 // The `error` of a local or parameter narrows as the local would; a field path's, a
 // call's and an item's does not.
-import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
 
 import "@test/kanban"
 

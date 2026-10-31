@@ -4,7 +4,7 @@
 //@ span: 11:14-11:27
 
 import "core"
-import "core:interval"
+import "service:interval"
 
 repo_only :: sandbox {
   network    off

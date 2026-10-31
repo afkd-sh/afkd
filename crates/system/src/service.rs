@@ -1557,7 +1557,7 @@ mod tests {
     /// `daemon.afkd` whose service `site` runs `body` on each run, with the std imports
     /// `body` uses on its first line.
     fn v2_site(body: &str) -> String {
-        let mut imports = vec!["core", "core:manual"];
+        let mut imports = vec!["core", "service:manual"];
         for (path, uses) in [
             ("core:env", ["env."].as_slice()),
             ("core:fs", &["fs."]),
@@ -1725,7 +1725,7 @@ mod tests {
     /// it to 5 and resets it, failing on a reset error.
     fn resetting_site(capacity: usize) -> String {
         format!(
-            "import \"core\"; import \"core:daemon\"; import \"core:manual\"\n\n\
+            "import \"core\"; import \"core:daemon\"; import \"service:manual\"\n\n\
              heavy :: queue {{ capacity {capacity} }}\n\n\
              site :: service(manual) {{\n  queue heavy\n\n  on_run proc(run: core.Run) {{\n    \
              _ = daemon.set_capacity(heavy, 5)\n    \
@@ -1891,7 +1891,7 @@ $ touch never"#;
     fn lane_site(on_lane: bool) -> String {
         let queue = if on_lane { "  queue heavy\n\n" } else { "" };
         format!(
-            "import \"core\"; import \"core:manual\"\n\n\
+            "import \"core\"; import \"service:manual\"\n\n\
              heavy :: queue\n\n\
              site :: service(manual) {{\n{queue}  on_run proc(run: core.Run) {{\n    \
              $ touch before\n    \

@@ -465,7 +465,7 @@ fn package_identities_name_the_model() {
     );
     write(
         "apps/develop.afkd",
-        "import \"core\"; import \"core:manual\"\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run proc(run: core.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
+        "import \"core\"; import \"service:manual\"\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run proc(run: core.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
     let config =
         lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
@@ -497,7 +497,7 @@ fn local_definitions_lower_under_their_hidden_identities() {
     write("daemon.afkd", "\n\nimport \"apps\"\n");
     write(
         "apps/review.afkd",
-        r#"import "core"; import "core:interval"; import "vendor:claude"
+        r#"import "core"; import "service:interval"; import "vendor:claude"
 
 review :: proc(run: core.Run, diff: string) -> bool {
   critic :: agent(claude) {
@@ -607,7 +607,7 @@ fn a_jitter_range_lowers_the_same_with_or_without_spaces() {
     // alike.
     let src = |every: &str| {
         format!(
-            "import \"core\"; import \"core:interval\"\n\nbrownout :: service(interval) {{\n  every {every}\n  on_run proc(run: core.Run) {{\n    $ echo \"降格 — #{{run.id}}\"\n  }}\n}}\n"
+            "import \"core\"; import \"service:interval\"\n\nbrownout :: service(interval) {{\n  every {every}\n  on_run proc(run: core.Run) {{\n    $ echo \"降格 — #{{run.id}}\"\n  }}\n}}\n"
         )
     };
     let tilde = v2(&src("4m~7m"), &[]);
@@ -627,7 +627,7 @@ fn keep_runs_lowers_to_whether_a_clean_run_is_kept() {
     // declares is the one lowering seeds, so the metadata cannot drift from what runs.
     let persists = |keep_runs: &str| {
         let src = format!(
-            "import \"core\"; import \"core:interval\"\n\nnightly :: service(interval) {{\n  every 1h\n{keep_runs}  on_run proc(run: core.Run) {{\n    $ echo \"夜間 — #{{run.id}}\"\n  }}\n}}\n"
+            "import \"core\"; import \"service:interval\"\n\nnightly :: service(interval) {{\n  every 1h\n{keep_runs}  on_run proc(run: core.Run) {{\n    $ echo \"夜間 — #{{run.id}}\"\n  }}\n}}\n"
         );
         v2(&src, &[]).services[0].persist_runs
     };
@@ -808,7 +808,7 @@ fn text_the_late_binder_would_misread_is_an_error() {
     // An operator over `run.*` would be one too, but the checker admits none in a
     // setting: `lower.rs`'s unit tests hold that half over hand-built IR.
     let errors = try_v2(
-        r#"import "core"; import "core:manual"
+        r#"import "core"; import "service:manual"
 
 odd :: service(manual) {
   env { NOTE: "keep @{run:name} literal" }
@@ -828,7 +828,7 @@ odd :: service(manual) {
 
 #[test]
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
-    let body = "import \"core\"; import \"core:fs\"; import \"core:manual\"\n\ns :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let body = "import \"core\"; import \"core:fs\"; import \"service:manual\"\n\ns :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(&body.replace('\n', "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");
@@ -997,7 +997,7 @@ fn a_scripts_main_lowers_as_a_run_slot() {
 
     // A daemon config has no `main` slot, even beside a proc of another name.
     let config = v2(
-        "import \"core\"; import \"core:manual\"\n\nhelper :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    helper([\"a\"])\n  }\n}\n",
+        "import \"core\"; import \"service:manual\"\n\nhelper :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    helper([\"a\"])\n  }\n}\n",
         &[],
     );
     assert_eq!(config.main, None);

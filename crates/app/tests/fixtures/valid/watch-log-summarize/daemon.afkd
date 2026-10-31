@@ -6,7 +6,7 @@
 //@ agents: summarizer
 
 import "core"
-import "core:fswatch"
+import "service:fswatch"
 import "vendor:claude"
 
 summarizer :: agent(claude) {

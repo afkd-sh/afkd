@@ -12,7 +12,7 @@
 
 import "core"
 import "core:git"
-import "core:interval"
+import "service:interval"
 import "vendor:claude"
 
 // The agent the service below sends to. Minimal, so this file validates on its own.

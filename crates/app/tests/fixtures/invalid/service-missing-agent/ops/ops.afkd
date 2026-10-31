@@ -1,5 +1,5 @@
 import "core"
-import "core:interval"
+import "service:interval"
 import "vendor:claude"
 
 reviewer :: agent(claude) {

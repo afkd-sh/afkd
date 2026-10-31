@@ -3,7 +3,7 @@
 // The optional types program: a proc that may have no problem to hand back returns
 // `nil` in a multi-value return, the caller narrows it with `!= nil`, and `??` gives a
 // `string?` parameter its fallback. The file is there, so there is no problem.
-import "core"; import "core:manual"; import "core:fs"
+import "core"; import "service:manual"; import "core:fs"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

@@ -6,7 +6,7 @@
 //@ agents: slow_worker
 
 import "core"
-import "core:interval"
+import "service:interval"
 import "vendor:claude"
 
 slow_worker :: agent(claude) {

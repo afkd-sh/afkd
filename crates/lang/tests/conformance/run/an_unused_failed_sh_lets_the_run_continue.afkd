@@ -1,7 +1,7 @@
 // case: run
 // spec: 7.9, 18.3
 // No call fails the run by itself: a bare `sh` drops its failed result, with a warning.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

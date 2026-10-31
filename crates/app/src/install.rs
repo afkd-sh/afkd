@@ -1443,7 +1443,7 @@ role = "worker"
     /// A v2 config that holds `@acme/kanban` twice over: `cards` runs on its main trigger
     /// kind, and reaches an agent on its worker kind only through a proc its slot calls.
     /// Beside it, `quiet` sends to a `claude` agent and holds nothing — the control.
-    const KANBAN_HOLDING_CONFIG: &str = r#"import "core"; import "core:manual"; import "vendor:claude"
+    const KANBAN_HOLDING_CONFIG: &str = r#"import "core"; import "service:manual"; import "vendor:claude"
 
 import "@acme/kanban"
 
@@ -1477,7 +1477,7 @@ quiet :: service(manual) {
 "#;
 
     /// [`KANBAN_HOLDING_CONFIG`]'s control alone: nothing on the plugin's kinds.
-    const QUIET_CONFIG: &str = r#"import "core"; import "core:manual"; import "vendor:claude"
+    const QUIET_CONFIG: &str = r#"import "core"; import "service:manual"; import "vendor:claude"
 
 scribe :: agent(claude) {
   timeout 5m
@@ -1551,7 +1551,7 @@ quiet :: service(manual) {
     fn an_import_still_reports_through_an_unrelated_config_fault() {
         // Edges, not validity: a config broken elsewhere still imports what it imports —
         // and a host that has written no config at all is not nagged about one.
-        let entry = "import \"core\"; import \"core:manual\"\n\nimport \"@local/notes\"\n\n\
+        let entry = "import \"core\"; import \"service:manual\"\n\nimport \"@local/notes\"\n\n\
                      standup :: service(manual) {\n  on_run proc(run: core.Run) {\n    \
                      undefined_proc(run)\n  }\n}\n";
         let mut all = V2_CONF_PACK.to_vec();

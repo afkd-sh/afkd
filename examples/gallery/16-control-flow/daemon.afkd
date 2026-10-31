@@ -17,7 +17,7 @@
 import "core"
 import "core:env"
 import "core:fs"
-import "core:interval"
+import "service:interval"
 
 gated_release :: service(interval) {
   every 1h

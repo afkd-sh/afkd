@@ -155,8 +155,8 @@ fn a_package_imported_under_as_runs_under_its_identity() {
         let s = s
             .replacen("import \"tools\"\n", "import \"tools\" as kit\n", 1)
             .replacen(
-                "import \"core:manual\"\n",
-                "import \"core:interval\"; import \"core:manual\"\n",
+                "import \"service:manual\"\n",
+                "import \"service:interval\"; import \"service:manual\"\n",
                 1,
             );
         format!(

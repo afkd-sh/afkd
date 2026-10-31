@@ -3,7 +3,7 @@
 import "core"
 import "core:env"
 import "core:json"
-import "core:manual"
+import "service:manual"
 import "vendor:claude"
 
 BASE :: "https://catalog.example.com/api/rows"

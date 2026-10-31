@@ -1,7 +1,7 @@
 // case: fail
 // spec: 9.5
 // Only an agent or a session is sent to: not a session that may be nil, not a string.
-import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
 
 coder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }

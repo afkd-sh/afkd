@@ -27,7 +27,7 @@ mod common;
 /// A minimal interval service whose first run touches the shared sentinel — the
 /// signal that the daemon is fully up (past `execve` + the pdeathsig arming), so the
 /// parent-death disposition is provably in force before we let the spawner exit.
-const CONFIG: &str = r#"import "core"; import "core:interval"
+const CONFIG: &str = r#"import "core"; import "service:interval"
 
 worker :: service(interval) {
   every 100ms

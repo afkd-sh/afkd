@@ -66,8 +66,8 @@ tests and opens a pull request once they pass; a week with nothing to bump ends 
 
 ```conf
 import "core"
-import "core:daily"
 import "core:git"
+import "service:daily"
 import "vendor:claude"
 
 upgrader :: agent(claude) {
@@ -128,7 +128,7 @@ needs no credentials and cannot fail:
 
 ```conf
 import "core"
-import "core:interval"
+import "service:interval"
 
 welcome :: service(interval) {
   every 1h

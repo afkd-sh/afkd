@@ -2,7 +2,7 @@
 // spec: 5.1, 6.5
 // Any key, an identifier one too, in a proc, a slot, a constant and a setting; a
 // write and an update. Only the int key is an error.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 SITES :: {
   blog:     { dir: "/srv/ブログ 📝" },

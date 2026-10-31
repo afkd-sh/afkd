@@ -12,9 +12,9 @@
 //@ procs: verify
 
 import "core"
-import "core:fswatch"
-import "core:hourly"
-import "core:webhook"
+import "service:fswatch"
+import "service:hourly"
+import "service:webhook"
 
 scan_box :: sandbox {
   network    off

@@ -1,7 +1,7 @@
 
 import "shared"
 
-import "core"; import "core:daily"
+import "core"; import "service:daily"
 MASTER :: "master"
 BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" } // error: expected string, found int // note: field path of Repo is declared here (apps/repos.afkd:21) // hint: write "42" // error: expected list[string], found string // note: field checks of Repo is declared here (apps/repos.afkd:23) // hint: write [ "cargo test" ]
 

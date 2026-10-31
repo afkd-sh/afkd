@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.10
-import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }

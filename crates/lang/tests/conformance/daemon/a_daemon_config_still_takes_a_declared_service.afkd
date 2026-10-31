@@ -1,7 +1,7 @@
 // case: fail
 // spec: 14.3, 14.4
 // A service or lane is the declared value, never its identity as a string.
-import "core"; import "core:daemon"; import "core:manual"
+import "core"; import "core:daemon"; import "service:manual"
 
 daemon {
   runs_dir "/srv/afkd/runs"

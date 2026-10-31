@@ -6,7 +6,7 @@
 //@ agents: translator
 
 import "core"
-import "core:fswatch"
+import "service:fswatch"
 import "vendor:claude"
 
 translator :: agent(claude) {

@@ -5,7 +5,7 @@
 //@ triggers: interval
 
 import "core"
-import "core:interval"
+import "service:interval"
 
 poll_digest :: service(interval) {
   every 30m

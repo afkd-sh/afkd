@@ -9,7 +9,8 @@ use std::fmt::Write as _;
 
 use afkd_lang::ir::{Callee, Expr, Kind, SettingValue, StmtKind};
 use afkd_lang::{
-    check_top, needs_std_import, parse_settings, resolve, SettingsFile, Severity, SourceFile,
+    check_top, imports_a_service_kind_from_core, needs_std_import, parse_settings, resolve,
+    SettingsFile, Severity, SourceFile,
 };
 use support::{
     assert_text, assert_typecheck, build_ir, config_dir, env_of, load_dir, typecheck, with_env,
@@ -21,7 +22,7 @@ mod support;
 /// the slot.
 const EXAMPLE: &str = r##"import "core"
 import "core:fs"
-import "core:daily"
+import "service:daily"
 
 nightly :: service(daily) {
   at [ "02:00" ]
@@ -63,12 +64,12 @@ fn the_example_without_its_imports_does_not_lower() {
 
 #[test]
 fn a_renamed_kind_lowers_as_its_own() {
-    // A renamed `core:webhook` names its kind by the `as` name, and the semantic kind
+    // A renamed `service:webhook` names its kind by the `as` name, and the semantic kind
     // stays `webhook`. What the file reports is `packages/kinds_come_from_their_imports`.
     let dir = config_dir(&[(
         "daemon.afkd",
         r#"import "core"
-import "core:webhook" as hook
+import "service:webhook" as hook
 
 deploy :: service(hook) {
   secret "0123456789abcdef0123456789abcdef"
@@ -86,11 +87,11 @@ deploy :: service(hook) {
 /// One service of each schedule kind, `service(<kind>)` written under the name each
 /// import binds: `interval` as `every`, `monthly` as `mo`, the rest by their own.
 const SCHEDULE_KINDS: &str = r#"import "core"
-import "core:daily"
-import "core:hourly"
-import "core:interval" as every
-import "core:manual"
-import "core:monthly" as mo
+import "service:daily"
+import "service:hourly"
+import "service:interval" as every
+import "service:manual"
+import "service:monthly" as mo
 
 beat :: service(every) {
   every 30m
@@ -135,7 +136,7 @@ deploy :: service(manual) {
 #[test]
 fn each_schedule_kind_is_its_own_package() {
     // Each schedule kind comes from its own package, which binds its name as
-    // `core:fswatch` does: the kind is that name, or the import's `as` name. Beside a
+    // `service:fswatch` does: the kind is that name, or the import's `as` name. Beside a
     // renamed import the kind's own name is unknown, the case
     // `packages/a_schedule_kind_beside_its_renamed_import`.
     let dir = config_dir(&[("daemon.afkd", SCHEDULE_KINDS)]);
@@ -199,11 +200,168 @@ deploy :: service(manual) {
     assert_text(&diagnostics_of(&fixed), "");
 }
 
+/// One service of each of the seven kinds, each from its `service` package: `interval` as
+/// `every` and `webhook` as `hook`, whose slot takes a `hook.Request`.
+const SERVICE_KINDS: &str = r#"import "core"
+import "service:daily"
+import "service:fswatch"
+import "service:hourly"
+import "service:interval" as every
+import "service:manual"
+import "service:monthly"
+import "service:webhook" as hook
+
+beat :: service(every) {
+  every 30m
+
+  on_run proc(run: core.Run) {
+    $ echo alive — 生存確認 ✓
+  }
+}
+
+nightly :: service(daily) {
+  at "02:00"
+
+  on_run proc(run: core.Run) {
+    $ make nightly
+  }
+}
+
+chime :: service(hourly) {
+  at ":15"
+
+  on_run proc(run: core.Run) {
+    $ echo 鐘 #{run.id}
+  }
+}
+
+report :: service(monthly) {
+  day 28
+  at  "09:00"
+
+  on_run proc(run: core.Run) {
+    $ make report
+  }
+}
+
+deploy :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ ./deploy.sh
+  }
+}
+
+rebuild :: service(fswatch) {
+  paths [ "src/", "docs/日本語/" ]
+
+  on_run proc(run: core.Run, changes: list[string]) {
+    $ make #{changes[0]}
+  }
+}
+
+doorbell :: service(hook) {
+  secret "0123456789abcdef0123456789abcdef"
+
+  on_run proc(run: core.Run, request: hook.Request) {
+    $ echo #{request.method} #{request.headers["x-kanban-event"] ?? "—"}
+  }
+}
+"#;
+
+#[test]
+fn the_service_collection_gives_every_service_kind() {
+    // Each of the seven compiled-in service kinds comes from its own package of the
+    // `service` collection, under its own name or an `as` name, and lowers as that kind.
+    let dir = config_dir(&[("daemon.afkd", SERVICE_KINDS)]);
+    assert_typecheck(dir.path(), &[], &[], "");
+    let program = build_ir(dir.path(), &[], &[]).expect("the service kinds lower");
+    let kinds: Vec<&Kind> = program.services.iter().map(|s| &s.kind).collect();
+    assert_eq!(
+        kinds,
+        ["interval", "daily", "hourly", "monthly", "manual", "fswatch", "webhook"]
+            .map(|k| Kind::Builtin(k.into()))
+            .iter()
+            .collect::<Vec<_>>()
+    );
+}
+
+/// A file whose std imports are `core` and `import`, and whose one service is of the
+/// kind the file names `name`, compiled-in kind `kind`.
+fn one_service(import: &str, kind: &str, name: &str) -> String {
+    let settings = match kind {
+        "interval" => "  every 30m\n\n",
+        "daily" => "  at \"02:00\"\n\n",
+        "hourly" => "  at \":15\"\n\n",
+        "monthly" => "  day 28\n  at  \"09:00\"\n\n",
+        "fswatch" => "  paths [ \"src/\" ]\n\n",
+        "webhook" => "  secret \"0123456789abcdef0123456789abcdef\"\n\n",
+        _ => "",
+    };
+    let params = match kind {
+        "fswatch" => ", changes: list[string]".to_owned(),
+        "webhook" => format!(", request: {name}.Request"),
+        _ => String::new(),
+    };
+    format!(
+        "import \"core\"\n{import}\n\njob :: service({name}) {{\n{settings}  on_run \
+         proc(run: core.Run{params}) {{\n    $ echo 夜 — #{{run.id}}\n  }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_core_kind_import_s_hint_checks_clean_written_over_it() {
+    // `import "core:<kind>"` is one error at the whole import, the import still binding the
+    // kind, and its hint is the `service` import to write in its place, `as` and all:
+    // written over the import, the file checks clean. Every kind's error is the case
+    // `packages/a_service_kind_imported_from_core_is_one_error`.
+    for (kind, alias) in [
+        ("interval", Some("every")),
+        ("daily", None),
+        ("daily", Some("clock")),
+        ("hourly", None),
+        ("monthly", None),
+        ("manual", None),
+        ("fswatch", None),
+        ("webhook", None),
+        ("webhook", Some("hook")),
+    ] {
+        let as_alias = alias.map(|a| format!(" as {a}")).unwrap_or_default();
+        let name = alias.unwrap_or(kind);
+        let src = one_service(&format!("import \"core:{kind}\"{as_alias}"), kind, name);
+        let dir = config_dir(&[("daemon.afkd", &src)]);
+        let program = load_dir(dir.path(), &[]);
+        let [moved] = program.diagnostics.as_slice() else {
+            panic!("one diagnostic for core:{kind}: {:?}", program.diagnostics);
+        };
+        let moved = &moved.diagnostic;
+        assert!(imports_a_service_kind_from_core(moved), "{moved:?}");
+        assert_eq!(
+            diagnostics_of(&src).matches(": error: ").count(),
+            1,
+            "core:{kind}{as_alias} is one error and nothing else:\n{}",
+            diagnostics_of(&src)
+        );
+        let text = moved.labels[0]
+            .message
+            .strip_prefix("write ")
+            .expect("a write hint");
+        let fixed = format!(
+            "{}{text}{}",
+            &src[..moved.span.start],
+            &src[moved.span.end..]
+        );
+        assert_eq!(
+            fixed,
+            one_service(&format!("import \"service:{kind}\"{as_alias}"), kind, name)
+        );
+        assert_text(&diagnostics_of(&fixed), "");
+    }
+}
+
 #[test]
 fn a_bare_hourly_service_does_not_lower() {
     // A schedule kind written with no import is one error, at its first use, and the
     // load fails on it alone. The error is the case
-    // `packages/a_bare_hourly_service_is_an_error_naming_core_hourly`.
+    // `packages/a_bare_hourly_service_is_an_error_naming_service_hourly`.
     let dir = config_dir(&[(
         "daemon.afkd",
         r#"import "core"
@@ -233,7 +391,7 @@ again :: service(hourly) {
 /// `imports` and its wait written `wait(…)`.
 fn poller(imports: &str, wait: &str) -> String {
     format!(
-        r##"import "core"; import "core:manual"{imports}
+        r##"import "core"; import "service:manual"{imports}
 
 poll :: service(manual) {{
   on_run proc(run: core.Run) {{
@@ -288,7 +446,7 @@ fn time_sleep_is_core_time() {
 /// file's std imports `imports` and the package read off `ns`.
 fn stopwatch(imports: &str, ns: &str) -> String {
     format!(
-        r#"import "core"; import "core:manual"{imports}
+        r#"import "core"; import "service:manual"{imports}
 
 later :: proc(a: {ns}.Time, b: {ns}.Time) -> bool {{
   return a < b
@@ -356,7 +514,7 @@ fn the_spec_s_std_examples_are_conformance_cases() {
 /// `imports` and the package read off `ns`.
 fn tally(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "core"; import "core:manual"{imports}
+        r##"import "core"; import "service:manual"{imports}
 
 tally :: service(manual) {{
   on_run proc(run: core.Run) {{
@@ -433,7 +591,7 @@ fn strconv_is_core_strconv() {
 /// `imports` and the package read off `ns`.
 fn catalog(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "core"; import "core:manual"{imports}
+        r##"import "core"; import "service:manual"{imports}
 
 catalog :: service(manual) {{
   on_run proc(run: core.Run) {{
@@ -475,7 +633,7 @@ fn json_is_core_json() {
 /// `imports` and the package read off `ns`.
 fn asker(imports: &str, ns: &str) -> String {
     format!(
-        r##"import "core"; import "core:manual"{imports}
+        r##"import "core"; import "service:manual"{imports}
 
 asker :: service(manual) {{
   on_run proc(run: core.Run) {{

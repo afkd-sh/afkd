@@ -15,7 +15,7 @@
 // when the config loads; `env.get("NAME")` reads the daemon's environment there.
 
 import "core"
-import "core:interval"
+import "service:interval"
 import "vendor:claude"
 
 ROOT  :: "/home/user/Projects/acme"

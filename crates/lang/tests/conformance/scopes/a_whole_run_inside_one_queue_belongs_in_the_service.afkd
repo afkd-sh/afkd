@@ -4,7 +4,7 @@
 // `queue` setting, or already is there. A wrap on another lane holds two lanes for the
 // whole run, and a part of a run or an `on_start` takes no place of the service's, so
 // those stay.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 heavy :: queue { capacity 2 }
 light :: queue

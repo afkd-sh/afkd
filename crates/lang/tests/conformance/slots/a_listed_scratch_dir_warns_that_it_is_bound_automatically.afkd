@@ -1,6 +1,6 @@
 // case: fail
 // spec: 10.1
-import "core"; import "core:daily"
+import "core"; import "service:daily"
 
 jail :: sandbox {
   network    loopback

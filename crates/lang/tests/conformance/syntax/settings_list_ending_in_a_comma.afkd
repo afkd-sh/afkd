@@ -1,6 +1,6 @@
 // case: fail
 // spec: 4.3
-import "core"; import "core:fswatch"
+import "core"; import "service:fswatch"
 
 // One error at the `,`, whichever way the list ends: at its body's `}`, or before the
 // next setting or a slot, which still parse.

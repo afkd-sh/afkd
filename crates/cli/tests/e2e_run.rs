@@ -26,7 +26,7 @@ use common::*;
 #[test]
 fn daily_trigger_runs_on_the_scheduled_day_boundary() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daily"
+        r#"import "core"; import "service:daily"
 
 worker :: service(daily) {
   at       [ "13:00" ]
@@ -56,7 +56,7 @@ worker :: service(daily) {
 #[test]
 fn daily_and_hourly_run_only_on_their_day() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:daily"; import "core:hourly"
+        r#"import "core"; import "service:daily"; import "service:hourly"
 
 daily_wed :: service(daily) {
   at       "13:00"
@@ -159,7 +159,7 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "core:env"; import "core:git"; import "core:interval"
+        r#"import "core"; import "core:env"; import "core:git"; import "service:interval"
 
 locked :: sandbox {
   network   off
@@ -269,7 +269,7 @@ fn with_sandbox_confines_commands_two_proc_levels_deep() {
     // The `on_run` once-guard keeps the marker set idempotent across however many
     // times the 200ms interval runs: only the first run enters the sandbox nest.
     let config = format!(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 locked :: sandbox {{
   network   off
@@ -390,7 +390,7 @@ fn for_wraps_sandbox_each_iteration() {
     // The `on_run` once-guard keeps the count stable across however many times the
     // 200ms interval runs: only the first run enters the `for`-wrapped sandbox nest.
     let config = format!(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 locked :: sandbox {{
   network   off
@@ -501,7 +501,7 @@ fn parallel_branches_are_sandboxes_two_distinct_policies() {
     // The `on_run` once-guard keeps the marker set idempotent across however many
     // times the 200ms interval runs: only the first run enters the parallel sandbox nest.
     let config = format!(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 pol_a :: sandbox {{
   network    off

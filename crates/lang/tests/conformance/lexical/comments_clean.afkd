@@ -4,7 +4,7 @@
    /* SITES :: { blog: "/srv/blog" } */
    X :: 1
 */
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 // Neither comment form is one inside a string, which keeps its `//` and `/*`.
 URL :: "https://afkd.sh/docs // not a comment /* nor this */ 日本"

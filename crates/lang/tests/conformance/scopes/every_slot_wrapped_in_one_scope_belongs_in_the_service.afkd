@@ -1,6 +1,6 @@
 // case: fail
 // spec: 15.1
-import "core"; import "core:env"; import "core:manual"
+import "core"; import "core:env"; import "service:manual"
 import "@test/kanban"
 
 jail  :: sandbox { network off }

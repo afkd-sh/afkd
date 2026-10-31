@@ -3,7 +3,7 @@
 // A plugin withable's call returns a core.Scope, as `git.worktree(…)` does, so it stands
 // only directly after `with`; parentheses around the operand are transparent.
 import "core"
-import "core:manual"
+import "service:manual"
 import "@test/locker"
 
 deploy :: service(manual) {

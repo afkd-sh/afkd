@@ -35,7 +35,7 @@ const UNIT_SWAP: u64 = 512 << 20;
 fn config(work: &Path) -> String {
     let work = work.display();
     format!(
-        r#"import "core"; import "core:manual"
+        r#"import "core"; import "service:manual"
 
 tight :: sandbox {{
   network    off

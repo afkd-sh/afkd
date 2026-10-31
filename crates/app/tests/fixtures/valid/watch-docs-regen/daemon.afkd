@@ -5,7 +5,7 @@
 //@ triggers: fswatch
 
 import "core"
-import "core:fswatch"
+import "service:fswatch"
 
 regen_docs :: service(fswatch) {
   paths    "docs", "README.md"

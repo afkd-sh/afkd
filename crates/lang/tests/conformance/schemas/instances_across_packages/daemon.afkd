@@ -2,7 +2,7 @@
 // spec: 5.11
 // A schema and its instances are exported like any definition: `deploy.Target` is a type
 // and an instance header, `deploy.staging` a value and the receiver of a slot call.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 import "deploy"
 
 ship :: proc(t: deploy.Target) {

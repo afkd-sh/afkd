@@ -2,7 +2,7 @@
 // spec: 7.10, 12.3
 // `fail` ends the run with its reason, any string expression: here one held in a local.
 // Nothing after it runs.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

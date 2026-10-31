@@ -1,6 +1,6 @@
 // case: fail
 // spec: 18.3, 9.6, 10.1, 12.5, 13.4
-import "core"; import "core:env"; import "core:interval"; import "core:monthly"; import "core:manual"; import "core:webhook"; import "vendor:claude"
+import "core"; import "core:env"; import "service:interval"; import "service:monthly"; import "service:manual"; import "service:webhook"; import "vendor:claude"
 
 import "@test/kanban"
 

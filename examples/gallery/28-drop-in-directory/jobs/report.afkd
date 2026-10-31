@@ -4,7 +4,7 @@
 // `daemon.afkd` names this file, and nothing has to.
 
 import "core"
-import "core:interval"
+import "service:interval"
 
 hourly_report :: service(interval) {
   every 1h

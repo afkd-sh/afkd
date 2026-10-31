@@ -1,9 +1,9 @@
 // case: check
 // spec: 3.4, 5.2
-// `permission_mode manual` beside `import "core:manual"` is the setting's word, and
+// `permission_mode manual` beside `import "service:manual"` is the setting's word, and
 // the program lowers.
 import "core"
-import "core:manual"
+import "service:manual"
 import "vendor:claude"
 
 careful :: agent(claude) {

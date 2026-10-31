@@ -23,7 +23,7 @@ A config with no service loads fine and supervises nothing.
 
 ```conf
 import "core"
-import "core:daily"
+import "service:daily"
 
 nightly_report :: service(daily) {
   at "02:00"
@@ -214,8 +214,8 @@ Here is all of that in one config: a **service**, the **trigger** that runs it, 
 
 ```conf
 import "core"
-import "core:daily"
 import "core:git"
+import "service:daily"
 import "vendor:claude"
 
 upgrader :: agent(claude) {

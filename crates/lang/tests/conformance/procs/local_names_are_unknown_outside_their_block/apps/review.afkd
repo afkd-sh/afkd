@@ -1,4 +1,4 @@
-import "core"; import "core:interval"; import "vendor:claude"
+import "core"; import "service:interval"; import "vendor:claude"
 
 review :: proc(diff: string) -> bool {
   critic :: agent(claude) { model "opus" }

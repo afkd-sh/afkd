@@ -1,6 +1,6 @@
 // case: fail
 // spec: 12.6
-import "core"; import "core:fswatch"; import "core:webhook"
+import "core"; import "service:fswatch"; import "service:webhook"
 import "@test/kanban"
 
 watch :: service(fswatch) {

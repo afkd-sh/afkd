@@ -5,7 +5,7 @@
 //@ span: 15:3-15:6
 
 import "core"
-import "core:interval"
+import "service:interval"
 
 media_ingest :: service(interval) {
   every 1h

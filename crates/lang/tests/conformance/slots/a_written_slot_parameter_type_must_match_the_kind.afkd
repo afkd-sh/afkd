@@ -1,6 +1,6 @@
 // case: fail
 // spec: 12.6
-import "core"; import "core:fswatch"; import "core:daily"; import "core:manual"; import "core:webhook"
+import "core"; import "service:fswatch"; import "service:daily"; import "service:manual"; import "service:webhook"
 import "@test/kanban"
 
 nightly :: service(daily) {

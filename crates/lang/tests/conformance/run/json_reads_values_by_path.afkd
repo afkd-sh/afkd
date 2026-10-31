@@ -3,7 +3,7 @@
 // The getters read the catalog an `sh` call printed: each type's value, a list in
 // document order, `nil` where the path reaches nothing or meets a `null`, and the error
 // of a value of another type, which names where it stands and both types.
-import "core"; import "core:manual"; import "core:json"
+import "core"; import "service:manual"; import "core:json"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

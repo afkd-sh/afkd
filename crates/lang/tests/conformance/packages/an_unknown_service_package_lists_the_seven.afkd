@@ -1,0 +1,4 @@
+// case: fail
+// spec: 3.4
+import "service:dialy" // error: unknown service package "service:dialy" // hint: did you mean import "service:daily"? // note: the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook
+import "service:cron" // error: unknown service package "service:cron" // hint: import one of the packages the note lists // note: the service packages are service:interval, service:daily, service:hourly, service:monthly, service:manual, service:fswatch, service:webhook

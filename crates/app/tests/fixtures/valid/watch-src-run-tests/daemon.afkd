@@ -5,7 +5,7 @@
 //@ triggers: fswatch
 
 import "core"
-import "core:fswatch"
+import "service:fswatch"
 
 test_on_change :: service(fswatch) {
   paths    "src"

@@ -3,7 +3,7 @@
 // Each of a plugin's worker kinds has its own agent and reply type:
 // `scribe.Agent`/`scribe.Reply` for its main kind, `scribe.Deep_Agent`/`scribe.Deep_Reply`
 // for `deep`.
-import "core"; import "core:manual"; import "@test/scribe"
+import "core"; import "service:manual"; import "@test/scribe"
 
 writer :: agent(scribe) { model "scribe-2" }
 thinker :: agent(scribe.deep) { tier large }

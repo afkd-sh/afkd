@@ -2,7 +2,8 @@
 //! package-tree listing names every file checked, `validate` stays static (no `top.afkd`
 //! read, no run artifacts), a §18.1 warning prints exactly once on a valid config, and
 //! `none` is no setting's word while `password nil` stays valid, and `daily` and `hourly`
-//! take `day`, with `days` an unknown setting.
+//! take `day`, with `days` an unknown setting, and a service kind imported from `core` is
+//! one error whose hint is its `service` import.
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
 //! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
@@ -261,6 +262,46 @@ fn none_is_no_settings_word_and_password_nil_stays() {
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(!stderr.contains("error: "), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
+fn a_service_kind_from_core_is_one_error_naming_its_service_import() {
+    // lang-v2 §3.4: the service kinds are the `service` collection, so `import
+    // "core:daily"` is one error at the import whose hint is the `service` import, and the
+    // file's `service(daily)` still resolves through it, with no missing-import error.
+    // Rewritten as the hint says, the same tree validates.
+    let nightly = service(
+        "nightly",
+        "daily",
+        "  at \"02:00\"\n",
+        "    $ echo \"夜間ビルド — nightly ✓\"\n",
+    );
+    let config = |import: &str| format!("import \"core\"\n{import}\n\n{nightly}");
+
+    let dir = dir_with_config(&config("import \"core:daily\""));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert_eq!(
+        stderr
+            .matches(
+                "error: \"core:daily\" is not a core package: service kind daily is in the \
+                 service collection"
+            )
+            .count(),
+        1,
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("hint: write import \"service:daily\""),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+    assert!(!stderr.contains("not imported"), "{stderr}");
+
+    let dir = dir_with_config(&config("import \"service:daily\""));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
 }
 

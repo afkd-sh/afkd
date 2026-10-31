@@ -17,8 +17,8 @@
 
 import "core"
 import "core:fs"
-import "core:interval"
 import "core:time"
+import "service:interval"
 
 dev_server :: service(interval) {
   every 5m

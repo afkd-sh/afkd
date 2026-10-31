@@ -104,7 +104,7 @@ fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
         &[(
             "lunchbox",
             &format!(
-                r#"import "core"; import "core:interval"
+                r#"import "core"; import "service:interval"
 develop :: service(interval) {{
   every     1h
   keep_runs always

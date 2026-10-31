@@ -9,7 +9,7 @@
 //@ triggers: fswatch
 
 import "core"
-import "core:fswatch"
+import "service:fswatch"
 
 docs_intake :: service(fswatch) {
   paths    "src"

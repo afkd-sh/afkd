@@ -531,7 +531,7 @@ mod tests {
         // hardcoded list, so the test tracks the naming rule instead of re-encoding it; only
         // the expected branch is spelled out, so the encoding cannot pass tautologically.
         let services = load_v2_names(
-            r#"import "core"; import "core:interval"
+            r#"import "core"; import "service:interval"
 
 develop :: service(interval) {
   every     1h

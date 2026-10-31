@@ -1,6 +1,6 @@
 // case: fail
 // spec: 8.4, 12.6
-import "core"; import "core:daemon"; import "core:daily"
+import "core"; import "core:daemon"; import "service:daily"
 
 ME :: self // error: self is valid only in a service's own slots // hint: name the service instead
 

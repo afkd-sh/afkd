@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.4, 12.6
-import "core"; import "core:daily"; import "core:hourly"; import "vendor:claude"
+import "core"; import "service:daily"; import "service:hourly"; import "vendor:claude"
 import "@test/kanban"
 
 groomer :: agent(claude) {

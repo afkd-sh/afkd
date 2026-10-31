@@ -3,8 +3,8 @@
 // A kind the file already imports, under any name, is not written again, and `as` on
 // the retired import changes nothing.
 import "core"
-import "core:schedule" as sched // error: "core:schedule" was split so that each schedule kind is its own package // hint: write import "core:daily" // note: the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual
-import "core:manual"
+import "core:schedule" as sched // error: "core:schedule" was split so that each schedule kind is its own package // hint: write import "service:daily" // note: the schedule kinds' packages are service:interval, service:daily, service:hourly, service:monthly, service:manual
+import "service:manual"
 
 nightly :: service(daily) {
   at "02:00"

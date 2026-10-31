@@ -2,7 +2,7 @@
 // spec: 7.5
 // `for` evaluates its iterable once, before the first pass: growing the list, or the
 // range's end, inside the loop changes no pass.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

@@ -31,7 +31,7 @@ use tempfile::TempDir;
 pub(crate) const PATH: &str = "kanban/kanban.afkd";
 
 /// A service whose list settings are bracketed: the first of two spellings of one service.
-pub(crate) const BRACKETED_LISTS: &str = r#"import "core"; import "core:fswatch"
+pub(crate) const BRACKETED_LISTS: &str = r#"import "core"; import "service:fswatch"
 
 rebuild_docs :: service(fswatch) {
   paths    [ "docs", "README.md" ]
@@ -46,7 +46,7 @@ rebuild_docs :: service(fswatch) {
 "#;
 
 /// Its second: the same settings bare, one of them wrapped over two lines.
-pub(crate) const BARE_LISTS: &str = r#"import "core"; import "core:fswatch"
+pub(crate) const BARE_LISTS: &str = r#"import "core"; import "service:fswatch"
 
 rebuild_docs :: service(fswatch) {
   paths    "docs", "README.md"
@@ -63,7 +63,7 @@ rebuild_docs :: service(fswatch) {
 
 /// What `afkd fmt` writes for both: every list bare, and `ignore` joined, as it fits.
 pub(crate) const FORMATTED_LISTS: &str = r#"import "core"
-import "core:fswatch"
+import "service:fswatch"
 
 rebuild_docs :: service(fswatch) {
   paths    "docs", "README.md"

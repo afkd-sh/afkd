@@ -241,7 +241,7 @@ fn adversary(case: cases::Case) -> Result<Adversary, String> {
 /// The `on_run` of a manual service around `body`'s lines, which start on line 5.
 fn on_run(body: &str) -> String {
     format!(
-        "import \"core\"; import \"core:manual\"\n\nsite :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{body}  }}\n}}\n"
+        "import \"core\"; import \"service:manual\"\n\nsite :: service(manual) {{\n  on_run proc(run: core.Run) {{\n{body}  }}\n}}\n"
     )
 }
 
@@ -507,7 +507,7 @@ fn expansion() -> Vec<Adversary> {
     // read 131,098, then 1,000 eight-line services from line 19 whose `ignore` setting
     // each reads `S0`, on the third line of each.
     let in_settings = {
-        let mut text = "import \"core\"\nimport \"core:fswatch\"\n".to_owned();
+        let mut text = "import \"core\"\nimport \"service:fswatch\"\n".to_owned();
         text.extend((0..15).map(|i| format!("S{i} :: S{} + S{0}\n", i + 1)));
         text.push_str("S15 :: [ \"a\", \"a\" ]\n");
         for i in 0..1_000 {
@@ -525,7 +525,7 @@ fn expansion() -> Vec<Adversary> {
     // services from line 20 that each use it, their `work_dir` on the fourth line of
     // each, outside every bind.
     let shared_sandbox = {
-        let mut text = "import \"core\"\nimport \"core:interval\"\n".to_owned();
+        let mut text = "import \"core\"\nimport \"service:interval\"\n".to_owned();
         text.extend((0..15).map(|i| format!("S{i} :: S{} + S{0}\n", i + 1)));
         text.push_str("S15 :: [ \"/srv/a\", \"/srv/a\" ]\njail :: sandbox { read_only S0 }\n");
         for i in 0..1_000 {
@@ -905,7 +905,7 @@ fn size() -> Vec<Adversary> {
         Adversary::new(
             "size/6000_services",
             entry(format!(
-                "import \"core\"\nimport \"core:interval\"\n{}",
+                "import \"core\"\nimport \"service:interval\"\n{}",
                 (0..6_000).fold(String::new(), |mut out, i| {
                     let _ = writeln!(
                         out,

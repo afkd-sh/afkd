@@ -2,7 +2,7 @@
 // spec: 2.6
 // `"#{x}"` is `x`'s text whatever the type: a string is itself, a quote and a `$(…)`
 // included, and an enum is still its member's name.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

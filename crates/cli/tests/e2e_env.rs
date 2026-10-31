@@ -17,7 +17,7 @@ use common::*;
 #[test]
 fn env_get_reads_the_daemons_environment_in_a_constant_a_setting_and_code() {
     let dir = dir_with_config(
-        r##"import "core"; import "core:env"; import "core:interval"
+        r##"import "core"; import "core:env"; import "service:interval"
 
 C :: env.get("AFKD_E2E_SET") ?? "-"
 

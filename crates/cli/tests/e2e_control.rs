@@ -33,7 +33,7 @@ const SVC: &str = "lunchbox.develop";
 
 /// The stock `lunchbox` package: `develop` on an hour-long interval, so it arms, settles idle
 /// and never runs inside a test.
-const DEVELOP: &str = r#"import "core"; import "core:interval"
+const DEVELOP: &str = r#"import "core"; import "service:interval"
 develop :: service(interval) {
   every 1h
 
@@ -47,7 +47,7 @@ develop :: service(interval) {
 /// statement after the wedge: the wedge is an `sh()` call, so a killed step does not fault
 /// the run on its own, and only a cancelled token keeps the run from touching `after.marker`
 /// once the step returns.
-const WEDGED_THEN_MORE: &str = r#"import "core"; import "core:interval"
+const WEDGED_THEN_MORE: &str = r#"import "core"; import "service:interval"
 develop :: service(interval) {
   every 100ms
 
@@ -216,7 +216,7 @@ fn control_stop_start_round_trips_against_a_live_daemon() {
 fn control_start_of_a_faulting_init_exits_one_with_the_fault_text() {
     let (dir, daemon) = daemon_with(
         "",
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 develop :: service(interval) {
   every     1h
   autostart false
@@ -656,7 +656,7 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
 
     std::fs::write(
         daemon_afkd(dir.path()),
-        "import \"core:interval\"\n\nimport \"lunchbox\"\n\ndevelop :: service(interval) {\n  every 1h\n",
+        "import \"service:interval\"\n\nimport \"lunchbox\"\n\ndevelop :: service(interval) {\n  every 1h\n",
     )
     .expect("rewrite the config to a malformed tree");
 

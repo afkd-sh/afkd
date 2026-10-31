@@ -1,7 +1,7 @@
 // case: fail
 // spec: 15.2
 // Each withable takes its own argument: a sandbox, a revision, a map of variables, a lane.
-import "core"; import "core:env"; import "core:git"; import "core:manual"
+import "core"; import "core:env"; import "core:git"; import "service:manual"
 
 REPO :: "/srv/afkd"
 

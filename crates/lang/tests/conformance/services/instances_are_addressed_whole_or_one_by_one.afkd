@@ -2,7 +2,7 @@
 // spec: 12.5
 // A service of several instances is addressed whole by its name, one copy as
 // `develop.1`, and a computed copy as `develop[i]`.
-import "core"; import "core:daemon"; import "core:manual"
+import "core"; import "core:daemon"; import "service:manual"
 
 develop :: service(manual) {
   instances 3

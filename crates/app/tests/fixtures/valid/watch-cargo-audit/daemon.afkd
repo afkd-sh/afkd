@@ -5,7 +5,7 @@
 //@ triggers: fswatch
 
 import "core"
-import "core:fswatch"
+import "service:fswatch"
 
 audit_deps :: service(fswatch) {
   paths    "Cargo.lock", "Cargo.toml"

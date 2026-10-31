@@ -1927,6 +1927,19 @@ fn no_repo_afkd_file_or_fence_lacks_a_std_import() {
 }
 
 #[test]
+fn no_repo_afkd_file_or_fence_imports_a_service_kind_from_core() {
+    // The service kinds are the `service` collection (lang-v2 §3.4): no fence of a snippet
+    // page and no package file the repo ships or tests with imports one from `core`.
+    let moved = found_in_repo(afkd_lang::imports_a_service_kind_from_core);
+    assert!(
+        moved.is_empty(),
+        "{} service kind import(s) name core: write import \"service:<kind>\":\n\n{}",
+        moved.len(),
+        moved.join("\n")
+    );
+}
+
+#[test]
 fn no_repo_afkd_file_or_fence_has_code_that_never_runs() {
     // No fence, example, gallery lesson or fixture holds a statement after a `return`,
     // `break` or `fail(…)` that ends its block (lang-v2 §18.3): what a reader copies runs
@@ -2399,7 +2412,7 @@ const DEFINE_BEFORE_USE_FIXTURE: &str = r#"// Adversarial fixture for the define
 import "core"
 import "core:daemon"
 import "core:fs"
-import "core:interval"
+import "service:interval"
 import "vendor:claude"
 
 REPO     :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
@@ -2628,7 +2641,7 @@ Prose above the fence, mentioning `service` so a token scan has something to che
 ```conf
 // a complete file: unicode, a wide line, and a blank line in the middle
 import "core"
-import "core:interval"
+import "service:interval"
 
 GREETING :: "héllo — 世界 ✓"
 
@@ -2980,7 +2993,7 @@ The `tools` package is a directory of its own:
 ```conf
 // ツール: a nightly job in its own package.
 import "core"
-import "core:interval"
+import "service:interval"
 
 nightly :: service(interval) {
   every 24h
@@ -4720,7 +4733,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
 
     // 0 — a valid config validates, and says so on stdout.
     let good = dir_with_config(
-        "import \"core\"\nimport \"core:interval\"\n\n\
+        "import \"core\"\nimport \"service:interval\"\n\n\
          nightly :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
     );
@@ -4772,7 +4785,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
-        "import \"core\"\nimport \"core:interval\"\nimport \"vendor:claude\"\n\n\
+        "import \"core\"\nimport \"service:interval\"\nimport \"vendor:claude\"\n\n\
          reviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run proc(run: core.Run) {\n    reviewer <- \"review\"\n  }\n}\n",
@@ -4797,7 +4810,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // inside its sleep.
     let wedged = dir_with_config(
         r#"import "core"
-import "core:interval"
+import "service:interval"
 
 worker :: service(interval) {
   every 100ms

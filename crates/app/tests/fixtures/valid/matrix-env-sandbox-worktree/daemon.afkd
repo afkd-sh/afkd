@@ -13,7 +13,7 @@
 import "core"
 import "core:env"
 import "core:git"
-import "core:interval"
+import "service:interval"
 
 build_box :: sandbox {
   network    off

@@ -340,9 +340,9 @@ pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
 }
 
 /// The std imports `src` uses and does not write itself, on one line, `;`-separated: each
-/// std package, of the core and vendor collections, whose names it spells. A fixture
-/// writer puts them on the file's first line, which every fixture leaves blank, so line
-/// numbers stay put.
+/// std package, of the core, service and vendor collections, whose names it spells, in path
+/// order. A fixture writer puts them on the file's first line, which every fixture leaves
+/// blank, so line numbers stay put.
 pub(crate) fn std_imports(src: &str) -> String {
     let agent = |kind: &str| {
         ["agent(", "Agent", "Reply"].map(|u| match u {
@@ -353,18 +353,18 @@ pub(crate) fn std_imports(src: &str) -> String {
     let packages: [(&str, Vec<String>); 15] = [
         ("core", vec!["core.".into()]),
         ("core:daemon", vec!["daemon.".into()]),
-        ("core:daily", vec!["service(daily)".into()]),
         ("core:env", vec!["env.".into()]),
         ("core:fs", vec!["fs.".into()]),
-        ("core:fswatch", vec!["service(fswatch)".into()]),
         ("core:git", vec!["git.".into()]),
-        ("core:hourly", vec!["service(hourly)".into()]),
-        ("core:interval", vec!["service(interval)".into()]),
-        ("core:manual", vec!["service(manual)".into()]),
-        ("core:monthly", vec!["service(monthly)".into()]),
         ("core:time", vec!["time.".into()]),
+        ("service:daily", vec!["service(daily)".into()]),
+        ("service:fswatch", vec!["service(fswatch)".into()]),
+        ("service:hourly", vec!["service(hourly)".into()]),
+        ("service:interval", vec!["service(interval)".into()]),
+        ("service:manual", vec!["service(manual)".into()]),
+        ("service:monthly", vec!["service(monthly)".into()]),
         (
-            "core:webhook",
+            "service:webhook",
             vec!["service(webhook)".into(), "webhook.Request".into()],
         ),
         ("vendor:claude", agent("claude").to_vec()),
@@ -408,7 +408,7 @@ pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
 /// for the tests whose subject is the plugins tree rather than a config's use of it, and the
 /// placeholder entry a client or probe home needs only so it loads.
 pub(crate) const NEUTRAL: &str =
-    "import \"core\"; import \"core:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n";
+    "import \"core\"; import \"service:manual\"\n\nnoop :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ true\n  }\n}\n";
 
 /// A **client** home: [`NEUTRAL`] as its `daemon.afkd`, plus a `top.afkd` holding
 /// `password "<pw>"` when one is given — the secret `afkd top`/`status`/`doctor` present to a
@@ -1393,7 +1393,7 @@ pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     ),
     (
         "services.afkd",
-        "import \"core\"; import \"core:manual\"\n\nmeeting_notes :: service(manual) {\n  \
+        "import \"core\"; import \"service:manual\"\n\nmeeting_notes :: service(manual) {\n  \
          description \"会議ノート — minutes\"\n\n  on_run proc(run: core.Run) {\n    scribe <- \"記録: note it\"\n  }\n}\n",
     ),
 ];
@@ -1610,7 +1610,7 @@ pub(crate) fn sandbox_confinement_usable() -> bool {
 pub(crate) fn confinement_probe_config(home: &Path) -> String {
     let home = home.display();
     format!(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 locked :: sandbox {{
   network    off

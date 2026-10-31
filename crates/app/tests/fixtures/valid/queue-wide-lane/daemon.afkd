@@ -8,9 +8,9 @@
 //@ triggers: fswatch interval manual
 
 import "core"
-import "core:fswatch"
-import "core:interval"
-import "core:manual"
+import "service:fswatch"
+import "service:interval"
+import "service:manual"
 
 heavy :: queue { capacity 2 }
 docs :: queue

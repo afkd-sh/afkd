@@ -2,7 +2,7 @@
 // spec: 3.4, 14.11
 // Under `as`, the std hint for a bare `read_line` or `eprintln` names the file's own
 // spelling.
-import "core"; import "core:manual"; import "core:io" as term
+import "core"; import "service:manual"; import "core:io" as term
 
 asker :: service(manual) {
   on_run proc(run: core.Run) {

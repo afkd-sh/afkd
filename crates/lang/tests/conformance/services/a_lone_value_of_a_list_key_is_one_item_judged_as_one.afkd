@@ -1,6 +1,6 @@
 // case: fail
 // spec: 4.3, 22.16
-import "core"; import "core:fswatch"; import "core:monthly"; import "vendor:claude"
+import "core"; import "service:fswatch"; import "service:monthly"; import "vendor:claude"
 
 DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
 EVENTS    :: [ "create" ]

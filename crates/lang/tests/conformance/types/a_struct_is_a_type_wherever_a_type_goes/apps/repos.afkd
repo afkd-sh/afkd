@@ -1,4 +1,4 @@
-import "core"; import "core:daily"
+import "core"; import "service:daily"
 import "shared"
 
 MASTER :: "master"

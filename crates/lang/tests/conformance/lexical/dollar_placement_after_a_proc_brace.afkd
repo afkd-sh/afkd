@@ -1,6 +1,6 @@
 // case: fail
 // spec: 7.11
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 // error-next: a `$` command must start its line or follow `:=`, `=` or `return` // hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)` // error-next: unclosed `{`
 p :: proc() { r := $ make }

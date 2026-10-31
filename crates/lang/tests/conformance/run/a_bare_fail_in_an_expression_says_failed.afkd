@@ -1,7 +1,7 @@
 // case: run
 // spec: 7.10, 6.4
 // A bare `fail()` deep in an expression fails the run as `failed`, at its statement.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

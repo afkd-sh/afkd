@@ -5,7 +5,7 @@
 // AT 99,999, R1 and R2 100,000 each, R3 77,777, R4 8,888, R5 999, R6 5, and cage's
 // read_write 2: 400,000, which loads. The read in over is one more: before is judged
 // and warns, after is not.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 A1  :: [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ]
 A2  :: [ A1, A1, A1, A1, A1, A1, A1, A1, A1, A1 ]

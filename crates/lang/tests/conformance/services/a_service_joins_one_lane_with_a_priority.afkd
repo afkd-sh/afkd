@@ -2,7 +2,7 @@
 // spec: 11, 11.1, 11.2
 // §11's example: a lane with a capacity, a bare one of capacity 1, and services that
 // join one each, with and without a priority.
-import "core"; import "core:fswatch"; import "core:manual"
+import "core"; import "service:fswatch"; import "service:manual"
 
 heavy :: queue { capacity 2 }
 light :: queue                      // capacity 1

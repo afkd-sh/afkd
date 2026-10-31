@@ -409,7 +409,7 @@ fn std_imports_sort_first_then_packages_then_plugins() {
     // A std import keeps its `as`; `core` sorts before `core:fs`, as its path does, and
     // two imports on one line split onto their own.
     let before = r#"import "@acme/kanban"; import "shared"
-import "core:webhook" as hook
+import "service:webhook" as hook
 import "lib/日本" // vendored
 import "core:fs" as std_fs
 import "core"
@@ -417,7 +417,7 @@ RELEASE :: "v1.2.0"
 "#;
     let after = r#"import "core"
 import "core:fs" as std_fs
-import "core:webhook" as hook
+import "service:webhook" as hook
 import "lib/日本" // vendored
 import "shared"
 import "@acme/kanban"
@@ -449,14 +449,14 @@ fn settings_values_align_in_a_run() {
 #[test]
 fn a_jitter_range_prints_lo_tilde_hi() {
     // §2.6: the spaces around `~` drop, and the aligned run keeps its column.
-    let before = "import \"core:interval\"
+    let before = "import \"service:interval\"
 
 brownout :: service(interval) {
   every 4m ~ 7m
   catch_up true
 }
 ";
-    let after = "import \"core:interval\"
+    let after = "import \"service:interval\"
 
 brownout :: service(interval) {
   every    4m~7m
@@ -473,7 +473,7 @@ brownout :: service(interval) {
 #[test]
 fn compound_durations_print_as_written() {
     // §2.6: a part may exceed the next unit up, and fmt leaves each literal as written.
-    let before = "import \"core:interval\"
+    let before = "import \"service:interval\"
 
 X :: 1h90m + 1h30m + 90m
 
@@ -482,7 +482,7 @@ brownout :: service(interval) {
   timeout 2d12h
 }
 ";
-    let after = "import \"core:interval\"
+    let after = "import \"service:interval\"
 
 X :: 1h90m + 1h30m + 90m
 
@@ -554,7 +554,8 @@ maybe :: proc(
 #[test]
 fn a_jitter_range_written_with_to_is_refused() {
     // The old spelling is an error on the range itself, whose hint writes it the new way.
-    let src = "import \"core:interval\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";
+    let src =
+        "import \"service:interval\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";
     let Err(FormatError::Syntax(diagnostics)) = format(src) else {
         panic!("a `to` range formats");
     };
@@ -1454,7 +1455,7 @@ fn a_comment_beside_a_dropped_annotation_survives() {
 fn dropping_an_annotation_keeps_the_program_checking_clean() {
     let retry = r#"import "core"
 import "core:env"
-import "core:manual"
+import "service:manual"
 import "core:time"
 
 TRIES :: 3

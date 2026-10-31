@@ -7,9 +7,9 @@
 //@ procs: lint_and_test
 
 import "core"
-import "core:daily"
-import "core:fswatch"
-import "core:interval"
+import "service:daily"
+import "service:fswatch"
+import "service:interval"
 
 lint_and_test :: proc() {
   $ cargo fmt --check

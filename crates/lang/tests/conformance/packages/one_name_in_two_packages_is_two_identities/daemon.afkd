@@ -2,7 +2,7 @@
 // spec: 3.6
 // A definition's identity is `<package>.<name>`, or plain `<name>` in package main, so
 // `develop`, `a.develop` and `b.develop` are three services, each reached by its own.
-import "core"; import "core:daemon"; import "core:manual"
+import "core"; import "core:daemon"; import "service:manual"
 
 import "a"
 import "b"

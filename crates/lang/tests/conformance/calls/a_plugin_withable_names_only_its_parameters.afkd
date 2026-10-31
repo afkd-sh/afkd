@@ -3,7 +3,7 @@
 // `@test/locker`'s withable `lock(name, ~wait = 30s, ~mode = exclusive)` takes no other
 // name: a misspelt one is reported with its nearest, which is then not missing.
 import "core"
-import "core:manual"
+import "service:manual"
 import "@test/locker"
 
 deploy :: service(manual) {

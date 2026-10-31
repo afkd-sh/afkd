@@ -1,7 +1,7 @@
 // case: run
 // spec: 6.7
 // `int` of a float past the 64-bit range fails the run.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

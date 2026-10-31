@@ -5,7 +5,7 @@
 // write, so an argument to `time.now` or a number or a string in place of a reading is a
 // type error. As with `strconv.Error`, the type read as a value is no member of the
 // namespace, and there is no `time.unix`.
-import "core"; import "core:manual"; import "core:time"
+import "core"; import "service:manual"; import "core:time"
 
 clock :: service(manual) {
   on_run proc(run: core.Run) {

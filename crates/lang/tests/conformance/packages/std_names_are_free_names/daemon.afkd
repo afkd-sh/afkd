@@ -3,7 +3,7 @@
 // Package directories, locals and parameters spelled like std packages and kinds, in
 // files that do not import those packages: all clean.
 import "core"
-import "core:manual"
+import "service:manual"
 import "afkd"
 import "git"
 

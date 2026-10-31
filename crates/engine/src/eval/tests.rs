@@ -255,12 +255,12 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
 /// `daemon.afkd` holding service `site`, whose `on_run` is `body`, then `rest`, with
 /// the std imports they use on its first line.
 fn service(body: &str, rest: &str) -> String {
-    let mut imports = vec!["core", "core:manual"];
+    let mut imports = vec!["core", "service:manual"];
     for (path, uses) in [
-        ("core:interval", ["service(interval)"].as_slice()),
-        ("core:daily", &["service(daily)"]),
-        ("core:hourly", &["service(hourly)"]),
-        ("core:monthly", &["service(monthly)"]),
+        ("service:interval", ["service(interval)"].as_slice()),
+        ("service:daily", &["service(daily)"]),
+        ("service:hourly", &["service(hourly)"]),
+        ("service:monthly", &["service(monthly)"]),
         ("core:fs", &["fs."]),
         ("core:git", &["git."]),
         ("core:env", &["env."]),
@@ -2633,7 +2633,7 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
 fn changes_reach_an_fswatch_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:fswatch"
+        r#"import "core"; import "service:fswatch"
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
@@ -2716,7 +2716,7 @@ fn a_scripts_arguments_reach_its_main() {
 fn the_request_reaches_a_webhook_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:webhook"
+        r#"import "core"; import "service:webhook"
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
@@ -3688,7 +3688,7 @@ fn a_plugin_replys_declared_fields_read_as_reported_or_at_zero() {
 /// runs it.
 const STD_IMPORTS_EXAMPLE: &str = r##"import "core"
 import "core:fs"
-import "core:daily"
+import "service:daily"
 
 site :: service(daily) {
   at [ "02:00" ]
@@ -5301,7 +5301,7 @@ impl Harness {
 
 /// `daemon.afkd` importing `@test/kanban`, with proc `ping` calling `kanban.note` and
 /// service `digest`, of no plugin's kind, calling it from `on_run` and then `ping()`.
-const DIGEST: &str = r#"import "core"; import "core:manual"
+const DIGEST: &str = r#"import "core"; import "service:manual"
 
 import "@test/kanban"
 
@@ -5354,7 +5354,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
 fn a_failed_per_call_action_is_an_error_and_unused_is_dropped() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"import "core"; import "core:manual"
+        r#"import "core"; import "service:manual"
 
 import "@test/kanban"
 

@@ -165,7 +165,7 @@ done
 /// the card it is handed.
 fn config(home: &Path) -> String {
     format!(
-        r#"import "core"; import "core:fs"; import "core:interval"
+        r#"import "core"; import "core:fs"; import "service:interval"
 
 import "@test/kanban"
 

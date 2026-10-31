@@ -2,7 +2,7 @@
 // spec: 7.8, 15.1, 15
 // A `with` scope ends however its block is left: at the block's end, by a `return` from
 // the proc around it, and by a `break` from the `for` around it.
-import "core"; import "core:manual"; import "core:env"
+import "core"; import "service:manual"; import "core:env"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

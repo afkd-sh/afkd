@@ -17,7 +17,7 @@
 // usage; there is no `needs`/`requires` keyword to declare it.
 
 import "core"
-import "core:interval"
+import "service:interval"
 
 repo_only :: sandbox {
   network    off                // no network: maximum defense-in-depth

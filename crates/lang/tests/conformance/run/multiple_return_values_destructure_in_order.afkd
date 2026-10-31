@@ -2,7 +2,7 @@
 // spec: 7.6, 7.2
 // Each value reaches its own name, `_` drops one, and an existing local and a map key
 // take theirs; a return from inside a `for` or an `if` gives its values too.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

@@ -18,7 +18,7 @@
 import "core"
 import "core:daemon"
 import "core:env"
-import "core:fswatch"
+import "service:fswatch"
 
 // afkd expands no `~`: CONFIG is the daemon's own config directory, read from its
 // environment when the config loads: `$XDG_CONFIG_HOME/afkd` when that is set, and

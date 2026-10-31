@@ -7,7 +7,7 @@
 //@ agents: shared.planner shared.builder
 
 import "core"
-import "core:interval"
+import "service:interval"
 import "shared"
 
 build_pipeline :: service(interval) {

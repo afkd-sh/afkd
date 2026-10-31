@@ -325,7 +325,7 @@ fn a_sibling_afkd_file_is_never_read() {
     place.write("broken.afkd", "this is :: not { valid\n");
     place.write(
         "clash.afkd",
-        "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo hi\n  }\n}\n",
+        "import \"core\"; import \"service:manual\"\n\nmain :: proc(args: list[string]) {\n}\n\nhello :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo hi\n  }\n}\n",
     );
     place.write("plugins/@x/y.afkd", "token \"t\"\n");
     place.write("shared/shared.afkd", "this is :: not { valid\n");
@@ -472,7 +472,7 @@ impl Place {
         let home = self.home.path();
         std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
         let develop = format!(
-            "import \"ops\"; import \"core\"; import \"core:manual\"\n\ndevelop :: service(manual) {{\n  queue ops.heavy\n\n  on_run proc(run: core.Run) {{\n    $ touch {ran}\n  }}\n\n  on_stop proc() {{\n    $ touch {stopped}\n  }}\n}}\n",
+            "import \"ops\"; import \"core\"; import \"service:manual\"\n\ndevelop :: service(manual) {{\n  queue ops.heavy\n\n  on_run proc(run: core.Run) {{\n    $ touch {ran}\n  }}\n\n  on_stop proc() {{\n    $ touch {stopped}\n  }}\n}}\n",
             ran = home.join("ran").display(),
             stopped = home.join("stopped").display(),
         );
@@ -603,7 +603,7 @@ fn a_script_names_no_service_and_no_string() {
     let place = Place::new();
     let file = place.write(
         "poke.afkd",
-        "import \"core\"; import \"core:daemon\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = daemon.run(tick)\n}\n\ntick :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本\n  }\n}\n",
+        "import \"core\"; import \"core:daemon\"; import \"service:manual\"\n\nmain :: proc(args: list[string]) {\n  _ = daemon.run(tick)\n}\n\ntick :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 日本\n  }\n}\n",
     );
     let path = file.to_str().unwrap();
     let out = place.run(&[path]);
@@ -835,7 +835,7 @@ fn a_service_run_reads_nil_and_goes_on() {
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
     let asker = format!(
-        "import \"core\"; import \"core:io\"; import \"core:manual\"\n\nasker :: service(manual) {{\n  on_run proc(run: core.Run) {{\n    line := io.read_line(\"branch to review: \")\n    $ echo #{{line == nil}} #{{line ?? \"none\"}} > {answer}\n    $ touch {after}\n  }}\n}}\n",
+        "import \"core\"; import \"core:io\"; import \"service:manual\"\n\nasker :: service(manual) {{\n  on_run proc(run: core.Run) {{\n    line := io.read_line(\"branch to review: \")\n    $ echo #{{line == nil}} #{{line ?? \"none\"}} > {answer}\n    $ touch {after}\n  }}\n}}\n",
         answer = home.join("answer").display(),
         after = home.join("after").display(),
     );
@@ -1034,7 +1034,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
     let home = place.home.path();
     std::fs::create_dir_all(config_dir(home)).expect("mk the config dir");
     let speaker = format!(
-        "import \"core\"; import \"core:io\"; import \"core:manual\"\n\nspeaker :: service(manual) {{\n  keep_runs always\n  on_run proc(run: core.Run) {{\n    io.println(\"日本 ✓ $HOME `id`\")\n    $ echo between\n    io.print(\"名前: \")\n    io.eprintln(\"warned\")\n    $ touch {after}\n  }}\n}}\n",
+        "import \"core\"; import \"core:io\"; import \"service:manual\"\n\nspeaker :: service(manual) {{\n  keep_runs always\n  on_run proc(run: core.Run) {{\n    io.println(\"日本 ✓ $HOME `id`\")\n    $ echo between\n    io.print(\"名前: \")\n    io.eprintln(\"warned\")\n    $ touch {after}\n  }}\n}}\n",
         after = home.join("after").display(),
     );
     write_tree(home, "", &[("lunchbox", &speaker)]);
@@ -1085,7 +1085,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
 fn mixed(home: &Path) -> String {
     let at = |name: &str| home.join(name).display().to_string();
     format!(
-        "#!/usr/bin/env afkd\nimport \"core\"; import \"core:manual\"\n\ntick :: service(manual) {{\n  on_start proc() {{\n    $ touch {tick_started}\n  }}\n\n  on_run proc(run: core.Run) {{\n    $ touch {tick_ran}\n  }}\n}}\n\nmain :: proc(args: list[string]) {{\n  $ echo main 日本 #{{args[0]}}\n  $ touch {main_ran}\n}}\n\npool :: service(manual) {{\n  instances 2\n  description \"工作 — two copies\"\n\n  on_start proc() {{\n    $ touch {pool_started}\n  }}\n\n  on_run proc(run: core.Run) {{\n    $ touch {pool_ran}\n  }}\n}}\n",
+        "#!/usr/bin/env afkd\nimport \"core\"; import \"service:manual\"\n\ntick :: service(manual) {{\n  on_start proc() {{\n    $ touch {tick_started}\n  }}\n\n  on_run proc(run: core.Run) {{\n    $ touch {tick_ran}\n  }}\n}}\n\nmain :: proc(args: list[string]) {{\n  $ echo main 日本 #{{args[0]}}\n  $ touch {main_ran}\n}}\n\npool :: service(manual) {{\n  instances 2\n  description \"工作 — two copies\"\n\n  on_start proc() {{\n    $ touch {pool_started}\n  }}\n\n  on_run proc(run: core.Run) {{\n    $ touch {pool_ran}\n  }}\n}}\n",
         tick_started = at("tick-started"),
         tick_ran = at("tick-ran"),
         main_ran = at("main-ran"),
@@ -1146,7 +1146,7 @@ fn a_scripts_service_error_is_reported_by_hand() {
     let place = Place::new();
     let file = place.write(
         "beat.afkd",
-        "import \"core\"; import \"core:interval\"\n\nmain :: proc(args: list[string]) {\n  $ echo never\n}\n\nbeat :: service(interval) {\n  description \"鼓動 — no every\"\n  on_run proc(run: core.Run) {\n    $ echo beat\n  }\n}\n",
+        "import \"core\"; import \"service:interval\"\n\nmain :: proc(args: list[string]) {\n  $ echo never\n}\n\nbeat :: service(interval) {\n  description \"鼓動 — no every\"\n  on_run proc(run: core.Run) {\n    $ echo beat\n  }\n}\n",
     );
     let path = file.to_str().unwrap();
     for argv in [vec![path, "x"], vec!["validate", path]] {
@@ -1220,7 +1220,7 @@ impl Place {
 /// in `home`.
 fn update_file(home: &Path) -> String {
     format!(
-        "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {{\n  $ touch {main_ran}\n}}\n\nupdate :: service(manual) {{\n  description \"更新 — by hand or by the daemon\"\n  on_run proc(run: core.Run) {{\n    $ touch {updated}\n  }}\n}}\n",
+        "import \"core\"; import \"service:manual\"\n\nmain :: proc(args: list[string]) {{\n  $ touch {main_ran}\n}}\n\nupdate :: service(manual) {{\n  description \"更新 — by hand or by the daemon\"\n  on_run proc(run: core.Run) {{\n    $ touch {updated}\n  }}\n}}\n",
         main_ran = home.join("main-ran").display(),
         updated = home.join("updated").display(),
     )
@@ -1292,7 +1292,7 @@ fn install_refuses_and_copies_nothing() {
     // A service named as one already in the config: the validate card, then the refusal.
     let clash = place.write(
         "noop.afkd",
-        "import \"core\"; import \"core:manual\"\n\nmain :: proc(args: list[string]) {\n}\n\nnoop :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 重複\n  }\n}\n",
+        "import \"core\"; import \"service:manual\"\n\nmain :: proc(args: list[string]) {\n}\n\nnoop :: service(manual) {\n  on_run proc(run: core.Run) {\n    $ echo 重複\n  }\n}\n",
     );
     let out = place.run(&["--install", clash.to_str().unwrap()]);
     let report = text(&out.stdout) + &text(&out.stderr);
@@ -1390,7 +1390,7 @@ fn with_main(home: &Path, stem: &str) -> String {
     } else {
         (main, service)
     };
-    format!("import \"core\"; import \"core:manual\"\n\n{first}\n{second}")
+    format!("import \"core\"; import \"service:manual\"\n\n{first}\n{second}")
 }
 
 #[test]

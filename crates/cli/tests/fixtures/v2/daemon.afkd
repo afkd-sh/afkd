@@ -4,7 +4,7 @@
 // observable work.
 
 import "core"
-import "core:manual"
+import "service:manual"
 import "tools"
 
 hello :: service(manual) {

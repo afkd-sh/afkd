@@ -2,7 +2,7 @@
 // spec: 9.1, 9.4, 10.1
 // No setting takes none: a sandbox's no network is off, an agent's cold start is fresh,
 // and the hint names that word.
-import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
 
 jail :: sandbox {
   network    none // error: network has no value "none" // hint: write network off // note: network takes off, loopback or host

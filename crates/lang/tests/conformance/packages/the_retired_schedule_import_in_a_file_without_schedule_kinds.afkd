@@ -2,8 +2,8 @@
 // spec: 3.4, 13
 // A file with no schedule kind deletes it.
 import "core"
-import "core:fswatch"
-import "core:schedule" // error: "core:schedule" was split so that each schedule kind is its own package // hint: delete this import // note: the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual
+import "service:fswatch"
+import "core:schedule" // error: "core:schedule" was split so that each schedule kind is its own package // hint: delete this import // note: the schedule kinds' packages are service:interval, service:daily, service:hourly, service:monthly, service:manual
 
 notes :: service(fswatch) {
   paths [ "/srv/ノート" ]

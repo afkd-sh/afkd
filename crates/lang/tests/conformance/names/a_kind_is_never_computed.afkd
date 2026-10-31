@@ -2,7 +2,7 @@
 // spec: 4.2, 9.2
 // The kind in a definition's parentheses is fixed at its declaration: a constant
 // holding a kind's name is no kind.
-import "core"; import "core:manual"; import "vendor:claude"
+import "core"; import "service:manual"; import "vendor:claude"
 
 KIND :: "claude"
 TRIGGER :: "manual"

@@ -1,6 +1,6 @@
 // case: fail
 // spec: 5.10
-import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:manual"
+import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

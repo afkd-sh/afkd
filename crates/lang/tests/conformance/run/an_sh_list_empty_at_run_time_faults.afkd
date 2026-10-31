@@ -1,7 +1,7 @@
 // case: run
 // spec: 14.1
 // An `sh` list that is empty when it runs has no command to run: the run fails.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

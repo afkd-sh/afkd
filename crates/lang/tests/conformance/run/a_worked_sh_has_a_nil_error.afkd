@@ -4,7 +4,7 @@
 // `core.Process_Error` whose message names the status and whose code repeats the
 // result's, readable once the error is checked, for the rest of the block after a
 // `== nil` check that leaves it.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

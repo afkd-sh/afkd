@@ -1,6 +1,6 @@
 // case: fail
 // spec: 12.6, 14.7
-import "core"; import "core:daily"; import "vendor:claude"
+import "core"; import "service:daily"; import "vendor:claude"
 import "@test/kanban"
 
 SCRATCH :: "#{run.scratch_dir}/cache" // error: unknown name "run" // hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR

@@ -5,7 +5,7 @@
 //@ triggers: fswatch
 
 import "core"
-import "core:fswatch"
+import "service:fswatch"
 
 optimize_assets :: service(fswatch) {
   paths    "assets/images"

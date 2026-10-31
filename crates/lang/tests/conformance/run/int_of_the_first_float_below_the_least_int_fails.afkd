@@ -1,7 +1,7 @@
 // case: run
 // spec: 6.7
 // `int` of the first float below the least int fails the run.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

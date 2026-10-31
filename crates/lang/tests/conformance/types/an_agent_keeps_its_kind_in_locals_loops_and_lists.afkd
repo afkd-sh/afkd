@@ -1,6 +1,6 @@
 // case: fail
 // spec: 9.2
-import "core"; import "core:manual"; import "vendor:claude"; import "vendor:codex"
+import "core"; import "service:manual"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 critic :: agent(claude) { model "sonnet" }

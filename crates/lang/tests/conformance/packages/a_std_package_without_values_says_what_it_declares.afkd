@@ -1,12 +1,12 @@
 // case: fail
 // spec: 3.4, 14
-// `core`, `core:webhook` and `core:fswatch` declare types and kinds, no values: a
+// `core`, `service:webhook` and `service:fswatch` declare types and kinds, no values: a
 // type written as a value, a member read off one, and the package itself as a value
 // each say what the package declares instead, under the name the file binds.
 import "core"
-import "core:fswatch"
-import "core:daily"
-import "core:webhook" as hook
+import "service:fswatch"
+import "service:daily"
+import "service:webhook" as hook
 
 DEFAULT_RUN :: core.Run // error: core.Run is a type, not a value // hint: write it where a type goes, as in p: core.Run
 

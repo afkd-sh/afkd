@@ -6,7 +6,7 @@
 // reach are read, so `unused/`, `clients/acme/sub/`, a dot file and a `.txt` beside
 // the package files, all of them broken, never affect the load. `main.afkd` is one
 // more file of package main.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 import "clients/acme"
 import "shared"

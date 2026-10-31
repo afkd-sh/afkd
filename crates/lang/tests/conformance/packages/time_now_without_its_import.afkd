@@ -3,7 +3,7 @@
 // `time.now` and `time.Time` are `core:time`'s like `time.sleep`: without the import
 // the first use, the type in the proc's parameter here, is one error for the file, as
 // for every `core:` namespace, and the call after it is not reported again.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 began :: proc(t: time.Time) -> int { // error: time is not imported in this file // hint: add import "core:time" at the top of the file // note: a name from a std collection needs its import in each file that uses it
   return 0

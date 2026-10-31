@@ -2,7 +2,7 @@
 // spec: 7.7, 15.1
 // Every branch runs inside the scopes around the `parallel`, so both print the value,
 // and the scope is gone after it.
-import "core"; import "core:manual"; import "core:env"
+import "core"; import "service:manual"; import "core:env"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

@@ -101,7 +101,7 @@ fn run_confined_lifecycle() -> (tempfile::TempDir, std::path::PathBuf, std::path
     // isolating the assertion to the on-disk effect). The `on_run` once-guard keeps the
     // marker set idempotent across however many times the 200ms interval runs.
     let config = format!(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 confined :: sandbox {{
   network    off
@@ -210,7 +210,7 @@ fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
     }
 
     let dir = dir_with_config(
-        r#"import "core"; import "core:interval"; import "core:manual"
+        r#"import "core"; import "service:interval"; import "service:manual"
 
 locked :: sandbox {
   network off
@@ -305,7 +305,7 @@ fn a_memory_sandbox_refuses_its_step_on_an_unmanaged_daemon() {
         return;
     }
     let dir = dir_with_config(
-        r#"import "core"; import "core:interval"
+        r#"import "core"; import "service:interval"
 
 capped :: sandbox {
   network off

@@ -1,0 +1,68 @@
+// case: fail
+// spec: 3.4, 13
+// A service kind imported from `core` is one error at the whole import, whose hint is
+// the `service` import to write in its place, `as` and all. The import still binds the
+// kind's package, so the services of every kind, and `hook.Request`, report nothing more.
+import "core"
+import "core:interval" // error: "core:interval" is not a core package: service kind interval is in the service collection // hint: write import "service:interval"
+import "core:daily" as clock // error: "core:daily" is not a core package: service kind daily is in the service collection // hint: write import "service:daily" as clock
+import "core:hourly" // error: "core:hourly" is not a core package: service kind hourly is in the service collection // hint: write import "service:hourly"
+import "core:monthly" // error: "core:monthly" is not a core package: service kind monthly is in the service collection // hint: write import "service:monthly"
+import "core:manual" // error: "core:manual" is not a core package: service kind manual is in the service collection // hint: write import "service:manual"
+import "core:fswatch" // error: "core:fswatch" is not a core package: service kind fswatch is in the service collection // hint: write import "service:fswatch"
+import "core:webhook" as hook // error: "core:webhook" is not a core package: service kind webhook is in the service collection // hint: write import "service:webhook" as hook
+
+beat :: service(interval) {
+  every 30m
+
+  on_run proc(run: core.Run) {
+    $ echo alive — 生存確認 ✓
+  }
+}
+
+nightly :: service(clock) {
+  at "02:00"
+
+  on_run proc(run: core.Run) {
+    $ make nightly
+  }
+}
+
+chime :: service(hourly) {
+  at ":15"
+
+  on_run proc(run: core.Run) {
+    $ echo 鐘 #{run.id}
+  }
+}
+
+report :: service(monthly) {
+  day 28
+  at  "06:00"
+
+  on_run proc(run: core.Run) {
+    $ ./report.sh
+  }
+}
+
+deploy_by_hand :: service(manual) {
+  on_run proc(run: core.Run) {
+    $ ./deploy.sh
+  }
+}
+
+rebuild :: service(fswatch) {
+  paths [ "src/" ]
+
+  on_run proc(run: core.Run, changes: list[string]) {
+    $ make #{changes[0]}
+  }
+}
+
+doorbell :: service(hook) {
+  secret "0123456789abcdef0123456789abcdef"
+
+  on_run proc(run: core.Run, request: hook.Request) {
+    $ echo #{request.method} #{request.path}
+  }
+}

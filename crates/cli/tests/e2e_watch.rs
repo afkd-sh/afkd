@@ -26,7 +26,7 @@ mod common;
 #[test]
 fn watch_trigger_runs_when_a_watched_path_changes() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:fswatch"
+        r#"import "core"; import "service:fswatch"
 
 worker :: service(fswatch) {
   paths    [ "watched" ]

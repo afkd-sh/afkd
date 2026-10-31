@@ -2,7 +2,7 @@
 // spec: 5.6, 7.3
 // Every value is copied, so a collection a call returns is a copy no name holds: it
 // changes only through the name that holds it.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 make :: proc() -> map[string] {
   return { "日本": "✓" }

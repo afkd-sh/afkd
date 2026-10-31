@@ -14,7 +14,7 @@
 
 import "core"
 import "core:fs"
-import "core:interval"
+import "service:interval"
 
 ingest :: service(interval) {
   every 15m

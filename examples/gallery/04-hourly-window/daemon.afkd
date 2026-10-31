@@ -8,7 +8,7 @@
 // Here: poll an inbox at :15 and :45 past the hour, only 08:00–20:00 on weekdays.
 
 import "core"
-import "core:hourly"
+import "service:hourly"
 
 poll_inbox :: service(hourly) {
   at       ":15", ":45"            // one or more minutes past the hour

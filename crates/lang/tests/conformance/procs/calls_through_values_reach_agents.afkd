@@ -2,7 +2,7 @@
 // spec: 8.1, 9.4
 // An agent a proc sends to is used by every service that reaches the proc, through a
 // call by name or through a value of its type (§9.4).
-import "core"; import "core:daily"; import "vendor:claude"
+import "core"; import "service:daily"; import "vendor:claude"
 
 groomer :: agent(claude) {
   session per_claim // error: session per_claim needs a trigger that claims work // note: agent "groomer" is used by service "nightly" (daemon.afkd:17), and service(daily) claims nothing // hint: drop session per_claim, or use the agent only under a claiming trigger

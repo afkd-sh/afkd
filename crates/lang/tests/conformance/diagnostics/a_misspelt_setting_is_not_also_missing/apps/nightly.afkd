@@ -1,4 +1,4 @@
-import "core"; import "core:daily"
+import "core"; import "service:daily"
 nightly :: service(daily) {
   att [ "03:00" ] // error: unknown setting "att" for service(daily) // hint: did you mean "at"?
   on_run proc(run: core.Run) {

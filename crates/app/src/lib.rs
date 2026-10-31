@@ -2178,7 +2178,7 @@ mod tests {
     /// The config of one `s :: service(interval)` whose `work_dir` is `work_dir`.
     fn interval_at(work_dir: &str) -> Config {
         load_src(&format!(
-            "import \"core\"; import \"core:interval\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
+            "import \"core\"; import \"service:interval\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
              on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
         ))
     }
@@ -2191,7 +2191,7 @@ mod tests {
         // config path (the vendor crate left it empty) so it renders a usable location.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"import "core"; import "core:interval"; import "vendor:claude"
+            r#"import "core"; import "service:interval"; import "vendor:claude"
 
             bot :: agent(claude) { model "opus-4-8" }
 
@@ -2246,11 +2246,11 @@ mod tests {
         //     parents — the isolation that keeps an identical run id from colliding;
         //   - a package's service lands on the literal `pkg.name` segment.
         let manual = load_src(
-            "import \"core\"; import \"core:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
+            "import \"core\"; import \"service:manual\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
              on_run proc(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         let central = load_src(
-            r#"import "core"; import "core:manual"
+            r#"import "core"; import "service:manual"
 
             daemon {
               runs_dir "/central"
@@ -2325,7 +2325,7 @@ mod tests {
                 ("daemon.afkd", format!("\n\nimport \"selfdev\"\n{daemon}")),
                 (
                     "selfdev/selfdev.afkd",
-                    "import \"core\"; import \"core:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
+                    "import \"core\"; import \"service:manual\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
                      on_run proc(run: core.Run) {\n    $ true\n  }\n}\n".to_owned(),
                 ),
             ])
@@ -2392,7 +2392,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"selfdev\"\n"),
             (
                 "selfdev/selfdev.afkd",
-                r#"import "core"; import "core:manual"
+                r#"import "core"; import "service:manual"
 
                 develop :: service(manual) {
                   instances 3
@@ -2456,7 +2456,7 @@ mod tests {
             (
                 "deploy/deploy.afkd",
                 format!(
-                    "import \"core\"; import \"core:interval\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
+                    "import \"core\"; import \"service:interval\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
                      on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
                 ),
             ),
@@ -2471,7 +2471,7 @@ mod tests {
         assert_eq!(plan_run(&none), RunPlan::NoService);
 
         let cfg = load_src(
-            r#"import "core"; import "core:interval"; import "core:manual"
+            r#"import "core"; import "service:interval"; import "service:manual"
 
             work :: service(manual) {
               work_dir "/repo"
@@ -2553,7 +2553,7 @@ mod tests {
         // behind, so neither it nor a plain service on a timer or a lane earns a word.
         let pool_warnings = |decl: &str, settings: &str| {
             let config = load_src(&format!(
-                "import \"core\"; import \"core:interval\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
+                "import \"core\"; import \"service:interval\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
                  {settings}\n  on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n"
             ));
             let (_findings, warnings) = collect_wiring_errors(
@@ -2938,7 +2938,7 @@ mod tests {
         // for` branch. Every one applies a sandbox, so every one must read as confined —
         // an under-report runs it unconfined (ADR-0011 §5).
         let cfg = load_src(
-            r#"import "core"; import "core:interval"
+            r#"import "core"; import "service:interval"
 
             jail :: sandbox { network off; read_write [ "/tmp" ]; read_only [ "/usr" ] }
             other :: sandbox { network host }
@@ -3100,7 +3100,7 @@ mod tests {
         type Names = &'static [&'static str];
         let sandboxed = |setting: &str, body: &str| {
             format!(
-                "import \"core\"; import \"core:interval\"\n\n\
+                "import \"core\"; import \"service:interval\"\n\n\
                  repo_only :: sandbox {{ network off; read_write [ \"/repo\" ] }}\n\n\
                  a :: service(interval) {{\n  every 1s\n  work_dir \"/repo\"\n  {setting}\n  \
                  on_run proc(run: core.Run) {{\n    {body}\n  }}\n}}\n"
@@ -3108,7 +3108,7 @@ mod tests {
         };
         let agent = |vendor: &str, settings: &str| {
             format!(
-                "import \"core\"; import \"core:interval\"; import \"vendor:{vendor}\"\n\n\
+                "import \"core\"; import \"service:interval\"; import \"vendor:{vendor}\"\n\n\
                  coder :: agent({vendor}) {{ {settings} }}\n\n\
                  tick :: service(interval) {{\n  every 1s\n  on_run proc(run: core.Run) {{\n    \
                  coder <- \"hi\"\n  }}\n}}\n"
@@ -3229,7 +3229,7 @@ mod tests {
             .expect("write SKILL.md");
         }
         let src = format!(
-            r#"import "core"; import "core:interval"; import "vendor:claude"
+            r#"import "core"; import "service:interval"; import "vendor:claude"
 
             a :: agent(claude) {{ skills [ "forge", "other" ] }}
 
@@ -3264,7 +3264,7 @@ mod tests {
     /// `telegram/commenting` of the bundled `telegram`, with the given `work_dir`.
     fn unbundled_skill_src(work_dir: &Path) -> String {
         format!(
-            "import \"core\"; import \"core:interval\"; import \"vendor:claude\"\n\n\
+            "import \"core\"; import \"service:interval\"; import \"vendor:claude\"\n\n\
              bot :: agent(claude) {{ skills [ \"telegram/commenting\" ] }}\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
@@ -3390,7 +3390,7 @@ mod tests {
         )
         .expect("write SKILL.md");
         let src = format!(
-            r#"import "core"; import "core:interval"; import "vendor:claude"
+            r#"import "core"; import "service:interval"; import "vendor:claude"
 
             a :: agent(claude) {{ skills [ "broken" ] }}
 
@@ -3979,7 +3979,7 @@ from . import helper
             (
                 "daemon.afkd",
                 format!(
-                    r#"import "core"; import "core:interval"
+                    r#"import "core"; import "service:interval"
 
                     import "ops"
 
@@ -4007,7 +4007,7 @@ from . import helper
             (
                 "ops/ops.afkd",
                 format!(
-                    r#"import "core"; import "core:interval"
+                    r#"import "core"; import "service:interval"
 
                     {declaration}
 
@@ -4251,7 +4251,7 @@ from . import helper
         // is untouched. An unconfined reload on a confiner chokepoint is honourable (the empty
         // policy composes to identity), and a sandboxed one builds exactly when a backend is
         // available on this host, since selection probes it.
-        let sandboxed = r#"import "core"; import "core:interval"
+        let sandboxed = r#"import "core"; import "service:interval"
 
             repo_only :: sandbox { network off; read_write [ "/repo" ] }
 

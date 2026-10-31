@@ -1,7 +1,7 @@
 // case: check
 // spec: 13.4
 // §13.4's reconcile, and a monthly service on the ordinal-weekday tokens.
-import "core"; import "core:monthly"
+import "core"; import "service:monthly"
 
 reconcile :: service(monthly) {
   day      1, 15, last, last_weekday

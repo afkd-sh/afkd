@@ -3,7 +3,7 @@
 // §18.3: one warning per block, on its first statement that never runs, with a note
 // at what ended every path. Validation still passes.
 
-import "core"; import "core:git"; import "core:manual"
+import "core"; import "core:git"; import "service:manual"
 
 after_return :: proc() -> int {
   return 1

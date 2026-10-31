@@ -71,7 +71,7 @@ fn bot() -> Loopback {
 fn dir_for_pipeline() -> tempfile::TempDir {
     let dir = dir_with_config("");
     let config = format!(
-        r#"import "core"; import "core:interval"; import "vendor:codex"
+        r#"import "core"; import "service:interval"; import "vendor:codex"
 
 codexer :: agent(codex) {{
   timeout 5m

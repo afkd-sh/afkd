@@ -2,7 +2,7 @@
 // spec: 7.9, 14.2
 // So is a proc that returns a package's error: a non-nil one is dropped on its own line,
 // and read when assigned. `logs/` is missing, so the directory cannot be made.
-import "core"; import "core:manual"; import "core:fs"
+import "core"; import "service:manual"; import "core:fs"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

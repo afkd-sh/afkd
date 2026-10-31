@@ -3,7 +3,7 @@
 // An interval's gap, and the low end of a jittered one, must be above 0s: a gap of 0s
 // runs the service back to back. A range already refused for its own ends gets that one
 // error alone.
-import "core"; import "core:interval"
+import "core"; import "service:interval"
 
 GAP :: 0s
 

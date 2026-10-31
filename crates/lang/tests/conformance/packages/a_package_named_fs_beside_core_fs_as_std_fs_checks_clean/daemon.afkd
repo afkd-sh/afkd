@@ -4,7 +4,7 @@
 // in under another name.
 import "core"
 import "core:fs" as std_fs
-import "core:daily"
+import "service:daily"
 import "fs"
 
 tidy :: service(daily) {

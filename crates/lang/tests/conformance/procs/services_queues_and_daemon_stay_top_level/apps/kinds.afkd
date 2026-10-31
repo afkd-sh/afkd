@@ -1,4 +1,4 @@
-import "core"; import "core:interval"
+import "core"; import "service:interval"
 
 deploy :: proc() {
   lane :: queue // error: a queue is declared at the top level, not inside a proc or slot // hint: move "lane" to the top level of the file: the daemon finds services, queues and the daemon block only there

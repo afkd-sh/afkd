@@ -2,7 +2,7 @@
 // spec: 14.4
 // daemon.get_capacity reads a declared lane, so a sandbox or a string is the ordinary type
 // error, and a misspelt name gets the nearest daemon member.
-import "core"; import "core:daemon"; import "core:manual"
+import "core"; import "core:daemon"; import "service:manual"
 
 jail :: sandbox {
   read_write "/srv/afkd"

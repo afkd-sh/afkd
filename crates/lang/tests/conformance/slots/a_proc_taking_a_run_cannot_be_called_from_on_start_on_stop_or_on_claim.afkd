@@ -1,6 +1,6 @@
 // case: fail
 // spec: 12.6
-import "core"; import "core:git"; import "core:daily"
+import "core"; import "core:git"; import "service:daily"
 import "@test/kanban"
 
 plan :: proc(run: core.Run, phase: string) {

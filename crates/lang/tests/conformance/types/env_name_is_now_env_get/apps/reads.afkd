@@ -1,4 +1,4 @@
-import "core"; import "core:env"; import "core:manual"
+import "core"; import "core:env"; import "service:manual"
 
 HOME_DIR :: env.HOME // error: env.HOME is now env.get("HOME") // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 CARGO    :: "#{env.HOME}/.cargo/ — 日本 ✓" // error: env.HOME is now env.get("HOME") // hint: write env.get("HOME") // note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset

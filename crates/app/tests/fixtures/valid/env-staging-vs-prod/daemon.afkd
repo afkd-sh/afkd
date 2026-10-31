@@ -8,7 +8,7 @@
 
 import "core"
 import "core:env"
-import "core:interval"
+import "service:interval"
 
 deploy :: service(interval) {
   every 4h

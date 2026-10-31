@@ -1,4 +1,4 @@
-import "core"; import "core:daily"; import "vendor:claude"
+import "core"; import "service:daily"; import "vendor:claude"
 
 likes :: proc() {
   max_tries :: 3 // error: constant "max_tries" is not UPPER_SNAKE // hint: rename it to "MAX_TRIES"

@@ -1,7 +1,7 @@
 // case: fail
 // spec: 13.6, 14.6
 // env: HOOK_SECRET=
-import "core"; import "core:env"; import "core:webhook"
+import "core"; import "core:env"; import "service:webhook"
 hook :: service(webhook) {
   secret env.get("HOOK_SECRET") ?? "unset" // warning: webhook secret is shorter than 32 characters // note: the secret is the only credential the trigger has
   on_run proc(run: core.Run, request: webhook.Request) {

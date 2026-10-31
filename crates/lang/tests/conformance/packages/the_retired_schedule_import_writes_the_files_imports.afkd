@@ -4,7 +4,7 @@
 // imports of the schedule kinds the file's services write bare, in place of it. The
 // kinds resolve as if imported: no missing-import error, no unknown kind.
 import "core"
-import "core:schedule" // error: "core:schedule" was split so that each schedule kind is its own package // hint: write import "core:daily"; import "core:manual" // note: the schedule kinds' packages are core:interval, core:daily, core:hourly, core:monthly, core:manual
+import "core:schedule" // error: "core:schedule" was split so that each schedule kind is its own package // hint: write import "service:daily"; import "service:manual" // note: the schedule kinds' packages are service:interval, service:daily, service:hourly, service:monthly, service:manual
 
 nightly :: service(daily) {
   at "02:00"

@@ -3,7 +3,7 @@
 // `sh` hands back what the command did: its exit code, its stdout and stderr verbatim,
 // and an error naming the status and repeating the code; a command killed by a signal
 // reads code -1 and the signal's name. Its stdout is printed as it runs, its stderr is not.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

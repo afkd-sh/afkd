@@ -4,7 +4,7 @@
 // ~mode: shared|exclusive = exclusive)` types each argument against its parameter, as
 // an action's call does: `mode` is an enum of its words, written `.shared`.
 import "core"
-import "core:manual"
+import "service:manual"
 import "@test/locker"
 
 deploy :: service(manual) {

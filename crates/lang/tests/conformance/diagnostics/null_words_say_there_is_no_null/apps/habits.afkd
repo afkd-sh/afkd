@@ -1,4 +1,4 @@
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 TOKEN :: null // error: unknown name "null" // hint: afkd spells "no value" nil, and only a T? holds it
 
 check :: proc(name: string) {

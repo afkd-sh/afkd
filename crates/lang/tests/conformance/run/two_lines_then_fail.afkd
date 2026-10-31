@@ -2,7 +2,7 @@
 // spec: 7.10, 7.11, 7
 // Two lines, one from a `$` line and one an `sh` call wrote and the run read back, then
 // a failure: its reason after them, on a line of its own.
-import "core"; import "core:manual"
+import "core"; import "service:manual"
 
 site :: service(manual) {
   on_run proc(run: core.Run) {

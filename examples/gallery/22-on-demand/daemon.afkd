@@ -11,7 +11,7 @@
 // `manual` service is the only one for which running it by hand is the ONLY way.
 
 import "core"
-import "core:manual"
+import "service:manual"
 import "vendor:claude"
 
 // The agent the service below sends to. Minimal, so this file validates on its own.

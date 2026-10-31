@@ -42,7 +42,7 @@ pub use ast::{
 };
 pub use canon::{canonicalize_durations, SettingsSchema};
 pub use check::{check, is_code_that_never_runs, CheckOptions, Checked};
-pub use collection::{needs_std_import, std_names, StdBindings};
+pub use collection::{imports_a_service_kind_from_core, needs_std_import, std_names, StdBindings};
 pub use consts::{Entries, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use duration::DurationSpec;

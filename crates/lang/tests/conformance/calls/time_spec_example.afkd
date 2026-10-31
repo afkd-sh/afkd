@@ -1,8 +1,8 @@
 // case: check
 // spec: 14.8
 import "core"
-import "core:manual"
 import "core:time"
+import "service:manual"
 import "vendor:claude"
 
 NEXT_ROW_PROMPT :: "Research the next row of the catalogue, or answer done when every row is done."

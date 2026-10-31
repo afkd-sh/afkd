@@ -1,6 +1,6 @@
 // case: fail
 // spec: 2.6, 12.2
-import "core"; import "core:fswatch"
+import "core"; import "service:fswatch"
 
 // §2.6's comma rules, as for a proc's parameters.
 x :: service(fswatch) {

@@ -6,7 +6,7 @@
 //@ agents: reporter
 
 import "core"
-import "core:interval"
+import "service:interval"
 import "vendor:claude"
 
 reporter :: agent(claude) {
