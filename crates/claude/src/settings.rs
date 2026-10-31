@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn validate_reads_each_setting() {
-        let owned = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let owned = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
         // An unknown model is never a hard error: it forwards verbatim and warns once,
         // with the agent, the value, its line and the nearest recognized model — a
         // typo by edit distance, else a full ID containing the token, else no guess.

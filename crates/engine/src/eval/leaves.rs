@@ -33,8 +33,8 @@ pub(super) fn control_of(action: LifecycleAction, name: String) -> ServiceContro
 }
 
 /// The `Fs` node a filesystem leaf of verb `verb` on `path` opens.
-fn fs_node(verb: &str, path: &str) -> Option<Node> {
-    Some((NodeKind::Fs, format!("{verb} {path}"), String::new()))
+fn fs_node(verb: &str, path: &str) -> Node {
+    (NodeKind::Fs, format!("{verb} {path}"), String::new())
 }
 
 impl Interpreter<'_> {
@@ -47,9 +47,9 @@ impl Interpreter<'_> {
         create_parents: bool,
         ctx: &RunContext,
     ) -> Option<String> {
-        let (flow, _) = self.traced(fs_node("create_dir", path), ctx, |ctx| {
+        let (flow, _) = self.traced(Some(fs_node("create_dir", path)), ctx, |ctx| {
             let resolved = ctx.resolve_path(path);
-            self.narrate(ctx, "RUN", &format!("create_dir {path}"));
+            Self::narrate(ctx, "RUN", &format!("create_dir {path}"));
             let start = self.clock.now();
             let outcome = if create_parents {
                 self.fs.create_dir_all(&resolved)
@@ -59,7 +59,7 @@ impl Interpreter<'_> {
             let dur = self.clock.now().saturating_duration_since(start);
             match outcome {
                 Ok(()) => {
-                    self.narrate(
+                    Self::narrate(
                         ctx,
                         "OK",
                         &format!(
@@ -70,7 +70,7 @@ impl Interpreter<'_> {
                     Flow::proceed().timed(dur)
                 }
                 Err(e) => {
-                    self.narrate(ctx, "ERR", &format!("create_dir {path} ({e})"));
+                    Self::narrate(ctx, "ERR", &format!("create_dir {path} ({e})"));
                     Flow::of(Signal::Fault(format!("could not create {path}: {e}"))).timed(dur)
                 }
             }
@@ -81,12 +81,12 @@ impl Interpreter<'_> {
     /// `fs.remove_file` (§14.2): faults when the target is absent, not a file, or removal
     /// fails; `force` makes only a missing target a no-op. The fault, or `None`.
     pub(super) fn delete_file(&self, path: &str, force: bool, ctx: &RunContext) -> Option<String> {
-        let (flow, _) = self.traced(fs_node("delete_file", path), ctx, |ctx| {
+        let (flow, _) = self.traced(Some(fs_node("delete_file", path)), ctx, |ctx| {
             let resolved = ctx.resolve_path(path);
-            self.narrate(ctx, "RUN", &format!("delete_file {path}"));
+            Self::narrate(ctx, "RUN", &format!("delete_file {path}"));
             let start = self.clock.now();
             if self.fs.is_dir(&resolved) {
-                self.narrate(ctx, "ERR", &format!("delete_file {path} (not a file)"));
+                Self::narrate(ctx, "ERR", &format!("delete_file {path} (not a file)"));
                 return Flow::of(Signal::Fault(format!("not a file: {path}")));
             }
             // Always attempt the delete, so the attempt is recorded, then read the outcome.
@@ -94,7 +94,7 @@ impl Interpreter<'_> {
             let dur = self.clock.now().saturating_duration_since(start);
             match outcome {
                 Ok(()) => {
-                    self.narrate(
+                    Self::narrate(
                         ctx,
                         "OK",
                         &format!(
@@ -106,15 +106,15 @@ impl Interpreter<'_> {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     if force {
-                        self.narrate(ctx, "OK", &format!("delete_file {path} (absent)"));
+                        Self::narrate(ctx, "OK", &format!("delete_file {path} (absent)"));
                         Flow::proceed().timed(dur)
                     } else {
-                        self.narrate(ctx, "ERR", &format!("delete_file {path} (absent)"));
+                        Self::narrate(ctx, "ERR", &format!("delete_file {path} (absent)"));
                         Flow::of(Signal::Fault(format!("file not found: {path}"))).timed(dur)
                     }
                 }
                 Err(e) => {
-                    self.narrate(ctx, "ERR", &format!("delete_file {path} ({e})"));
+                    Self::narrate(ctx, "ERR", &format!("delete_file {path} ({e})"));
                     Flow::of(Signal::Fault(format!("could not delete {path}: {e}"))).timed(dur)
                 }
             }
@@ -131,21 +131,21 @@ impl Interpreter<'_> {
         force: bool,
         ctx: &RunContext,
     ) -> Option<String> {
-        let (flow, _) = self.traced(fs_node("delete_dir", path), ctx, |ctx| {
+        let (flow, _) = self.traced(Some(fs_node("delete_dir", path)), ctx, |ctx| {
             let resolved = ctx.resolve_path(path);
-            self.narrate(ctx, "RUN", &format!("delete_dir {path}"));
+            Self::narrate(ctx, "RUN", &format!("delete_dir {path}"));
             let start = self.clock.now();
             if !self.fs.exists(&resolved) {
                 return if force {
-                    self.narrate(ctx, "OK", &format!("delete_dir {path} (absent)"));
+                    Self::narrate(ctx, "OK", &format!("delete_dir {path} (absent)"));
                     Flow::proceed()
                 } else {
-                    self.narrate(ctx, "ERR", &format!("delete_dir {path} (absent)"));
+                    Self::narrate(ctx, "ERR", &format!("delete_dir {path} (absent)"));
                     Flow::of(Signal::Fault(format!("directory not found: {path}")))
                 };
             }
             if !self.fs.is_dir(&resolved) {
-                self.narrate(ctx, "ERR", &format!("delete_dir {path} (not a directory)"));
+                Self::narrate(ctx, "ERR", &format!("delete_dir {path} (not a directory)"));
                 return Flow::of(Signal::Fault(format!("not a directory: {path}")));
             }
             let outcome = if recurse {
@@ -156,7 +156,7 @@ impl Interpreter<'_> {
             let dur = self.clock.now().saturating_duration_since(start);
             match outcome {
                 Ok(()) => {
-                    self.narrate(
+                    Self::narrate(
                         ctx,
                         "OK",
                         &format!(
@@ -167,7 +167,7 @@ impl Interpreter<'_> {
                     Flow::proceed().timed(dur)
                 }
                 Err(e) => {
-                    self.narrate(ctx, "ERR", &format!("delete_dir {path} ({e})"));
+                    Self::narrate(ctx, "ERR", &format!("delete_dir {path} ({e})"));
                     Flow::of(Signal::Fault(format!("could not delete {path}: {e}"))).timed(dur)
                 }
             }
@@ -182,11 +182,11 @@ impl Interpreter<'_> {
         let label = format!("sleep {}", narrate::format_duration(dur));
         let node = Some((NodeKind::Sleep, label.clone(), String::new()));
         self.traced(node, ctx, |ctx| {
-            self.narrate(ctx, "RUN", &label);
+            Self::narrate(ctx, "RUN", &label);
             let start = self.clock.now();
             let _ = self.clock.wait(dur, &ctx.stop);
             let measured = self.clock.now().saturating_duration_since(start);
-            self.narrate(
+            Self::narrate(
                 ctx,
                 "OK",
                 &format!("{label} ({})", narrate::format_duration(measured)),
@@ -197,11 +197,11 @@ impl Interpreter<'_> {
 
     /// `daemon.quit()` (§14.3): raise daemon-wide quit intent and return. Draining inline
     /// would deadlock, since this service is itself in the drain set. The fault, or `None`.
-    pub(super) fn quit(&self, ctx: &RunContext) -> Option<String> {
+    pub(super) fn quit(ctx: &RunContext) -> Option<String> {
         match ctx.report.quit_requested() {
             Ok(()) => None,
             Err(reason) => {
-                self.narrate(ctx, "ERR", &format!("afkd_quit (refused: {reason})"));
+                Self::narrate(ctx, "ERR", &format!("afkd_quit (refused: {reason})"));
                 Some(format!("daemon.quit: {reason}"))
             }
         }
@@ -210,11 +210,11 @@ impl Interpreter<'_> {
     /// `daemon.reload()` (§14.3): queue a reload and return. Reconciling inline would swap
     /// the config under the running service; the main loop applies it between runs. A
     /// quitting daemon queues nothing and says why. The fault, or `None`.
-    pub(super) fn reload(&self, ctx: &RunContext) -> Option<String> {
+    pub(super) fn reload(ctx: &RunContext) -> Option<String> {
         match ctx.report.reload_requested() {
             Ok(()) => None,
             Err(reason) => {
-                self.narrate(ctx, "ERR", &format!("afkd_reload (refused: {reason})"));
+                Self::narrate(ctx, "ERR", &format!("afkd_reload (refused: {reason})"));
                 Some(format!("daemon.reload: {reason}"))
             }
         }
@@ -231,7 +231,7 @@ impl Interpreter<'_> {
         ));
         self.traced(node, ctx, |ctx| {
             // One `OK` line: there is no wait to bracket.
-            self.narrate(
+            Self::narrate(
                 ctx,
                 "OK",
                 &format!("afkd_queue {queue} (capacity {capacity})"),
@@ -246,7 +246,7 @@ impl Interpreter<'_> {
     pub(super) fn lifecycle(
         &self,
         action: LifecycleAction,
-        name: String,
+        name: &str,
         wait: Option<bool>,
         timeout: Option<Duration>,
         ctx: &RunContext,
@@ -258,11 +258,11 @@ impl Interpreter<'_> {
         // The default turns on the target: another service waits, one's own does not. It
         // tests the family, since `bosse.2` stopping `bosse` and waiting would park on its
         // own join.
-        let targets_self = targets_self(ctx, &name);
-        let command = control_of(action, name.clone());
+        let targets_self = targets_self(ctx, name);
+        let command = control_of(action, name.to_owned());
         if !wait.unwrap_or(!targets_self) {
             // One `OK` line: the action hands the command off and returns.
-            self.narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
+            Self::narrate(ctx, "OK", &format!("{keyword} {name} (queued)"));
             ctx.control.send_family(command);
             return None;
         }
@@ -272,14 +272,13 @@ impl Interpreter<'_> {
             Some(waiter) => waiter.wait(self.clock, &ctx.stop, timeout),
             None => LifecycleOutcome::Undelivered,
         };
-        self.narrate_outcome(keyword, &name, outcome, timeout, ctx);
+        Self::narrate_outcome(keyword, name, outcome, timeout, ctx);
         Some(outcome)
     }
 
     /// The one line a waited lifecycle send narrates once it resolves: `ERR` for the two
     /// outcomes that fail the action, `OK` with the verdict for the rest.
     fn narrate_outcome(
-        &self,
         keyword: &str,
         name: &str,
         outcome: LifecycleOutcome,
@@ -295,14 +294,14 @@ impl Interpreter<'_> {
             LifecycleOutcome::TimedOut => {
                 let bound = timeout.map_or_else(String::new, narrate::format_duration);
                 let line = format!("{keyword} {name} (timed out after {bound})");
-                return self.narrate(ctx, "ERR", &line);
+                return Self::narrate(ctx, "ERR", &line);
             }
             LifecycleOutcome::Refused => {
                 let line = format!("{keyword} {name} (refused: {QUIT_REFUSAL})");
-                return self.narrate(ctx, "ERR", &line);
+                return Self::narrate(ctx, "ERR", &line);
             }
         };
-        self.narrate(ctx, "OK", &format!("{keyword} {name} ({verdict})"));
+        Self::narrate(ctx, "OK", &format!("{keyword} {name} ({verdict})"));
     }
 }
 
@@ -376,9 +375,7 @@ mod tests {
         if let Some(service) = service {
             c = c.with_service(service);
         }
-        let outcome = p
-            .interp()
-            .lifecycle(action, name.to_owned(), wait, None, &c);
+        let outcome = p.interp().lifecycle(action, name, wait, None, &c);
         drop(c);
         let (sent, scopes, awaited) = drainer.join().unwrap();
         Dispatched {
@@ -486,7 +483,7 @@ mod tests {
 
         let p = Parts::new();
         let lines = p.narrated(|interp, c| {
-            let outcome = interp.lifecycle(Stop, "db".into(), None, None, c);
+            let outcome = interp.lifecycle(Stop, "db", None, None, c);
             assert_eq!(outcome, Some(Undelivered));
         });
         assert_eq!(lines, ["[svc] [OK] afkd_stop db (not delivered)"]);

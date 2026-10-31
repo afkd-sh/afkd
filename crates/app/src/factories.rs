@@ -313,9 +313,10 @@ impl SettingsSchema for BuiltinSchema {
 
     fn worker_duration_keys(&self, worker_kind: &str) -> &[&str] {
         // An agent's empty `worker_kind` defaults in the app, not the core.
-        let kind = match worker_kind.is_empty() {
-            true => crate::DEFAULT_WORKER_KIND,
-            false => worker_kind,
+        let kind = if worker_kind.is_empty() {
+            crate::DEFAULT_WORKER_KIND
+        } else {
+            worker_kind
         };
         lookup(WORKER_DURATION_KEYS, kind)
     }
@@ -326,8 +327,7 @@ fn lookup(table: &'static [(&str, &[&str])], kind: &str) -> &'static [&'static s
     table
         .iter()
         .find(|(k, _)| *k == kind)
-        .map(|(_, keys)| *keys)
-        .unwrap_or(&[])
+        .map_or(&[], |(_, keys)| *keys)
 }
 
 /// Resolves every installed companion into the spec the daemon runs it by, its settings typed
@@ -687,6 +687,10 @@ fn fswatch_trigger_factory(
 }
 
 /// The `manual` trigger's factory: runs only on the operator's `t`, with no settings.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the trigger factory table's fn type fixes the `Result`, as every factory's"
+)]
 fn manual_trigger_factory(
     _settings: &SettingsTree,
     ctx: &ServiceCtx,
@@ -792,13 +796,13 @@ fn event_kind(token: EventKindToken) -> EventKind {
 fn days_to_weekdays(days: &[u8]) -> Vec<Weekday> {
     days.iter()
         .map(|&d| match d {
-            0 => Weekday::Mon,
             1 => Weekday::Tue,
             2 => Weekday::Wed,
             3 => Weekday::Thu,
             4 => Weekday::Fri,
             5 => Weekday::Sat,
             6 => Weekday::Sun,
+            // `0`, and the out-of-range ordinal validation prevents.
             _ => Weekday::Mon,
         })
         .collect()
@@ -970,13 +974,18 @@ mod tests {
             BuiltinSchema.trigger_duration_keys(FSWATCH_KIND),
             ["debounce"]
         );
-        assert!(BuiltinSchema.trigger_duration_keys(MANUAL_KIND).is_empty());
-        assert!(BuiltinSchema
-            .trigger_duration_keys("no-such-kind")
-            .is_empty());
-        assert!(BuiltinSchema
-            .worker_duration_keys("no-such-kind")
-            .is_empty());
+        assert_eq!(
+            BuiltinSchema.trigger_duration_keys(MANUAL_KIND),
+            [] as [&str; 0]
+        );
+        assert_eq!(
+            BuiltinSchema.trigger_duration_keys("no-such-kind"),
+            [] as [&str; 0]
+        );
+        assert_eq!(
+            BuiltinSchema.worker_duration_keys("no-such-kind"),
+            [] as [&str; 0]
+        );
         // An agent's `worker_kind` is empty until `resolved_agents` defaults it, so the
         // schema resolves the default itself rather than miss the row.
         assert_eq!(
@@ -1430,7 +1439,7 @@ mod tests {
         };
         let ordinal = |tokens: &[&str]| ConfigWarning::MonthlyOrdinalOvershoot {
             service: "month_end".into(),
-            tokens: tokens.iter().map(|t| t.to_string()).collect(),
+            tokens: tokens.iter().map(ToString::to_string).collect(),
             line: 10,
             file: PathBuf::new(),
         };
@@ -1493,7 +1502,7 @@ mod tests {
                 }]
             );
         }
-        assert!(ordinal_days(&[]).is_empty());
+        assert_eq!(ordinal_days(&[]), [] as [OrdinalDay; 0]);
     }
 
     #[test]
@@ -1504,7 +1513,7 @@ mod tests {
         let built = manual_trigger_factory(&settings(&[]), &ctx("deploy"), &groups)
             .expect("empty manual settings build");
         assert!(!built.prepares_scratch);
-        assert!(built.warnings.is_empty());
+        assert_eq!(built.warnings, [] as [ConfigWarning; 0]);
         // The one `true`: the on-demand `t` naming signal (ADR-0050 §6a).
         assert!(built.manual);
     }

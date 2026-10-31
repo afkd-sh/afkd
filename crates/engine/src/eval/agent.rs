@@ -237,7 +237,7 @@ impl Interpreter<'_> {
         // agent can commit past teardown; its read-only carve-outs keep a confined agent
         // from planting a hook to escape. The scratch dir is not granted: a sandbox reaches
         // it only by naming `@{run:scratch_dir}`, and the staged skills inherit that.
-        let granted = ctx.backing_store.read_write.to_vec();
+        let granted = ctx.backing_store.read_write.clone();
         let carveouts = ctx.backing_store.read_only.clone();
         let task = WorkerTask {
             run_token: ctx.run_token.as_str().to_owned(),
@@ -277,7 +277,7 @@ impl Interpreter<'_> {
             )
         };
         // The span is measured through the `Clock` seam, so a fake clock is deterministic.
-        self.narrate(ctx, "RUN", &label);
+        Self::narrate(ctx, "RUN", &label);
         let start = self.clock.now();
         let outcome = self
             .run_within_deadline(&task, agent.timeout, ctx.run_token.as_str())
@@ -287,7 +287,7 @@ impl Interpreter<'_> {
         // its fault names the agent, then `why`.
         let failed = |detail: &str, why: &str| {
             let line = format!("{label} ({detail}, {})", narrate::format_duration(dur));
-            self.narrate(ctx, "ERR", &line);
+            Self::narrate(ctx, "ERR", &line);
             Flow::of(Signal::Fault(format!(
                 "agent '{name}' did not finish its run{why}"
             )))
@@ -313,7 +313,7 @@ impl Interpreter<'_> {
                 if let Some(c) = cost {
                     parts.push(format!("${c:.2}"));
                 }
-                self.narrate(ctx, "OK", &format!("{label} ({})", parts.join(", ")));
+                Self::narrate(ctx, "OK", &format!("{label} ({})", parts.join(", ")));
                 // One event per send, so a multi-agent run accumulates naturally.
                 ctx.report.agent_finished(turns, tokens, cost);
                 Flow {
@@ -338,7 +338,7 @@ impl Interpreter<'_> {
                 // The deadline reason rides a separate earlier `[wf]` line. The engine cannot
                 // see which signal reaped the child, so it names SIGKILL, the guaranteed final
                 // signal of the kill sequence.
-                self.narrate(
+                Self::narrate(
                     ctx,
                     "wf",
                     &format!(
@@ -346,7 +346,7 @@ impl Interpreter<'_> {
                         narrate::format_duration(agent.timeout)
                     ),
                 );
-                self.narrate(ctx, "SIG", &format!("{label} (killed by SIGKILL)"));
+                Self::narrate(ctx, "SIG", &format!("{label} (killed by SIGKILL)"));
                 Flow::of(Signal::Fault(format!(
                     "agent '{name}' did not finish its run (CutShort)"
                 )))

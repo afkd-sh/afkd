@@ -42,13 +42,12 @@ pub(crate) fn header_line(event: &InstallProgress, plugin: Option<&str>) -> Opti
 /// The download bar: [`BAR_CELLS`] cells filled in floored eighths, so it is full only once
 /// everything has arrived. A zero `total` draws an empty bar rather than dividing by it.
 pub(crate) fn bar_cells(received: u64, total: u64) -> String {
-    let eighths = match total {
-        0 => 0,
-        _ => {
-            let filled = u128::from(received.min(total)) * (BAR_CELLS as u128 * 8);
-            // At most `BAR_CELLS * 8`, so the narrowing loses nothing.
-            (filled / u128::from(total)) as usize
-        }
+    let eighths = if total == 0 {
+        0
+    } else {
+        let filled = u128::from(received.min(total)) * (BAR_CELLS as u128 * 8);
+        // At most `BAR_CELLS * 8`, so the narrowing loses nothing.
+        (filled / u128::from(total)) as usize
     };
     let (full, part) = (eighths / 8, eighths % 8);
     let mut bar = "█".repeat(full);
@@ -94,9 +93,10 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
 /// An elapsed time: `Ns` under a minute, else `NmSSs`.
 pub(crate) fn format_elapsed(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
-    match secs < 60 {
-        true => format!("{secs}s"),
-        false => format!("{}m{:02}s", secs / 60, secs % 60),
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m{:02}s", secs / 60, secs % 60)
     }
 }
 
@@ -176,12 +176,12 @@ impl Progress {
     }
 
     /// Observes one `afkd install` step.
-    pub(crate) fn install(&self, event: InstallProgress) {
+    pub(crate) fn install(&self, event: &InstallProgress) {
         lock(&self.screen).observe(None, event);
     }
 
     /// Observes one step of `plugin`'s `afkd update`.
-    pub(crate) fn update(&self, plugin: &str, event: InstallProgress) {
+    pub(crate) fn update(&self, plugin: &str, event: &InstallProgress) {
         lock(&self.screen).observe(Some(plugin), event);
     }
 
@@ -221,10 +221,10 @@ struct Screen {
 }
 
 impl Screen {
-    fn observe(&mut self, plugin: Option<&str>, event: InstallProgress) {
+    fn observe(&mut self, plugin: Option<&str>, event: &InstallProgress) {
         if let InstallProgress::Downloaded { bytes } = event {
             if let Some(Live::Bytes { received, .. }) = &mut self.live {
-                *received = bytes;
+                *received = *bytes;
                 // Throttled to the spinner's cadence; the next tick draws what this skips.
                 if self.last_draw.elapsed() >= TICK {
                     self.draw(false);
@@ -232,7 +232,7 @@ impl Screen {
             }
             return;
         }
-        let Some(header) = header_line(&event, plugin) else {
+        let Some(header) = header_line(event, plugin) else {
             return;
         };
         self.freeze();
@@ -243,7 +243,10 @@ impl Screen {
             InstallProgress::Cloning { .. } => Some(Live::Timer {
                 started: Instant::now(),
             }),
-            InstallProgress::Downloading { total, .. } => Some(Live::Bytes { received: 0, total }),
+            InstallProgress::Downloading { total, .. } => Some(Live::Bytes {
+                received: 0,
+                total: *total,
+            }),
             InstallProgress::Resolving { .. }
             | InstallProgress::Copying { .. }
             | InstallProgress::Downloaded { .. } => None,
@@ -269,19 +272,18 @@ impl Screen {
         let Some(live) = &self.live else {
             return;
         };
-        let line = live_line(
+        let text = live_line(
             live,
             Instant::now(),
             (!frozen).then_some(SPINNER[self.frame]),
         );
-        let width = line.width();
-        let mut bytes = format!("\r{line}{}", " ".repeat(self.drawn.saturating_sub(width)));
-        match frozen {
-            true => {
-                bytes.push('\n');
-                self.drawn = 0;
-            }
-            false => self.drawn = width,
+        let width = text.width();
+        let mut bytes = format!("\r{text}{}", " ".repeat(self.drawn.saturating_sub(width)));
+        if frozen {
+            bytes.push('\n');
+            self.drawn = 0;
+        } else {
+            self.drawn = width;
         }
         // Cosmetic, like every other progress byte: a closed stderr must not fail the verb.
         let _ = self.out.write_all(bytes.as_bytes());
@@ -465,7 +467,7 @@ mod tests {
     fn finish_leaves_the_cursor_on_a_fresh_line() {
         let out = Shared::default();
         let mut progress = Progress::new(Box::new(out.clone()));
-        progress.install(InstallProgress::Cloning {
+        progress.install(&InstallProgress::Cloning {
             url: "git@forge.internal:plugins/afkd-linear.git".into(),
         });
         // Long enough for the ticker to redraw the spinner at least once.
@@ -500,17 +502,17 @@ mod tests {
         let mut progress = Progress::new(Box::new(out.clone()));
         progress.update(
             "notify",
-            InstallProgress::Downloading {
+            &InstallProgress::Downloading {
                 url: "https://example.com/afkd-notify-1.2.0.tar.gz".into(),
                 total: None,
             },
         );
         // Whether or not the throttle lets this one draw, the freeze below draws it.
-        progress.update("notify", InstallProgress::Downloaded { bytes: 1_572_864 });
+        progress.update("notify", &InstallProgress::Downloaded { bytes: 1_572_864 });
         // The sweep's next plugin, a clone: its header freezes the bar above.
         progress.update(
             "@local/web",
-            InstallProgress::Cloning {
+            &InstallProgress::Cloning {
                 url: "https://git.example.com/afkd-web.git".into(),
             },
         );

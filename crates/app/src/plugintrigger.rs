@@ -206,6 +206,10 @@ impl ItemType {
 
 /// A service's trigger hooks, each empty when unfilled.
 #[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "each field is named for the afkd language's slot it holds: `on_claim`, `on_done`…"
+)]
 struct Hooks {
     on_claim: Body,
     on_done: Body,
@@ -276,7 +280,7 @@ fn tree_json(
 fn entry_json(entry: &SettingsEntry) -> serde_json::Value {
     let inline = |value: &SettingsValue| match value {
         SettingsValue::Scalar(atom) => serde_json::Value::String(atom.clone()),
-        SettingsValue::List(atoms) => atoms.iter().map(|a| a.as_str()).collect(),
+        SettingsValue::List(atoms) => atoms.iter().map(String::as_str).collect(),
     };
     match (&entry.value, &entry.block) {
         (Some(value), None) => inline(value),
@@ -510,6 +514,10 @@ fn check_key(field: &str, value: &str) -> Result<(), String> {
 /// The optional calls a plugin listed at `hello`. An unknown name is ignored, so a newer
 /// plugin still greets an older afkd.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag per optional call, each listed or not on its own"
+)]
 struct Calls {
     release: bool,
     renew: bool,
@@ -651,7 +659,7 @@ pub(crate) enum Precall {
 
 impl Precall {
     /// Classifies what a pre-call `try_recv` found.
-    pub(crate) fn of(found: Result<ReplyLine, mpsc::TryRecvError>) -> Self {
+    pub(crate) fn of(found: &Result<ReplyLine, mpsc::TryRecvError>) -> Self {
         match found {
             Ok(_) => Self::Spoke,
             Err(mpsc::TryRecvError::Disconnected) => Self::Gone,
@@ -670,7 +678,7 @@ impl Pipe {
         line: &str,
         deadline: Duration,
     ) -> Result<String, CallFailure> {
-        match Precall::of(self.replies.try_recv()) {
+        match Precall::of(&self.replies.try_recv()) {
             Precall::Spoke => return Err(CallFailure::Broken(OUT_OF_TURN.to_owned())),
             Precall::Gone => return Err(CallFailure::Broken(self.gone_note())),
             Precall::Clear => {}
@@ -919,7 +927,7 @@ impl Wire {
     /// Whether the child answers the optional call `pick` selects. A broken wire answers
     /// `false`, so the trait default runs and the next required call reports the fault.
     fn offers(&self, pick: fn(&Calls) -> bool) -> bool {
-        self.calls().map(|calls| pick(&calls)).unwrap_or(false)
+        self.calls().is_ok_and(|calls| pick(&calls))
     }
 
     /// One call, decoded as `R`.
@@ -1039,7 +1047,7 @@ impl Wire {
         // An arming belongs to no run, so there is no run log to name an OOM in; its death
         // is the trigger's fault.
         let _ = live.pipe.end(&self.process_groups, |_| {
-            self.process_groups.kill_group(&self.token)
+            self.process_groups.kill_group(&self.token);
         });
     }
 
@@ -1258,7 +1266,6 @@ impl PluginUnits {
 
     /// Runs hook `body` through `runner` in the unit's `ctx`, answering the fault that failed it.
     fn run_hook(
-        &self,
         body: &Body,
         runner: &(dyn StepsRunner + Sync),
         ctx: &RunContext,
@@ -1653,7 +1660,7 @@ impl ForgeUnits for PluginUnits {
         if self.hooks.on_claim.is_empty() {
             return Ok(());
         }
-        match self.run_hook(&self.hooks.on_claim, runner, ctx) {
+        match Self::run_hook(&self.hooks.on_claim, runner, ctx) {
             Some(reason) => Err(format!("on_claim failed for {}: {reason}", unit.key)),
             None => Ok(()),
         }
@@ -1672,7 +1679,7 @@ impl ForgeUnits for PluginUnits {
         if body.is_empty() {
             return;
         }
-        if let Some(reason) = self.run_hook(body, runner, ctx) {
+        if let Some(reason) = Self::run_hook(body, runner, ctx) {
             diag.err(&format_args!("{name} failed for {}: {reason}", unit.key));
         }
     }
@@ -1735,11 +1742,10 @@ impl Trigger for PluginTrigger {
 pub(crate) fn frame_replies(mut reader: impl BufRead, tx: &mpsc::SyncSender<ReplyLine>) {
     loop {
         let mut line = Vec::new();
-        let read = match std::io::Read::take(reader.by_ref(), MAX_LINE as u64)
-            .read_until(b'\n', &mut line)
-        {
-            Ok(read) => read,
-            Err(_) => return,
+        let Ok(read) =
+            std::io::Read::take(reader.by_ref(), MAX_LINE as u64).read_until(b'\n', &mut line)
+        else {
+            return;
         };
         if read == 0 {
             return;
@@ -2399,7 +2405,7 @@ main = true
         };
         let mut rows: Vec<(&str, Vec<String>)> = vec![("hello", vec![hello])];
         for (call, answers) in replies {
-            let answers = answers.iter().map(|a| a.to_string()).collect();
+            let answers = answers.iter().map(ToString::to_string).collect();
             match rows.iter_mut().find(|(name, _)| name == call) {
                 Some(row) => row.1 = answers,
                 None => rows.push((call, answers)),
@@ -2598,7 +2604,7 @@ main = true
                 service,
                 &roster
                     .iter()
-                    .map(|name| name.to_string())
+                    .map(ToString::to_string)
                     .collect::<Arc<[String]>>(),
                 Arc::clone(&sink) as Arc<dyn LogSink>,
                 &ChildProcessGroups::new(),

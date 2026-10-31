@@ -165,7 +165,7 @@ impl std::fmt::Debug for TraceHandle {
         f.debug_struct("TraceHandle")
             .field("service", &self.service)
             .field("sink", &"<trace-sink>")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

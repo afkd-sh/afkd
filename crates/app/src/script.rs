@@ -82,10 +82,11 @@ pub fn run_script(
     args: Vec<String>,
     providers: &ProviderRegistry,
 ) -> Result<ScriptEnd, ConfigError> {
-    let groups = match bwrap_available() {
-        true => ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner)),
+    let groups = if bwrap_available() {
+        ChildProcessGroups::with_confiner(Box::new(afkd_bwrap::BwrapConfiner))
+    } else {
         // A sandboxed spawn then fails closed at the chokepoint.
-        false => ChildProcessGroups::new(),
+        ChildProcessGroups::new()
     };
     let agents = resolved_agents(config);
     // Its warnings were printed with the validation.
@@ -180,7 +181,7 @@ fn mint_scratch(temp: &Path, stem: &str, clock: &dyn LogClock) -> PathBuf {
         });
         let dir = base.join(id);
         match std::fs::create_dir(&dir) {
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
             _ => return dir,
         }
     }
@@ -306,14 +307,15 @@ impl Reporter for ScriptReporter {
         for warning in &warnings {
             eprintln!("{warning}");
         }
-        match report.ok {
-            true => Ok(()),
+        if report.ok {
+            Ok(())
+        } else {
             // The verdict line speaks for `afkd reload`; the body names its own call.
-            false => Err(report
+            Err(report
                 .line
                 .strip_prefix("afkd reload: ")
                 .unwrap_or(&report.line)
-                .to_owned()),
+                .to_owned())
         }
     }
 

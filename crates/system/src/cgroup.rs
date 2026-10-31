@@ -203,7 +203,7 @@ impl OomKill {
     /// `out of memory: killed at its 64M memory ceiling`, as a step's or an agent's line
     /// in the run's log reads.
     #[must_use]
-    pub fn describe(&self) -> String {
+    pub fn describe(self) -> String {
         format!(
             "out of memory: killed at its {} memory ceiling",
             format_size(self.ceiling)
@@ -213,7 +213,7 @@ impl OomKill {
     /// `it ran out of memory (killed at its 64M memory ceiling)`, as a plugin's fault
     /// sentence reads.
     #[must_use]
-    pub fn sentence(&self) -> String {
+    pub fn sentence(self) -> String {
         format!(
             "it ran out of memory (killed at its {} memory ceiling)",
             format_size(self.ceiling)
@@ -387,6 +387,10 @@ pub enum Manager {
 #[must_use]
 pub fn service_unit(rel: &str) -> Option<(Manager, &str, &str)> {
     let mut found = None;
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "systemd's unit types are case-sensitive suffixes: `.SERVICE` names no unit"
+    )]
     for (start, component) in components(rel) {
         if component.ends_with(".service") {
             found = Some((start, component));
@@ -594,10 +598,10 @@ pub fn detect_with(
     else {
         return host("this host has no cgroup v2 hierarchy".into());
     };
-    let Some((manager, unit, unit_rel)) = service_unit(rel) else {
+    let Some((unit_manager, unit, unit_rel)) = service_unit(rel) else {
         return host(format!("afkd is not running in a systemd service ({rel})"));
     };
-    let props = match unit_properties(manager, unit) {
+    let props = match unit_properties(unit_manager, unit) {
         Ok(props) => props,
         Err(e) => return host(format!("could not ask systemd about {unit}: {e}")),
     };
@@ -790,11 +794,11 @@ mod tests {
         // emitting a bogus pid.
         let cases: [(&str, i32, Vec<i32>); 5] = [
             // A realistic roster: self is dropped, every other pid survives in order.
-            ("840500\n840514\n840511\n", 840500, vec![840514, 840511]),
+            ("840500\n840514\n840511\n", 840_500, vec![840_514, 840_511]),
             ("\n123\n  \nnot-a-pid\n456\n", 999, vec![123, 456]),
             // The healthy exit: afkd is the last member, so there is nothing to reap.
-            ("840500\n", 840500, vec![]),
-            ("", 840500, vec![]),
+            ("840500\n", 840_500, vec![]),
+            ("", 840_500, vec![]),
             ("111\n222", 111, vec![222]),
         ];
         for (listing, self_pid, expected) in cases {
@@ -817,8 +821,11 @@ mod tests {
         //
         // We never sweep managed in a test: it would SIGKILL cargo. The managed real-kill
         // branch is covered by `cgroup_stragglers`, `tree_procs_files` and production.
-        assert!(sweep_cgroup_tree(false, None).is_empty());
-        assert!(sweep_cgroup_tree(false, Some(Path::new(CGROUP_MOUNT))).is_empty());
+        assert_eq!(sweep_cgroup_tree(false, None), [] as [i32; 0]);
+        assert_eq!(
+            sweep_cgroup_tree(false, Some(Path::new(CGROUP_MOUNT))),
+            [] as [i32; 0]
+        );
     }
 
     #[test]
@@ -861,6 +868,9 @@ mod tests {
 
     #[test]
     fn enter_writes_both_ceilings() {
+        // (the sandbox's own memory and swap, the ceiling the leaf gets): an explicit
+        // memory ceiling with the default swap, then neither, then both.
+        type Case = ((Option<u64>, Option<u64>), Ceiling);
         let dir = tempfile::TempDir::new().unwrap();
         let (tree, _, steer) = capped(
             dir.path(),
@@ -870,9 +880,6 @@ mod tests {
             },
         )
         .unwrap();
-        // (the sandbox's own memory and swap, the ceiling the leaf gets): an explicit
-        // memory ceiling with the default swap, then neither, then both.
-        type Case = ((Option<u64>, Option<u64>), Ceiling);
         let cases: [Case; 3] = [
             (
                 (Some(64 * M), None),
@@ -1217,7 +1224,6 @@ mod tests {
     #[test]
     fn detect_per_host_shape() {
         use Manager::{System, User};
-        let line = |rel: &str| format!("0::{rel}\n");
         // (label, the unit's place, controllers, swap accounting, managed, the
         // `/proc/self/cgroup` body, what systemd answers, the reason, its cause, who was
         // asked).
@@ -1233,6 +1239,7 @@ mod tests {
             UncappedCause,
             Vec<(Manager, String)>,
         );
+        let line = |rel: &str| format!("0::{rel}\n");
         let unit = |m: Manager| vec![(m, "afkd.service".to_owned())];
         let refusals: Vec<Refusal<'_>> = vec![
             (

@@ -336,10 +336,7 @@ pub fn install_plugin(
     let flat = plugins_root.join(&facts.name);
     if let Some(path) = [&live, &flat].into_iter().find(|path| path.exists()) {
         return Err(PluginVerbError::AlreadyInstalled {
-            name: match path == &live {
-                true => place,
-                false => facts.name,
-            },
+            name: if path == &live { place } else { facts.name },
             path: path.clone(),
         });
     }
@@ -1096,9 +1093,10 @@ fn find_installed<'a>(
             let local = install_name(name);
             PluginVerbError::NotInstalled {
                 name: name.to_owned(),
-                hint: match names.contains(&local.as_str()) {
-                    true => Some(local),
-                    false => nearest_keyword(name, &names).map(str::to_owned),
+                hint: if names.contains(&local.as_str()) {
+                    Some(local)
+                } else {
+                    nearest_keyword(name, &names).map(str::to_owned)
                 },
             }
         })
@@ -1525,7 +1523,10 @@ quiet :: service(manual) {
         let (config, warnings) = config_at(&entry, &providers);
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(config.is_some(), "the quiet config loads");
-        assert!(config_holders("@acme/kanban", &plugins_root, config.as_ref()).is_empty());
+        assert_eq!(
+            config_holders("@acme/kanban", &plugins_root, config.as_ref()),
+            [] as [String; 0]
+        );
     }
 
     /// A realistic proto 2 **conf pack**: a manifest and an agent file, installed as
@@ -1563,8 +1564,9 @@ quiet :: service(manual) {
                 root.path().join("daemon.afkd").display()
             )]
         );
-        assert!(
-            config_imports("@local/notes", &root.path().join("absent.afkd"), &providers).is_empty()
+        assert_eq!(
+            config_imports("@local/notes", &root.path().join("absent.afkd"), &providers),
+            [] as [String; 0]
         );
     }
 

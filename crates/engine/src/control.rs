@@ -5,7 +5,7 @@
 //! resolves [`LifecycleOutcome::Undelivered`], so a request that dies undispatched never
 //! hangs its service thread.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::clock::{Clock, WaitOutcome};
@@ -176,7 +176,7 @@ impl Drop for AckSender {
 /// waiter takes it. Called at most once per pair.
 fn fill(inner: &Arc<AckInner>, outcome: LifecycleOutcome) {
     {
-        let mut cell = inner.outcome.lock().unwrap_or_else(|p| p.into_inner());
+        let mut cell = inner.outcome.lock().unwrap_or_else(PoisonError::into_inner);
         *cell = Some(outcome);
     }
     inner.wake.stop();
@@ -246,7 +246,11 @@ impl AckWaiter {
 
     /// The resolved outcome, else `Interrupted` if the step's stop is flipped, else `None`.
     fn settled(&self, stop: &StopToken) -> Option<LifecycleOutcome> {
-        let cell = *self.inner.outcome.lock().unwrap_or_else(|p| p.into_inner());
+        let cell = *self
+            .inner
+            .outcome
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         cell.or_else(|| stop.is_stopped().then_some(LifecycleOutcome::Interrupted))
     }
 }

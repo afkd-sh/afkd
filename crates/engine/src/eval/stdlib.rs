@@ -18,7 +18,7 @@ use super::frame::Frame;
 use super::json::{self, Want};
 use super::leaves::{control_of, targets_self};
 use super::value::{self, CallError, CallResult, Session, Time, Val};
-use super::{expected, ms, spelled, Evaluator, Fault, SelfAction};
+use super::{expected, ms, spelled, Evaluator, Fault, Interpreter, SelfAction};
 use crate::command::{shell_quote, ShellRequest};
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
@@ -27,10 +27,10 @@ use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
 /// `daemon.*`'s default `timeout` (§14.3): it bounds a wait only.
-const WAIT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const WAIT_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// `sh`'s default `timeout` (§14.1), which bounds a `$` line and the `git.*` calls too.
-pub(super) const SH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+pub(super) const SH_TIMEOUT: Duration = Duration::from_mins(10);
 
 impl Evaluator<'_, '_> {
     /// `fs.read_file(path)`'s two values (§14.2): the file's text and `nil`, or `""` and the
@@ -282,12 +282,12 @@ impl Evaluator<'_, '_> {
             }
             (Some("daemon"), "reload") => {
                 self.bind(frame, args, [], ctx)?;
-                let fault = self.seams.reload(ctx);
+                let fault = Interpreter::reload(ctx);
                 Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
             }
             (Some("daemon"), "quit") => {
                 self.bind(frame, args, [], ctx)?;
-                let fault = self.seams.quit(ctx);
+                let fault = Interpreter::quit(ctx);
                 Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault)))
             }
             (Some("daemon"), "set_capacity") => {
@@ -308,15 +308,12 @@ impl Evaluator<'_, '_> {
                 let [queue] = self.bind(frame, args, ["q"], ctx)?;
                 let queue = def(frame, queue, DefKind::Queue)?;
                 let declared = self.seams.queues.iter().find(|q| q.name == queue);
-                Ok(match declared {
-                    Some(declared) => {
-                        let capacity = i64::try_from(declared.capacity).unwrap_or(i64::MAX);
-                        self.set_capacity(&queue, capacity, ctx)
-                    }
-                    None => {
-                        let error = format!("no queue {queue} is declared");
-                        daemon_error("", error)
-                    }
+                Ok(if let Some(declared) = declared {
+                    let capacity = i64::try_from(declared.capacity).unwrap_or(i64::MAX);
+                    self.set_capacity(&queue, capacity, ctx)
+                } else {
+                    let error = format!("no queue {queue} is declared");
+                    daemon_error("", error)
                 })
             }
             (Some("git"), "fetch") => {
@@ -436,13 +433,9 @@ impl Evaluator<'_, '_> {
             .trace
             .opened(ctx.trace_node, NodeKind::Lifecycle, label, String::new());
         let started = self.seams.clock.now();
-        let outcome = self.seams.lifecycle(
-            action,
-            name.clone(),
-            wait,
-            Some(timeout),
-            &ctx.with_node(id),
-        );
+        let outcome = self
+            .seams
+            .lifecycle(action, &name, wait, Some(timeout), &ctx.with_node(id));
         Ok(self.closed_lifecycle(id, started, &name, outcome_error(outcome, timeout), ctx))
     }
 
@@ -501,7 +494,7 @@ impl Evaluator<'_, '_> {
 
     /// Runs the git command `line` in the current directory, captured.
     fn git(&self, line: String, ctx: &RunContext) -> CallResult {
-        self.shell(captured(line), &BTreeMap::new(), ctx)
+        self.shell(&captured(line), &BTreeMap::new(), ctx)
     }
 }
 

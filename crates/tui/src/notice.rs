@@ -186,12 +186,12 @@ impl Notice {
             Self::Reload {
                 message,
                 failed: true,
-            } => format!("{REFUSED}{message}"),
+            }
+            | Self::DaemonError(message) => format!("{REFUSED}{message}"),
             Self::Reload {
                 message,
                 failed: false,
             } => message.clone(),
-            Self::DaemonError(message) => format!("{REFUSED}{message}"),
         }
     }
 }

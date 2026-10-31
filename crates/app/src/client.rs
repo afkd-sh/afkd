@@ -53,7 +53,7 @@ pub(crate) fn listen(reader: BufReader<ControlStream>, thread: &str) -> mpsc::Re
     let (frames_tx, frames_rx) = mpsc::channel::<Frame>();
     thread::Builder::new()
         .name(thread.into())
-        .spawn(move || read_loop(reader, frames_tx))
+        .spawn(move || read_loop(reader, &frames_tx))
         .ok();
     frames_rx
 }

@@ -237,7 +237,7 @@ pub(crate) fn parse_tcp_endpoint(
 ) -> Result<TcpEndpoint, String> {
     let settings = &bind.settings;
     let stamp = |key: &str, problem: String| {
-        crate::setting_stamp(config_path, settings, bind.line, key, problem)
+        crate::setting_stamp(config_path, settings, bind.line, key, &problem)
     };
     let listen = settings.scalar("listen").map_err(|_| {
         stamp(
@@ -437,8 +437,8 @@ impl SocketHost {
     /// columns, and its bases then serve TCP backfills and run queries.
     pub(crate) fn start(
         socket_path: &Path,
-        control: ControlSender,
-        triggers: Triggers,
+        control: &ControlSender,
+        triggers: &Triggers,
         seed: &[ServiceState],
         tcp: Option<TcpEndpoint>,
         runs: RunCorpus,
@@ -509,14 +509,14 @@ impl SocketHost {
                     .name("afkd-host".into())
                     .spawn(move || {
                         accept_loop(
-                            listener,
-                            AuthPolicy::LocalTrust,
+                            &listener,
+                            &AuthPolicy::LocalTrust,
                             &shared,
                             &control,
                             &triggers,
                             &stop,
                             ENDPOINT_UDS,
-                        )
+                        );
                     })
             {
                 handles.push(handle);
@@ -565,14 +565,14 @@ impl SocketHost {
                         .name("afkd-host-tcp".into())
                         .spawn(move || {
                             accept_loop(
-                                tcp_listener,
-                                ep.auth,
+                                &tcp_listener,
+                                &ep.auth,
                                 &shared,
                                 &control,
                                 &triggers,
                                 &stop,
                                 ENDPOINT_TCP,
-                            )
+                            );
                         })
                     {
                         handles.push(handle);
@@ -668,9 +668,9 @@ impl SocketHost {
         mut changed: Vec<ServiceState>,
         orphaned: Vec<String>,
         adopted: Vec<String>,
-        dropped: Vec<String>,
+        dropped: &[String],
         stale: Vec<String>,
-        order: Vec<String>,
+        order: &[String],
         warnings: Vec<String>,
     ) {
         // From the live registry; the reload has already re-asserted declared capacities.
@@ -685,9 +685,9 @@ impl SocketHost {
             changed: changed.clone(),
             orphaned: orphaned.clone(),
             adopted: adopted.clone(),
-            dropped: dropped.clone(),
+            dropped: dropped.to_vec(),
             stale: stale.clone(),
-            order: order.clone(),
+            order: order.to_vec(),
             warnings,
         }));
         let mut inner = lock(&self.shared);
@@ -723,7 +723,7 @@ impl SocketHost {
         }
         // The same prune the stop-edge drop performs, so the two paths cannot drift. The
         // name sets are disjoint, so order is safe.
-        for name in &dropped {
+        for name in dropped {
             prune_service(&mut inner, name);
         }
         // Orphaned and adopted names are still running, disjoint from the rest.
@@ -747,7 +747,7 @@ impl SocketHost {
         if !order.is_empty() {
             inner
                 .services
-                .sort_by_key(|svc| config_order_rank(&order, &svc.name));
+                .sort_by_key(|svc| config_order_rank(order, &svc.name));
         }
         inner.broadcast(&line);
     }
@@ -755,12 +755,12 @@ impl SocketHost {
     /// Broadcasts a minted `instances auto` copy as [`Meta::Spawned`], and upserts and
     /// re-sorts it in the registry under one lock, so a late attach snapshots the same card
     /// at the same position.
-    pub(crate) fn broadcast_spawned(&self, mut service: ServiceState, order: Vec<String>) {
+    pub(crate) fn broadcast_spawned(&self, mut service: ServiceState, order: &[String]) {
         // The copy shares its base's lane, so it crosses with that lane's live capacity.
         stamp_capacity(lock(&self.shared).lanes.clone().as_ref(), &mut service);
         let line = framed(&Frame::Meta(Meta::Spawned {
             service: Box::new(service.clone()),
-            order: order.clone(),
+            order: order.to_vec(),
         }));
         let mut inner = lock(&self.shared);
         inner
@@ -773,7 +773,7 @@ impl SocketHost {
         if !order.is_empty() {
             inner
                 .services
-                .sort_by_key(|svc| config_order_rank(&order, &svc.name));
+                .sort_by_key(|svc| config_order_rank(order, &svc.name));
         }
         inner.broadcast(&line);
     }
@@ -916,7 +916,7 @@ impl BroadcastReporter {
                 cost,
                 ..
             } => Some((
-                turns.unwrap_or(0) as u64,
+                u64::from(turns.unwrap_or(0)),
                 tokens.unwrap_or(0),
                 cost.unwrap_or(0.0),
             )),
@@ -1567,8 +1567,8 @@ fn accept_is_fatal(err: &io::Error) -> bool {
 /// accepting, since the pending connection waits in the backlog. Transient errors are
 /// edge-logged, once per run and once on recovery.
 fn accept_loop<L: AcceptStream>(
-    listener: L,
-    auth: AuthPolicy,
+    listener: &L,
+    auth: &AuthPolicy,
     shared: &Shared,
     control: &ControlSender,
     triggers: &Triggers,
@@ -1609,7 +1609,7 @@ fn accept_loop<L: AcceptStream>(
                     // It may answer `validate` by loading a config, which needs more than
                     // a debug build's default stack at the nesting bound.
                     .stack_size(afkd_lang::parser::LOAD_STACK)
-                    .spawn(move || handle_connection(stream, auth, shared, control, triggers))
+                    .spawn(move || handle_connection(stream, &auth, &shared, &control, &triggers))
                     .is_err()
                 {
                     if let Some(daemon) = &daemon {
@@ -1644,10 +1644,10 @@ fn accept_loop<L: AcceptStream>(
 /// commands into `control` until it disconnects.
 fn handle_connection(
     stream: ControlStream,
-    auth: AuthPolicy,
-    shared: Shared,
-    control: ControlSender,
-    triggers: Triggers,
+    auth: &AuthPolicy,
+    shared: &Shared,
+    control: &ControlSender,
+    triggers: &Triggers,
 ) {
     let Ok(mut write_half) = stream.try_clone() else {
         return;
@@ -1656,7 +1656,7 @@ fn handle_connection(
     let remote = matches!(stream, ControlStream::Tcp(_));
     let mut reader = BufReader::new(stream);
 
-    let daemon = lock(&shared).daemon_log.clone();
+    let daemon = lock(shared).daemon_log.clone();
 
     // Bound the handshake read so a silent peer cannot park this thread (slowloris);
     // cleared on success. The writer's cloned fd is not timed out.
@@ -1676,16 +1676,17 @@ fn handle_connection(
     {
         return; // EOF, or the handshake timed out before a `Hello` arrived
     }
-    let (their_proto, password) = match proto::from_line::<Handshake>(line.trim_end()) {
-        Ok(Handshake::Hello { proto, password }) => (proto, password),
-        _ => {
-            refuse(
-                &mut write_half,
-                daemon.as_deref(),
-                "expected a hello handshake",
-            );
-            return;
-        }
+    let Ok(Handshake::Hello {
+        proto: their_proto,
+        password,
+    }) = proto::from_line::<Handshake>(line.trim_end())
+    else {
+        refuse(
+            &mut write_half,
+            daemon.as_deref(),
+            "expected a hello handshake",
+        );
+        return;
     };
     if let Err(err) = proto::check_proto(their_proto) {
         refuse(&mut write_half, daemon.as_deref(), &err.to_string());
@@ -1763,7 +1764,7 @@ fn handle_connection(
     let backfill_targets: Vec<(String, bool)>;
     let run_bases: RunBases;
     let id = {
-        let mut inner = lock(&shared);
+        let mut inner = lock(shared);
         let now = Instant::now();
         let services: Vec<ServiceState> = inner
             .services
@@ -1872,7 +1873,8 @@ fn handle_connection(
     loop {
         let mut line = String::new();
         match reader.by_ref().take(MAX_LINE as u64).read_line(&mut line) {
-            Ok(0) => break, // EOF: the client disconnected
+            // EOF: the client disconnected, or the read failed.
+            Ok(0) | Err(_) => break,
             Ok(_) => match proto::from_line::<Frame>(line.trim_end()) {
                 Ok(Frame::Command(command)) => {
                     // An unrecognised tag is not logged: nothing was acted on.
@@ -1887,19 +1889,19 @@ fn handle_connection(
                         // mutating command is not silently dropped, and "what is it doing?"
                         // is exactly the question asked of a daemon winding down.
                         Command::Status => {
-                            let _ = reply_tx.try_send(status_answer(&shared));
+                            let _ = reply_tx.try_send(status_answer(shared));
                         }
                         Command::Runs { service } => {
-                            let _ = reply_tx.try_send(runs_answer(&shared, service));
+                            let _ = reply_tx.try_send(runs_answer(shared, service.as_deref()));
                         }
                         // `Doctor` mutates nothing, but executes: `doctor_gated` and the
                         // single-flight guard bound it.
                         Command::Doctor => {
-                            let _ = reply_tx.try_send(doctor_answer(&shared, doctor_gated));
+                            let _ = reply_tx.try_send(doctor_answer(shared, doctor_gated));
                         }
                         // `Validate` applies nothing and spawns nothing, so no gate is needed.
                         Command::Validate => {
-                            let _ = reply_tx.try_send(validate_answer(&shared));
+                            let _ = reply_tx.try_send(validate_answer(shared));
                         }
                         // Served during a quit too, where it changes nothing: the drain
                         // is already under way, and the answer is its `Quitting`.
@@ -1907,7 +1909,7 @@ fn handle_connection(
                         // A draining daemon refuses `reload` (the restart reads the config
                         // anyway), with a reason. The operator verbs and lane capacity are
                         // served per service by the quit.
-                        Command::Reload if lock(&shared).quitting_since.is_some() => {
+                        Command::Reload if lock(shared).quitting_since.is_some() => {
                             let _ = reply_tx.try_send(error_answer(DRAINING_REFUSAL));
                         }
                         Command::Reload => (triggers.reload)(),
@@ -1917,11 +1919,11 @@ fn handle_connection(
                         Command::QueueCapacity { queue, capacity } => {
                             // Cloned out so the slot's lock is never taken under the
                             // registry's.
-                            let lanes = lock(&shared).lanes.clone();
+                            let lanes = lock(shared).lanes.clone();
                             let effective =
                                 lanes.and_then(|l| set_lane_capacity(&l, &queue, capacity));
                             match effective {
-                                Some(effective) => broadcast_lane(&shared, &queue, effective),
+                                Some(effective) => broadcast_lane(shared, &queue, effective),
                                 None => {
                                     let _ = reply_tx.try_send(error_answer(format!(
                                         "Queue {queue} does not exist"
@@ -1936,7 +1938,7 @@ fn handle_connection(
                                 spawn_ack_watch(
                                     control_command,
                                     service,
-                                    &control,
+                                    control,
                                     &conn_stop,
                                     reply_tx.clone(),
                                 );
@@ -1946,18 +1948,17 @@ fn handle_connection(
                 }
                 // Client view state, not a verb: stored while draining too, and never
                 // recorded to the daemon log, which stays a log of controls.
-                Ok(Frame::View(view)) => lock(&shared).view_state = Some(view),
+                Ok(Frame::View(view)) => lock(shared).view_state = Some(view),
                 // Everything else, and a malformed line, is ignored.
                 Ok(_) | Err(_) => {}
             },
-            Err(_) => break,
         }
     }
 
     // Stop first, so an ack thread parked on a slow command exits rather than outliving
     // the client. Dropping its `tx` ends the writer thread.
     conn_stop.stop();
-    lock(&shared).clients.retain(|c| c.id != id);
+    lock(shared).clients.retain(|c| c.id != id);
     if let Some(daemon) = &daemon {
         daemon.client(Some(id), "detached", None);
     }
@@ -2074,9 +2075,9 @@ fn status_answer(shared: &Shared) -> Arc<str> {
 /// runs per service off this daemon's own runs, kept and in flight, stamped with its wall
 /// clock. Refusals carry [`RunsError`](crate::RunsError)'s sentence, or the size of an over-cap
 /// listing. The disk walk runs outside the registry lock.
-fn runs_answer(shared: &Shared, service: Option<String>) -> Arc<str> {
+fn runs_answer(shared: &Shared, service: Option<&str>) -> Arc<str> {
     let run_bases = lock(shared).run_bases.clone();
-    let rows = match crate::runs::collect(&run_bases, service.as_deref(), crate::RUNS_LIMIT) {
+    let rows = match crate::runs::collect(&run_bases, service, crate::RUNS_LIMIT) {
         Ok(rows) => rows,
         Err(err) => return error_answer(err.to_string()),
     };
@@ -2450,8 +2451,8 @@ mod tests {
         // the reload-routing test builds its host with a counting trigger of its own.
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &states,
             None,
             keeping_every_run(run_bases, seed),
@@ -2521,8 +2522,8 @@ mod tests {
         };
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &states,
             Some(tcp),
             keeping_every_run(run_bases, seed),
@@ -2676,8 +2677,8 @@ mod tests {
         let (sender, _rx) = control_channel();
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &[],
             None,
             RunCorpus::default(),
@@ -2806,8 +2807,8 @@ mod tests {
         ];
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &seed,
             None,
             RunCorpus::default(),
@@ -3118,7 +3119,7 @@ mod tests {
                     panic!("the pre-attach run was replayed as a frame ({elapsed_ms}ms)")
                 }
                 // The `busy`/`armed` state edges around the run are expected traffic.
-                _ => continue,
+                _ => {}
             }
         }
 
@@ -3159,9 +3160,9 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            &[],
             Vec::new(),
-            Vec::new(),
-            Vec::new(),
+            &[],
             Vec::new(),
         );
 
@@ -3178,7 +3179,7 @@ mod tests {
             "…and the metadata really was replaced, so this is not a no-op upsert",
         );
 
-        host.broadcast_spawned(readded, Vec::new());
+        host.broadcast_spawned(readded, &[]);
         let mut after_spawn = TestClient::connect(&path);
         after_spawn.hello(PROTO_VERSION);
         assert_eq!(
@@ -3234,9 +3235,9 @@ mod tests {
             Vec::new(),
             vec!["gone".into()],
             vec!["back".into()],
+            &[],
             Vec::new(),
-            Vec::new(),
-            Vec::new(),
+            &[],
             Vec::new(),
         );
         assert_eq!(
@@ -3353,9 +3354,9 @@ mod tests {
             vec![changed.clone()],
             Vec::new(),
             Vec::new(),
+            &[],
             Vec::new(),
-            Vec::new(),
-            Vec::new(),
+            &[],
             Vec::new(),
         );
         assert_eq!(
@@ -3465,9 +3466,9 @@ mod tests {
             Vec::new(),
             vec!["older.chore".into()],
             Vec::new(),
+            &[],
             Vec::new(),
-            Vec::new(),
-            order.clone(),
+            &order,
             Vec::new(),
         );
         assert!(
@@ -3519,9 +3520,9 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            vec!["worker".to_owned()],
+            &["worker".to_owned()],
             Vec::new(),
-            vec!["web".to_owned()],
+            &["web".to_owned()],
             Vec::new(),
         );
         assert_eq!(
@@ -3613,8 +3614,8 @@ mod tests {
         let seed = crate::parity::orphan_group_snapshot();
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &seed,
             None,
             RunCorpus::default(),
@@ -3670,7 +3671,7 @@ mod tests {
         .into_iter()
         .map(str::to_owned)
         .collect();
-        fx.host.broadcast_spawned(copy.clone(), order.clone());
+        fx.host.broadcast_spawned(copy.clone(), &order);
 
         match client.read::<Frame>() {
             Frame::Meta(Meta::Spawned {
@@ -3905,9 +3906,9 @@ mod tests {
             Vec::new(),
             vec!["victim".into()],
             Vec::new(),
-            Vec::new(),
+            &[],
             vec!["web".into()],
-            Vec::new(),
+            &[],
             Vec::new(),
         );
         assert_eq!(bits("victim"), (true, false), "the orphan bit is durable");
@@ -3919,9 +3920,9 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec!["victim".into()],
+            &[],
             Vec::new(),
-            Vec::new(),
-            Vec::new(),
+            &[],
             Vec::new(),
         );
         assert_eq!(
@@ -3956,7 +3957,7 @@ mod tests {
         assert_eq!(snapshot_service(&path, "web").next_ms, None);
 
         // The drive loop reports its deadline: the snapshot stamps a fresh remaining.
-        observer.service_next_run("web", Some(Duration::from_secs(1800)));
+        observer.service_next_run("web", Some(Duration::from_mins(30)));
         let next = snapshot_service(&path, "web")
             .next_ms
             .expect("an armed service carries a countdown");
@@ -3985,7 +3986,7 @@ mod tests {
             0,
             "a settled run clears it"
         );
-        observer.service_next_run("web", Some(Duration::from_secs(1800)));
+        observer.service_next_run("web", Some(Duration::from_mins(30)));
         assert!(snapshot_service(&path, "web").next_ms.is_some());
         observer.service_paused("web", true);
         assert_eq!(
@@ -3995,7 +3996,7 @@ mod tests {
         );
 
         // A crash likewise clears it.
-        observer.service_next_run("web", Some(Duration::from_secs(1800)));
+        observer.service_next_run("web", Some(Duration::from_mins(30)));
         assert!(snapshot_service(&path, "web").next_ms.is_some());
         observer.service_crashed("web", "boom");
         assert_eq!(
@@ -4018,7 +4019,7 @@ mod tests {
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
 
-        observer.service_next_run("web", Some(Duration::from_secs(1800)));
+        observer.service_next_run("web", Some(Duration::from_mins(30)));
         observer.run_started("web");
         // The drain: the badge moves, the clock deliberately does **not** — the run may
         // still be running. Asserted so the clear below is attributed to the `starting`
@@ -4074,7 +4075,7 @@ mod tests {
         // a board says nothing about which recipe the instance runs.
         let (host, path, _rx, _dir) = started(&["web"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
-        observer.service_next_run("web", Some(Duration::from_secs(1800)));
+        observer.service_next_run("web", Some(Duration::from_mins(30)));
         assert!(snapshot_service(&path, "web").next_ms.is_some());
         // Stale, exactly as a `Meta::Staled` reload verdict leaves the entry.
         if let Some(entry) = lock(&host.shared)
@@ -4372,7 +4373,7 @@ mod tests {
             ..service_state_seed("afkd.discuss.2")
         };
         let order = vec!["afkd.discuss".to_owned(), copy.name.clone()];
-        host.broadcast_spawned(copy.clone(), order.clone());
+        host.broadcast_spawned(copy.clone(), &order);
         // Both the copy and its base have emitted from a run, exactly as the broadcasting
         // log/trace sinks stamp them.
         {
@@ -4394,7 +4395,7 @@ mod tests {
         );
 
         // The index comes back: the same name is minted again.
-        host.broadcast_spawned(copy.clone(), order.clone());
+        host.broadcast_spawned(copy.clone(), &order);
         assert!(
             registry_names(&host).contains(&copy.name),
             "the re-mint really is back in the registry, so a blank cell is a card's blank",
@@ -4438,8 +4439,8 @@ mod tests {
         ];
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &seed,
             None,
             RunCorpus::default(),
@@ -5191,7 +5192,7 @@ mod tests {
         let _welcome: Handshake = third.read();
         match third.read::<Frame>() {
             Frame::Meta(Meta::Snapshot { view, .. }) => {
-                assert_eq!(view, Some(overwritten), "the last push is the one held")
+                assert_eq!(view, Some(overwritten), "the last push is the one held");
             }
             other => panic!("expected a snapshot, got {other:?}"),
         }
@@ -5337,8 +5338,8 @@ mod tests {
         let (sender, _rx) = control_channel();
         let host = SocketHost::start(
             &path,
-            sender,
-            trigger,
+            &sender,
+            &trigger,
             &[],
             None,
             keeping_every_run(
@@ -5661,8 +5662,8 @@ mod tests {
         let (sender, _rx) = control_channel();
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &[],
             None,
             RunCorpus::default(),
@@ -5812,8 +5813,8 @@ mod tests {
         let (sender, _rx) = control_channel();
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &[],
             None,
             RunCorpus::default(),
@@ -5939,11 +5940,11 @@ mod tests {
         );
 
         // A late attach reading the table everyone holds needs nothing re-sent.
-        let mut late = TestClient::connect(&path);
-        assert_eq!(snapshot_lanes(&mut late), Some(table.clone()));
+        let mut late_client = TestClient::connect(&path);
+        assert_eq!(snapshot_lanes(&mut late_client), Some(table.clone()));
         host.broadcast_lanes();
         host.broadcast_queue_capacity("gpu", 2);
-        for reader in [&mut client, &mut late] {
+        for reader in [&mut client, &mut late_client] {
             assert!(matches!(
                 reader.read::<Frame>(),
                 Frame::Meta(Meta::QueueCapacity { .. })
@@ -5961,7 +5962,7 @@ mod tests {
         );
         drop(passing);
         host.broadcast_lanes();
-        for reader in [&mut client, &mut late, &mut caught] {
+        for reader in [&mut client, &mut late_client, &mut caught] {
             assert_eq!(
                 reader.read::<Frame>(),
                 Frame::Meta(Meta::Lanes {
@@ -6133,8 +6134,8 @@ mod tests {
         .collect();
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &seed,
             None,
             RunCorpus::default(),
@@ -6178,10 +6179,10 @@ mod tests {
         // Move the lane at runtime and attach a *second* client: it reads the new number,
         // which is the whole point of stamping on the way out rather than storing it.
         queues.slot(lane).set_capacity(1);
-        let mut late = TestClient::connect(&path);
-        late.hello(PROTO_VERSION);
-        let _welcome: Handshake = late.read();
-        let Frame::Meta(Meta::Snapshot { services, .. }) = late.read::<Frame>() else {
+        let mut late_client = TestClient::connect(&path);
+        late_client.hello(PROTO_VERSION);
+        let _welcome: Handshake = late_client.read();
+        let Frame::Meta(Meta::Snapshot { services, .. }) = late_client.read::<Frame>() else {
             panic!("the attach replays a snapshot");
         };
         assert_eq!(
@@ -6242,8 +6243,8 @@ mod tests {
         let (sender, _rx) = control_channel();
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &[],
             None,
             RunCorpus::default(),
@@ -6262,11 +6263,7 @@ mod tests {
         // Unlike the refusal, this line is written *after* the client is gone, so the test
         // has no frame left to block on and the wait re-reads the file — the one condition
         // `wait_until` spins over I/O rather than an in-memory read.
-        wait_until(|| {
-            fs::read_to_string(&log)
-                .map(|b| b.contains("detached"))
-                .unwrap_or(false)
-        });
+        wait_until(|| fs::read_to_string(&log).is_ok_and(|b| b.contains("detached")));
         let body = fs::read_to_string(&log).unwrap();
         assert!(
             body.contains("client #0: attached (none)"),
@@ -6315,8 +6312,8 @@ mod tests {
         let (sender, _rx) = control_channel();
         let host = SocketHost::start(
             &path,
-            sender,
-            triggers,
+            &sender,
+            &triggers,
             &[],
             None,
             RunCorpus::default(),
@@ -6390,8 +6387,8 @@ mod tests {
         let (sender, _rx) = control_channel();
         let host = SocketHost::start(
             &path,
-            sender,
-            Triggers::inert(),
+            &sender,
+            &Triggers::inert(),
             &[],
             None,
             RunCorpus::default(),
@@ -7079,8 +7076,8 @@ mod tests {
                 stream.as_raw_fd(),
                 libc::SOL_SOCKET,
                 libc::SO_KEEPALIVE,
-                &mut value as *mut i32 as *mut libc::c_void,
-                &mut len,
+                (&raw mut value).cast::<libc::c_void>(),
+                &raw mut len,
             )
         };
         assert_eq!(rc, 0, "getsockopt: {}", io::Error::last_os_error());
@@ -7266,8 +7263,8 @@ mod tests {
         let stop = AtomicBool::new(false);
 
         accept_loop(
-            listener,
-            AuthPolicy::LocalTrust,
+            &listener,
+            &AuthPolicy::LocalTrust,
             &shared,
             &control,
             &triggers,
@@ -7314,8 +7311,8 @@ mod tests {
         let stop = AtomicBool::new(false);
 
         accept_loop(
-            listener,
-            AuthPolicy::LocalTrust,
+            &listener,
+            &AuthPolicy::LocalTrust,
             &shared,
             &control,
             &triggers,
@@ -7369,8 +7366,8 @@ mod tests {
         let stop = AtomicBool::new(false);
 
         accept_loop(
-            ScriptedListener::new(script),
-            AuthPolicy::LocalTrust,
+            &ScriptedListener::new(script),
+            &AuthPolicy::LocalTrust,
             &shared,
             &control,
             &triggers,
@@ -7409,8 +7406,8 @@ mod tests {
 
         let started = Instant::now();
         accept_loop(
-            listener,
-            AuthPolicy::LocalTrust,
+            &listener,
+            &AuthPolicy::LocalTrust,
             &shared,
             &control,
             &triggers,
@@ -7442,7 +7439,7 @@ mod tests {
         // The listener is borrowed back after the loop, so drive it by reference.
         accept_loop(
             &listener,
-            AuthPolicy::LocalTrust,
+            &AuthPolicy::LocalTrust,
             &shared,
             &control,
             &triggers,

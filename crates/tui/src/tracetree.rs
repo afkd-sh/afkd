@@ -318,10 +318,11 @@ impl TraceTree {
                     parent_node.children.push(id);
                 }
             }
-            None => match source {
-                None => self.roots.push(id),
-                // Equal starts keep arrival order.
-                Some(_) => {
+            None => {
+                if source.is_none() {
+                    self.roots.push(id);
+                } else {
+                    // Equal starts keep arrival order.
                     let key = start_key(&at);
                     let pos = self.roots.partition_point(|root| {
                         self.nodes
@@ -330,7 +331,7 @@ impl TraceTree {
                     });
                     self.roots.insert(pos, id);
                 }
-            },
+            }
         }
         if let Some(source) = source {
             self.sources.insert(id, source);

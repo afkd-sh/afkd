@@ -279,10 +279,21 @@ fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) ->
     // Read against the snapshot first, so the settle and a `NoOp` cannot disagree.
     let settled = |report: Report| Verdict::Done(pre_report(verb, pre, service).unwrap_or(report));
     match (verb, event) {
-        (ControlVerb::Start | ControlVerb::Restart, Event::ServicePaused { paused: false, .. }) => {
+        // A live restart announces its drain as a stop does; this admits it, and the settle
+        // waits for the re-arm's `ServiceArmed`.
+        (ControlVerb::Start | ControlVerb::Restart, Event::ServicePaused { paused: false, .. })
+        | (ControlVerb::Stop | ControlVerb::Restart, Event::ServiceStopping { .. }) => {
             Verdict::Admitted
         }
-        (ControlVerb::Start | ControlVerb::Restart, Event::ServiceArmed { .. }) => {
+        // A run's evidence is the same the beat woke; which arrives depends on the trigger
+        // kind.
+        (ControlVerb::Start | ControlVerb::Restart, Event::ServiceArmed { .. })
+        | (ControlVerb::Stop, Event::ServicePaused { paused: true, .. })
+        | (
+            ControlVerb::Run,
+            Event::RunStarted { .. } | Event::ServiceQueued { .. } | Event::ServiceChecking { .. },
+        )
+        | (ControlVerb::Abandon, Event::ServiceCrashed { poisoned: true, .. }) => {
             settled(Report::ok(format!("{service}: {}", verb.past())))
         }
         (
@@ -295,22 +306,6 @@ fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) ->
         ) => settled(Report::fail(format!(
             "{service}: on_start faulted - {reason}"
         ))),
-        // A live restart announces its drain as a stop does; this admits it, and the settle
-        // waits for the re-arm's `ServiceArmed`.
-        (ControlVerb::Stop | ControlVerb::Restart, Event::ServiceStopping { .. }) => {
-            Verdict::Admitted
-        }
-        (ControlVerb::Stop, Event::ServicePaused { paused: true, .. }) => {
-            settled(Report::ok(format!("{service}: {}", verb.past())))
-        }
-        // The same evidence the beat woke; which arrives depends on the trigger kind.
-        (
-            ControlVerb::Run,
-            Event::RunStarted { .. } | Event::ServiceQueued { .. } | Event::ServiceChecking { .. },
-        ) => settled(Report::ok(format!("{service}: {}", verb.past()))),
-        (ControlVerb::Abandon, Event::ServiceCrashed { poisoned: true, .. }) => {
-            settled(Report::ok(format!("{service}: {}", verb.past())))
-        }
         _ => Verdict::Ignore,
     }
 }
@@ -1023,6 +1018,17 @@ mod tests {
         // accept deadline, met with nothing about its service, is a daemon not answering —
         // a different fault from slow work. Any *live* frame naming the service satisfies
         // it, after which the command has the whole settle wait.
+        /// A row: its label, the verb, the state at attach, the stream, whether the
+        /// connection then closes, what the driver reports, and which deadline decided it.
+        type Row<'a> = (
+            &'a str,
+            ControlVerb,
+            &'a str,
+            Vec<Frame>,
+            bool,
+            Report,
+            Waited,
+        );
         #[derive(Debug)]
         enum Waited {
             Any,
@@ -1049,17 +1055,6 @@ mod tests {
             rx_bps: 1_258_291,
             tx_bps: 90_112,
         });
-        /// A row: its label, the verb, the state at attach, the stream, whether the
-        /// connection then closes, what the driver reports, and which deadline decided it.
-        type Row<'a> = (
-            &'a str,
-            ControlVerb,
-            &'a str,
-            Vec<Frame>,
-            bool,
-            Report,
-            Waited,
-        );
         let mut rows: Vec<Row<'_>> = vec![
             // The daemon's live chatter for this service and its neighbours, then the edge:
             // only the edge resolves, not the neighbour's or the trailing armed.

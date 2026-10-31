@@ -64,6 +64,10 @@ pub(crate) enum PluginSource {
 
 impl PluginSource {
     /// Classifies `raw`. Total: anything not recognisably a URL is a path.
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "the word is lowercased first, and `Path::extension` would miss a bare `.git`"
+    )]
     pub(crate) fn classify(raw: &str) -> Self {
         let word = raw.trim();
         let lower = word.to_ascii_lowercase();
@@ -299,7 +303,7 @@ fn clone_into(url: &str, stage: &Path, groups: &Arc<ChildProcessGroups>) -> Resu
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => Err(FetchFault::Git {
             url: url.to_owned(),
-            status: exit_note(&output.status),
+            status: exit_note(output.status),
             stderr: one_line(&String::from_utf8_lossy(&output.stderr)),
         }),
         Err(Bounded::SpawnFailed(reason)) => Err(FetchFault::GitMissing {
@@ -331,19 +335,19 @@ fn unpack_tarball(
         .new_agent();
     let response = agent.get(url).call().map_err(|err| match err {
         ureq::Error::StatusCode(404) if per_platform => FetchFault::NoPlatformArchive {
-            url: url.to_string(),
+            url: url.clone(),
             platform: platform.clone(),
         },
         ureq::Error::StatusCode(status) => FetchFault::Http {
-            url: url.to_string(),
+            url: url.clone(),
             status,
         },
         ureq::Error::Timeout(_) => FetchFault::HttpTimedOut {
-            url: url.to_string(),
+            url: url.clone(),
             seconds: FETCH_TIMEOUT,
         },
         other => FetchFault::Transport {
-            url: url.to_string(),
+            url: url.clone(),
             reason: other.to_string(),
         },
     })?;
@@ -351,7 +355,7 @@ fn unpack_tarball(
     // Read before `into_body()` consumes it. ureq answers `None` for a decompressed body,
     // whose stated length is not what this side reads.
     progress(InstallProgress::Downloading {
-        url: url.to_string(),
+        url: url.clone(),
         total: response.body().content_length(),
     });
 
@@ -370,15 +374,18 @@ fn unpack_tarball(
         reported: 0,
         progress,
     };
-    let unpack_fault = |reason: String| match over_cap.load(Ordering::Relaxed) {
-        true => FetchFault::TooLarge {
-            url: url.to_string(),
-            cap: MAX_TARBALL_BYTES,
-        },
-        false => FetchFault::Unpack {
-            url: url.to_string(),
-            reason,
-        },
+    let unpack_fault = |reason: String| {
+        if over_cap.load(Ordering::Relaxed) {
+            FetchFault::TooLarge {
+                url: url.clone(),
+                cap: MAX_TARBALL_BYTES,
+            }
+        } else {
+            FetchFault::Unpack {
+                url: url.clone(),
+                reason,
+            }
+        }
     };
 
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(watched));
@@ -393,7 +400,7 @@ fn unpack_tarball(
             .into_owned();
         if !is_contained(&path) {
             return Err(FetchFault::UnsafeEntry {
-                url: url.to_string(),
+                url: url.clone(),
                 entry: path.to_string_lossy().into_owned(),
             });
         }
@@ -403,7 +410,7 @@ fn unpack_tarball(
             .map_err(|err| unpack_fault(err.to_string()))?;
         if !written {
             return Err(FetchFault::UnsafeEntry {
-                url: url.to_string(),
+                url: url.clone(),
                 entry: path.to_string_lossy().into_owned(),
             });
         }
@@ -482,7 +489,7 @@ impl<R: io::Read> io::Read for CapWatch<'_, R> {
 }
 
 /// How a child's exit is worded in a fault: its code, or the signal that ended it.
-fn exit_note(status: &std::process::ExitStatus) -> String {
+fn exit_note(status: std::process::ExitStatus) -> String {
     use std::os::unix::process::ExitStatusExt;
     match (status.code(), status.signal()) {
         (Some(code), _) => code.to_string(),
@@ -499,9 +506,10 @@ pub(crate) fn one_line(text: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("; ");
-    match folded.is_empty() {
-        true => "it said nothing".to_owned(),
-        false => folded,
+    if folded.is_empty() {
+        "it said nothing".to_owned()
+    } else {
+        folded
     }
 }
 
@@ -886,8 +894,7 @@ mod tests {
             .arg("--version")
             .stdio(SpawnStdio::PipedCapture);
         wait_bounded(&groups, "fetch-test-git-probe", &spec, CLONE_TIMEOUT)
-            .map(|out| out.status.success())
-            .unwrap_or(false)
+            .is_ok_and(|out| out.status.success())
     }
 
     /// Serves `body` once from a loopback port under `status`, with a `Content-Length`, at a
@@ -936,11 +943,11 @@ mod tests {
         // near-incompressible member (printable noise gzips to ~82%) makes the body ~250 KiB,
         // so the 64 KiB report step is crossed several times rather than the count arriving
         // in one final event. A refused GET is a named fault and writes nothing.
-        let mut state: u32 = 0x2545_f491;
+        let mut lcg: u32 = 0x2545_f491;
         let noise: String = (0..300 * 1024)
             .map(|_| {
-                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                char::from(b'!' + ((state >> 16) % 94) as u8)
+                lcg = lcg.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                char::from(b'!' + ((lcg >> 16) % 94) as u8)
             })
             .collect();
         let archive = tar_gz(
@@ -964,7 +971,7 @@ mod tests {
             fs::create_dir_all(&stage).expect("mk stage");
             let seen = std::cell::RefCell::new(Vec::new());
             let fetched = fetch_into(&PluginSource::classify(&url), &stage, &groups, &|event| {
-                seen.borrow_mut().push(event)
+                seen.borrow_mut().push(event);
             });
             let _ = server.join();
             assert_eq!(fetched.is_ok(), lands, "{status}");
@@ -1057,7 +1064,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let seen = std::cell::RefCell::new(Vec::new());
         let landed = fetch_into(&source, root.path(), &groups, &|event| {
-            seen.borrow_mut().push(event)
+            seen.borrow_mut().push(event);
         })
         .expect("this host's archive lands");
         assert_eq!(

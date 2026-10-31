@@ -475,7 +475,7 @@ mod tests {
             (
                 ValueType::list(ValueType::Float),
                 Value::List(vec![float(0.1 + 0.2), float(1e21)]),
-                json!([0.30000000000000004, 1e21]),
+                json!([0.300_000_000_000_000_04, 1e21]),
             ),
             // Whole milliseconds, never a spelled duration.
             (

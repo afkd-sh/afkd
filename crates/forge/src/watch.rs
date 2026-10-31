@@ -518,7 +518,9 @@ mod tests {
         stop.stop();
         let thread = watch.thread;
         assert!(
-            eventually(|| thread.as_ref().is_some_and(|t| t.is_finished())),
+            eventually(|| thread
+                .as_ref()
+                .is_some_and(std::thread::JoinHandle::is_finished)),
             "the watch thread left on the run's stop"
         );
     }
@@ -538,7 +540,7 @@ mod tests {
         let inbox = watch.inbox();
         std::thread::sleep(Duration::from_millis(40));
         assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing polled at t≈0");
-        assert!(inbox.drain().is_empty());
+        assert_eq!(inbox.drain(), [] as [String; 0]);
         watch.end();
     }
 

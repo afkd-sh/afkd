@@ -130,7 +130,7 @@ impl Interpreter<'_> {
 
     /// Emits one afkd-narrated line, the aligned tag then `text`, on the run's narration
     /// channel; a no-op without one. Narration rides stderr and is never indented.
-    pub(super) fn narrate(&self, ctx: &RunContext, tag_label: &str, text: &str) {
+    pub(super) fn narrate(ctx: &RunContext, tag_label: &str, text: &str) {
         if let Some(narration) = &ctx.narration {
             narration.emit(
                 LogStream::Stderr,

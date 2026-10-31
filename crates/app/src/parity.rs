@@ -792,6 +792,10 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
     //
     // `parity_events` is the mid-run fixture: id1 (the workflow root) and id7 are left open, so
     // they are precisely the pre-attach ancestors a remote client would otherwise be missing.
+    //
+    // The overlap starts at index 7, id8's `Opened`: ids 1..7 reach the remote client only
+    // through the backfill.
+    const OVERLAP_FROM: usize = 7;
     let events = parity_events();
     let new_live = [
         opened(
@@ -826,7 +830,6 @@ fn remote_backfill_then_live_overlap_equals_live_only_tree() {
     // before it — ids 1..7, the ancestors — reaches this client **only** through the backfill,
     // so a served burst that dropped them would fail below rather than be papered over by a
     // whole-buffer replay.
-    const OVERLAP_FROM: usize = 7;
     let home = tempfile::tempdir().expect("tempdir");
     let dir = run_dir(home.path(), "busy", "260716-093015-m");
     write_trace_jsonl(&dir, &events);

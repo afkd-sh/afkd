@@ -649,12 +649,12 @@ name = "lock"
                 no("TOML parse error at line 7, column 1 7 | [[value]] missing field `name`"),
             ),
             // The leaf a config names a proto 2 plugin by.
-            ("".into(), "@acme/kan-ban", Provider, leaf_ident("kan-ban")),
-            ("".into(), "@acme/queue", Provider, leaf_reserved("queue")),
-            ("".into(), "@acme/len", Provider, leaf_reserved("len")),
-            ("".into(), "@acme/for", Provider, leaf_reserved("for")),
+            (String::new(), "@acme/kan-ban", Provider, leaf_ident("kan-ban")),
+            (String::new(), "@acme/queue", Provider, leaf_reserved("queue")),
+            (String::new(), "@acme/len", Provider, leaf_reserved("len")),
+            (String::new(), "@acme/for", Provider, leaf_reserved("for")),
             (
-                "".into(),
+                String::new(),
                 "@acme/_",
                 Provider,
                 no("has the leaf `_`, the discard name; a config names a proto 2 plugin by its leaf"),

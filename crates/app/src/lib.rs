@@ -17,40 +17,6 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
-#![allow(
-    clippy::assert_is_empty,
-    clippy::borrow_as_ptr,
-    clippy::case_sensitive_file_extension_comparisons,
-    clippy::cast_lossless,
-    clippy::duration_suboptimal_units,
-    clippy::implicit_clone,
-    clippy::items_after_statements,
-    clippy::manual_let_else,
-    clippy::manual_string_new,
-    clippy::map_unwrap_or,
-    clippy::match_bool,
-    clippy::match_same_arms,
-    clippy::match_wildcard_for_single_variants,
-    clippy::needless_continue,
-    clippy::needless_pass_by_value,
-    clippy::needless_raw_string_hashes,
-    clippy::ptr_as_ptr,
-    clippy::redundant_closure_for_method_calls,
-    clippy::ref_as_ptr,
-    clippy::ref_option,
-    clippy::semicolon_if_nothing_returned,
-    clippy::similar_names,
-    clippy::single_match_else,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unchecked_time_subtraction,
-    clippy::unnecessary_wraps,
-    clippy::unreadable_literal,
-    clippy::unused_self,
-    reason = "cleared by the next change"
-)]
-
 use std::collections::{BTreeMap, HashMap};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -338,7 +304,7 @@ pub(crate) fn setting_stamp(
     settings: &SettingsTree,
     block_line: usize,
     key: &str,
-    problem: String,
+    problem: &str,
 ) -> String {
     let line = match settings.line_of(key) {
         0 => block_line,
@@ -397,9 +363,10 @@ fn validate_report_as(
     providers: &ProviderRegistry,
     by_hand: bool,
 ) -> ValidationReport {
-    let outcome: LoadOutcome = match by_hand {
-        true => configload::collecting_script(path, providers),
-        false => configload::collecting(path, providers),
+    let outcome: LoadOutcome = if by_hand {
+        configload::collecting_script(path, providers)
+    } else {
+        configload::collecting(path, providers)
     };
 
     // The wiring pass is not attempted over an incomplete config.
@@ -1192,46 +1159,43 @@ fn build_service(
     let (sink, run_log): (
         Arc<dyn afkd_engine::log::LogSink>,
         Option<Arc<afkd_engine::log::RunFileTee>>,
-    ) = match sink_for {
-        Some(make) => {
+    ) = if let Some(make) = sink_for {
+        let tee = Arc::new(afkd_engine::log::RunFileTee::new(
+            Arc::clone(stamp_clock),
+            make(&service.name),
+        ));
+        (
+            Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
+            Some(tee),
+        )
+    } else {
+        // JSON carries its own `ts`, so no outer `StampingSink`. The broadcast tap sits
+        // above the stamping, so the wire line carries no console date: the client stamps
+        // its own. Without a daemon registry the tap is a pass-through.
+        let base: Arc<dyn afkd_engine::log::LogSink> = match format {
+            LogFormat::Json => Arc::new(afkd_engine::log::JsonSink::new(
+                &service.name,
+                Arc::clone(stamp_clock),
+            )),
+            LogFormat::Console => Arc::new(afkd_engine::log::StampingSink::new(
+                Arc::clone(stamp_clock),
+                stdio_sink(),
+            )),
+        };
+        let tapped = host::tap_log_broadcast(&service.name, base);
+        // The tap sees the raw `[name]` line first, then the base renders, then the
+        // tee's own `StampingSink` writes the stamped copy to `run.log`.
+        if running {
             let tee = Arc::new(afkd_engine::log::RunFileTee::new(
                 Arc::clone(stamp_clock),
-                make(&service.name),
+                tapped,
             ));
             (
                 Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
                 Some(tee),
             )
-        }
-        // JSON carries its own `ts`, so no outer `StampingSink`. The broadcast tap sits
-        // above the stamping, so the wire line carries no console date: the client stamps
-        // its own. Without a daemon registry the tap is a pass-through.
-        None => {
-            let base: Arc<dyn afkd_engine::log::LogSink> = match format {
-                LogFormat::Json => Arc::new(afkd_engine::log::JsonSink::new(
-                    &service.name,
-                    Arc::clone(stamp_clock),
-                )),
-                LogFormat::Console => Arc::new(afkd_engine::log::StampingSink::new(
-                    Arc::clone(stamp_clock),
-                    stdio_sink(),
-                )),
-            };
-            let tapped = host::tap_log_broadcast(&service.name, base);
-            // The tap sees the raw `[name]` line first, then the base renders, then the
-            // tee's own `StampingSink` writes the stamped copy to `run.log`.
-            if running {
-                let tee = Arc::new(afkd_engine::log::RunFileTee::new(
-                    Arc::clone(stamp_clock),
-                    tapped,
-                ));
-                (
-                    Arc::clone(&tee) as Arc<dyn afkd_engine::log::LogSink>,
-                    Some(tee),
-                )
-            } else {
-                (tapped, None)
-            }
+        } else {
+            (tapped, None)
         }
     };
 
@@ -1398,7 +1362,7 @@ fn build_service(
 
     // The service's program: its bodies and the registries its code resolves against.
     let def = ServiceDef {
-        on_trigger: wrap_service_sandbox(&service.sandbox, &service.on_trigger),
+        on_trigger: wrap_service_sandbox(service.sandbox.as_deref(), service.on_trigger.as_ref()),
         workflows: config.workflows.clone(),
         agents: agents.to_vec(),
         env: service.env.clone(),
@@ -1488,8 +1452,8 @@ fn build_service(
         trigger: built.trigger,
         runner: Arc::new(runner),
         clock: Arc::new(SystemClock),
-        init: wrap_service_sandbox(&service.sandbox, &service.init),
-        cleanup: wrap_service_sandbox(&service.sandbox, &service.cleanup),
+        init: wrap_service_sandbox(service.sandbox.as_deref(), service.init.as_ref()),
+        cleanup: wrap_service_sandbox(service.sandbox.as_deref(), service.cleanup.as_ref()),
         lifecycle_base,
         host_requirements,
         sink,
@@ -1504,8 +1468,8 @@ fn build_service(
 /// Desugars the service-level `sandbox NAME` for one slot: the code confined to `name` as
 /// its outermost scope, so an inner `with sandbox` still only narrows. The one place the
 /// property becomes runtime confinement.
-fn wrap_service_sandbox(sandbox: &Option<String>, code: &Option<Arc<ir::Code>>) -> Body {
-    Body::new(code.clone()).confined(sandbox.as_deref())
+fn wrap_service_sandbox(sandbox: Option<&str>, code: Option<&Arc<ir::Code>>) -> Body {
+    Body::new(code.cloned()).confined(sandbox)
 }
 
 /// `service`'s trigger hooks, each named by its slot and confined as `init` is.
@@ -1514,7 +1478,7 @@ fn service_hooks(service: &Service) -> Vec<(String, Body)> {
         .hooks
         .iter()
         .map(|hook| {
-            let body = wrap_service_sandbox(&service.sandbox, &hook.body);
+            let body = wrap_service_sandbox(service.sandbox.as_deref(), hook.body.as_ref());
             (hook.name.clone(), body)
         })
         .collect()
@@ -1691,7 +1655,7 @@ pub enum Outcome {
 impl Outcome {
     /// The numeric process exit code this outcome maps to.
     #[must_use]
-    pub fn exit_code(&self) -> u8 {
+    pub fn exit_code(self) -> u8 {
         match self {
             Self::Success => 0,
             Self::Failure => 1,
@@ -1858,6 +1822,7 @@ pub(crate) fn state_path(leaf: &str) -> Result<PathBuf, DefaultConfigPathError> 
 mod tests {
     use super::*;
     use afkd_lang::QueuePriority;
+    use std::sync::PoisonError;
 
     use crate::testconfig::{load_src, load_tree, write_tree};
     use std::os::unix::fs::PermissionsExt;
@@ -2446,7 +2411,7 @@ mod tests {
         ]);
         let providers = ProviderRegistry::builtin().with_trigger(MANUAL_KIND, recording);
         let built = |pass: &str| {
-            let handed = HANDED.with(|handed| handed.take());
+            let handed = HANDED.with(std::cell::RefCell::take);
             assert_eq!(
                 handed.len(),
                 config.services.len(),
@@ -2540,7 +2505,7 @@ mod tests {
         );
         match plan_run(&cfg) {
             RunPlan::Describe(lines) => assert_eq!(lines.len(), 2),
-            other => panic!("expected describe, got {other:?}"),
+            other @ RunPlan::NoService => panic!("expected describe, got {other:?}"),
         }
     }
 
@@ -2558,19 +2523,22 @@ mod tests {
             .map(Arc::new);
         let locked = Some("locked".to_owned());
 
-        let empty = wrap_service_sandbox(&locked, &None);
+        let empty = wrap_service_sandbox(locked.as_deref(), None);
         assert!(
             empty.is_empty() && empty.sandbox().is_none(),
             "an empty body under `sandbox NAME` stays empty: {empty:?}"
         );
         // Parity: the same property over real code still confines it, so the empty arm
         // cannot over-apply.
-        let wrapped = wrap_service_sandbox(&locked, &code);
+        let wrapped = wrap_service_sandbox(locked.as_deref(), code.as_ref());
         assert_eq!(wrapped.sandbox(), Some("locked"));
         assert_eq!(wrapped.code(), code.as_deref());
         // Parity: the unsandboxed arm is untouched on both shapes.
-        assert_eq!(wrap_service_sandbox(&None, &None), Body::default());
-        assert_eq!(wrap_service_sandbox(&None, &code), Body::new(code.clone()));
+        assert_eq!(wrap_service_sandbox(None, None), Body::default());
+        assert_eq!(
+            wrap_service_sandbox(None, code.as_ref()),
+            Body::new(code.clone())
+        );
     }
 
     // --- ADR-0047 `auto`: the two non-fatal pool warnings ----------------------
@@ -2705,14 +2673,6 @@ mod tests {
         // a silently loosened test.
         const ALLOWLIST: &[&str] = &[];
 
-        let grammar_src = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tools/vscode-afkd/syntaxes/afkd.tmLanguage.json"
-        ))
-        .expect("the VS Code grammar");
-        let grammar: serde_json::Value =
-            serde_json::from_str(&grammar_src).expect("the grammar is valid JSON");
-
         // Rules that paint comments, literals, embedded text or names by their shape, not
         // vocabulary: their groups are units, captures or escapes, never words. Everything
         // else is a vocabulary rule whose parenthesised alternations are keyword literals.
@@ -2806,6 +2766,13 @@ mod tests {
             }
         }
 
+        let grammar_src = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/vscode-afkd/syntaxes/afkd.tmLanguage.json"
+        ))
+        .expect("the VS Code grammar");
+        let grammar: serde_json::Value =
+            serde_json::from_str(&grammar_src).expect("the grammar is valid JSON");
         let repository = grammar["repository"]
             .as_object()
             .expect("the grammar has a repository");
@@ -3130,6 +3097,7 @@ mod tests {
         // slots are all empty still probes), or a `with sandbox(…)` scope after an unconfined
         // command. Defining a sandbox is not confinement (ADR-0015 §2), triggers declare
         // nothing, and identical requirements de-duplicate across nodes.
+        type Names = &'static [&'static str];
         let sandboxed = |setting: &str, body: &str| {
             format!(
                 "import \"core\"; import \"core:interval\"\n\n\
@@ -3151,7 +3119,6 @@ mod tests {
              on_run proc(run: core.Run) {{\n    $ true\n  }}\n}}\n",
             sandboxed("sandbox repo_only", "$ true")
         );
-        type Names = &'static [&'static str];
         let rows: [(&str, String, Names, Names, Names); 8] = [
             ("a claude agent", agent("claude", ""), &["claude"], &[], &[]),
             (
@@ -4002,12 +3969,11 @@ from . import helper
     /// resolved, so the app must key its registry on one string and hand all three
     /// services one slot while each keeps its own level. `declaration` is the queue's.
     fn shared_lane_config(declaration: &str, unqueued: bool) -> [(&'static str, String); 2] {
-        let unqueued = match unqueued {
-            true => {
-                "unqueued :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
-                     on_run proc(run: core.Run) {\n    $ true\n  }\n}\n"
-            }
-            false => "",
+        let unqueued = if unqueued {
+            "unqueued :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
+                 on_run proc(run: core.Run) {\n    $ true\n  }\n}\n"
+        } else {
+            ""
         };
         [
             (
@@ -4393,7 +4359,7 @@ role = "worker"
         // never a `:0`, and the plugins that DID load still resolve beside it.
         // `installed_strict()` is the same walk, first-fault: daemon start, `doctor` and the
         // run path refuse where `validate` cards them all.
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let home = tempfile::tempdir().expect("tempdir");
         let root = config_dir_in(home.path()).join(paths::PLUGINS_SUBDIR_LEAF);
         for (name, proto) in [("linear", 2), ("aa", 3), ("zed", 4)] {

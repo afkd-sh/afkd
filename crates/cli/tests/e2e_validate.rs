@@ -9,12 +9,6 @@
 //! controlled `$HOME` [`dir_with_config`] seeds. Captures are piped (non-TTY), so colour is
 //! auto-stripped and the asserted bytes are the plain text.
 
-#![allow(
-    clippy::assert_is_empty,
-    clippy::nonminimal_bool,
-    reason = "cleared by the next change"
-)]
-
 use std::path::{Path, PathBuf};
 
 use common::*;
@@ -101,7 +95,7 @@ fn every_shipped_example_passes_the_real_validate_binary() {
     // something the walk skips.
     let strays: Vec<String> = files
         .iter()
-        .filter(|p| !p.extension().is_some_and(|ext| ext == "afkd"))
+        .filter(|p| p.extension().is_none_or(|ext| ext != "afkd"))
         .map(|p| relative(p))
         .filter(|p| !p.ends_with("README.md"))
         .collect();
@@ -480,5 +474,5 @@ fn validate_is_static_and_creates_no_run_artifacts() {
         !runs_root(dir.path()).exists(),
         "`validate` touched the filesystem — it must be config-only"
     );
-    assert!(run_logs(dir.path(), "worker").is_empty());
+    assert_eq!(run_logs(dir.path(), "worker"), [] as [PathBuf; 0]);
 }

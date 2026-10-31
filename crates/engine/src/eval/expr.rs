@@ -197,17 +197,18 @@ impl Evaluator<'_, '_> {
                     self.plugin_action(frame, install, action, args, ctx)?
                 }
                 Callee::Slot { instance, slot } => match self.eval(frame, instance, ctx)? {
-                    Val::Instance(instance) => match instance.slots.get(slot) {
-                        Some(identity) => self.call_proc(frame, identity, args, ctx)?,
-                        // A slot the instance leaves out does nothing (§5.11); its
-                        // arguments are still evaluated, as a call's are.
-                        None => {
+                    Val::Instance(instance) => {
+                        if let Some(identity) = instance.slots.get(slot) {
+                            self.call_proc(frame, identity, args, ctx)?
+                        } else {
+                            // A slot the instance leaves out does nothing (§5.11); its
+                            // arguments are still evaluated, as a call's are.
                             for arg in args {
                                 self.eval(frame, &arg.value, ctx)?;
                             }
                             Val::Unit
                         }
-                    },
+                    }
                     other => {
                         return Err(frame.fault(format!("{} has no slot {slot}", other.describe())))
                     }

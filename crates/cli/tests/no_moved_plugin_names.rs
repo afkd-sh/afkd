@@ -19,8 +19,6 @@
 //! a hyphen or a dot counts, one inside a longer identifier does not
 //! ([`a_name_inside_an_identifier_is_not_a_word`] pins that limit).
 
-#![allow(clippy::assert_is_empty, reason = "cleared by the next change")]
-
 use std::path::Path;
 use std::process::Command;
 
@@ -180,8 +178,8 @@ fn every_name_is_found_in_any_case_at_its_line() {
             "{name}"
         );
     }
-    assert!(mentions("").is_empty());
-    assert!(mentions("no tracker here\n\n").is_empty());
+    assert_eq!(mentions(""), [] as [(usize, String); 0]);
+    assert_eq!(mentions("no tracker here\n\n"), [] as [(usize, String); 0]);
 }
 
 #[test]
@@ -190,7 +188,10 @@ fn a_hosting_form_is_not_a_mention_but_a_bare_word_beside_it_is() {
     let line = "see https://github.com/afkd-sh/afkd, raw.githubusercontent.com, \
                 .github/workflows/ci.yml and GitHub Actions";
     assert!(mentions(line).is_empty(), "{line}");
-    assert!(mentions(&line.to_ascii_uppercase()).is_empty());
+    assert_eq!(
+        mentions(&line.to_ascii_uppercase()),
+        [] as [(usize, String); 0]
+    );
     let with_word = format!("{line}, or {host} itself");
     assert_eq!(mentions(&with_word), vec![(1, with_word.clone())]);
 }

@@ -343,7 +343,7 @@ mod tests {
         // No `top.afkd`: the defaults, and nothing to say.
         let (_dir, bare) = write_tree(&[("daemon.afkd", V2_MAIN)]);
         let client = client_in(&bare, &env_of(&[]));
-        assert!(client.notices.is_empty());
+        assert_eq!(client.notices, [] as [String; 0]);
         let config = client.config.expect("the defaults");
         assert_eq!(resolve_target(None, Some(&config)).addr, None);
         assert_eq!(config.keymap, Keymap::default());
@@ -397,7 +397,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"board\"\n"),
             (
                 "board/cards.afkd",
-                r##"import "core"
+                r#"import "core"
 
 import "@acme/kanban"
 
@@ -412,11 +412,11 @@ develop :: service(kanban) {
     $ make
   }
 }
-"##,
+"#,
             ),
             (
                 "board/elsewhere.afkd",
-                r##"import "core"
+                r#"import "core"
 
 import "@acme/absent"
 
@@ -426,7 +426,7 @@ stray :: service(kanban.pr) {
     $ make
   }
 }
-"##,
+"#,
             ),
             (
                 "plugins/@examples/web_ui.afkd",
@@ -435,7 +435,7 @@ stray :: service(kanban.pr) {
         ]);
         assert_eq!(
             rendered(&entry, &providers),
-            r##"board/cards.afkd:5:1: error: missing required setting "board" for service(kanban)
+            r#"board/cards.afkd:5:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"
@@ -477,7 +477,7 @@ plugins/@examples/web_ui.afkd:2:1: error: unknown setting "tokn" for plugin @exa
 tokn "s3cret"
 ^^^^
   hint: did you mean "token"?
-"##
+"#
         );
     }
 
@@ -488,7 +488,7 @@ tokn "s3cret"
         let (_dir, entry, providers) = installed_tree(&[
             (
                 "daemon.afkd",
-                r##"import "core"
+                r#"import "core"
 
 import "@acme/kanban"
 
@@ -513,7 +513,7 @@ reviews :: service(kanban.pr) {
     $ make review
   }
 }
-"##,
+"#,
             ),
             ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
         ]);
@@ -548,7 +548,7 @@ reviews :: service(kanban.pr) {
         let (_dir, entry, providers) = installed_tree(&[
             (
                 "daemon.afkd",
-                r##"import "core"
+                r#"import "core"
 
 import "@acme/kanban"
 
@@ -577,7 +577,7 @@ develop :: service(kanban) {
     $ make
   }
 }
-"##,
+"#,
             ),
             ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
         ]);

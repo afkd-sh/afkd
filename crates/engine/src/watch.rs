@@ -335,8 +335,8 @@ mod tests {
     fn filter(events: Vec<EventKind>, globs: &[&str], ignores: &[&str]) -> WatchFilter {
         WatchFilter::new(
             events,
-            globs.iter().map(|s| s.to_string()).collect(),
-            ignores.iter().map(|s| s.to_string()).collect(),
+            globs.iter().map(ToString::to_string).collect(),
+            ignores.iter().map(ToString::to_string).collect(),
             vec!["/work"],
         )
     }
@@ -496,7 +496,7 @@ mod tests {
             ),
         ];
         for (label, kinds, globs, ignores, roots, events) in rows {
-            let to_strings = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect();
+            let to_strings = |xs: &[&str]| xs.iter().map(ToString::to_string).collect();
             let f = WatchFilter::new(
                 kinds.to_vec(),
                 to_strings(globs),
@@ -766,7 +766,7 @@ mod tests {
         let passed: Vec<Option<Payload>> = runner.seen().into_iter().map(|c| c.payload).collect();
         let changes = |paths: &[&str]| {
             Some(Payload::Changes(
-                paths.iter().map(|p| p.to_string()).collect(),
+                paths.iter().map(ToString::to_string).collect(),
             ))
         };
         assert_eq!(

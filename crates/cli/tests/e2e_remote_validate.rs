@@ -21,12 +21,6 @@
 //! explicit `afkd reload`, none of which these tests send — if a config watcher ever lands, this
 //! is the test that becomes a race.
 
-#![allow(
-    clippy::bool_to_int_with_if,
-    clippy::needless_raw_string_hashes,
-    reason = "cleared by the next change"
-)]
-
 use std::time::Duration;
 
 use common::*;
@@ -53,7 +47,7 @@ const FRAGMENT: &str = "lunchbox/サービス-deployed-by-configuration-manageme
 /// listing is non-empty and has to cross the wire) and its `daemon` block: a paused queue — a
 /// *warning*, not an error — so the `✓ valid` arm carries findings of its own rather than
 /// comparing two empty stderrs.
-const CLEAN_ROOT: &str = r#"idle :: queue {
+const CLEAN_ROOT: &str = r"idle :: queue {
   capacity 0
 }
 
@@ -62,7 +56,7 @@ noop :: service(manual) {
     $ true
   }
 }
-"#;
+";
 
 /// The fragment, clean: one service the daemon can actually arm.
 const CLEAN_FRAGMENT: &str = r#"import "core"; import "core:interval"
@@ -219,7 +213,7 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
         );
         assert_eq!(
             remote_code,
-            Some(if clean { 0 } else { 1 }),
+            Some(i32::from(!clean)),
             "[{arm}] the exit gate is the local one, unchanged; stdout=\n{remote_out}"
         );
 

@@ -22,7 +22,7 @@
 //! the one census of the declared lanes the daemon's clients read.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::ThreadId;
 
 use afkd_lang::QueuePriority;
@@ -155,7 +155,7 @@ impl QueueSlot {
             let (next, _timeout) = self
                 .woken
                 .wait_timeout(state, STOP_POLL)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(PoisonError::into_inner);
             state = next;
         }
     }
@@ -242,7 +242,7 @@ impl std::fmt::Debug for QueueSlot {
             .field("name", &self.name)
             .field("held", &state.held)
             .field("capacity", &state.capacity)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

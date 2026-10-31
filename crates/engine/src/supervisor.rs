@@ -264,7 +264,7 @@ impl RetainedSpec {
                     &spec.report,
                     spec.sink.as_ref(),
                     &spec.control,
-                )
+                );
             })
             // A supervision thread that cannot spawn is unrecoverable; `expect` is denied
             // crate-wide, so `panic!` carries the error.
@@ -444,7 +444,7 @@ impl Supervisor {
     /// free of direct I/O.
     pub fn run(
         self,
-        signals: Arc<dyn SignalSource + Send + Sync>,
+        signals: &Arc<dyn SignalSource + Send + Sync>,
         groups: &dyn ProcessGroups,
         notify: &dyn Fn(&str),
     ) -> Shutdown {
@@ -459,7 +459,7 @@ impl Supervisor {
         let due = self.due.as_deref();
         let mut services = arm_all(self.services, &self.reporter, &self_tx, due);
 
-        spawn_forwarders(&tx, &signals, self.control, self_rx);
+        spawn_forwarders(&tx, signals, self.control, self_rx);
 
         // Phase 1, running: dispatch control until the first interrupt.
         let cx = Dispatch {
@@ -736,7 +736,6 @@ fn drain_or_force(
                     return Shutdown::Graceful;
                 }
             }
-            Ok(Event::Drained) => return Shutdown::Graceful,
             Ok(Event::Interrupt(Interrupt::Signal)) => {
                 groups.kill_all();
                 return Shutdown::Forced;
@@ -750,7 +749,8 @@ fn drain_or_force(
                     return Shutdown::Graceful;
                 }
             }
-            Err(_) => return Shutdown::Graceful,
+            // Drained, or every sender is gone: nothing is left to wait for.
+            Ok(Event::Drained) | Err(_) => return Shutdown::Graceful,
         }
     }
 }
@@ -1532,6 +1532,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     use std::sync::Arc as StdArc;
     use std::sync::Mutex;
+    use std::sync::PoisonError;
     use std::time::Duration;
 
     use afkd_lang::ir;
@@ -1611,7 +1612,7 @@ mod tests {
         let messages = Mutex::new(Vec::<String>::new());
         let notify = |m: &str| messages.lock().unwrap().push(m.to_owned());
 
-        let outcome = supervisor.run(signals, &groups, &notify);
+        let outcome = supervisor.run(&signals, &groups, &notify);
 
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(!groups.killed(), "graceful shutdown must not kill_all");
@@ -1737,7 +1738,7 @@ mod tests {
         let groups = MockProcessGroups::new();
         let notify = |_: &str| {};
 
-        let outcome = supervisor.run(signals, &groups, &notify);
+        let outcome = supervisor.run(&signals, &groups, &notify);
 
         assert_eq!(outcome, Shutdown::Graceful);
         assert_eq!(
@@ -1784,7 +1785,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&events, "paused:svc:true");
         assert!(
@@ -1842,7 +1843,7 @@ mod tests {
         let signals: Arc<dyn SignalSource + Send + Sync> = Arc::new(ScriptedSignals::new(1));
         let groups = MockProcessGroups::new();
 
-        let outcome = supervisor.run(signals, &groups, &|_: &str| {});
+        let outcome = supervisor.run(&signals, &groups, &|_: &str| {});
 
         assert_eq!(outcome, Shutdown::Graceful, "a bad service is not fatal");
         assert!(!groups.killed(), "no forced kill: this is graceful");
@@ -1894,7 +1895,7 @@ mod tests {
         let groups = MockProcessGroups::new();
         let notify = |_: &str| {};
 
-        let outcome = supervisor.run(signals, &groups, &notify);
+        let outcome = supervisor.run(&signals, &groups, &notify);
 
         assert_eq!(
             outcome,
@@ -1935,7 +1936,7 @@ mod tests {
         let groups = MockProcessGroups::new();
         let notify = |_: &str| {};
 
-        supervisor.run(signals, &groups, &notify);
+        supervisor.run(&signals, &groups, &notify);
 
         let seen = sandboxes.lock().unwrap();
         // init and cleanup both ran (two records), each under the service stack.
@@ -2073,7 +2074,7 @@ mod tests {
         let groups = MockProcessGroups::new();
         let notify = |_: &str| {};
 
-        supervisor.run(signals, &groups, &notify);
+        supervisor.run(&signals, &groups, &notify);
 
         assert_eq!(
             *events.lock().unwrap(),
@@ -2109,7 +2110,7 @@ mod tests {
         let groups = MockProcessGroups::new();
         let notify = |_: &str| {};
 
-        supervisor.run(signals, &groups, &notify);
+        supervisor.run(&signals, &groups, &notify);
 
         // The operator's copy names the v2 slot (§1.4), byte for byte.
         assert_eq!(
@@ -2412,7 +2413,7 @@ mod tests {
                 (
                     controls,
                     lines,
-                    events.iter().map(|e| e.to_string()).collect()
+                    events.iter().map(ToString::to_string).collect()
                 ),
                 "{label}"
             );
@@ -2501,7 +2502,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // The fault-stop lands without anyone asking for it: `hot` parks while the run
         // is still going, and `cold` keeps running right through it.
@@ -2547,7 +2548,7 @@ mod tests {
         let groups = MockProcessGroups::new();
         let notify = |_: &str| {};
 
-        let outcome = supervisor.run(signals, &groups, &notify);
+        let outcome = supervisor.run(&signals, &groups, &notify);
 
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(!groups.killed());
@@ -2600,7 +2601,7 @@ mod tests {
         }
 
         fn raise(&self, kind: Interrupt) {
-            let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let mut p = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             p.push_back(kind);
             self.woken.notify_one();
         }
@@ -2609,12 +2610,12 @@ mod tests {
     impl SignalSource for GatedSignals {
         fn next_interrupt(&self) -> Interrupt {
             self.reads.fetch_add(1, SeqCst);
-            let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let mut p = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
             loop {
                 if let Some(kind) = p.pop_front() {
                     return kind;
                 }
-                p = self.woken.wait(p).unwrap_or_else(|e| e.into_inner());
+                p = self.woken.wait(p).unwrap_or_else(PoisonError::into_inner);
             }
         }
     }
@@ -2743,7 +2744,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&log, "run: live");
         signals.release();
@@ -2775,7 +2776,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&log, "run: live");
         sender.send(ServiceControl::Restart { name: "svc".into() });
@@ -2809,7 +2810,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // Armed but idle: a `manual` service runs nothing on its own.
         wait_for(&events, "armed:svc");
@@ -2869,7 +2870,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&events, "armed:svc");
         sender.send(ServiceControl::Stop("svc".into()));
@@ -2937,7 +2938,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&events, "armed:svc");
         for command in [
@@ -3028,7 +3029,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&events, "armed:keep");
         // Insert the new service: it parks Stopped, emitting no armed/run yet.
@@ -3099,7 +3100,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&events, "armed:svc");
         sender.send(ServiceControl::Stop("svc".into()));
@@ -3167,7 +3168,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&events, "armed:svc");
         // Stage the replacement onto the RUNNING service: no re-arm, no paused edge — the
@@ -3236,7 +3237,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&events, "armed:afkd.discuss");
         wait_for(&events, "armed:afkd.triage");
@@ -3339,7 +3340,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&events, "armed:svc");
         sender.send(ServiceControl::Insert(Box::new(dup)));
@@ -3430,7 +3431,7 @@ mod tests {
     fn wait_flag_within(pair: &(Mutex<bool>, std::sync::Condvar), what: &str, deadline: Duration) {
         let (lock, cv) = pair;
         let expiry = std::time::Instant::now() + deadline;
-        let mut set = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut set = lock.lock().unwrap_or_else(PoisonError::into_inner);
         while !*set {
             assert!(
                 std::time::Instant::now() < expiry,
@@ -3438,7 +3439,7 @@ mod tests {
             );
             set = cv
                 .wait_timeout(set, Duration::from_millis(50))
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
     }
@@ -3456,16 +3457,16 @@ mod tests {
     /// `join_within(run, RUN_DEADLINE)` already fails on, loudly.
     fn wait_gate(pair: &(Mutex<bool>, std::sync::Condvar)) {
         let (lock, cv) = pair;
-        let mut set = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut set = lock.lock().unwrap_or_else(PoisonError::into_inner);
         while !*set {
-            set = cv.wait(set).unwrap_or_else(|p| p.into_inner());
+            set = cv.wait(set).unwrap_or_else(PoisonError::into_inner);
         }
     }
 
     /// Sets the boolean flag behind a `(Mutex<bool>, Condvar)` pair and wakes a waiter.
     fn set_flag(pair: &(Mutex<bool>, std::sync::Condvar)) {
         let (lock, cv) = pair;
-        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
         cv.notify_all();
     }
 
@@ -3476,7 +3477,10 @@ mod tests {
             // observes `entered` it can already read the token to await the flip. Then
             // block on the gate — IGNORING the stop token entirely (a run that does not
             // drain cooperatively).
-            *self.loop_stop.lock().unwrap_or_else(|p| p.into_inner()) = Some(base.stop.clone());
+            *self
+                .loop_stop
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(base.stop.clone());
             set_flag(&self.entered);
             wait_gate(&self.gate);
             Signal::Proceed
@@ -3563,14 +3567,14 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // Wait until a run is actually in flight (and stuck on the gate). By the time
         // `entered` is set the run has already published this loop's stop token.
         wait_flag(&entered, "entered");
         let stop = loop_stop
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .expect("the in-flight run publishes its loop stop before signalling entered");
 
@@ -3673,7 +3677,7 @@ mod tests {
 
         let (done_tx, done_rx) = mpsc::channel();
         let run = thread::spawn(move || {
-            let outcome = supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {});
+            let outcome = supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {});
             let _ = done_tx.send(outcome);
         });
 
@@ -3682,7 +3686,7 @@ mod tests {
         wait_flag(&entered_a, "entered_a");
         let stop_a = loop_stop_a
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .expect("A's in-flight run publishes its loop stop before signalling entered");
         sender.send(ServiceControl::Stop("A".into()));
@@ -3844,7 +3848,7 @@ mod tests {
 
         let (done_tx, done_rx) = mpsc::channel();
         let run = thread::spawn(move || {
-            let outcome = supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {});
+            let outcome = supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {});
             let _ = done_tx.send(outcome);
         });
 
@@ -3853,7 +3857,7 @@ mod tests {
         wait_flag(&entered_a, "entered_a");
         let stop_a = loop_stop_a
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .expect("A's in-flight run publishes its loop stop before signalling entered");
         sender.send(ServiceControl::Stop("A".into()));
@@ -4081,8 +4085,8 @@ mod tests {
         }
     }
 
-    const HOURS_3: Duration = Duration::from_secs(3 * 3600);
-    const MINUTES_45: Duration = Duration::from_secs(45 * 60);
+    const HOURS_3: Duration = Duration::from_hours(3);
+    const MINUTES_45: Duration = Duration::from_mins(45);
     const MINUTE_1: Duration = Duration::from_secs(60);
 
     /// The quit fixture's reporter: [`StoppingRecorder`]'s edges plus the two a later band
@@ -4179,7 +4183,7 @@ mod tests {
                         lock(&notes_for_run).push(line.to_owned());
                     }
                 };
-                supervisor.run(sig_for_run, groups_for_run.as_ref(), &notify)
+                supervisor.run(&sig_for_run, groups_for_run.as_ref(), &notify)
             });
             let rig = Self {
                 events,
@@ -4520,12 +4524,12 @@ mod tests {
         // and not dropped.
         let log = Arc::new(Mutex::new(Vec::new()));
         let active_runs = ActiveRuns::new();
-        let (long, long_probe) = quit_probe_service("long", &log, Drive::Idle);
+        let (long_service, long_probe) = quit_probe_service("long", &log, Drive::Idle);
         let (mid, mid_probe) =
             quit_probe_service("mid", &log, Drive::Busy(Arc::clone(&active_runs)));
         let times = FixedTimes::new(&[("long", HOURS_3), ("mid", MINUTES_45)]);
         let (rig, run) = QuitRig::spawn(
-            vec![long, mid],
+            vec![long_service, mid],
             &QuitRecorder::new(),
             &active_runs,
             times,
@@ -4753,7 +4757,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // A run is in flight and stuck on the gate.
         wait_flag(&entered, "entered");
@@ -4976,7 +4980,10 @@ mod tests {
             // live-body counter, then block on the gate — holding `active == 1` — so the
             // service is provably `Stopping` with an unfinished arm while the test attempts
             // its racing re-arm.
-            *self.loop_stop.lock().unwrap_or_else(|p| p.into_inner()) = Some(base.stop.clone());
+            *self
+                .loop_stop
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(base.stop.clone());
             self.bump();
             set_flag(&self.entered);
             wait_gate(&self.gate);
@@ -5038,7 +5045,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // --- Phase A: a re-arm that RACES an unfinished arm --------------------------
         // Pin the service `Stopping` with its run in flight (`active == 1`), then attempt a
@@ -5051,7 +5058,7 @@ mod tests {
         sender.send(ServiceControl::Stop("svc".into()));
         let stop = loop_stop
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .expect("the in-flight run publishes its loop stop before signalling entered");
         assert!(
@@ -5220,7 +5227,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // A run is in flight and stuck on the gate.
         wait_flag(&entered, "entered");
@@ -5270,7 +5277,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_for(&events, "paused:svc:true"); // boot-parked, never armed
         sender.send(ServiceControl::Restart { name: "svc".into() });
@@ -5312,7 +5319,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         wait_flag(&entered, "entered");
         sender.send(ServiceControl::Stop("svc".into()));
@@ -5370,7 +5377,7 @@ mod tests {
     /// alone by every clear.
     const DUE_OWNER: &str = "lunchbox.reports";
     const DUE_SIBLING: &str = "lunchbox.sweep";
-    const DUE_GAP: Duration = Duration::from_secs(12 * 3600);
+    const DUE_GAP: Duration = Duration::from_hours(12);
 
     /// A journal holding a record for both services, as a previous run left it.
     fn seeded_due() -> Arc<RecordingDueJournal> {
@@ -5569,7 +5576,7 @@ mod tests {
         let groups = MockProcessGroups::new();
 
         assert_eq!(
-            supervisor.run(signals, &groups, &|_| {}),
+            supervisor.run(&signals, &groups, &|_| {}),
             Shutdown::Graceful
         );
 
@@ -5587,7 +5594,7 @@ mod tests {
     /// The period the mid-run owner's trigger re-anchors to after its run — distinct
     /// from the seeded [`DUE_GAP`], so *pre-run*, *post-run* and *absent* are three
     /// telling-apart values and no assertion below can pass vacuously.
-    const DUE_PERIOD: Duration = Duration::from_secs(24 * 3600);
+    const DUE_PERIOD: Duration = Duration::from_hours(24);
 
     /// The `catch_up` twin of [`gated_service`]: the same gate-blocked run, but on a real
     /// `every 24h` [`IntervalTrigger`] bound to `journal` under `name`. So the arm restores
@@ -5684,7 +5691,7 @@ mod tests {
 
         /// Blocks for the owner's joiner to report its thread joined — the terminal edge
         /// `finish_stop` rides.
-        fn joined(&self, rx: &mpsc::Receiver<Event>) {
+        fn joined(rx: &mpsc::Receiver<Event>) {
             let Ok(Event::Stopped(name)) = rx.recv() else {
                 panic!("an off-loaded stop must report its join");
             };
@@ -5722,7 +5729,7 @@ mod tests {
             &due,
         );
         run.release();
-        run.joined(&rx);
+        MidRun::joined(&rx);
         assert!(finish_stop(
             DUE_OWNER,
             &mut run.services,
@@ -5874,7 +5881,7 @@ mod tests {
             &due,
         );
         run.release();
-        run.joined(&rx);
+        MidRun::joined(&rx);
         assert!(finish_stop(
             DUE_OWNER,
             &mut run.services,
@@ -6192,7 +6199,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // The first arm crashed on its `init` — the alarm the operator sees, emitted the
         // instant the fault lands, while the crashed thread is still in its `cleanup`.
@@ -6406,7 +6413,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // The alarm the operator sees, emitted the instant the drive gives up — while the
         // crashed thread is still in its `cleanup`.
@@ -6888,13 +6895,13 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // A run is in flight and stuck on the gate; it has published this loop's stop token.
         wait_flag(&entered, "entered");
         let stop = loop_stop
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .expect("the in-flight run publishes its loop stop before signalling entered");
 
@@ -7026,8 +7033,8 @@ mod tests {
         let draining = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let notified = Arc::clone(&draining);
         let run = thread::spawn(move || {
-            supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {
-                set_flag(&notified)
+            supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {
+                set_flag(&notified);
             })
         });
 
@@ -7193,7 +7200,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // Reload "added": park the recipe, then arm it.
         sender.send(ServiceControl::Insert(Box::new(recipe)));
@@ -7274,7 +7281,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // The service stopped ITSELF: nothing else ever sent a control on this run.
         wait_for(&events, "paused:svc:true");
@@ -7406,7 +7413,7 @@ mod tests {
         let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
             Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, &MockProcessGroups::new(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, &MockProcessGroups::new(), &|_| {}));
         (sender, events, signals, run)
     }
 
@@ -7977,7 +7984,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // Wait until the run is actually in flight, then stop it with a `wait true` waiter.
         wait_flag(&entered, "entered");
@@ -8485,7 +8492,7 @@ mod tests {
                 open = self
                     .changed
                     .wait(open)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .unwrap_or_else(PoisonError::into_inner);
             }
         }
 
@@ -8581,7 +8588,7 @@ mod tests {
         let groups_for_run = Arc::clone(&groups);
         let log = Arc::clone(&shared.log);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         let deadline = std::time::Instant::now() + RUN_DEADLINE;
         loop {
@@ -8655,7 +8662,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // Both arm while the test still holds the lane — the un-queued `init` is what
         // makes `a`'s arm possible at all.
@@ -8921,7 +8928,7 @@ mod tests {
         let groups = Arc::new(MockProcessGroups::new());
         let groups_for_run = Arc::clone(&groups);
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, groups_for_run.as_ref(), &|_| {}));
 
         // Both runs announce their wait and then park on the lane the test holds.
         wait_for(&events, "queued:a:heavy");
@@ -9036,7 +9043,7 @@ mod tests {
         let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
             Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
         let run =
-            thread::spawn(move || supervisor.run(sig_for_run, &MockProcessGroups::new(), &|_| {}));
+            thread::spawn(move || supervisor.run(&sig_for_run, &MockProcessGroups::new(), &|_| {}));
         (sender, signals, run)
     }
 

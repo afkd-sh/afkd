@@ -15,8 +15,6 @@
 //! arrives must **fail**, not hang. No network anywhere — the only sockets are the daemon's
 //! own and a loopback listener the example binds.
 
-#![allow(clippy::needless_continue, reason = "cleared by the next change")]
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -321,7 +319,7 @@ impl Sse {
                 Ok(_) => return Some(line.trim_end().to_owned()),
                 // A quiet stream is not a dead one: the read timeout is short so the
                 // deadline, not the socket, decides when this leg gives up.
-                Err(_) if Instant::now() < deadline => continue,
+                Err(_) if Instant::now() < deadline => {}
                 Err(_) => return None,
             }
         }

@@ -26,12 +26,6 @@
 //! between the comment and the allow reads as unjustified — write the justification
 //! immediately above the attribute stack's allow, or trail it on the same line.
 
-#![allow(
-    clippy::assert_is_empty,
-    clippy::single_char_pattern,
-    reason = "cleared by the next change"
-)]
-
 use std::path::{Path, PathBuf};
 
 /// The crate root of the workspace, reached from this crate the way the `llms.txt`
@@ -78,7 +72,7 @@ fn unjustified_allows(source: &str) -> Vec<Unjustified> {
         .enumerate()
         .filter(|(_, line)| is_dead_code_allow(line))
         .filter(|(i, line)| {
-            let trailing = line.split_once("]").is_some_and(|(_, rest)| {
+            let trailing = line.split_once(']').is_some_and(|(_, rest)| {
                 let rest = rest.trim_start();
                 rest.starts_with("//")
             });
@@ -226,6 +220,6 @@ fn decoys() {
     );
 
     // An empty source, and one with no allow at all, are silent.
-    assert!(unjustified_allows("").is_empty());
-    assert!(unjustified_allows("fn main() {}\n").is_empty());
+    assert_eq!(unjustified_allows(""), [] as [Unjustified; 0]);
+    assert_eq!(unjustified_allows("fn main() {}\n"), [] as [Unjustified; 0]);
 }

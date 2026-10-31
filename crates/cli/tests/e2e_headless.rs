@@ -7,12 +7,6 @@
 //! *liveness* observable — what turns "the parked add never ran" from a sleep into a barrier
 //! ([`wait_for_further_runs`]).
 
-#![allow(
-    clippy::map_unwrap_or,
-    clippy::needless_raw_string_hashes,
-    reason = "cleared by the next change"
-)]
-
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
@@ -55,14 +49,14 @@ fn guarded_service(name: &str) -> String {
 /// `name` so a service in a package still counts into a plain filename.
 fn counting_service(name: &str, file: &str) -> String {
     format!(
-        r#"{name} :: service(interval) {{
+        r"{name} :: service(interval) {{
   every 100ms
 
   on_run proc(run: core.Run) {{
     $ echo ran >> {file}
   }}
 }}
-"#
+"
     )
 }
 
@@ -330,8 +324,7 @@ demo :: service(interval) {
     let logs = run_logs(dir.path(), "demo");
     assert!(
         logs.iter().any(|p| std::fs::read_to_string(p)
-            .map(|s| s.contains("[RUN] run_agent") && s.contains("STREAMED-AGENT-LINE"))
-            .unwrap_or(false)),
+            .is_ok_and(|s| s.contains("[RUN] run_agent") && s.contains("STREAMED-AGENT-LINE"))),
         "run.log carries both the narration and the verbatim agent line; logs={logs:?}"
     );
     assert_eq!(out.status.code(), Some(0), "SIGINT drains → exit 0");

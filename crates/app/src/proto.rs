@@ -599,6 +599,10 @@ pub struct ViewState {
 
 /// Skips predicate for [`ViewState`]'s bools, so a default frame is byte-identical to one
 /// from a peer that never knew the field.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `skip_serializing_if` hands its predicate a `&T`"
+)]
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -621,6 +625,11 @@ pub struct LaneState {
 /// needs without the daemon config. Every field past `state` defaults, so an older daemon's
 /// entry still decodes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a wire frame: each `bool` is a JSON field the top client reads, so an enum \
+              would change the wire format"
+)]
 pub struct ServiceState {
     /// The service's name.
     pub name: String,
@@ -1327,9 +1336,9 @@ mod tests {
                 format!(r#"{{"type":"event","event":"run_queue_entered","service":"{busy}"}}"#),
             ),
         ] {
-            let line = to_line(&frame);
-            assert_eq!(line, pinned, "{label}");
-            assert_eq!(from_line::<Frame>(&line).unwrap(), frame, "{label}");
+            let wire = to_line(&frame);
+            assert_eq!(wire, pinned, "{label}");
+            assert_eq!(from_line::<Frame>(&wire).unwrap(), frame, "{label}");
         }
         // The block's two node kinds spell their own tags, so an older peer degrades them
         // alone, and a run's mid-run wait rides the snapshot only while it waits.
@@ -1337,9 +1346,9 @@ mod tests {
             (NodeKind::Queue, r#""queue""#),
             (NodeKind::QueueWait, r#""queue_wait""#),
         ] {
-            let line = serde_json::to_string(&kind).unwrap();
-            assert_eq!(line, tag);
-            assert_eq!(serde_json::from_str::<NodeKind>(&line).unwrap(), kind);
+            let wire = serde_json::to_string(&kind).unwrap();
+            assert_eq!(wire, tag);
+            assert_eq!(serde_json::from_str::<NodeKind>(&wire).unwrap(), kind);
         }
         let idle: ServiceState = from_line(r#"{"name":"媒体.ingest.1","state":"busy"}"#).unwrap();
         let waiting = ServiceState {
@@ -1347,12 +1356,12 @@ mod tests {
             waiting_on: Some(lane.into()),
             ..idle.clone()
         };
-        let line = to_line(&waiting);
+        let wire = to_line(&waiting);
         assert!(
-            line.contains(&format!(r#""waiting_on":"{lane}""#)),
-            "{line}"
+            wire.contains(&format!(r#""waiting_on":"{lane}""#)),
+            "{wire}"
         );
-        assert_eq!(from_line::<ServiceState>(&line).unwrap(), waiting);
+        assert_eq!(from_line::<ServiceState>(&wire).unwrap(), waiting);
         assert!(!to_line(&idle).contains("waiting_on"));
         assert_eq!(
             PROTO_VERSION, 1,
@@ -1652,10 +1661,10 @@ mod tests {
                 r#""queue_parallelism":32"#,
             ),
         ] {
-            let line = to_line(&state(lane, capacity));
-            assert!(line.contains(pinned), "{capacity:?} spelled as {line}");
+            let wire = to_line(&state(lane, capacity));
+            assert!(wire.contains(pinned), "{capacity:?} spelled as {wire}");
             assert_eq!(
-                from_line::<ServiceState>(&line).unwrap(),
+                from_line::<ServiceState>(&wire).unwrap(),
                 state(lane, capacity)
             );
         }

@@ -54,16 +54,6 @@
 // The allow is per-file rather than per-item because that membership changes with
 // every test file added or removed.
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
-#![allow(
-    clippy::borrow_as_ptr,
-    clippy::map_unwrap_or,
-    clippy::ptr_as_ptr,
-    clippy::redundant_closure_for_method_calls,
-    clippy::ref_as_ptr,
-    clippy::single_match_else,
-    reason = "cleared by the next change"
-)]
-
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};
@@ -452,7 +442,7 @@ impl PtyMaster {
             let n = unsafe {
                 libc::write(
                     self.fd.as_raw_fd(),
-                    bytes[written..].as_ptr() as *const libc::c_void,
+                    bytes[written..].as_ptr().cast::<libc::c_void>(),
                     bytes.len() - written,
                 )
             };
@@ -478,14 +468,14 @@ pub(crate) fn open_pty(winsize: Option<libc::winsize>) -> (OwnedFd, OwnedFd) {
     let mut slave_fd: libc::c_int = -1;
     let ws_ptr = winsize
         .as_ref()
-        .map_or(std::ptr::null(), |w| w as *const libc::winsize);
+        .map_or(std::ptr::null(), std::ptr::from_ref::<libc::winsize>);
     // SAFETY: `master_fd` and `slave_fd` are live, writable `c_int`s, the name and termios
     // pointers are null, which `openpty` accepts, and `ws_ptr` is null or points into
     // `winsize`, which outlives the call.
     let rc = unsafe {
         libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
+            &raw mut master_fd,
+            &raw mut slave_fd,
             std::ptr::null_mut(),
             std::ptr::null(),
             ws_ptr,
@@ -629,7 +619,7 @@ impl CapturedTui {
             });
             if selected {
                 let text: String = (0..cols)
-                    .filter_map(|c| screen.cell(r, c).map(|cell| cell.contents()))
+                    .filter_map(|c| screen.cell(r, c).map(vt100::Cell::contents))
                     .collect();
                 out.push(text.trim_end().to_owned());
             }
@@ -757,7 +747,7 @@ pub(crate) fn spawn_captured_sized(
             let n = unsafe {
                 libc::read(
                     read_master.as_raw_fd(),
-                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.as_mut_ptr().cast::<libc::c_void>(),
                     buf.len(),
                 )
             };
@@ -842,7 +832,7 @@ pub(crate) fn run_with_stderr_on_pty(dir: &Path, args: &[&str]) -> PtyRun {
             let n = unsafe {
                 libc::read(
                     master.as_raw_fd(),
-                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.as_mut_ptr().cast::<libc::c_void>(),
                     buf.len(),
                 )
             };
@@ -992,7 +982,7 @@ pub(crate) fn spawn_headless_capped(
                     rlim_cur: value,
                     rlim_max: value,
                 };
-                match libc::setrlimit(resource, &bound) {
+                match libc::setrlimit(resource, &raw const bound) {
                     0 => Ok(()),
                     _ => Err(std::io::Error::last_os_error()),
                 }
@@ -1063,12 +1053,11 @@ impl StreamingDaemon {
         std::thread::spawn(move || {
             let _ = tx.send(child.wait_with_output());
         });
-        let mut out = match rx.recv_timeout(budget) {
-            Ok(res) => res.expect("collect child output"),
-            Err(_) => {
-                let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
-                panic!("afkd (pid {pid}) did not exit within {budget:?}");
-            }
+        let mut out = if let Ok(res) = rx.recv_timeout(budget) {
+            res.expect("collect child output")
+        } else {
+            let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
+            panic!("afkd (pid {pid}) did not exit within {budget:?}");
         };
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
@@ -1177,12 +1166,11 @@ pub(crate) fn wait_or_kill(child: Daemon, budget: Duration) -> Output {
     std::thread::spawn(move || {
         let _ = tx.send(child.wait_with_output());
     });
-    match rx.recv_timeout(budget) {
-        Ok(res) => res.expect("collect child output"),
-        Err(_) => {
-            let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
-            panic!("afkd (pid {pid}) did not exit within {budget:?}");
-        }
+    if let Ok(res) = rx.recv_timeout(budget) {
+        res.expect("collect child output")
+    } else {
+        let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
+        panic!("afkd (pid {pid}) did not exit within {budget:?}");
     }
 }
 
@@ -1560,8 +1548,7 @@ fn git(dir: &Path, args: &[&str]) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .is_ok_and(|s| s.success());
     assert!(ok, "git {args:?} failed");
 }
 
@@ -1572,8 +1559,7 @@ pub(crate) fn git_available() -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 /// Whether `bwrap` is on PATH (the sandbox-nesting suite skips loudly if it is
@@ -1586,8 +1572,7 @@ pub(crate) fn bwrap_available() -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 /// A **preflight probe**: can a confined run actually execute on this host? Spawns
@@ -1656,8 +1641,7 @@ pub(crate) fn python3_available() -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 /// The absolute path to the first `python3` on `PATH`. A bundled-skill test

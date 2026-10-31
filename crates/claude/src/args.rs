@@ -148,6 +148,16 @@ mod tests {
 
     #[test]
     fn build_args_per_shape() {
+        // (config, granted dirs, staged plugin dir, session, delivery, the argv after
+        // HEAD). Exact vectors, so each row also forbids every flag it does not list.
+        type Case<'a> = (
+            &'a ClaudeAgentConfig,
+            &'a [&'a str],
+            Option<&'a Path>,
+            Option<&'a SessionArgs>,
+            PromptDelivery,
+            Vec<&'a str>,
+        );
         // The fixed prefix every launch carries.
         const HEAD: [&str; 4] = ["-p", "--output-format", "stream-json", "--verbose"];
         let resume = SessionArgs {
@@ -174,16 +184,6 @@ mod tests {
         };
         let bare = ClaudeAgentConfig::default();
         let plugin = Path::new("/scratch/run1/claude-plugin");
-        // (config, granted dirs, staged plugin dir, session, delivery, the argv after
-        // HEAD). Exact vectors, so each row also forbids every flag it does not list.
-        type Case<'a> = (
-            &'a ClaudeAgentConfig,
-            &'a [&'a str],
-            Option<&'a Path>,
-            Option<&'a SessionArgs>,
-            PromptDelivery,
-            Vec<&'a str>,
-        );
         let cases: Vec<Case<'_>> = vec![
             // No default floor: afkd emits no tool-permission flag and no
             // `--permission-mode` the operator did not write, so the vendor CLI's own

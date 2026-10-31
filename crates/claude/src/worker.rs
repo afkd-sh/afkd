@@ -248,9 +248,10 @@ impl Worker for ClaudeWorker {
         let session = plan_session(cfg, task);
         // An attached inbox means a producer may speak mid-run, the only reason to pay for a
         // launch that stays open.
-        let delivery = match task.inbox.is_attached() {
-            true => PromptDelivery::Streamed,
-            false => PromptDelivery::Positional,
+        let delivery = if task.inbox.is_attached() {
+            PromptDelivery::Streamed
+        } else {
+            PromptDelivery::Positional
         };
         let mk_args = |session: Option<&crate::args::SessionArgs>| {
             build_args(
@@ -437,6 +438,7 @@ mod tests {
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
     use std::sync::Mutex;
+    use std::sync::PoisonError;
 
     /// A confiner recording the **composed** policy it saw **and** returning a
     /// non-empty launch plan whose launcher script `touch`es a marker, then execs
@@ -452,7 +454,7 @@ mod tests {
         fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
             self.seen
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .push(policy.clone());
             Ok(LaunchPlan {
                 launcher: vec![self.launcher.to_string_lossy().into_owned()],
@@ -517,9 +519,9 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&body).expect("valid JSON on disk");
         assert_eq!(value["name"], crate::plugin::PLUGIN_NAME);
 
-        let blocked = blocker.join("claude-plugin");
-        assert_eq!(run(&blocked), RunOutcome::NoReply);
-        assert!(!crate::plugin::manifest_path(&blocked).exists());
+        let under_file = blocker.join("claude-plugin");
+        assert_eq!(run(&under_file), RunOutcome::NoReply);
+        assert!(!crate::plugin::manifest_path(&under_file).exists());
     }
 
     #[test]
@@ -669,10 +671,10 @@ mod tests {
         // result slot: the task started before the final result and was notified only
         // after it, so claude killed it with the run — not a finish.
         use crate::stream::task_fixtures::*;
-        let (_dir, script) = shell_stub(&format!(
+        let (dir, script) = shell_stub(&format!(
             "printf '%s\\n' '{BG_CHANGED_ON}' '{BG_STARTED}' '{SUCCESS_ENVELOPE}' '{BG_CHANGED_OFF}' '{BG_KILLED}' '{BG_STOPPED}'"
         ));
-        let task = WorkerTask::new("builder", "claude", "go", _dir.path());
+        let task = WorkerTask::new("builder", "claude", "go", dir.path());
         assert_eq!(
             run_until_launched(&stub_worker(&script), &task),
             RunOutcome::Abandoned { pending: 1 }
@@ -748,7 +750,7 @@ mod tests {
         // buffered-to-exit emission); stderr is streamed raw with the `:err` tag; and the
         // result envelope still classifies `Finished`. A multi-line `tool_result` body is
         // framed with the source prefix on every physical line, no bare line.
-        let (_dir, script) = shell_stub(&format!(
+        let (dir, script) = shell_stub(&format!(
             "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TEXT}' '{STREAM_TOOL}' '{STREAM_TOOL_RESULT}' '{SUCCESS_ENVELOPE}'\necho oops 1>&2"
         ));
         let worker = ClaudeWorker::with_program(
@@ -764,7 +766,7 @@ mod tests {
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
             }),
-            ..WorkerTask::new("selfdev_critic", "claude", "go", _dir.path())
+            ..WorkerTask::new("selfdev_critic", "claude", "go", dir.path())
         };
 
         let outcome = run_until_launched(&worker, &task);
@@ -845,11 +847,14 @@ mod tests {
         struct Recorder(Mutex<Vec<TraceEvent>>);
         impl TraceSink for Recorder {
             fn emit(&self, ev: TraceEvent) {
-                self.0.lock().unwrap_or_else(|p| p.into_inner()).push(ev);
+                self.0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(ev);
             }
         }
 
-        let (_dir, script) = shell_stub(&format!(
+        let (dir, script) = shell_stub(&format!(
             "printf '%s\\n' '{STREAM_INIT}' '{STREAM_TOOL_USE_ID}' '{STREAM_TOOL_RESULT_ID}' '{SUCCESS_ENVELOPE}'"
         ));
         let worker = ClaudeWorker::with_program(
@@ -877,14 +882,14 @@ mod tests {
             run_token: "run-trace".into(),
             trace: Some(handle.clone()),
             trace_parent: Some(agent_id),
-            ..WorkerTask::new("planner", "claude", "go", _dir.path())
+            ..WorkerTask::new("planner", "claude", "go", dir.path())
         };
 
         let outcome = run_until_launched(&worker, &task);
         handle.closed(agent_id, NodeStatus::Ok, 0, None, None, None, None);
         assert!(matches!(outcome, RunOutcome::Finished { .. }));
 
-        let events = rec.0.lock().unwrap_or_else(|p| p.into_inner());
+        let events = rec.0.lock().unwrap_or_else(PoisonError::into_inner);
         // Exactly one `Tool` node opened, parented UNDER the agent node.
         let tool_nodes: Vec<&TraceNode> = events
             .iter()
@@ -1069,7 +1074,7 @@ done"#,
         );
         // The port saw the COMPOSED policy — proof `compose` ran before `confine`. A
         // retried launch composes once per attempt, so read the LAST one.
-        let recorded_policy = seen.lock().unwrap_or_else(|p| p.into_inner());
+        let recorded_policy = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let rp = recorded_policy
             .last()
             .expect("the confiner composed at least one policy");

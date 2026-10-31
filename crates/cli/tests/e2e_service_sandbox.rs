@@ -22,8 +22,6 @@
 //! and binds it `read_write` in the policy, which is also what keeps v2's "`work_dir` is not
 //! under a path the sandbox binds" warning (lang-v2 §10.1) quiet.
 
-#![allow(clippy::map_unwrap_or, reason = "cleared by the next change")]
-
 mod common;
 
 use common::*;
@@ -63,8 +61,7 @@ fn can_confine() -> bool {
             "/usr/bin/true",
         ])
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .is_ok_and(|s| s.success());
     if !ok {
         eprintln!(
             "SKIP e2e_service_sandbox live: `bwrap` + unprivileged user namespaces not \
@@ -181,9 +178,9 @@ fn service_sandbox_property_confines_on_start_and_on_run() {
 /// sandbox, so a host with unusable user namespaces still runs this test correctly.
 fn bwrap_on_path() -> bool {
     let ok = cfg!(target_os = "linux")
-        && std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).any(|dir| dir.join("bwrap").is_file()))
-            .unwrap_or(false);
+        && std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join("bwrap").is_file())
+        });
     if !ok {
         eprintln!(
             "SKIP e2e_service_sandbox booted: no `bwrap` on PATH, so a config applying a \

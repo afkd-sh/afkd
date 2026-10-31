@@ -445,7 +445,7 @@ pub(crate) fn update_report(report: &UpdateReport) {
         let line = update_line(entry);
         match entry.outcome {
             UpdateOutcome::Advanced { .. } | UpdateOutcome::AlreadyCurrent { .. } => {
-                println!("{line}")
+                println!("{line}");
             }
             UpdateOutcome::Refused { .. } | UpdateOutcome::Failed { .. } => eprintln!("{line}"),
         }
@@ -851,7 +851,7 @@ pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
                 ConfigWarning::UnknownModel { .. } | ConfigWarning::UnbundledSkill { .. }
             )
         })
-        .map(|w| w.to_string())
+        .map(ToString::to_string)
         .collect()
 }
 

@@ -211,7 +211,7 @@ enum JsonlRunRecord {
 
 /// A `Closed` line's `out` object, externally tagged: `{"lines":N}`, `{"bytes":N}` or
 /// `{"diff":{…}}`.
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum JsonlOut {
     Lines(u64),
@@ -267,7 +267,6 @@ fn kind_from_str(kind: &str) -> NodeKind {
     match kind {
         "workflow" => NodeKind::Workflow,
         "agent" => NodeKind::Agent,
-        "cmd" => NodeKind::Cmd,
         "tool" => NodeKind::Tool,
         "sandbox" => NodeKind::Sandbox,
         "worktree" => NodeKind::Worktree,
@@ -279,6 +278,7 @@ fn kind_from_str(kind: &str) -> NodeKind {
         "sleep" => NodeKind::Sleep,
         "fs" => NodeKind::Fs,
         "lifecycle" => NodeKind::Lifecycle,
+        // `cmd`, and an unknown kind.
         _ => NodeKind::Cmd,
     }
 }
@@ -287,10 +287,10 @@ fn kind_from_str(kind: &str) -> NodeKind {
 fn status_from_str(status: &str) -> NodeStatus {
     match status {
         "ok" => NodeStatus::Ok,
-        "failed" => NodeStatus::Failed,
         "skipped" => NodeStatus::Skipped,
         "killed" => NodeStatus::Killed,
         "running" => NodeStatus::Running,
+        // `failed`, and an unknown status.
         _ => NodeStatus::Failed,
     }
 }
@@ -329,12 +329,14 @@ fn parse_at_opt(s: &str) -> Option<StampTime> {
 
 /// A monotone key ordering two civil stamps, zone-naive like the run's own.
 fn epoch_key(t: &StampTime) -> i64 {
-    ((((((t.year as i64 * 13 + t.month as i64) * 32 + t.day as i64) * 24 + t.hour as i64) * 60
-        + t.minute as i64)
+    ((((((i64::from(t.year) * 13 + i64::from(t.month)) * 32 + i64::from(t.day)) * 24
+        + i64::from(t.hour))
         * 60
-        + t.second as i64)
+        + i64::from(t.minute))
+        * 60
+        + i64::from(t.second))
         * 1000)
-        + t.millis as i64
+        + i64::from(t.millis)
 }
 
 #[cfg(test)]

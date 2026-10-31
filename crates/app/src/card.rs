@@ -96,32 +96,31 @@ pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> 
         // on an empty file key, the diagnosis order, with no include trail.
         let manifest = matches!(e.error, ConfigError::PluginManifest { .. });
         let file = e.file.display().to_string();
-        let sort_key = match manifest {
-            true => (String::new(), 0),
-            false => (file.clone(), e.error.line().unwrap_or(0)),
+        let sort_key = if manifest {
+            (String::new(), 0)
+        } else {
+            (file.clone(), e.error.line().unwrap_or(0))
         };
-        let (trail, block, json) = match &e.error {
-            ConfigError::Lang { rendered, json, .. } => {
-                (String::new(), rendered.clone(), json.clone())
-            }
-            _ => {
-                let trail = match manifest {
-                    true => String::new(),
-                    false => trail_for(&file, root),
-                };
-                let line = e.error.line();
-                (
-                    trail,
-                    String::new(),
-                    v1_json(
-                        &file,
-                        line,
-                        "error",
-                        &e.error.card_message(),
-                        &e.error.fix_note(),
-                    ),
-                )
-            }
+        let (trail, block, json) = if let ConfigError::Lang { rendered, json, .. } = &e.error {
+            (String::new(), rendered.clone(), json.clone())
+        } else {
+            let trail = if manifest {
+                String::new()
+            } else {
+                trail_for(&file, root)
+            };
+            let line = e.error.line();
+            (
+                trail,
+                String::new(),
+                v1_json(
+                    &file,
+                    line,
+                    "error",
+                    &e.error.card_message(),
+                    &e.error.fix_note(),
+                ),
+            )
         };
         rows.push((
             CardRow {

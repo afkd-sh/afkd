@@ -507,7 +507,7 @@ impl Autoscale {
         let Some(me) = self.me.upgrade() else {
             return;
         };
-        let built = crate::build_selected(
+        let minted = crate::build_selected(
             &build.providers,
             &cfg,
             Some(&copy.name),
@@ -519,7 +519,7 @@ impl Autoscale {
             Some(me as Arc<dyn Reporter>),
             build.format,
         );
-        let recipe = match built.map(|mut v| v.pop()) {
+        let recipe = match minted.map(|mut v| v.pop()) {
             Ok(Some(recipe)) => recipe,
             Ok(None) => return self.mint_failed(base, index, "the build yielded no service"),
             Err(err) => return self.mint_failed(base, index, &err.to_string()),
@@ -538,7 +538,7 @@ impl Autoscale {
             let registry = sandbox_registry(&cfg.sandboxes);
             host.broadcast_spawned(
                 service_state(&cfg, &copy, &registry, &build.providers),
-                self.minting_order(&config, base, index),
+                &self.minting_order(&config, base, index),
             );
         }
     }
@@ -1189,12 +1189,16 @@ mod tests {
 
     /// An idle member that has been idle for `ago` at `now`.
     fn idle_for(now: Instant, ago: Duration) -> Member {
-        Member::Idle { since: now - ago }
+        Member::Idle {
+            since: now.checked_sub(ago).unwrap(),
+        }
     }
 
     /// A member waiting at a lane's door before its poll, idle for `ago` at `now`.
     fn waiting_for(now: Instant, ago: Duration) -> Member {
-        Member::QueuedToPoll { since: now - ago }
+        Member::QueuedToPoll {
+            since: now.checked_sub(ago).unwrap(),
+        }
     }
 
     /// `pool` with `edit` applied: the in-flight and drain fields a row sets by hand.
@@ -1220,7 +1224,7 @@ mod tests {
     fn decide_applies_each_pool_rule() {
         let now = Instant::now();
         let cool = TEST_COOL_DOWN;
-        let just_under = cool - Duration::from_millis(1);
+        let just_under = cool.checked_sub(Duration::from_millis(1)).unwrap();
         let idle = |ago| idle_for(now, ago);
         let waiting = |ago| waiting_for(now, ago);
         let all_busy: Vec<(usize, Member)> =
@@ -1373,7 +1377,7 @@ mod tests {
             (
                 "with every index taken the pool declines rather than collide",
                 edited(pool_with(&[(0, Member::Busy)]), |p| {
-                    p.taken.extend(1..MAX_INSTANCES)
+                    p.taken.extend(1..MAX_INSTANCES);
                 }),
                 None,
             ),
@@ -1401,7 +1405,7 @@ mod tests {
             (
                 "retire_all never takes the base",
                 edited(pool_with(&[(0, idle(Duration::ZERO))]), |p| {
-                    p.retire_all = true
+                    p.retire_all = true;
                 }),
                 None,
             ),
@@ -1624,7 +1628,7 @@ mod tests {
                 (
                     "a crash-limited pool still drains",
                     edited(parked_pool(base, &[(1, idle(cool))]), |p| {
-                        p.mint_crashes = MINT_CRASH_LIMIT
+                        p.mint_crashes = MINT_CRASH_LIMIT;
                     }),
                     Some(Action::Retire(1)),
                 ),
@@ -1778,7 +1782,11 @@ mod tests {
 
         h.autoscale.run_started("bosse.1");
         h.autoscale.run_ok("bosse.1", Duration::ZERO);
-        h.clock.advance(TEST_COOL_DOWN - Duration::from_millis(1));
+        h.clock.advance(
+            TEST_COOL_DOWN
+                .checked_sub(Duration::from_millis(1))
+                .unwrap(),
+        );
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
@@ -2641,7 +2649,7 @@ mod tests {
         let new = load_src(new_src);
         let running: HashSet<String> = ["bosse.0", "bosse.1"]
             .iter()
-            .map(|s| s.to_string())
+            .map(ToString::to_string)
             .collect();
         let result = reconcile_of(&h.autoscale.config(), &new, &running);
         h.autoscale.on_reload(&new, &result, &running);
@@ -2875,7 +2883,7 @@ mod tests {
         let new = load_src(POOLED);
         let running: HashSet<String> = ["bosse.0", "bosse.1"]
             .iter()
-            .map(|s| s.to_string())
+            .map(ToString::to_string)
             .collect();
         let result = reconcile_of(&h.autoscale.config(), &new, &running);
         h.autoscale.on_reload(&new, &result, &running);
@@ -2914,13 +2922,13 @@ mod tests {
     }
 
     impl PoolRun {
-        fn start(config: Config, home: tempfile::TempDir) -> Self {
+        fn start(config: &Config, home: tempfile::TempDir) -> Self {
             Self::start_with(config, home, ProviderRegistry::builtin())
         }
 
         /// [`Self::start`] under `providers`, for a pool on an installed plugin's kind.
         fn start_with(
-            config: Config,
+            config: &Config,
             home: tempfile::TempDir,
             providers: ProviderRegistry,
         ) -> Self {
@@ -2959,7 +2967,7 @@ mod tests {
             let (process_groups, active_runs, queues, provider_settings, services) =
                 match crate::build_first(
                     &providers,
-                    &config,
+                    config,
                     None,
                     Some(Arc::clone(&observer)),
                     LogFormat::Console,
@@ -2999,7 +3007,7 @@ mod tests {
                 Arc::clone(&inbox) as Arc<dyn afkd_engine::interrupt::SignalSource + Send + Sync>;
             let groups = Arc::clone(&process_groups);
             let handle =
-                std::thread::spawn(move || supervisor.run(signals, groups.as_ref(), &|_| {}));
+                std::thread::spawn(move || supervisor.run(&signals, groups.as_ref(), &|_| {}));
             Self {
                 autoscale,
                 control,
@@ -3097,7 +3105,7 @@ mod tests {
         let home = tempfile::TempDir::new().unwrap();
         let work = home.path().to_path_buf();
         let run = PoolRun::start(
-            load_src(&format!(
+            &load_src(&format!(
                 r#"import "core"; import "core:interval"
 
                 daemon {{
@@ -3243,7 +3251,7 @@ mod tests {
             )],
             &providers,
         );
-        let run = PoolRun::start_with(config, home, providers);
+        let run = PoolRun::start_with(&config, home, providers);
         let waiting = |m: Option<Member>| matches!(m, Some(Member::QueuedToPoll { .. }));
 
         // The base's first beat parks at the door: a spare, and a cue not to mint.

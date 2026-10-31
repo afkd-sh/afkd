@@ -122,17 +122,17 @@ impl PluginCallAdapter {
         line: &str,
         ctx: &RunContext,
     ) -> Result<CallReply, String> {
-        let mut live = Live::spawn(
+        let mut child = Live::spawn(
             &provider.exec,
             &provider.install,
             ctx.run_token.as_str(),
             ctx,
             &self.process_groups,
         )?;
-        let reply = live.call(CALL, line, self.call_deadline);
+        let reply = child.call(CALL, line, self.call_deadline);
         // Unconditional: a per-call child that outlived its call would accumulate for the
         // daemon's life.
-        let oom = live.end();
+        let oom = child.end();
         decoded(oom_named(reply, oom), CALL)
     }
 }
@@ -315,7 +315,7 @@ impl Live {
         // beside it. Stdin is a pipe we must close.
         let spec = SpawnSpec::new(exec)
             .current_dir(&ctx.working_dir)
-            .granted_dirs(ctx.backing_store.read_write.to_vec())
+            .granted_dirs(ctx.backing_store.read_write.clone())
             .read_only_carveouts(ctx.backing_store.read_only.clone())
             .envs(ctx.extra_env.clone())
             .sandbox_context(ctx.run_context_map())
@@ -327,7 +327,7 @@ impl Live {
             .map_err(|err| format!("its executable {} could not be run: {err}", exec.display()))?;
         let Some(stdin) = child.stdin.take() else {
             // Unreachable with `PipedDuplex`; a child nothing can talk to is ended here.
-            process_groups.kill_pgid_now(pgid);
+            ChildProcessGroups::kill_pgid_now(pgid);
             let _ = child.wait();
             process_groups.deregister(pgid);
             return Err("its stdin could not be opened".to_owned());
@@ -382,7 +382,7 @@ impl Live {
             pipe,
             process_groups,
         } = self;
-        pipe.end(&process_groups, |pgid| process_groups.kill_pgid_now(pgid))
+        pipe.end(&process_groups, ChildProcessGroups::kill_pgid_now)
     }
 }
 
@@ -390,6 +390,7 @@ impl Live {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
+    use std::sync::PoisonError;
 
     use afkd_engine::context::RunToken;
     use afkd_engine::log::CapturedOutput;
@@ -788,6 +789,7 @@ mod tests {
 
     #[test]
     fn an_oom_killed_call_names_its_ceiling() {
+        use afkd_system::cgroup::{fake, Ceiling, MemoryCeilings};
         let oom = Some(OomKill { ceiling: 64 << 20 });
         let gone = || Err("it exited with status 137 before answering".to_owned());
         assert_eq!(
@@ -803,7 +805,6 @@ mod tests {
 
         // Through a capped chokepoint: the action's child marks its own leaf killed, as the
         // kernel would, and goes without answering, so the action's error names the OOM.
-        use afkd_system::cgroup::{fake, Ceiling, MemoryCeilings};
         let tmp = tempfile::tempdir().expect("tempdir");
         let (tree, runs, _) = fake::capped(
             &tmp.path().join("cgroup"),
@@ -993,7 +994,7 @@ mod tests {
             fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
                 self.0
                     .lock()
-                    .unwrap_or_else(|p| p.into_inner())
+                    .unwrap_or_else(PoisonError::into_inner)
                     .push(policy.clone());
                 Ok(LaunchPlan::identity())
             }
@@ -1017,7 +1018,7 @@ mod tests {
             .expect("a result");
         assert!(end.ok, "{end:?}");
 
-        let seen = seen.lock().unwrap_or_else(|p| p.into_inner());
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let composed = seen.last().expect("the confiner composed a policy");
         assert_eq!(composed.network, NetworkMode::Off);
         assert!(
@@ -1269,15 +1270,15 @@ mod tests {
     #[test]
     fn the_pre_call_drain_refuses_a_line_written_out_of_turn() {
         assert_eq!(
-            Precall::of(Ok(ReplyLine::Line(r#"{"ok":true}"#.to_owned()))),
+            Precall::of(&Ok(ReplyLine::Line(r#"{"ok":true}"#.to_owned()))),
             Precall::Spoke
         );
-        assert_eq!(Precall::of(Ok(ReplyLine::OverCap)), Precall::Spoke);
+        assert_eq!(Precall::of(&Ok(ReplyLine::OverCap)), Precall::Spoke);
         assert_eq!(
-            Precall::of(Err(mpsc::TryRecvError::Disconnected)),
+            Precall::of(&Err(mpsc::TryRecvError::Disconnected)),
             Precall::Gone
         );
-        assert_eq!(Precall::of(Err(mpsc::TryRecvError::Empty)), Precall::Clear);
+        assert_eq!(Precall::of(&Err(mpsc::TryRecvError::Empty)), Precall::Clear);
     }
 
     #[test]

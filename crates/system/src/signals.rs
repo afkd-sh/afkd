@@ -4,7 +4,7 @@
 
 use std::ffi::c_int;
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use afkd_engine::interrupt::{Interrupt, SignalSource};
@@ -104,14 +104,17 @@ impl SignalListener {
     /// Blocks until the next reload request. Returns even if the forwarder has gone, so a loop
     /// on this never blocks forever after teardown.
     pub fn next_reload(&self) -> Reload {
-        let reload_rx = self.reload_rx.lock().unwrap_or_else(|p| p.into_inner());
+        let reload_rx = self
+            .reload_rx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         reload_rx.recv().unwrap_or(Reload)
     }
 }
 
 impl SignalSource for SignalListener {
     fn next_interrupt(&self) -> Interrupt {
-        let rx = self.rx.lock().unwrap_or_else(|p| p.into_inner());
+        let rx = self.rx.lock().unwrap_or_else(PoisonError::into_inner);
         // Fail toward shutdown rather than block forever if the forwarder is gone.
         rx.recv().unwrap_or(Interrupt::Signal)
     }
@@ -140,12 +143,17 @@ mod tests {
         let listener = {
             let seen = Arc::clone(&seen);
             SignalListener::install_with_observer(Arc::new(move |name| {
-                seen.lock().unwrap_or_else(|p| p.into_inner()).push(name)
+                seen.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(name);
             }))
             .expect("install")
         };
         let reload_is_empty = || {
-            let reloads = listener.reload_rx.lock().unwrap_or_else(|p| p.into_inner());
+            let reloads = listener
+                .reload_rx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             reloads.try_recv().is_err()
         };
         for signal in [Signal::SIGINT, Signal::SIGTERM] {
@@ -163,7 +171,7 @@ mod tests {
             listener
                 .rx
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .try_recv()
                 .is_err(),
             "SIGHUP also landed on the interrupt channel",
@@ -173,7 +181,7 @@ mod tests {
         listener.request_reload();
         assert_eq!(listener.next_reload(), Reload);
         assert_eq!(
-            *seen.lock().unwrap_or_else(|p| p.into_inner()),
+            *seen.lock().unwrap_or_else(PoisonError::into_inner),
             ["SIGINT", "SIGTERM", "SIGHUP"]
         );
     }

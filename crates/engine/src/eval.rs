@@ -298,7 +298,7 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
         Err(fault) if fault.ends_quietly => Signal::Proceed,
         Err(fault) => {
             if !fault.recorded {
-                record_fault(interp, ctx, &fault.reason);
+                record_fault(ctx, &fault.reason);
             }
             Signal::Fault(fault.reason)
         }
@@ -320,14 +320,14 @@ fn run_code(interp: &Interpreter<'_>, code: &ir::Code, ctx: &RunContext) -> Flow
 /// Records a fault the run's record does not yet name: a `Lifecycle` node labelled with
 /// the located `reason`, closed failed, and a `[fail]` line, so the run reads failed and
 /// a run that faults before any step leaves a trace.
-fn record_fault(interp: &Interpreter<'_>, ctx: &RunContext, reason: &str) {
+fn record_fault(ctx: &RunContext, reason: &str) {
     let id = ctx.trace.opened(
         ctx.trace_node,
         NodeKind::Lifecycle,
         reason.to_owned(),
         String::new(),
     );
-    interp.narrate(&ctx.with_node(id), "fail", reason);
+    Interpreter::narrate(&ctx.with_node(id), "fail", reason);
     ctx.trace
         .closed(id, NodeStatus::Failed, 0, None, None, None, None);
 }
@@ -410,8 +410,9 @@ impl Evaluator<'_, '_> {
                     }
                 }
             }
-            // §7.9: `_ =` drops the value on purpose.
-            StmtKind::Discard(value) => {
+            // §7.9: `_ =` drops the value on purpose, and a call or send on its own drops its
+            // value; nothing about it fails the run.
+            StmtKind::Discard(value) | StmtKind::Expr(value) => {
                 self.eval(frame, value, ctx)?;
             }
             StmtKind::If(stmt) => return self.if_(frame, stmt, ctx),
@@ -430,11 +431,6 @@ impl Evaluator<'_, '_> {
             StmtKind::Break => return Ok(Ctl::Break),
             StmtKind::Fail(reason) => return Err(self.fail(frame, reason.as_ref(), ctx)),
             StmtKind::Block(block) => return self.block(frame, block, ctx),
-            // §7.9: a call or send on its own drops its value; nothing about it fails the
-            // run.
-            StmtKind::Expr(value) => {
-                self.eval(frame, value, ctx)?;
-            }
             StmtKind::Shell(parts) => self.dollar(frame, parts, ctx)?,
             StmtKind::Parallel { max, body } => {
                 return self.parallel(frame, max.as_ref(), body, ctx)
@@ -574,7 +570,7 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<CallResult, Fault> {
         let line = self.command_line(frame, parts, ctx)?;
-        Ok(self.shell(captured(line), &BTreeMap::new(), ctx))
+        Ok(self.shell(&captured(line), &BTreeMap::new(), ctx))
     }
 
     /// A `$` command's text: the raw text, each `#{…}` shell-quoted as one word.
@@ -725,14 +721,14 @@ impl Evaluator<'_, '_> {
             capture,
             detached,
         };
-        Ok(Val::Result(Box::new(self.shell(req, &vars, ctx))))
+        Ok(Val::Result(Box::new(self.shell(&req, &vars, ctx))))
     }
 
     /// Runs `req` with `vars` overlaid as a `Cmd` node labelled with its command, and
     /// its outcome as a `core.Process_Result`.
     fn shell(
         &self,
-        req: ShellRequest,
+        req: &ShellRequest,
         vars: &BTreeMap<String, String>,
         ctx: &RunContext,
     ) -> CallResult {
@@ -743,7 +739,7 @@ impl Evaluator<'_, '_> {
             req.cmd.label(),
             String::new(),
         );
-        let outcome = self.seams.commands.run_shell(&req, &ctx.with_node(id));
+        let outcome = self.seams.commands.run_shell(req, &ctx.with_node(id));
         let (status, code, error) = match &outcome.end {
             ShellEnd::Exited(0) | ShellEnd::Launched => (NodeStatus::Ok, 0, String::new()),
             ShellEnd::Exited(code) => (
@@ -812,12 +808,11 @@ impl Evaluator<'_, '_> {
         let mut bound: [Option<Val>; N] = std::array::from_fn(|_| None);
         let mut next = 0;
         for arg in args {
-            let at = match &arg.name {
-                Some(name) => names.iter().position(|n| n == name),
-                None => {
-                    next += 1;
-                    Some(next - 1)
-                }
+            let at = if let Some(name) = &arg.name {
+                names.iter().position(|n| n == name)
+            } else {
+                next += 1;
+                Some(next - 1)
             };
             let value = self.eval(frame, &arg.value, ctx)?;
             match at.and_then(|at| bound.get_mut(at)) {

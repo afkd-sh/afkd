@@ -194,9 +194,10 @@ fn install_file_into(
     for name in service_names(&dest) {
         let family = instance_family(&name, roots().map(|service| service.name.as_str()));
         let starts = roots().any(|service| service.autostart && family.contains(&service.name));
-        match starts {
-            true => arm.push(name),
-            false => parked.push(name),
+        if starts {
+            arm.push(name);
+        } else {
+            parked.push(name);
         }
     }
     Ok(InstalledFile {
@@ -231,7 +232,7 @@ pub fn install_file_live(installed: &InstalledFile) -> Result<Outcome, DefaultCo
         }
     };
     // The validation that installed the file printed the config's own warnings already.
-    let printed: Vec<String> = installed.warnings.iter().map(|w| w.to_string()).collect();
+    let printed: Vec<String> = installed.warnings.iter().map(ToString::to_string).collect();
     for warning in warnings.iter().filter(|w| !printed.contains(w)) {
         eprintln!("{warning}");
     }

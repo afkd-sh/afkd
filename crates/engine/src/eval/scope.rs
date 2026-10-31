@@ -148,7 +148,7 @@ impl Evaluator<'_, '_> {
         };
         let signal = body(ctx);
         if let Err(reason) = scope.exit() {
-            self.seams.narrate(ctx, "ERR", &reason);
+            Interpreter::narrate(ctx, "ERR", &reason);
         }
         signal
     }
@@ -218,7 +218,7 @@ impl Interpreter<'_> {
                 lane.to_owned(),
                 String::new(),
             );
-            self.narrate(&ctx.with_node(id), "queue", &format!("wait {lane}"));
+            Self::narrate(&ctx.with_node(id), "queue", &format!("wait {lane}"));
             ctx.report.run_queue_waiting(lane);
             wait = Some((id, self.clock.now()));
         });
@@ -246,9 +246,9 @@ impl Interpreter<'_> {
         let node = (NodeKind::Queue, lane.to_owned(), String::new());
         self.traced(Some(node), ctx, |ctx| {
             ctx.report.step_entered(&format!("queue {lane}"));
-            self.narrate(ctx, "queue", &format!("enter {lane}"));
+            Self::narrate(ctx, "queue", &format!("enter {lane}"));
             let flow = Flow::of(body(&ctx.with_lane_held(lane)));
-            self.narrate(ctx, "queue", &format!("leave {lane}"));
+            Self::narrate(ctx, "queue", &format!("leave {lane}"));
             flow
         })
         .0
@@ -267,7 +267,7 @@ impl Interpreter<'_> {
         // down. The copy's backing store lives outside the working tree, so it is stamped
         // on the body's context for a confined spawn to reach; otherwise its work is
         // discarded at teardown.
-        self.narrate(ctx, "wt", &format!("enter in_worktree {rev}"));
+        Self::narrate(ctx, "wt", &format!("enter in_worktree {rev}"));
         let worktree = match self.worktrees.create(rev, &ctx.run_token) {
             Ok(worktree) => worktree,
             Err(err) => return Flow::of(Signal::Fault(err.to_string())),
@@ -280,7 +280,7 @@ impl Interpreter<'_> {
         let flow = body(&inner);
         // Teardown always runs and never masks the body's outcome.
         self.worktrees.teardown(worktree);
-        self.narrate(ctx, "wt", &format!("leave in_worktree {rev}"));
+        Self::narrate(ctx, "wt", &format!("leave in_worktree {rev}"));
         flow
     }
 
@@ -299,10 +299,10 @@ impl Interpreter<'_> {
         let Some((_, policy)) = self.sandboxes.iter().find(|(n, _)| n == name) else {
             return Flow::of(Signal::Fault(format!("unknown sandbox '{name}'")));
         };
-        self.narrate(ctx, "sbox", &format!("enter {name}"));
+        Self::narrate(ctx, "sbox", &format!("enter {name}"));
         let inner = ctx.with_pushed_sandbox(policy.clone());
         let flow = body(&inner);
-        self.narrate(ctx, "sbox", &format!("leave {name}"));
+        Self::narrate(ctx, "sbox", &format!("leave {name}"));
         flow
     }
 }
@@ -386,7 +386,7 @@ mod tests {
         ));
         let lines = p.narrated(|interp, c| {
             interp.in_worktree("origin/日本-main", c, |inner| {
-                interp.narrate(inner, "OK", "inside");
+                Interpreter::narrate(inner, "OK", "inside");
                 Signal::Proceed
             });
             interp.in_sandbox("repo-only", c, |_| Signal::Proceed);
@@ -415,7 +415,7 @@ mod tests {
         // Paused, so the block waits until the capacity lets it in.
         lane.set_capacity(0);
         p.lanes = Some(lanes);
-        let lines = p.narrated(|interp, c| {
+        let narrated = p.narrated(|interp, c| {
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -425,13 +425,13 @@ mod tests {
                     lane.set_capacity(1);
                 });
                 interp.in_queue("ops.重い-lane", c, |inner| {
-                    interp.narrate(inner, "OK", "inside");
+                    Interpreter::narrate(inner, "OK", "inside");
                     Signal::Proceed
                 });
             });
         });
         assert_eq!(
-            lines,
+            narrated,
             [
                 "[svc] [queue] wait ops.重い-lane",
                 "[svc] [queue] enter ops.重い-lane",

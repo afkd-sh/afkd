@@ -17,14 +17,6 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
-#![allow(
-    clippy::items_after_statements,
-    clippy::map_unwrap_or,
-    clippy::match_same_arms,
-    clippy::needless_pass_by_value,
-    reason = "cleared by the next change"
-)]
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -152,6 +144,7 @@ fn usrmerge_symlink(
     target: &Path,
     fs: &BTreeMap<PathBuf, FsMode>,
 ) -> Option<(PathBuf, PathBuf)> {
+    const VOLATILE: [&str; 5] = ["/proc", "/dev", "/sys", "/run", "/tmp"];
     let link = Path::new("/").join(name);
 
     // (1) An exact key or any strict descendant: a `--symlink` over `/bin` would orphan
@@ -170,7 +163,6 @@ fn usrmerge_symlink(
     let resolved = normalize_lexical(&absolute)?;
 
     // (3) Never into bwrap's own synthesized or transient trees.
-    const VOLATILE: [&str; 5] = ["/proc", "/dev", "/sys", "/run", "/tmp"];
     if VOLATILE.iter().any(|v| resolved.starts_with(v)) {
         return None;
     }
@@ -203,8 +195,8 @@ fn normalize_lexical(path: &Path) -> Option<PathBuf> {
     let mut out: Vec<&OsStr> = Vec::new();
     for comp in path.components() {
         match comp {
-            Component::RootDir => {} // the anchor
-            Component::CurDir => {}  // no-op
+            // The anchor, and a no-op.
+            Component::RootDir | Component::CurDir => {}
             // Popping above root rejects.
             Component::ParentDir => {
                 out.pop()?;
@@ -262,9 +254,9 @@ mod tests {
     }
 
     /// The argv `BwrapConfiner` produces for `policy`.
-    fn launcher_for(policy: ResolvedPolicy) -> Vec<String> {
+    fn launcher_for(policy: &ResolvedPolicy) -> Vec<String> {
         BwrapConfiner
-            .confine(&policy)
+            .confine(policy)
             .expect("v1 confine is infallible")
             .launcher
     }
@@ -408,7 +400,6 @@ mod tests {
     #[test]
     fn usrmerge_symlink_per_host_link() {
         use FsMode::{ReadOnly as Ro, ReadWrite as Rw};
-        let usr = [("/usr", Ro)];
         // (host entry name, its verbatim readlink target, the policy fs, the
         // `(target, /<name>)` to emit). `--symlink` mounts nothing, so these rows are
         // about never creating a dangling or misleading link, and staying
@@ -419,6 +410,7 @@ mod tests {
             Vec<(&'a str, FsMode)>,
             Option<(&'a str, &'a str)>,
         );
+        let usr = [("/usr", Ro)];
         let cases: Vec<Case<'_>> = vec![
             // The real merged-host form, relative, emitted verbatim.
             (
@@ -509,7 +501,7 @@ mod tests {
             memory: None,
             swap: None,
         };
-        let argv = launcher_for(policy);
+        let argv = launcher_for(&policy);
 
         let usr_bind = argv
             .windows(3)
@@ -523,9 +515,8 @@ mod tests {
             for entry in rd.flatten() {
                 let name = entry.file_name();
                 let path = Path::new("/").join(&name);
-                let is_link = std::fs::symlink_metadata(&path)
-                    .map(|m| m.file_type().is_symlink())
-                    .unwrap_or(false);
+                let is_link =
+                    std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
                 if !is_link {
                     continue;
                 }

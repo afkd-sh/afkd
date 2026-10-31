@@ -1611,10 +1611,16 @@ mod tests {
         );
 
         // A missing / empty service dir yields an empty vec.
-        assert!(recent_run_dirs(&ServiceRuns::kept(dir.path().join("absent")), 8).is_empty());
+        assert_eq!(
+            recent_run_dirs(&ServiceRuns::kept(dir.path().join("absent")), 8),
+            [] as [PathBuf; 0]
+        );
         let empty = dir.path().join("empty");
         std::fs::create_dir_all(&empty).expect("mkdir empty");
-        assert!(recent_run_dirs(&ServiceRuns::kept(&empty), 8).is_empty());
+        assert_eq!(
+            recent_run_dirs(&ServiceRuns::kept(&empty), 8),
+            [] as [PathBuf; 0]
+        );
     }
 
     /// Plants an **abandoned** forced-run dir: minted, a 0-byte `run.log`, no `trace.jsonl`.

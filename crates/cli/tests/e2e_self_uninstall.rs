@@ -14,11 +14,6 @@
 //! its arguments, so the developer's user manager is never reached. Skips loudly without
 //! `git`.
 
-#![allow(
-    clippy::semicolon_if_nothing_returned,
-    reason = "cleared by the next change"
-)]
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -169,7 +164,7 @@ fn retry_busy<T>(mut spawn: impl FnMut() -> std::io::Result<T>) -> T {
     for _ in 0..5 {
         match spawn() {
             Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => {
-                std::thread::sleep(Duration::from_millis(50))
+                std::thread::sleep(Duration::from_millis(50));
             }
             other => return other.expect("spawn afkd"),
         }

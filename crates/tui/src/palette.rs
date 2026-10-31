@@ -59,10 +59,9 @@ pub(crate) const SELECTION_BG: Color = Color::Indexed(24);
 /// The 16-colour spelling of each role.
 const fn ansi(role: Hue) -> Color {
     match role {
-        Hue::Accent => Color::Cyan,
         // No darker cyan among sixteen colours, so the pre-run tier keeps the accent and
         // rides its `DIM`.
-        Hue::AccentDim => Color::Cyan,
+        Hue::Accent | Hue::AccentDim => Color::Cyan,
         Hue::Caution => Color::Yellow,
         Hue::Alarm => Color::Red,
         Hue::Ok => Color::Green,

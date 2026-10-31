@@ -495,9 +495,10 @@ const LOCAL_SCOPE: &str = "@local";
 
 /// The name a plugin declaring `name` installs under: scoped as is, else `@local/<name>`.
 pub(crate) fn install_name(name: &str) -> String {
-    match name.starts_with('@') {
-        true => name.to_owned(),
-        false => format!("{LOCAL_SCOPE}/{name}"),
+    if name.starts_with('@') {
+        name.to_owned()
+    } else {
+        format!("{LOCAL_SCOPE}/{name}")
     }
 }
 
@@ -600,22 +601,24 @@ fn supplies(row: &InstalledPlugin) -> String {
         .cloned()
         .chain(row.skills.iter().map(|skill| format!("skill {skill}")))
         .collect();
-    match cells.is_empty() {
-        true => NO_SUPPLIES.to_owned(),
-        false => cells.join(", "),
+    if cells.is_empty() {
+        NO_SUPPLIES.to_owned()
+    } else {
+        cells.join(", ")
     }
 }
 
 /// Composes the `afkd plugins` listing from what is installed under one root.
 pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> PluginsReport {
     let mut lines = Vec::with_capacity(plugins.installed().len() + 2);
-    lines.push(match plugins.is_empty() {
-        true => "afkd: no plugins installed".to_owned(),
-        false => format!(
+    lines.push(if plugins.is_empty() {
+        "afkd: no plugins installed".to_owned()
+    } else {
+        format!(
             "afkd: {} plugin{} installed",
             plugins.installed().len(),
             crate::runs::plural(plugins.installed().len())
-        ),
+        )
     });
 
     let table: Vec<[String; 5]> = plugins
@@ -1659,7 +1662,7 @@ settings = ["port"]
         assert_eq!(skills_of("webui"), ["page-tour"]);
         assert_eq!(skills_of("@testplugs/webui"), ["triage"]);
         assert_eq!(skills_of("recipes"), ["notes-format"]);
-        assert!(skills_of("plain").is_empty());
+        assert_eq!(skills_of("plain"), [] as [String; 0]);
 
         // The config-facing names: the plugin's own name, then the skill's — so the two
         // `webui`s (one scoped, one not) shipping a `triage` each are two distinct names
@@ -1782,7 +1785,7 @@ homepage = "https://example.com/afkd-notes"
 
         let report = render_plugins(&plugins, &faults);
         assert_eq!(report.lines[0], "afkd: 4 plugins installed");
-        assert!(report.faults.is_empty());
+        assert_eq!(report.faults, [] as [String; 0]);
 
         // Every cell begins in the same terminal **column** on every line. Measured by
         // locating each cell's own text and taking the display width of what precedes it —
@@ -1876,6 +1879,6 @@ homepage = "https://example.com/afkd-notes"
         let (plugins, faults) = load(tmp.path());
         let report = render_plugins(&plugins, &faults);
         assert_eq!(report.lines, vec!["afkd: no plugins installed".to_owned()]);
-        assert!(report.faults.is_empty());
+        assert_eq!(report.faults, [] as [String; 0]);
     }
 }

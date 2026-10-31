@@ -218,9 +218,10 @@ impl StreamState {
                 // A `failed` status or a non-zero exit; absent is `Ok`, never a fabricated failure.
                 let failed = item.status.as_deref() == Some("failed")
                     || item.exit_code.is_some_and(|code| code != 0);
-                let status = match failed {
-                    true => NodeStatus::Failed,
-                    false => NodeStatus::Ok,
+                let status = if failed {
+                    NodeStatus::Failed
+                } else {
+                    NodeStatus::Ok
                 };
                 vec![TraceEvent::Closed {
                     id: pending.node_id,
@@ -379,12 +380,6 @@ mod tests {
 
     #[test]
     fn the_locators_read_the_stream() {
-        let thread = Some("0199a213-81c0-7800-8aa1-bbab2a035a53");
-        let first = r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"looking…"}}"#;
-        let last = r#"{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"yes\n\nThe diff renames `ünï` — \"safe\" ✓"}}"#;
-        let command = r#"{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"bash -lc ls","aggregated_output":"a.rs\n","exit_code":0,"status":"completed"}}"#;
-        let error = r#"{"type":"error","message":"boom"}"#;
-        let no_thread = r#"{"type":"thread.started","thread_id":""}"#;
         // (stdout lines, `final_message`, `terminal_event`, `thread_id`).
         type Case<'a> = (
             Vec<&'a str>,
@@ -392,6 +387,12 @@ mod tests {
             Option<&'a str>,
             Option<&'a str>,
         );
+        let thread = Some("0199a213-81c0-7800-8aa1-bbab2a035a53");
+        let first = r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"looking…"}}"#;
+        let last = r#"{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"yes\n\nThe diff renames `ünï` — \"safe\" ✓"}}"#;
+        let command = r#"{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"bash -lc ls","aggregated_output":"a.rs\n","exit_code":0,"status":"completed"}}"#;
+        let error = r#"{"type":"error","message":"boom"}"#;
+        let no_thread = r#"{"type":"thread.started","thread_id":""}"#;
         let cases: Vec<Case<'_>> = vec![
             (
                 vec![THREAD_STARTED, ITEM_STARTED, ITEM_COMPLETED, TURN_COMPLETED],

@@ -37,15 +37,6 @@
 //! chokepoint (`afkd_sandbox::compose`, folding the working dir into the grant
 //! as read-write, §4.3) and handed to a real [`BwrapConfiner`].
 
-#![allow(
-    clippy::manual_assert,
-    clippy::manual_let_else,
-    clippy::map_unwrap_or,
-    clippy::needless_raw_string_hashes,
-    clippy::redundant_closure_for_method_calls,
-    reason = "cleared by the next change"
-)]
-
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -66,7 +57,7 @@ fn scalar(v: &str) -> SettingsValue {
 
 /// A list settings value (multiple paths under one key, e.g. `read_only`).
 fn list(vs: &[&str]) -> SettingsValue {
-    SettingsValue::List(vs.iter().map(|s| s.to_string()).collect())
+    SettingsValue::List(vs.iter().map(ToString::to_string).collect())
 }
 
 /// Builds a single-element [`SandboxStack`] from a `sandbox` body's `(key, value)`
@@ -116,9 +107,8 @@ fn run_confined(stack: &SandboxStack, working_dir: &Path, script: &str) -> (bool
 /// `/bin`/`/lib*` usrmerge symlinks over it (the reconstruction under test), so no `/bin
 /// /lib /lib64` workaround is granted here.
 fn user_namespaces_work() -> bool {
-    let dir = match tempfile::TempDir::new() {
-        Ok(d) => d,
-        Err(_) => return false,
+    let Ok(dir) = tempfile::TempDir::new() else {
+        return false;
     };
     let stack = stack_of(vec![
         ("network", scalar("off")),
@@ -166,9 +156,10 @@ fn can_run_live() -> bool {
 /// confinement proof ran" from "it silently stopped running"; a host or CI job that
 /// believes it *can* sandbox sets the var and finds out.
 fn skip_or_fail(why: &str) {
-    if std::env::var_os("AFKD_LIVE_SANDBOX").is_some_and(|v| v == "require") {
-        panic!("AFKD_LIVE_SANDBOX=require, but the live sandbox is unusable. {why}");
-    }
+    assert!(
+        std::env::var_os("AFKD_LIVE_SANDBOX").is_none_or(|v| v != "require"),
+        "AFKD_LIVE_SANDBOX=require, but the live sandbox is unusable. {why}"
+    );
     eprintln!("{why}");
 }
 
@@ -205,7 +196,7 @@ fn confined_process_execs_and_filesystem_is_enforced() {
 
     // The working dir is bound RW structurally (not named in the policy).
     let script = format!(
-        r#"
+        r"
         # exec proof: we are running at all.
         echo EXEC-OK
         # RW: write inside the structural working dir.
@@ -216,7 +207,7 @@ fn confined_process_execs_and_filesystem_is_enforced() {
         ( echo nope > '{ro_dir}/blocked.txt' ) 2>/dev/null && echo RO-WRITE-LEAK || echo RO-WRITE-DENIED
         # An un-granted path is invisible/unwritable.
         ( echo nope > '{outside}/leak.txt' ) 2>/dev/null && echo OUTSIDE-LEAK || echo OUTSIDE-DENIED
-        "#,
+        ",
         ro_file = ro_file.display(),
         ro_dir = ro.path().display(),
         outside = outside.path().display(),
@@ -290,13 +281,13 @@ fn a_granted_device_node_is_openable_in_the_sandbox() {
         ("read_write", scalar("/dev/null")),
     ]);
 
-    let script = r#"
+    let script = r"
         echo EXEC-OK
         # Opening the granted node must succeed: on a `nodev` mount it does not,
         # whatever the bind's mode. stderr goes to the bound working dir, never to
         # the node under test.
         ( echo probe > /dev/null ) 2>./devnode-err.txt && echo DEVNODE-OK || echo DEVNODE-FAIL
-    "#;
+    ";
 
     let (success, stdout) = run_confined(&stack, work.path(), script);
     assert!(success, "confined sh must exit success; stdout=\n{stdout}");
@@ -318,7 +309,7 @@ fn a_granted_device_node_is_openable_in_the_sandbox() {
 /// anything else leak — so the tests differ **only** in the sandbox policy.
 fn scratch_probe_script(scratch: &Path, ungranted: &Path) -> String {
     format!(
-        r#"
+        r"
         echo EXEC-OK
         # `working_dir` is bound read-write structurally, always.
         ( echo work > ./inside.txt ) 2>/dev/null && echo WORK-OK || echo WORK-FAIL
@@ -326,7 +317,7 @@ fn scratch_probe_script(scratch: &Path, ungranted: &Path) -> String {
         ( echo trace > '{scratch}/run.log' ) 2>/dev/null && echo SCRATCH-OK || echo SCRATCH-DENIED
         # A sibling that was never named must be invisible/unwritable either way.
         ( echo nope > '{ungranted}/leak.txt' ) 2>/dev/null && echo OUTSIDE-LEAK || echo OUTSIDE-DENIED
-        "#,
+        ",
         scratch = scratch.display(),
         ungranted = ungranted.display(),
     )
@@ -536,19 +527,19 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
     let common_hooks = store
         .read_only
         .iter()
-        .find(|p| p.file_name().map(|n| n == "hooks").unwrap_or(false))
+        .find(|p| p.file_name().is_some_and(|n| n == "hooks"))
         .expect("a hooks carve-out")
         .clone();
 
     let script = format!(
-        r#"
+        r"
         echo EXEC-OK
         # Persist work: a commit writes a new object into the read-write commondir.
         echo change >> seed.txt
         git add -A 2>/dev/null && git commit -qm confined 2>/dev/null && echo COMMIT-OK || echo COMMIT-FAIL
         # Escape vector: planting a hook into the read-only carve-out must fail.
         ( echo '#!/bin/sh' > '{hooks}/pre-commit' ) 2>/dev/null && echo HOOK-LEAK || echo HOOK-DENIED
-        "#,
+        ",
         hooks = common_hooks.display(),
     );
 
@@ -645,11 +636,7 @@ fn confined_worktree_cannot_inject_core_hookspath_via_config_worktree() {
     let config_worktree = store
         .read_only
         .iter()
-        .find(|p| {
-            p.file_name()
-                .map(|n| n == "config.worktree")
-                .unwrap_or(false)
-        })
+        .find(|p| p.file_name().is_some_and(|n| n == "config.worktree"))
         .expect(
             "config.worktree must be carved read-only (touched at create); \
              without the fix it is absent and silently dropped",
@@ -838,7 +825,7 @@ fn a_backgrounded_grandchild_does_not_outlive_the_confined_step() {
         ("read_only", list(&["/usr", "/etc/ssl"])),
     ]);
 
-    let script = r#"
+    let script = r"
         ( i=0
           while [ $i -lt 200 ]; do
             i=$((i+1)); echo $i > ./beat.tmp; mv -f ./beat.tmp ./beat; sleep 0.05
@@ -848,7 +835,7 @@ fn a_backgrounded_grandchild_does_not_outlive_the_confined_step() {
         while [ ! -f ./beat ] && [ $n -lt 100 ]; do n=$((n+1)); sleep 0.05; done
         echo LAUNCHED
         exit 0
-    "#;
+    ";
 
     let (success, stdout) = run_confined(&stack, work.path(), script);
     assert!(success, "confined sh must exit success; stdout=\n{stdout}");

@@ -128,7 +128,7 @@ pub(crate) fn parse_palette(
     };
     let settings = &top.settings;
     let stamp = |key: &str, problem: String| {
-        crate::setting_stamp(config_path, settings, top.line, key, problem)
+        crate::setting_stamp(config_path, settings, top.line, key, &problem)
     };
     // `scalar` already words the valueless and block-valued cases distinctly.
     let word = match settings.scalar("color") {
@@ -363,10 +363,10 @@ pub(crate) fn prompt_password() -> io::Result<String> {
     // stdin's fd by value and fail without touching memory when it is not a terminal.
     let saved = unsafe {
         let mut term = std::mem::zeroed::<libc::termios>();
-        if libc::tcgetattr(fd, &mut term) == 0 {
+        if libc::tcgetattr(fd, &raw mut term) == 0 {
             let mut quiet = term;
             quiet.c_lflag &= !libc::ECHO;
-            libc::tcsetattr(fd, libc::TCSANOW, &quiet);
+            libc::tcsetattr(fd, libc::TCSANOW, &raw const quiet);
             Some(term)
         } else {
             None
@@ -380,7 +380,7 @@ pub(crate) fn prompt_password() -> io::Result<String> {
         // SAFETY: `term` is the `termios` that `tcgetattr` filled for this same `fd`, and
         // `tcsetattr` only reads it.
         unsafe {
-            libc::tcsetattr(fd, libc::TCSANOW, &term);
+            libc::tcsetattr(fd, libc::TCSANOW, &raw const term);
         }
     }
     eprintln!();
@@ -428,12 +428,9 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     let first = match attach(&target) {
         Ok(attached) => attached,
         Err(err) if err.challenged => {
-            let entered = match prompt_password() {
-                Ok(password) => password,
-                Err(_) => {
-                    eprintln!("afkd top: could not read the password");
-                    return Ok(Outcome::Failure);
-                }
+            let Ok(entered) = prompt_password() else {
+                eprintln!("afkd top: could not read the password");
+                return Ok(Outcome::Failure);
             };
             if let Target::Tcp { password, .. } = &mut target {
                 *password = Some(entered);
@@ -471,12 +468,9 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     }
     // Both config readers above took `&Config`, so moving it here is clean.
     let keymap = config.map(|c| c.keymap).unwrap_or_default();
-    let mut shell = match Shell::enter(Arc::new(SystemLogClock::new()), keymap, palette) {
-        Ok(shell) => shell,
-        Err(_) => {
-            eprintln!("afkd top requires a terminal");
-            return Ok(Outcome::Failure);
-        }
+    let Ok(mut shell) = Shell::enter(Arc::new(SystemLogClock::new()), keymap, palette) else {
+        eprintln!("afkd top requires a terminal");
+        return Ok(Outcome::Failure);
     };
 
     let session = run_session(&mut shell, &mut model, &target, first);
@@ -523,7 +517,7 @@ fn run_session(
         let (frame_tx, frame_rx) = mpsc::channel::<Frame>();
         thread::Builder::new()
             .name("afkd-top-read".into())
-            .spawn(move || read_loop(reader, frame_tx))
+            .spawn(move || read_loop(reader, &frame_tx))
             .ok();
 
         // One closure for commands and fold-state pushes: both need the one mutable borrow
@@ -680,7 +674,7 @@ where
         }
 
         let polled = shell.poll_control(TICK, KeyContext::of(model));
-        let d = dispatch_top_control(polled, model, writer, now, last_view);
+        let d = dispatch_top_control(&polled, model, writer, now, last_view);
         match d.step {
             Step::Stop => return Ended::Quit,
             Step::Lost => return Ended::Disconnected,
@@ -1002,11 +996,12 @@ fn read_capped_line<R: BufRead>(reader: R, line: &mut String) -> io::Result<usiz
 
 /// The reader thread body: forward each decoded [`Frame`], skip a lone malformed line, and
 /// exit on EOF, a read error, or a gone receiver. Shared with [`crate::control`].
-pub(crate) fn read_loop(mut reader: BufReader<ControlStream>, frames: mpsc::Sender<Frame>) {
+pub(crate) fn read_loop(mut reader: BufReader<ControlStream>, frames: &mpsc::Sender<Frame>) {
     loop {
         let mut line = String::new();
         match read_capped_line(&mut reader, &mut line) {
-            Ok(0) => return, // EOF: the daemon closed the connection
+            // EOF: the daemon closed the connection, or the read failed.
+            Ok(0) | Err(_) => return,
             Ok(_) => {
                 if let Ok(frame) = proto::from_line::<Frame>(line.trim_end()) {
                     if frames.send(frame).is_err() {
@@ -1014,7 +1009,6 @@ pub(crate) fn read_loop(mut reader: BufReader<ControlStream>, frames: mpsc::Send
                     }
                 }
             }
-            Err(_) => return,
         }
     }
 }
@@ -1357,13 +1351,13 @@ fn dispatch_commands(
 /// moved, so an expand reaches the daemon on its keystroke, not at a detach a killed
 /// connection never makes.
 fn dispatch_top_control(
-    ctl: io::Result<Control>,
+    ctl: &io::Result<Control>,
     model: &mut DashboardModel,
     writer: &mut dyn FnMut(&Frame) -> io::Result<()>,
     now: Instant,
     last_view: &mut ViewState,
 ) -> Dispatched {
-    let redraw = match &ctl {
+    let redraw = match ctl {
         // A pure observer never drains the daemon. A read error detaches too, so the RAII
         // guard restores the terminal rather than spinning on broken input.
         Ok(Control::Quit) | Err(_) => {
@@ -1374,7 +1368,7 @@ fn dispatch_top_control(
         }
         // The client is not quitting, so there is no drain frame to gate against.
         Ok(Control::Intent(intent)) => {
-            model.apply_intent(intent.clone());
+            model.apply_intent(*intent);
             true
         }
         // The second `x`: a `Stop` whose selection has a member already wedged in `Stopping`
@@ -1479,11 +1473,10 @@ fn dispatch_top_control(
             }
             true
         }
-        // Synthesized inside the `ConfirmAccepted` arm; no key polls it.
-        Ok(Control::ForceConfirmed) => false,
+        // `ForceConfirmed` is synthesized inside the `ConfirmAccepted` arm; no key polls it.
+        Ok(Control::ForceConfirmed | Control::Continue) => false,
         // The reflow touches neither model nor wire, so the push below is a no-op.
         Ok(Control::Redraw) => true,
-        Ok(Control::Continue) => false,
     };
     // Deduped, so the keystroke path writes at most one small frame per real fold change.
     // Compared on every control rather than listing the ones that can move the fold, a list
@@ -1677,13 +1670,13 @@ fn view_from_wire(view: &proto::ViewState) -> ViewState {
 fn badge_from_state(state: &str) -> Badge {
     match state {
         "starting" => Badge::Starting,
-        "armed" => Badge::Idle,
         "busy" => Badge::Busy,
         "queued" => Badge::Queued,
         "checking" => Badge::Checking,
         "stopping" => Badge::Stopping,
         "stopped" => Badge::Stopped,
         "crashed" => Badge::Crashed,
+        // `armed`, and an unknown label.
         _ => Badge::Idle,
     }
 }
@@ -1747,19 +1740,17 @@ fn event_to_service_event(event: Event) -> Option<ServiceEvent> {
             reason,
             poisoned,
         },
-        // Stamped directly in `apply_frame`.
-        Event::ServiceNextRun { .. } => return None,
-        Event::Unknown => return None,
+        // `ServiceNextRun` is stamped directly in `apply_frame`.
+        Event::ServiceNextRun { .. } | Event::Unknown => return None,
     })
 }
 
 /// Maps the proto-local [`LogStream`] to the engine's.
 fn engine_stream(stream: LogStream) -> EngineLogStream {
     match stream {
-        LogStream::Stdout => EngineLogStream::Stdout,
-        LogStream::Stderr => EngineLogStream::Stderr,
         // A future stream stays visible on the neutral channel.
-        LogStream::Unknown => EngineLogStream::Stdout,
+        LogStream::Stdout | LogStream::Unknown => EngineLogStream::Stdout,
+        LogStream::Stderr => EngineLogStream::Stderr,
     }
 }
 
@@ -1825,7 +1816,7 @@ fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
     match kind {
         NodeKind::Workflow => EngineNodeKind::Workflow,
         NodeKind::Agent => EngineNodeKind::Agent,
-        NodeKind::Cmd => EngineNodeKind::Cmd,
+        NodeKind::Cmd | NodeKind::Unknown => EngineNodeKind::Cmd,
         NodeKind::Tool => EngineNodeKind::Tool,
         NodeKind::Sandbox => EngineNodeKind::Sandbox,
         NodeKind::Worktree => EngineNodeKind::Worktree,
@@ -1837,7 +1828,6 @@ fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
         NodeKind::Sleep => EngineNodeKind::Sleep,
         NodeKind::Fs => EngineNodeKind::Fs,
         NodeKind::Lifecycle => EngineNodeKind::Lifecycle,
-        NodeKind::Unknown => EngineNodeKind::Cmd,
     }
 }
 
@@ -1846,11 +1836,10 @@ fn kind_to_engine(kind: NodeKind) -> EngineNodeKind {
 fn status_to_engine(status: NodeStatus) -> EngineNodeStatus {
     match status {
         NodeStatus::Ok => EngineNodeStatus::Ok,
-        NodeStatus::Failed => EngineNodeStatus::Failed,
+        NodeStatus::Failed | NodeStatus::Unknown => EngineNodeStatus::Failed,
         NodeStatus::Skipped => EngineNodeStatus::Skipped,
         NodeStatus::Killed => EngineNodeStatus::Killed,
         NodeStatus::Running => EngineNodeStatus::Running,
-        NodeStatus::Unknown => EngineNodeStatus::Failed,
     }
 }
 
@@ -2218,7 +2207,7 @@ mod tests {
     // The guard is a *compile-time* check: it is never called, by design, so
     // rustc sees it as dead. Deleting it would let a new `ServiceEvent` variant land unwired.
     #[expect(dead_code, reason = "a compile-time guard, never called")]
-    fn every_service_event_is_constructable(e: ServiceEvent) {
+    fn every_service_event_is_constructable(e: &ServiceEvent) {
         match e {
             ServiceEvent::Armed { .. }
             | ServiceEvent::Paused { .. }
@@ -3093,7 +3082,7 @@ mod tests {
                 UiIntent::FilterBusyToggle,
             ] {
                 dispatch_top_control(
-                    Ok(Control::Intent(intent)),
+                    &Ok(Control::Intent(intent)),
                     &mut model,
                     &mut writer,
                     Instant::now(),
@@ -3103,7 +3092,7 @@ mod tests {
         }
         let view = |expanded: &[&str], peeked: bool, grouped: bool, busy_only: bool| {
             Frame::View(proto::ViewState {
-                expanded: expanded.iter().map(|g| g.to_string()).collect(),
+                expanded: expanded.iter().map(ToString::to_string).collect(),
                 peeked: if peeked {
                     vec!["lunchbox.reports_📈_début".into()]
                 } else {
@@ -3203,7 +3192,7 @@ mod tests {
         );
         let mut frames: Vec<Frame> = Vec::new();
         let d = dispatch_top_control(
-            Ok(Control::Redraw),
+            &Ok(Control::Redraw),
             &mut model,
             &mut |frame: &Frame| -> io::Result<()> {
                 frames.push(frame.clone());
@@ -3229,7 +3218,7 @@ mod tests {
         // A broken socket write is a *lost connection*, not a quit: the session reconnects.
         let mut model = model_with(vec![card("a", Badge::Idle)]);
         let d = dispatch_top_control(
-            Ok(Control::StopSelected),
+            &Ok(Control::StopSelected),
             &mut model,
             &mut |_: &Frame| -> io::Result<()> { Err(io::Error::other("broken pipe")) },
             now,
@@ -3248,7 +3237,7 @@ mod tests {
         assert!(model.is_confirming(), "the run modal is up before y");
         let mut writes = 0;
         let d = dispatch_top_control(
-            Ok(Control::ConfirmAccepted),
+            &Ok(Control::ConfirmAccepted),
             &mut model,
             &mut |_: &Frame| -> io::Result<()> {
                 writes += 1;
@@ -3358,7 +3347,7 @@ mod tests {
             None,
             &[],
         );
-        assert!(band(&bare).is_empty());
+        assert_eq!(band(&bare), [] as [String; 0]);
     }
 
     #[test]
@@ -3482,7 +3471,7 @@ mod tests {
         assert!((web.cost_total - 0.05).abs() < 1e-9);
         assert_eq!(
             (web.busy_total, web.ok_busy_total),
-            (Duration::from_secs(4_920), Duration::from_secs(4_380))
+            (Duration::from_mins(82), Duration::from_mins(73))
         );
 
         // A lane-less service seeds an empty lane and no level — the info view's no-row key.
@@ -3589,6 +3578,8 @@ mod tests {
         // — so a remote host's offset cannot leak in, and an attach reads the true age rather
         // than counting up from the attach instant. The dwells stay minutes-scale on purpose:
         // production subtracts from `Instant::now()`.
+        const UPTIME: Duration = Duration::from_hours(12);
+        const DRAIN: Duration = Duration::from_hours(3);
         let services = vec![
             ServiceState {
                 name: "noodles_dev".into(),
@@ -3663,8 +3654,6 @@ mod tests {
                 ..seed_service()
             },
         ];
-        const UPTIME: Duration = Duration::from_secs(12 * 3600);
-        const DRAIN: Duration = Duration::from_secs(3 * 3600);
         let before = Instant::now();
         let model = seed_from_snapshot(
             &services,
@@ -3754,8 +3743,14 @@ mod tests {
         let afkd_tui::RunState::Quitting { since } = model.run_state else {
             panic!("expected Quitting, got {:?}", model.run_state);
         };
-        assert!(since >= before - DRAIN && since <= after - DRAIN);
-        assert!(model.up_since >= before - UPTIME && model.up_since <= after - UPTIME);
+        assert!(
+            since >= before.checked_sub(DRAIN).unwrap()
+                && since <= after.checked_sub(DRAIN).unwrap()
+        );
+        assert!(
+            model.up_since >= before.checked_sub(UPTIME).unwrap()
+                && model.up_since <= after.checked_sub(UPTIME).unwrap()
+        );
         let keymap = afkd_lang::Keymap::default();
         let view = afkd_tui::list_view(
             &model,
@@ -3817,7 +3812,7 @@ mod tests {
         };
         let mut model = seed_from_snapshot(&[second], "9.9.9", &target, None, 3_720_000, None, &[]);
         assert!(
-            Instant::now().saturating_duration_since(model.up_since) >= Duration::from_secs(3720),
+            Instant::now().saturating_duration_since(model.up_since) >= Duration::from_mins(62),
             "the header jumps to the larger uptime"
         );
         assert_eq!(model.total_tokens(), 500);
@@ -3847,7 +3842,7 @@ mod tests {
         );
         assert_eq!(
             history(&model),
-            (10, 2, Duration::from_secs(660), Duration::from_secs(540)),
+            (10, 2, Duration::from_mins(11), Duration::from_secs(540)),
             "the live fold stacks on the seed rather than replacing it",
         );
     }
@@ -4125,7 +4120,7 @@ mod tests {
         let dispatched = {
             let mut writer = record_commands(&mut recorded);
             dispatch_top_control(
-                Ok(control),
+                &Ok(control),
                 model,
                 &mut writer,
                 now,
@@ -4252,7 +4247,10 @@ mod tests {
         let mut model = grouped_model(vec![card("a", Badge::Idle), card("b", Badge::Busy)]);
         dispatch_recording(Control::StopSelected, &mut model);
         assert!(model.is_confirming(), "the modal is up before n");
-        assert!(dispatch_recording(Control::ConfirmCancelled, &mut model).is_empty());
+        assert_eq!(
+            dispatch_recording(Control::ConfirmCancelled, &mut model),
+            [] as [Command; 0]
+        );
         assert!(!model.is_confirming(), "n closes the modal");
     }
 
@@ -4460,7 +4458,10 @@ mod tests {
         let pending = model.pending_confirm().expect("the modal is up");
         assert_eq!(pending.verb, ConfirmVerb::Force);
         assert_eq!(pending.targets, ["a"]);
-        assert!(dispatch_recording(Control::ConfirmCancelled, &mut model).is_empty());
+        assert_eq!(
+            dispatch_recording(Control::ConfirmCancelled, &mut model),
+            [] as [Command; 0]
+        );
         assert!(!model.is_confirming(), "cancel closes the modal");
         dispatch_recording(Control::StopSelected, &mut model);
         assert_eq!(
@@ -4475,7 +4476,10 @@ mod tests {
             card("c", Badge::Busy),
             card("d", Badge::Stopping),
         ]);
-        assert!(dispatch_recording(Control::StopSelected, &mut group).is_empty());
+        assert_eq!(
+            dispatch_recording(Control::StopSelected, &mut group),
+            [] as [Command; 0]
+        );
         let pending = group.pending_confirm().expect("the modal is up");
         assert_eq!(pending.verb, ConfirmVerb::Force, "the force gate wins");
         assert_eq!(pending.targets, ["a", "d"]);
@@ -5214,7 +5218,10 @@ mod tests {
         model.apply_intent(UiIntent::ViewToggle);
         model.apply_intent(UiIntent::SelectFirst);
         assert_eq!(model.selected_group(), Some("selfdev"));
-        assert!(dispatch_recording(Control::StopSelected, &mut model).is_empty());
+        assert_eq!(
+            dispatch_recording(Control::StopSelected, &mut model),
+            [] as [Command; 0]
+        );
         let pending = model.pending_confirm().expect("the modal is up");
         assert_eq!(pending.verb, ConfirmVerb::Stop { skipped: 0 });
         assert_eq!(pending.targets, ["selfdev.develop", "selfdev.review"]);
@@ -5235,7 +5242,10 @@ mod tests {
         idle.group = "selfdev".into();
         model.cards.push(idle);
         model.regroup_families();
-        assert!(dispatch_recording(Control::RunSelected, &mut model).is_empty());
+        assert_eq!(
+            dispatch_recording(Control::RunSelected, &mut model),
+            [] as [Command; 0]
+        );
         let pending = model.pending_confirm().expect("the modal is up");
         assert_eq!(pending.verb, ConfirmVerb::Run { skipped: 1 });
         assert_eq!(pending.targets, ["selfdev.review", "selfdev.discuss"]);
@@ -5636,8 +5646,8 @@ mod tests {
         };
         let host = crate::host::SocketHost::start(
             &dir.path().join("sock"),
-            sender,
-            crate::host::Triggers::inert(),
+            &sender,
+            &crate::host::Triggers::inert(),
             &[seed_service()],
             Some(tcp),
             crate::backfill::RunCorpus::default(),
@@ -5662,8 +5672,8 @@ mod tests {
                 stream.as_raw_fd(),
                 libc::SOL_SOCKET,
                 libc::SO_KEEPALIVE,
-                &mut value as *mut i32 as *mut libc::c_void,
-                &mut len,
+                (&raw mut value).cast::<libc::c_void>(),
+                &raw mut len,
             )
         };
         assert_eq!(rc, 0, "getsockopt: {}", io::Error::last_os_error());

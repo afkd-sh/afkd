@@ -347,9 +347,10 @@ mod tests {
         // which is where git writes objects/refs on commit.
         let common = std::fs::canonicalize(repo.path().join(".git")).unwrap();
         assert!(
-            store.read_write.iter().any(|p| std::fs::canonicalize(p)
-                .map(|c| c == common)
-                .unwrap_or(false)),
+            store
+                .read_write
+                .iter()
+                .any(|p| std::fs::canonicalize(p).is_ok_and(|c| c == common)),
             "commondir granted read-write: {:?}",
             store.read_write
         );
@@ -372,11 +373,10 @@ mod tests {
         // And the file really exists on disk (touched at create), so the carve-out
         // binds a real path rather than being a phantom the `.exists()` filter drops.
         assert!(
-            store.read_only.iter().any(|p| p
-                .file_name()
-                .map(|n| n == "config.worktree")
-                .unwrap_or(false)
-                && p.exists()),
+            store
+                .read_only
+                .iter()
+                .any(|p| p.file_name().is_some_and(|n| n == "config.worktree") && p.exists()),
             "the touched config.worktree must exist on disk: {:?}",
             store.read_only
         );

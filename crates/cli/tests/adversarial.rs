@@ -25,15 +25,6 @@
 //! imports from `main`, the parser's nesting bound, [`NESTING`], the values a
 //! constant's value holds, [`VALUES`], and the values a load's constants read, [`READS`].
 
-#![allow(
-    clippy::assert_is_empty,
-    clippy::borrow_as_ptr,
-    clippy::match_bool,
-    clippy::maybe_infinite_iter,
-    clippy::redundant_closure_for_method_calls,
-    reason = "cleared by the next change"
-)]
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -484,11 +475,16 @@ fn expansion() -> Vec<Adversary> {
         (text, crossing.expect("the reads cross the bound"))
     };
     let too_much_read = format!("constants read more than {READS} values in all");
-    let (alias, alias_at) = readers(|c| c.to_owned());
+    let (alias, alias_at) = readers(ToOwned::to_owned);
     let (wrapped, wrapped_at) = readers(|c| format!("[ {c} ]"));
     let (indexed, indexed_at) = readers(|c| format!("{c}[0]"));
     // How many reads of `each` values, after the load has read `spent`, the first read
     // past [`READS`] is.
+    #[expect(
+        clippy::maybe_infinite_iter,
+        reason = "the search ends at the first count past the bound; a cap written in would \
+                  be an invented number"
+    )]
     let crossing = |spent: usize, each: usize| {
         (1..)
             .find(|n| spent + n * each > READS)
@@ -717,9 +713,10 @@ fn import_chain(depth: usize) -> Vec<(String, Vec<u8>)> {
     let import = |i: usize| format!("import \"p{i}\"\n");
     let mut files = vec![(ENTRY.to_owned(), import(1))];
     files.extend((1..=depth).map(|i| {
-        let text = match i < depth {
-            true => import(i + 1),
-            false => "X :: 1\n".to_owned(),
+        let text = if i < depth {
+            import(i + 1)
+        } else {
+            "X :: 1\n".to_owned()
         };
         (format!("p{i}/p{i}.afkd"), text)
     }));
@@ -1057,7 +1054,7 @@ fn limit(
         rlim_max: max,
     };
     // SAFETY: `limit` is a live `rlimit` that `setrlimit` only reads.
-    match unsafe { libc::setrlimit(resource, &limit) } {
+    match unsafe { libc::setrlimit(resource, &raw const limit) } {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
@@ -1118,7 +1115,7 @@ fn bounded(
     // pid may be reused. Dropping `child` does not wait.
     let status = loop {
         // SAFETY: `status` and `usage` are live and writable, of the types `wait4` fills.
-        match unsafe { libc::wait4(pid, &mut status, libc::WNOHANG, &mut usage) } {
+        match unsafe { libc::wait4(pid, &raw mut status, libc::WNOHANG, &raw mut usage) } {
             0 if Instant::now() >= deadline => {
                 stop(&mut child);
                 break Err(format!(
@@ -1647,7 +1644,7 @@ fn the_verdicts_report_a_missed_marker_an_unclaimed_error_and_a_wrong_count() {
     };
     let errors = BTreeMap::from([(ENTRY.to_owned(), CAP + 1)]);
     let text = headlines(CAP) + "... and 1 more in daemon.afkd\n";
-    assert!(text_verdict(&errors, 1, 1, &text).is_empty());
+    assert_eq!(text_verdict(&errors, 1, 1, &text), [] as [String; 0]);
     assert_eq!(text_verdict(&errors, 1, 1, &headlines(CAP)).len(), 1);
     assert_eq!(text_verdict(&errors, 1, 1, &headlines(CAP + 1)).len(), 2);
     assert_eq!(

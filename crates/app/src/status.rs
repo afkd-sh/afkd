@@ -331,7 +331,7 @@ impl StatusHandle {
     ) {
         self.update(|m| {
             let s = m.service_mut(service);
-            s.turns += turns.unwrap_or(0) as u64;
+            s.turns += u64::from(turns.unwrap_or(0));
             s.tokens += tokens.unwrap_or(0);
             s.cost += cost.unwrap_or(0.0);
         });
@@ -513,7 +513,11 @@ fn render_service_line(s: &serde_json::Value, running: bool, now_ms: u64) -> Str
             let _ = write!(line, "  [{crumb}]");
         }
     } else if let Some(lf) = s["last_run"].as_object() {
-        let ago = now_ms.saturating_sub(lf.get("at_ms").and_then(|v| v.as_u64()).unwrap_or(now_ms));
+        let ago = now_ms.saturating_sub(
+            lf.get("at_ms")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(now_ms),
+        );
         let outcome = lf.get("outcome").and_then(|v| v.as_str()).unwrap_or("");
         let _ = write!(line, "  last {outcome} {} ago", human_duration(ago));
     }

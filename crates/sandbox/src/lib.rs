@@ -17,12 +17,6 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
-#![allow(
-    clippy::items_after_statements,
-    clippy::redundant_closure_for_method_calls,
-    reason = "cleared by the next change"
-)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -540,7 +534,7 @@ mod tests {
     }
 
     fn list(items: &[&str]) -> SettingsValue {
-        SettingsValue::List(items.iter().map(|s| s.to_string()).collect())
+        SettingsValue::List(items.iter().map(ToString::to_string).collect())
     }
 
     /// The structural dirs and run context of one spawn.
@@ -895,6 +889,8 @@ mod tests {
 
     #[test]
     fn ceilings_meet_by_minimum() {
+        // (label, three levels outer to inner, composed memory, composed swap).
+        type Case = (&'static str, [SandboxPolicy; 3], Option<u64>, Option<u64>);
         const M: u64 = 1 << 20;
         const G: u64 = 1 << 30;
         let sized = |memory: Option<&str>, swap: Option<&str>| {
@@ -903,8 +899,6 @@ mod tests {
             entries.extend(swap.map(|s| ("swap", scalar(s), 3)));
             attach(entries)
         };
-        // (label, three levels outer to inner, composed memory, composed swap).
-        type Case = (&'static str, [SandboxPolicy; 3], Option<u64>, Option<u64>);
         let cases: Vec<Case> = vec![
             (
                 "no level sets a ceiling",

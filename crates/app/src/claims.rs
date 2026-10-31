@@ -203,7 +203,7 @@ mod tests {
 
         // A successful retry clears both sets, so the key is never reaped twice.
         journal.release("svc", "acme/r#1");
-        assert!(journal.in_flight("svc").is_empty());
+        assert_eq!(journal.in_flight("svc"), [] as [String; 0]);
     }
 
     #[test]
@@ -233,7 +233,7 @@ mod tests {
         // …and a release under yet another spelling clears them.
         restarted.release("afkd.Develop", "acme/r#1");
         restarted.release("AFKD.develop", "acme/r#2");
-        assert!(restarted.in_flight("Afkd.Develop").is_empty());
+        assert_eq!(restarted.in_flight("Afkd.Develop"), [] as [String; 0]);
 
         // A non-ASCII owner folds through the same seam.
         let journal = FileClaimJournal::load(dir.path().join("wide.json"));
@@ -253,7 +253,7 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let path = dir.path().join("claims.json");
         let journal = FileClaimJournal::load(path.clone());
-        assert!(journal.in_flight("svc").is_empty());
+        assert_eq!(journal.in_flight("svc"), [] as [String; 0]);
         let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         map.insert(
             "svc".to_owned(),

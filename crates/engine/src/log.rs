@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::logclock::LogClock;
 use crate::logtext::{is_format_char, sanitize_console_bytes};
@@ -239,7 +239,7 @@ impl JsonlTraceSink {
 
     /// Arms this run's file target: `open` is called once, on the first emitted event.
     pub fn install(&self, open: TraceOpen) {
-        *self.current.lock().unwrap_or_else(|p| p.into_inner()) =
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) =
             TraceDest::Pending { open, began: false };
     }
 
@@ -268,7 +268,7 @@ impl JsonlTraceSink {
 
     /// Detaches this run's destination, so later events drop until the next `install`.
     pub fn clear(&self) {
-        *self.current.lock().unwrap_or_else(|p| p.into_inner()) = TraceDest::Idle;
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = TraceDest::Idle;
     }
 }
 
@@ -359,7 +359,7 @@ fn render_event(ev: &TraceEvent) -> String {
             out.push_str("\",\"elapsed_ms\":");
             out.push_str(&elapsed_ms.to_string());
             out.push_str(",\"out\":");
-            push_out_size(&mut out, out_size);
+            push_out_size(&mut out, out_size.as_ref());
             out.push_str(",\"cost\":");
             push_opt(&mut out, *cost);
             out.push_str(",\"turns\":");
@@ -413,7 +413,7 @@ fn node_status_str(status: NodeStatus) -> &'static str {
 
 /// Renders an optional [`OutSize`] as `null` or its tagged object: `{"lines":N}`,
 /// `{"bytes":N}`, or `{"diff":{"added":N,"removed":N}}`.
-fn push_out_size(out: &mut String, size: &Option<OutSize>) {
+fn push_out_size(out: &mut String, size: Option<&OutSize>) {
     match size {
         None => out.push_str("null"),
         Some(OutSize::Lines(n)) => {
@@ -561,12 +561,12 @@ impl RunFileTee {
 
     /// Points the tee at this run's file `writer` until [`clear`](Self::clear).
     pub fn install(&self, writer: Box<dyn Write + Send>) {
-        *self.file.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(writer);
+        *self.file.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(writer);
     }
 
     /// Drops the current run's file writer, so lines fan only to the primary sink again.
     pub fn clear(&self) {
-        *self.file.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.file.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 

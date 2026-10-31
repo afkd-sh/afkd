@@ -380,6 +380,7 @@ struct OutcomeEnvelope {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::PoisonError;
     use std::time::{Duration, Instant};
 
     use afkd_engine::log::CapturedOutput;
@@ -681,10 +682,10 @@ role = "worker"
         // tell an author to bump a version they never wrote. And a reply far past
         // `MAX_LINE` is cut at the cap and so fails to decode, rather than being buffered
         // whole (the memory-exhaustion posture `crate::proto` documents, at this wire).
-        let tmp = tempfile::tempdir().expect("tempdir");
         /// One row: the name a failure reports it by, how to plant the broken plugin
         /// under a fresh root, and the phrase its sentence must carry.
         type Shape = (&'static str, Box<PlantFn>, &'static str);
+        let tmp = tempfile::tempdir().expect("tempdir");
         let shapes: [Shape; 8] = [
             (
                 "missing",
@@ -846,7 +847,7 @@ role = "worker"
             fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
                 self.0
                     .lock()
-                    .unwrap_or_else(|p| p.into_inner())
+                    .unwrap_or_else(PoisonError::into_inner)
                     .push(policy.clone());
                 // Identity: the child is the plugin itself, so the rest of the protocol
                 // runs unchanged and this test observes only the composition.
@@ -876,7 +877,7 @@ role = "worker"
             RunOutcome::finished()
         );
 
-        let seen = seen.lock().unwrap_or_else(|p| p.into_inner());
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let composed = seen.last().expect("the confiner composed a policy");
         assert_eq!(
             composed.network,

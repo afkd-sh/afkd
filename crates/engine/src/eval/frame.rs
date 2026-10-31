@@ -253,8 +253,8 @@ mod tests {
     /// past-the-end index, and an `Add` to a missing key each fault, located.
     #[test]
     fn a_path_write_faults_where_it_cannot_land() {
-        let map = || Val::Map(BTreeMap::new());
         type Row = (Val, Vec<PathStep>, AssignOp, Result<Val, &'static str>);
+        let map = || Val::Map(BTreeMap::new());
         let rows: Vec<Row> = vec![
             (
                 map(),

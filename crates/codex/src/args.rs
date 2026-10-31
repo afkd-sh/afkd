@@ -59,6 +59,14 @@ mod tests {
 
     #[test]
     fn build_args_per_shape() {
+        type Case<'a> = (
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+            &'a str,
+            Vec<&'a str>,
+            Vec<&'a str>,
+        );
         // The posture group every run carries, between the subcommand (and its resume
         // positional) and the optional flags.
         const POSTURE: [&str; 6] = [
@@ -77,14 +85,6 @@ mod tests {
         // A prompt a naive vector would let the option parser eat: a leading `-`,
         // several lines, wide text. It stays the last element, byte for byte.
         let adversarial = "--not-a-flag\nfix the デプロイ job\n  keep it small";
-        type Case<'a> = (
-            Option<&'a str>,
-            Option<&'a str>,
-            Option<&'a str>,
-            &'a str,
-            Vec<&'a str>,
-            Vec<&'a str>,
-        );
         let cases: Vec<Case<'_>> = vec![
             (None, None, None, "do the thing", vec![], vec![]),
             (

@@ -833,9 +833,10 @@ mod tests {
                 runner = runner.with_ephemeral_scratch_root(Some(dir.path().join("tmp")));
             }
             let base = base_in(&dir);
-            let signal = match lifecycle {
-                true => runner.run_body(&base, &body),
-                false => runner.run_once(&base),
+            let signal = if lifecycle {
+                runner.run_body(&base, &body)
+            } else {
+                runner.run_once(&base)
             };
             assert_eq!(
                 matches!(signal, Signal::Fault(_)),
@@ -929,7 +930,7 @@ mod tests {
         let base = base_in(&dir).with_trace(handle);
         // An `init` that narrates, then fails to start.
         let body = code_body(vec![
-            shell_stmt(r#"printf 'starting supervise.sh\n'"#),
+            shell_stmt(r"printf 'starting supervise.sh\n'"),
             shell_stmt("false"),
         ]);
         assert!(

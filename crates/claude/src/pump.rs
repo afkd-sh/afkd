@@ -195,14 +195,14 @@ mod tests {
 
     #[test]
     fn pump_delivers_until_the_conversation_closes() {
-        // Arbitrary human text — an issue comment carries quotes, newlines,
-        // backslashes, non-ASCII and emoji — must stay ONE line per message, because
-        // the CLI reads line-delimited JSON.
-        let nasty = "line one\nline \"two\" \\ backslash\n\n看起来不对 🚨 — §2";
         // (queued before the first boundary, whether stdout closes instead of a turn
         // ending, whether the pipe is broken, extra messages delivered, every text the
         // pipe received).
         type Case<'a> = (Vec<&'a str>, bool, bool, u64, Vec<&'a str>);
+        // Arbitrary human text — an issue comment carries quotes, newlines,
+        // backslashes, non-ASCII and emoji — must stay ONE line per message, because
+        // the CLI reads line-delimited JSON.
+        let nasty = "line one\nline \"two\" \\ backslash\n\n看起来不对 🚨 — §2";
         let cases: Vec<Case<'_>> = vec![
             // Nothing arrives: the prompt is the whole conversation and the first turn
             // boundary closes the pipe.
@@ -227,9 +227,10 @@ mod tests {
             for message in queued {
                 q.push(message);
             }
-            match closes {
-                true => beat.closed(),
-                false => beat.turn_ended(),
+            if closes {
+                beat.closed();
+            } else {
+                beat.turn_ended();
             }
             let pipe = Pipe::default();
             pipe.broken.store(broken, Ordering::SeqCst);

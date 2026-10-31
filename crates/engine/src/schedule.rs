@@ -365,10 +365,10 @@ fn advance_month(year: i32, month: u8, offset: u32) -> (i32, u8) {
 fn days_in_month(year: i32, month: u8) -> u8 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
         2 if is_leap_year(year) => 29,
         2 => 28,
-        _ => 30, // unreachable: month is validated 1..=12
+        // April, June, September and November, since month is validated 1..=12.
+        _ => 30,
     }
 }
 
@@ -389,7 +389,7 @@ pub(crate) fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     let yoe = y - era * 400; // year of era, [0, 399]
     let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // day of era, [0, 146096]
-    era * 146097 + doe - 719468
+    era * 146_097 + doe - 719_468
 }
 
 /// A globally monotonic minute-serial for a civil instant, the key the drive loop's

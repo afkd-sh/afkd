@@ -238,16 +238,16 @@ impl StreamState {
     /// Walks a frame's blocks, opening a node per `tool_use`, parented on its `Task` or the
     /// agent, and closing the matching one per `tool_result`; an unknown id is ignored.
     fn correlate(&mut self, frame: &Frame, now: StampTime) -> Vec<TraceEvent> {
-        let (message, parent_tool_use_id) = match frame {
-            Frame::Assistant {
-                message,
-                parent_tool_use_id,
-            }
-            | Frame::User {
-                message,
-                parent_tool_use_id,
-            } => (message, parent_tool_use_id),
-            _ => return Vec::new(),
+        let (Frame::Assistant {
+            message,
+            parent_tool_use_id,
+        }
+        | Frame::User {
+            message,
+            parent_tool_use_id,
+        }) = frame
+        else {
+            return Vec::new();
         };
         let mut events = Vec::new();
         for block in &message.content {

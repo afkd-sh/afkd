@@ -1247,7 +1247,7 @@ mod tests {
     /// The period every `catch_up` interval test uses: `every 24h`, the case the
     /// restart-reset bug actually bites (a daemon restarted more often than the period
     /// never reaches its first run).
-    const DAY: Duration = Duration::from_secs(24 * 3600);
+    const DAY: Duration = Duration::from_hours(24);
 
     /// The service name every record below is keyed on — packaged, as a real one is.
     const OWNER: &str = "afkd.reports";
@@ -1452,6 +1452,13 @@ mod tests {
         // re-anchors a full fresh period; the wall clock re-anchors on the beat after the
         // run, whatever the run returned, so a service whose 13:00 body keeps failing is
         // next due tomorrow rather than staying permanently overdue.
+        type Row<'a> = (
+            &'static str,
+            Box<dyn Trigger>,
+            &'a Arc<RecordingDueJournal>,
+            Vec<Tick>,
+            Duration,
+        );
         let interval_journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::ZERO));
         let daily_journal = Arc::new(RecordingDueJournal::new());
         let daily = CalendarTrigger::new(
@@ -1467,13 +1474,6 @@ mod tests {
             base(),
         )
         .with_due(tracker(&daily_journal));
-        type Row<'a> = (
-            &'static str,
-            Box<dyn Trigger>,
-            &'a Arc<RecordingDueJournal>,
-            Vec<Tick>,
-            Duration,
-        );
         let rows: [Row<'_>; 2] = [
             (
                 "interval",
@@ -1637,10 +1637,7 @@ mod tests {
         // still in the future tells them nothing: it must be discarded, not waited on.
         // Asserted as **parity against the unbound loop** over one fixture — the same
         // trigger, same schedule, same ticks — rather than a hand-written expectation.
-        let journal = Arc::new(RecordingDueJournal::seeded(
-            OWNER,
-            Duration::from_secs(4 * 3600),
-        ));
+        let journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::from_hours(4)));
         let ticks = || [Tick::Elapsed, Tick::Elapsed, Tick::Interrupted];
         let schedule = || DailySchedule::new(vec![780], Weekday::ALL.to_vec(), String::new());
         // 12:59:30 → the 13:00 target is reaching, so the fixture really does run; the
@@ -1753,11 +1750,11 @@ mod tests {
 
     /// The uncapped remaining recorded after the make-up in [`resume_script`]: Tue 06:00
     /// to Wed 02:00, for the kinds whose next instant is the following day.
-    const RESUME_REANCHOR: Duration = Duration::from_secs(20 * 3600);
+    const RESUME_REANCHOR: Duration = Duration::from_hours(20);
 
     /// The remaining a `daily at 02:00` records at arm on the first beat of
     /// [`resume_script`]: Mon 23:00 to Tue 02:00.
-    const RESUME_ARM: Duration = Duration::from_secs(3 * 3600);
+    const RESUME_ARM: Duration = Duration::from_hours(3);
 
     #[test]
     fn a_target_the_host_slept_across_is_made_up_on_the_resume_beat() {
@@ -1808,10 +1805,7 @@ mod tests {
     fn an_hourly_that_slept_through_many_instants_makes_up_one() {
         // Six instants gone (00:15 through 05:15) and still exactly one make-up: no
         // backlog, no age window — the same "at most one" rule the restart half has.
-        let journal = Arc::new(RecordingDueJournal::seeded(
-            OWNER,
-            Duration::from_secs(55 * 60),
-        ));
+        let journal = Arc::new(RecordingDueJournal::seeded(OWNER, Duration::from_mins(55)));
         let sched = HourlySchedule::new(vec![15], None, Weekday::ALL.to_vec(), String::new());
         let wall = Box::new(FakeWallClock::new([
             civ_on(22, Weekday::Mon, 23, 20, 0),
@@ -1833,7 +1827,7 @@ mod tests {
         );
         assert_eq!(
             journal.recorded(OWNER),
-            Some(Duration::from_secs(15 * 60)),
+            Some(Duration::from_mins(15)),
             "re-anchored on the coming 06:15, not on a backlog",
         );
     }

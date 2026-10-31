@@ -9,11 +9,6 @@
 //! (it reuses the public load path, not a parallel one); the added `fixtures/`
 //! files broaden that walker's coverage without new test functions here.
 
-#![allow(
-    clippy::match_wildcard_for_single_variants,
-    reason = "cleared by the next change"
-)]
-
 use std::path::Path;
 
 use afkd_app::{load, plan_run, service_plan, validate, ProviderRegistry, RunPlan};
@@ -212,6 +207,6 @@ two :: service(interval) {
     let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
     match plan_run(&config) {
         RunPlan::Describe(lines) => assert_eq!(lines.len(), 2, "both services described"),
-        other => panic!("expected Describe, got {other:?}"),
+        other @ RunPlan::NoService => panic!("expected Describe, got {other:?}"),
     }
 }

@@ -346,7 +346,8 @@ mod tests {
 
         // Surface 1: the tree's inline body rows for node 2 (leaf body expanded).
         let expanded: std::collections::BTreeSet<u64> = [2].into_iter().collect();
-        let node_rows = crate::treeview::flatten(&tree, &Default::default(), None);
+        let node_rows =
+            crate::treeview::flatten(&tree, &std::collections::BTreeMap::default(), None);
         let body: Vec<String> = with_bodies(node_rows, &ring, &expanded)
             .into_iter()
             .filter_map(|row| match row {

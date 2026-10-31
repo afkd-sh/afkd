@@ -437,7 +437,7 @@ impl Supervision {
                     self.spec.exec.display()
                 )
             })?;
-        let pid = child.id();
+        let child_pid = child.id();
         let Some(mut stdin) = child.stdin.take() else {
             // Unreachable with `PipedDuplex`; such a child would never hear its shutdown.
             self.groups.kill_group_now(&self.token);
@@ -461,8 +461,11 @@ impl Supervision {
 
         // Greeted: the set takes the write half, so a stop can drop it.
         *lock(&self.stdin) = Some(stdin);
-        self.daemon
-            .companion(&self.spec.name, "started", Some(&format!("pid={pid}")));
+        self.daemon.companion(
+            &self.spec.name,
+            "started",
+            Some(&format!("pid={child_pid}")),
+        );
         let out_pump = {
             let daemon = Arc::clone(&self.daemon);
             let name = self.spec.name.clone();
@@ -470,7 +473,7 @@ impl Supervision {
                 while let Ok(line) = replies.recv() {
                     match line {
                         ReplyLine::Line(text) => {
-                            daemon.companion(&name, "out", Some(text.trim_end_matches('\n')))
+                            daemon.companion(&name, "out", Some(text.trim_end_matches('\n')));
                         }
                         ReplyLine::OverCap => daemon.companion(
                             &name,
@@ -767,7 +770,7 @@ mod tests {
     /// removed wholesale is not mistaken for "nothing changed".
     #[test]
     fn diff_compares_by_value_across_every_edge() {
-        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
         let reconciled = |started: &[&str], stopped: &[&str], restarted: &[&str]| Reconciled {
             started: names(started),
             stopped: names(stopped),

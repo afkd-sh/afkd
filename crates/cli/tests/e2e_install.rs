@@ -21,8 +21,6 @@
 //! and the in-use refusals read what it uses — a service on a plugin's trigger kind, and a
 //! file that imports a conf pack.
 
-#![allow(clippy::map_unwrap_or, reason = "cleared by the next change")]
-
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -195,8 +193,7 @@ fn tar_available() -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 /// Copies `src` onto `dst`, recursively — the fixture's own copier, so the archive is built

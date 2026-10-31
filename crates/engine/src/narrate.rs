@@ -73,7 +73,7 @@ mod tests {
         assert_eq!(format_duration(Duration::ZERO), "0ms");
         assert_eq!(format_duration(Duration::from_millis(7230)), "7.23s");
         assert_eq!(format_duration(Duration::from_secs(168)), "2m48s");
-        assert_eq!(format_duration(Duration::from_secs(3780)), "1h3m");
+        assert_eq!(format_duration(Duration::from_mins(63)), "1h3m");
     }
 
     /// A signal renders its conventional name; an unmapped one is `SIG{n}`,

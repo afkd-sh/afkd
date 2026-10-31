@@ -385,7 +385,7 @@ fn column_alignment(col: Column) -> Alignment {
 
 /// One aligned table cell: the one place the header row and the body cells resolve their
 /// edge, so the two cannot flush opposite ways.
-fn aligned_cell<'a>(line: Line<'a>, col: Column) -> Cell<'a> {
+fn aligned_cell(line: Line<'_>, col: Column) -> Cell<'_> {
     Cell::from(line.alignment(column_alignment(col)))
 }
 
@@ -618,13 +618,17 @@ impl Shell {
         if !event::poll(timeout)? {
             return Ok(Control::Continue);
         }
-        Ok(translate_event(&self.keymap, ctx, event::read()?))
+        Ok(translate_event(&self.keymap, ctx, &event::read()?))
     }
 }
 
 /// Which surface owns the keys at a poll. The confirm modal takes precedence, then the help
 /// overlay; `log`/`tree` are the run view's pane focus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a modal, the help overlay and a view can be up together, so each surface is a flag"
+)]
 pub struct KeyContext {
     /// The confirm modal is up ([`DashboardModel::is_confirming`]).
     pub confirm: bool,
@@ -760,7 +764,7 @@ fn skew_style(palette: Palette) -> Style {
 /// `NO_COLOR`); a key the selection cannot take recedes, its key and label muted together.
 /// Those are the footer's only two style axes.
 fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
-    let key_style = palette.hue(Hue::Bright).map_or_else(
+    let bright_style = palette.hue(Hue::Bright).map_or_else(
         || base.add_modifier(Modifier::BOLD),
         |c| Style::default().fg(c),
     );
@@ -774,7 +778,7 @@ fn hint_line(row: &[Hint], base: Style, palette: Palette) -> Line<'static> {
         match h {
             Hint::Key { keys, label, live } => {
                 let (keys_style, label_style) = if *live {
-                    (key_style, base)
+                    (bright_style, base)
                 } else {
                     (dim_style, dim_style)
                 };
@@ -1318,7 +1322,7 @@ fn section_body_lines(
         .iter()
         .filter_map(|row| match row {
             InfoRow::Pair([(_, value), _]) => Some(pair_label_w + 1 + value.chars().count()),
-            _ => None,
+            InfoRow::Field(_) => None,
         })
         .max()
         .unwrap_or(0);
@@ -1525,7 +1529,7 @@ fn status_cell(
 const DIALOG_ITEM_INDENT: &str = "  ";
 
 /// One listed item in a dialog body.
-fn dialog_item_line(text: String) -> Line<'static> {
+fn dialog_item_line(text: &str) -> Line<'static> {
     Line::from(format!("{DIALOG_ITEM_INDENT}{text}"))
 }
 
@@ -1534,8 +1538,8 @@ fn dialog_item_line(text: String) -> Line<'static> {
 /// to the bare name.
 fn confirm_target_line<'a>(model: &DashboardModel, name: &str) -> Line<'a> {
     match model.row_card(name) {
-        Some(card) => dialog_item_line(format!("{} {name}", card_icon(card))),
-        None => dialog_item_line(name.to_owned()),
+        Some(card) => dialog_item_line(&format!("{} {name}", card_icon(card))),
+        None => dialog_item_line(name),
     }
 }
 
@@ -1677,7 +1681,10 @@ fn fanout_confirm_modal<'a>(
         lines.push(confirm_target_line(model, name));
     }
     if count > NAME_CAP {
-        lines.push(dialog_item_line(format!("… and {} more", count - NAME_CAP)));
+        lines.push(dialog_item_line(&format!(
+            "… and {} more",
+            count - NAME_CAP
+        )));
     }
     if skipped > 0 {
         lines.push(Line::from(""));
@@ -1957,13 +1964,7 @@ fn row_line_style(badge: Badge, selected: bool, palette: Palette) -> Style {
 /// One cell of a rendered [`Row`], keyed by its [`Column`], minted through [`aligned_cell`]
 /// so its edge is the column's own. `selected` matters to the two recedes that resolve
 /// differently on the selection bar.
-fn row_cell<'a>(
-    row: &'a Row,
-    col: Column,
-    selected: bool,
-    palette: Palette,
-    term_w: u16,
-) -> Cell<'a> {
+fn row_cell(row: &Row, col: Column, selected: bool, palette: Palette, term_w: u16) -> Cell<'_> {
     match col {
         // A group header surfaces only a crash, the one state that must survive a collapse.
         Column::State => match &row.kind {
@@ -2240,9 +2241,9 @@ fn quantized<T>(
 /// Translates a terminal event: a key through [`translate_key`], a resize to a repaint. The
 /// resize arm sits outside every surface gate, since a capturing surface would swallow it;
 /// `draw` re-reads the real geometry. Mouse, paste and focus events are never enabled.
-fn translate_event(keymap: &Keymap, ctx: KeyContext, event: Event) -> Control {
+fn translate_event(keymap: &Keymap, ctx: KeyContext, event: &Event) -> Control {
     match event {
-        Event::Key(key) => translate_key(keymap, ctx, key),
+        Event::Key(key) => translate_key(keymap, ctx, *key),
         Event::Resize(_, _) => Control::Redraw,
         _ => Control::Continue,
     }
@@ -2510,7 +2511,7 @@ mod tests {
     ];
 
     /// Translates a whole terminal `event` in the surface `name`, against the stock keymap.
-    fn event_in(name: &str, event: Event) -> Control {
+    fn event_in(name: &str, event: &Event) -> Control {
         translate_event(&Keymap::default(), ctx(name), event)
     }
 
@@ -2533,7 +2534,7 @@ mod tests {
         for surface in SURFACES {
             for (w, h) in geometries {
                 assert_eq!(
-                    event_in(surface, Event::Resize(w, h)),
+                    event_in(surface, &Event::Resize(w, h)),
                     Control::Redraw,
                     "a {w}x{h} resize must repaint the {surface}"
                 );
@@ -2541,7 +2542,7 @@ mod tests {
             // The non-goal, pinned: nothing else the terminal can send is actionable. Focus
             // reporting is never enabled (`TermGuard::enter`), so this arm stays inert.
             assert_eq!(
-                event_in(surface, Event::FocusGained),
+                event_in(surface, &Event::FocusGained),
                 Control::Continue,
                 "a focus event stays inert in the {surface}"
             );
@@ -2551,7 +2552,7 @@ mod tests {
             // table below resolves `q` and `y` to real controls).
             for k in [key('q'), key('y'), key('/'), ctrl('c'), code(KeyCode::Esc)] {
                 assert_eq!(
-                    event_in(surface, Event::Key(k)),
+                    event_in(surface, &Event::Key(k)),
                     translate_key(&Keymap::default(), ctx(surface), k),
                     "{k:?} in the {surface} must translate as it always did"
                 );
@@ -2886,7 +2887,7 @@ mod tests {
         // drop — the transitional states pop yellow, and the resting states recede in two
         // shades, visibly distinct side by side.
         use crate::model::{CardModel, DashboardModel};
-        let (w, h) = (110u16, 24u16);
+        let (width, height) = (110u16, 24u16);
         // (a needle on the row, the service, its badge, the badge's glyph)
         let board = [
             ("監", "監視サービス", Badge::Busy, "▶"),
@@ -2957,17 +2958,17 @@ mod tests {
         // The badge cell on its service's own row, so it never latches the header's `●`.
         let look = |buf: &ratatui::buffer::Buffer, badge: Badge| -> (Color, Modifier) {
             let &(needle, _, _, sym) = board.iter().find(|r| r.2 == badge).unwrap();
-            let y = (0..h - 1)
-                .find(|&y| row_text(buf, y, w).contains(needle))
+            let y = (0..height - 1)
+                .find(|&y| row_text(buf, y, width).contains(needle))
                 .unwrap_or_else(|| panic!("the {badge:?} row renders"));
-            let x = (0..w)
+            let x = (0..width)
                 .find(|&x| glyph(buf, x, y) == sym)
                 .unwrap_or_else(|| panic!("{sym:?} is not on the {badge:?} row"));
             let cell = buf.cell((x, y)).unwrap();
             (cell.fg, cell.modifier)
         };
         for (palette, badge, fg, must, must_not) in rows {
-            let terminal = render_list_buf(&m, w, h, palette);
+            let terminal = render_list_buf(&m, width, height, palette);
             let (got_fg, got) = look(terminal.backend().buffer(), badge);
             assert_eq!(got_fg, fg, "{badge:?} ({palette:?}): the hue");
             assert!(
@@ -2979,7 +2980,7 @@ mod tests {
                 "{badge:?} ({palette:?}): {got:?}"
             );
         }
-        let terminal = render_list_buf(&m, w, h, Palette::Ansi);
+        let terminal = render_list_buf(&m, width, height, Palette::Ansi);
         let buf = terminal.backend().buffer();
         assert_ne!(
             look(buf, Badge::Idle).0,
@@ -3031,7 +3032,7 @@ mod tests {
         }
         m.select_initial();
         m.begin_quitting(m.started);
-        let now = m.started + Duration::from_secs(3 * 3600 + 10 * 60);
+        let now = m.started + Duration::from_mins(190);
         (m, now)
     }
 
@@ -3203,8 +3204,7 @@ mod tests {
                 for span in &line.spans {
                     assert!(
                         !span.content.contains('[') && !span.content.contains(']'),
-                        "help row carries no bracket: {:?}",
-                        line
+                        "help row carries no bracket: {line:?}"
                     );
                 }
                 // The key cell whitens; the `!` note cell stays plain.
@@ -3291,10 +3291,7 @@ mod tests {
         // `t run now` dim, so both axes are live in this one fixture.
         for span in &line.spans {
             assert!(
-                matches!(
-                    span.style.fg,
-                    None | Some(Color::White) | Some(Color::DarkGray)
-                ),
+                matches!(span.style.fg, None | Some(Color::White | Color::DarkGray)),
                 "no footer span is hued, got {:?} on {:?}",
                 span.style.fg,
                 span.content
@@ -4187,6 +4184,11 @@ mod tests {
     /// slack on `Trigger` ([`trigger_col_width`]), so this walks up with the share and the cap
     /// instead of going stale — and comfortably past the fixture's own name cell, whose wide
     /// tail [`an_unselected_stopped_row_reads_at_its_badges_weight`] reads by its `監` needle.
+    #[expect(
+        clippy::maybe_infinite_iter,
+        reason = "the walk ends at the first width whose column holds the cadence; a bound \
+                  written in would be an invented number"
+    )]
     fn stopped_row_width() -> u16 {
         (stretch_floor()..)
             .take_while(|&w| trigger_col_width(w) < STOPPED_MEMBER_TRIGGER.width() as u16)
@@ -4728,14 +4730,17 @@ mod tests {
             ],
         );
         let (w, h) = (120u16, 24u16);
-        let now = m.started + Duration::from_secs(10 * 60);
+        let now = m.started + Duration::from_mins(10);
         m.cards[0].badge = Badge::Busy;
-        m.cards[0].in_flight_since = Some(now - Duration::from_secs(5 * 60 + 25));
-        m.cards[0].last_activity_at = Some(now - Duration::from_secs(3 * 60 + 45));
+        m.cards[0].in_flight_since =
+            Some(now.checked_sub(Duration::from_secs(5 * 60 + 25)).unwrap());
+        m.cards[0].last_activity_at =
+            Some(now.checked_sub(Duration::from_secs(3 * 60 + 45)).unwrap());
         m.cards[1].badge = Badge::Starting;
-        m.cards[1].state_entered_at = Some(now - Duration::from_secs(62));
+        m.cards[1].state_entered_at = Some(now.checked_sub(Duration::from_secs(62)).unwrap());
         m.cards[2].badge = Badge::Stopping;
-        m.cards[2].state_entered_at = Some(now - Duration::from_secs(3 * 60 + 5));
+        m.cards[2].state_entered_at =
+            Some(now.checked_sub(Duration::from_secs(3 * 60 + 5)).unwrap());
         let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
         let buf = terminal.backend().buffer();
         let text = whole_buf(buf, w, h);
@@ -4800,12 +4805,13 @@ mod tests {
 
         let (w, h) = (120u16, 12u16);
         let mut m = model();
-        let now = m.started + Duration::from_secs(2 * 3600);
-        m.cards[0].last_activity_at = Some(now - Duration::from_secs(20 * 60 + 43)); // 20m 43s ago
-        m.cards[0].next_run_at = Some(now + Duration::from_secs(59 * 60)); // 59m out — far
-        m.cards[1].last_activity_at = Some(now - Duration::from_secs(65 * 60)); // 1h 5m ago
-        m.cards[1].next_run_at = Some(now + Duration::from_secs(2 * 3600)); // 2h out — far
-        m.cards[2].last_activity_at = Some(now - Duration::from_secs(27)); // fresh
+        let now = m.started + Duration::from_hours(2);
+        m.cards[0].last_activity_at =
+            Some(now.checked_sub(Duration::from_secs(20 * 60 + 43)).unwrap()); // 20m 43s ago
+        m.cards[0].next_run_at = Some(now + Duration::from_mins(59)); // 59m out — far
+        m.cards[1].last_activity_at = Some(now.checked_sub(Duration::from_mins(65)).unwrap()); // 1h 5m ago
+        m.cards[1].next_run_at = Some(now + Duration::from_hours(2)); // 2h out — far
+        m.cards[2].last_activity_at = Some(now.checked_sub(Duration::from_secs(27)).unwrap()); // fresh
         m.cards[2].next_run_at = Some(now + Duration::from_secs(45)); // soon
 
         let terminal = render_list_buf_at(&m, now, w, h, Palette::Ansi);
@@ -4961,7 +4967,7 @@ mod tests {
 
     fn row_text(buf: &ratatui::buffer::Buffer, y: u16, w: u16) -> String {
         (0..w)
-            .map(|x| buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(""))
+            .map(|x| buf.cell((x, y)).map_or("", ratatui::buffer::Cell::symbol))
             .collect()
     }
 
@@ -5143,6 +5149,7 @@ mod tests {
     /// render through [`render_list_buf_at`] is deterministic.
     fn duration_band_model() -> (DashboardModel, Instant) {
         use crate::model::{CardModel, DashboardModel};
+        const YEAR_ISH: u64 = 365 * 86_400 + 23 * 3600;
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -5155,10 +5162,9 @@ mod tests {
             ],
         );
         // Far enough past the seed instant that a 365-day-old anchor is still a real `Instant`.
-        let now = m.started + Duration::from_secs(400 * 86_400);
-        let ago = |secs: u64| Some(now - Duration::from_secs(secs));
+        let now = m.started + Duration::from_hours(9600);
+        let ago = |secs: u64| Some(now.checked_sub(Duration::from_secs(secs)).unwrap());
         let due = |secs: u64| Some(now + Duration::from_secs(secs));
-        const YEAR_ISH: u64 = 365 * 86_400 + 23 * 3600;
         for (card, age, next) in [
             (0usize, ago(12), due(2 * 60 + 30)),
             (1, ago(3600 + 5 * 60), due(47 * 60 + 12)),
@@ -5173,7 +5179,7 @@ mod tests {
         // In flight with no output yet: no age to show, and a running card is not parked, so it
         // carries no countdown either — the `Next` cell is the complement of the `▶ Busy` badge.
         m.cards[4].badge = Badge::Busy;
-        m.cards[4].in_flight_since = Some(now - Duration::from_secs(90));
+        m.cards[4].in_flight_since = Some(now.checked_sub(Duration::from_secs(90)).unwrap());
         m.cards[4].last_activity_at = None;
         m.cards[4].next_run_at = None;
         (m, now)
@@ -5353,7 +5359,8 @@ mod tests {
         );
         let now = m.started + Duration::from_secs(3600);
         m.cards[0].badge = Badge::Idle;
-        m.cards[0].last_activity_at = Some(now - Duration::from_secs(2 * 60 + 5)); // `2m 5s`
+        m.cards[0].last_activity_at =
+            Some(now.checked_sub(Duration::from_secs(2 * 60 + 5)).unwrap()); // `2m 5s`
         m.cards[0].next_run_at = Some(now + Duration::from_secs(45 * 60 + 30)); // `45m 30s`
 
         // The row the run view pins: the shared `service_row` seam with an **empty** connector
@@ -5428,6 +5435,7 @@ mod tests {
 
     #[test]
     fn the_column_widths_fit_then_fill_the_terminal() {
+        use crate::tracetree::NodeStatus;
         // ADR-0070 §6 as amended, pure, swept over every width and five very different boards
         // (an empty frame, the floor, the assumed want, a long name, an absurd one):
         //
@@ -5510,7 +5518,6 @@ mod tests {
         // The content the narrow regime sizes to: a **real** peek's long trace must not
         // inflate the column (its cell is emptied and overpainted), while a service row counts
         // its composed string, the reconcile marker already baked in.
-        use crate::tracetree::NodeStatus;
         let row = |service: &str, kind: RowKind| Row {
             name_range: 0..service.len(),
             service: service.to_owned(),
@@ -5648,7 +5655,7 @@ mod tests {
     fn last_nonblank_before(buf: &ratatui::buffer::Buffer, y: u16, limit: usize) -> usize {
         (0..limit)
             .rev()
-            .find(|&x| buf.cell((x as u16, y)).map(|c| c.symbol()) != Some(" "))
+            .find(|&x| buf.cell((x as u16, y)).map(ratatui::buffer::Cell::symbol) != Some(" "))
             .expect("a non-blank cell before the limit")
     }
 
@@ -5726,6 +5733,13 @@ mod tests {
         // **renamed** to something far longer, the busy lens (`b`), a group collapse, and the
         // `v` view toggle. Every header x is captured after each and must be unmoved.
         use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
+        /// One mutation of the board: two that change what the rows *say* — the axis a
+        /// content-fit column follows — and three keypresses that change which rows show.
+        enum Step {
+            Add,
+            Rename,
+            Key(UiIntent),
+        }
         const LONG: &str =
             "lunchbox_nightly_report_generator_for_the_whole_estate_and_then_a_little_more";
         const WIDE: &str = "reports_📈_début_för_långa_宽字符";
@@ -5768,14 +5782,6 @@ mod tests {
             view.service_content_width,
             service_col_width(0, w),
         );
-
-        /// One mutation of the board: two that change what the rows *say* — the axis a
-        /// content-fit column follows — and three keypresses that change which rows show.
-        enum Step {
-            Add,
-            Rename,
-            Key(UiIntent),
-        }
 
         let before = xs(&m);
         for (label, step) in [
@@ -6562,7 +6568,7 @@ mod tests {
         // either honesty half fails.
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
-        let (w, h) = (78u16, 24u16);
+        let (width, height) = (78u16, 24u16);
         let mut m = DashboardModel::seed(
             "afkd.conf",
             Instant::now(),
@@ -6570,12 +6576,12 @@ mod tests {
         );
         m.request_confirm(ConfirmVerb::Force, vec!["noodles_dev".into()]);
         assert!(m.is_confirming());
-        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
             .unwrap();
         let buf = terminal.backend().buffer();
-        let screen = whole_buf(buf, w, h);
+        let screen = whole_buf(buf, width, height);
         // (1) the named target (the blast-radius count is the verb table's).
         assert!(
             screen.contains("noodles_dev"),
@@ -6585,8 +6591,8 @@ mod tests {
         // the tree/list use — so the modal reads identically to the tree (🔷 for a running
         // clean service). Asserted same-row (the 2-cell emoji leaves a continuation cell).
         let icon = card_icon(&m.cards[0]);
-        let target_row = (0..h)
-            .map(|y| row_text(buf, y, w))
+        let target_row = (0..height)
+            .map(|y| row_text(buf, y, width))
             .find(|line| line.contains("noodles_dev"))
             .expect("the target name renders on some row");
         assert!(
@@ -6614,12 +6620,14 @@ mod tests {
             "the modal carries the y/n legend: {screen}"
         );
         for palette in [Palette::Ansi, Palette::Plain] {
-            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
                 .draw(|frame| render_overlays(frame, &m, palette, stock()))
                 .unwrap();
             let buf = terminal.backend().buffer();
-            let cells: Vec<(u16, u16)> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).collect();
+            let cells: Vec<(u16, u16)> = (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .collect();
             assert!(
                 cells
                     .iter()
@@ -6781,11 +6789,7 @@ mod tests {
     impl PopupProbe {
         /// The first content row, trailing padding trimmed.
         fn first_body(&self) -> &str {
-            self.body
-                .first()
-                .map(String::as_str)
-                .unwrap_or("")
-                .trim_end()
+            self.body.first().map_or("", String::as_str).trim_end()
         }
 
         /// The leading-space count of the one content row containing `needle` — the row's
@@ -7409,7 +7413,7 @@ mod tests {
         use ratatui::backend::TestBackend;
         // Wide and tall enough for the long name to render unclipped and for the tallest
         // overlay (the help legend) to centre.
-        let (w, h) = (110u16, 32u16);
+        let (width, height) = (110u16, 32u16);
         let mut seen: std::collections::BTreeSet<(u8, u8, u8)> = std::collections::BTreeSet::new();
 
         // --- list + footer, help overlay, confirm modal --------------------------------
@@ -7431,7 +7435,7 @@ mod tests {
                 ("confirm modal", confirm),
                 // The `Queues` section, which `depth_fixture` sets no lane on at all: its
                 // usage bar's three hues are coloured cells the other three cases never paint.
-                ("queues section", stamped_queue_board(w)),
+                ("queues section", stamped_queue_board(width)),
             ]
         };
         for (what, m) in &list_cases {
@@ -7439,7 +7443,7 @@ mod tests {
             let draw = |palette: Palette| {
                 let mut state = TableState::default();
                 state.select(view.selected);
-                Terminal::new(TestBackend::new(w, h))
+                Terminal::new(TestBackend::new(width, height))
                     .unwrap()
                     .draw(|frame| {
                         render_list(frame, &view, &mut state, m.run_state, palette);
@@ -7462,7 +7466,7 @@ mod tests {
             let view = info_view(&m, m.started + Duration::from_secs(8), stock())
                 .expect("the info view is open");
             let draw = |palette: Palette| {
-                Terminal::new(TestBackend::new(w, h))
+                Terminal::new(TestBackend::new(width, height))
                     .unwrap()
                     .draw(|frame| {
                         render_info(frame, &view, palette);
@@ -7481,7 +7485,7 @@ mod tests {
         for focus in [Pane::Tree, Pane::Log] {
             let mut m = split_fixture(focus);
             let footer = run_footer_of(&m);
-            let geom = split_geom(&m, w, h);
+            let geom = split_geom(&m, width, height);
             m.set_tree_viewport(geom.tree_body_h);
             m.set_log_viewport(geom.log_body_h);
             m.set_log_content_width(geom.log_content_w);
@@ -7491,9 +7495,9 @@ mod tests {
             let log = log_view(&m, geom.log_body_h, geom.log_content_w).expect("a log view");
             let card = m.tree_card().expect("the run service");
             let header = layout::service_row(&m, card, "", layout::NameStyle::Qualified, now);
-            let cols: Vec<Column> = visible_columns(w).collect();
+            let cols: Vec<Column> = visible_columns(width).collect();
             let draw = |palette: Palette| {
-                Terminal::new(TestBackend::new(w, h))
+                Terminal::new(TestBackend::new(width, height))
                     .unwrap()
                     .draw(|frame| {
                         render_split(frame, &header, &cols, &tree, &log, &footer, focus, palette);
@@ -7758,7 +7762,7 @@ mod tests {
         let (window, started) = (load_window_fixture(), m.started);
         for (i, load) in window.iter().enumerate() {
             let age = Duration::from_secs((window.len() - 1 - i) as u64);
-            m.set_host_load(*load, started - age);
+            m.set_host_load(*load, started.checked_sub(age).unwrap());
         }
         window
     }
@@ -8558,8 +8562,7 @@ mod tests {
     /// weight (`BOLD`/`DIM`) so the selection tests can prove the band moves by brightness.
     fn cell_mod(buf: &ratatui::buffer::Buffer, x: u16, y: u16) -> Modifier {
         buf.cell((x, y))
-            .map(|c| c.modifier)
-            .unwrap_or_else(Modifier::empty)
+            .map_or_else(Modifier::empty, |c| c.modifier)
     }
 
     /// The first column of row `y` whose glyph equals `g`, or `None` — a leftward twin of
@@ -8755,7 +8758,7 @@ mod tests {
         // change moves the assertion), and the terminal's last row is the grid's bottom row,
         // verbatim (read off `footer_rows`, so a rung change cannot make this vacuous).
         let footer = list_view(&m, m.started, stock()).footer;
-        let rows = footer_rows(&footer, w, h);
+        let footer_lines = footer_rows(&footer, w, h);
         let first_key = footer
             .iter()
             .find_map(|h| match h {
@@ -8764,11 +8767,11 @@ mod tests {
             })
             .expect("the footer advertises at least one key");
         assert_eq!(
-            glyph(buf, 0, h - rows.len() as u16),
+            glyph(buf, 0, h - footer_lines.len() as u16),
             first_key.to_string(),
             "the footer pins to the bottom band at col 0, first key first"
         );
-        let bottom = rows
+        let bottom = footer_lines
             .last()
             .map(|row| legend::render_text(row))
             .expect("a footer row");
@@ -8890,7 +8893,7 @@ mod tests {
         use crate::layout::{DEFAULT_ICON, EXEC_ICON, ORPHAN_MARKER, STALE_MARKER, WARN_ICON};
         use crate::model::{CardModel, DashboardModel};
         use unicode_width::UnicodeWidthStr;
-        let (w, h) = (120u16, 24u16);
+        let (width, height) = (120u16, 24u16);
         // (name, orphan, stale, badge, executing, the diamond, the marker)
         let rows = [
             (
@@ -8956,18 +8959,19 @@ mod tests {
         }
         let shift = u16::try_from(ORPHAN_MARKER.width()).unwrap();
         for palette in [Palette::Ansi, Palette::Plain] {
-            let term = render_list_buf(&m, w, h, palette);
+            let term = render_list_buf(&m, width, height, palette);
             let buf = term.backend().buffer();
-            let normal_x = name_start(&term, w, h, "afkd_selfupdate")
+            let normal_x = name_start(&term, width, height, "afkd_selfupdate")
                 .expect("normal")
                 .0;
             for &(name, .., icon, marker) in &rows {
                 let at = format!("{name} ({palette:?})");
-                let (x, y) = name_start(&term, w, h, name).expect("the row renders");
-                let icon_x = col_in_row(&term, w, y, icon).expect("the diamond is never masked");
+                let (x, y) = name_start(&term, width, height, name).expect("the row renders");
+                let icon_x =
+                    col_in_row(&term, width, y, icon).expect("the diamond is never masked");
                 let marker_x = [ORPHAN_MARKER, STALE_MARKER]
                     .into_iter()
-                    .find_map(|g| col_in_row(&term, w, y, g).map(|x| (g, x)));
+                    .find_map(|g| col_in_row(&term, width, y, g).map(|x| (g, x)));
                 let gap = u16::try_from(icon.width()).unwrap() + 1;
                 assert_eq!(
                     marker_x,
@@ -8976,7 +8980,7 @@ mod tests {
                 );
                 let want_x = normal_x + if marker.is_some() { shift } else { 0 };
                 assert_eq!(x, want_x, "{at}: the name's column");
-                let row = row_text(buf, y, w);
+                let row = row_text(buf, y, width);
                 assert!(
                     !row.contains(['!', '*']) && !row.contains("orphan") && !row.contains("stale"),
                     "{at}: a sigil or word tag on the row: {row:?}"
@@ -9429,11 +9433,11 @@ mod tests {
         // The lit *columns* are the plan's lit runs, cell for cell: the four newest trend
         // cells and the four values they produced. Everything else — labels, arrows,
         // connectors and older cells — stays dim.
-        let plan = layout::plan_load_strip(&window, usize::from(w))
+        let strip = layout::plan_load_strip(&window, usize::from(w))
             .expect("a hundred-cell pane draws the trend rung");
         let mut want = Vec::new();
         let mut column = 0u16;
-        for span in &plan.spans {
+        for span in &strip.spans {
             let cells = span.text.chars().count() as u16;
             if span.lit {
                 want.extend(column..column + cells);
@@ -9445,7 +9449,7 @@ mod tests {
             "the painted weight is not the planned one: {colored:?}"
         );
         assert_eq!(
-            plan.spans.iter().filter(|s| s.lit).count(),
+            strip.spans.iter().filter(|s| s.lit).count(),
             8,
             "four newest cells and four values light, and nothing else"
         );
@@ -9591,7 +9595,7 @@ mod tests {
         use crate::event::ServiceEvent;
         use crate::model::{Badge, CardModel, DashboardModel, UiIntent};
         use afkd_engine::trace::{NodeKind, TraceEvent, TraceNode};
-        let (w, h) = (100u16, 24u16);
+        let (width, height) = (100u16, 24u16);
         // `xfer` is an idle neighbour whose silence age ticks in the `Instant` domain too: the
         // busy `worker`'s own age reads `now` while its command is open.
         let mut m = DashboardModel::seed(
@@ -9632,7 +9636,7 @@ mod tests {
         m.cards[0].badge = Badge::Busy;
         m.cards[0].last_activity_at = Some(m.started + skew);
         m.cards[1].last_activity_at = Some(m.started + skew);
-        m.set_list_content_width(usize::from(w)); // what `draw_list` stamps
+        m.set_list_content_width(usize::from(width)); // what `draw_list` stamps
 
         let anchor = m.started;
         let cad = Duration::from_secs(1);
@@ -9648,10 +9652,10 @@ mod tests {
             let civil = quantized(anchor, now, painted, held_civil, fresh, cad);
             m.set_civil_now(civil);
             let clk = quantized(anchor, now, painted, held_now, now, cad);
-            let t = render_list_buf_at(m, clk, w, h, Palette::Plain);
+            let t = render_list_buf_at(m, clk, width, height, Palette::Plain);
             let buf = t.backend().buffer();
-            let age = column_cell(buf, w, h, "Last Activity", "xfer");
-            (whole_buf(buf, w, h), age)
+            let age = column_cell(buf, width, height, "Last Activity", "xfer");
+            (whole_buf(buf, width, height), age)
         };
         let (a, a_age) = frame(
             m.started + Duration::from_millis(3100),
@@ -9680,8 +9684,8 @@ mod tests {
         // Contrast: stamping the RAW civil read moves the TOOK mid-bucket
         // — so it is the quantization, not the formatter's rounding, that holds the cell.
         m.set_civil_now(at_civil(2, 700));
-        let raw_t = render_list_buf_at(&m, held_now, w, h, Palette::Plain);
-        let raw = whole_buf(raw_t.backend().buffer(), w, h);
+        let raw_t = render_list_buf_at(&m, held_now, width, height, Palette::Plain);
+        let raw = whole_buf(raw_t.backend().buffer(), width, height);
         assert!(
             raw.contains("2.7s") && raw != a,
             "the raw civil stamp advances the peek TOOK mid-bucket (the freeze bites): {raw:?}"
@@ -9885,7 +9889,11 @@ mod tests {
         ]);
         // The service is mid-run: a running `▶ Busy` badge with a live elapsed for the header.
         m.cards[0].badge = Badge::Busy;
-        m.cards[0].in_flight_since = Some(Instant::now() - Duration::from_secs(712));
+        m.cards[0].in_flight_since = Some(
+            Instant::now()
+                .checked_sub(Duration::from_secs(712))
+                .unwrap(),
+        );
         // A streaming multi-line log — the log pane's content (long + wide + unicode lines,
         // the inputs that break a naive render, not a single `foo`).
         for i in 0..40u32 {
@@ -10140,7 +10148,12 @@ mod tests {
             };
             assert_eq!(at(&flashed, t0), line, "run view, at the post");
             assert_eq!(
-                at(&flashed, t0 + timeout - Duration::from_millis(1)),
+                at(
+                    &flashed,
+                    (t0 + timeout)
+                        .checked_sub(Duration::from_millis(1))
+                        .unwrap()
+                ),
                 line,
                 "run view, the last instant of the window"
             );
@@ -10164,7 +10177,12 @@ mod tests {
             };
             assert_eq!(at(&flashed, t0), line, "info view, at the post");
             assert_eq!(
-                at(&flashed, t0 + timeout - Duration::from_millis(1)),
+                at(
+                    &flashed,
+                    (t0 + timeout)
+                        .checked_sub(Duration::from_millis(1))
+                        .unwrap()
+                ),
                 line,
                 "info view, the last instant of the window"
             );
@@ -10472,12 +10490,12 @@ mod tests {
             .buffer
             .clone();
 
-        let lview = list_view(m, m.started, stock());
+        let list = list_view(m, m.started, stock());
         let mut state = TableState::default();
-        state.select(lview.selected);
+        state.select(list.selected);
         let next = terminal
             .draw(|frame| {
-                render_list(frame, &lview, &mut state, m.run_state, Palette::Plain);
+                render_list(frame, &list, &mut state, m.run_state, Palette::Plain);
                 tail(frame, m);
             })
             .unwrap()
@@ -10529,7 +10547,7 @@ mod tests {
     /// carries an empty symbol, so the string reads as the terminal would print it.
     fn row_from(buf: &ratatui::buffer::Buffer, x: u16, y: u16, w: u16) -> String {
         (x..w)
-            .map(|cx| buf.cell((cx, y)).map(|c| c.symbol()).unwrap_or(""))
+            .map(|cx| buf.cell((cx, y)).map_or("", ratatui::buffer::Cell::symbol))
             .collect()
     }
 
@@ -10619,7 +10637,7 @@ mod tests {
             let mut icons: Vec<(u16, u16, String)> = vs16.clone();
             icons.dedup_by_key(|(_, y, _)| *y);
             for (x, y, symbol) in &icons {
-                let width = next.cell((*x, *y)).map(|c| c.cell_width()).unwrap_or(0);
+                let width = next.cell((*x, *y)).map_or(0, CellWidth::cell_width);
                 assert_eq!(
                     width, 2,
                     "{what}: the icon {symbol:?} on row {y} reserves two columns"
@@ -11445,7 +11463,7 @@ mod tests {
             }
         }
         // A zero budget paints nothing rather than an ellipsis it has no cell for.
-        assert!(elide_spans(spans(), 0).is_empty());
+        assert_eq!(elide_spans(spans(), 0), [] as [Span<'_>; 0]);
     }
 
     // ---- ADR-0047 #8 (amended 2026-10-20): a multi-copy family renders as one row --------

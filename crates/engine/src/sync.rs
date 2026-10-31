@@ -2,7 +2,9 @@
 //! the supervisor and a service loop, the poison-recovering lock helpers every crate takes
 //! its guards through, and the period a stop-flag loop polls at.
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
+use std::sync::{
+    Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+};
 use std::time::Duration;
 
 use crate::clock::WaitOutcome;
@@ -110,10 +112,6 @@ impl StopToken {
 
     /// Blocks up to `dur`, returning [`WaitOutcome::Interrupted`] the moment the token is
     /// flipped, or at once if it already is.
-    #[expect(
-        clippy::must_use_candidate,
-        reason = "a poll loop sleeps on it and reads is_stopped() next, so it may drop the outcome"
-    )]
     pub fn wait_timeout(&self, dur: Duration) -> WaitOutcome {
         let state = lock(&self.inner.state);
         if state.stopped {
@@ -123,7 +121,7 @@ impl StopToken {
             .inner
             .woken
             .wait_timeout(state, dur)
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         if state.stopped {
             WaitOutcome::Interrupted
         } else {
@@ -164,17 +162,17 @@ pub const STOP_POLL: Duration = Duration::from_millis(50);
 /// guarded state is plain data with no torn invariant, so recovering is correct, and it
 /// keeps the `unwrap`-denying crates free of `expect` on a fallible path.
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Read-locks an `RwLock`, recovering the guard as [`lock`] does.
 pub fn read_lock<T>(m: &RwLock<T>) -> RwLockReadGuard<'_, T> {
-    m.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+    m.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Write-locks an `RwLock`, recovering the guard as [`lock`] does.
 pub fn write_lock<T>(m: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
-    m.write().unwrap_or_else(|poisoned| poisoned.into_inner())
+    m.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -302,6 +300,7 @@ mod tests {
 
     #[test]
     fn wait_timeout_wakes_mid_wait_when_flipped() {
+        type Flip = (&'static str, fn(&StopToken));
         // Never flipped, a real (short, capped) wait runs the blocking branch and returns
         // Elapsed once the deadline passes: the "interval ran normally" path a service
         // loop takes between runs.
@@ -325,7 +324,6 @@ mod tests {
         // rather than assumed by bounding the waiter's wall-clock span well below the
         // 3600s timeout, so a regression that let the wait run to term fails loudly
         // instead of hanging CI for an hour.
-        type Flip = (&'static str, fn(&StopToken));
         let flips: [Flip; 2] = [
             ("stop", StopToken::stop),
             ("wind_down", StopToken::wind_down),
@@ -346,11 +344,11 @@ mod tests {
             });
             ready.wait_timeout(Duration::from_secs(3600));
             flip(&other);
-            let (outcome, waited) = waiter.join().unwrap();
+            let (outcome, span) = waiter.join().unwrap();
             assert_eq!(outcome, WaitOutcome::Interrupted, "{label}");
             assert!(
-                waited < Duration::from_secs(60),
-                "{label}: the flip cut the wait short, it did not run to term: {waited:?}"
+                span < Duration::from_secs(60),
+                "{label}: the flip cut the wait short, it did not run to term: {span:?}"
             );
         }
     }

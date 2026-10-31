@@ -223,7 +223,7 @@ impl FsWatch for SystemFsWatch {
                     }
                     return WatchOutcome::Events(batch);
                 }
-                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Timeout) => {}
                 // The watcher dropped its sender: drain like a stop.
                 Err(RecvTimeoutError::Disconnected) => return WatchOutcome::Interrupted,
             }
@@ -328,14 +328,14 @@ impl std::error::Error for FsWatchError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notify::event::{CreateKind, DataChange, RemoveKind};
+    use notify::event::{CreateKind, DataChange, EventAttributes, RemoveKind};
 
     /// Builds a `notify` event of `kind` over `paths` for the coarsen tests.
     fn ev(kind: NotifyKind, paths: &[&str]) -> Event {
         Event {
             kind,
             paths: paths.iter().map(PathBuf::from).collect(),
-            attrs: Default::default(),
+            attrs: EventAttributes::default(),
         }
     }
 
@@ -570,8 +570,8 @@ mod tests {
         let plan = |watches, dirs: &[&PathBuf], files: &[&PathBuf]| WatchPlan {
             watches,
             scope: WatchScope {
-                dirs: dirs.iter().map(|d| d.to_path_buf()).collect(),
-                files: files.iter().map(|f| f.to_path_buf()).collect(),
+                dirs: dirs.iter().map(|d| (*d).clone()).collect(),
+                files: files.iter().map(|f| (*f).clone()).collect(),
             },
         };
         let cases = [

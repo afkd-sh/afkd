@@ -105,7 +105,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .create_new(true)
         .mode(0o666)
         .open(&temp)?;
-    let mut fill = || {
+    let mut write_temp = || {
         if let Ok(meta) = fs::metadata(&target) {
             if meta.is_file() {
                 file.set_permissions(meta.permissions())?;
@@ -115,7 +115,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.sync_all()?;
         fs::rename(&temp, &target)
     };
-    let written = fill();
+    let written = write_temp();
     if written.is_err() {
         let _ = fs::remove_file(&temp);
     }

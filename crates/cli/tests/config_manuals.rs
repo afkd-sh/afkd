@@ -79,16 +79,6 @@
 //! held to `afkd_lang::is_reserved_word` so a stale row reddens, and primitive type words;
 //! and the manuals' keymap scopes and actions, which `keymap.rs` keeps private.
 
-#![allow(
-    clippy::assert_is_empty,
-    clippy::map_unwrap_or,
-    clippy::match_bool,
-    clippy::needless_raw_string_hashes,
-    clippy::redundant_closure_for_method_calls,
-    clippy::semicolon_if_nothing_returned,
-    reason = "cleared by the next change"
-)]
-
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -376,7 +366,7 @@ fn seed_v2_plugins(home: &Path) {
 
 /// A hand row's words, as a set.
 fn words(words: &[&str]) -> BTreeSet<String> {
-    words.iter().map(|word| word.to_string()).collect()
+    words.iter().map(ToString::to_string).collect()
 }
 
 /// Every key and kind of afkd's own features, grouped by where it is read from: the
@@ -566,7 +556,7 @@ fn language_words() -> BTreeSet<String> {
                 walk(base, into);
             }
             ValueType::List(item) | ValueType::Map(item, _) | ValueType::Tree(item) => {
-                walk(item, into)
+                walk(item, into);
             }
             _ => {}
         }
@@ -596,7 +586,7 @@ fn language_words() -> BTreeSet<String> {
             walk(&key.ty, &mut words);
         }
     }
-    words.extend(schema::HANDLE_CORE.iter().map(|field| field.to_string()));
+    words.extend(schema::HANDLE_CORE.iter().map(ToString::to_string));
     let slot_params = schema::TRIGGER_KINDS
         .iter()
         .filter_map(|kind| schema::trigger(kind))
@@ -1703,9 +1693,10 @@ fn check_in_process(
         .filter(|found| found.diagnostic.severity == afkd_lang::Severity::Error)
         .map(|found| found.diagnostic.render(&found.file))
         .collect();
-    match errors.is_empty() {
-        true => Ok(()),
-        false => Err(format!("{at}: does not check clean in process:\n{errors}")),
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{at}: does not check clean in process:\n{errors}"))
     }
 }
 
@@ -2403,7 +2394,7 @@ fn every_shipped_example_defines_a_name_before_it_uses_it() {
 /// map key and a struct field spelled like a later lane, a named argument spelled like a
 /// later proc, a `self`, unicode in strings, comments and shell words (names are ASCII,
 /// lang-v2 §2.4), and exactly one genuine violation.
-const DEFINE_BEFORE_USE_FIXTURE: &str = r##"// Adversarial fixture for the define-before-use scan. A comment that names
+const DEFINE_BEFORE_USE_FIXTURE: &str = r#"// Adversarial fixture for the define-before-use scan. A comment that names
 // api_server and nightwatch, both declared below, is not a use of either.
 import "core"
 import "core:daemon"
@@ -2480,7 +2471,7 @@ scratch_only :: sandbox {
 recursive :: proc() {
   $ echo 再帰
 }
-"##;
+"#;
 
 #[test]
 fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence() {
@@ -2905,7 +2896,10 @@ fn an_afkd_fence_is_extracted_like_a_conf_fence() {
         let afkd = conf.replace("```conf", "```afkd");
         assert_ne!(&afkd, conf, "the fixture has no `conf` fence to retag");
         let want = extracted("synthetic.md", conf);
-        assert!(!want.is_empty());
+        assert_ne!(
+            want,
+            [] as [(usize, String, Shape, bool, Option<String>); 0]
+        );
         assert_eq!(extracted("synthetic.md", &afkd), want, "retagged:\n{afkd}");
     }
 
@@ -2916,7 +2910,10 @@ fn an_afkd_fence_is_extracted_like_a_conf_fence() {
     check_unit("tree.md", &units[0]).unwrap_or_else(|failure| panic!("{failure}"));
 
     // `conf` keeps its exact match: any other `conf` info string is not a `conf` fence.
-    assert!(extracted("synthetic.md", "```conf title=x\nheavy :: queue\n```\n").is_empty());
+    assert_eq!(
+        extracted("synthetic.md", "```conf title=x\nheavy :: queue\n```\n"),
+        [] as [(usize, String, Shape, bool, Option<String>); 0]
+    );
 }
 
 /// A page with an `afkd fragment` between two validated fences: the fragment is a send
@@ -3688,11 +3685,10 @@ const NUMBER_WORDS: &[(usize, &str)] = &[
 
 /// `n` spelled the way the prose spells it, lowercase.
 fn number_word(n: usize) -> &'static str {
-    NUMBER_WORDS
-        .iter()
-        .find(|(k, _)| *k == n)
-        .map(|(_, word)| *word)
-        .unwrap_or_else(|| panic!("no word for {n} in NUMBER_WORDS — extend the table"))
+    NUMBER_WORDS.iter().find(|(k, _)| *k == n).map_or_else(
+        || panic!("no word for {n} in NUMBER_WORDS — extend the table"),
+        |(_, word)| *word,
+    )
 }
 
 /// `word` with a capital first letter, for a claim that opens a sentence.
@@ -4669,7 +4665,7 @@ fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
                 words
                     .iter()
                     .filter(|w| w.starts_with('@'))
-                    .map(|w| w.to_string()),
+                    .map(ToString::to_string),
             );
         }
     }
@@ -5110,11 +5106,23 @@ fn the_sweep_guards_are_not_vacuous() {
         home_anchored_afkd_paths("seeds ~/.afkd/afkd.conf and /home/u/.afkd/runs/x"),
         vec!["~/.afkd/afkd.conf", "/home/u/.afkd/runs/x"]
     );
-    assert!(home_anchored_afkd_paths("looked in <service root>/.afkd/skills").is_empty());
-    assert!(home_anchored_afkd_paths("`work_dir/.afkd/runs` and `.afkd/worktrees/`").is_empty());
+    assert_eq!(
+        home_anchored_afkd_paths("looked in <service root>/.afkd/skills"),
+        [] as [String; 0]
+    );
+    assert_eq!(
+        home_anchored_afkd_paths("`work_dir/.afkd/runs` and `.afkd/worktrees/`"),
+        [] as [String; 0]
+    );
     // The v2 extension is not the retired directory.
-    assert!(home_anchored_afkd_paths("seeds `~/.config/afkd/daemon.afkd`").is_empty());
-    assert!(home_anchored_afkd_paths("/home/u/.config/afkd/plugins/@a/b.afkd").is_empty());
+    assert_eq!(
+        home_anchored_afkd_paths("seeds `~/.config/afkd/daemon.afkd`"),
+        [] as [String; 0]
+    );
+    assert_eq!(
+        home_anchored_afkd_paths("/home/u/.config/afkd/plugins/@a/b.afkd"),
+        [] as [String; 0]
+    );
     assert_eq!(
         home_anchored_afkd_paths("~/.config/afkd/daemon.afkd, not ~/.afkd/daemon.afkd"),
         vec!["~/.afkd/daemon.afkd"]

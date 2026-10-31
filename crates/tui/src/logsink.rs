@@ -135,8 +135,8 @@ mod tests {
         // (case, stream, the bytes written, the node it is tagged with → the stored texts).
         // Every physical line carries the bound service, the stream, the clock's structured
         // stamp and the node; its text is date-free, label-free and sanitized.
-        let hostile = "[kanban] \x1b[31m部署\x1b[0m foo\rbar \u{202e}EVIL\u{202c}\tdone\n";
         type Case<'a> = (&'a str, LogStream, &'a [u8], Option<u64>, Vec<&'a str>);
+        let hostile = "[kanban] \x1b[31m部署\x1b[0m foo\rbar \u{202e}EVIL\u{202c}\tdone\n";
         let cases: Vec<Case<'_>> = vec![
             (
                 "a plain line",

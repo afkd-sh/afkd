@@ -63,9 +63,10 @@ fn flatten_name(name: &str) -> String {
 /// neither `inbox` alone nor `inboxer/triage` do.
 fn skill_under(plugin: &str, name: &str) -> Option<String> {
     let rest = name.strip_prefix(plugin)?.strip_prefix('/')?;
-    match rest.is_empty() || rest.starts_with('/') {
-        true => None,
-        false => Some(rest.to_owned()),
+    if rest.is_empty() || rest.starts_with('/') {
+        None
+    } else {
+        Some(rest.to_owned())
     }
 }
 
@@ -565,11 +566,14 @@ mod tests {
             plugin_only.candidate_dirs("inbox/triage"),
             vec![PathBuf::from("/plugins/inbox/skills/triage")]
         );
-        assert!(plugin_only.candidate_dirs("review").is_empty());
+        assert_eq!(plugin_only.candidate_dirs("review"), [] as [PathBuf; 0]);
         // No roots configured (no home anchor, no project root) ⇒ no candidates; the
         // embed is then the only tier. The `doctor` probe appends the marker through
         // `manifest_in`, so it never learns the layout.
-        assert!(SkillPrep::default().candidate_dirs("kanban").is_empty());
+        assert_eq!(
+            SkillPrep::default().candidate_dirs("kanban"),
+            [] as [PathBuf; 0]
+        );
         assert_eq!(
             SkillPrep::manifest_in(Path::new("/repo/.afkd/skills/kanban/commenting")),
             PathBuf::from("/repo/.afkd/skills/kanban/commenting/SKILL.md")
@@ -675,7 +679,7 @@ mod tests {
             let prep = prep(&[PROJECT, USER])
                 .with_plugin_roots(vec![("inbox".to_owned(), PathBuf::from(PLUGIN))])
                 .with_bundled(MockBundled::new(embedded, "---\n---\n"));
-            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
             let expected: Vec<ResolvedSkill> = expected
                 .iter()
                 .map(|(name, dir)| ResolvedSkill {
@@ -689,7 +693,10 @@ mod tests {
         // The directory is there, but the probe is for its `SKILL.md`.
         let fs = MockFs::new();
         fs.touch("/repo/.afkd/skills/review");
-        assert!(prep(&[PROJECT]).resolve(&["review".into()], &fs).is_empty());
+        assert_eq!(
+            prep(&[PROJECT]).resolve(&["review".into()], &fs),
+            [] as [ResolvedSkill; 0]
+        );
     }
 
     /// `skill_executables` reads the winning resolution's manifest: the embed's text for
@@ -859,7 +866,7 @@ mod tests {
                     ),
                 ])
                 .with_bundled(Arc::clone(&bundled) as Arc<dyn BundledSkills>);
-            let names: Vec<String> = row.names.iter().map(|n| n.to_string()).collect();
+            let names: Vec<String> = row.names.iter().map(ToString::to_string).collect();
             let staging = prepare_skills(&prep, row.kind, &names, &ctx(), &fs);
             let extracted: Vec<(String, PathBuf)> = row
                 .extracted
@@ -897,8 +904,8 @@ mod tests {
     /// listed twice is not a collision: it re-copies the same segment.
     #[test]
     fn prepare_skips_a_later_flatten_collision() {
-        let staged = |leaf: &str| PathBuf::from(format!("/scratch/run1/stage-here/skills/{leaf}"));
         type Row = (&'static [&'static str], Vec<(PathBuf, PathBuf)>);
+        let staged = |leaf: &str| PathBuf::from(format!("/scratch/run1/stage-here/skills/{leaf}"));
         let rows: [Row; 3] = [
             (
                 &["a/b", "a\\b"],
@@ -921,7 +928,7 @@ mod tests {
             for name in names {
                 plant(&fs, "/root1", name);
             }
-            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
             let staging = prepare_skills(&prep(&["/root1"]), "w", &names, &ctx(), &fs);
             assert_eq!(fs.linked(), expected, "{names:?}");
             assert_eq!(

@@ -563,7 +563,7 @@ mod tests {
                 ("require_member".into(), "self".into()),
                 ("every".into(), "30s".into()),
             ];
-            card.next_run_at = Some(at + Duration::from_secs(12 * 60));
+            card.next_run_at = Some(at + Duration::from_mins(12));
             (m, at)
         };
         let sparse = || {
@@ -572,7 +572,7 @@ mod tests {
             m.cards[0].trigger_detail =
                 "fswatch · paths docs/ · events modify · match **/*.md".to_owned();
             open_info(&mut m);
-            let at = m.started + Duration::from_secs(2_280);
+            let at = m.started + Duration::from_mins(38);
             (m, at)
         };
         let poisoned = || {
@@ -950,9 +950,9 @@ i/Esc back  ? help  q quit",
         assert!(UnicodeWidthStr::width(word[0].as_str()) <= 12);
 
         // Degenerate: no width to draw in, and nothing to say — no rows, so no band.
-        assert!(wrap_about("mails the digest", 0).is_empty());
-        assert!(wrap_about("   ", 40).is_empty());
-        assert!(wrap_about("", 40).is_empty());
+        assert_eq!(wrap_about("mails the digest", 0), [] as [String; 0]);
+        assert_eq!(wrap_about("   ", 40), [] as [String; 0]);
+        assert_eq!(wrap_about("", 40), [] as [String; 0]);
     }
 
     #[test]
@@ -1121,7 +1121,7 @@ i/Esc back  ? help  q quit",
         // instant is projected forward from the anchor, so the pre-attach anchor is
         // representable on any machine's monotonic clock.
         let entered = Instant::now();
-        let started = entered + Duration::from_secs(6_780);
+        let started = entered + Duration::from_mins(113);
         let mut cards = vec![CardModel::seed("noodles_dev", "interval 30s", false)];
         cards[0].state_entered_at = Some(entered);
         let mut attach = DashboardModel::seed("afkd.conf", started, cards);
@@ -1412,8 +1412,7 @@ i/Esc back  ? help  q quit",
                 let queue_row = view
                     .rows()
                     .find(|(label, _)| label == "Queue")
-                    .map(|(_, value)| value)
-                    .unwrap_or_else(|| panic!("{name} shows a Queue row"));
+                    .map_or_else(|| panic!("{name} shows a Queue row"), |(_, value)| value);
                 let capacity = capacity.expect("the fold gave the lane a capacity");
                 assert!(
                     queue_row.ends_with(&format!(" · capacity {capacity}")),

@@ -114,7 +114,7 @@ pub(crate) fn collect(
 ) -> Result<Vec<RunRow>, RunsError> {
     let base = bases.kept.as_deref().ok_or(RunsError::AnchorUnset)?;
     // A daemon whose every run ended clean keeps no corpus, yet its run in flight lists.
-    if !base.is_dir() && !bases.live.as_deref().is_some_and(|live| live.is_dir()) {
+    if !base.is_dir() && !bases.live.as_deref().is_some_and(std::path::Path::is_dir) {
         return Err(RunsError::NoRunsBase(base.to_path_buf()));
     }
     let Some(service) = service else {

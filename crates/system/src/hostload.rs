@@ -239,8 +239,8 @@ Inter-|   Receive                                                |  Transmit
         // not be summed in — as (busy, total) jiffies.
         let prev = parse_cpu(STAT).unwrap();
         let later = parse_cpu(STAT_LATER).unwrap();
-        let total = 2255 + 34 + 2290 + 22625563 + 6290 + 127 + 456;
-        assert_eq!(prev, (total - 22625563 - 6290, total));
+        let total = 2255 + 34 + 2290 + 22_625_563 + 6290 + 127 + 456;
+        assert_eq!(prev, (total - 22_625_563 - 6290, total));
         let cases = [
             // 100 busy jiffies out of the 1000 that moved: exactly 10%.
             (prev, later, 10),

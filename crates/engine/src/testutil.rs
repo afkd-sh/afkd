@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::clock::{Clock, WaitOutcome};
@@ -86,7 +86,7 @@ fn block_until<T>(
         assert!(!left.is_zero(), "barrier timed out: {}", what(&guard));
         guard = woken
             .wait_timeout(guard, left)
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .0;
     }
 }
@@ -397,7 +397,7 @@ impl RecordingWorker {
         let (tasks, _) = self
             .recorded
             .wait_timeout_while(tasks, timeout, |tasks| tasks.len() < n)
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         tasks.len() >= n
     }
 
@@ -571,9 +571,10 @@ impl CommandRunner for MockCommands {
 
     fn print(&self, stream: LogStream, text: &str, _ctx: &RunContext) -> io::Result<()> {
         lock(&self.printed).push((stream, text.to_owned()));
-        match self.fail_prints {
-            true => Err(io::ErrorKind::BrokenPipe.into()),
-            false => Ok(()),
+        if self.fail_prints {
+            Err(io::ErrorKind::BrokenPipe.into())
+        } else {
+            Ok(())
         }
     }
 }
@@ -710,7 +711,7 @@ impl ParkSwitch {
             cancelled = self
                 .woken
                 .wait(cancelled)
-                .unwrap_or_else(|p| p.into_inner());
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
@@ -782,7 +783,10 @@ impl FakeClock {
     /// The durations handed to [`Clock::wait`] so far, in call order (see the
     /// `waits` field).
     pub fn waits(&self) -> Vec<Duration> {
-        self.waits.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -794,10 +798,10 @@ impl Clock for FakeClock {
     fn wait(&self, dur: Duration, stop: &StopToken) -> WaitOutcome {
         self.waits
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .push(dur);
         let tick = {
-            let mut script = self.script.lock().unwrap_or_else(|p| p.into_inner());
+            let mut script = self.script.lock().unwrap_or_else(PoisonError::into_inner);
             script.pop_front().unwrap_or(self.exhausted)
         };
         match tick {
@@ -1039,8 +1043,8 @@ impl FakeFsWatch {
 
 impl FsWatch for FakeFsWatch {
     fn next_events(&self, stop: &StopToken) -> WatchOutcome {
-        let step = lock(&self.steps).pop_front();
-        match step {
+        let next = lock(&self.steps).pop_front();
+        match next {
             Some(WatchStep::Events(events)) => WatchOutcome::Events(events),
             // The source itself decides to drain: return `Interrupted` at once. In an
             // *idle* read this ends the loop; the trigger does not depend on the run
@@ -1205,8 +1209,8 @@ impl FakeWebhookSource {
 
 impl WebhookSource for FakeWebhookSource {
     fn next_delivery(&self, stop: &StopToken) -> DeliveryOutcome {
-        let step = lock(&self.steps).pop_front();
-        match step {
+        let next = lock(&self.steps).pop_front();
+        match next {
             Some(DeliveryStep::Delivered(request)) => DeliveryOutcome::Delivered(request),
             // The source drains: return `Interrupted` at once. An exhausted script
             // (`None`) behaves the same — a quiet source that ends.
@@ -1319,13 +1323,19 @@ impl ScriptedSignals {
 
 impl SignalSource for ScriptedSignals {
     fn next_interrupt(&self) -> Interrupt {
-        let mut remaining = self.remaining.lock().unwrap_or_else(|p| p.into_inner());
+        let mut remaining = self
+            .remaining
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         loop {
             if *remaining > 0 {
                 *remaining -= 1;
                 return Interrupt::Signal;
             }
-            remaining = self.idle.wait(remaining).unwrap_or_else(|p| p.into_inner());
+            remaining = self
+                .idle
+                .wait(remaining)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
@@ -1364,7 +1374,7 @@ impl MockProcessGroups {
     pub fn killed_groups(&self) -> Vec<String> {
         self.killed_groups
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 }
@@ -1373,7 +1383,7 @@ impl ProcessGroups for MockProcessGroups {
     fn kill_group(&self, token: &str) {
         self.killed_groups
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .push(token.to_owned());
     }
 
@@ -1383,7 +1393,7 @@ impl ProcessGroups for MockProcessGroups {
         // the urgency differs in production; the mock records the request alike.
         self.killed_groups
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .push(token.to_owned());
     }
 
@@ -1909,7 +1919,7 @@ impl RecordingReporter {
     /// typing them and then Ctrl-D would; the request is still recorded.
     #[must_use]
     pub fn typing(self, lines: &[&str]) -> Self {
-        *lock(&self.typed) = lines.iter().map(|line| line.to_string()).collect();
+        *lock(&self.typed) = lines.iter().map(ToString::to_string).collect();
         self
     }
 
@@ -1960,7 +1970,7 @@ impl RecordingReporter {
             events = self
                 .recorded
                 .wait_timeout(events, left)
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
     }

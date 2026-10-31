@@ -116,7 +116,7 @@ impl BundledSkills for EmbeddedSkills {
         // The engine's trait speaks `io::Result`, and logs and skips a failure.
         extract_bundled_skill(name, dst).map_err(|err| match err {
             BootstrapError::Io { source, .. } => source,
-            other => std::io::Error::other(other.to_string()),
+            other @ BootstrapError::HomeUnset => std::io::Error::other(other.to_string()),
         })
     }
 }

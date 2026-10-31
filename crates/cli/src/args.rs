@@ -256,16 +256,15 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 // word does not name the flag a second time. No `?` on the error: lexopt's
                 // error would become the unexpected-error banner (exit 1), not a usage
                 // refusal (exit 2).
-                match parser.value() {
-                    Ok(value) => match value.to_string_lossy().as_ref() {
+                if let Ok(value) = parser.value() {
+                    match value.to_string_lossy().as_ref() {
                         "json" => json = true,
                         "console" => json = false,
                         other => unrecognized.push(format!("--log-format={other}")),
-                    },
-                    Err(_) => {
-                        unrecognized.push("--log-format".to_owned());
-                        log_format_seen = None;
                     }
+                } else {
+                    unrecognized.push("--log-format".to_owned());
+                    log_format_seen = None;
                 }
             }
             Long("managed") => managed = true,
@@ -682,7 +681,7 @@ mod tests {
 
     fn fmt(paths: &[&str], check: bool) -> Route {
         Route::Fmt {
-            paths: paths.iter().map(|p| p.to_string()).collect(),
+            paths: paths.iter().map(ToString::to_string).collect(),
             check,
         }
     }
@@ -697,13 +696,13 @@ mod tests {
 
     /// The plain refusal of `words`, with no `→` line.
     fn refused(words: &[&str]) -> Route {
-        Route::unrecognized(words.iter().map(|w| w.to_string()).collect())
+        Route::unrecognized(words.iter().map(ToString::to_string).collect())
     }
 
     /// The refusal of `words` under `hint`.
     fn hinted(words: &[&str], hint: &str) -> Route {
         Route::Unrecognized {
-            words: words.iter().map(|w| w.to_string()).collect(),
+            words: words.iter().map(ToString::to_string).collect(),
             hint: Some(hint.to_owned()),
         }
     }

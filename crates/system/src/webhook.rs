@@ -211,16 +211,18 @@ impl WebhookSource for WebhookRegistration {
             // Wake every STOP_POLL to re-check stop and the endpoint's liveness.
             match rx.recv_timeout(STOP_POLL) {
                 // A burst left one ring and its last request; an empty slot is a spurious ring.
-                Ok(()) => match lock(&self.bell.latest).take() {
-                    Some(request) => return DeliveryOutcome::Delivered(request),
-                    None => continue,
-                },
+                Ok(()) => {
+                    if let Some(request) = lock(&self.bell.latest).take() {
+                        return DeliveryOutcome::Delivered(request);
+                    }
+                }
                 // Only ask about liveness when quiet, so a delivery that landed just before the
                 // endpoint died is still delivered.
-                Err(RecvTimeoutError::Timeout) => match server.death() {
-                    Some(cause) => return self.lost(&cause),
-                    None => continue,
-                },
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(cause) = server.death() {
+                        return self.lost(&cause);
+                    }
+                }
                 // The server dropped its sender: drain like a stop.
                 Err(RecvTimeoutError::Disconnected) => return DeliveryOutcome::Interrupted,
             }
@@ -303,7 +305,7 @@ impl WebhookServer {
                     budget,
                     &loop_live,
                     &loop_death,
-                )
+                );
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
@@ -548,7 +550,7 @@ fn fill(reader: &mut BufReader<TcpStream>, deadline: &Deadline) -> bool {
         }
         match reader.fill_buf() {
             Ok(available) => return !available.is_empty(),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return false,
         }
     }
@@ -688,6 +690,10 @@ fn write_status(stream: &mut TcpStream, status: u16) -> io::Result<()> {
 /// still arrives until EOF, [`MAX_BODY`] or the deadline. Closing with unread data makes
 /// Linux send an RST that destroys the response just written, for exactly the forge
 /// posting a body. The discard comes after the response, so none of it reaches a decision.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "closing takes the stream: the socket closes when the discard drops it"
+)]
 fn lingering_close(stream: TcpStream, deadline: &Deadline) {
     let _ = stream.shutdown(Shutdown::Write);
     let mut scratch = [0u8; 4096];

@@ -535,10 +535,10 @@ fn worktree_list(repo: &Path) -> Result<Vec<WorktreeEntry>, String> {
                     entry = Some(WorktreeEntry {
                         path: PathBuf::from(value),
                         ..WorktreeEntry::default()
-                    })
+                    });
                 }
                 ("branch", Some(entry)) => {
-                    entry.branch = Some(value.strip_prefix("refs/heads/").unwrap_or(value).into())
+                    entry.branch = Some(value.strip_prefix("refs/heads/").unwrap_or(value).into());
                 }
                 ("locked", Some(entry)) => entry.locked = true,
                 ("prunable", Some(entry)) => entry.prunable = true,
@@ -833,6 +833,10 @@ fn unread_note(layout: &Layout, what: &str) -> Vec<String> {
 
 /// Item 2: the run corpus (and the `runs_dir` trees), the daemon logs and the daemon's
 /// state files, each atomic-write leftover included.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "the state file names are afkd's own constants, each spelled `.json` exactly"
+)]
 fn history_item(layout: &Layout) -> Option<Item> {
     let state = &layout.state_dir;
     let mut paths = vec![state.join(paths::RUNS_LEAF)];
@@ -1310,14 +1314,12 @@ fn tree_bytes_except(path: &Path, except: &BTreeSet<&Path>) -> u64 {
     if !meta.is_dir() {
         return meta.len();
     }
-    std::fs::read_dir(path)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| tree_bytes_except(&entry.path(), except))
-                .sum()
-        })
-        .unwrap_or(0)
+    std::fs::read_dir(path).map_or(0, |entries| {
+        entries
+            .flatten()
+            .map(|entry| tree_bytes_except(&entry.path(), except))
+            .sum()
+    })
 }
 
 #[cfg(test)]
@@ -1420,11 +1422,11 @@ mod tests {
             .collect()
     }
 
-    fn item(survey: &Survey, kind: ItemKind) -> &Item {
+    fn item<'a>(survey: &'a Survey, kind: &ItemKind) -> &'a Item {
         survey
             .items
             .iter()
-            .find(|item| item.kind == kind)
+            .find(|item| item.kind == *kind)
             .unwrap_or_else(|| panic!("no {kind:?} item in {:#?}", survey.items))
     }
 
@@ -1711,7 +1713,7 @@ mod tests {
             assert!(removal.skipped.is_empty(), "{removal:?}");
         }
         assert!(!leftover.exists());
-        assert!(branches(&repo).is_empty());
+        assert_eq!(branches(&repo), [] as [String; 0]);
         assert!(
             repo.join(".afkd/skills/review/SKILL.md").is_file(),
             "the project's skills stay"
@@ -1747,7 +1749,7 @@ mod tests {
             ItemKind::Worktrees { repo: repo.clone() },
             "the temp tree's run.log names the repo"
         );
-        let runtime = item(&survey, ItemKind::Runtime);
+        let runtime = item(&survey, &ItemKind::Runtime);
         assert_eq!(runtime.details, [alpha.display().to_string()]);
         assert!(
             runtime.notes.iter().any(|note| note.ends_with(
@@ -1775,7 +1777,7 @@ mod tests {
         std::fs::remove_dir_all(layout.temp_runs.join("other")).expect("rm other");
         std::fs::create_dir_all(&alpha).expect("an empty alpha tree");
         let survey = survey_at(layout.clone());
-        let runtime = item(&survey, ItemKind::Runtime);
+        let runtime = item(&survey, &ItemKind::Runtime);
         assert!(
             !runtime
                 .notes
@@ -1827,10 +1829,10 @@ mod tests {
         }
 
         let survey = survey_at(layout.clone());
-        let config = item(&survey, ItemKind::Config);
+        let config = item(&survey, &ItemKind::Config);
         assert!(!config.default_yes);
         for kind in [ItemKind::History, ItemKind::Plugins, ItemKind::Runtime] {
-            let item = item(&survey, kind.clone());
+            let item = item(&survey, &kind);
             assert!(item.default_yes, "{kind:?}");
             let removal = remove_item(item);
             assert!(removal.skipped.is_empty(), "{removal:?}");
@@ -1906,7 +1908,7 @@ mod tests {
             "[[[ not a manifest\n",
         );
         let survey = survey_at(layout.clone());
-        let item = item(&survey, ItemKind::Plugins);
+        let item = item(&survey, &ItemKind::Plugins);
         assert!(item
             .details
             .contains(&plugins.join("@gone/broken").display().to_string()));
@@ -1916,7 +1918,7 @@ mod tests {
 
         std::fs::remove_file(plugins.join("@kept/tracker.afkd")).expect("rm settings");
         write(&plugins.join("@kept/tracker/afkd-plugin.toml"), "");
-        let _ = remove_item(self::item(&survey_at(layout), ItemKind::Plugins));
+        let _ = remove_item(self::item(&survey_at(layout), &ItemKind::Plugins));
         assert!(!plugins.exists(), "an empty scope and root go");
     }
 
@@ -1985,7 +1987,7 @@ mod tests {
         );
 
         let survey = survey_at(layout.clone());
-        let unit = item(&survey, ItemKind::UserUnit);
+        let unit = item(&survey, &ItemKind::UserUnit);
         assert!(!unit.default_yes, "a unit is asked with default no");
         assert_eq!(
             unit.label,

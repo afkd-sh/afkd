@@ -3,7 +3,7 @@
 //! program (`eval/tests.rs`'s harness): what its narration and trace node are, and which
 //! seam it reached.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use afkd_lang::{Agent, Workflow};
 
@@ -119,7 +119,7 @@ impl Parts {
     pub(super) fn traced(&self, f: impl FnOnce(&Interpreter<'_>, &RunContext)) -> Vec<TraceEvent> {
         let (c, rec) = traced_ctx();
         f(&self.interp(), &c);
-        let events = rec.0.lock().unwrap_or_else(|p| p.into_inner());
+        let events = rec.0.lock().unwrap_or_else(PoisonError::into_inner);
         events.clone()
     }
 }
@@ -140,6 +140,9 @@ pub(super) struct RecordingTrace(pub(super) Mutex<Vec<TraceEvent>>);
 
 impl TraceSink for RecordingTrace {
     fn emit(&self, ev: TraceEvent) {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(ev);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ev);
     }
 }

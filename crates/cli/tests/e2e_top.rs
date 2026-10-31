@@ -19,14 +19,6 @@
 //! `socket_path()` resolves to the daemon's socket. Client keys drive the wire; daemon
 //! side effects (a reload marker) and the client's rendered screen are the observables.
 
-#![allow(
-    clippy::items_after_statements,
-    clippy::map_unwrap_or,
-    clippy::redundant_closure_for_method_calls,
-    clippy::single_char_pattern,
-    reason = "cleared by the next change"
-)]
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -176,6 +168,15 @@ fn footer_key_is_live(tui: &CapturedTui, needle: &str) -> Option<bool> {
 /// so a pass cannot come from two sides agreeing on the wrong place.
 #[test]
 fn top_attaches_in_all_three_layout_shapes() {
+    /// One layout shape: the label a failure names it by, the `$HOME` both processes are
+    /// pinned to, the extra env they both run under, and the socket path that shape
+    /// predicts.
+    struct Shape<'a> {
+        label: &'a str,
+        home: &'a std::path::Path,
+        env: Vec<(&'a str, String)>,
+        socket: std::path::PathBuf,
+    }
     // One file per shape, so the service sits in package main: the shapes differ in where the
     // entry lives, not in the tree beside it.
     let config = package_file(&hourly("svc"));
@@ -194,16 +195,6 @@ fn top_attaches_in_all_three_layout_shapes() {
         .expect("seed the xdg config");
     let flat = tempfile::TempDir::new().expect("afkd home");
     std::fs::write(flat.path().join("daemon.afkd"), &config).expect("seed the flat config");
-
-    /// One layout shape: the label a failure names it by, the `$HOME` both processes are
-    /// pinned to, the extra env they both run under, and the socket path that shape
-    /// predicts.
-    struct Shape<'a> {
-        label: &'a str,
-        home: &'a std::path::Path,
-        env: Vec<(&'a str, String)>,
-        socket: std::path::PathBuf,
-    }
 
     let shapes = vec![
         Shape {
@@ -1135,8 +1126,7 @@ fn wedged_busy_daemon_with(
             .flatten()
             .any(|entry| {
                 std::fs::read_to_string(entry.path().join("trace.jsonl"))
-                    .map(|body| body.contains(needle))
-                    .unwrap_or(false)
+                    .is_ok_and(|body| body.contains(needle))
             })
     };
     let deadline = std::time::Instant::now() + BUDGET;
@@ -1275,7 +1265,7 @@ fn top_tcp_reconnect_reseeds_the_run_tree() {
         String::from_utf8_lossy(&out1.stderr)
     );
     let kept = std::fs::read_dir(runs_root(dir.path()).join("grp.busy"))
-        .map(|dirs| dirs.count())
+        .map(Iterator::count)
         .unwrap_or_default();
     assert_eq!(kept, 1, "the failed run is not kept once");
     assert!(
@@ -1536,7 +1526,7 @@ a :: service(interval) {
 
     let tui = attach_and_wait_for_board(dir.path());
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("a") && s.contains("Idle")),
+        tui.wait_until(BUDGET, |s| s.contains('a') && s.contains("Idle")),
         "the client never rendered service `a` as Idle; last screen:\n{}",
         tui.screen()
     );

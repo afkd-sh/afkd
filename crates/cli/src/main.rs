@@ -10,18 +10,6 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
-#![allow(
-    clippy::match_bool,
-    clippy::needless_pass_by_value,
-    clippy::nonminimal_bool,
-    clippy::redundant_closure_for_method_calls,
-    clippy::semicolon_if_nothing_returned,
-    clippy::similar_names,
-    clippy::single_match_else,
-    clippy::unnecessary_wraps,
-    reason = "cleared by the next change"
-)]
-
 use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -52,17 +40,19 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Exits 0 when the mode's question came back clean, 1 when it did not.
 fn verdict(ok: bool) -> Outcome {
-    match ok {
-        true => Outcome::Success,
-        false => Outcome::Failure,
+    if ok {
+        Outcome::Success
+    } else {
+        Outcome::Failure
     }
 }
 
 /// `doctor`'s gate: a ready host exits 0, any failed or indeterminate probe 3.
 fn readiness_outcome(readiness: &afkd_app::ReadinessReport) -> Outcome {
-    match readiness.is_ready() {
-        true => Outcome::Success,
-        false => Outcome::NotReady,
+    if readiness.is_ready() {
+        Outcome::Success
+    } else {
+        Outcome::NotReady
     }
 }
 
@@ -117,30 +107,30 @@ fn run() -> Result<Outcome> {
         }
         Route::Validate { path, target, json } => validate_mode(path, target, json),
         Route::Doctor { path, target, json } => doctor_mode(path, target, json),
-        Route::Status { target } => status_mode(target),
+        Route::Status { target } => Ok(status_mode(target)),
         // These verbs' one fallible pre-flight is resolving the socket path; its HOME-unset
         // `DefaultConfigPathError` propagates to `main`'s banner.
         Route::Top { target } => Ok(afkd_app::run_top(target)?),
-        Route::UnpackSkills => unpack_skills_mode(),
-        Route::Plugins => plugins_mode(),
-        Route::Install(source) => install_mode(source),
+        Route::UnpackSkills => Ok(unpack_skills_mode()),
+        Route::Plugins => Ok(plugins_mode()),
+        Route::Install(source) => Ok(install_mode(source)),
         Route::InstallFile(file) => install_file_mode(file),
-        Route::Update(name) => update_mode(name),
-        Route::Uninstall(name) => uninstall_mode(name),
-        Route::Trace(arg) => trace_mode(arg),
+        Route::Update(name) => Ok(update_mode(name.as_deref())),
+        Route::Uninstall(name) => Ok(uninstall_mode(name)),
+        Route::Trace(arg) => Ok(trace_mode(arg)),
         Route::Control {
             verb,
             service,
             target,
         } => control_mode(verb, service, target),
         Route::Reload { target } => Ok(afkd_app::run_reload(target)?),
-        Route::Runs { service, target } => runs_mode(service, target),
+        Route::Runs { service, target } => Ok(runs_mode(service, target)),
         Route::Queue {
             queue,
             capacity,
             target,
         } => queue_mode(queue, capacity, target),
-        Route::Fmt { paths, check } => fmt_mode(paths, check),
+        Route::Fmt { paths, check } => Ok(fmt_mode(&paths, check)),
         Route::SelfUninstall {
             yes,
             config,
@@ -271,14 +261,14 @@ fn choose(
 /// The `afkd fmt` mode: rewrite `.afkd` files in place, or under `--check` only list what
 /// would change. A lone `-` is stdin: its formatted text always goes to stdout, so an editor
 /// can replace its buffer with it.
-fn fmt_mode(paths: Vec<String>, check: bool) -> Result<Outcome> {
+fn fmt_mode(paths: &[String], check: bool) -> Outcome {
     use afkd_app::{FmtFault, FmtOutcome, STDIN_NAME};
     if paths == ["-"] {
         let src = match io::read_to_string(io::stdin()) {
             Ok(src) => src,
             Err(err) => {
                 render::fmt_fault(STDIN_NAME, &FmtFault::Io(err.to_string()));
-                return Ok(Outcome::Failure);
+                return Outcome::Failure;
             }
         };
         return match afkd_app::format_text(STDIN_NAME, false, &src) {
@@ -286,19 +276,19 @@ fn fmt_mode(paths: Vec<String>, check: bool) -> Result<Outcome> {
                 if out != src {
                     render::fmt_changed(STDIN_NAME);
                 }
-                Ok(verdict(out == src))
+                verdict(out == src)
             }
             Ok(out) => {
                 print!("{out}");
-                Ok(Outcome::Success)
+                Outcome::Success
             }
             Err(fault) => {
                 render::fmt_fault(STDIN_NAME, &fault);
-                Ok(Outcome::Failure)
+                Outcome::Failure
             }
         };
     }
-    let report = afkd_app::format_paths(&paths, check);
+    let report = afkd_app::format_paths(paths, check);
     for file in &report.files {
         match &file.outcome {
             FmtOutcome::Unchanged => {}
@@ -306,22 +296,22 @@ fn fmt_mode(paths: Vec<String>, check: bool) -> Result<Outcome> {
             FmtOutcome::Faulted(fault) => render::fmt_fault(&file.path, fault),
         }
     }
-    Ok(verdict(!report.faulted() && !(check && report.changed())))
+    verdict(!(report.faulted() || (check && report.changed())))
 }
 
 /// The `afkd runs` mode: list the runs on this host's disk, or on the daemon the invocation
 /// names. There is no HOME-unset `?`: neither arm needs the socket path, and a home that
 /// does not resolve is one of the reasons it prints.
-fn runs_mode(service: Option<String>, target: Option<String>) -> Result<Outcome> {
+fn runs_mode(service: Option<String>, target: Option<String>) -> Outcome {
     match afkd_app::query_runs(service, target) {
         afkd_app::RunsAnswer::Report(report) => {
             render::runs_report(&report);
-            Ok(Outcome::Success)
+            Outcome::Success
         }
         // No listing at all: the reason goes to stderr, and exit 1 rather than an empty table.
         afkd_app::RunsAnswer::Unanswered(message) => {
             render::fault("afkd runs", message);
-            Ok(Outcome::Failure)
+            Outcome::Failure
         }
     }
 }
@@ -366,62 +356,62 @@ fn queue_mode(
 
 /// The `afkd trace` mode: render a finished run's tree from its `trace.jsonl`, offline. A
 /// missing positional is a usage refusal (exit 2).
-fn trace_mode(arg: Option<String>) -> Result<Outcome> {
+fn trace_mode(arg: Option<String>) -> Outcome {
     let Some(arg) = arg else {
         render::trace_usage();
-        return Ok(Outcome::Usage);
+        return Outcome::Usage;
     };
     match afkd_app::render_run_tree(&arg, afkd_app::TRACE_RENDER_WIDTH) {
         Ok(lines) => {
             for line in lines {
                 println!("{line}");
             }
-            Ok(Outcome::Success)
+            Outcome::Success
         }
         Err(err) => {
             render::fault("afkd", err);
-            Ok(Outcome::Failure)
+            Outcome::Failure
         }
     }
 }
 
 /// The `afkd unpack-skills` mode: unpack every bundled skill into `~/.config/afkd/skills`.
-fn unpack_skills_mode() -> Result<Outcome> {
+fn unpack_skills_mode() -> Outcome {
     match afkd_app::unpack_skills() {
         Ok(report) => {
             render::unpack_skills_success(&report);
-            Ok(Outcome::Success)
+            Outcome::Success
         }
         Err(err) => {
             render::fault("afkd", err);
-            Ok(Outcome::Failure)
+            Outcome::Failure
         }
     }
 }
 
 /// The `afkd plugins` mode: list the installed plugins. Any broken manifest is exit 1, so a
 /// manifest afkd could not believe is never a silently ignored directory.
-fn plugins_mode() -> Result<Outcome> {
+fn plugins_mode() -> Outcome {
     let report = afkd_app::installed_plugins();
     render::plugins_report(&report);
     for fault in &report.faults {
         render::fault("afkd plugins", fault);
     }
-    Ok(verdict(report.faults.is_empty()))
+    verdict(report.faults.is_empty())
 }
 
 /// The `afkd install` mode: fetch a plugin from a source and place it under the plugins
 /// root. A missing source is a usage refusal (exit 2). Progress is drawn only on a terminal
 /// and finished before the report or fault renders, so both start on a clean line.
-fn install_mode(source: Option<String>) -> Result<Outcome> {
+fn install_mode(source: Option<String>) -> Outcome {
     let Some(source) = source else {
         eprintln!("{}", render::INSTALL_USAGE);
-        return Ok(Outcome::Usage);
+        return Outcome::Usage;
     };
     let mut progress = io::stderr().is_terminal().then(Progress::stderr);
     let result = afkd_app::install_plugin(&source, &|event| {
         if let Some(progress) = &progress {
-            progress.install(event);
+            progress.install(&event);
         }
     });
     if let Some(progress) = &mut progress {
@@ -430,11 +420,11 @@ fn install_mode(source: Option<String>) -> Result<Outcome> {
     match result {
         Ok(report) => {
             render::install_report(&report);
-            Ok(Outcome::Success)
+            Outcome::Success
         }
         Err(err) => {
             render::fault("afkd install", err);
-            Ok(Outcome::Failure)
+            Outcome::Failure
         }
     }
 }
@@ -464,11 +454,11 @@ fn install_file_mode(file: Option<String>) -> Result<Outcome> {
 /// The `afkd update` mode: advance one named plugin, or every one. A bare `afkd update`
 /// updates plugins, never afkd itself. Any refused or failed plugin is exit 1, so a script
 /// gating on it cannot read a partial sweep as success.
-fn update_mode(name: Option<String>) -> Result<Outcome> {
+fn update_mode(name: Option<&str>) -> Outcome {
     let mut progress = io::stderr().is_terminal().then(Progress::stderr);
-    let result = afkd_app::update_plugins(name.as_deref(), &|plugin, event| {
+    let result = afkd_app::update_plugins(name, &|plugin, event| {
         if let Some(progress) = &progress {
-            progress.update(plugin, event);
+            progress.update(plugin, &event);
         }
     });
     if let Some(progress) = &mut progress {
@@ -477,30 +467,30 @@ fn update_mode(name: Option<String>) -> Result<Outcome> {
     match result {
         Ok(report) => {
             render::update_report(&report);
-            Ok(verdict(report.ok()))
+            verdict(report.ok())
         }
         Err(err) => {
             render::fault("afkd update", err);
-            Ok(Outcome::Failure)
+            Outcome::Failure
         }
     }
 }
 
 /// The `afkd uninstall` mode: remove an installed plugin's directory. A service still
 /// naming one of its kinds is a fault (exit 1) naming that service.
-fn uninstall_mode(name: Option<String>) -> Result<Outcome> {
+fn uninstall_mode(name: Option<String>) -> Outcome {
     let Some(name) = name else {
         eprintln!("{}", render::UNINSTALL_USAGE);
-        return Ok(Outcome::Usage);
+        return Outcome::Usage;
     };
     match afkd_app::uninstall_plugin(&name) {
         Ok(report) => {
             render::uninstall_report(&report);
-            Ok(Outcome::Success)
+            Outcome::Success
         }
         Err(err) => {
             render::fault("afkd uninstall", err);
-            Ok(Outcome::Failure)
+            Outcome::Failure
         }
     }
 }
@@ -509,16 +499,16 @@ fn uninstall_mode(name: Option<String>) -> Result<Outcome> {
 /// named daemon's. Exit 0 when a daemon answered, 1 when none did, so `afkd status && …`
 /// gates on liveness. There is no HOME-unset `?`: a home that does not resolve reads as
 /// "not running".
-fn status_mode(target: Option<String>) -> Result<Outcome> {
+fn status_mode(target: Option<String>) -> Outcome {
     match afkd_app::query_status(target) {
         afkd_app::StatusAnswer::Report(report) => {
             render::status_report(&report);
-            Ok(verdict(report.running))
+            verdict(report.running)
         }
         // No report at all: a diagnostic about the invocation, on stderr, and exit 1.
         afkd_app::StatusAnswer::Unanswered(message) => {
             render::fault("afkd status", message);
-            Ok(Outcome::Failure)
+            Outcome::Failure
         }
     }
 }

@@ -38,16 +38,6 @@
 //! (`misfire`, `workflow_id`). This file is test code, outside every surface it reads,
 //! so it spells the words it forbids.
 
-#![allow(
-    clippy::assert_is_empty,
-    clippy::case_sensitive_file_extension_comparisons,
-    clippy::needless_pass_by_value,
-    clippy::semicolon_if_nothing_returned,
-    clippy::similar_names,
-    clippy::single_match_else,
-    reason = "cleared by the next change"
-)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
@@ -146,6 +136,10 @@ enum Surface {
 
 /// Which surface `path` (repo-relative, `/`-separated) is, or `None` when the gate does
 /// not read it.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "the repo's own paths, spelled `.md`, `.afkd` and `.rs` exactly"
+)]
 fn surface(path: &str) -> Option<Surface> {
     let segments: Vec<&str> = path.split('/').collect();
     if PAGES.contains(&path) || (segments[0] == "examples" && path.ends_with(".md")) {
@@ -264,7 +258,7 @@ fn page_lines(path: &str, text: &str) -> Vec<(usize, String)> {
         match (open_fence, fence(line)) {
             (None, Some(opened)) => open_fence = Some(opened),
             (Some((mark, run)), Some((closing, len))) if closing == mark && len >= run => {
-                open_fence = None
+                open_fence = None;
             }
             (None, None) if spec => {
                 if let Some(section) = heading_section(line) {
@@ -356,7 +350,7 @@ fn is_identifier(text: &str) -> bool {
 fn rust_text(source: &str) -> RustText {
     let chars: Vec<char> = source.chars().collect();
     let mut text = RustText::default();
-    let mut test: Option<TestItem> = None;
+    let mut test_item: Option<TestItem> = None;
     let mut depth = 0usize;
     let mut line = 1usize;
     let mut i = 0;
@@ -389,23 +383,23 @@ fn rust_text(source: &str) -> RustText {
                 }
             }
         } else if at(&chars, i, "#[cfg(test)]") {
-            test.get_or_insert(TestItem {
+            test_item.get_or_insert(TestItem {
                 depth,
                 words: Vec::new(),
                 path: None,
             });
             i += "#[cfg(test)]".len();
-        } else if test.is_some() && at(&chars, i, "#[path = \"") {
+        } else if test_item.is_some() && at(&chars, i, "#[path = \"") {
             let start = i + "#[path = \"".len();
             let len = chars[start..].iter().take_while(|&&c| c != '"').count();
-            if let Some(item) = test.as_mut() {
+            if let Some(item) = test_item.as_mut() {
                 item.path = Some(chars[start..start + len].iter().collect());
             }
             i = start + len + 1;
         } else if c == '"' {
             let start = line;
             let (literal, end) = quoted(&chars, i + 1, &mut line);
-            keep(&mut text, test.is_none(), start, literal);
+            keep(&mut text, test_item.is_none(), start, &literal);
             i = end;
         } else if c == '\'' {
             i += if chars.get(i + 1) == Some(&'\\') {
@@ -428,14 +422,14 @@ fn rust_text(source: &str) -> RustText {
             if matches!(word.as_str(), "r" | "br" | "cr") && chars.get(i + hashes) == Some(&'"') {
                 let start = line;
                 let (literal, end) = raw(&chars, i + hashes + 1, hashes, &mut line);
-                keep(&mut text, test.is_none(), start, literal);
+                keep(&mut text, test_item.is_none(), start, &literal);
                 i = end;
             } else if matches!(word.as_str(), "b" | "c") && chars.get(i) == Some(&'"') {
                 let start = line;
                 let (literal, end) = quoted(&chars, i + 1, &mut line);
-                keep(&mut text, test.is_none(), start, literal);
+                keep(&mut text, test_item.is_none(), start, &literal);
                 i = end;
-            } else if let Some(item) = test.as_mut().filter(|item| item.depth == depth) {
+            } else if let Some(item) = test_item.as_mut().filter(|item| item.depth == depth) {
                 item.words.push(word);
             }
         } else if matches!(c, '(' | '[' | '{') {
@@ -444,15 +438,15 @@ fn rust_text(source: &str) -> RustText {
         } else if matches!(c, ')' | ']' | '}') {
             depth = depth.saturating_sub(1);
             i += 1;
-            if test
+            if test_item
                 .as_ref()
                 .is_some_and(|item| depth < item.depth || (c == '}' && depth == item.depth))
             {
-                test = None;
+                test_item = None;
             }
         } else if matches!(c, ';' | ',') {
             i += 1;
-            if let Some(item) = test.take_if(|item| item.depth == depth) {
+            if let Some(item) = test_item.take_if(|item| item.depth == depth) {
                 let declared = item.words.iter().position(|word| word == "mod");
                 if let (';', Some(name)) = (c, declared.and_then(|k| item.words.get(k + 1))) {
                     text.test_mods.push((name.clone(), item.path));
@@ -504,8 +498,8 @@ fn raw(chars: &[char], from: usize, hashes: usize, line: &mut usize) -> (String,
 
 /// Records a literal that starts on `line`, one entry per line of it, unless it is test
 /// code or one identifier.
-fn keep(text: &mut RustText, outside_tests: bool, line: usize, literal: String) {
-    if outside_tests && !is_identifier(&literal) {
+fn keep(text: &mut RustText, outside_tests: bool, line: usize, literal: &str) {
+    if outside_tests && !is_identifier(literal) {
         for (k, piece) in literal.split('\n').enumerate() {
             text.literals.push((line + k, piece.to_owned()));
         }
@@ -530,18 +524,17 @@ fn module_file(
             format!("{dir}/{rest}")
         }
     };
-    let candidates = match path {
-        Some(path) => vec![join(dir, path)],
-        None => {
-            let module_dir = match file {
-                "lib.rs" | "main.rs" | "mod.rs" => dir.to_owned(),
-                _ => join(dir, file.trim_end_matches(".rs")),
-            };
-            vec![
-                join(&module_dir, &format!("{name}.rs")),
-                join(&module_dir, &format!("{name}/mod.rs")),
-            ]
-        }
+    let candidates = if let Some(path) = path {
+        vec![join(dir, path)]
+    } else {
+        let module_dir = match file {
+            "lib.rs" | "main.rs" | "mod.rs" => dir.to_owned(),
+            _ => join(dir, file.trim_end_matches(".rs")),
+        };
+        vec![
+            join(&module_dir, &format!("{name}.rs")),
+            join(&module_dir, &format!("{name}/mod.rs")),
+        ]
     };
     candidates
         .iter()
@@ -789,7 +782,7 @@ fn every_retired_spelling_is_found_whole_in_any_case() {
         retired("fire, fire, workflows and fire"),
         ["fire", "workflows"]
     );
-    assert!(retired("").is_empty());
+    assert_eq!(retired(""), [] as [&str; 0]);
 }
 
 #[test]
@@ -1139,7 +1132,7 @@ fn only_the_manual_afkd_files_and_crate_sources_are_scanned() {
 fn an_allowed_line_is_allowed_only_in_its_file() {
     let (path, line) = ALLOWED_LINES[0];
     let text = format!("// header\n{line}\n");
-    assert!(hits(path, &text).is_empty());
+    assert_eq!(hits(path, &text), [] as [(usize, &str, String); 0]);
     assert_eq!(found(path, &text), vec![(2, "fire", line.to_owned())]);
     assert_eq!(
         hits("examples/gallery/30-other/daemon.afkd", &text),

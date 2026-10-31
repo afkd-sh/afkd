@@ -146,9 +146,12 @@ impl ShellCommand {
             Self::Argv(items) => items
                 .iter()
                 .enumerate()
-                .map(|(i, item)| match is_bare_word(item, i == 0) {
-                    true => item.clone(),
-                    false => shell_quote(item),
+                .map(|(i, item)| {
+                    if is_bare_word(item, i == 0) {
+                        item.clone()
+                    } else {
+                        shell_quote(item)
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join(" "),
@@ -323,7 +326,7 @@ mod tests {
     #[test]
     fn shell_command_labels_quote_only_what_needs_it() {
         let label = |items: &[&str]| {
-            ShellCommand::Argv(items.iter().map(|item| item.to_string()).collect()).label()
+            ShellCommand::Argv(items.iter().map(ToString::to_string).collect()).label()
         };
         assert_eq!(label(&["docker", "stop", "my box"]), "docker stop 'my box'");
         assert_eq!(

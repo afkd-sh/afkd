@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn a_services_typical_time() {
         let mut builds = vec![
-            Duration::from_secs(3 * 3600),
+            Duration::from_hours(3),
             Duration::from_secs(3),
             Duration::from_secs(3500),
             Duration::from_secs(3550),
@@ -262,10 +262,10 @@ mod tests {
             Duration::from_secs(3700),
             Duration::from_secs(3580),
             Duration::from_secs(3640),
-            Duration::from_secs(3660),
+            Duration::from_mins(61),
         ];
         // An eleventh, older record is beyond the ten the median reads.
-        builds.push(Duration::from_secs(9 * 3600));
+        builds.push(Duration::from_hours(9));
         let times = FakeTimes::default()
             .recorded("develop", &builds)
             .recorded("odd", &[HOUR, 3 * HOUR, Duration::from_secs(60)])
@@ -274,7 +274,7 @@ mod tests {
             .last("invoice_watch", Duration::from_secs(201));
         let secs = |s| Some(Duration::from_secs(s));
         let rows = [
-            ("develop", true, secs((3600 + 3620) / 2)),
+            ("develop", true, secs(u64::midpoint(3600, 3620))),
             ("odd", true, Some(HOUR)),
             ("brownout", true, secs(36)),
             ("invoice_watch", false, secs(201)),
@@ -314,7 +314,7 @@ mod tests {
             (min(30), 1),
             (min(29), 2),
             (min(5), 2),
-            (min(5) - Duration::from_secs(1), 3),
+            (min(5).checked_sub(Duration::from_secs(1)).unwrap(), 3),
             (Duration::from_secs(36), 3),
             (Duration::ZERO, 3),
         ];

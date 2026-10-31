@@ -144,16 +144,19 @@ mod tests {
         recorded.sort();
         assert_eq!(
             recorded,
-            [Duration::from_secs(3600), Duration::from_secs(4200)],
+            [Duration::from_secs(3600), Duration::from_mins(70)],
             "finished runs only: the one in flight has no time",
         );
-        assert!(times.recorded("never.ran", 10).is_empty());
+        assert_eq!(times.recorded("never.ran", 10), [] as [Duration; 0]);
 
         assert_eq!(times.last("claude.brownout"), None, "not run yet");
         reporter.run_ok("claude.brownout", Duration::from_secs(36));
         assert_eq!(times.last("claude.brownout"), Some(Duration::from_secs(36)));
 
         let homeless = DaemonRunTimes::new(None, reporter);
-        assert!(homeless.recorded("selfdev.develop.1", 10).is_empty());
+        assert_eq!(
+            homeless.recorded("selfdev.develop.1", 10),
+            [] as [Duration; 0]
+        );
     }
 }

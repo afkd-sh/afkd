@@ -3,8 +3,6 @@
 //! runs the real binary on a script in a temp dir of its own, under a temp `HOME` and a
 //! temp `TMPDIR`, so the scratch dirs it mints are this test's to read.
 
-#![allow(clippy::assert_is_empty, reason = "cleared by the next change")]
-
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -985,7 +983,7 @@ fn a_closed_stdout_ends_the_script_quietly() {
     // Nothing said: no `$` line ran, and the end is no failure.
     assert_eq!(stderr, "");
     assert!(!after.exists(), "the run went on past the closed stdout");
-    assert!(place.scratch_dirs("flood").is_empty());
+    assert_eq!(place.scratch_dirs("flood"), [] as [PathBuf; 0]);
 
     // A closed stderr is dropped: the run goes on. The read holds the script until the
     // test has closed its stderr.

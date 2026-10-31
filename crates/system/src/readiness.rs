@@ -330,15 +330,14 @@ fn run_bounded(
         let _ = tx.send(stdout);
     });
 
-    let result = match rx.recv_timeout(timeout) {
-        // Any received value counts as ran; a wait error yields empty stdout.
-        Ok(stdout) => Ok(stdout.unwrap_or_default()),
+    // Any received value counts as ran; a wait error yields empty stdout.
+    let result = if let Ok(stdout) = rx.recv_timeout(timeout) {
+        Ok(stdout.unwrap_or_default())
+    } else {
         // It hung: kill its group so the reaper unblocks and the probe returns promptly.
-        Err(_) => {
-            use afkd_engine::process::ProcessGroups;
-            process_groups.kill_group(&token);
-            Err(BoundedError::TimedOut)
-        }
+        use afkd_engine::process::ProcessGroups;
+        process_groups.kill_group(&token);
+        Err(BoundedError::TimedOut)
     };
     let _ = reaper.join();
     process_groups.deregister(pgid);
@@ -372,6 +371,7 @@ mod tests {
     use afkd_engine::sandbox::{SandboxPolicy, SandboxStack};
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::ResolvedPolicy;
+    use std::sync::PoisonError;
 
     /// A single-element stack setting `network off` — composes to a real policy.
     fn sandboxed_stack() -> SandboxStack {
@@ -449,7 +449,7 @@ mod tests {
     fn exe(program: &str, args: &[&str]) -> HostRequirement {
         HostRequirement::Executable {
             program: program.to_owned(),
-            probe_args: args.iter().map(|s| s.to_string()).collect(),
+            probe_args: args.iter().map(ToString::to_string).collect(),
         }
     }
 
@@ -487,6 +487,15 @@ mod tests {
     fn each_requirement_probes_to_its_finding() {
         use ProbeOutcome::{Indeterminate, NotReady, Ready};
         use Reason::{Has, Is};
+        // (requirement, the installed backend, outcome, label, target, reason).
+        type Case<'a> = (
+            HostRequirement,
+            Option<&'a dyn Confiner>,
+            ProbeOutcome,
+            &'a str,
+            Option<&'a str>,
+            Reason,
+        );
         /// A confiner that panics: caught and turned into a clean finding, never an
         /// uncaught panic (ADR-0014 §6).
         struct Panics;
@@ -495,7 +504,7 @@ mod tests {
                 panic!("probe blew up");
             }
         }
-        let has = |fragments: &[&str]| Has(fragments.iter().map(|f| f.to_string()).collect());
+        let has = |fragments: &[&str]| Has(fragments.iter().map(ToString::to_string).collect());
         // Skill precedence: the candidates are walked IN ORDER and the first existing
         // manifest resolves, so a project root shadows a user one. Planted in BOTH, over
         // a namespaced name, so the order is what decides.
@@ -518,15 +527,6 @@ mod tests {
         ]))]);
         let skill_row =
             |candidates: &[PathBuf], bundled| skill("kanban/commenting", candidates, bundled);
-        // (requirement, the installed backend, outcome, label, target, reason).
-        type Case<'a> = (
-            HostRequirement,
-            Option<&'a dyn Confiner>,
-            ProbeOutcome,
-            &'a str,
-            Option<&'a str>,
-            Reason,
-        );
         let cases: Vec<Case<'_>> = vec![
             (
                 skill_row(&[hit.clone(), shadowed], false),
@@ -701,6 +701,17 @@ mod tests {
     fn a_ceiling_row_fails_without_cgroups() {
         use crate::cgroup::{fake, Ceiling};
         use ProbeOutcome::{Indeterminate, NotReady, Ready};
+        // (the ceilings, the installed backend, the outcome and reason for the memory
+        // stack, and the reason for the same stack with no ceiling, judged on its
+        // confinement alone). The ceiling is judged before the backend, so no backend at
+        // all still names it.
+        type Case<'a> = (
+            &'a MemoryCeilings,
+            Option<&'a dyn Confiner>,
+            ProbeOutcome,
+            String,
+            (ProbeOutcome, &'a str),
+        );
         let tmp = tempfile::tempdir().expect("tempdir");
         let (tree, _, _) = fake::capped(
             tmp.path(),
@@ -722,17 +733,6 @@ mod tests {
                         failed: cannot honor on this platform";
         let unconfinable = "no confinement backend on this host";
         let confinable = "confinable on this host";
-        // (the ceilings, the installed backend, the outcome and reason for the memory
-        // stack, and the reason for the same stack with no ceiling, judged on its
-        // confinement alone). The ceiling is judged before the backend, so no backend at
-        // all still names it.
-        type Case<'a> = (
-            &'a MemoryCeilings,
-            Option<&'a dyn Confiner>,
-            ProbeOutcome,
-            String,
-            (ProbeOutcome, &'a str),
-        );
         let cases: [Case<'_>; 6] = [
             (
                 &host,
@@ -853,7 +853,7 @@ mod tests {
     /// the sole finding.
     fn probe_stub(prog: &str, script: &str) -> ProbeFinding {
         use std::os::unix::fs::PermissionsExt;
-        let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = PATH_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = tempfile::TempDir::new().unwrap();
         let file = dir.path().join(prog);
         std::fs::write(&file, script).unwrap();

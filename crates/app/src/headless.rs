@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -212,8 +212,8 @@ pub fn run_headless(
             .and_then(|path| {
                 SocketHost::start(
                     &path,
-                    control_sender.clone(),
-                    triggers,
+                    &control_sender,
+                    &triggers,
                     &seed,
                     tcp,
                     runs,
@@ -312,24 +312,21 @@ pub fn run_headless(
     // The companions start after the socket binds, their whole purpose, and before the
     // supervisor runs. No socket, no companions, said by name in the log.
     let specs = companion_specs(&providers, &config);
-    let companions = match &bound_socket {
-        Some(socket) => {
-            let companions = Companions::new(socket, &process_groups, &daemon, Limits::from_env());
-            for spec in specs.iter().cloned() {
-                companions.start(spec);
-            }
-            Some(Arc::new(companions))
+    let companions = if let Some(socket) = &bound_socket {
+        let companions = Companions::new(socket, &process_groups, &daemon, Limits::from_env());
+        for spec in specs.iter().cloned() {
+            companions.start(spec);
         }
-        None => {
-            for spec in &specs {
-                daemon.companion(
-                    &spec.name,
-                    "not started",
-                    Some("the control socket is unavailable"),
-                );
-            }
-            None
+        Some(Arc::new(companions))
+    } else {
+        for spec in &specs {
+            daemon.companion(
+                &spec.name,
+                "not started",
+                Some("the control socket is unavailable"),
+            );
         }
+        None
     };
 
     // A mint builds against the same handles every configured service holds.
@@ -366,7 +363,7 @@ pub fn run_headless(
     let handle = {
         let wake = wake_tx.clone();
         thread::spawn(move || {
-            let shutdown = supervisor.run(signals, groups.as_ref(), &|message: &str| {
+            let shutdown = supervisor.run(&signals, groups.as_ref(), &|message: &str| {
                 eprintln!("{message}");
             });
             let _ = wake.send(Wake::Done);
@@ -794,9 +791,9 @@ fn headless_reload(
                     wire_changed,
                     orphaned,
                     adopted,
-                    dropped,
+                    &dropped,
                     stale,
-                    order,
+                    &order,
                     warnings,
                 );
             }
@@ -1153,7 +1150,10 @@ impl SignalSource for InterruptInbox {
             if let Some(kind) = pending.pop_front() {
                 return kind;
             }
-            pending = self.woken.wait(pending).unwrap_or_else(|p| p.into_inner());
+            pending = self
+                .woken
+                .wait(pending)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
@@ -2809,8 +2809,8 @@ mod tests {
         let sock = dir.path().join("sock");
         let host = SocketHost::start(
             &sock,
-            control.clone(),
-            crate::host::Triggers::inert(),
+            &control,
+            &crate::host::Triggers::inert(),
             &[],
             None,
             RunCorpus::default(),
@@ -2923,8 +2923,8 @@ mod tests {
         let sock = home.path().join("sock");
         let host = SocketHost::start(
             &sock,
-            control,
-            crate::host::Triggers::inert(),
+            &control,
+            &crate::host::Triggers::inert(),
             &[],
             None,
             RunCorpus::default(),
@@ -2983,8 +2983,8 @@ mod tests {
             .collect();
         let host = SocketHost::start(
             &dir.path().join("sock"),
-            control.clone(),
-            crate::host::Triggers::inert(),
+            &control,
+            &crate::host::Triggers::inert(),
             &seed,
             None,
             RunCorpus::default(),
@@ -3004,7 +3004,7 @@ mod tests {
         };
         host.broadcast_spawned(
             copy,
-            vec![
+            &[
                 "bosse.0".to_owned(),
                 "bosse.1".to_owned(),
                 "zulu".to_owned(),
@@ -3113,8 +3113,8 @@ mod tests {
             .collect();
         let host = SocketHost::start(
             &dir.path().join("sock"),
-            control.clone(),
-            crate::host::Triggers::inert(),
+            &control,
+            &crate::host::Triggers::inert(),
             &seed,
             None,
             RunCorpus::default(),
@@ -3399,7 +3399,7 @@ mod tests {
             &drift_fixture(false, OLD_INIT),
             &drift_fixture(false, NEW_INIT),
             &["infra.keeper"],
-            |reporter| reporter.draining(),
+            Reporter::draining,
         );
         assert_eq!(
             commands,
@@ -3417,11 +3417,11 @@ mod tests {
     fn a_reload_sends_the_supervisor_exactly_these_commands() {
         // The whole bug each row guards is a *missing* (or extra) wire message, so the
         // assertion is over the drained control channel, not over `Reconcile`'s verdicts.
+        type Names = &'static [&'static str];
         let renamed: Tree = drift_fixture(true, OLD_INIT)
             .into_iter()
             .map(|(rel, text)| (rel, text.replace("mongo ::", "discuss ::")))
             .collect();
-        type Names = &'static [&'static str];
         let rows: [(&str, Tree, Tree, Names, Names); 6] = [
             // A service that drifted while NOT running is in `changed` and in none of
             // `added`/`stale`/`orphaned`/`dropped`; the parked entry is staged onto its new
@@ -3491,10 +3491,10 @@ mod tests {
         // The advice that could not be taken: `staged (restart to adopt)` for a service whose
         // every re-arm the daemon refuses. Three legs over ONE drift fixture, so the wording
         // is read off the same input and only the service's lifecycle differs.
-        let (old, new) = (drift_fixture(true, OLD_INIT), drift_fixture(true, NEW_INIT));
-        let running = ["infra.keeper", "infra.mongo"];
         const POISON_LINE: &str = "staged, but the service is force-abandoned — it adopts the \
                                    new config once its thread finishes";
+        let (old, new) = (drift_fixture(true, OLD_INIT), drift_fixture(true, NEW_INIT));
+        let running = ["infra.keeper", "infra.mongo"];
 
         // 1. Plainly running: the plain wording, the control.
         let (commands, log) = reload_run(&old, &new, &running, |_| {});

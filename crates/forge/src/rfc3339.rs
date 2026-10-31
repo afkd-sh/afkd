@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn parse_rfc3339_per_stamp() {
         // 2021-01-01T00:00:00Z = 1609459200: every accepted row names that instant.
-        let z = Some(UNIX_EPOCH + Duration::from_secs(1_609_459_200));
+        let z = Some(UNIX_EPOCH + Duration::from_hours(447_072));
         let cases = [
             ("2021-01-01T00:00:00Z", z),
             // 02:00+02:00 == 00:00Z.

@@ -342,7 +342,7 @@ fn expr_refs<'a>(
             }
         }
         ir::Expr::Str(parts) | ir::Expr::Shell(parts) => {
-            part_refs(parts, config, refs, seen_workflows)
+            part_refs(parts, config, refs, seen_workflows);
         }
         ir::Expr::Binary { op: _, lhs, rhs } => {
             expr_refs(lhs, config, refs, seen_workflows);
@@ -420,10 +420,8 @@ fn value_refs<'a>(
 ) {
     match value {
         Value::Proc(ProcRef::Named(identity)) => {
-            reach_workflow(identity, config, refs, seen_workflows)
+            reach_workflow(identity, config, refs, seen_workflows);
         }
-        // The IR builder names every local proc, so a built program holds none.
-        Value::Proc(ProcRef::Local(_, _)) => {}
         Value::List(items) => {
             for item in items {
                 value_refs(item, config, refs, seen_workflows);
@@ -452,7 +450,10 @@ fn value_refs<'a>(
                 reach_workflow(identity, config, refs, seen_workflows);
             }
         }
-        Value::Int(_)
+        // A scalar names nothing, and the IR builder names every local proc, so a built
+        // program holds none.
+        Value::Proc(ProcRef::Local(_, _))
+        | Value::Int(_)
         | Value::Float(_)
         | Value::Bool(_)
         | Value::Str(_)
@@ -691,7 +692,7 @@ mod tests {
 
     /// A running set from the given names.
     fn running(names: &[&str]) -> HashSet<String> {
-        names.iter().map(|n| n.to_string()).collect()
+        names.iter().map(ToString::to_string).collect()
     }
 
     /// [`super::reconcile`] under the **production** schema — the one the run backend passes.
@@ -722,7 +723,7 @@ mod tests {
             range.map(|k| format!("bosse.{k}")).collect()
         };
         let names =
-            |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+            |names: &[&str]| -> Vec<String> { names.iter().map(ToString::to_string).collect() };
         // Every bucket, sorted, so a row states the whole verdict and an id that strays into
         // a second bucket reds.
         let buckets = |r: Reconcile| {

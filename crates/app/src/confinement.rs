@@ -81,7 +81,10 @@ pub fn select_confiner(config: &Config) -> ConfinerSelection {
         .collect();
 
     // The one host touch stays out of the pure decision, so its arms are testable anywhere.
-    decide_confiner(sandboxed.first().map(|s| s.to_string()), bwrap_available())
+    decide_confiner(
+        sandboxed.first().map(ToString::to_string),
+        bwrap_available(),
+    )
 }
 
 /// The pure selection over the host facts: the first sandboxed service, if any, and whether

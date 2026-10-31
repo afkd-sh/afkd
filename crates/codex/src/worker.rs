@@ -337,6 +337,7 @@ mod tests {
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::{ConfinementError, Confiner, FsMode, ResolvedPolicy};
     use std::sync::Mutex;
+    use std::sync::PoisonError;
 
     /// The four documented `codex exec --json` event lines, copied
     /// character-for-character from the vendor's sample (the same literals
@@ -531,7 +532,7 @@ mod tests {
         fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
             self.seen
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .push(policy.clone());
             Ok(LaunchPlan {
                 launcher: vec![self.launcher.to_string_lossy().into_owned()],
@@ -605,7 +606,7 @@ mod tests {
         // working dir + granted dir folded into `fs` as read-write (§4.3) — proof
         // `compose` ran before `confine`. A retried launch composes once per attempt,
         // so inspect the LAST recorded policy rather than requiring exactly one.
-        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
+        let recorded = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let rp = recorded
             .last()
             .expect("the confiner composed at least one policy");
@@ -707,7 +708,7 @@ mod tests {
         // adversarial one — multi-line, wide/unicode, brace-bearing — so the prefix
         // must land on EVERY physical line, and no raw `{"type":` frame may reach the
         // log.
-        let (_dir, script) = shell_stub(&format!(
+        let (dir, script) = shell_stub(&format!(
             "printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' '{ITEM_COMPLETED_PROSE}' '{TURN_COMPLETED}'\necho oops 1>&2"
         ));
         let worker = worker_at(&script);
@@ -719,7 +720,7 @@ mod tests {
                 prefix: Arc::from(&b"[svc] "[..]),
                 node: None,
             }),
-            ..WorkerTask::new("selfdev_critic", crate::WORKER_KIND, "go", _dir.path())
+            ..WorkerTask::new("selfdev_critic", crate::WORKER_KIND, "go", dir.path())
         };
 
         let outcome = run_until_launched(&worker, &task);
@@ -774,11 +775,14 @@ mod tests {
         struct Recorder(Mutex<Vec<TraceEvent>>);
         impl TraceSink for Recorder {
             fn emit(&self, ev: TraceEvent) {
-                self.0.lock().unwrap_or_else(|p| p.into_inner()).push(ev);
+                self.0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(ev);
             }
         }
 
-        let (_dir, script) = shell_stub(&format!(
+        let (dir, script) = shell_stub(&format!(
             "printf '%s\\n' '{THREAD_STARTED}' '{ITEM_STARTED}' '{ITEM_COMPLETED_TOOL}' '{ITEM_COMPLETED}' '{TURN_COMPLETED}'"
         ));
         let worker = worker_at(&script);
@@ -802,14 +806,14 @@ mod tests {
             run_token: "run-trace".into(),
             trace: Some(handle.clone()),
             trace_parent: Some(agent_id),
-            ..WorkerTask::new("planner", crate::WORKER_KIND, "go", _dir.path())
+            ..WorkerTask::new("planner", crate::WORKER_KIND, "go", dir.path())
         };
 
         let outcome = run_until_launched(&worker, &task);
         handle.closed(agent_id, NodeStatus::Ok, 0, None, None, None, None);
         assert!(matches!(outcome, RunOutcome::Finished { .. }));
 
-        let events = rec.0.lock().unwrap_or_else(|p| p.into_inner());
+        let events = rec.0.lock().unwrap_or_else(PoisonError::into_inner);
         let tool_nodes: Vec<&TraceNode> = events
             .iter()
             .filter_map(|e| match e {

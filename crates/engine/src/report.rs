@@ -400,10 +400,10 @@ mod tests {
             tokens: Option<u64>,
             cost: Option<f64>,
         ) {
-            self.0.lock().unwrap().push(format!(
-                "agent:{service}:{:?}:{:?}:{:?}",
-                turns, tokens, cost
-            ));
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("agent:{service}:{turns:?}:{tokens:?}:{cost:?}"));
         }
         fn service_error(&self, service: &str, reason: &str) {
             self.0

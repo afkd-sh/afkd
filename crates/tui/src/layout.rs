@@ -423,7 +423,7 @@ fn net_scale(window: &[HostLoad], cells: usize) -> u64 {
 fn rate_level(v: u64, scale: u64) -> usize {
     let scale = u128::from(scale.max(1));
     // Half up.
-    ((v as u128 * 14) / scale)
+    ((u128::from(v) * 14) / scale)
         .div_ceil(2)
         .min((TREND_LADDER.len() - 1) as u128) as usize
 }
@@ -474,7 +474,7 @@ fn mem_pct(load: &HostLoad) -> u8 {
     if load.mem_total == 0 {
         return 0;
     }
-    let share = (200 * load.mem_used as u128 / load.mem_total as u128).div_ceil(2);
+    let share = (200 * u128::from(load.mem_used) / u128::from(load.mem_total)).div_ceil(2);
     share.min(100) as u8
 }
 
@@ -792,23 +792,22 @@ pub fn list_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) -> ListVi
                     None => base,
                 };
                 let status = line.map(|pl| pl.rail.status);
-                let service = match line {
+                let service = if let Some(pl) = line {
                     // With no frame clock yet, `peek_row_line` anchors on the node's own `at`.
-                    Some(pl) => crate::treeview::peek_row_line(
+                    crate::treeview::peek_row_line(
                         pl,
                         model.civil_now(),
                         model.list_content_width(),
                         &gutter,
-                    ),
-                    None => {
-                        let avail = model
-                            .list_content_width()
-                            .saturating_sub(UnicodeWidthStr::width(gutter.as_str()));
-                        format!(
-                            "{gutter}{}",
-                            crate::treeview::truncate_width(PEEK_EMPTY, avail)
-                        )
-                    }
+                    )
+                } else {
+                    let avail = model
+                        .list_content_width()
+                        .saturating_sub(UnicodeWidthStr::width(gutter.as_str()));
+                    format!(
+                        "{gutter}{}",
+                        crate::treeview::truncate_width(PEEK_EMPTY, avail)
+                    )
                 };
                 Row {
                     service,
@@ -925,12 +924,12 @@ fn displayed_name(card: &CardModel, style: NameStyle) -> &str {
 
 /// Renders one service's [`Row`], shared by the list and the run view's pinned header, so the
 /// header cannot drift from the row it mirrors (see `crate::parity`). The two differ only by
-/// `connector` and `style`; everything else derives from the card and `now`.
+/// `connector` and `name_style`; everything else derives from the card and `now`.
 pub(crate) fn service_row(
     model: &DashboardModel,
     card: &CardModel,
     connector: &str,
-    style: NameStyle,
+    name_style: NameStyle,
     now: Instant,
 ) -> Row {
     // The real badge, during a drain too: the model already holds the truthful drain state.
@@ -965,7 +964,7 @@ pub(crate) fn service_row(
         reconcile_marker(orphan, stale)
     );
     // A family follows its name with its live copy count (`develop ×3`).
-    let name = displayed_name(card, style);
+    let name = displayed_name(card, name_style);
     let copies = card
         .family
         .as_ref()
@@ -1017,10 +1016,10 @@ pub(crate) fn liveness_cell(
         (Some(_), Some(e)) if !leaf_open => age_text(e),
         // A command is executing: not dead air, and not nothing.
         (Some(_), Some(_)) => "now".to_owned(),
-        // A first run before its first in-run output: nothing to age from.
-        (Some(_), None) => String::new(),
         (None, Some(e)) => age_text(e),
-        (None, None) => String::new(),
+        // A first run before its first in-run output, or no activity at all: nothing to age
+        // from.
+        (_, None) => String::new(),
     };
     // Stale only when the cell shows an age past the window; `now` is always fresh.
     let stale = !leaf_now && !text.is_empty() && elapsed.is_some_and(|e| e > ACTIVITY_FRESH_WINDOW);
@@ -1039,11 +1038,11 @@ pub(crate) struct LivenessCell {
 
 /// How recent a last output must be for its `Last Activity` cell to keep full weight; older
 /// ones dim.
-pub(crate) const ACTIVITY_FRESH_WINDOW: Duration = Duration::from_secs(5 * 60);
+pub(crate) const ACTIVITY_FRESH_WINDOW: Duration = Duration::from_mins(5);
 
 /// How soon a parked service's next run must be for its `Next` cell to keep full weight;
 /// farther ones dim, through the same recede style.
-pub(crate) const NEXT_SOON_WINDOW: Duration = Duration::from_secs(10 * 60);
+pub(crate) const NEXT_SOON_WINDOW: Duration = Duration::from_mins(10);
 
 /// The `Next` cell: the two-unit countdown to an `Idle` card's `next_run_at`, blank in every
 /// other case, plus whether it is further than [`NEXT_SOON_WINDOW`] out.
@@ -1141,6 +1140,10 @@ pub(crate) fn card_icon(card: &CardModel) -> &str {
 }
 
 /// The icon for a group header: 📜 for a name ending in `.conf`, else 📦.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "a group named for its config file carries the name as written, `.conf` and all"
+)]
 pub(crate) fn group_icon(name: &str) -> &'static str {
     if name.ends_with(".conf") {
         "📜"
@@ -1352,12 +1355,12 @@ pub(crate) fn queue_cols(content_w: usize, widest_lane: usize) -> QueueCols {
 /// origins. Starts are taken before the trim, which is sound because `Waiting` always paints.
 fn queue_compose(
     cols: QueueCols,
-    cells: [String; QUEUE_COLUMN_ORDER.len()],
+    cells: &[String; QUEUE_COLUMN_ORDER.len()],
 ) -> (String, [usize; QUEUE_COLUMN_ORDER.len()]) {
     use unicode_width::UnicodeWidthStr;
     let mut line = String::new();
     let mut starts = [0usize; QUEUE_COLUMN_ORDER.len()];
-    for (i, (col, cell)) in QUEUE_COLUMN_ORDER.iter().zip(&cells).enumerate() {
+    for (i, (col, cell)) in QUEUE_COLUMN_ORDER.iter().zip(cells).enumerate() {
         if i > 0 {
             line.push_str(&" ".repeat(crate::shell::COLUMN_SPACING as usize));
         }
@@ -1373,7 +1376,7 @@ fn queue_compose(
 
 /// The section's header line: the five column labels in their columns.
 pub(crate) fn queue_header_line(cols: QueueCols) -> String {
-    queue_compose(cols, QUEUE_COLUMN_ORDER.map(|c| c.label().to_owned())).0
+    queue_compose(cols, &QUEUE_COLUMN_ORDER.map(|c| c.label().to_owned())).0
 }
 
 /// One lane line, the byte range of its name, and its [`UsageRanges`], all composed from the
@@ -1439,9 +1442,9 @@ pub(crate) fn queue_lane_line(
         format!("{bar}{door}{pips}")
     };
     let usage_len = usage.len();
-    let (line, starts) = queue_compose(
+    let (text, starts) = queue_compose(
         cols,
-        [
+        &[
             format!("{prefix}{name}"),
             usage,
             number,
@@ -1460,7 +1463,7 @@ pub(crate) fn queue_lane_line(
         fence: fence_start..fence_start + fence_len,
         waiting: start + usage_len - pips_len..start + usage_len,
     };
-    (line, name_range, ranges)
+    (text, name_range, ranges)
 }
 
 /// The connector a row at `depth` draws: none at the root, else `└─` or `├─`. Shared by
@@ -2135,7 +2138,7 @@ mod tests {
         // No services: no rows, and a calm `0 up` (alive == total, so no `down`).
         let empty = DashboardModel::seed("afkd.conf", Instant::now(), vec![]);
         let v = view(&empty, empty.started);
-        assert!(v.rows.is_empty());
+        assert_eq!(v.rows, [] as [Row; 0]);
         assert!(plan_header(&v.header, 200).left_rest.ends_with("· 0 up"));
 
         // A drain measures itself, not the daemon's uptime: a daemon up 12h 7m reads that
@@ -2143,7 +2146,7 @@ mod tests {
         // state, and the uptime anchor is left alone.
         let mut m = model();
         let t0 = m.started;
-        let up_since = t0 - Duration::from_secs(12 * 3600 + 7 * 60);
+        let up_since = t0.checked_sub(Duration::from_mins(727)).unwrap();
         m.up_since = up_since;
         assert_eq!(view(&m, t0).header.elapsed, "12h 7m");
         m.begin_quitting(t0);
@@ -2636,6 +2639,9 @@ mod tests {
         // without one) — and ▪️ once switched off, unless it faulted: trouble outranks off.
         // Each row is driven through the real folds over the grouped tree, and every glyph
         // measures two cells, so `s1` lands on display column 6 whichever it wears.
+        // (case, s1's (badge, running, faulted) set by hand, or `None`; the events folded onto
+        // it → the one status glyph its cell wears).
+        type Case<'a> = (&'a str, Option<(Badge, bool, bool)>, &'a [Event], &'a str);
         type Event = fn(String) -> ServiceEvent;
         let armed: Event = |service| ServiceEvent::Armed { service };
         let ran: Event = |service| ServiceEvent::RunStarted { service };
@@ -2654,9 +2660,6 @@ mod tests {
             service,
             paused: true,
         };
-        // (case, s1's (badge, running, faulted) set by hand, or `None`; the events folded onto
-        // it → the one status glyph its cell wears).
-        type Case<'a> = (&'a str, Option<(Badge, bool, bool)>, &'a [Event], &'a str);
         let cases: [Case<'_>; 13] = [
             (
                 "parked, clean",
@@ -3028,7 +3031,10 @@ mod tests {
         let now = Instant::now();
         let dwell = Duration::from_secs(5 * 60 + 2);
         let run = Duration::from_secs(42);
-        let (entered, started) = (now - dwell, now - run);
+        let (entered, started) = (
+            now.checked_sub(dwell).unwrap(),
+            now.checked_sub(run).unwrap(),
+        );
         let mut m = model();
         // (badge, in_flight_since → the badge elapsed).
         for (badge, in_flight, want) in [
@@ -3275,7 +3281,7 @@ mod tests {
                     // A peek names nothing, and neither does the `Queues` section header or
                     // its blank separator, so none of them has a name region.
                     RowKind::Peek { .. } | RowKind::Spacer | RowKind::QueuesHeader => {
-                        assert_eq!(row.name_range, 0..0)
+                        assert_eq!(row.name_range, 0..0);
                     }
                     // A lane row's range addresses the lane's displayed name — which, unlike
                     // a service's and a header's, is **not** the cell's tail: the section's
@@ -3418,7 +3424,7 @@ mod tests {
                                     m.apply_intent(UiIntent::FilterPush(c));
                                 }
                                 m.apply_intent(UiIntent::FilterConfirm);
-                                assert!(view(&m, m.started).rows.is_empty());
+                                assert_eq!(view(&m, m.started).rows, [] as [Row; 0]);
                             }
                         }
                         let ctx = format!("{arm}, flat={flat}, lensed={lensed}, {view_key}");
@@ -3627,9 +3633,9 @@ mod tests {
         // carries the live elapsed instead, so exactly one timing cell is live, even under a
         // stale deadline), a stopped or crashed one, and an idle one nothing schedules. Past
         // `NEXT_SOON_WINDOW` (strictly) the cell recedes; a blank or due one never does.
-        let window = NEXT_SOON_WINDOW.as_secs();
         // (case, badge, poller, deadline in seconds from now → text, far).
         type Case = (&'static str, Badge, bool, Option<i64>, &'static str, bool);
+        let window = NEXT_SOON_WINDOW.as_secs();
         let cases: [Case; 17] = [
             ("now", Badge::Idle, false, Some(0), "0s", false),
             ("under a minute", Badge::Idle, false, Some(40), "40s", false),
@@ -3698,13 +3704,13 @@ mod tests {
             m.cards[0].next_run_at = deadline.map(|secs| {
                 let offset = Duration::from_secs(secs.unsigned_abs());
                 if secs < 0 {
-                    now - offset
+                    now.checked_sub(offset).unwrap()
                 } else {
                     now + offset
                 }
             });
             if badge == Badge::Busy {
-                m.cards[0].in_flight_since = Some(now - Duration::from_secs(5));
+                m.cards[0].in_flight_since = Some(now.checked_sub(Duration::from_secs(5)).unwrap());
             }
             let v = view(&m, now);
             let row = service_rows(&v)[0];
@@ -3768,7 +3774,7 @@ mod tests {
         // `Busy 10m 12s` — so `Busy <elapsed>` keeps meaning "has been running for".
         let mut m = next_model(Badge::Idle);
         let t0 = Instant::now();
-        m.cards[0].next_run_at = Some(t0 + Duration::from_secs(30 * 60));
+        m.cards[0].next_run_at = Some(t0 + Duration::from_mins(30));
         // A namespaced lane, which is what the resolver stamps on a cross-namespace
         // reference — the shape the info view has to render.
         m.cards[0].queue = "ops.heavy".to_owned();
@@ -3887,8 +3893,8 @@ mod tests {
                 "inside the window",
                 false,
                 false,
-                Some(w - s(1)),
-                format_elapsed(w - s(1)),
+                Some(w.checked_sub(s(1)).unwrap()),
+                format_elapsed(w.checked_sub(s(1)).unwrap()),
                 false,
             ),
             (
@@ -3961,12 +3967,12 @@ mod tests {
             let mut m = next_model(if running { Badge::Busy } else { Badge::Idle });
             let now = m.started + s(10_000);
             if running {
-                m.cards[0].in_flight_since = Some(now - s(900));
+                m.cards[0].in_flight_since = Some(now.checked_sub(s(900)).unwrap());
             }
             if leaf {
                 open_cmd(&mut m, "svc", 1);
             }
-            m.cards[0].last_activity_at = age.map(|age| now - age);
+            m.cards[0].last_activity_at = age.map(|age| now.checked_sub(age).unwrap());
             let v = view(&m, now);
             let row = service_rows(&v)[0];
             assert_eq!(
@@ -3996,9 +4002,9 @@ mod tests {
             ("one member active", Some(s(60)), None, "1m".into(), false),
             (
                 "inside the window",
-                Some(w - s(60)),
+                Some(w.checked_sub(s(60)).unwrap()),
                 Some(s(3_600)),
-                format_elapsed(w - s(60)),
+                format_elapsed(w.checked_sub(s(60)).unwrap()),
                 false,
             ),
             (
@@ -4012,8 +4018,8 @@ mod tests {
         for (case, s1, s2, text, stale) in group_cases {
             let mut m = grouped();
             let now = m.started + s(10_000);
-            m.cards[0].last_activity_at = s1.map(|age| now - age);
-            m.cards[2].last_activity_at = s2.map(|age| now - age);
+            m.cards[0].last_activity_at = s1.map(|age| now.checked_sub(age).unwrap());
+            m.cards[2].last_activity_at = s2.map(|age| now.checked_sub(age).unwrap());
             let v = view(&m, now);
             assert!(matches!(v.rows[0].kind, RowKind::Group { .. }));
             assert_eq!(
@@ -4505,7 +4511,7 @@ mod tests {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
         }
         let v = view(&m, m.started);
-        assert!(v.rows.is_empty());
+        assert_eq!(v.rows, [] as [Row; 0]);
         // Still typing → the prompt shows.
         assert_eq!(v.footer_text(), "/ filter: zzz_");
         // Clearing the filter with no rows would leave selected None for an empty model.
@@ -4623,7 +4629,9 @@ mod tests {
             assert_eq!(
                 view(
                     &m,
-                    t0 + crate::model::FLASH_TIMEOUT - Duration::from_secs(1)
+                    (t0 + crate::model::FLASH_TIMEOUT)
+                        .checked_sub(Duration::from_secs(1))
+                        .unwrap()
                 )
                 .footer_text(),
                 message
@@ -5374,8 +5382,8 @@ mod tests {
         );
         let card = &mut m.cards[0];
         card.badge = Badge::Busy;
-        card.in_flight_since = Some(now - Duration::from_secs(712));
-        card.last_activity_at = Some(now - Duration::from_secs(1));
+        card.in_flight_since = Some(now.checked_sub(Duration::from_secs(712)).unwrap());
+        card.last_activity_at = Some(now.checked_sub(Duration::from_secs(1)).unwrap());
         let header = service_row(&m, &m.cards[0], "", NameStyle::Qualified, now);
         assert_eq!(&header, view(&m, now).rows.first().expect("the row"));
         assert!(matches!(
@@ -5549,7 +5557,7 @@ mod tests {
         for span in &strip.spans {
             match span.text.as_str() {
                 LOAD_CPU_LABEL | LOAD_MEM_LABEL | LOAD_NET_LABEL | " ↑" => {
-                    (lane, cells) = (true, String::new())
+                    (lane, cells) = (true, String::new());
                 }
                 text if lane && is_lane(text) => cells.push_str(text),
                 // The value the label feeds closes its lane — and a shed rung, whose label is
@@ -5736,12 +5744,9 @@ mod tests {
                 text.contains(LOAD_MEM_LABEL),
             );
             if w < SWEEP {
-                assert!(
-                    !(trends && !had_trends),
-                    "a trend came back at {w}: {text:?}"
-                );
-                assert!(!(net && !had_net), "`net` came back at {w}: {text:?}");
-                assert!(!(mem && !had_mem), "`mem` came back at {w}: {text:?}");
+                assert!(!trends || had_trends, "a trend came back at {w}: {text:?}");
+                assert!(!net || had_net, "`net` came back at {w}: {text:?}");
+                assert!(!mem || had_mem, "`mem` came back at {w}: {text:?}");
             }
             (had_trends, had_net, had_mem) = (trends, net, mem);
             if trends {
@@ -5793,8 +5798,8 @@ mod tests {
         // is `text + 4 × TREND_MIN_CELLS`, and it sits one column higher than it once did
         // because the values are now their widest selves always (49 + 24, never 48 + 24).
         let at = |w: usize| planned[w].as_ref().map(strip_text);
-        assert!(!lane_widths(planned[73].as_ref().unwrap()).is_empty());
-        assert!(lane_widths(planned[72].as_ref().unwrap()).is_empty());
+        assert_ne!(lane_widths(planned[73].as_ref().unwrap()), [] as [usize; 0]);
+        assert_eq!(lane_widths(planned[72].as_ref().unwrap()), [] as [usize; 0]);
         assert_eq!(
             at(71).as_deref(),
             Some("CPU  38% · Mem 9.7G/16G · Net ↓1.2M/s ↑88k/s")
@@ -5977,11 +5982,11 @@ mod tests {
                     cpu_pct: 90,
                     ..load()
                 },
-                now - Duration::from_secs(age),
+                now.checked_sub(Duration::from_secs(age)).unwrap(),
             );
         }
         for age in (0..=2).rev() {
-            m.set_host_load(load(), now - Duration::from_secs(age));
+            m.set_host_load(load(), now.checked_sub(Duration::from_secs(age)).unwrap());
         }
         let cut = view(&m, now).load.expect("the post-hole samples draw");
         assert_eq!(
@@ -6010,7 +6015,7 @@ mod tests {
                     cpu_pct: if age == oldest { 100 } else { 30 },
                     ..load()
                 },
-                now - Duration::from_secs(age),
+                now.checked_sub(Duration::from_secs(age)).unwrap(),
             );
         }
         assert_eq!(m.host_load_history().count(), TREND_MAX_CELLS);
@@ -6040,7 +6045,7 @@ mod tests {
                     cpu_pct: 30,
                     ..load()
                 },
-                now - Duration::from_secs(age),
+                now.checked_sub(Duration::from_secs(age)).unwrap(),
             );
         }
         let before = view(&m, now).load.expect("five readings draw a strip");
@@ -6222,7 +6227,7 @@ mod tests {
         let drawn = |m: &DashboardModel| view(m, now).load.is_some();
         assert!(!drawn(&m), "no sample yet");
         for (age, fresh) in [(2, true), (4, false)] {
-            m.set_host_load(load(), now - Duration::from_secs(age));
+            m.set_host_load(load(), now.checked_sub(Duration::from_secs(age)).unwrap());
             assert_eq!(drawn(&m), fresh, "{age}s old");
         }
         m.set_host_load(load(), now);

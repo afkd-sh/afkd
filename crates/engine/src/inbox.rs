@@ -109,7 +109,7 @@ mod tests {
         let detached = Inbox::detached();
         assert!(!detached.is_attached());
         detached.push("nobody is listening");
-        assert!(detached.drain().is_empty());
+        assert_eq!(detached.drain(), [] as [String; 0]);
         assert_eq!(detached, Inbox::default(), "the default handle is detached");
 
         assert_eq!(inbox, inbox.clone(), "a clone shares the queue");

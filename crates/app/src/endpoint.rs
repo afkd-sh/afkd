@@ -81,19 +81,18 @@ mod tests {
                 resolved == spelling,
                 "`{spelling}` is reallocated only when it changes"
             );
-            match want {
-                Some(want) => assert_eq!(resolved, want, "for `{spelling}`"),
-                None => {
-                    let addr: SocketAddr = resolved.parse().unwrap_or_else(|_| {
-                        panic!("`{spelling}` normalized to an unparseable `{resolved}`")
-                    });
-                    assert_eq!(addr.port(), DEFAULT_TOP_PORT, "for `{spelling}`");
-                    assert_eq!(
-                        addr.ip(),
-                        spelling.parse::<IpAddr>().unwrap(),
-                        "for `{spelling}`"
-                    );
-                }
+            if let Some(want) = want {
+                assert_eq!(resolved, want, "for `{spelling}`");
+            } else {
+                let addr: SocketAddr = resolved.parse().unwrap_or_else(|_| {
+                    panic!("`{spelling}` normalized to an unparseable `{resolved}`")
+                });
+                assert_eq!(addr.port(), DEFAULT_TOP_PORT, "for `{spelling}`");
+                assert_eq!(
+                    addr.ip(),
+                    spelling.parse::<IpAddr>().unwrap(),
+                    "for `{spelling}`"
+                );
             }
         }
     }

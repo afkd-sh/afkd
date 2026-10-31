@@ -514,7 +514,7 @@ impl ChildProcessGroups {
     /// `parallel` branches share a run token and a token kill would hit a sibling's child.
     /// For a per-call child that has already answered and has nothing left to flush, so the
     /// escalation ladder would only hold the step.
-    pub fn kill_pgid_now(&self, pgid: Pid) {
+    pub fn kill_pgid_now(pgid: Pid) {
         let _ = killpg(pgid, Signal::SIGKILL);
     }
 
@@ -650,6 +650,7 @@ mod tests {
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::{ConfinementError, ResolvedPolicy};
     use std::sync::Mutex as StdMutex;
+    use std::sync::PoisonError;
     use std::thread;
 
     impl ChildProcessGroups {
@@ -707,7 +708,7 @@ mod tests {
         fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
             self.seen
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .push(policy.clone());
             Ok(LaunchPlan {
                 launcher: vec![self.launcher.to_string_lossy().into_owned()],
@@ -779,7 +780,7 @@ mod tests {
             "the original program ran after the launcher, under the plan's env"
         );
         // `network off` with no fs grant (no structural dirs on this spec).
-        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
+        let recorded = seen.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(!recorded.is_empty(), "the port saw the composed policy");
         assert!(
             recorded
@@ -800,7 +801,7 @@ mod tests {
             fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
                 self.0
                     .lock()
-                    .unwrap_or_else(|p| p.into_inner())
+                    .unwrap_or_else(PoisonError::into_inner)
                     .push(policy.clone());
                 Ok(LaunchPlan::identity())
             }
@@ -843,7 +844,7 @@ mod tests {
             .expect("ran confined");
 
         let cwd = std::env::current_dir().expect("the test's current directory");
-        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
+        let recorded = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let mut paths: Vec<PathBuf> = recorded[0].fs.iter().map(|(p, _)| p.clone()).collect();
         let mut expected = vec![
             cwd.clone(),
@@ -881,7 +882,9 @@ mod tests {
             .expect("ran true");
         assert!(!marker.exists(), "empty stack must prepend no launcher");
         assert!(
-            seen.lock().unwrap_or_else(|p| p.into_inner()).is_empty(),
+            seen.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty(),
             "the confiner is not consulted for an unsandboxed spawn"
         );
     }
@@ -934,7 +937,7 @@ mod tests {
 
     impl Confiner for Passing {
         fn confine(&self, _policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
-            *self.0.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
             Ok(LaunchPlan::identity())
         }
     }
@@ -1127,14 +1130,14 @@ mod tests {
         fn signals(&self) -> Vec<Signal> {
             self.signals
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         }
 
         fn graces(&self) -> Vec<Duration> {
             self.graces
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         }
     }
@@ -1144,7 +1147,7 @@ mod tests {
             // The driver probes `present` before each signal; the fake group is
             // present until a `wait_until_gone` reports it gone (tracked by count).
             match self.gone_after {
-                Some(n) => *self.waits.lock().unwrap_or_else(|p| p.into_inner()) < n,
+                Some(n) => *self.waits.lock().unwrap_or_else(PoisonError::into_inner) < n,
                 None => true,
             }
         }
@@ -1152,16 +1155,16 @@ mod tests {
         fn signal(&self, signal: Signal) {
             self.signals
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .push(signal);
         }
 
         fn wait_until_gone(&self, grace: Duration) -> bool {
             self.graces
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .push(grace);
-            let mut waits = self.waits.lock().unwrap_or_else(|p| p.into_inner());
+            let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
             *waits += 1;
             matches!(self.gone_after, Some(n) if *waits >= n)
         }
@@ -1177,11 +1180,6 @@ mod tests {
     #[test]
     fn the_ladder_stops_where_the_group_goes() {
         use Signal::{SIGINT, SIGKILL, SIGTERM};
-        let (five, one, ten) = (
-            Duration::from_secs(5),
-            Duration::from_secs(1),
-            Duration::from_secs(10),
-        );
         // (the ladder, its graces, the wait on which the group goes, signals sent,
         // graces waited).
         type Case<'a> = (
@@ -1190,6 +1188,11 @@ mod tests {
             Option<usize>,
             Vec<Signal>,
             Vec<Duration>,
+        );
+        let (five, one, ten) = (
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+            Duration::from_secs(10),
         );
         let cases: [Case<'_>; 6] = [
             (

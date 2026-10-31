@@ -9,16 +9,9 @@
 //! evaluator ([`afkd_engine`], which depends on the language) and the real shell are both
 //! reachable; the case reader and verdict are the lang crate's own, shared by path.
 
-#![allow(
-    clippy::match_bool,
-    clippy::match_wildcard_for_single_variants,
-    clippy::redundant_closure_for_method_calls,
-    reason = "cleared by the next change"
-)]
-
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::eval::Interpreter;
@@ -66,7 +59,7 @@ impl LogSink for Stdout {
             .map_or(line, |at| &line[at + 2..]);
         self.0
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .extend_from_slice(chunk);
     }
 }
@@ -140,9 +133,10 @@ fn runnable(case: &Case, program: &ir::Program) -> Result<String, Vec<String>> {
             )
         })),
     }
-    match problems.is_empty() {
-        true => Ok(services[0].origin.identity.clone()),
-        false => Err(problems),
+    if problems.is_empty() {
+        Ok(services[0].origin.identity.clone())
+    } else {
+        Err(problems)
     }
 }
 
@@ -198,7 +192,7 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
     let signal = interp
         .run(&Body::new(service.on_trigger.clone()), &ctx)
         .outcome;
-    let mut out = std::mem::take(&mut *stdout.0.lock().unwrap_or_else(|p| p.into_inner()));
+    let mut out = std::mem::take(&mut *stdout.0.lock().unwrap_or_else(PoisonError::into_inner));
     match signal {
         Signal::Proceed => {}
         Signal::Fault(reason) => {
@@ -207,7 +201,7 @@ fn run(case: &Case, config: &Config, name: &str) -> Result<Vec<u8>, Vec<String>>
             }
             out.extend_from_slice(format!("fail: {reason}\n").as_bytes());
         }
-        other => {
+        other @ Signal::Break => {
             return Err(vec![format!(
                 "{}: the run ended in {other:?}, which no run case can",
                 case.shown
@@ -229,15 +223,16 @@ fn settle(golden: &Path, actual: &[u8], bless: bool) -> Result<(), String> {
             "{shown}: no golden; run with AFKD_BLESS=1 to write it"
         ));
     };
-    match expected == actual {
-        true => Ok(()),
-        false => Err(format!(
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(format!(
             "{shown}: the output differs from the golden (- golden, + run):\n{}",
             diff(
                 &String::from_utf8_lossy(&expected),
                 &String::from_utf8_lossy(actual)
             )
-        )),
+        ))
     }
 }
 
@@ -268,9 +263,10 @@ fn diff(expected: &str, actual: &str) -> String {
     let mut common = vec![vec![0usize; new.len() + 1]; old.len() + 1];
     for i in (0..old.len()).rev() {
         for j in (0..new.len()).rev() {
-            common[i][j] = match old[i] == new[j] {
-                true => common[i + 1][j + 1] + 1,
-                false => common[i + 1][j].max(common[i][j + 1]),
+            common[i][j] = if old[i] == new[j] {
+                common[i + 1][j + 1] + 1
+            } else {
+                common[i + 1][j].max(common[i][j + 1])
             };
         }
     }

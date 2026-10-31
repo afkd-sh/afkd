@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.455"
+version = "0.2.456"
 edition = "2021"
 license = "MIT"
 homepage = "https://afkd.sh"
@@ -65,313 +65,57 @@ missing_docs = "warn"
 # lint list; the code-quality bar (`docs/agents/10-code.md`) names the source, and
 # `clippy.toml` configures the ones that take settings.
 [workspace.lints.clippy]
+# Clippy's lint list: the pedantic group whole; the allows below take out the lints it holds
+# that afkd does not follow.
+pedantic = { level = "warn", priority = -1 }
+# Clippy's lint list: a numeric `as` cast is read by its types alone, and afkd's convert a
+# value bounded by what it measures to the type an API takes.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# Clippy's lint list: an item may repeat its module's name (`config::ConfigError`).
+module_name_repetitions = "allow"
+# Clippy's lint list: a long fn is split one crate at a time by the code passes, not by a lint.
+too_many_lines = "allow"
 # Clippy's lint list: a lint is silenced by `#[expect]`, which fails once the lint stops firing.
 allow_attributes = "warn"
 # Clippy's lint list: every `allow` or `expect` says why in its `reason`.
 allow_attributes_without_reason = "warn"
 # Style guide, items: `extern crate`, then `use`, then `mod`, then every other item.
 arbitrary_source_item_ordering = "warn"
-# Clippy's lint list: an emptiness check is `assert_eq!` with the empty value, so it shows a value.
-assert_is_empty = "warn"
-# Clippy's lint list: a clone assigned over a value is `clone_from` or `clone_into`.
-assigning_clones = "warn"
-# Clippy's lint list: a `bool` becomes a number by `from`, not by an `if` that picks 1 or 0.
-bool_to_int_with_if = "warn"
-# Clippy's lint list: a raw pointer to a place is `&raw const x` or `&raw mut x`, not an `as` cast.
-borrow_as_ptr = "warn"
-# Clippy's lint list: a file extension is compared without regard to case.
-case_sensitive_file_extension_comparisons = "warn"
-# Clippy's lint list: a widening conversion that cannot lose data is `T::from`, not `as`.
-cast_lossless = "warn"
-# Clippy's lint list: no pointer is cast to a type of stricter alignment.
-cast_ptr_alignment = "warn"
-# Clippy's lint list: a bounds check before an integer conversion is `T::try_from`.
-checked_conversions = "warn"
 # Clippy's lint list: a reference-counted pointer is cloned as `Arc::clone(&p)`, not `p.clone()`.
 clone_on_ref_ptr = "warn"
-# Clippy's lint list: an iterator or `Option` of `Copy` values is `copied()`, not `cloned()`.
-cloned_instead_of_copied = "warn"
-# Clippy's lint list: an `else { if … }` holding only the `if` is written `else if`.
-collapsible_else_if = "warn"
-# Clippy's lint list: an `if` chain of `<`, `>` and `==` on two values is a `match` on `cmp`.
-comparison_chain = "warn"
-# Clippy's lint list: no type is both `Copy` and an `Iterator`, so no copy is advanced by mistake.
-copy_iterator = "warn"
 # Clippy's lint list: no `dbg!` is left in.
 dbg_macro = "warn"
-# Clippy's lint list: a literal bit mask is written in hexadecimal, octal or binary, not decimal.
-decimal_bitwise_operands = "warn"
-# Clippy's lint list: a default is `T::default()`, not `Default::default()`, so it names its type.
-default_trait_access = "warn"
 # C-COMMON-TRAITS: a type that can be `Eq` says so.
 derive_partial_eq_without_eq = "warn"
-# RFC 1574: a doc link is written whole on its lines, and as a link, not in quotes.
-doc_broken_link = "warn"
-doc_link_with_quotes = "warn"
-# RFC 1574: a line break in a doc comment is a trailing `\`, not two trailing spaces.
-doc_comment_double_space_linebreaks = "warn"
-# RFC 1574: an identifier in prose is a code span.
-doc_markdown = "warn"
-# Clippy's lint list: a `Duration` is built in the largest unit that holds it whole.
-duration_suboptimal_units = "warn"
-# Clippy's lint list: a named lifetime the elision rules would supply is left out.
-elidable_lifetime_names = "warn"
-# Clippy's lint list: an enum's variants are imported by name, not by `*`.
-enum_glob_use = "warn"
-# Clippy's lint list: a `Copy` type derives `Clone`, not implements it by hand.
-expl_impl_clone_on_copy = "warn"
-# Clippy's lint list: a deref is written with `*` or by auto-deref, not `.deref()`.
-explicit_deref_methods = "warn"
-# Clippy's lint list: a `for` loop iterates `x` or `&x`, not `x.into_iter()` or `x.iter()`.
-explicit_into_iter_loop = "warn"
-explicit_iter_loop = "warn"
-# Clippy's lint list: the first value a `filter_map` keeps is `find_map`.
-filter_map_next = "warn"
-# Clippy's lint list: a `flat_map` whose closure returns an `Option` is `filter_map`.
-flat_map_option = "warn"
-# Clippy's lint list: two floats are not compared with `==` or `!=`.
-float_cmp = "warn"
-# C-CUSTOM-TYPE: more than three `bool` arguments read as a type that is missing.
-fn_params_excessive_bools = "warn"
-# Clippy's lint list: a `String` is written into with `write!`, not grown by a `format!`.
-format_collect = "warn"
-format_push_string = "warn"
-# Clippy's lint list: an `if` with an `else` tests the positive case, not `!x` or `x != y`.
-if_not_else = "warn"
-# Clippy's lint list: an `#[ignore]` says why in its reason.
-ignore_without_reason = "warn"
-# Clippy's lint list: a `()` value is matched with `()`, not `_`.
-ignored_unit_patterns = "warn"
-# Clippy's lint list: an owned value is copied by `clone()`, not by `to_owned()` or `to_vec()`.
-implicit_clone = "warn"
-# Clippy's lint list: a public `HashMap` or `HashSet` parameter is generic over its hasher.
-implicit_hasher = "warn"
-# Clippy's lint list: a struct literal's shorthand fields are in the struct's order.
-inconsistent_struct_constructor = "warn"
-# Clippy's lint list: a slice read only at constant indices is destructured with a slice pattern.
-index_refutable_slice = "warn"
-# Clippy's lint list: no `to_string()` on a `&&str` or `&&String`, which goes through `Display`.
-inefficient_to_string = "warn"
-# Clippy's lint list: no fn is `#[inline(always)]`; the compiler is left to weigh it.
-inline_always = "warn"
-# C-ITER: a collection with `iter()` iterates by reference in a `for` loop, and back.
-into_iter_without_iter = "warn"
-iter_without_into_iter = "warn"
-# Clippy's lint list: no comparison of a widened value can only ever have one outcome.
-invalid_upcast_comparisons = "warn"
-# Clippy's lint list: a well-known IP address is its `Ipv4Addr` or `Ipv6Addr` constant.
-ip_constant = "warn"
-# Clippy's lint list: an item inside a block comes before its statements.
-items_after_statements = "warn"
-# Clippy's lint list: `filter(Result::is_ok)` or `filter(Option::is_some)` is `flatten()`.
-iter_filter_is_ok = "warn"
-iter_filter_is_some = "warn"
-# Clippy's lint list: a method named `iter` or `iter_mut` returns an iterator.
-iter_not_returning_iterator = "warn"
-# Clippy's lint list: a long number literal's digits are grouped in threes with `_`.
-large_digit_groups = "warn"
-# Clippy's lint list: a large future is boxed before it is awaited.
-large_futures = "warn"
-# Clippy's lint list: no large array is allocated on the stack.
-large_stack_arrays = "warn"
-# Clippy's lint list: a large `Copy` value is passed by reference, not copied.
-large_types_passed_by_value = "warn"
-# Clippy's lint list: a list is a `Vec` or `VecDeque`, not a `LinkedList`.
-linkedlist = "warn"
-# Clippy's lint list: a macro is imported by `use`, not by `#[macro_use]`.
-macro_use_imports = "warn"
-# Clippy's lint list: an `if` that only panics is an `assert!`.
-manual_assert = "warn"
-# Clippy's lint list: `assert!(a == b)` is `assert_eq!(a, b)`, so it shows both values.
-manual_assert_eq = "warn"
-# Clippy's lint list: the bits a number needs is `bit_width()`, not `T::BITS - x.leading_zeros()`.
-manual_bit_width = "warn"
-# Clippy's lint list: a base-2 logarithm is `ilog2()`, not a count of the leading zeros.
-manual_ilog2 = "warn"
-# Clippy's lint list: the time since an `Instant` is `elapsed()`, not `Instant::now() - start`.
-manual_instant_elapsed = "warn"
-# Clippy's lint list: a power-of-two test is `is_power_of_two()`, not a bit trick.
-manual_is_power_of_two = "warn"
-# Clippy's lint list: a test of an `Option`'s value is `is_some_and`, not `map` and a default.
-manual_is_variant_and = "warn"
-# Clippy's lint list: a binding whose other case diverges is a `let … else`.
-manual_let_else = "warn"
-# Clippy's lint list: the midpoint of two numbers is `midpoint`, which cannot overflow.
-manual_midpoint = "warn"
-# Clippy's lint list: an empty `String` is `String::new()`, not `"".to_owned()`.
-manual_string_new = "warn"
-# Clippy's lint list: a scope holds few single-character bindings.
-many_single_char_names = "warn"
-# Clippy's lint list: `map(f).unwrap_or(a)` is `map_or(a, f)`, and `unwrap_or_else` `map_or_else`.
-map_unwrap_or = "warn"
-# Clippy's lint list: a `bool` is tested with `if`, not `match`.
-match_bool = "warn"
-# Clippy's lint list: two `match` arms with one body are one arm with both patterns.
-match_same_arms = "warn"
-# Clippy's lint list: a `match` on a `Result` does not drop every `Err` into a `_` arm that panics.
-match_wild_err_arm = "warn"
-# Clippy's lint list: a `_` arm that stands for one variant names it.
-match_wildcard_for_single_variants = "warn"
-# Clippy's lint list: no iterator that may be infinite is consumed whole.
-maybe_infinite_iter = "warn"
-# Clippy's lint list: an impl's type parameters are named in the order the type declares them.
-mismatching_type_param_order = "warn"
 # Clippy's lint list: an assertion says what failed.
 missing_assert_message = "warn"
-# C-FAILURE: a public fn says when it returns `Err` and when it panics.
-missing_errors_doc = "warn"
-missing_panics_doc = "warn"
-# C-DEBUG: a hand-written `Debug` writes every field, or ends with `finish_non_exhaustive()`.
-missing_fields_in_debug = "warn"
 # Rust book ch. 7: a module with children is `foo.rs` beside `foo/`, never `foo/mod.rs`.
 mod_module_files = "warn"
-# Clippy's lint list: a pure fn is `#[must_use]`, so a call whose result is dropped warns.
-must_use_candidate = "warn"
-# Clippy's lint list: no `&mut &mut T`.
-mut_mut = "warn"
-# Clippy's lint list: no bytes are counted by `iter().filter(…).count()` over a byte slice.
-naive_bytecount = "warn"
-# Clippy's lint list: two `bool`s are combined with `&&` or `||`, not `&` or `|`.
-needless_bitwise_bool = "warn"
-# Clippy's lint list: no `continue` stands in an `if` whose `else` could be left out.
-needless_continue = "warn"
-# Clippy's lint list: a `for_each` over a plain iterator is a `for` loop.
-needless_for_each = "warn"
 # Clippy's lint list: a parameter the body only reads is taken by `&`, not `&mut`.
 needless_pass_by_ref_mut = "warn"
-# C-CALLER-CONTROL: an argument the body only borrows is taken by reference.
-needless_pass_by_value = "warn"
-# Clippy's lint list: a raw string has only as many `#`s as its text needs.
-needless_raw_string_hashes = "warn"
-# Clippy's lint list: no `_`-prefixed binding holds a value that has no side effect.
-no_effect_underscore_binding = "warn"
-# Clippy's lint list: a `#[no_mangle]` fn has an explicit `extern` ABI.
-no_mangle_with_rust_abi = "warn"
-# Clippy's lint list: a lazy static is `std::sync::LazyLock`, not a crate's macro.
-non_std_lazy_statics = "warn"
-# Clippy's lint list: a boolean expression is written in its simplest form.
-nonminimal_bool = "warn"
-# Clippy's lint list: `as_ref().cloned()` on an `Option` is `clone()`.
-option_as_ref_cloned = "warn"
-# Clippy's lint list: no `Option<Option<T>>`; an enum names the three cases.
-option_option = "warn"
-# Clippy's lint list: no boolean expression that is always true or always false.
-overly_complex_bool_expr = "warn"
-# Clippy's lint list: a pointer is cast by `cast`, `cast_mut`, `cast_const` or `ptr::from_ref`.
-ptr_as_ptr = "warn"
-ptr_cast_constness = "warn"
-ref_as_ptr = "warn"
-# Clippy's lint list: a pointer moved by a constant is `add` or `sub`, not `offset`.
-ptr_offset_by_literal = "warn"
-# Clippy's lint list: no `pub` field is named with a leading `_`.
-pub_underscore_fields = "warn"
-# Clippy's lint list: a range is `a..=b`, not `a..b + 1`, and `a..b`, not `a..=b - 1`.
-range_minus_one = "warn"
-range_plus_one = "warn"
-# Clippy's lint list: a closure that only calls a method is the method's path.
-redundant_closure_for_method_calls = "warn"
-# Clippy's lint list: no `else` follows an `if` block that always returns, breaks or continues.
-redundant_else = "warn"
-# Clippy's lint list: no `ref` binding takes a reference to a reference.
-ref_binding_to_reference = "warn"
-# Clippy's lint list: an optional reference parameter is `Option<&T>`, not `&Option<T>`.
-ref_option = "warn"
-# Clippy's lint list: no `&Option<&T>`; it is `Option<&T>`.
-ref_option_ref = "warn"
 # Clippy's lint list: a trait method's impl keeps the trait's parameter names.
 renamed_function_params = "warn"
 # Clippy's lint list: a pattern that binds every field has no `..`.
 rest_pat_in_fully_bound_structs = "warn"
-# Clippy's lint list: a method returning `Self` is `#[must_use]`, so a dropped builder call warns.
-return_self_not_must_use = "warn"
-# Clippy's lint list: an `if` chain does not test the same call twice.
-same_functions_in_if_condition = "warn"
-# Clippy's lint list: `from_raw_parts` is not given one expression as both length and capacity.
-same_length_and_capacity = "warn"
-# Clippy's lint list: a parameter is not passed only to the fn's own recursive call.
-self_only_used_in_recursion = "warn"
-# Clippy's lint list: a block's last expression that returns `()` ends with `;`.
-semicolon_if_nothing_returned = "warn"
-# Clippy's lint list: a `#[should_panic]` test names its panic message in `expected`.
-should_panic_without_expect = "warn"
-# Clippy's lint list: no two bindings in a scope have names one letter apart.
-similar_names = "warn"
-# Clippy's lint list: a one-character string pattern is a `char`.
-single_char_pattern = "warn"
-# Clippy's lint list: a `match` with one arm and a `_` arm is an `if let … else`.
-single_match_else = "warn"
-# Clippy's lint list: a slice of primitives is sorted with `sort_unstable`.
-stable_sort_primitive = "warn"
-# Clippy's lint list: a trimmed text's lines are `lines()`, not `split("\n")`.
-str_split_at_newline = "warn"
 # Clippy's lint list: a `&str` becomes a `String` by `to_owned()`, not `to_string()`.
 str_to_string = "warn"
-# Clippy's lint list: a `String` grows by `push_str`, not by `s = s + …`.
-string_add_assign = "warn"
-# C-CUSTOM-TYPE: a struct with more than three `bool` fields reads as an enum that is missing.
-struct_excessive_bools = "warn"
-# Clippy's lint list: no field repeats its struct's name, and no fields share a prefix or suffix.
-struct_field_names = "warn"
 # Clippy's lint list: no `todo!` is left in.
 todo = "warn"
-# Clippy's lint list: a pointer changes type by `cast`, not `transmute`.
-transmute_ptr_to_ptr = "warn"
-# Clippy's lint list: a small `Copy` value is taken by value, not by reference.
-trivially_copy_pass_by_ref = "warn"
 # Clippy's lint list: an error is returned as `Err(e)`, not raised by `Err(e)?`.
 try_err = "warn"
-# Clippy's lint list: a `Duration` is subtracted by `checked_sub`, not `-`.
-unchecked_time_subtraction = "warn"
 # Clippy's lint list: every `unsafe` block says why it is sound in a `// SAFETY:` comment.
 undocumented_unsafe_blocks = "warn"
-# Clippy's lint list: a string literal is in Unicode normal form C.
-unicode_not_nfc = "warn"
 # Clippy's lint list: no `unimplemented!` is left in.
 unimplemented = "warn"
-# Clippy's lint list: a variable in a format string is written inline, `{name}`.
-uninlined_format_args = "warn"
-# Clippy's lint list: a fn returns a small value itself, not in a `Box`.
-unnecessary_box_returns = "warn"
-# Clippy's lint list: a path or an `OsStr` is shown with `display()`, not `{:?}`.
-unnecessary_debug_formatting = "warn"
-# Clippy's lint list: strings collected only to be `join("")`ed are collected into a `String`.
-unnecessary_join = "warn"
-# Clippy's lint list: a fn that only returns string literals returns `&'static str`.
-unnecessary_literal_bound = "warn"
-# Clippy's lint list: no `;` follows a block-like statement that returns `()`.
-unnecessary_semicolon = "warn"
-# Clippy's lint list: a one-line macro call has no comma before its `)`.
-unnecessary_trailing_comma = "warn"
-# Clippy's lint list: a private fn that always returns `Some` or `Ok` returns its value unwrapped.
-unnecessary_wraps = "warn"
 # Clippy's lint list: a pattern skips a field it does not read with `..`, not `field: _`.
 unneeded_field_pattern = "warn"
-# Clippy's lint list: alternatives that share a pattern's outer part are nested inside it.
-unnested_or_patterns = "warn"
-# Clippy's lint list: a long number literal's digits are grouped with `_`.
-unreadable_literal = "warn"
-# Clippy's lint list: a type with `unsafe` methods does not derive `Deserialize`.
-unsafe_derive_deserialize = "warn"
-# Clippy's lint list: an `async` fn awaits something.
-unused_async = "warn"
-unused_async_trait_impl = "warn"
-# Clippy's lint list: a method that never reads `self` is an associated fn.
-unused_self = "warn"
 # Clippy's lint list: code outside a test does not `unwrap`; `clippy.toml` lets a test.
 unwrap_used = "warn"
 # Clippy's lint list: an impl writes its own type as `Self`, not by name.
 use_self = "warn"
-# Clippy's lint list: a binding or item named with a leading `_` is never used.
-used_underscore_binding = "warn"
-used_underscore_items = "warn"
-# Clippy's lint list: a test of the low bits is `trailing_zeros`, not a mask.
-verbose_bit_mask = "warn"
-# Clippy's lint list: items are imported by name, not by `*`.
-wildcard_imports = "warn"
-# Clippy's lint list: an empty `Vec` is `Vec::new()`, not `Vec::with_capacity(0)`.
-with_capacity_zero = "warn"
-# Clippy's lint list: a map with zero-sized values is a set.
-zero_sized_map_values = "warn"
 
 [workspace.lints.rustdoc]
 # Docs are built with `--document-private-items`, where a link to a private item resolves.

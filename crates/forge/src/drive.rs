@@ -700,7 +700,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         while stop.wait_timeout(self.renew_interval) == WaitOutcome::Elapsed {
             renewal += 1;
             let renewed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.units.renew_claim(unit, renewal, &self.diag)
+                self.units.renew_claim(unit, renewal, &self.diag);
             }));
             if let Err(payload) = renewed {
                 // The `VENDOR` word, not the unit key: calling `unit_key` here would be outside any
@@ -1157,6 +1157,7 @@ mod tests {
     use afkd_lang::QueuePriority;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::PoisonError;
     use std::sync::{Condvar, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -1164,6 +1165,7 @@ mod tests {
 
     #[test]
     fn a_claim_fault_reads_as_its_error_or_its_sentence() {
+        fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
         let transient: ClaimFault<std::io::Error> =
             std::io::Error::other("GET /cards: 502 Bad Gateway — 上流").into();
         assert_eq!(transient.to_string(), "GET /cards: 502 Bad Gateway — 上流");
@@ -1173,7 +1175,6 @@ mod tests {
             fatal.to_string(),
             "the token cannot read board `夜間`; nothing will ever claim"
         );
-        fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
         is_error::<ClaimFault<std::io::Error>>();
         is_error::<ClaimFault<String>>();
     }
@@ -1713,7 +1714,7 @@ mod tests {
 
     /// A trigger over a scripted units half, with its diagnostics captured.
     struct Harness {
-        _tmp: TempDir,
+        tmp: TempDir,
         scratch_root: PathBuf,
         /// The temp base [`Harness::ephemeral`] mints attempts under — a sibling of
         /// `scratch_root`, so a test can tell the two apart.
@@ -1727,14 +1728,14 @@ mod tests {
     }
 
     impl Harness {
-        fn with(script: Arc<Script>, cfg: ScriptCfg) -> Self {
+        fn with(script: Arc<Script>, cfg: &ScriptCfg) -> Self {
             let tmp = TempDir::new().unwrap();
             let scratch_root = tmp.path().join("scratch");
             let capture = RecordingSink::shared();
             let recorder = RecordingReporter::shared();
             let trigger = UnitTrigger::<ScriptUnits>::new(
                 Arc::clone(&script),
-                &cfg,
+                cfg,
                 tmp.path().join("work"),
                 &scratch_root,
             )
@@ -1743,7 +1744,7 @@ mod tests {
             Self {
                 temp_root: tmp.path().join("tmp"),
                 disposed: DisposeLog::default(),
-                _tmp: tmp,
+                tmp,
                 scratch_root,
                 script,
                 capture,
@@ -1752,7 +1753,7 @@ mod tests {
             }
         }
         fn new(script: Arc<Script>) -> Self {
-            Self::with(script, ScriptCfg::default())
+            Self::with(script, &ScriptCfg::default())
         }
         /// This harness as a `persist_runs false` service: attempts mint under
         /// `temp_root`, on the fixed naming clock, and are disposed of through a
@@ -1821,7 +1822,7 @@ mod tests {
         // apart.
         let h = Harness::with(
             Script::shared(),
-            ScriptCfg {
+            &ScriptCfg {
                 max_attempts: 2,
                 ..ScriptCfg::default()
             },
@@ -1863,7 +1864,7 @@ mod tests {
         // `Park`, not as a failure.
         let h = Harness::with(
             Script::shared(),
-            ScriptCfg {
+            &ScriptCfg {
                 max_attempts: 3,
                 ..ScriptCfg::default()
             },
@@ -1897,7 +1898,7 @@ mod tests {
     /// once, last, carrying the last round's facts.
     #[test]
     fn a_sweep_that_finds_something_runs_another_round_before_finish() {
-        let h = Harness::with(Script::shared(), watching(1));
+        let h = Harness::with(Script::shared(), &watching(1));
         // Round 1's run is spoken to; round 2's is not, so the run settles.
         let runner = CommentingRunner::new(&h.script, [LATE.to_owned()], Signal::Proceed);
 
@@ -1952,7 +1953,7 @@ mod tests {
     /// unanswered rather than silence.
     #[test]
     fn the_round_cap_bounds_the_rounds_and_names_the_unit() {
-        let h = Harness::with(Script::shared(), watching(1));
+        let h = Harness::with(Script::shared(), &watching(1));
         // Every round is spoken to inside the tail window of the one before it.
         let runner = CommentingRunner::new(
             &h.script,
@@ -2003,7 +2004,7 @@ mod tests {
     /// *within-round* index, never an `n` past `max`.
     #[test]
     fn a_failed_outcome_earns_no_round() {
-        let h = Harness::with(Script::shared(), watching(2));
+        let h = Harness::with(Script::shared(), &watching(2));
         let runner = CommentingRunner::new(
             &h.script,
             (1..=4).map(|i| format!("still broken, see 第 {i} 条 🚨")),
@@ -2037,7 +2038,7 @@ mod tests {
     #[test]
     fn a_stopped_run_earns_no_round_and_no_sweep() {
         for flip in [StopToken::stop, StopToken::wind_down] {
-            let h = Harness::with(Script::shared(), watching(1));
+            let h = Harness::with(Script::shared(), &watching(1));
             let runner = CommentingRunner::new(&h.script, [LATE.to_owned()], Signal::Proceed);
             let stop = StopToken::new();
             flip(&stop);
@@ -2054,7 +2055,7 @@ mod tests {
     /// and one terminal lifecycle, for one extra comment read.
     #[test]
     fn a_quiet_unit_runs_one_round_and_one_terminal_lifecycle() {
-        let h = Harness::with(Script::shared(), watching(1));
+        let h = Harness::with(Script::shared(), &watching(1));
         let runner = CommentingRunner::new(&h.script, [], Signal::Proceed);
 
         h.trigger.run_unit(
@@ -2072,7 +2073,7 @@ mod tests {
     /// and no round, however loudly the unit is spoken to.
     #[test]
     fn without_a_watch_interval_nothing_sweeps_and_nothing_repeats() {
-        let h = Harness::with(Script::shared(), ScriptCfg::default());
+        let h = Harness::with(Script::shared(), &ScriptCfg::default());
         let runner = CommentingRunner::new(
             &h.script,
             (1..=3).map(|i| format!("第 {i} 条 🚨\n\n{LATE}")),
@@ -2191,7 +2192,7 @@ mod tests {
         let script = hooked(ScriptUnit::new("acme/widgets", 7), None);
         let h = Harness::with(
             Arc::clone(&script),
-            ScriptCfg {
+            &ScriptCfg {
                 max_attempts: 2,
                 ..ScriptCfg::default()
             },
@@ -2301,7 +2302,7 @@ mod tests {
         lock(&script.releasable).push("acme/gadgets".into());
         trigger.reap_stale_claims(&me());
         assert_eq!(lock(&script.reaped).clone(), vec!["acme/gadgets#7"]);
-        assert!(journal.in_flight("svc").is_empty());
+        assert_eq!(journal.in_flight("svc"), [] as [String; 0]);
     }
 
     #[test]
@@ -2473,7 +2474,7 @@ mod tests {
             let script = hooked(ScriptUnit::new("acme/widgets", 7), None);
             let h = Harness::with(
                 Arc::clone(&script),
-                ScriptCfg {
+                &ScriptCfg {
                     max_attempts: 3,
                     ..ScriptCfg::default()
                 },
@@ -2600,7 +2601,7 @@ mod tests {
         // And the entry is one THIS process's reaper acts on, without a restart.
         trigger.reap_stale_claims(&me());
         assert_eq!(lock(&h.script.reaped).clone(), vec!["acme/widgets#7"]);
-        assert!(journal.in_flight("svc").is_empty());
+        assert_eq!(journal.in_flight("svc"), [] as [String; 0]);
     }
 
     #[test]
@@ -2663,7 +2664,7 @@ mod tests {
     /// nothing on the way.
     #[test]
     fn a_panicking_unit_is_caught_and_diagnosed() {
-        let h = Harness::with(Script::shared(), watching(1));
+        let h = Harness::with(Script::shared(), &watching(1));
         let runner = ScriptRunner::panicking("boom in the unit body");
 
         let did_work = h.trigger.run_unit(
@@ -2837,7 +2838,7 @@ mod tests {
         );
         // The pre-run claim (ADR-0067) is the stable `unit_key`.
         assert_eq!(base.claim.as_deref(), Some("acme/widgets#7"));
-        assert_eq!(base.working_dir, h._tmp.path().join("work"));
+        assert_eq!(base.working_dir, h.tmp.path().join("work"));
         // The run's stop token is this drive's, so a shutdown reaches the attempt.
         stop.stop();
         assert!(
@@ -3553,7 +3554,7 @@ mod tests {
                 calls = self
                     .renewed
                     .wait_timeout(calls, left)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .unwrap_or_else(PoisonError::into_inner)
                     .0;
             }
         }
@@ -3612,9 +3613,10 @@ mod tests {
             // Counted first, so a failing or panicking renewal still releases the
             // runner blocked on the first one.
             self.log.called();
-            if self.log.panicking.load(Ordering::SeqCst) {
-                panic!("mock renewforge panic in renew_claim");
-            }
+            assert!(
+                !self.log.panicking.load(Ordering::SeqCst),
+                "mock renewforge panic in renew_claim"
+            );
             if self.log.failing.load(Ordering::SeqCst) {
                 diag.err(&"renewforge edit comment: no response (mock failure)");
                 return;
@@ -3995,19 +3997,6 @@ mod tests {
 
     #[test]
     fn a_fail_then_clean_unit_keeps_the_failure_and_drops_the_success() {
-        let h = Harness::with(
-            Script::shared(),
-            ScriptCfg {
-                max_attempts: 2,
-                ..ScriptCfg::default()
-            },
-        )
-        .ephemeral();
-        let tee = Arc::new(RunFileTee::new(
-            Arc::new(EpochLogClock),
-            RecordingSink::shared(),
-        ));
-        let trigger = h.trigger.with_run_log(Some(Arc::clone(&tee)));
         /// A runner that narrates into the attempt's `run.log` — through the tee, as a
         /// real run does — before it faults or proceeds.
         struct LoggingRunner {
@@ -4026,6 +4015,19 @@ mod tests {
                 self.run_once(base)
             }
         }
+        let h = Harness::with(
+            Script::shared(),
+            &ScriptCfg {
+                max_attempts: 2,
+                ..ScriptCfg::default()
+            },
+        )
+        .ephemeral();
+        let tee = Arc::new(RunFileTee::new(
+            Arc::new(EpochLogClock),
+            RecordingSink::shared(),
+        ));
+        let trigger = h.trigger.with_run_log(Some(Arc::clone(&tee)));
         let runner = LoggingRunner {
             tee,
             inner: ScriptRunner::new([Signal::Fault("boom".into()), Signal::Proceed]),
@@ -4077,7 +4079,7 @@ mod tests {
     fn without_ephemeral_scratch_attempts_mint_under_scratch_root_and_stay() {
         let h = Harness::with(
             Script::shared(),
-            ScriptCfg {
+            &ScriptCfg {
                 max_attempts: 2,
                 ..ScriptCfg::default()
             },

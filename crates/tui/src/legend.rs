@@ -645,12 +645,11 @@ mod tests {
         let mut out = Vec::new();
         let mut at = 0usize;
         for hint in row {
-            match hint {
-                Hint::Bare(pad) => at += UnicodeWidthStr::width(pad.as_str()),
-                _ => {
-                    out.push((render_text(std::slice::from_ref(hint)), at));
-                    at += hint_width(hint);
-                }
+            if let Hint::Bare(pad) = hint {
+                at += UnicodeWidthStr::width(pad.as_str());
+            } else {
+                out.push((render_text(std::slice::from_ref(hint)), at));
+                at += hint_width(hint);
             }
         }
         out
@@ -1245,7 +1244,8 @@ mod tests {
         // ordinary two-space gap, the four-space gutter kept for the next category's seam. A
         // footer with no seam at all — the info view's globals, a flash, the filter prompt —
         // never grids; it keeps the flat wrap.
-        let idle = |rows: &[&str]| rows.iter().map(|r| r.to_string()).collect::<Vec<_>>();
+        type Case = (&'static str, Vec<Hint>, usize, Option<Vec<String>>);
+        let idle = |rows: &[&str]| rows.iter().map(ToString::to_string).collect::<Vec<_>>();
         let three = idle(&[
             "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
             "x stop     + widen      i info        v grouped                 ? help",
@@ -1264,7 +1264,7 @@ mod tests {
         let stopped = list_footer(|m| m.cards[0].badge = Badge::Stopped);
         let filtered = filtered_footer();
         let log = crate::treeview::split_footer(Pane::Log, false, None, stock());
-        let tree = crate::treeview::split_footer(Pane::Tree, false, None, stock());
+        let tree_footer = crate::treeview::split_footer(Pane::Tree, false, None, stock());
         let typing = list_footer(|m| {
             m.apply_intent(UiIntent::FilterBegin);
             for c in "dép".chars() {
@@ -1272,7 +1272,6 @@ mod tests {
             }
         });
         let flash = vec![Hint::bare("Config reloaded - no changes")];
-        type Case = (&'static str, Vec<Hint>, usize, Option<Vec<String>>);
         let cases: Vec<Case> = vec![
             ("a short category", stopped, 80, Some(three.clone())),
             ("a note, three rows", poisoned_footer(), 77, Some(with(&[], &three, &note))),
@@ -1301,7 +1300,7 @@ mod tests {
             ),
             (
                 "the tree pane, header-less",
-                tree,
+                tree_footer,
                 80,
                 Some(idle(&[
                     "j/k move             g/G top/frontier    Tab log          o/Esc back",

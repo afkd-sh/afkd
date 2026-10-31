@@ -84,20 +84,17 @@ impl LogSeam {
         let Self::Armed { expect } = self else {
             return true;
         };
-        match expect.iter().position(|t| t == text) {
+        if let Some(at) = expect.iter().position(|t| t == text) {
             // The overlap is contiguous, so nothing before the match can still arrive.
-            Some(at) => {
-                expect.drain(0..=at);
-                if expect.is_empty() {
-                    *self = Self::Disarmed;
-                }
-                false
-            }
-            // A new line: the overlap is over.
-            None => {
+            expect.drain(0..=at);
+            if expect.is_empty() {
                 *self = Self::Disarmed;
-                true
             }
+            false
+        } else {
+            // A new line: the overlap is over.
+            *self = Self::Disarmed;
+            true
         }
     }
 }
@@ -120,11 +117,20 @@ mod tests {
     }
 
     fn lines(texts: &[&str]) -> Vec<String> {
-        texts.iter().map(|t| t.to_string()).collect()
+        texts.iter().map(ToString::to_string).collect()
     }
 
     #[test]
     fn the_seam_drops_exactly_the_replayed_overlap() {
+        // (case, the backfill the seam is armed with (`None`: never armed), the live lines →
+        // the lines admitted, whether the guard is still armed after them).
+        type Case = (
+            &'static str,
+            Option<Vec<String>>,
+            Vec<String>,
+            Vec<String>,
+            bool,
+        );
         let tail = tail();
         let finished = "    Finished release [optimized] target(s) in 41.20s";
         let waiting = "waiting for the lock…";
@@ -135,15 +141,6 @@ mod tests {
         let newest = chatty.last().expect("a last line").clone();
         let with_new = |from: usize, new: &[&str]| [&tail[from..], &lines(new)[..]].concat();
 
-        // (case, the backfill the seam is armed with (`None`: never armed), the live lines →
-        // the lines admitted, whether the guard is still armed after them).
-        type Case = (
-            &'static str,
-            Option<Vec<String>>,
-            Vec<String>,
-            Vec<String>,
-            bool,
-        );
         let cases: Vec<Case> = vec![
             (
                 "a disarmed seam keeps every copy of a repeated line",

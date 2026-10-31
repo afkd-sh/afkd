@@ -15,32 +15,6 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
-#![allow(
-    clippy::assert_is_empty,
-    clippy::duration_suboptimal_units,
-    clippy::implicit_clone,
-    clippy::items_after_statements,
-    clippy::manual_midpoint,
-    clippy::map_unwrap_or,
-    clippy::match_bool,
-    clippy::match_same_arms,
-    clippy::missing_fields_in_debug,
-    clippy::needless_pass_by_value,
-    clippy::needless_raw_string_hashes,
-    clippy::redundant_closure_for_method_calls,
-    clippy::ref_option,
-    clippy::semicolon_if_nothing_returned,
-    clippy::similar_names,
-    clippy::single_char_pattern,
-    clippy::single_match_else,
-    clippy::unchecked_time_subtraction,
-    clippy::uninlined_format_args,
-    clippy::unnecessary_wraps,
-    clippy::unreadable_literal,
-    clippy::unused_self,
-    reason = "cleared by the next change"
-)]
-
 pub mod action;
 pub mod active_runs;
 pub mod claimjournal;

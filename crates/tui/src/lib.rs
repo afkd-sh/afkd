@@ -14,33 +14,6 @@
         reason = "a failing test panics, so an expect is its assertion"
     )
 )]
-#![allow(
-    clippy::assert_is_empty,
-    clippy::case_sensitive_file_extension_comparisons,
-    clippy::cast_lossless,
-    clippy::default_trait_access,
-    clippy::duration_suboptimal_units,
-    clippy::elidable_lifetime_names,
-    clippy::items_after_statements,
-    clippy::manual_string_new,
-    clippy::many_single_char_names,
-    clippy::map_unwrap_or,
-    clippy::match_same_arms,
-    clippy::match_wildcard_for_single_variants,
-    clippy::maybe_infinite_iter,
-    clippy::needless_pass_by_value,
-    clippy::nonminimal_bool,
-    clippy::redundant_closure_for_method_calls,
-    clippy::semicolon_if_nothing_returned,
-    clippy::similar_names,
-    clippy::single_match_else,
-    clippy::struct_excessive_bools,
-    clippy::unchecked_time_subtraction,
-    clippy::uninlined_format_args,
-    clippy::unnested_or_patterns,
-    reason = "cleared by the next change"
-)]
-
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 

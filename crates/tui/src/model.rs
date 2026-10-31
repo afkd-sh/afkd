@@ -233,6 +233,10 @@ struct OptimisticEdge {
 
 /// One service's card in the dashboard.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a fact of its own the daemon sends about the service, not one state"
+)]
 pub struct CardModel {
     /// The service name.
     pub name: String,
@@ -484,7 +488,7 @@ impl CardModel {
 
 /// A pure UI intent: a key translated by the shell into a model operation, so no `crossterm`
 /// type reaches the model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiIntent {
     /// Moves the selection one visible row up, clamped.
     SelectUp,
@@ -974,7 +978,7 @@ fn front_evicted_rows(
         .find(|e| in_scope(e))
         .or_else(|| in_scope(incoming).then_some(incoming))
         .map_or_else(|| civil_date(&l0.stamp), |e| civil_date(&e.stamp));
-    wrap_rows_of(l0, width) + (next_date != civil_date(&l0.stamp)) as usize
+    wrap_rows_of(l0, width) + usize::from(next_date != civil_date(&l0.stamp))
 }
 
 /// The full-page scroll step for a `viewport`, at least one line.
@@ -1064,6 +1068,10 @@ struct CursorNode {
 /// The local UI state the model owns. Selection is a row identity, resolved to an index over
 /// the visible rows on every read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a toggle of its own: the help overlay, a lost daemon, the grouped tree"
+)]
 pub struct UiState {
     /// The list cursor, resolved through [`DashboardModel::resolve_selection`].
     selected: Selection,
@@ -1402,31 +1410,28 @@ impl DashboardModel {
             else {
                 continue;
             };
-            match self.families.get_mut(&base) {
-                Some(family) => {
-                    for gone in family.members.iter().filter(|m| !members.contains(m)) {
-                        family.trace.retire(gone, &mut family.card.trace);
-                    }
-                    family.members = members;
-                    family.lead = lead;
+            if let Some(family) = self.families.get_mut(&base) {
+                for gone in family.members.iter().filter(|m| !members.contains(m)) {
+                    family.trace.retire(gone, &mut family.card.trace);
                 }
-                None => {
-                    let Some(anchor) = members
-                        .first()
-                        .and_then(|m| self.cards.iter().find(|c| c.name == *m))
-                    else {
-                        continue;
-                    };
-                    let mut family = Family::new(&base, members, lead, anchor);
-                    if let Some(history) = family
-                        .member_cards(&self.cards)
-                        .into_iter()
-                        .find(|c| !c.log.is_empty() || !c.trace.is_empty())
-                    {
-                        family.adopt(history);
-                    }
-                    self.families.insert(base, family);
+                family.members = members;
+                family.lead = lead;
+            } else {
+                let Some(anchor) = members
+                    .first()
+                    .and_then(|m| self.cards.iter().find(|c| c.name == *m))
+                else {
+                    continue;
+                };
+                let mut family = Family::new(&base, members, lead, anchor);
+                if let Some(history) = family
+                    .member_cards(&self.cards)
+                    .into_iter()
+                    .find(|c| !c.log.is_empty() || !c.trace.is_empty())
+                {
+                    family.adopt(history);
                 }
+                self.families.insert(base, family);
             }
         }
         self.refold_families();
@@ -1763,6 +1768,15 @@ impl DashboardModel {
         cards: impl Iterator<Item = &'a CardModel>,
         all_expanded: bool,
     ) -> Vec<VisibleRow<'a>> {
+        /// One root entry: a group and its members in config order, or a service with no
+        /// group.
+        enum Entry<'a> {
+            Group {
+                path: &'a str,
+                members: Vec<&'a CardModel>,
+            },
+            Service(&'a CardModel),
+        }
         if !self.ui.grouped {
             // Every card a root row, the spelling a bare service already carries.
             let mut rows = Vec::new();
@@ -1776,15 +1790,6 @@ impl DashboardModel {
             }
             self.push_queue_rows(&mut rows);
             return rows;
-        }
-        /// One root entry: a group and its members in config order, or a service with no
-        /// group.
-        enum Entry<'a> {
-            Group {
-                path: &'a str,
-                members: Vec<&'a CardModel>,
-            },
-            Service(&'a CardModel),
         }
 
         let mut roots: Vec<Entry<'_>> = Vec::new();
@@ -1979,9 +1984,8 @@ impl DashboardModel {
                 _ => return positional(),
             },
             RowKey::Group(path) if self.visible_cards().any(|c| c.group == *path) => path.clone(),
-            RowKey::Group(_) => return positional(),
             // A lane whose row is gone has no group to fall back into.
-            RowKey::Queue(_) => return positional(),
+            RowKey::Group(_) | RowKey::Queue(_) => return positional(),
         };
         // 2. The group's header, then 3. its first member.
         rows.iter()
@@ -2042,9 +2046,13 @@ impl DashboardModel {
                 .flat_map(|c| self.copies_of(c))
                 .collect(),
             // A lane row is not a card: every operator key is inert on it.
-            Some(VisibleRow::Queue { .. })
-            | None
-            | Some(VisibleRow::Peek { .. } | VisibleRow::Spacer | VisibleRow::QueuesHeader) => {
+            Some(
+                VisibleRow::Queue { .. }
+                | VisibleRow::Peek { .. }
+                | VisibleRow::Spacer
+                | VisibleRow::QueuesHeader,
+            )
+            | None => {
                 vec![]
             }
         }
@@ -2177,7 +2185,7 @@ impl DashboardModel {
             .enumerate()
             .filter_map(|(i, row)| match row {
                 treeview::TreeVisibleRow::Node(node) => Some((node.id, i)),
-                _ => None,
+                treeview::TreeVisibleRow::Body(_) => None,
             })
             .collect();
         let tree = &self.tree_card()?.trace;
@@ -2197,7 +2205,7 @@ impl DashboardModel {
                         .rev()
                         .find_map(|(i, row)| match row {
                             treeview::TreeVisibleRow::Node(node) => Some((i, node.id)),
-                            _ => None,
+                            treeview::TreeVisibleRow::Body(_) => None,
                         });
                 }
             }
@@ -2262,22 +2270,22 @@ impl DashboardModel {
             UiIntent::LogHalfPageUp => {
                 self.ui
                     .log_scroll
-                    .scroll_up_by(half_page(viewport), lines, viewport)
+                    .scroll_up_by(half_page(viewport), lines, viewport);
             }
             UiIntent::LogHalfPageDown => {
                 self.ui
                     .log_scroll
-                    .scroll_down_by(half_page(viewport), lines, viewport)
+                    .scroll_down_by(half_page(viewport), lines, viewport);
             }
             UiIntent::LogPageUp => {
                 self.ui
                     .log_scroll
-                    .scroll_up_by(full_page(viewport), lines, viewport)
+                    .scroll_up_by(full_page(viewport), lines, viewport);
             }
             UiIntent::LogPageDown => {
                 self.ui
                     .log_scroll
-                    .scroll_down_by(full_page(viewport), lines, viewport)
+                    .scroll_down_by(full_page(viewport), lines, viewport);
             }
             UiIntent::LogTop => self.ui.log_scroll.jump_top(),
             UiIntent::LogBottom => self.ui.log_scroll.jump_bottom(),
@@ -3737,6 +3745,7 @@ mod tests {
         // replaces and vice versa. With nothing selected — an empty board, a needle matching
         // nothing, a group header — both are inert, as are the run view's own keys in the
         // list. `?` toggles the help overlay over whatever view is up.
+        type Case = (&'static str, fn() -> DashboardModel, Vec<UiIntent>, String);
         use UiIntent::*;
         fn with_root() -> DashboardModel {
             let mut m = model();
@@ -3759,7 +3768,6 @@ mod tests {
             FilterPush('z'),
             FilterPush('z'),
         ];
-        type Case = (&'static str, fn() -> DashboardModel, Vec<UiIntent>, String);
         let cases: Vec<Case> = vec![
             ("o", with_root, vec![TreeOpen], opened.into()),
             ("o, Esc", with_root, vec![TreeOpen, TreeExit], "list".into()),
@@ -4166,6 +4174,7 @@ mod tests {
 
     #[test]
     fn expand_all_and_collapse_all_fold_the_whole_tree() {
+        use afkd_engine::trace::NodeKind;
         // `L`/`H`: collapse-all folds every parent (only the root row survives),
         // expand-all clears the set, and a hidden cursor re-settles onto the first row.
         let mut m = model();
@@ -4193,7 +4202,6 @@ mod tests {
 
         // `L` reveals a default-collapsed agent's tools (overrides the default), and `H`
         // folds every parent to the root row.
-        use afkd_engine::trace::NodeKind;
         let mut m = model();
         topen_kind(&mut m, "svc", 1, None, NodeKind::Workflow, "wf");
         topen_kind(&mut m, "svc", 2, Some(1), NodeKind::Agent, "builder");
@@ -4329,7 +4337,7 @@ mod tests {
 
         for key in [TreeCursorDown, TreeCursorUp, TreeFirst] {
             m.apply_intent(TreeFollowFrontier);
-            m.apply_intent(key.clone());
+            m.apply_intent(key);
             assert!(
                 !m.ui.tree_scroll().is_following(),
                 "{key:?} disengages follow"
@@ -5491,10 +5499,9 @@ mod tests {
         ] {
             // (alive, can start, can stop, can run, working)
             let want = match badge {
-                Badge::Starting => (true, false, true, false, true),
+                Badge::Starting | Badge::Busy => (true, false, true, false, true),
                 Badge::Idle => (true, false, true, true, false),
                 Badge::Queued | Badge::Checking => (true, false, true, false, false),
-                Badge::Busy => (true, false, true, false, true),
                 // Already stopping: a second `x` is the force-stop, gated elsewhere.
                 Badge::Stopping => (true, false, false, false, true),
                 Badge::Stopped | Badge::Crashed => (false, true, false, false, false),
@@ -5989,12 +5996,12 @@ mod tests {
             let mut m = grouped();
             select_row(&mut m, resting);
             for fold in folds {
-                m.apply_intent(fold.clone());
+                m.apply_intent(*fold);
             }
             let shaped = shape(&m.visible_rows());
             assert_eq!(
                 (&shaped, shaped[m.selected_index()].as_str()),
-                (&rows.iter().map(|r| r.to_string()).collect(), cursor),
+                (&rows.iter().map(ToString::to_string).collect(), cursor),
                 "{case}"
             );
             assert!(
@@ -6420,7 +6427,7 @@ mod tests {
             ("empty", |m| shrink_peek(m, "s1")),
             ("closed by a restored view", |m| restore_peeked(m, vec![])),
             ("reopened by a restored view", |m| {
-                restore_peeked(m, vec!["s1".into()])
+                restore_peeked(m, vec!["s1".into()]);
             }),
             ("regrown", |m| grow_peek(m, "s1")),
             ("a rerun's shorter branch", |m| {
@@ -7561,7 +7568,7 @@ mod tests {
             UiIntent::GroupCollapseAll,
             UiIntent::GroupExpandAll,
         ] {
-            m.apply_intent(intent.clone());
+            m.apply_intent(intent);
             assert_eq!(m.view_state(), view, "{intent:?} left the collapse set");
             assert_eq!(fold_shape(&m), shape, "{intent:?} moved a row");
         }
@@ -7964,6 +7971,12 @@ mod tests {
         // nothing. A member matching twice (its group and its own name) is listed once, and a
         // needle matching nothing drops every row. The flat board matches group names too, so
         // a matched group's members stay on it, headerless.
+        type Case = (
+            &'static str,
+            fn() -> DashboardModel,
+            Vec<UiIntent>,
+            Vec<&'static str>,
+        );
         fn folded() -> DashboardModel {
             let mut m = grouped();
             m.apply_intent(UiIntent::SelectFirst);
@@ -7981,12 +7994,6 @@ mod tests {
             m
         }
         let workers = ["G workers.conf d0 (1) last", "S s3 d1 last"];
-        type Case = (
-            &'static str,
-            fn() -> DashboardModel,
-            Vec<UiIntent>,
-            Vec<&'static str>,
-        );
         let cases: Vec<Case> = vec![
             (
                 "a group name",
@@ -8049,7 +8056,7 @@ mod tests {
         }
         assert_eq!(service_row_names(&m), ["selfdev.develop"]);
         m.apply_intent(UiIntent::FilterPush('9'));
-        assert!(service_row_names(&m).is_empty());
+        assert_eq!(service_row_names(&m), [] as [String; 0]);
     }
 
     /// A board carrying **all eight** badges at once, over the names a real config produces:
@@ -8621,7 +8628,9 @@ mod tests {
         // --- Not in flight: the boot lifecycle's own narration, on both fold paths. ---
         // A seeded-from-the-wire card holds the daemon's disk-derived age (here ~8h, a `daily`
         // service that ran last night and has not run since the restart).
-        let seeded = Instant::now() - Duration::from_secs(8 * 3600 + 28 * 60);
+        let seeded = Instant::now()
+            .checked_sub(Duration::from_mins(508))
+            .unwrap();
         m.seed_activity("poll_inbox", Some(seeded));
         assert!(
             card(&m, "deploy_stage").last_activity_at.is_none(),
@@ -8697,7 +8706,9 @@ mod tests {
         // stamp; stamping it would make every remote card read `0s` on attach and tick up from
         // the attach instant.
         let mut m = five();
-        let seeded = Instant::now() - Duration::from_secs(1312);
+        let seeded = Instant::now()
+            .checked_sub(Duration::from_secs(1312))
+            .unwrap();
         m.seed_activity("deploy_stage", Some(seeded));
 
         // A replayed subtree: an ancestor and the child that hangs off it, as the wire serves
@@ -8798,7 +8809,7 @@ mod tests {
                         service: "deploy_stage".into(),
                     },
                     at,
-                )
+                );
             }),
         ];
         for (how, quit) in enter {
@@ -8975,7 +8986,7 @@ mod tests {
         assert_eq!(card.badge, Badge::Busy);
         assert_eq!(card.in_flight_since, Some(t10));
         assert_eq!(card.state_entered_at, Some(t10));
-        assert!(card.waiting_on.is_empty());
+        assert_eq!(card.waiting_on, "");
     }
 
     #[test]
@@ -9223,16 +9234,6 @@ mod tests {
         // countdown the edge cleared; the status line says why the row flickered back. With
         // no edge pending — the real settle already won, or `[t]`/the force confirm minted
         // none, or the name is no card's — the frame moves nothing at all.
-        let develop = || "lunchbox.develop".to_owned();
-        let ms = Duration::from_millis;
-        let no_op = || ServiceEvent::ControlNoOp { service: develop() };
-        let armed = || ServiceEvent::Armed { service: develop() };
-        let stopping = || ServiceEvent::Stopping { service: develop() };
-        let starting = || ServiceEvent::Starting { service: develop() };
-        let stopped = || ServiceEvent::Paused {
-            service: develop(),
-            paused: true,
-        };
         // (case, the events before the press (each at its offset), a quit begun, a `Next`
         // deadline stamped, the optimistic press, the outcome frame → the badge, the flash).
         type Case = (
@@ -9245,6 +9246,16 @@ mod tests {
             Badge,
             Option<&'static str>,
         );
+        let develop = || "lunchbox.develop".to_owned();
+        let ms = Duration::from_millis;
+        let no_op = || ServiceEvent::ControlNoOp { service: develop() };
+        let armed = || ServiceEvent::Armed { service: develop() };
+        let stopping = || ServiceEvent::Stopping { service: develop() };
+        let starting = || ServiceEvent::Starting { service: develop() };
+        let stopped = || ServiceEvent::Paused {
+            service: develop(),
+            paused: true,
+        };
         let cases: Vec<Case> = vec![
             (
                 "a start refused by a quitting daemon",
@@ -9496,7 +9507,7 @@ mod tests {
         // the attach keeps its real dwell — keeps it, while a plain card still lands on the
         // attach instant (the ADR-0034 invariant: a card in a model always has the anchor).
         let started = Instant::now();
-        let entered = started - Duration::from_secs(6_780); // 1h 53m before the attach
+        let entered = started.checked_sub(Duration::from_mins(113)).unwrap(); // 1h 53m before the attach
         let mut back_dated = CardModel::seed("drained", "interval 30s", false);
         back_dated.state_entered_at = Some(entered);
         let m = DashboardModel::seed(
@@ -9523,7 +9534,7 @@ mod tests {
         // not from the stale pre-attach anchor.
         let started = Instant::now();
         let mut back_dated = CardModel::seed("svc", "interval 30s", false);
-        back_dated.state_entered_at = Some(started - Duration::from_secs(6_780));
+        back_dated.state_entered_at = Some(started.checked_sub(Duration::from_mins(113)).unwrap());
         let mut m = DashboardModel::seed("afkd.conf", started, vec![back_dated]);
         m.apply(
             ServiceEvent::Crashed {
@@ -9559,7 +9570,11 @@ mod tests {
             Some("Queue ops.heavy paused")
         );
         assert_eq!(
-            m.flash_message(t0 + FLASH_TIMEOUT - Duration::from_millis(1)),
+            m.flash_message(
+                (t0 + FLASH_TIMEOUT)
+                    .checked_sub(Duration::from_millis(1))
+                    .unwrap()
+            ),
             Some(lane().text())
         );
         assert_eq!(m.flash_message(t0 + FLASH_TIMEOUT), None);
@@ -10228,7 +10243,7 @@ mod tests {
         );
         assert_eq!(
             texts(card(&m, "selfdev.develop.0")),
-            ["".to_owned(), long.clone()]
+            [String::new(), long.clone()]
         );
         // The run view on the family row reads that ring.
         select_service(&mut m, "selfdev.develop");
@@ -10250,6 +10265,7 @@ mod tests {
         // Both copies' allocators mint ids 1 and 2, so the family tree holds two nodes each
         // copy calls `2`. A close, a relabel and a log line from copy 1 must reach copy 1's
         // node — remapped onto the family's ids — and leave copy 0's same-numbered one alone.
+        type Open = (&'static str, u64, Option<u64>, &'static str, StampTime);
         let a = "selfdev.develop.0";
         let b = "selfdev.develop.1";
         let mut m = family_board();
@@ -10306,7 +10322,6 @@ mod tests {
         // run began 50ms before copy 0's, in the same second.
         let a = "selfdev.develop.0";
         let b = "selfdev.develop.1";
-        type Open = (&'static str, u64, Option<u64>, &'static str, StampTime);
         let events: [Open; 6] = [
             (a, 1, None, "run A1", tstamp_at(1, 100)),
             (a, 2, Some(1), "cargo test", tstamp_at(1, 200)),

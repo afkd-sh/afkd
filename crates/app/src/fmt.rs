@@ -100,9 +100,10 @@ impl FmtReport {
 /// Returns [`FmtFault::Syntax`] when `src` does not parse, and [`FmtFault::Unsound`] when the
 /// printed text fails the check that guards the printer.
 pub fn format_text(name: &str, settings: bool, src: &str) -> Result<String, FmtFault> {
-    let printed = match settings {
-        true => afkd_lang::format_settings(src),
-        false => afkd_lang::format(src),
+    let printed = if settings {
+        afkd_lang::format_settings(src)
+    } else {
+        afkd_lang::format(src)
     };
     printed.map_err(|err| match err {
         FormatError::Syntax(diagnostics) => {
@@ -183,8 +184,12 @@ fn is_settings_file(path: &Path) -> bool {
 
 /// Collects the `.afkd` files under `dir` into `targets`, each with its shown name. A directory
 /// that cannot be listed is a fault, and the walk goes on.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "a config file ends in `.afkd` exactly; `.AFKD` is not one"
+)]
 fn walk(dir: &Path, shown: &Path, targets: &mut Vec<(PathBuf, String)>, report: &mut FmtReport) {
-    let listed = fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>());
+    let listed = fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>);
     let mut entries = match listed {
         Ok(entries) => entries,
         Err(err) => {
@@ -195,7 +200,7 @@ fn walk(dir: &Path, shown: &Path, targets: &mut Vec<(PathBuf, String)>, report: 
             return;
         }
     };
-    entries.sort_by_key(|entry| entry.file_name());
+    entries.sort_by_key(fs::DirEntry::file_name);
     for entry in entries {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
@@ -224,9 +229,10 @@ fn walk(dir: &Path, shown: &Path, targets: &mut Vec<(PathBuf, String)>, report: 
 
 /// How a walked directory is named in a fault: its display path, or `.`.
 fn shown_path(dir: &Path, shown: &Path) -> String {
-    match shown.as_os_str().is_empty() {
-        true => dir.display().to_string(),
-        false => shown.display().to_string(),
+    if shown.as_os_str().is_empty() {
+        dir.display().to_string()
+    } else {
+        shown.display().to_string()
     }
 }
 

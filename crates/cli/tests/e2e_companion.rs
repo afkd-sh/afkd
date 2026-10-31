@@ -16,8 +16,6 @@
 //!
 //! No network anywhere; the only socket is the daemon's own.
 
-#![allow(clippy::match_bool, reason = "cleared by the next change")]
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -39,9 +37,10 @@ const MAIN: &str = "import \"core\"; import \"core:interval\"\n\n\
 /// daemon's environment. `exec` sits one directory down, so the child's working directory
 /// is provably the *plugin* directory and not `exec`'s parent.
 fn companion_manifest(name: &str, required: bool) -> String {
-    let port = match required {
-        true => "required = true",
-        false => "default = 8770",
+    let port = if required {
+        "required = true"
+    } else {
+        "default = 8770"
     };
     format!(
         "name = \"{name}\"\nversion = \"0.2.0\"\nproto = 2\nshape = \"companion\"\n\

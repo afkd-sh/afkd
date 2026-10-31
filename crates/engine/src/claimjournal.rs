@@ -169,7 +169,7 @@ mod tests {
 
         // Reaping `triage`'s claim leaves `develop`'s identically-keyed one standing.
         triage.release("acme/widgets#42");
-        assert!(triage.in_flight().is_empty());
+        assert_eq!(triage.in_flight(), [] as [String; 0]);
         assert_eq!(
             develop.in_flight(),
             vec!["acme/widgets#42".to_owned(), "acme/widgets#43".to_owned()],

@@ -25,12 +25,6 @@
 //! The two python-driven halves gate on `python3` and skip loudly without it, the idiom
 //! `e2e_pipeline.rs` already uses.
 
-#![allow(
-    clippy::redundant_closure_for_method_calls,
-    clippy::similar_names,
-    reason = "cleared by the next change"
-)]
-
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -415,7 +409,7 @@ fn the_documented_trigger_plugin_drives_a_real_service() {
     assert!(
         queue.join("ENG-421.md.done").is_file(),
         "`on_done` never archived the item: {:?}",
-        std::fs::read_dir(&queue).map(|d| d.count())
+        std::fs::read_dir(&queue).map(Iterator::count)
     );
     let notes = std::fs::read_to_string(queue.join("notes.log")).expect("`note` wrote its log");
     // The item's `title` is the field the plugin sent with the claim, read in `on_done`.
@@ -606,13 +600,13 @@ fn the_documented_worker_plugin_runs_an_agent_step() {
         "the page's outcome envelope and the one its worker writes have diverged"
     );
     // …and the twelve fields the page tabulates are the twelve that cross — no more.
-    let real = sent[0]["task"].as_object().expect("the task is an object");
+    let task = sent[0]["task"].as_object().expect("the task is an object");
     let paged: Vec<&str> = PLUGINS_MD
         .lines()
         .filter_map(|line| line.strip_prefix("| `"))
         .filter_map(|line| line.split('`').next())
         .collect();
-    for field in real.keys() {
+    for field in task.keys() {
         assert!(
             paged.contains(&field.as_str()),
             "afkd sends `{field}` in the task and the page's table never names it"

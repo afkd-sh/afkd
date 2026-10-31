@@ -5,8 +5,6 @@
 //! needed because a derive sees tokens, not types. Enums match every variant with no `_`
 //! arm, so a new variant breaks the build the same way.
 
-#![allow(clippy::needless_pass_by_value, reason = "cleared by the next change")]
-
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
@@ -46,12 +44,12 @@ fn field_mode(attrs: &[syn::Attribute]) -> syn::Result<Mode> {
 #[proc_macro_derive(StripSpans, attributes(strip_spans))]
 pub fn derive_strip_spans(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
-    expand(input)
+    expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
 
-fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
+fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let body = match &input.data {

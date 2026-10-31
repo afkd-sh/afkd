@@ -844,10 +844,7 @@ impl PeekLine {
 /// [`TraceTree::latest_run_roots`] at depth 0, never one row per remembered run.
 pub(crate) fn active_branch_peek(tree: &TraceTree, max_leaves: usize) -> Vec<PeekLine> {
     let (container, rolling_group): (Option<u64>, &[u64]) = match tree.peek_container() {
-        Some(c) => (
-            Some(c),
-            tree.get(c).map(|n| n.children.as_slice()).unwrap_or(&[]),
-        ),
+        Some(c) => (Some(c), tree.get(c).map_or(&[], |n| n.children.as_slice())),
         None => (None, tree.latest_run_roots()),
     };
 

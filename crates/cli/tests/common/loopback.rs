@@ -21,7 +21,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 /// What the loopback saw on the wire for one request.
@@ -192,7 +192,7 @@ fn handle_conn(
     // `captured` by the time `drive()` returns.
     captured
         .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .unwrap_or_else(PoisonError::into_inner)
         .push(Captured {
             method,
             target,
@@ -217,7 +217,7 @@ impl Loopback {
     pub(crate) fn captured(&self) -> Vec<Captured> {
         self.captured
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 

@@ -20,12 +20,6 @@
 //! in a `where` clause or across a multi-line signature is not seen. Every input below that
 //! must be a hit is built at runtime, so no line of this file is one.
 
-#![allow(
-    clippy::assert_is_empty,
-    clippy::nonminimal_bool,
-    reason = "cleared by the next change"
-)]
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
@@ -340,10 +334,10 @@ fn manifest_faults(members: &[(String, String)]) -> Vec<String> {
                 .get(table)
                 .and_then(|keys| keys.iter().find(|(k, _, _)| k == key))
         };
-        if !key("lints", "workspace").is_some_and(|(_, _, value)| value == "true") {
+        if key("lints", "workspace").is_none_or(|(_, _, value)| value != "true") {
             faults.push(format!("{path}: `[lints]` lacks `workspace = true`"));
         }
-        if !key("package", "publish.workspace").is_some_and(|(_, _, value)| value == "true") {
+        if key("package", "publish.workspace").is_none_or(|(_, _, value)| value != "true") {
             faults.push(format!(
                 "{path}: `[package]` lacks `publish.workspace = true`"
             ));
@@ -502,7 +496,7 @@ fn an_inner_doc_in_a_module_block_is_found_and_the_opening_is_not() {
         inner_docs_past_the_opening(&text),
         [(10, format!("{inner} The tests."))]
     );
-    assert!(inner_docs_past_the_opening("").is_empty());
+    assert_eq!(inner_docs_past_the_opening(""), [] as [(usize, String); 0]);
 }
 
 #[test]

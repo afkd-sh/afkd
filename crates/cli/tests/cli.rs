@@ -18,16 +18,6 @@
 //! contacted — the run mode only describes services and the fault paths never reach
 //! the worker seam.
 
-#![allow(
-    clippy::borrow_as_ptr,
-    clippy::manual_let_else,
-    clippy::map_unwrap_or,
-    clippy::needless_raw_string_hashes,
-    clippy::ptr_as_ptr,
-    clippy::single_match_else,
-    reason = "cleared by the next change"
-)]
-
 use assert_cmd::Command;
 use common::{bin_dir_with_stubs, write_sibling, Daemon};
 use predicates::prelude::*;
@@ -192,12 +182,12 @@ s :: service(interval) {
 "#;
 
 /// A valid config with no service at all — only a proc.
-const NO_SERVICE: &str = r#"
+const NO_SERVICE: &str = r"
 
 w :: proc() {
   $ true
 }
-"#;
+";
 
 // --- routing modes ---------------------------------------------------------
 
@@ -399,15 +389,14 @@ fn reap(child: Daemon, budget: Duration) -> std::process::Output {
     std::thread::spawn(move || {
         let _ = tx.send(child.wait_with_output());
     });
-    match rx.recv_timeout(budget) {
-        Ok(res) => res.expect("collect child output"),
-        Err(_) => {
-            let _ = StdCommand::new("kill")
-                .arg("-9")
-                .arg(pid.to_string())
-                .status();
-            panic!("afkd (pid {pid}) did not exit within {budget:?}");
-        }
+    if let Ok(res) = rx.recv_timeout(budget) {
+        res.expect("collect child output")
+    } else {
+        let _ = StdCommand::new("kill")
+            .arg("-9")
+            .arg(pid.to_string())
+            .status();
+        panic!("afkd (pid {pid}) did not exit within {budget:?}");
     }
 }
 
@@ -1289,8 +1278,8 @@ fn spawn_validate_with_stdout_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (D
     // and winsize pointers are null, which `openpty` accepts.
     let rc = unsafe {
         libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
+            &raw mut master_fd,
+            &raw mut slave_fd,
             std::ptr::null_mut(),
             std::ptr::null(),
             std::ptr::null(),
@@ -1422,7 +1411,7 @@ impl PtyMaster {
             let n = unsafe {
                 libc::read(
                     self.fd.as_raw_fd(),
-                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.as_mut_ptr().cast::<libc::c_void>(),
                     buf.len(),
                 )
             };
@@ -1451,8 +1440,7 @@ fn pid_alive(pid: i32) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 #[test]
@@ -1851,9 +1839,8 @@ fn serve_capturing(
     let replies = responses.to_vec();
     std::thread::spawn(move || {
         for (status, body) in replies {
-            let (mut stream, _) = match listener.accept() {
-                Ok(pair) => pair,
-                Err(_) => break,
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
             };
             // Read the head, then exactly Content-Length bytes of body, so the
             // full request (including the url-encoded form) is captured.

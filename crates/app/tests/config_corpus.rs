@@ -15,14 +15,6 @@
 //! validate_report, service_plan}` and the re-exported config types — so the corpus
 //! stays an independent integration test.
 
-#![allow(
-    clippy::map_unwrap_or,
-    clippy::redundant_closure_for_method_calls,
-    clippy::semicolon_if_nothing_returned,
-    clippy::similar_names,
-    reason = "cleared by the next change"
-)]
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -68,8 +60,8 @@ struct Header {
     sandboxes: Vec<String>,
     procs: Vec<String>,
     sandbox_net: Vec<(String, String)>,
-    sandbox_rw: Vec<(String, Vec<String>)>,
-    sandbox_ro: Vec<(String, Vec<String>)>,
+    sandbox_read_write: Vec<(String, Vec<String>)>,
+    sandbox_read_only: Vec<(String, Vec<String>)>,
     agent_tools: Vec<(String, Vec<String>)>,
     env: Vec<String>,
     message: Option<String>,
@@ -99,8 +91,8 @@ fn parse_header(source: &str, case: &str) -> Header {
     let mut sandboxes = Vec::new();
     let mut procs = Vec::new();
     let mut sandbox_net = Vec::new();
-    let mut sandbox_rw = Vec::new();
-    let mut sandbox_ro = Vec::new();
+    let mut sandbox_read_write = Vec::new();
+    let mut sandbox_read_only = Vec::new();
     let mut agent_tools = Vec::new();
     let mut env = Vec::new();
     let mut message = None;
@@ -135,7 +127,7 @@ fn parse_header(source: &str, case: &str) -> Header {
                     req(&tokens, 0, case, key)
                         .parse()
                         .unwrap_or_else(|_| panic!("{case}: `services` is not a number")),
-                )
+                );
             }
             "triggers" => triggers = tokens,
             "agents" => agents = tokens,
@@ -146,13 +138,15 @@ fn parse_header(source: &str, case: &str) -> Header {
                 req(&tokens, 1, case, key).to_owned(),
             )),
             "sandbox-rw" => {
-                sandbox_rw.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()))
+                sandbox_read_write
+                    .push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
             }
             "sandbox-ro" => {
-                sandbox_ro.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()))
+                sandbox_read_only
+                    .push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
             }
             "agent-tools" => {
-                agent_tools.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()))
+                agent_tools.push((req(&tokens, 0, case, key).to_owned(), tokens[1..].to_vec()));
             }
             "env" => env = tokens,
             // The message is the rest of the line verbatim: it holds quotes and spaces.
@@ -172,8 +166,8 @@ fn parse_header(source: &str, case: &str) -> Header {
         sandboxes,
         procs,
         sandbox_net,
-        sandbox_rw,
-        sandbox_ro,
+        sandbox_read_write,
+        sandbox_read_only,
         agent_tools,
         env,
         message,
@@ -184,10 +178,10 @@ fn parse_header(source: &str, case: &str) -> Header {
 
 /// The `i`th token of a directive, or a hard failure naming the case and key.
 fn req<'a>(tokens: &'a [String], i: usize, case: &str, key: &str) -> &'a str {
-    tokens
-        .get(i)
-        .map(String::as_str)
-        .unwrap_or_else(|| panic!("{case}: `{key}` directive is missing a token at position {i}"))
+    tokens.get(i).map_or_else(
+        || panic!("{case}: `{key}` directive is missing a token at position {i}"),
+        String::as_str,
+    )
 }
 
 /// Parses `expect: ok` / `expect: err`.
@@ -327,10 +321,10 @@ fn run_valid_case(entry: &Path, header: &Header, name: &str) {
             "{name}: sandbox `{sandbox}` network differs"
         );
     }
-    for (sandbox, paths) in &header.sandbox_rw {
+    for (sandbox, paths) in &header.sandbox_read_write {
         assert_paths(&config, sandbox, "read_write", paths, name);
     }
-    for (sandbox, paths) in &header.sandbox_ro {
+    for (sandbox, paths) in &header.sandbox_read_only {
         assert_paths(&config, sandbox, "read_only", paths, name);
     }
     for (agent, tools) in &header.agent_tools {
@@ -494,7 +488,7 @@ fn config_corpus_valid_fixtures_are_contracts() {
         );
     }
     // Every breadth family appears.
-    let families: BTreeSet<String> = FAMILIES.iter().map(|s| s.to_string()).collect();
+    let families: BTreeSet<String> = FAMILIES.iter().map(ToString::to_string).collect();
     assert_eq!(
         family_set, families,
         "every breadth family must appear across the corpus"

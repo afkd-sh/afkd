@@ -15,8 +15,6 @@
 //! stop's `on_stop` runs in full. Only an abandon (`e2e_control.rs`) cuts a run, and only a
 //! second interrupt cuts a hook.
 
-#![allow(clippy::match_bool, reason = "cleared by the next change")]
-
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
@@ -361,9 +359,10 @@ fn recorded(home: &Path) -> Vec<serde_json::Value> {
 /// the `outcome` it carries, where it has them.
 fn step(request: &serde_json::Value) -> String {
     let mut out = request["call"].as_str().unwrap_or_default().to_owned();
-    let key = match request["call"] == "call" {
-        true => &request["args"]["card"]["key"],
-        false => &request["key"],
+    let key = if request["call"] == "call" {
+        &request["args"]["card"]["key"]
+    } else {
+        &request["key"]
     };
     for value in [&request["action"], key, &request["outcome"]] {
         if let Some(value) = value.as_str() {

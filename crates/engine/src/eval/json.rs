@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(one(numbers, "max", Want::Int), Ok(Some(Val::Int(i64::MAX))));
         assert_eq!(
             one(numbers, "big", Want::Float),
-            Ok(Some(f(9.223372036854776e18)))
+            Ok(Some(f(9.223_372_036_854_776e18)))
         );
         assert_eq!(
             list("[1, 2.5]", "", Want::Int).unwrap_err(),

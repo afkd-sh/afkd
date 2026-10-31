@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use afkd_lang::ir::{self, Callee};
@@ -58,7 +58,7 @@ use crate::testutil::{
 };
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
 use crate::wallclock::UnixTime;
-use crate::worker::{RunOutcome, WorkerError};
+use crate::worker::{RunOutcome, WorkerError, WorkerTask};
 
 use super::frame::Frame;
 use super::{Evaluator, Fault, Interpreter};
@@ -304,7 +304,10 @@ struct RecordingTrace(Mutex<Vec<TraceEvent>>);
 
 impl TraceSink for RecordingTrace {
     fn emit(&self, ev: TraceEvent) {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(ev);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ev);
     }
 }
 
@@ -328,7 +331,7 @@ impl SteppingClock {
 
 impl Clock for SteppingClock {
     fn now(&self) -> Instant {
-        let mut reads = self.reads.lock().unwrap_or_else(|p| p.into_inner());
+        let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         *reads += 1;
         self.inner.now() + self.step * *reads
     }
@@ -463,7 +466,11 @@ impl Harness {
 
     /// Runs `site`'s `on_run` through the interpreter, over `commands`, in `ctx`.
     fn run_over(&self, commands: &(dyn CommandRunner + Sync), ctx: &RunContext) -> Signal {
-        self.run_body(commands, &self.slot(&self.service("site").on_trigger), ctx)
+        self.run_body(
+            commands,
+            &Self::slot(self.service("site").on_trigger.as_ref()),
+            ctx,
+        )
     }
 
     fn run_body(
@@ -476,8 +483,8 @@ impl Harness {
     }
 
     /// A slot's code as the unconfined body a runner runs.
-    fn slot(&self, code: &Option<Arc<ir::Code>>) -> Body {
-        Body::new(code.clone())
+    fn slot(code: Option<&Arc<ir::Code>>) -> Body {
+        Body::new(code.cloned())
     }
 
     /// Runs `site`'s `on_run` in `ctx` over `commands` and `process`.
@@ -488,14 +495,14 @@ impl Harness {
         ctx: &RunContext,
     ) -> Signal {
         self.interp_over(commands, process)
-            .run(&self.slot(&self.service("site").on_trigger), ctx)
+            .run(&Self::slot(self.service("site").on_trigger.as_ref()), ctx)
             .outcome
     }
 
     /// Runs `site`'s `on_run` in `ctx`, collecting the run's facts.
     fn facts(&self, ctx: &RunContext) -> RunFacts {
         self.interp(&self.commands)
-            .run(&self.slot(&self.service("site").on_trigger), ctx)
+            .run(&Self::slot(self.service("site").on_trigger.as_ref()), ctx)
     }
 
     /// The interpreter over this harness's doubles and the program's registries.
@@ -562,7 +569,7 @@ impl Harness {
         self.trace
             .0
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
@@ -585,8 +592,10 @@ impl Harness {
         self.opened()
             .into_iter()
             .find(|(_, _, _, l)| l == label)
-            .map(|(id, parent, kind, _)| (id, parent, kind))
-            .unwrap_or_else(|| panic!("no node {label:?}"))
+            .map_or_else(
+                || panic!("no node {label:?}"),
+                |(id, parent, kind, _)| (id, parent, kind),
+            )
     }
 
     /// The ids of the nodes closed, in the order they closed.
@@ -606,8 +615,7 @@ impl Harness {
         self.sandboxes
             .iter()
             .find(|(n, _)| n == name)
-            .map(|(_, policy)| policy.clone())
-            .unwrap_or_else(|| panic!("no sandbox {name}"))
+            .map_or_else(|| panic!("no sandbox {name}"), |(_, policy)| policy.clone())
     }
 
     /// The `Closed` of the first node labelled `label`: its status, span and output.
@@ -872,7 +880,7 @@ fn what_no_checked_program_reaches_faults_instead_of_panicking() {
         ),
         h.fault("tidy ::", "a proc takes parameters: call it from code")
     );
-    assert!(h.commands.seen().is_empty());
+    assert_eq!(h.commands.seen(), [] as [String; 0]);
     // No item stamped: the outcome sits where the card belongs, so `outcome` is past the
     // end of what was passed. The statement before it runs.
     let post_run = PostRun {
@@ -971,7 +979,7 @@ fn a_stop_ends_the_code_before_the_next_statement() {
     let ctx = h.ctx();
     ctx.stop.stop();
     assert_eq!(h.run_over(&h.commands, &ctx), h.fault("echo a", "stopped"));
-    assert!(h.commands.seen().is_empty());
+    assert_eq!(h.commands.seen(), [] as [String; 0]);
 
     // Stopped inside a proc: the fault names the proc's next line.
     let h = Harness::new(
@@ -1156,7 +1164,7 @@ fn every_scope_tears_down_however_its_block_ends() {
                 commands.push_shell(ShellOutcome {
                     end: ShellEnd::TimedOut,
                     ..ShellOutcome::ok()
-                })
+                });
             },
             stops: false,
             signal: |h| h.fault("if r.error != nil", "timed out after 1s"),
@@ -1469,7 +1477,7 @@ struct Gate {
 
 impl Gate {
     fn lock(&self) -> MutexGuard<'_, GateState> {
-        self.state.lock().unwrap_or_else(|p| p.into_inner())
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits at most [`GATE_BOUND`] for `done` to hold: the guard, and whether it did.
@@ -1481,7 +1489,7 @@ impl Gate {
         let (state, _) = self
             .changed
             .wait_timeout_while(state, GATE_BOUND, |state| !done(state))
-            .unwrap_or_else(|p| p.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         let held = done(&state);
         (state, held)
     }
@@ -1506,7 +1514,10 @@ impl GatedCommands {
     }
 
     fn seen(&self) -> Vec<(String, String)> {
-        self.seen.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     #[track_caller]
@@ -1528,7 +1539,7 @@ impl CommandRunner for GatedCommands {
         let token = ctx.run_token.as_str().to_owned();
         self.seen
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .push((cmd.to_owned(), token.clone()));
         let mut state = self.gate.lock();
         state.in_flight += 1;
@@ -1605,7 +1616,7 @@ impl GatedGroups {
     fn terminated(&self) -> Vec<(String, Duration)> {
         self.terminated
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 }
@@ -1618,7 +1629,7 @@ impl ProcessGroups for GatedGroups {
     fn terminate_group(&self, token: &str, grace: Duration) {
         self.terminated
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .push((token.to_owned(), grace));
         self.gate.lock().terminated.push(token.to_owned());
         self.gate.changed.notify_all();
@@ -1882,7 +1893,11 @@ impl Harness {
                 node: None,
             }));
         let signal = self.run_body(&self.commands, body, &ctx);
-        let events = trace.0.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let events = trace
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let status = |id: u64| {
             events.iter().find_map(|ev| match ev {
                 TraceEvent::Closed {
@@ -1921,7 +1936,7 @@ impl Harness {
 
     /// [`Self::recorded`] over `site`'s `on_run`.
     fn recorded_run(&self) -> (Signal, Record) {
-        self.recorded(&self.slot(&self.service("site").on_trigger))
+        self.recorded(&Self::slot(self.service("site").on_trigger.as_ref()))
     }
 }
 
@@ -1944,7 +1959,7 @@ fn an_empty_body_proceeds_and_records_nothing() {
     }
     assert!(h.events().is_empty(), "{:?}", h.events());
     assert!(sink.trimmed().is_empty(), "{:?}", sink.trimmed());
-    assert!(h.commands.seen().is_empty());
+    assert_eq!(h.commands.seen(), [] as [String; 0]);
 }
 
 #[test]
@@ -1958,7 +1973,7 @@ fn a_confined_body_runs_its_code_inside_the_sandbox_node() {
         &format!("jail :: sandbox {{\n  network off\n}}\n{AGENTS}"),
     );
     h.worker.push(finished(Some(2), Some(0.25), "done ✓", None));
-    let body = h.slot(&h.service("site").on_trigger).confined(Some("jail"));
+    let body = Harness::slot(h.service("site").on_trigger.as_ref()).confined(Some("jail"));
     let sink = crate::testutil::RecordingSink::shared();
     let ctx = h.ctx().with_narration(Some(crate::log::CapturedOutput {
         sink: Arc::clone(&sink) as Arc<dyn crate::log::LogSink>,
@@ -2406,7 +2421,7 @@ fn sh_list_passes_its_items_and_labels_the_node_quoted() {
     let h = Harness::case(run_case!("sh_list_passes_its_items_as_they_are"));
     assert_eq!(h.run(), Signal::Proceed);
     let shells = h.commands.shells();
-    let argv = |items: &[&str]| ShellCommand::Argv(items.iter().map(|i| i.to_string()).collect());
+    let argv = |items: &[&str]| ShellCommand::Argv(items.iter().map(ToString::to_string).collect());
     assert_eq!(
         shells[0].req.cmd,
         argv(&["printf", "<%s>\n", "stop", "my box"])
@@ -2637,13 +2652,13 @@ watch :: service(fswatch) {
         .with_payload(Payload::Changes(paths.map(String::from).to_vec()));
     let watch = &h.service("watch").on_trigger;
     assert_eq!(
-        h.run_body(&h.commands, &h.slot(watch), &ctx),
+        h.run_body(&h.commands, &Harness::slot(watch.as_ref()), &ctx),
         Signal::Proceed
     );
     // A forced run is passed no changes.
     let forced = h.ctx().with_payload(Payload::Changes(Vec::new()));
     assert_eq!(
-        h.run_body(&h.commands, &h.slot(watch), &forced),
+        h.run_body(&h.commands, &Harness::slot(watch.as_ref()), &forced),
         Signal::Proceed
     );
     assert_eq!(
@@ -2682,7 +2697,7 @@ fn a_scripts_arguments_reach_its_main() {
         let h = Harness::case(script);
         let ctx = h.ctx().with_payload(args.clone());
         assert_eq!(
-            h.run_body(&h.commands, &h.slot(&h.config.main), &ctx),
+            h.run_body(&h.commands, &Harness::slot(h.config.main.as_ref()), &ctx),
             Signal::Proceed
         );
         assert_eq!(
@@ -2726,7 +2741,7 @@ hook :: service(webhook) {
     let on_run = &h.service("hook").on_trigger;
     let ctx = h.ctx().with_payload(Payload::Request(request));
     assert_eq!(
-        h.run_body(&h.commands, &h.slot(on_run), &ctx),
+        h.run_body(&h.commands, &Harness::slot(on_run.as_ref()), &ctx),
         Signal::Proceed
     );
     // A forced run is passed the empty request.
@@ -2734,7 +2749,7 @@ hook :: service(webhook) {
         .ctx()
         .with_payload(Payload::Request(WebhookRequest::default()));
     assert_eq!(
-        h.run_body(&h.commands, &h.slot(on_run), &forced),
+        h.run_body(&h.commands, &Harness::slot(on_run.as_ref()), &forced),
         Signal::Proceed
     );
     assert_eq!(
@@ -2752,7 +2767,7 @@ hook :: service(webhook) {
 fn outcome_and_item_reach_the_hooks() {
     let hooks = kanban(
         "import \"@test/kanban\"",
-        r#"  on_claim proc(card: kanban.Card) {
+        r"  on_claim proc(card: kanban.Card) {
     $ echo claimed #{card.id} #{card.key}
   }
   on_done proc(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
@@ -2762,7 +2777,7 @@ fn outcome_and_item_reach_the_hooks() {
     if outcome.error != nil {
       $ echo failed #{card.key} after #{outcome.duration}: #{outcome.error.message}
     }
-  }"#,
+  }",
     );
     let h = Harness::files(&[("daemon.afkd", &hooks)]);
     let item = Payload::Item(Item::new("7 ✓", "card:7 ✓"));
@@ -2770,7 +2785,7 @@ fn outcome_and_item_reach_the_hooks() {
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
     let done = PostRun {
         ok: true,
-        duration: Duration::from_millis(90_000),
+        duration: Duration::from_secs(90),
         error: String::new(),
     };
     assert_eq!(
@@ -3157,7 +3172,7 @@ fn a_failed_send_never_fails_the_run() {
                 assert_eq!(
                     session_keys(h),
                     [Some("review ✓".to_owned()), Some("review ✓".to_owned())]
-                )
+                );
             },
         },
     ];
@@ -3183,7 +3198,7 @@ fn session_fresh_per_claim_and_shared_key_by_service_and_agent() {
         "",
     )
     .replacen(
-        "\n",
+        '\n',
         "\n\nimport \"@test/kanban\"\nimport \"vendor:claude\"\nimport \"vendor:codex\"\n",
         1,
     )
@@ -3257,7 +3272,7 @@ fn run_ctx(run: &str) -> RunContext {
 /// conversation's key and the plain one none, so the agent's setting decides it.
 #[test]
 fn a_session_continues_its_conversation_and_a_plain_send_is_unaffected() {
-    let src = r##"import "core"
+    let src = r#"import "core"
 import "vendor:claude"
 import "@test/kanban"
 
@@ -3289,7 +3304,7 @@ review :: proc(chat: claude.Session) {
   r := chat <- "list the risks in what you just wrote"
   if r.error != nil { fail(r.error.message) }
 }
-"##;
+"#;
     let h = Harness::files(&[("daemon.afkd", src)]);
     let mut item = Item::new("c-7", "kanban:c-7 ✓ 日本");
     item.plugin = "@test/kanban".into();
@@ -3400,7 +3415,7 @@ fn an_empty_session_key_fails_the_run() {
             "claude.session_open: the key is empty"
         )
     );
-    assert!(h.worker.tasks().is_empty());
+    assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
 }
 
 #[test]
@@ -3590,7 +3605,7 @@ fn scorer_program(body: &str) -> String {
         body,
         "\nscorer :: agent(kanban.scorer) {\n  timeout 5m\n}\n",
     )
-    .replacen("\n", "\n\nimport \"@test/kanban\"\n", 1)
+    .replacen('\n', "\n\nimport \"@test/kanban\"\n", 1)
 }
 
 /// `@test/kanban`'s scorer fields as a send that did not finish reads them.
@@ -4194,7 +4209,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
         h.commands.seen(),
         ["echo 'web' 'timed out after 10m'", "echo after"]
     );
-    assert_eq!(h.clock.inner.waits(), [Duration::from_secs(10 * 60)]);
+    assert_eq!(h.clock.inner.waits(), [Duration::from_mins(10)]);
     let requests: Vec<ControlRequest> = rx.try_iter().collect();
     assert_eq!(requests.len(), 1);
     assert!(matches!(&requests[0].command, ServiceControl::Stop(name) if name == "web"));
@@ -4207,7 +4222,7 @@ fn daemon_stop_waits_ten_minutes_unless_a_timeout_is_written() {
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
-    assert_eq!(h.clock.inner.waits(), [Duration::from_secs(60 * 60)]);
+    assert_eq!(h.clock.inner.waits(), [Duration::from_hours(1)]);
     assert_eq!(h.closed("daemon.stop web").0, NodeStatus::Ok);
 }
 
@@ -4227,7 +4242,7 @@ fn calls_that_do_not_wait_never_use_the_default() {
     };
     assert_eq!(h.run_over(&commands, &ctx), Signal::Proceed);
     assert_eq!(commands.inner.seen(), ["echo 'true' 'true' 'true' 'true'"]);
-    assert!(h.clock.inner.waits().is_empty());
+    assert_eq!(h.clock.inner.waits(), [] as [Duration; 0]);
     // Only the calls on `web` went before the slot ended, to its whole family, and none
     // carries an ack.
     let early = commands.early.lock().unwrap();
@@ -4250,7 +4265,7 @@ fn a_nil_wait_takes_the_automatic_choice() {
     let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
-    assert_eq!(h.clock.inner.waits(), [Duration::from_secs(10 * 60)]);
+    assert_eq!(h.clock.inner.waits(), [Duration::from_mins(10)]);
 
     // …and the running one, passed through a `bool?` the checker cannot see through, is
     // deferred.
@@ -4265,7 +4280,7 @@ fn a_nil_wait_takes_the_automatic_choice() {
     assert!(matches!(&sent[0].command, ServiceControl::Stop(name) if name == "site"));
     assert!(sent[0].ack.is_none());
     assert_eq!(sent[0].scope, ControlScope::One);
-    assert!(h.clock.inner.waits().is_empty());
+    assert_eq!(h.clock.inner.waits(), [] as [Duration; 0]);
 }
 
 /// A runner that takes every control request already sent as each command runs.
@@ -4374,10 +4389,10 @@ fn daemon_quit_that_reaches_no_daemon_is_a_daemon_error() {
 /// A script whose `main` runs `body`, its arguments `args`.
 #[track_caller]
 fn run_script(h: &Harness, args: &[&str]) -> Signal {
-    let ctx = h
-        .ctx()
-        .with_payload(Payload::Args(args.iter().map(|a| a.to_string()).collect()));
-    h.run_body(&h.commands, &h.slot(&h.config.main), &ctx)
+    let ctx = h.ctx().with_payload(Payload::Args(
+        args.iter().map(ToString::to_string).collect(),
+    ));
+    h.run_body(&h.commands, &Harness::slot(h.config.main.as_ref()), &ctx)
 }
 
 /// The events `reporter` recorded whose tag starts with `prefix`.
@@ -4460,7 +4475,7 @@ fn a_failed_stdout_print_ends_the_run_quietly() {
     h.commands = MockCommands::new().failing_prints();
     let (signal, record) = h.recorded_run();
     assert_eq!(signal, Signal::Proceed);
-    assert!(h.commands.seen().is_empty());
+    assert_eq!(h.commands.seen(), [] as [String; 0]);
     assert!(record.faults().is_empty(), "{:?}", record.faults());
     assert!(record.fail_lines().is_empty(), "{:?}", record.lines);
 
@@ -4637,9 +4652,11 @@ struct RewindingClock {
 
 impl Clock for RewindingClock {
     fn now(&self) -> Instant {
-        let mut reads = self.reads.lock().unwrap_or_else(|p| p.into_inner());
+        let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         *reads += 1;
-        self.start - Duration::from_secs(u64::from(*reads))
+        self.start
+            .checked_sub(Duration::from_secs(u64::from(*reads)))
+            .unwrap()
     }
 
     fn wait(&self, _: Duration, _: &StopToken) -> WaitOutcome {
@@ -4744,7 +4761,10 @@ fn since_a_reading_ahead_of_the_clock_is_zero() {
         &h.skill_prep,
     );
     let signal = interp
-        .run(&h.slot(&h.service("site").on_trigger), &h.ctx())
+        .run(
+            &Harness::slot(h.service("site").on_trigger.as_ref()),
+            &h.ctx(),
+        )
         .outcome;
     assert_eq!(signal, Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo '0ms' 'true'"]);
@@ -4763,7 +4783,7 @@ fn the_spec_example_stops_when_its_time_is_spent() {
         h.worker
             .push(finished(Some(1), None, "row done — 次の行", None));
     }
-    let body = h.slot(&h.service("catalogue").on_trigger);
+    let body = Harness::slot(h.service("catalogue").on_trigger.as_ref());
     assert_eq!(h.run_body(&h.commands, &body, &h.ctx()), Signal::Proceed);
     assert_eq!(
         h.worker.tasks().len(),
@@ -4929,7 +4949,7 @@ fn the_json_example_loops_over_the_ids() {
     for _ in 0..3 {
         h.worker.push(finished(Some(1), None, "row filled ✓", None));
     }
-    let body = h.slot(&h.service("catalog").on_trigger);
+    let body = Harness::slot(h.service("catalog").on_trigger.as_ref());
     assert_eq!(h.run_body(&h.commands, &body, &h.ctx()), Signal::Proceed);
     let prompts: Vec<String> = h.worker.tasks().into_iter().map(|t| t.prompt).collect();
     assert_eq!(
@@ -4948,9 +4968,9 @@ fn the_json_example_loops_over_the_ids() {
 
     // No rows with work left: nothing is sent.
     let h = json_example(r#"{"items":[],"total":0}"#);
-    let body = h.slot(&h.service("catalog").on_trigger);
+    let body = Harness::slot(h.service("catalog").on_trigger.as_ref());
     assert_eq!(h.run_body(&h.commands, &body, &h.ctx()), Signal::Proceed);
-    assert!(h.worker.tasks().is_empty());
+    assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
 
     // An answer that is not JSON, or a row without an id, fails the run before any send.
     for (answer, reason) in [
@@ -4964,12 +4984,12 @@ fn the_json_example_loops_over_the_ids() {
         ),
     ] {
         let h = json_example(answer);
-        let body = h.slot(&h.service("catalog").on_trigger);
+        let body = Harness::slot(h.service("catalog").on_trigger.as_ref());
         assert_eq!(
             h.run_body(&h.commands, &body, &h.ctx()),
             h.fault("if err != nil", reason)
         );
-        assert!(h.worker.tasks().is_empty());
+        assert_eq!(h.worker.tasks(), [] as [WorkerTask; 0]);
     }
 }
 
@@ -5135,7 +5155,7 @@ impl Harness {
             .iter()
             .find(|hook| hook.name == name)
             .unwrap_or_else(|| panic!("no hook {name}"));
-        self.run_body(&self.commands, &self.slot(&hook.body), ctx)
+        self.run_body(&self.commands, &Self::slot(hook.body.as_ref()), ctx)
     }
 }
 
@@ -5369,7 +5389,7 @@ fn an_action_with_no_per_call_seam_wired_faults_naming_it() {
     assert_eq!(
         h.run_body(
             &h.commands,
-            &h.slot(&h.service("digest").on_trigger),
+            &Harness::slot(h.service("digest").on_trigger.as_ref()),
             &h.ctx()
         ),
         h.fault(
@@ -5388,7 +5408,7 @@ fn an_action_with_no_per_call_seam_wired_faults_naming_it() {
             "@test/kanban.lock: plugin withables are not available here"
         )
     );
-    assert!(h.commands.seen().is_empty());
+    assert_eq!(h.commands.seen(), [] as [String; 0]);
 }
 
 // --- §15.2 plugin withables -------------------------------------------------------------
@@ -5519,7 +5539,7 @@ fn a_teardown_the_plugin_refuses_is_logged_and_the_outcome_stands() {
     let plugin = RecordingActions::refusing("exit lock", refused);
     let (ctx, sink) = narrated(&h, &plugin);
     assert_eq!(h.run_over(&h.commands, &ctx), h.fault("fail(", "boom"));
-    assert!(h.commands.seen().is_empty());
+    assert_eq!(h.commands.seen(), [] as [String; 0]);
     assert!(sink.trimmed().contains(&logged), "{:?}", sink.trimmed());
     assert_eq!(plugin.names(), ["enter lock", "exit lock"]);
 }
@@ -5548,7 +5568,10 @@ impl LaneProbe {
     }
 
     fn seen(&self) -> Vec<(String, usize)> {
-        self.log.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -5556,7 +5579,7 @@ impl CommandRunner for LaneProbe {
     fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
         self.log
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .push((cmd.to_owned(), self.lane.held()));
         self.inner.run(cmd, timeout, ctx)
     }
@@ -5730,7 +5753,7 @@ impl StepsRunner for LowRun {
     fn run_once(&self, _base: &RunContext) -> Signal {
         self.0
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .push(("low".to_owned(), self.1.held()));
         Signal::Proceed
     }
@@ -5779,7 +5802,7 @@ fn blocks_take_the_lane_by_priority_then_arrival_beside_service_runs() {
     });
     let order: Vec<(String, usize)> = log
         .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .filter(|(cmd, _)| cmd != "echo done")
         .cloned()

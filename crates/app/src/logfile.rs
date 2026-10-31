@@ -110,10 +110,13 @@ mod tests {
         // Neither a missing file nor an empty one panics or errors — both backfill
         // nothing.
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(tail_run_log(&dir.path().join("absent.log"), 10).is_empty());
+        assert_eq!(
+            tail_run_log(&dir.path().join("absent.log"), 10),
+            [] as [(StampTime, String); 0]
+        );
         let empty = dir.path().join(RUN_LOG_FILE);
         std::fs::write(&empty, "").expect("touch");
-        assert!(tail_run_log(&empty, 10).is_empty());
+        assert_eq!(tail_run_log(&empty, 10), [] as [(StampTime, String); 0]);
 
         // A killed run's final unterminated line is kept, and a line whose stamp prefix
         // does not parse degrades to the zero stamp with the whole line as text.

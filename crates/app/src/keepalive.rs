@@ -46,7 +46,7 @@ fn set_sockopt(fd: i32, level: i32, name: i32, value: i32) -> io::Result<()> {
             fd,
             level,
             name,
-            &value as *const i32 as *const libc::c_void,
+            (&raw const value).cast::<libc::c_void>(),
             size_of::<i32>() as libc::socklen_t,
         )
     };
@@ -74,8 +74,8 @@ mod tests {
                 fd,
                 level,
                 name,
-                &mut value as *mut i32 as *mut libc::c_void,
-                &mut len,
+                (&raw mut value).cast::<libc::c_void>(),
+                &raw mut len,
             )
         };
         assert_eq!(rc, 0, "getsockopt failed: {}", io::Error::last_os_error());

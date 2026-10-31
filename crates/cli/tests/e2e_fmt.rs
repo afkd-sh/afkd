@@ -7,11 +7,6 @@
 //! judge, each fixture is also checked to need formatting at all, and one hand-written line of
 //! the canonical text (the joined `env` map) is asserted outright.
 
-#![allow(
-    clippy::duration_suboptimal_units,
-    reason = "cleared by the next change"
-)]
-
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -153,7 +148,7 @@ fn formats_named_files_in_place_and_lists_only_the_changed() {
     write(root, "messy.afkd", MESSY);
     write(root, "clean.afkd", &canonical);
     // An mtime far in the past, so a rewrite of the same bytes would still show.
-    let old = SystemTime::now() - Duration::from_secs(86_400);
+    let old = SystemTime::now() - Duration::from_hours(24);
     fs::File::options()
         .write(true)
         .open(root.join("clean.afkd"))

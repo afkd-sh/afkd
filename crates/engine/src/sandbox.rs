@@ -193,10 +193,10 @@ mod tests {
         assert!(only_carveouts.context.is_empty());
         let only_context = base.clone().with_context(context.clone());
         assert_eq!(only_context.context, context);
-        assert!(only_context.read_only_carveouts.is_empty());
+        assert_eq!(only_context.read_only_carveouts, [] as [PathBuf; 0]);
 
         // The source is untouched: these are copies, not in-place mutation.
-        assert!(base.read_only_carveouts.is_empty());
+        assert_eq!(base.read_only_carveouts, [] as [PathBuf; 0]);
         assert!(base.context.is_empty());
     }
 }

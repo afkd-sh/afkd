@@ -237,7 +237,7 @@ impl ShellCommandRunner {
         SpawnSpec::new("/bin/sh")
             .args(args)
             .current_dir(&ctx.working_dir)
-            .granted_dirs(ctx.backing_store.read_write.to_vec())
+            .granted_dirs(ctx.backing_store.read_write.clone())
             .read_only_carveouts(ctx.backing_store.read_only.clone())
             .envs(ctx.extra_env.clone())
             // Built from the `RunContext`, so no `env` binding can move the sandbox boundary.
@@ -298,9 +298,12 @@ impl ShellCommandRunner {
         let stderr = child.stderr.take();
         // Each streamed line names the command that produced it: `[svc] [rm] …`.
         let source = first_word(cmd);
-        let tag = |stream| match self.untagged {
-            true => Vec::new(),
-            false => source_prefix(self.prefix.as_bytes(), source, stream),
+        let tag = |stream| {
+            if self.untagged {
+                Vec::new()
+            } else {
+                source_prefix(self.prefix.as_bytes(), source, stream)
+            }
         };
         let (out_prefix, err_prefix) = (tag(LogStream::Stdout), tag(LogStream::Stderr));
         // The daemon may have diverted child output away from the narration sink.
@@ -363,13 +366,14 @@ impl ShellCommandRunner {
             // exit code.
             (_, Ok(_), Some(oom)) => Exit::OutOfMemory(oom),
             // The real signal number, so the narration never invents one.
-            (_, Ok(status), None) => match status.code() {
-                Some(code) => Exit::Coded(code),
-                None => {
+            (_, Ok(status), None) => {
+                if let Some(code) = status.code() {
+                    Exit::Coded(code)
+                } else {
                     use std::os::unix::process::ExitStatusExt;
                     Exit::Signalled(status.signal().unwrap_or(0))
                 }
-            },
+            }
             // coverage: the OS could not reap the child, which cannot be forced portably, so
             // its wording is covered against `result_narration` directly.
             (_, Err(e), _) => Exit::HostFailure {
@@ -482,9 +486,10 @@ impl CommandRunner for ShellCommandRunner {
         // Where a `$` line's output goes, tagged `[io]` as a command's by its first word;
         // a script's terminal takes the bytes as they are.
         let sink = self.output_sink.as_ref().unwrap_or(&self.sink);
-        let prefix = match self.untagged {
-            true => Vec::new(),
-            false => source_prefix(self.prefix.as_bytes(), "io", stream),
+        let prefix = if self.untagged {
+            Vec::new()
+        } else {
+            source_prefix(self.prefix.as_bytes(), "io", stream)
         };
         emit_text(
             sink.as_ref(),
@@ -512,6 +517,7 @@ mod tests {
     use nix::unistd::Pid;
     use std::path::Path;
     use std::sync::Mutex;
+    use std::sync::PoisonError;
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
 
@@ -589,7 +595,7 @@ mod tests {
         fn confine(&self, policy: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
             self.seen
                 .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .push(policy.clone());
             Ok(LaunchPlan {
                 launcher: vec![self.launcher.to_string_lossy().into_owned()],
@@ -891,7 +897,7 @@ mod tests {
         assert!(runner.run("exit 0", None, &ctx).status.succeeded());
 
         assert!(marker.exists(), "the launcher ran ahead of /bin/sh");
-        let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
+        let recorded = seen.lock().unwrap_or_else(PoisonError::into_inner);
         let policy = recorded.last().expect("the port saw the composed policy");
         assert_eq!(policy.network, afkd_sandbox::NetworkMode::Off);
         assert_eq!(
@@ -1137,6 +1143,17 @@ mod tests {
 
     #[test]
     fn sh_passes_each_form_to_the_shell_as_written() {
+        // (request, extra env, the end — `None` for any non-zero exit, whose code the
+        // host's `/bin/sh` picks — the stdout, what the stderr names). The list form's
+        // first item is looked up by the same `/bin/sh`, its builtins included, and each
+        // later item is one argument, whatever it holds.
+        type Case<'a> = (
+            ShellRequest,
+            &'a [(&'a str, &'a str)],
+            Option<ShellEnd>,
+            String,
+            &'a [&'a str],
+        );
         let dir = TempDir::new().unwrap();
         let sub = dir.path().join("sub dir ✓");
         std::fs::create_dir(&sub).unwrap();
@@ -1157,17 +1174,6 @@ mod tests {
             "line\ntwo",
             "",
         ];
-        // (request, extra env, the end — `None` for any non-zero exit, whose code the
-        // host's `/bin/sh` picks — the stdout, what the stderr names). The list form's
-        // first item is looked up by the same `/bin/sh`, its builtins included, and each
-        // later item is one argument, whatever it holds.
-        type Case<'a> = (
-            ShellRequest,
-            &'a [(&'a str, &'a str)],
-            Option<ShellEnd>,
-            String,
-            &'a [&'a str],
-        );
         let cases: Vec<Case<'_>> = vec![
             (
                 in_dir(&sub, sh("pwd; echo $#")),
@@ -1393,7 +1399,7 @@ mod tests {
     /// `sh`'s list form: `items` as one argument each.
     fn argv(items: &[&str]) -> ShellRequest {
         ShellRequest {
-            cmd: ShellCommand::Argv(items.iter().map(|item| item.to_string()).collect()),
+            cmd: ShellCommand::Argv(items.iter().map(ToString::to_string).collect()),
             ..sh("")
         }
     }
