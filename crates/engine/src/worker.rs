@@ -137,8 +137,9 @@ impl WorkerTask {
 
     /// The directories the agent is permitted to reach: the scratch dir, then
     /// [`Self::granted_dirs`]. Wider than the bind set, because the flag must hold on an
-    /// unconfined run; under a sandbox that does not name scratch the write fails, which
-    /// `afkd validate` warns about.
+    /// unconfined run, which reads no policy. A sandbox from a loaded config binds the scratch
+    /// dir read-write anyway (lang-v2 §10.1, ADR-0011 §4.3 as amended 2026-10-31), so the flag
+    /// and the namespace agree for every sandbox a user can write.
     #[must_use]
     pub fn add_dir_paths(&self) -> Vec<PathBuf> {
         self.scratch_dir
