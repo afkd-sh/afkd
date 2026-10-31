@@ -156,12 +156,12 @@ fn each_grant_binds_as_its_mode_says() {
 /// dir under the central `runs_dir`, with a packaged `pkg.name` service segment.
 const SCRATCH: &str = "/home/u/.local/state/afkd/runs/afkd.selfdev/260721-024129-card-5rFcFYFa-1";
 
-/// The spawn dirs a `run_cmd` builds post-ADR-0011 §4.3: a bound working dir, **no**
+/// The spawn dirs a command builds (ADR-0011 §4.3): a bound working dir, **no**
 /// structural grants (outside a worktree body the backing store is empty — and the
 /// scratch dir is pushed in by no one), and the run **context** (`scratch_dir`
 /// → value) so a policy naming `@{run:scratch_dir}` can late-bind. One fixture, so the
 /// rows below differ only in whether the policy names scratch.
-fn run_cmd_dirs() -> SpawnDirs {
+fn command_dirs() -> SpawnDirs {
     SpawnDirs::new(Some("/work".into()), Vec::new()).with_context(
         [("scratch_dir".to_owned(), SCRATCH.to_owned())]
             .into_iter()
@@ -172,16 +172,18 @@ fn run_cmd_dirs() -> SpawnDirs {
 #[test]
 fn the_scratch_dir_is_bound_only_when_the_policy_names_it() {
     // ADR-0011 §4.3 amendment: a `read_write "@{run:scratch_dir}"` grant survives config
-    // load as a literal ref; the composer late-binds it against the run's run context, so
-    // it reaches `bwrap` as a `--bind <resolved>` of the real scratch dir — never the
-    // literal `@{run:…}` text. The deterministic half of the live pair: with no
-    // auto-bind, a policy that does not name scratch produces NO bind for it, even
-    // though `scratch_dir` is right there in the run context. Either way the structural
-    // working dir is still forced read-write. Same fixture; only the policy differs.
+    // load as a literal ref (loading adds it to every declared sandbox); the composer
+    // late-binds it against the run's run context, so it reaches `bwrap` as a
+    // `--bind <resolved>` of the real scratch dir — never the literal `@{run:…}` text. The
+    // deterministic half of the live pair: the composer adds no scratch path of its own,
+    // so a stack without the reference, which only a hand-built one can be, produces NO
+    // bind for it, even though `scratch_dir` is right there in the run context. Either way
+    // the structural working dir is still forced read-write. Same fixture; only the policy
+    // differs.
     for (grant, named) in [("@{run:scratch_dir}", true), ("/repo", false)] {
         let argv = argv(
             &stack(&[("network", scalar("off")), ("read_write", scalar(grant))]),
-            &run_cmd_dirs(),
+            &command_dirs(),
         );
         assert_eq!(
             has_flag_arg(&argv, "--bind", SCRATCH),

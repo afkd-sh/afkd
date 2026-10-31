@@ -61,7 +61,7 @@ fn list(vs: &[&str]) -> SettingsValue {
 }
 
 /// Builds a single-element [`SandboxStack`] from a `sandbox` body's `(key, value)`
-/// entries — the v1 service-level attachment the chokepoint composes.
+/// entries — a service's `sandbox` setting, the attachment the chokepoint composes.
 fn stack_of(entries: Vec<(&str, SettingsValue)>) -> SandboxStack {
     let tree = SettingsTree::from_entries(
         entries
@@ -324,11 +324,10 @@ fn scratch_probe_script(scratch: &Path, ungranted: &Path) -> String {
 }
 
 /// Runs [`scratch_probe_script`] under `stack` through the production chokepoint, with
-/// the spawn shaped exactly as `command.rs` builds a `run_cmd` post-ADR-0011 §4.3:
-/// cwd = the working dir and **no** structural `granted_dirs` (outside a worktree body
-/// the backing store is empty), with the run **context** (`scratch_dir` → value) so a
-/// policy naming `@{run:scratch_dir}` late-binds against this run's dir. Returns the
-/// child's stdout.
+/// the spawn shaped exactly as `command.rs` builds a command's (ADR-0011 §4.3): cwd = the
+/// working dir and **no** structural `granted_dirs` (outside a worktree body the backing
+/// store is empty), with the run **context** (`scratch_dir` → value) so a policy naming
+/// `@{run:scratch_dir}` late-binds against this run's dir. Returns the child's stdout.
 fn run_scratch_probe(
     work: &Path,
     scratch: &Path,
@@ -355,12 +354,14 @@ fn run_scratch_probe(
 
 #[test]
 fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
-    // A policy that names only the read-only system paths leaves the scratch dir
-    // unreachable — there is no auto-bind — and one that names `@{run:scratch_dir}` makes
-    // it writable, the late-bound grant effective rather than merely accepted. Either way
-    // the working dir stays bound read-write and an un-named sibling of the scratch
-    // dir stays unwritable, each checked on the host as well as from inside, so a denied
-    // write is a real namespace denial and not a silently-succeeding bind.
+    // The composer adds no scratch path of its own — loading puts `@{run:scratch_dir}`
+    // into every declared sandbox, so only a hand-built stack like this one can leave it
+    // out. A policy that names only the read-only system paths leaves the scratch dir
+    // unreachable, and one that names `@{run:scratch_dir}` makes it writable, the
+    // late-bound grant effective rather than merely accepted. Either way the working dir
+    // stays bound read-write and an un-named sibling of the scratch dir stays unwritable,
+    // each checked on the host as well as from inside, so a denied write is a real
+    // namespace denial and not a silently-succeeding bind.
     if !can_run_live() {
         return;
     }
@@ -413,11 +414,13 @@ fn a_run_writes_its_scratch_dir_only_when_the_policy_names_it() {
 
 #[test]
 fn a_nested_run_path_under_its_parents_grant_is_writable() {
-    // Two levels, as an `in_sandbox` inside a sandboxed service nests them: the outer one
-    // grants the whole runs dir, the inner one names `@{run:scratch_dir}`, which binds
-    // under it. The run path binds before the meet, so the scratch dir stays read-write
-    // rather than dropping out to a bare EACCES, while a sibling of it inside the runs
-    // dir, which the inner level never named, stays unwritable.
+    // Two levels, as a `with sandbox(…)` block inside a sandboxed service nests them: the
+    // outer one grants the whole runs dir, the inner one names `@{run:scratch_dir}`, which
+    // binds under it. The run path binds before the meet, so the scratch dir stays
+    // read-write rather than dropping out of the meet, while a sibling of it inside the
+    // runs dir, which the inner level never named, stays unwritable. The outer level
+    // leaves the run reference out, which only a hand-built stack can: loading puts it
+    // into every level.
     if !can_run_live() {
         return;
     }
@@ -543,7 +546,7 @@ fn confined_worktree_can_commit_but_cannot_plant_a_hook() {
         hooks = common_hooks.display(),
     );
 
-    // Build the confined spawn exactly as the run_cmd path does: cwd = working tree,
+    // Build the confined spawn exactly as the command path does: cwd = working tree,
     // granted = backing store read-write, read-only carve-outs = the escape vectors.
     let spec = SpawnSpec::new("/bin/sh")
         .arg("-c")
