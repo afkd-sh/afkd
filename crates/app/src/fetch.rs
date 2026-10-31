@@ -227,11 +227,13 @@ pub(crate) enum FetchFault {
 
 /// Lands `source`'s tree under `stage`, which must exist and be empty, and returns the
 /// directory the plugin lives in: `stage`, or a tarball's single wrapper directory, stepped
-/// through rather than moved. `progress` hears the leg and the running byte count.
+/// through rather than moved. A tarball's GET goes through `proxy`; a copy and a clone do not
+/// use it. `progress` hears the leg and the running byte count.
 pub(crate) fn fetch_into(
     source: &PluginSource,
     stage: &Path,
     groups: &Arc<ChildProcessGroups>,
+    proxy: Option<ureq::Proxy>,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<PathBuf, FetchFault> {
     match source {
@@ -254,7 +256,7 @@ pub(crate) fn fetch_into(
             Ok(stage.to_path_buf())
         }
         PluginSource::Tarball(url) => {
-            unpack_tarball(url, stage, progress)?;
+            unpack_tarball(url, stage, proxy, progress)?;
             Ok(archive_root(stage))
         }
     }
@@ -317,22 +319,19 @@ fn clone_into(url: &str, stage: &Path, groups: &Arc<ChildProcessGroups>) -> Resu
     }
 }
 
-/// GET `template`, its [`PLATFORM_PLACEHOLDER`] filled, and stream its body through gunzip
-/// into `stage`, buffering nothing: a member that would escape `stage` is refused before any
-/// of it is written.
+/// GET `template`, its [`PLATFORM_PLACEHOLDER`] filled, through `proxy`, and stream its body
+/// through gunzip into `stage`, buffering nothing: a member that would escape `stage` is
+/// refused before any of it is written.
 fn unpack_tarball(
     template: &str,
     stage: &Path,
+    proxy: Option<ureq::Proxy>,
     progress: &dyn Fn(InstallProgress),
 ) -> Result<(), FetchFault> {
     let platform = host_platform();
     let url = &template.replace(PLATFORM_PLACEHOLDER, &platform);
     let per_platform = url != template;
-    let agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_global(Some(FETCH_TIMEOUT))
-        .build()
-        .new_agent();
+    let agent = agent_config(proxy).new_agent();
     let response = agent.get(url).call().map_err(|err| match err {
         ureq::Error::StatusCode(404) if per_platform => FetchFault::NoPlatformArchive {
             url: url.clone(),
@@ -420,6 +419,18 @@ fn unpack_tarball(
     let mut watched = archive.into_inner().into_inner();
     let _ = io::copy(&mut watched, &mut io::sink());
     Ok(())
+}
+
+/// The tarball agent's config: [`CONNECT_TIMEOUT`], [`FETCH_TIMEOUT`] and exactly `proxy`. The
+/// agent never reads a proxy from the environment itself. A production fetch passes
+/// `ureq::Proxy::try_from_env()`, which honours `*_PROXY` and `NO_PROXY`; a loopback test
+/// passes `None`, so its fetch resolves no proxy host.
+pub(crate) fn agent_config(proxy: Option<ureq::Proxy>) -> ureq::config::Config {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .proxy(proxy)
+        .build()
 }
 
 /// Whether a member's path stays inside its directory: no root, no prefix, no `..`.
@@ -942,7 +953,8 @@ mod tests {
         // its wrapper directory, reporting the total and then the cumulative bytes. A
         // near-incompressible member (printable noise gzips to ~82%) makes the body ~250 KiB,
         // so the 64 KiB report step is crossed several times rather than the count arriving
-        // in one final event. A refused GET is a named fault and writes nothing.
+        // in one final event. A refused GET is a named fault and writes nothing. The fetch
+        // goes through no proxy, so an exported `*_PROXY` cannot send it to a host lookup.
         let mut lcg: u32 = 0x2545_f491;
         let noise: String = (0..300 * 1024)
             .map(|_| {
@@ -970,9 +982,15 @@ mod tests {
             let stage = root.path().join("work");
             fs::create_dir_all(&stage).expect("mk stage");
             let seen = std::cell::RefCell::new(Vec::new());
-            let fetched = fetch_into(&PluginSource::classify(&url), &stage, &groups, &|event| {
-                seen.borrow_mut().push(event);
-            });
+            let fetched = fetch_into(
+                &PluginSource::classify(&url),
+                &stage,
+                &groups,
+                None,
+                &|event| {
+                    seen.borrow_mut().push(event);
+                },
+            );
             let _ = server.join();
             assert_eq!(fetched.is_ok(), lands, "{status}");
             match fetched {
@@ -1063,7 +1081,7 @@ mod tests {
         );
         let root = tempfile::tempdir().expect("tempdir");
         let seen = std::cell::RefCell::new(Vec::new());
-        let landed = fetch_into(&source, root.path(), &groups, &|event| {
+        let landed = fetch_into(&source, root.path(), &groups, None, &|event| {
             seen.borrow_mut().push(event);
         })
         .expect("this host's archive lands");
@@ -1084,8 +1102,14 @@ mod tests {
         for (path, per_platform) in [(template, true), ("/linear-0.3.1.tar.gz", false)] {
             let (url, server) = serve_tarball_at(path, "404 Not Found", Vec::new());
             let root = tempfile::tempdir().expect("tempdir");
-            let fault = fetch_into(&PluginSource::classify(&url), root.path(), &groups, &|_| {})
-                .expect_err("a 404 lands nothing");
+            let fault = fetch_into(
+                &PluginSource::classify(&url),
+                root.path(),
+                &groups,
+                None,
+                &|_| {},
+            )
+            .expect_err("a 404 lands nothing");
             let _ = server.join();
             let expanded = url.replace(PLATFORM_PLACEHOLDER, &platform);
             match (per_platform, &fault) {
@@ -1110,5 +1134,15 @@ mod tests {
             }
             assert_eq!(fs::read_dir(root.path()).expect("read").count(), 0);
         }
+    }
+
+    #[test]
+    fn the_fetch_agent_takes_its_proxy_from_the_caller_and_never_the_environment() {
+        // The loopback tests' `None` builds an agent with no proxy whatever `*_PROXY` this
+        // process inherited, and a caller's proxy, such as production's `try_from_env()`
+        // value, reaches the agent unchanged.
+        assert_eq!(agent_config(None).proxy(), None);
+        let proxy = ureq::Proxy::new("http://proxy.invalid:3128").expect("a proxy URI");
+        assert_eq!(agent_config(Some(proxy.clone())).proxy(), Some(&proxy));
     }
 }

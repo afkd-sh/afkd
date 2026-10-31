@@ -3564,13 +3564,13 @@ from . import helper
             // and every `Command` spawn. The one read it leaves unordered is hostname lookup,
             // since `getaddrinfo` reads the environment without the lock, and this test binary
             // resolves no hostname: every address its tests dial or bind is an IP literal or a
-            // Unix socket. That holds while no `*_PROXY` variable names a proxy host, whose
-            // name ureq would resolve for the loopback fetch test. Nothing in the binary calls
-            // another C function that reads the environment. `ENV_LOCK` only keeps the
-            // anchor-swapping tests from interleaving their values.
+            // Unix socket. The fetch tests build their agent with no proxy, so it dials that
+            // literal and nothing else. Nothing in the binary calls another C function that
+            // reads the environment. `ENV_LOCK` only keeps the anchor-swapping tests from
+            // interleaving their values.
             Some(v) => unsafe { std::env::set_var(key, v) },
-            // SAFETY: as on the `set_var` above: no unlocked environment read while no
-            // `*_PROXY` variable is set, since this binary then resolves no hostname.
+            // SAFETY: as on the `set_var` above: no unlocked environment read, since this
+            // binary resolves no hostname.
             None => unsafe { std::env::remove_var(key) },
         }
     }
@@ -3617,11 +3617,11 @@ from . import helper
     fn restore_home(prior: HomeEnv) {
         for (var, val) in prior.prior {
             match val {
-                // SAFETY: as on `set_or_remove`'s `set_var`: no unlocked environment read while
-                // no `*_PROXY` variable is set, since this binary then resolves no hostname.
+                // SAFETY: as on `set_or_remove`'s `set_var`: no unlocked environment read,
+                // since this binary resolves no hostname.
                 Some(v) => unsafe { std::env::set_var(var, v) },
-                // SAFETY: as on `set_or_remove`'s `set_var`: no unlocked environment read while
-                // no `*_PROXY` variable is set, since this binary then resolves no hostname.
+                // SAFETY: as on `set_or_remove`'s `set_var`: no unlocked environment read,
+                // since this binary resolves no hostname.
                 None => unsafe { std::env::remove_var(var) },
             }
         }

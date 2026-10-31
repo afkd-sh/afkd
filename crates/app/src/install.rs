@@ -749,7 +749,9 @@ fn fetch_and_peek(
 ) -> Result<(PathBuf, ManifestFacts), PluginVerbError> {
     let work = stage.work();
     mkdir(&work)?;
-    let root = fetch_into(source, &work, groups, progress).map_err(|fault| match fault {
+    // Honour the operator's `*_PROXY` and `NO_PROXY`.
+    let proxy = ureq::Proxy::try_from_env();
+    let root = fetch_into(source, &work, groups, proxy, progress).map_err(|fault| match fault {
         FetchFault::NoPlatformArchive { url, platform } => PluginVerbError::NoPlatformArchive {
             plugin: asked_for.to_owned(),
             platform,
