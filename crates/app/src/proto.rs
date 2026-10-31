@@ -488,7 +488,7 @@ pub enum Meta {
         mem_used: u64,
         /// `MemTotal`, bytes.
         mem_total: u64,
-        /// Receive rate summed over every interface but `lo`, bytes/second.
+        /// Receive rate summed over the physical interfaces, bytes/second.
         rx_bps: u64,
         /// Transmit rate, same basis.
         tx_bps: u64,

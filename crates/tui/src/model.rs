@@ -1346,7 +1346,7 @@ pub struct HostLoad {
     pub mem_used: u64,
     /// `MemTotal` on the daemon's host, bytes.
     pub mem_total: u64,
-    /// Receive rate summed over every interface but `lo`, bytes/second.
+    /// Receive rate summed over the physical interfaces, bytes/second.
     pub rx_bps: u64,
     /// Transmit rate, same basis.
     pub tx_bps: u64,

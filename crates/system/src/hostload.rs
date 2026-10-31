@@ -4,11 +4,15 @@
 //! [`HostLoadSampler`]. Every reading is the instantaneous one-second delta, unsmoothed,
 //! and any fault yields no sample rather than a wrong one.
 //!
-//! The network rate sums every interface but `lo`, since afkd has no interface picker, so
-//! on a container host a packet crossing a `veth` pair and a bridge counts twice; that is
-//! the known cost, left visible rather than hidden behind a heuristic.
+//! The network rate sums the physical interfaces, those the kernel gives a `device` link
+//! under `/sys/class/net`, since every byte that enters or leaves the host crosses one of
+//! them exactly once, while a tunnel, a bridge or a `veth` pair would count it again. A
+//! host with no physical interface, such as a container whose `eth0` is a `veth`, sums
+//! every interface but `lo` instead.
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// One host-load reading for the whole machine, each field over the interval since the
@@ -21,7 +25,7 @@ pub struct HostLoad {
     pub mem_used: u64,
     /// `MemTotal`, bytes.
     pub mem_total: u64,
-    /// Receive rate summed over every interface but `lo`, bytes/second.
+    /// Receive rate summed over the physical interfaces, bytes/second.
     pub rx_bps: u64,
     /// Transmit rate, same basis.
     pub tx_bps: u64,
@@ -35,7 +39,7 @@ struct Counters {
     busy: u64,
     /// The `cpu` line's total jiffies over its first eight fields.
     total: u64,
-    /// `rx_bytes` summed over every interface but `lo`.
+    /// `rx_bytes` summed over the physical interfaces.
     rx: u64,
     /// `tx_bytes`, same basis.
     tx: u64,
@@ -81,17 +85,25 @@ fn parse_meminfo(meminfo: &str) -> Option<(u64, u64)> {
     Some((field("MemTotal:")?, field("MemAvailable:")?))
 }
 
-/// The `rx_bytes`/`tx_bytes` sums over `/proc/net/dev`, excluding `lo`: after two header
-/// rows, the 1st and 9th counters of each row. A short or unparseable row is skipped,
-/// never counted as zero; an unreadable file is the caller's `None`.
-fn parse_net_dev(net_dev: &str) -> (u64, u64) {
+/// The `rx_bytes`/`tx_bytes` sums over `/proc/net/dev`'s rows for the `physical`
+/// interfaces, or over every row but `lo` when `physical` is empty: after two header rows,
+/// the 1st and 9th counters of each row. A short or unparseable row is skipped, never
+/// counted as zero; an unreadable file is the caller's `None`.
+fn parse_net_dev(net_dev: &str, physical: &BTreeSet<String>) -> (u64, u64) {
+    let counted = |name: &str| {
+        if physical.is_empty() {
+            name != "lo"
+        } else {
+            physical.contains(name)
+        }
+    };
     let mut rx = 0u64;
     let mut tx = 0u64;
     for line in net_dev.lines().skip(2) {
         let Some((name, counters)) = line.split_once(':') else {
             continue;
         };
-        if name.trim() == "lo" {
+        if !counted(name.trim()) {
             continue;
         }
         let fields: Vec<&str> = counters.split_whitespace().collect();
@@ -105,6 +117,21 @@ fn parse_net_dev(net_dev: &str) -> (u64, u64) {
         tx = tx.saturating_add(row_tx);
     }
     (rx, tx)
+}
+
+/// The names under `class_net` (the kernel's `/sys/class/net`) that have a `device` entry,
+/// which the kernel gives a physical NIC (ethernet, wifi, wwan, a VM's virtio NIC) and not
+/// `lo`, a tunnel, a bridge, a `veth` pair, a bond, a VLAN or a dummy. An unreadable
+/// directory names none.
+fn physical_interfaces(class_net: &Path) -> BTreeSet<String> {
+    let Ok(entries) = fs::read_dir(class_net) else {
+        return BTreeSet::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("device").exists())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
 }
 
 /// The busy share between two jiffy readings, `0..=100`, rounded half up. No jiffies moved
@@ -154,7 +181,8 @@ impl HostLoadSampler {
         let net_dev = fs::read_to_string("/proc/net/dev").ok()?;
         let (busy, total) = parse_cpu(&stat)?;
         let (mem_total, mem_available) = parse_meminfo(&meminfo)?;
-        let (rx, tx) = parse_net_dev(&net_dev);
+        let physical = physical_interfaces(Path::new("/sys/class/net"));
+        let (rx, tx) = parse_net_dev(&net_dev, &physical);
         let now = Counters {
             busy,
             total,
@@ -315,8 +343,71 @@ Inter-|   Receive                                                |  Transmit
             (garbled, (1_500_000, 325_000)),
             (lo_only, (0, 0)),
         ] {
-            assert_eq!(parse_net_dev(&net_dev), expected, "{net_dev}");
+            assert_eq!(
+                parse_net_dev(&net_dev, &BTreeSet::new()),
+                expected,
+                "{net_dev}"
+            );
         }
+    }
+
+    /// `/proc/net/dev` on a host whose one download comes in over a `WireGuard` tunnel, read
+    /// beside a Docker bridge and its veth: the tunnel's bytes arrive on the NIC encrypted
+    /// and again on `wg0-example` decrypted.
+    const NET_DEV_TUNNEL: &str = "\
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 9876543   12345    0    0    0     0          0         0  9876543   12345    0    0    0     0       0          0
+enp0s31f6: 1447000    1100    0    0    0     0          0         4    61000     700    0    0    0     0       0          0
+br-9667a1b582c2:    3000      30    0    0    0     0          0         0     2000      20    0    0    0     0       0          0
+docker0:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+veth223028a:    3000      30    0    0    0     0          0         0     2000      20    0    0    0     0       0          0
+wg0-example: 1348000    1000    0    0    0     0          0         0    40000     500    0    0    0     0       0          0
+";
+
+    #[test]
+    fn only_physical_interfaces_are_counted_when_the_host_has_any() {
+        // The NIC alone carries every byte that enters or leaves the host once, so the
+        // tunnel, the bridge and its veth add nothing on top of it.
+        let physical = BTreeSet::from(["enp0s31f6".to_owned()]);
+        assert_eq!(
+            parse_net_dev(NET_DEV_TUNNEL, &physical),
+            (1_447_000, 61_000)
+        );
+        // A physical name with no row, as a NIC unplugged between the two reads, counts
+        // nothing rather than failing the sample.
+        let gone = BTreeSet::from(["enp0s31f6".to_owned(), "wlan0".to_owned()]);
+        assert_eq!(parse_net_dev(NET_DEV_TUNNEL, &gone), (1_447_000, 61_000));
+        // A container has no physical NIC, its `eth0` being a veth, so every interface
+        // but `lo` is summed rather than reading zero.
+        assert_eq!(
+            parse_net_dev(NET_DEV_TUNNEL, &BTreeSet::new()),
+            (
+                1_447_000 + 3000 + 3000 + 1_348_000,
+                61_000 + 2000 + 2000 + 40_000
+            )
+        );
+    }
+
+    #[test]
+    fn a_physical_interface_is_one_with_a_device_link() {
+        // Lay out `/sys/class/net` as the kernel does: a NIC has a `device` entry, while
+        // `lo`, a tunnel and a bridge do not.
+        let root = std::env::temp_dir().join(format!("afkd-hostload-{}", std::process::id()));
+        for name in ["lo", "enp0s31f6", "wg0-example", "docker0", "wlp2s0"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::create_dir_all(root.join("enp0s31f6/device")).unwrap();
+        fs::create_dir_all(root.join("wlp2s0/device")).unwrap();
+        let found = physical_interfaces(&root);
+        let missing = physical_interfaces(&root.join("absent"));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            found,
+            BTreeSet::from(["enp0s31f6".to_owned(), "wlp2s0".to_owned()])
+        );
+        // An unreadable directory names no NIC, so the sum falls back to all but `lo`.
+        assert_eq!(missing, BTreeSet::new());
     }
 
     #[test]
