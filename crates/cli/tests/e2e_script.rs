@@ -501,6 +501,28 @@ impl Place {
         )
     }
 
+    /// Polls `afkd status` within [`BUDGET`] until `service`'s row says `runs 1`. A run is
+    /// counted once it has finished, a moment after its last step ran. Panics with the last
+    /// status read if the count never appears.
+    fn wait_for_one_run(&self, service: &str) {
+        let prefix = format!("{service} ");
+        let deadline = std::time::Instant::now() + BUDGET;
+        loop {
+            let (ok, status) = self.ask(&["status"]);
+            let row = status
+                .lines()
+                .find(|line| line.trim_start().starts_with(&prefix));
+            if ok && row.is_some_and(|row| row.contains("runs 1")) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the {service} row never counted the run:\n{status}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// The daemon's transcript so far.
     fn daemon_log(&self) -> String {
         std::fs::read_to_string(daemon_log(self.home.path())).unwrap_or_default()
@@ -844,12 +866,7 @@ fn a_service_run_reads_nil_and_goes_on() {
         std::fs::read_to_string(home.join("answer")).unwrap(),
         "true none\n"
     );
-    let (ok, status) = place.ask(&["status"]);
-    let row = status
-        .lines()
-        .find(|line| line.trim_start().starts_with("lunchbox.asker "))
-        .unwrap_or_else(|| panic!("no asker row:\n{status}"));
-    assert!(ok && row.contains("runs 1"), "{row}");
+    place.wait_for_one_run("lunchbox.asker");
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
     drop(stdin);
@@ -1038,22 +1055,7 @@ fn a_service_run_s_print_lands_in_its_run_log() {
     let out = run_subcommand_args(home, &["run", "lunchbox.speaker"]);
     assert!(out.status.success(), "afkd run: {}", text(&out.stderr));
     assert!(wait_for(&home.join("after"), BUDGET), "the run never ended");
-    // The run is counted once it has finished, a moment after its last step touched `after`.
-    let deadline = std::time::Instant::now() + BUDGET;
-    loop {
-        let (ok, status) = place.ask(&["status"]);
-        let row = status
-            .lines()
-            .find(|line| line.trim_start().starts_with("lunchbox.speaker "));
-        if ok && row.is_some_and(|row| row.contains("runs 1")) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the speaker row never counted the run:\n{status}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    place.wait_for_one_run("lunchbox.speaker");
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
