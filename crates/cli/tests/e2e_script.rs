@@ -1038,12 +1038,22 @@ fn a_service_run_s_print_lands_in_its_run_log() {
     let out = run_subcommand_args(home, &["run", "lunchbox.speaker"]);
     assert!(out.status.success(), "afkd run: {}", text(&out.stderr));
     assert!(wait_for(&home.join("after"), BUDGET), "the run never ended");
-    let (ok, status) = place.ask(&["status"]);
-    let row = status
-        .lines()
-        .find(|line| line.trim_start().starts_with("lunchbox.speaker "))
-        .unwrap_or_else(|| panic!("no speaker row:\n{status}"));
-    assert!(ok && row.contains("runs 1"), "{row}");
+    // The run is counted once it has finished, a moment after its last step touched `after`.
+    let deadline = std::time::Instant::now() + BUDGET;
+    loop {
+        let (ok, status) = place.ask(&["status"]);
+        let row = status
+            .lines()
+            .find(|line| line.trim_start().starts_with("lunchbox.speaker "));
+        if ok && row.is_some_and(|row| row.contains("runs 1")) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the speaker row never counted the run:\n{status}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
     assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
