@@ -1390,7 +1390,7 @@ i/Esc back  ? help  q quit",
             let crate::layout::RowKind::Queue { capacity, .. } = row.kind else {
                 panic!("the lane row carries its capacity");
             };
-            assert_eq!(capacity, Some(target));
+            assert_eq!(capacity, target);
             // The info view's reading, once per member of the lane.
             let members: Vec<String> = m
                 .cards
@@ -1413,7 +1413,6 @@ i/Esc back  ? help  q quit",
                     .rows()
                     .find(|(label, _)| label == "Queue")
                     .map_or_else(|| panic!("{name} shows a Queue row"), |(_, value)| value);
-                let capacity = capacity.expect("the fold gave the lane a capacity");
                 assert!(
                     queue_row.ends_with(&format!(" · capacity {capacity}")),
                     "{name}: the info view reads the lane row's number, got {queue_row:?}"

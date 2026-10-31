@@ -2889,14 +2889,14 @@ fn the_width_a_script_reads_equals_the_width_the_dashboard_folds() {
     assert_eq!(
         band_lanes(&model),
         [
-            ("build".to_owned(), Some(1), 0, 0),
-            (lane.clone(), Some(scripted), 0, 0)
+            ("build".to_owned(), 1, 0, 0),
+            (lane.clone(), scripted, 0, 0)
         ]
     );
 }
 
 /// The `Queues` band's rows as (lane, capacity, held, waiting), in render order.
-fn band_lanes(model: &DashboardModel) -> Vec<(String, Option<u32>, usize, usize)> {
+fn band_lanes(model: &DashboardModel) -> Vec<(String, u32, usize, usize)> {
     model
         .visible_rows()
         .iter()
@@ -2972,7 +2972,7 @@ fn the_queue_reads_and_the_band_read_one_lane_table() {
     // The listing names the band's lanes in the band's order, at the band's capacities.
     let listing = crate::queueclient::list_report(Some(&lanes), "/sock");
     assert!(listing.ok, "{listing:?}");
-    let listed: Vec<(String, Option<u32>)> = listing
+    let listed: Vec<(String, u32)> = listing
         .line
         .lines()
         .map(|row| {
@@ -2981,10 +2981,13 @@ fn the_queue_reads_and_the_band_read_one_lane_table() {
                 .trim()
                 .strip_prefix("capacity ")
                 .expect("a capacity");
-            (name.to_owned(), capacity.parse().ok())
+            (
+                name.to_owned(),
+                capacity.parse().expect("a numeric capacity"),
+            )
         })
         .collect();
-    let drawn: Vec<(String, Option<u32>)> = band
+    let drawn: Vec<(String, u32)> = band
         .iter()
         .map(|(name, c, _, _)| (name.clone(), *c))
         .collect();
@@ -2992,10 +2995,7 @@ fn the_queue_reads_and_the_band_read_one_lane_table() {
     // Each read form answers the capacity its band row draws.
     for (name, capacity, _, _) in &band {
         let read = crate::queueclient::read_report(Some(&lanes), name, "/sock");
-        assert_eq!(
-            read.line,
-            capacity.expect("the daemon reports one").to_string()
-        );
+        assert_eq!(read.line, capacity.to_string());
     }
     // The band's counts are the table's, whatever the badges say.
     let counts: Vec<(usize, usize)> = band.iter().map(|(_, _, h, w)| (*h, *w)).collect();

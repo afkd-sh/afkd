@@ -636,8 +636,8 @@ pub enum VisibleRow<'a> {
     Queue {
         /// The lane's canonical name, its identity across a reload.
         lane: &'a str,
-        /// The lane's live capacity, `None` when the daemon reported none.
-        capacity: Option<u32>,
+        /// The lane's live capacity, off the daemon's lane table.
+        capacity: u32,
         /// Places held: a run on the lane, a claim-bearing poll, or a `with queue(…)` block,
         /// as the daemon's slot counts them.
         held: usize,
@@ -651,8 +651,8 @@ pub enum VisibleRow<'a> {
 pub(crate) struct QueueLane<'a> {
     /// The lane's canonical name.
     pub(crate) lane: &'a str,
-    /// The lane's live capacity, `None` when the daemon reported none.
-    pub(crate) capacity: Option<u32>,
+    /// The lane's live capacity, off the daemon's lane table.
+    pub(crate) capacity: u32,
     /// Places held: a run on the lane, a claim-bearing poll, or a `with queue(…)` block, as
     /// the daemon's slot counts them.
     pub(crate) held: usize,
@@ -1729,7 +1729,7 @@ impl DashboardModel {
             .iter()
             .map(|lane| QueueLane {
                 lane: lane.name.as_str(),
-                capacity: Some(u32::try_from(lane.capacity).unwrap_or(u32::MAX)),
+                capacity: u32::try_from(lane.capacity).unwrap_or(u32::MAX),
                 held: lane.held,
                 waiting: lane.waiting,
             })
@@ -2017,7 +2017,7 @@ impl DashboardModel {
     /// The selected lane and its live capacity, when the selected row is a lane: what `h`/`l`
     /// compute their absolute target from.
     #[must_use]
-    pub fn selected_queue(&self) -> Option<(&str, Option<u32>)> {
+    pub fn selected_queue(&self) -> Option<(&str, u32)> {
         match self.visible_rows().into_iter().nth(self.selected_index()) {
             Some(VisibleRow::Queue { lane, capacity, .. }) => Some((lane, capacity)),
             _ => None,
@@ -5863,7 +5863,7 @@ mod tests {
                     capacity,
                     held,
                     waiting,
-                } => format!("Q {lane} c{} h{held} w{waiting}", lane_capacity(*capacity)),
+                } => format!("Q {lane} c{capacity} h{held} w{waiting}"),
             })
             .collect()
     }
@@ -7157,10 +7157,7 @@ mod tests {
                     capacity,
                     held,
                     waiting,
-                } => format!(
-                    "queue {lane} c{} h{held} w{waiting}",
-                    lane_capacity(*capacity)
-                ),
+                } => format!("queue {lane} c{capacity} h{held} w{waiting}"),
                 VisibleRow::Service { card, depth, last } => {
                     format!("service {} d{depth} last={last}", card.name)
                 }
@@ -9596,12 +9593,6 @@ mod tests {
         // never-expiring flash left for a stale post to be mistaken for.
         assert_eq!(m.flash_message(t1 + FLASH_TIMEOUT * 1000), None);
     }
-    /// A lane row's capacity as the three flatteners below spell it: the number, or the `?` the
-    /// `Queues` section's own `Capacity` cell paints when no member reported one.
-    fn lane_capacity(capacity: Option<u32>) -> String {
-        capacity.map_or_else(|| "?".to_owned(), |n| n.to_string())
-    }
-
     /// The lane rows of `m`'s flatten, as `lane c{capacity} h{held} w{waiting}` — read off
     /// the rows themselves, so no assertion below hand-writes what the fold produced.
     fn lane_rows(m: &DashboardModel) -> Vec<String> {
@@ -9613,10 +9604,7 @@ mod tests {
                     capacity,
                     held,
                     waiting,
-                } => Some(format!(
-                    "{lane} c{} h{held} w{waiting}",
-                    lane_capacity(*capacity)
-                )),
+                } => Some(format!("{lane} c{capacity} h{held} w{waiting}")),
                 _ => None,
             })
             .collect()
@@ -9835,7 +9823,7 @@ mod tests {
         let mut m = queue_board();
         m.apply_intent(UiIntent::SelectLast);
         m.apply_intent(UiIntent::SelectUp);
-        assert_eq!(m.selected_queue(), Some(("ops.io", Some(1))));
+        assert_eq!(m.selected_queue(), Some(("ops.io", 1)));
 
         let now = m.started;
         m.apply(
@@ -9857,7 +9845,7 @@ mod tests {
         );
         assert_eq!(
             m.selected_queue(),
-            Some(("ops.io", Some(1))),
+            Some(("ops.io", 1)),
             "the cursor holds the lane, not the row index"
         );
 
@@ -9870,7 +9858,7 @@ mod tests {
         );
         assert_eq!(
             m.selected_queue(),
-            Some(("ops.io", Some(4))),
+            Some(("ops.io", 4)),
             "a broadcast moves the row with no keypress here"
         );
         // …and every member moved with it, so the info view and the row read one number.
@@ -9901,6 +9889,21 @@ mod tests {
         assert!(
             is_selectable(&rows[m.selected_index()]),
             "the cursor settled on a selectable row"
+        );
+    }
+
+    #[test]
+    fn selected_queue_hands_a_paused_lane_its_zero() {
+        // A paused lane is a lane of `0`, not an unknown one: `h`/`l` compute their target
+        // from that `0`.
+        let mut m = queue_board();
+        testkit::set_lane(&mut m, "ops.io", 0, 0, 0);
+        m.apply_intent(UiIntent::SelectLast);
+        m.apply_intent(UiIntent::SelectUp);
+        assert_eq!(
+            m.selected_queue(),
+            Some(("ops.io", 0)),
+            "a paused lane hands h/l its 0"
         );
     }
 

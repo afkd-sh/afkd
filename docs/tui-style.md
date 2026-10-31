@@ -353,8 +353,8 @@ and its lane lines):
 | Column | Width | Content |
 |---|---|---|
 | `Queue` | the section's own lane names: the widest plus the `🧵` lead, floor 6, capped by what the width leaves | `🧵`, one space, the lane name |
-| `Usage` | the width's slack, floor 16 | the bar: `▮` per run **holding** the lane, past the declared capacity included, then `▯` for each unit of free capacity the lane leaves, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with neither a holder nor a declared capacity (a paused `capacity 0`, or a capacity the daemon has not sent, holding nothing either way) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
-| `Capacity` | 8 | the lane's capacity; `?` when the daemon has sent none |
+| `Usage` | the width's slack, floor 16 | the bar: `▮` per run **holding** the lane, past the declared capacity included, then `▯` for each unit of free capacity the lane leaves, the `╎` fence, then one `∙` per waiter — each run fitted to the field, ending in ` +N` when it does not fit whole; no fence and no pips when nobody waits; a lane with neither a holder nor a declared capacity (a paused `capacity 0` holding nothing) **opens** the field with the `╎` door and stacks its pips behind it; blank only when there is no bar **and** nobody waiting |
+| `Capacity` | 8 | the lane's capacity, `0` for a paused lane |
 | `Held` | 4 | the count |
 | `Waiting` | 7 | the count |
 
@@ -385,14 +385,13 @@ own column-header row takes — and no chevron and no icon: the section does not
 nothing hangs off it. Exactly one **blank body row** sits above it — the section's separator,
 and the only blank row the list draws — so the header reads as a new section rather than as one
 more tree row; a board with lanes but no visible service row above them opens on the header
-instead, with no leading blank. A lane that draws no bar — a paused one (`capacity 0`) or one
-whose capacity the daemon has not sent, in either case **holding nothing** — **opens** its `Usage`
-field with the `╎` door and stacks its pips behind it, with nothing inside: the door is what
-keeps them from reading as bar cells under that header, and the `Waiting` count still says how many
-wait. The field is blank in exactly one case — no bar **and** nobody waiting. Neither a lane
-wider than the field nor a paused one with a run still in flight is one of them: the first has
-its bar cut and marked, not dropped, and the second draws that run's cell and opens on the
-after-bar door like any barred lane.
+instead, with no leading blank. A lane that draws no bar — a paused one (`capacity 0`)
+**holding nothing** — **opens** its `Usage` field with the `╎` door and stacks its pips behind
+it, with nothing inside: the door is what keeps them from reading as bar cells under that
+header, and the `Waiting` count still says how many wait. The field is blank in exactly one
+case — no bar **and** nobody waiting. Neither a lane wider than the field nor a paused one with
+a run still in flight is one of them: the first has its bar cut and marked, not dropped, and the
+second draws that run's cell and opens on the after-bar door like any barred lane.
 
 *Enforced by*, for the stretch,
 `layout::tests::the_section_fills_the_content_width_it_is_given` (the header line

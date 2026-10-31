@@ -554,10 +554,9 @@ held, so the bar can run past the lane's own number while a narrowed lane drains
 capacity 1 and holding two — and the solid run always matches the `Held` count beside it. Both
 runs are fitted to the column, and a run the field cannot hold whole ends in ` +N` naming
 exactly how many it could not draw (the last row). The numbers to the right are never fitted
-and always exact. A **paused** lane holding nothing, or one whose number the daemon has not
-sent (`?`), draws no bar but still opens the field with its door and stacks its waiters
-behind it, as the fourth row does; the field is blank only when there is no bar **and**
-nobody waiting.
+and always exact. A **paused** lane holding nothing draws no bar but still opens the field
+with its door and stacks its waiters behind it, as the fourth row does; the field is blank only
+when there is no bar **and** nobody waiting.
 
 The table is laid out on its own: its `Usage` column takes whatever the terminal's width
 leaves past the other four, a lane name sizes only its first column, and nothing in it moves

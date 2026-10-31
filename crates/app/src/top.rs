@@ -1077,14 +1077,16 @@ fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
     }
     // The lane verbs act on a lane, never a set of services, so a group header is refused.
     // The target is absolute (`current ± 1` off the capacity on screen), so two dashboards
-    // converge rather than stack deltas; the daemon clamps and broadcasts. A row with no
-    // capacity on the wire reads as the default lane of one. No optimistic edge: the
+    // converge rather than stack deltas; the daemon clamps and broadcasts. A service whose
+    // card carries no capacity reads as the default lane of one. No optimistic edge: the
     // number on screen is always the daemon's.
     if let Control::QueueWiden | Control::QueueNarrow = control {
         // A service row on a lane (`+`/`-`) is read first, then a `Queues` lane row
         // (`h`/`l`).
         let lane = match model.selected_card() {
-            Some(card) if !card.queue.is_empty() => Ok((card.queue.clone(), card.queue_capacity)),
+            Some(card) if !card.queue.is_empty() => {
+                Ok((card.queue.clone(), card.queue_capacity.unwrap_or(1)))
+            }
             Some(card) => Err(Refusal::NotOnAQueue {
                 service: card.name.clone(),
             }),
@@ -1094,11 +1096,10 @@ fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
                 (None, None) => Err(Refusal::NothingSelected),
             },
         };
-        let (queue, capacity) = match lane {
+        let (queue, base) = match lane {
             Ok(lane) => lane,
             Err(refusal) => return TopCommand::Refused(refusal),
         };
-        let base = capacity.unwrap_or(1);
         let capacity = match control {
             Control::QueueWiden => base.saturating_add(1),
             _ => base.saturating_sub(1),
@@ -3269,10 +3270,7 @@ mod tests {
                     capacity,
                     held,
                     waiting,
-                } => Some(format!(
-                    "{lane} c{} h{held} w{waiting}",
-                    capacity.map_or("?".to_owned(), |c| c.to_string())
-                )),
+                } => Some(format!("{lane} c{capacity} h{held} w{waiting}")),
                 _ => None,
             })
             .collect()
@@ -5052,7 +5050,7 @@ mod tests {
             None,
             "the send acknowledges nothing"
         );
-        assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", Some(2))));
+        assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", 2)));
         let capacities = |model: &DashboardModel| {
             model
                 .cards
@@ -5079,7 +5077,7 @@ mod tests {
             model.flash_message(now).as_deref(),
             Some("Queue ops.媒体-gpu · capacity set to 3")
         );
-        assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", Some(3))));
+        assert_eq!(model.selected_queue(), Some(("ops.媒体-gpu", 3)));
         assert_eq!(capacities(&model), [Some(3), Some(3), Some(3), None]);
         select_row(&mut model, "媒体.render");
         assert_eq!(
